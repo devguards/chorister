@@ -96,30 +96,28 @@ func FinOpsReport(ctx context.Context, q *query.Querier, appName string) (*FinOp
 			sbTotal += parseCostCents(sb.EstimatedMonthlyCost)
 		}
 
-		// Production cost: use resource count as rough proxy
-		// (without real CPU/memory metrics, we estimate based on compute count)
-		prodCost := estimateProductionCost(d.ResourceCount)
-		totalCents += prodCost
-
+		// Production cost is not estimated: there is no resource-request or
+		// metrics pipeline for production workloads yet, and a fabricated
+		// per-resource flat rate would sit in the same table as sandbox
+		// figures that ARE computed from configured rates. Report the gap
+		// explicitly instead of inventing a number.
 		result.Domains = append(result.Domains, DomainCost{
 			Name: d.Name,
 			Production: CostEstimate{
-				MonthlyCost: formatCostFromCents(prodCost),
+				MonthlyCost: productionCostUnavailable,
 			},
 			SandboxCostTotal: formatCostFromCents(sbTotal),
 		})
 	}
 
-	result.TotalMonthlyCost = formatCostFromCents(totalCents)
+	// Total covers sandbox costs only — production costs are not estimated.
+	result.TotalMonthlyCost = formatCostFromCents(totalCents) + " (sandboxes only)"
 	return result, nil
 }
 
-// estimateProductionCost returns a rough monthly cost estimate in cents
-// based on the number of resources in a domain.
-func estimateProductionCost(resourceCount int) int {
-	// $15/resource/month as a rough estimate
-	return resourceCount * 1500
-}
+// productionCostUnavailable is shown in place of a production estimate until
+// production cost is computed from real resource requests and cluster rates.
+const productionCostUnavailable = "not estimated"
 
 // parseCostCents parses a cost string like "12.50" (USD) and returns cents.
 func parseCostCents(s string) int {

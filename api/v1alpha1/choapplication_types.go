@@ -305,7 +305,8 @@ type ChoApplicationStatus struct {
 
 // EgressHealthStatus reports health of an egress destination.
 type EgressHealthStatus struct {
-	// status is the health state (Healthy, Degraded, Unreachable).
+	// status is the health state (Unknown, Healthy, Degraded, Unreachable).
+	// Unknown means no runtime measurement has been taken yet.
 	Status string `json:"status"`
 
 	// lastChecked is when the health was last evaluated.

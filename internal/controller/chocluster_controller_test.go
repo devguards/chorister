@@ -131,9 +131,11 @@ var _ = Describe("ChoCluster Controller", func() {
 				}, svc)).To(Succeed(), "expected Service %q", name)
 			}
 
-			// Assert status
+			// Assert status. ObservabilityReady reflects observed Deployment
+			// availability; envtest runs no kubelet, so components are
+			// deployed but never become Available — the honest value is false.
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cluster.Name}, cluster)).To(Succeed())
-			Expect(cluster.Status.ObservabilityReady).To(BeTrue())
+			Expect(cluster.Status.ObservabilityReady).To(BeFalse())
 		})
 
 		It("should block reconciliation on audit write failure (11.2)", func() {
@@ -440,8 +442,11 @@ var _ = Describe("ChoCluster Controller", func() {
 			// Assert operator status tracked
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cluster.Name}, cluster)).To(Succeed())
 			Expect(cluster.Status.OperatorStatus).NotTo(BeEmpty())
+			// "Deployed" = manifest applied, availability not yet observed
+			// (envtest has no kubelet, so Deployments never become Available).
+			// "Ready" is only reported when availability is actually seen.
 			for _, name := range []string{"kro", "stackgres", "nats", "dragonfly", "cert-manager", "gatekeeper"} {
-				Expect(cluster.Status.OperatorStatus).To(HaveKeyWithValue(name, "Installed"))
+				Expect(cluster.Status.OperatorStatus).To(HaveKeyWithValue(name, "Deployed"))
 			}
 
 			// Assert operator Deployments exist

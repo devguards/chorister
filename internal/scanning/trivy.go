@@ -19,12 +19,19 @@ package scanning
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
+
+// ErrScannerUnavailable indicates the scanner backend cannot run at all
+// (e.g. the trivy binary is not present in the controller image). Callers
+// distinguish this from a scan that ran and failed: promotion gating stays
+// fail-closed but reports the misconfiguration instead of erroring opaquely.
+var ErrScannerUnavailable = errors.New("vulnerability scanner unavailable")
 
 type Scanner interface {
 	ScanImages(ctx context.Context, images []string) (ScanResult, error)
@@ -108,6 +115,9 @@ func (t *TrivyScanner) ScanImages(ctx context.Context, images []string) (ScanRes
 	for _, image := range images {
 		findings, err := t.scanOneImage(ctx, image)
 		if err != nil {
+			if errors.Is(err, exec.ErrNotFound) {
+				return result, fmt.Errorf("%w: trivy binary not found in PATH", ErrScannerUnavailable)
+			}
 			return result, fmt.Errorf("trivy scan %s: %w", image, err)
 		}
 		for i := range findings {

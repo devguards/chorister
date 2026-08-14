@@ -83,9 +83,40 @@ cho_promote() {
   cho promote --domain "$domain" --sandbox "$sandbox" "$@"
 }
 
+# cho_as <username> <args...>
+# Runs chorister as an impersonated identity. Approvals must come from an
+# identity other than the requester (separation of duties), so scenario
+# scripts approve through a second, impersonated user. Requires the current
+# kubeconfig user to hold the "impersonate" verb (kind admin does).
+cho_as() {
+  local user="$1"
+  shift
+  local kc="${TMPDIR:-/tmp}/chorister-impersonation-kubeconfig"
+  kubectl config view --raw --flatten > "$kc"
+  local ctx kuser
+  ctx="$(KUBECONFIG="$kc" kubectl config current-context)"
+  kuser="$(KUBECONFIG="$kc" kubectl config view -o jsonpath="{.contexts[?(@.name == \"${ctx}\")].context.user}")"
+  KUBECONFIG="$kc" kubectl config set "users.${kuser}.as" "$user" >/dev/null
+  echo "[CLI as ${user}] chorister $*" >&2
+  "$CHORISTER" --kubeconfig "$kc" "$@"
+}
+
 # cho_approve <id>
+# Approves as the dedicated scenario approver identity. The approver must
+# hold an active ChoDomainMembership — create one first with
+# cho_grant_approver <app> <domain>.
+SCENARIO_APPROVER="${SCENARIO_APPROVER:-approver@scenario.test}"
+
 cho_approve() {
-  cho approve "$1"
+  cho_as "$SCENARIO_APPROVER" approve "$1"
+}
+
+# cho_grant_approver <app> <domain>
+# Grants the scenario approver an org-admin membership so it can approve.
+cho_grant_approver() {
+  local app="$1" domain="$2"
+  cho admin member add --app "$app" --domain "$domain" \
+    --identity "$SCENARIO_APPROVER" --role org-admin
 }
 
 # cho_requests [args...]

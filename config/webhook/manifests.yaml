@@ -163,6 +163,7 @@ webhooks:
     - UPDATE
     resources:
     - chopromotionrequests
+    - chopromotionrequests/status
   sideEffects: None
 - admissionReviewVersions:
   - v1

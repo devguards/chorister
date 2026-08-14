@@ -8,7 +8,7 @@ Implementation checklist for chorister. Each step is designed to be:
 
 This document is the implementation sequence, not the product contract. README and architecture describe the target end-state; this roadmap calls out MVP slices explicitly.
 
-> **Note on checkboxes:** `[x]` means "scaffolded — types, reconciler stubs, and basic happy-path logic are in place." It does **not** mean every sub-feature is production-complete. See `ACTION_PLAN.md` for remaining gaps in each area.
+> **Note on checkboxes:** `[x]` means "scaffolded — types, reconciler stubs, and basic happy-path logic are in place." It does **not** mean every sub-feature is production-complete. `[~]` means partially implemented. See `STATUS.md` for the current honest state of the implementation and its known gaps.
 
 ---
 

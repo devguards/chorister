@@ -61,8 +61,18 @@ func testScheme() *runtime.Scheme {
 	return s
 }
 
+// testUsername is the authenticated identity injected into CLI tests in place
+// of the SelfSubjectReview lookup.
+const testUsername = "test-user@chorister.dev"
+
 // executeCmdWithClient runs a root command with a fake client injected via context.
 func executeCmdWithClient(fc client.Client, args ...string) (string, error) {
+	return executeCmdAs(fc, testUsername, args...)
+}
+
+// executeCmdAs runs a root command with a fake client and a specific
+// authenticated username injected via context.
+func executeCmdAs(fc client.Client, username string, args ...string) (string, error) {
 	root := newRootCmd()
 	buf := new(bytes.Buffer)
 	root.SetOut(buf)
@@ -70,6 +80,7 @@ func executeCmdWithClient(fc client.Client, args ...string) (string, error) {
 	root.SetArgs(args)
 
 	ctx := context.WithValue(context.Background(), clientContextKey, fc)
+	ctx = context.WithValue(ctx, usernameContextKey, username)
 	root.SetContext(ctx)
 
 	err := root.Execute()
@@ -87,6 +98,7 @@ func executeCmdWithClientAndKube(fc client.Client, kcs kubernetes.Interface, arg
 
 	ctx := context.WithValue(context.Background(), clientContextKey, fc)
 	ctx = context.WithValue(ctx, kubeClientsetContextKey, kcs)
+	ctx = context.WithValue(ctx, usernameContextKey, testUsername)
 	root.SetContext(ctx)
 
 	err := root.Execute()
@@ -1334,30 +1346,141 @@ func TestCLI_Requests(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// CLI-4.2 — promote --rollback
+// promote — rollback flag removed (no controller implementation exists)
 // ---------------------------------------------------------------------------
 
-func TestCLI_Promote_Rollback(t *testing.T) {
+func TestCLI_Promote_RollbackFlagRemoved(t *testing.T) {
 	s := testScheme()
 	app := testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments"}}, "Ready", "essential")
 	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app).Build()
 
-	out, err := executeCmdWithClient(fc, "promote", "--domain", "payments", "--rollback", "--app", "myproduct")
-	if err != nil {
-		t.Fatalf("promote --rollback error: %v", err)
+	_, err := executeCmdWithClient(fc, "promote", "--domain", "payments", "--rollback", "--app", "myproduct")
+	if err == nil {
+		t.Fatal("expected unknown flag error for removed --rollback")
 	}
-	if !strings.Contains(out, "Rollback") {
-		t.Errorf("output should mention rollback:\n%s", out)
+	if !strings.Contains(err.Error(), "unknown flag") {
+		t.Fatalf("error should be unknown flag, got: %s", err.Error())
 	}
 }
 
-func TestCLI_Promote_RollbackAndSandboxMutuallyExclusive(t *testing.T) {
-	_, err := executeCmd("promote", "--domain", "payments", "--rollback", "--sandbox", "alice")
-	if err == nil {
-		t.Fatal("Expected error for rollback + sandbox")
+func TestCLI_Promote_StampsAuthenticatedRequester(t *testing.T) {
+	s := testScheme()
+	app := testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments"}}, "Ready", "essential")
+	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app).Build()
+
+	_, err := executeCmdWithClient(fc, "promote", "--domain", "payments", "--sandbox", "alice", "--app", "myproduct")
+	if err != nil {
+		t.Fatalf("promote error: %v", err)
 	}
-	if !strings.Contains(err.Error(), "mutually exclusive") {
-		t.Fatalf("Error should mention mutually exclusive, got: %s", err.Error())
+
+	prs := &choristerv1alpha1.ChoPromotionRequestList{}
+	if err := fc.List(context.Background(), prs); err != nil {
+		t.Fatalf("list promotion requests: %v", err)
+	}
+	if len(prs.Items) != 1 {
+		t.Fatalf("expected 1 promotion request, got %d", len(prs.Items))
+	}
+	if prs.Items[0].Spec.RequestedBy != testUsername {
+		t.Errorf("RequestedBy should be the authenticated user %q, got %q", testUsername, prs.Items[0].Spec.RequestedBy)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// approve — identity from authenticated caller, role from membership
+// ---------------------------------------------------------------------------
+
+func testPendingPR(name, requestedBy string) *choristerv1alpha1.ChoPromotionRequest {
+	return &choristerv1alpha1.ChoPromotionRequest{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: controlPlaneNamespace},
+		Spec: choristerv1alpha1.ChoPromotionRequestSpec{
+			Application: "myproduct",
+			Domain:      "payments",
+			Sandbox:     "alice",
+			RequestedBy: requestedBy,
+		},
+		Status: choristerv1alpha1.ChoPromotionRequestStatus{Phase: "Pending"},
+	}
+}
+
+func testApproverMembership(identity, role string) *choristerv1alpha1.ChoDomainMembership {
+	return &choristerv1alpha1.ChoDomainMembership{
+		ObjectMeta: metav1.ObjectMeta{Name: "m-" + identity, Namespace: controlPlaneNamespace},
+		Spec: choristerv1alpha1.ChoDomainMembershipSpec{
+			Application: "myproduct",
+			Domain:      "payments",
+			Identity:    identity,
+			Role:        role,
+		},
+	}
+}
+
+func TestCLI_Approve_UsesAuthenticatedIdentityAndMembershipRole(t *testing.T) {
+	s := testScheme()
+	pr := testPendingPR("pr-1", "someone-else@chorister.dev")
+	m := testApproverMembership(testUsername, "domain-admin")
+	fc := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(pr).WithObjects(pr, m).Build()
+
+	out, err := executeCmdWithClient(fc, "approve", "pr-1")
+	if err != nil {
+		t.Fatalf("approve error: %v", err)
+	}
+	if !strings.Contains(out, testUsername) || !strings.Contains(out, "domain-admin") {
+		t.Errorf("output should record identity and membership role:\n%s", out)
+	}
+
+	got := &choristerv1alpha1.ChoPromotionRequest{}
+	if err := fc.Get(context.Background(), types.NamespacedName{Name: "pr-1", Namespace: controlPlaneNamespace}, got); err != nil {
+		t.Fatalf("get pr: %v", err)
+	}
+	if len(got.Status.Approvals) != 1 || got.Status.Approvals[0].Approver != testUsername || got.Status.Approvals[0].Role != "domain-admin" {
+		t.Fatalf("unexpected approvals: %+v", got.Status.Approvals)
+	}
+}
+
+func TestCLI_Approve_RejectsWithoutMembership(t *testing.T) {
+	s := testScheme()
+	pr := testPendingPR("pr-1", "someone-else@chorister.dev")
+	fc := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(pr).WithObjects(pr).Build()
+
+	_, err := executeCmdWithClient(fc, "approve", "pr-1")
+	if err == nil {
+		t.Fatal("expected error when approver has no membership")
+	}
+	if !strings.Contains(err.Error(), "no active ChoDomainMembership") {
+		t.Fatalf("error should mention missing membership, got: %v", err)
+	}
+}
+
+func TestCLI_Approve_RejectsSelfApproval(t *testing.T) {
+	s := testScheme()
+	pr := testPendingPR("pr-1", testUsername)
+	m := testApproverMembership(testUsername, "org-admin")
+	fc := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(pr).WithObjects(pr, m).Build()
+
+	_, err := executeCmdWithClient(fc, "approve", "pr-1")
+	if err == nil {
+		t.Fatal("expected error for self-approval")
+	}
+	if !strings.Contains(err.Error(), "cannot approve their own") {
+		t.Fatalf("error should mention self-approval, got: %v", err)
+	}
+}
+
+func TestCLI_Approve_RejectsDuplicateApproval(t *testing.T) {
+	s := testScheme()
+	pr := testPendingPR("pr-1", "someone-else@chorister.dev")
+	pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{
+		{Approver: testUsername, Role: "domain-admin", ApprovedAt: metav1.Now()},
+	}
+	m := testApproverMembership(testUsername, "domain-admin")
+	fc := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(pr).WithObjects(pr, m).Build()
+
+	_, err := executeCmdWithClient(fc, "approve", "pr-1")
+	if err == nil {
+		t.Fatal("expected error for duplicate approval")
+	}
+	if !strings.Contains(err.Error(), "already approved") {
+		t.Fatalf("error should mention duplicate approval, got: %v", err)
 	}
 }
 

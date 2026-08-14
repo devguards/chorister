@@ -959,8 +959,10 @@ var _ = Describe("ChoApplication Controller", func() {
 			Expect(app.Status.EgressHealth).NotTo(BeNil())
 			Expect(app.Status.EgressHealth).To(HaveKey("api.stripe.com:443"))
 			Expect(app.Status.EgressHealth).To(HaveKey("logs.datadog.com:443"))
-			Expect(app.Status.EgressHealth["api.stripe.com:443"].Status).To(Equal("Healthy"))
-			Expect(app.Status.EgressHealth["api.stripe.com:443"].LastChecked).NotTo(BeNil())
+			// Health is Unknown until real flow data (Hubble) is wired in:
+			// the controller must not fabricate a Healthy measurement.
+			Expect(app.Status.EgressHealth["api.stripe.com:443"].Status).To(Equal("Unknown"))
+			Expect(app.Status.EgressHealth["api.stripe.com:443"].LastChecked).To(BeNil())
 		})
 
 		It("should set DomainHealthy condition to False when a pod is not ready (Gap 18/19 degraded path)", func() {

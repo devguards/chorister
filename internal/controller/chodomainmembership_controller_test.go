@@ -411,14 +411,15 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 
-			// The domain-level binding should use admin ClusterRole
+			// RBAC is additive: the production (domain) namespace must NOT
+			// carry a full-role binding — view-only is the only binding there,
+			// even for org-admin.
 			rb := &rbacv1.RoleBinding{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{
+			err = k8sClient.Get(ctx, types.NamespacedName{
 				Name: "membership-orgadmin-membership", Namespace: "rbac-admin-app-core",
-			}, rb)).To(Succeed())
-			Expect(rb.RoleRef.Name).To(Equal("admin"))
+			}, rb)
+			Expect(errors.IsNotFound(err)).To(BeTrue(), "full-role binding must not exist in the production namespace")
 
-			// But the prod binding is still view
 			prodRb := &rbacv1.RoleBinding{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
 				Name: "membership-orgadmin-membership-prod", Namespace: "rbac-admin-app-core",

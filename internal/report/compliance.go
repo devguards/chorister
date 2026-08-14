@@ -93,14 +93,13 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 		Framework:   "CIS Controls",
 		ControlID:   "CC-1",
 		Description: "Non-root container enforcement via Gatekeeper constraints",
-		Evidence:    "Gatekeeper operator status: " + gatekeeperStatus,
+		// Evidence states exactly what was verified: operator availability.
+		// "Deployed" (manifest applied, not observed available) does not pass.
+		Evidence: "Gatekeeper operator status: " + gatekeeperStatus + " (constraint templates not independently verified)",
 	}
-	switch gatekeeperStatus {
-	case "installed", "Ready":
+	if gatekeeperStatus == "Ready" {
 		check1.Status = "Pass"
-	case "Unknown":
-		check1.Status = "Fail"
-	default:
+	} else {
 		check1.Status = "Fail"
 	}
 	result.Checks = append(result.Checks, check1)
@@ -204,9 +203,11 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 			Framework:   "ISO 27001",
 			ControlID:   "A.12.4.1",
 			Description: "Runtime security monitoring via Tetragon",
-			Evidence:    "Tetragon operator status: " + tetragonStatus,
+			// "Deployed" (manifest applied, availability unobserved) is not
+			// evidence that runtime monitoring is functioning.
+			Evidence: "Tetragon operator status: " + tetragonStatus + " (tracing policies not independently verified)",
 		}
-		if tetragonStatus == "installed" || tetragonStatus == "Ready" {
+		if tetragonStatus == "Ready" {
 			check7.Status = "Pass"
 		} else {
 			check7.Status = "Fail"

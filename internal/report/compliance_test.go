@@ -59,7 +59,7 @@ func TestComplianceReport_Essential(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "chorister-cluster"},
 		Status: choristerv1alpha1.ChoClusterStatus{
 			CISBenchmark:   "Pass",
-			OperatorStatus: map[string]string{"gatekeeper": "installed"},
+			OperatorStatus: map[string]string{"gatekeeper": "Ready"},
 		},
 	}
 	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app, cluster).Build()
@@ -82,7 +82,7 @@ func TestComplianceReport_Essential(t *testing.T) {
 		if c.ControlID == "CC-1" {
 			foundCC1 = true
 			if c.Status != "Pass" {
-				t.Errorf("CC-1 should Pass when gatekeeper=installed, got %q", c.Status)
+				t.Errorf("CC-1 should Pass when gatekeeper=Ready, got %q", c.Status)
 			}
 		}
 	}
@@ -103,7 +103,7 @@ func TestComplianceReport_Regulated(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "chorister-cluster"},
 		Status: choristerv1alpha1.ChoClusterStatus{
 			CISBenchmark:   "Pass",
-			OperatorStatus: map[string]string{"gatekeeper": "installed", "tetragon": "installed"},
+			OperatorStatus: map[string]string{"gatekeeper": "Ready", "tetragon": "Ready"},
 		},
 	}
 	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app, cluster).Build()

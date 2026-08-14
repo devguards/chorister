@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	goerrors "errors"
 	"fmt"
 	"slices"
 	"time"
@@ -116,22 +117,13 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		required := app.Spec.Policy.Promotion.RequiredApprovers
 		allowedRoles := app.Spec.Policy.Promotion.AllowedRoles
 
-		// Count only approvals from allowed roles
-		validApprovals := 0
-		for _, approval := range pr.Status.Approvals {
-			if isRoleAllowed(approval.Role, allowedRoles) {
-				validApprovals++
-			}
-		}
+		validApprovals := countValidApprovals(pr, allowedRoles)
 
 		if validApprovals >= required {
 			if securityScanRequired(app) {
-				blocked, err := r.runPromotionSecurityScan(ctx, pr)
-				if err != nil {
-					return ctrl.Result{}, err
-				}
-				if blocked {
-					return ctrl.Result{}, nil
+				proceed, res, err := r.gatePromotionOnSecurityScan(ctx, pr)
+				if err != nil || !proceed {
+					return res, err
 				}
 			}
 
@@ -518,6 +510,25 @@ func isRoleAllowed(role string, allowed []string) bool {
 	return slices.Contains(allowed, role)
 }
 
+// countValidApprovals counts approvals from allowed roles. Each approver
+// counts at most once, and the requester can never approve their own request
+// (the webhook enforces the same rules at admission; this is defense in
+// depth for clusters running without webhooks).
+func countValidApprovals(pr *choristerv1alpha1.ChoPromotionRequest, allowedRoles []string) int {
+	count := 0
+	seen := map[string]bool{}
+	for _, approval := range pr.Status.Approvals {
+		if seen[approval.Approver] || approval.Approver == pr.Spec.RequestedBy {
+			continue
+		}
+		seen[approval.Approver] = true
+		if isRoleAllowed(approval.Role, allowedRoles) {
+			count++
+		}
+	}
+	return count
+}
+
 func (r *ChoPromotionRequestReconciler) getScanner() scanning.Scanner {
 	if r.Scanner != nil {
 		return r.Scanner
@@ -530,6 +541,35 @@ func securityScanRequired(app *choristerv1alpha1.ChoApplication) bool {
 		return true
 	}
 	return app.Spec.Policy.Compliance == "standard" || app.Spec.Policy.Compliance == "regulated"
+}
+
+// gatePromotionOnSecurityScan runs the required pre-promotion scan and maps
+// the outcome to reconcile flow: proceed=true means the scan passed. A
+// missing scanner backend fails closed — the promotion stays Pending with an
+// explicit SecurityScanReady=False condition and retries — instead of
+// surfacing an opaque reconcile error.
+func (r *ChoPromotionRequestReconciler) gatePromotionOnSecurityScan(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (bool, ctrl.Result, error) {
+	log := logf.FromContext(ctx)
+
+	blocked, err := r.runPromotionSecurityScan(ctx, pr)
+	if err != nil {
+		if goerrors.Is(err, scanning.ErrScannerUnavailable) {
+			setCondition(&pr.Status.Conditions, metav1.Condition{
+				Type:               "SecurityScanReady",
+				Status:             metav1.ConditionFalse,
+				Reason:             "ScannerUnavailable",
+				Message:            fmt.Sprintf("Promotion is blocked until scanning is available: %v", err),
+				ObservedGeneration: pr.Generation,
+			})
+			if updErr := r.Status().Update(ctx, pr); updErr != nil {
+				return false, ctrl.Result{}, updErr
+			}
+			log.Error(err, "Security scan required but scanner backend unavailable; promotion blocked", "name", pr.Name)
+			return false, ctrl.Result{RequeueAfter: 5 * time.Minute}, nil
+		}
+		return false, ctrl.Result{}, err
+	}
+	return !blocked, ctrl.Result{}, nil
 }
 
 func (r *ChoPromotionRequestReconciler) runPromotionSecurityScan(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (bool, error) {

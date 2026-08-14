@@ -114,8 +114,11 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	// Phase 12.1: Reconcile operators
+	operatorsReady := true
 	if cluster.Spec.Operators != nil {
-		if err := r.reconcileOperators(ctx, cluster); err != nil {
+		var err error
+		operatorsReady, err = r.reconcileOperators(ctx, cluster)
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -165,6 +168,12 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	log.Info("Reconciliation completed", "cluster", cluster.Name)
+
+	// Components whose availability has not been observed yet keep the
+	// cluster requeueing until statuses converge to their real state.
+	if !operatorsReady || !cluster.Status.ObservabilityReady {
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -251,26 +260,38 @@ func operatorDefs(ops *choristerv1alpha1.OperatorVersions) []operatorDef {
 	return defs
 }
 
-func (r *ChoClusterReconciler) reconcileOperators(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
+// reconcileOperators ensures operator Deployments exist and reports per-operator
+// status honestly: "Deployed" means the manifest was applied, "Ready" means the
+// Deployment's Available condition was actually observed true. It returns
+// whether every operator is Ready so the caller can requeue until convergence.
+func (r *ChoClusterReconciler) reconcileOperators(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) (bool, error) {
 	log := logf.FromContext(ctx)
 
+	allReady := true
 	for _, def := range operatorDefs(cluster.Spec.Operators) {
 		if err := r.ensureClusterNamespace(ctx, def.namespace, map[string]string{
 			clusterLabelManagedBy: "chocluster",
 			clusterLabelComponent: "operator-" + def.name,
 		}); err != nil {
-			return err
+			return false, err
 		}
 
-		if err := r.ensureOperatorDeployment(ctx, def); err != nil {
-			return err
+		ready, err := r.ensureOperatorDeployment(ctx, def)
+		if err != nil {
+			return false, err
 		}
 
-		cluster.Status.OperatorStatus[def.name] = "Installed"
-		log.Info("Operator reconciled", "operator", def.name)
+		status := "Deployed"
+		if ready {
+			status = "Ready"
+		} else {
+			allReady = false
+		}
+		cluster.Status.OperatorStatus[def.name] = status
+		log.Info("Operator reconciled", "operator", def.name, "status", status)
 	}
 
-	return nil
+	return allReady, nil
 }
 
 // defaultCloudProviderImages maps provider to default controller image.
@@ -307,7 +328,7 @@ func (r *ChoClusterReconciler) reconcileCloudProvider(ctx context.Context, clust
 		namespace: nsName,
 		image:     image,
 	}
-	if err := r.ensureOperatorDeployment(ctx, def); err != nil {
+	if _, err := r.ensureOperatorDeployment(ctx, def); err != nil {
 		return err
 	}
 
@@ -316,12 +337,29 @@ func (r *ChoClusterReconciler) reconcileCloudProvider(ctx context.Context, clust
 	return nil
 }
 
-func (r *ChoClusterReconciler) ensureOperatorDeployment(ctx context.Context, def operatorDef) error {
+// deploymentAvailable reports whether the Deployment has an Available
+// condition observed true. Status claims must reflect verified state, never
+// just the fact that a manifest was applied.
+func deploymentAvailable(d *appsv1.Deployment) bool {
+	for _, c := range d.Status.Conditions {
+		if c.Type == appsv1.DeploymentAvailable && c.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
+}
+
+// ensureOperatorDeployment ensures the operator Deployment exists and returns
+// whether it is actually available.
+func (r *ChoClusterReconciler) ensureOperatorDeployment(ctx context.Context, def operatorDef) (bool, error) {
 	deployName := def.name + "-operator"
 	replicas := int32(1)
 
 	deploy := &appsv1.Deployment{}
 	err := r.Get(ctx, types.NamespacedName{Name: deployName, Namespace: def.namespace}, deploy)
+	if err == nil {
+		return deploymentAvailable(deploy), nil
+	}
 	if errors.IsNotFound(err) {
 		deploy = &appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{
@@ -359,9 +397,10 @@ func (r *ChoClusterReconciler) ensureOperatorDeployment(ctx context.Context, def
 				},
 			},
 		}
-		return r.Create(ctx, deploy)
+		// Freshly created — availability has not been observed yet.
+		return false, r.Create(ctx, deploy)
 	}
-	return err
+	return false, err
 }
 
 // ---------------------------------------------------------------------------
@@ -473,6 +512,7 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		{"grafana", "grafana/grafana:" + versions.Grafana, 3000, nil, nil},
 	}
 
+	allAvailable := true
 	for _, comp := range components {
 		if err := r.ensureComponentDeployment(ctx, monNs, comp.name, comp.image, comp.port, comp.args, comp.env); err != nil {
 			return err
@@ -480,9 +520,16 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		if err := r.ensureComponentService(ctx, monNs, comp.name, comp.port); err != nil {
 			return err
 		}
+
+		d := &appsv1.Deployment{}
+		if err := r.Get(ctx, types.NamespacedName{Name: comp.name, Namespace: monNs}, d); err != nil || !deploymentAvailable(d) {
+			allAvailable = false
+		}
 	}
 
-	cluster.Status.ObservabilityReady = true
+	// ObservabilityReady means the LGTM components were observed available —
+	// not merely that their manifests were applied.
+	cluster.Status.ObservabilityReady = allAvailable
 	return nil
 }
 

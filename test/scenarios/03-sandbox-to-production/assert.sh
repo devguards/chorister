@@ -124,9 +124,12 @@ assert_approve_promotes() {
     return
   fi
 
-  # Approve via chorister CLI (now implemented)
+  # Approve via chorister CLI. The requester cannot approve their own
+  # request, so approval happens as a second (impersonated) identity that
+  # holds an org-admin membership.
+  cho_grant_approver "$APP_NAME" "$DOMAIN" >/dev/null 2>&1 || true
   local output rc=0
-  output="$(cho approve "$PR_NAME" --role org-admin 2>&1)" || rc=$?
+  output="$(cho_approve "$PR_NAME" 2>&1)" || rc=$?
   assert_exit_ok "$rc" "chorister approve exits 0"
   assert_contains "$output" "Approval recorded" "approve output confirms approval"
 
@@ -153,27 +156,20 @@ assert_approve_promotes() {
   _assert_fail "echo-api Deployment promoted to production namespace" "not found in ${PROD_NS}"
 }
 
-# ── 03-assert-rollback ────────────────────────────────────────────────────────
+# ── 03-assert-rollback-flag-removed ──────────────────────────────────────────
+# promote --rollback was removed: no controller implementation exists, so the
+# flag silently created a request that promoted nothing. Until rollback is
+# actually implemented, the CLI must reject the flag.
 
 assert_rollback() {
   local output rc=0
   output="$(cho promote --domain "$DOMAIN" --rollback --app "$APP_NAME" 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "chorister promote --rollback exits 0"
-  assert_contains "$output" "Rollback" "promote --rollback output mentions Rollback"
-
-  # Assert rollback ChoPromotionRequest is created
-  local elapsed=0
-  while [[ "$elapsed" -lt 30 ]]; do
-    local rb_count
-    rb_count=$(kctl get chopromotionrequest -n default --no-headers 2>/dev/null \
-      | grep -c "rollback" || echo "0")
-    if [[ "$rb_count" -gt 0 ]]; then
-      _assert_pass "Rollback ChoPromotionRequest created"
-      return
-    fi
-    sleep 2; elapsed=$((elapsed + 2))
-  done
-  _assert_fail "Rollback ChoPromotionRequest created" "none found after 30s"
+  if [[ "$rc" -ne 0 ]]; then
+    _assert_pass "promote --rollback is rejected (unimplemented feature removed)"
+  else
+    _assert_fail "promote --rollback is rejected (unimplemented feature removed)" \
+      "command exited 0 — rollback should not be accepted until implemented"
+  fi
 }
 
 # ── Cleanup ───────────────────────────────────────────────────────────────────

@@ -185,7 +185,7 @@ These are the most-used commands for day-to-day development.
   - **Test (report):** DomainStatusReport includes production health + sandbox table
   - **Test (CLI):** `executeCmd("status", "--app", "myproduct")` → shows all domains with health. `executeCmd("status", "payments", "--app", "myproduct")` → shows domain detail + sandboxes.
 
-- [ ] **CLI-3.2 — `logs` command** *(stub: `logs.go` not created; streaming path prints "not yet implemented")*
+- [x] **CLI-3.2 — `logs` command**
   - `internal/query/logs.go`:
     - `(q *Querier) ResolvePodsByComponent(ctx, namespace, component string) ([]corev1.Pod, error)` — finds pods by chorister labels
     - `StreamLogs(ctx, clientset kubernetes.Interface, namespace, podName, container string, follow bool, tail int64, writer io.Writer) error`
@@ -241,15 +241,14 @@ These are the most-used commands for day-to-day development.
   - **Test (query):** fake client with 5 PromotionRequests → filter by status=Pending returns 2
   - **Test (CLI):** `executeCmd("requests", "--status", "pending")` → shows only pending requests
 
-- [x] **CLI-4.2 — `promote --rollback` flag**
+- [ ] **CLI-4.2 — `promote --rollback` flag** *(removed: no controller rollback implementation exists; the CLI rejects the flag. Re-add only together with a real reconciler path.)*
   - Enhance existing `promote` command with `--rollback` flag
   - `--rollback` creates a ChoPromotionRequest with `.spec.rollback = true` — controller rolls production back to previous compiled state
   - Requires `--domain` (and implicitly the current production state to roll back from)
   - Does NOT require `--sandbox` (rollback is from production's own history)
-  - **Test (CLI):** `executeCmd("promote", "--domain", "payments", "--rollback")` → creates rollback PromotionRequest
-  - **Test (CLI):** `executeCmd("promote", "--domain", "payments", "--rollback", "--sandbox", "alice")` → error (rollback and sandbox are mutually exclusive)
+  - **Test (CLI):** `executeCmd("promote", "--domain", "payments", "--rollback")` → rejected (unknown flag)
 
-- [ ] **CLI-4.3 — Enhanced `diff` with `--output` format** *(stub: diff command prints "not yet implemented — awaiting compilation integration")*
+- [x] **CLI-4.3 — Enhanced `diff` with `--output` format**
   - Add `--output table|json|yaml` to existing diff command (uses CLI-0.3 framework)
   - JSON output: structured diff object with added/removed/changed arrays
   - Table output (default): colored human-readable diff
@@ -279,7 +278,7 @@ These are the most-used commands for day-to-day development.
   - **Test (query):** fake ChoVulnerabilityReport with 5 findings → returns all
   - **Test (CLI):** output table shows per-finding detail
 
-- [ ] **CLI-5.3 — `admin scan`** *(stub: prints fake success message, no actual K8s mutations)*
+- [x] **CLI-5.3 — `admin scan`** — patches the scan CronJob with a `kubectl.kubernetes.io/trigger-at` annotation
   - CLI: `admin scan [--domain <domain>] [--app <app>]`
   - Triggers on-demand vulnerability scan by creating/updating CronJob with `kubectl.kubernetes.io/trigger-at` annotation
   - Without `--domain`: scans all domains in the app
@@ -428,7 +427,7 @@ These are the most-used commands for day-to-day development.
   - **Test (query):** fake watcher that never fires → WaitForCondition returns timeout error
   - **Test (CLI):** `executeCmd("wait", "--for", "Ready", "--type", "sandbox", "--name", "alice", "--timeout", "1s")` → returns expected exit
 
-- [ ] **CLI-10.2 — `admin export-config`** *(partial: exports ChoApplication YAML; membership export skipped with TODO)*
+- [x] **CLI-10.2 — `admin export-config`** — exports ChoApplication and active ChoDomainMembership YAML
   - CLI: `admin export-config --app <app> [--output-dir ./backup]`
   - Exports all ChoApplication + domain configs as chorister CRD YAML (not compiled output — the input CRDs)
   - Use case: backup, migration, disaster recovery

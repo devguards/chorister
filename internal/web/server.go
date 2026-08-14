@@ -23,6 +23,7 @@ import (
 	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/web/pages"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -144,26 +145,29 @@ func (s *Server) handlePromotions(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePromotionApprove(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "invalid form", http.StatusBadRequest)
-		return
-	}
-	approver := r.FormValue("approver")
-	role := r.FormValue("role")
-	if approver == "" {
-		approver = s.defaultUser
-	}
-	if role == "" {
-		role = "org-admin"
-	}
+
+	// Identity comes from the credential the server was started with —
+	// never from the form, which any page visitor could set.
+	approver := s.defaultUser
 
 	pr := &choristerv1alpha1.ChoPromotionRequest{}
 	if err := s.client.Get(r.Context(), types.NamespacedName{Name: name, Namespace: controlPlaneNamespace}, pr); err != nil {
 		http.Error(w, fmt.Sprintf("promotion request not found: %v", err), http.StatusNotFound)
 		return
 	}
-	if pr.Status.Phase != "" && pr.Status.Phase != "Pending" {
-		http.Error(w, fmt.Sprintf("promotion request is in phase %q (must be Pending)", pr.Status.Phase), http.StatusConflict)
+	if err := approval.CanApprove(pr, approver); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+
+	roles, err := approval.MembershipRoles(r.Context(), s.client, controlPlaneNamespace, pr.Spec.Application, pr.Spec.Domain, approver, time.Now())
+	if err != nil {
+		http.Error(w, fmt.Sprintf("resolve approver memberships: %v", err), http.StatusInternalServerError)
+		return
+	}
+	role := approval.PickRole(roles)
+	if role == "" {
+		http.Error(w, fmt.Sprintf("%q has no active ChoDomainMembership for application %q domain %q", approver, pr.Spec.Application, pr.Spec.Domain), http.StatusForbidden)
 		return
 	}
 

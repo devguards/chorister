@@ -242,7 +242,7 @@ The controller supports structured audit logging to [Loki](https://grafana.com/o
 
 | Flag | Default | Description |
 |---|---|---|
-| `--audit-sink` | `noop` | Audit sink: `noop` (discard), `loki` (push to Loki), or `auto` (detect from ChoCluster) |
+| `--audit-sink` | `auto` | Audit sink: `auto` (detect from ChoCluster), `loki` (push to Loki), or `noop` (discard — development only) |
 | `--loki-url` | `$LOKI_URL` | Loki base URL (required when `--audit-sink=loki`) |
 
 ### Auto-detection
@@ -269,6 +269,7 @@ manager --audit-sink=auto
 
 - [Architecture Decisions](ARCHITECTURE_DECISIONS.md) — canonical command surface, safety model, target architecture, CRD schemas, component stack
 - [Security & Compliance Framework Mapping](SECURITY_COMPLIANCE.md) — canonical compliance profile mappings across CIS Controls, SOC 2, ISO 27001, and CIS K8s Benchmark
+- [Implementation Status](STATUS.md) — the living, honest state of the implementation: what works end-to-end, known gaps, and open product decisions
 
 ---
 

@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	goerrors "errors"
 	"fmt"
 	"strings"
 	"time"
@@ -319,8 +320,29 @@ func (r *ChoApplicationReconciler) ensurePeriodicVulnerabilityScanning(ctx conte
 	images := uniqueImagesFromComputes(computeList.Items)
 	result, err := r.getScanner().ScanImages(ctx, images)
 	if err != nil {
+		// A missing scanner backend must not wedge the whole application
+		// reconcile: record the degradation honestly and continue. Promotion
+		// gating (which fails closed) is enforced separately in the
+		// ChoPromotionRequest reconciler.
+		if goerrors.Is(err, scanning.ErrScannerUnavailable) {
+			setCondition(&app.Status.Conditions, metav1.Condition{
+				Type:               "VulnerabilityScanningReady",
+				Status:             metav1.ConditionFalse,
+				Reason:             "ScannerUnavailable",
+				Message:            fmt.Sprintf("Continuous vulnerability scanning is not running: %v", err),
+				ObservedGeneration: app.Generation,
+			})
+			return nil
+		}
 		return err
 	}
+	setCondition(&app.Status.Conditions, metav1.Condition{
+		Type:               "VulnerabilityScanningReady",
+		Status:             metav1.ConditionTrue,
+		Reason:             "ScanCompleted",
+		Message:            fmt.Sprintf("Scanned %d images with %s", len(images), result.Scanner),
+		ObservedGeneration: app.Generation,
+	})
 
 	reportName := fmt.Sprintf("%s-%s-vulnerability-report", app.Name, domain.Name)
 	report := &choristerv1alpha1.ChoVulnerabilityReport{}
@@ -1069,14 +1091,15 @@ func IsDomainIsolated(app *choristerv1alpha1.ChoApplication, domainName string) 
 	return app.Annotations[fmt.Sprintf("chorister.dev/isolate-%s", domainName)] == "true"
 }
 
-// updateEgressHealthStatus initialises or refreshes the per-FQDN egress health map.
-// Until Hubble integration is wired, each declared egress target is marked Healthy
-// so operators can see the full configured allowlist and verify it at runtime.
+// updateEgressHealthStatus initialises the per-FQDN egress health map so
+// operators can see the full configured allowlist. Runtime verification
+// (Hubble flow data) is not wired yet, so entries are recorded as Unknown
+// with no lastChecked or errorRate — the controller must never report a
+// measurement it did not take.
 func (r *ChoApplicationReconciler) updateEgressHealthStatus(app *choristerv1alpha1.ChoApplication) {
 	if app.Spec.Policy.Network == nil || app.Spec.Policy.Network.Egress == nil {
 		return
 	}
-	now := metav1.Now()
 	if app.Status.EgressHealth == nil {
 		app.Status.EgressHealth = make(map[string]choristerv1alpha1.EgressHealthStatus, len(app.Spec.Policy.Network.Egress.Allowlist))
 	}
@@ -1084,9 +1107,7 @@ func (r *ChoApplicationReconciler) updateEgressHealthStatus(app *choristerv1alph
 		key := fmt.Sprintf("%s:%d", target.Host, target.Port)
 		if _, exists := app.Status.EgressHealth[key]; !exists {
 			app.Status.EgressHealth[key] = choristerv1alpha1.EgressHealthStatus{
-				Status:      "Healthy",
-				LastChecked: &now,
-				ErrorRate:   "0%",
+				Status: "Unknown",
 			}
 		}
 	}

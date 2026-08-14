@@ -22,12 +22,18 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o manager cmd/main.go
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o chorister ./cmd/chorister
 
+# Trivy is required at runtime: the controller shells out to it for
+# vulnerability scanning (promotion gates and continuous scans). Without it,
+# scanning degrades and compliance: standard/regulated promotions stay blocked.
+FROM aquasec/trivy:0.58.2 AS trivy
+
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
 FROM gcr.io/distroless/static:nonroot
 WORKDIR /
 COPY --from=builder /workspace/manager .
 COPY --from=builder /workspace/chorister .
+COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
 USER 65532:65532
 
 ENTRYPOINT ["/manager"]

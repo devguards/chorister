@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/loader"
 	"github.com/chorister-dev/chorister/internal/query"
@@ -753,6 +754,24 @@ func newApplyCmd() *cobra.Command {
 				updated += u2
 			}
 
+			// Record activity on the sandbox so idle-based auto-destroy
+			// measures real inactivity, not time since creation. Best-effort:
+			// a failed stamp must not fail the apply.
+			sbList := &choristerv1alpha1.ChoSandboxList{}
+			if listErr := c.List(cmd.Context(), sbList, client.InNamespace(controlPlaneNamespace)); listErr == nil {
+				for i := range sbList.Items {
+					sb := &sbList.Items[i]
+					if sb.Spec.Application == appName && sb.Spec.Domain == domain && sb.Spec.Name == sandbox {
+						now := metav1.Now()
+						sb.Status.LastApplyTime = &now
+						if updErr := c.Status().Update(cmd.Context(), sb); updErr != nil {
+							fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to record sandbox activity time: %v\n", updErr)
+						}
+						break
+					}
+				}
+			}
+
 			fmt.Fprintf(cmd.OutOrStdout(), "Applied %d resources to sandbox %s (created: %d, updated: %d)\n",
 				res.Total(), ns, created, updated)
 			return nil
@@ -1259,28 +1278,19 @@ func newPromoteCmd() *cobra.Command {
 		Use:   "promote",
 		Short: "Create a ChoPromotionRequest to promote sandbox to production",
 		Long: `Creates a ChoPromotionRequest that moves a sandbox's compiled resources into production.
-The controller handles approval gating (if configured) and security scan requirements.
-
-Use --rollback to revert production to its previous compiled state. Rollback and --sandbox are mutually exclusive.`,
+The controller handles approval gating (if configured) and security scan requirements.`,
 		Example: `  chorister promote --domain payments --sandbox alice
-  chorister promote --domain payments --rollback
   chorister promote --domain payments --sandbox alice --app myproduct`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			domain, _ := cmd.Flags().GetString("domain")
 			sandbox, _ := cmd.Flags().GetString("sandbox")
-			rollback, _ := cmd.Flags().GetBool("rollback")
 			app, _ := cmd.Flags().GetString("app")
 
 			if domain == "" {
 				return fmt.Errorf("--domain is required")
 			}
-
-			if rollback && sandbox != "" {
-				return fmt.Errorf("--rollback and --sandbox are mutually exclusive: rollback reverts production from its own history")
-			}
-
-			if !rollback && sandbox == "" {
-				return fmt.Errorf("--sandbox is required (or use --rollback to revert production)")
+			if sandbox == "" {
+				return fmt.Errorf("--sandbox is required")
 			}
 
 			c, err := getClient(cmd)
@@ -1312,6 +1322,11 @@ Use --rollback to revert production to its previous compiled state. Rollback and
 				return fmt.Errorf("domain %s is isolated — promotions are blocked during isolation", domain)
 			}
 
+			requestedBy, err := currentUsername(cmd)
+			if err != nil {
+				return fmt.Errorf("resolving caller identity: %w", err)
+			}
+
 			pr := &choristerv1alpha1.ChoPromotionRequest{
 				ObjectMeta: metav1.ObjectMeta{
 					GenerateName: fmt.Sprintf("%s-%s-", app, domain),
@@ -1321,31 +1336,21 @@ Use --rollback to revert production to its previous compiled state. Rollback and
 					Application: app,
 					Domain:      domain,
 					Sandbox:     sandbox,
-					RequestedBy: "cli-user",
+					RequestedBy: requestedBy,
 				},
-			}
-
-			if rollback {
-				pr.GenerateName = fmt.Sprintf("%s-%s-rollback-", app, domain)
-				// Sandbox is empty for rollback requests; controller interprets this as rollback
 			}
 
 			if err := c.Create(cmd.Context(), pr); err != nil {
 				return fmt.Errorf("create ChoPromotionRequest: %w", err)
 			}
 
-			if rollback {
-				fmt.Fprintf(cmd.OutOrStdout(), "Rollback ChoPromotionRequest created for domain %s\n", domain)
-			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "ChoPromotionRequest created: domain=%s sandbox=%s\n", domain, sandbox)
-			}
+			fmt.Fprintf(cmd.OutOrStdout(), "ChoPromotionRequest created: domain=%s sandbox=%s\n", domain, sandbox)
 			return nil
 		},
 	}
 	cmd.Flags().StringP("domain", "d", "", "Target domain")
 	cmd.Flags().StringP("sandbox", "s", "", "Source sandbox name")
 	cmd.Flags().String("app", "", "Application name")
-	cmd.Flags().Bool("rollback", false, "Roll back production to previous state")
 	return cmd
 }
 
@@ -1360,16 +1365,7 @@ func newApproveCmd() *cobra.Command {
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			approver, _ := cmd.Flags().GetString("approver")
-			role, _ := cmd.Flags().GetString("role")
 			namespace, _ := cmd.Flags().GetString("namespace")
-
-			if approver == "" {
-				approver = "cli-user"
-			}
-			if role == "" {
-				role = "org-admin"
-			}
 			if namespace == "" {
 				namespace = controlPlaneNamespace
 			}
@@ -1379,13 +1375,27 @@ func newApproveCmd() *cobra.Command {
 				return err
 			}
 
+			approver, err := currentUsername(cmd)
+			if err != nil {
+				return fmt.Errorf("resolving caller identity: %w", err)
+			}
+
 			pr := &choristerv1alpha1.ChoPromotionRequest{}
 			if err := c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, pr); err != nil {
 				return fmt.Errorf("get ChoPromotionRequest %q: %w", name, err)
 			}
 
-			if pr.Status.Phase != "" && pr.Status.Phase != "Pending" {
-				return fmt.Errorf("promotion request %q is in phase %q, not Pending — cannot approve", name, pr.Status.Phase)
+			if err := approval.CanApprove(pr, approver); err != nil {
+				return err
+			}
+
+			roles, err := approval.MembershipRoles(cmd.Context(), c, namespace, pr.Spec.Application, pr.Spec.Domain, approver, time.Now())
+			if err != nil {
+				return err
+			}
+			role := approval.PickRole(roles)
+			if role == "" {
+				return fmt.Errorf("%q has no active ChoDomainMembership for application %q domain %q — approval rights come from memberships, not flags", approver, pr.Spec.Application, pr.Spec.Domain)
 			}
 
 			pr.Status.Approvals = append(pr.Status.Approvals, choristerv1alpha1.PromotionApproval{
@@ -1402,8 +1412,6 @@ func newApproveCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().String("approver", "", "Approver identity (defaults to cli-user)")
-	cmd.Flags().String("role", "", "Approver role (defaults to org-admin)")
 	cmd.Flags().String("namespace", "", "Namespace of the promotion request (defaults to cho-system)")
 	return cmd
 }
@@ -2419,8 +2427,8 @@ func newAdminComplianceStatusCmd() *cobra.Command {
 func newAdminIsolateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "isolate",
-		Short:   "Isolate a domain (tighten NetworkPolicy, freeze promotions)",
-		Long:    `Sets the chorister.dev/isolate-<domain>=true annotation on the ChoApplication. The controller responds by tightening network policies and blocking new promotion requests for the domain. Use during incident response.`,
+		Short:   "Isolate a domain (freeze promotions)",
+		Long:    `Sets the chorister.dev/isolate-<domain>=true annotation on the ChoApplication. The controller blocks new promotion requests for the domain while isolated. Network-policy tightening during isolation is not implemented yet. Use during incident response.`,
 		Example: `  chorister admin isolate --domain payments --app myproduct`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			domainName, _ := cmd.Flags().GetString("domain")
@@ -2454,7 +2462,7 @@ func newAdminIsolateCmd() *cobra.Command {
 			}
 
 			fmt.Fprintf(cmd.OutOrStdout(), "Domain %s in application %s is now isolated.\n", domainName, app)
-			fmt.Fprintf(cmd.OutOrStdout(), "Annotation %s=true set. The controller will tighten network policies and block promotions.\n", annotationKey)
+			fmt.Fprintf(cmd.OutOrStdout(), "Annotation %s=true set. New promotion requests for this domain are blocked. (Network-policy tightening during isolation is not implemented yet.)\n", annotationKey)
 			return nil
 		},
 	}

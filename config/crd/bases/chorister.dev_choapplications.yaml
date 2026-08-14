@@ -449,8 +449,9 @@ spec:
                       format: date-time
                       type: string
                     status:
-                      description: status is the health state (Healthy, Degraded,
-                        Unreachable).
+                      description: |-
+                        status is the health state (Unknown, Healthy, Degraded, Unreachable).
+                        Unknown means no runtime measurement has been taken yet.
                       type: string
                   required:
                   - status

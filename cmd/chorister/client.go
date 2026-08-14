@@ -21,6 +21,8 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/spf13/cobra"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -32,6 +34,7 @@ type contextKey string
 const (
 	clientContextKey        contextKey = "chorister-client"
 	kubeClientsetContextKey contextKey = "chorister-kube-clientset"
+	usernameContextKey      contextKey = "chorister-username"
 )
 
 // getClient retrieves the controller-runtime client from command context,
@@ -105,4 +108,30 @@ func getKubeClientset(cmd *cobra.Command) (kubernetes.Interface, error) {
 		return nil, fmt.Errorf("create Kubernetes clientset: %w", err)
 	}
 	return cs, nil
+}
+
+// currentUsername resolves the identity of the authenticated caller via the
+// SelfSubjectReview API. Identity is never taken from user-supplied flags:
+// approvals and promotion requests must be attributable to the credential
+// that made them.
+// In tests, a fixed username may be injected via the command context.
+func currentUsername(cmd *cobra.Command) (string, error) {
+	if u, ok := cmd.Context().Value(usernameContextKey).(string); ok && u != "" {
+		return u, nil
+	}
+
+	cs, err := getKubeClientset(cmd)
+	if err != nil {
+		return "", err
+	}
+
+	review, err := cs.AuthenticationV1().SelfSubjectReviews().Create(
+		cmd.Context(), &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+	if err != nil {
+		return "", fmt.Errorf("resolve caller identity (SelfSubjectReview): %w", err)
+	}
+	if review.Status.UserInfo.Username == "" {
+		return "", fmt.Errorf("cluster returned an empty identity for the current credentials")
+	}
+	return review.Status.UserInfo.Username, nil
 }

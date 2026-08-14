@@ -195,8 +195,9 @@ assert_promotion_to_production_cluster() {
   fi
   _assert_pass "ChoPromotionRequest created"
 
-  # Approve.
-  output="$(cho approve "$PR_NAME" --role org-admin 2>&1)" || true
+  # Approve as a second identity — the requester cannot self-approve.
+  cho_grant_approver "$APP_NAME" "$DOMAIN" >/dev/null 2>&1 || true
+  output="$(cho_approve "$PR_NAME" 2>&1)" || true
 
   # Wait for completion.
   wait_for_condition "default" "chopromotionrequest" "$PR_NAME" \

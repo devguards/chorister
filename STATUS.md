@@ -1,0 +1,125 @@
+# Implementation Status
+
+> Last updated: **2026-08-14**. This is the single living status document. It
+> replaces `GAP_ANALYSIS_REPORT.md` and `ACTION_PLAN.md`, both of which went
+> stale within days of being written. Rule for this file: **every claim below
+> must be verifiable in the code at the commit that last touched this file.**
+> When behavior changes, update this file in the same commit.
+
+## What works end-to-end
+
+Given a cluster with the chorister CRDs installed, the controller running, and
+the component stack (Cilium, StackGres, Gateway API) pre-installed by other
+means:
+
+- **ChoApplication** → per-domain namespaces with PSA labels, default-deny
+  NetworkPolicy, allow-policies compiled from the `consumes`/`supplies`
+  dependency graph (with cycle detection), ResourceQuota/LimitRange, Cilium L7
+  policy, Tetragon TracingPolicy, cert-manager Certificates, WireGuard
+  encryption policy.
+- **ChoDatabase** → StackGres `SGCluster` + instance profile, crypto-rand
+  credential Secret, encrypted StorageClass selection, final `SGBackup` on
+  deletion (blocks until complete).
+- **ChoCompute / ChoQueue / ChoCache / ChoStorage** → Deployments/Services/
+  HPA/PDB, NATS and Dragonfly StatefulSets, PVC + kro object-storage claims.
+- **Sandbox → promotion flow** → `apply` targets sandboxes only (no prod
+  path exists in the CLI), `ChoPromotionRequest` approval state machine,
+  resource copy to production, orphan archival with a 30-day retention floor.
+- **Approval integrity** (2026-08 hardening):
+  - CLI `approve` derives the approver from the authenticated caller
+    (SelfSubjectReview) and the role from the caller's own active
+    `ChoDomainMembership`. The `--approver`/`--role` flags are gone.
+  - The requester can never approve their own request; each identity counts
+    at most once (enforced in CLI, web, controller counting, and webhook).
+  - The ChoPromotionRequest validating webhook intercepts **status**
+    subresource writes: appended approvals must name the authenticated
+    admission user, must be backed by a live membership holding the claimed
+    role, and existing approvals are append-only.
+- **Production RBAC lockdown**: memberships bind the member's role only in
+  sandbox namespaces they own; the production (domain) namespace gets a
+  view-only binding for every role including org-admin. Legacy full-role
+  bindings in production are actively removed.
+- **Validation**: 15 validators + 12 fail-closed validating webhooks
+  (wildcard egress rejected, unauthenticated internet routes rejected,
+  compliance escalation rules, dependency cycles, retention floor).
+- **CLI**: ~70 commands including a real OIDC device-code `login`, and
+  `serve`, which hosts the local web dashboard (`internal/web`).
+- **Audit**: synchronous Loki sink, fail-closed (reconciliation blocked when
+  the audit write fails), `--audit-sink=auto` default.
+
+## Honest-status rules now enforced
+
+Status fields only claim what the controller verified:
+
+- `ChoCluster.status.operatorStatus` is `"Deployed"` (manifest applied) or
+  `"Ready"` (Deployment observed Available) — never `"Installed"` on the
+  basis of a created manifest. Same for `observabilityReady`.
+- Egress health is `"Unknown"` until real flow data (Hubble) is wired —
+  no fabricated `Healthy / 0%`.
+- FinOps reports say **"not estimated"** for production cost instead of a
+  fabricated flat rate; totals are labeled "(sandboxes only)".
+- Compliance report evidence states what was checked (operator availability)
+  and does not pass on unverified deployments.
+
+## Known gaps (deliberate, tracked)
+
+1. **No DSL.** The README's HCL example is illustrative. The implemented
+   input is plain multi-document CRD YAML via `internal/loader` (6 component
+   kinds; `ChoApplication` is created via `admin app create`). **Open product
+   decision:** commit to raw CRD YAML, build the YAML/CUE front-end, or make
+   the web UI the authoring surface. Owner decision required.
+2. **Stack bootstrap is not production-grade.** `ChoCluster` deploys operator
+   Deployments without their CRDs, RBAC, or webhooks — they will not become
+   Ready as deployed. Cilium is not installed at all (scenario/e2e scripts
+   install it via Helm). Real bootstrap needs per-operator install manifests
+   (or Helm/OLM delegation). Status now reports this honestly ("Deployed",
+   not "Ready").
+3. **No OPA constraints.** Gatekeeper is deployed (inert) but no
+   ConstraintTemplates/Constraints are created. The compliance report no
+   longer passes CC-1 on this basis.
+4. **Rollback does not exist.** `promote --rollback` was removed from the
+   CLI. Re-add only together with a real controller implementation.
+5. **Multi-cluster degrades silently.** `ClientForRole` falls back to the
+   local client when no remote is registered; remote sandboxes get only
+   namespace + NetworkPolicy. Treat multi-cluster as experimental.
+6. **OIDC group sync is inactive** — `OIDCGroupChecker` is nil in
+   `cmd/main.go`; expiry-based deprovisioning works, group-removal does not.
+7. **Audit coverage is thin**: only two reconcile-start events are emitted.
+   Promotions, approvals, membership changes, isolation, and deletions do not
+   yet emit audit events despite CLI help text implying they do.
+8. **`chorister setup` requires the repo checkout** (`--crd-dir` defaults to
+   `config/crd/bases`; CRDs are not embedded in the binary) and installs no
+   RBAC/ServiceAccount for the controller it deploys.
+9. **`admin isolate` freezes promotions only.** Network-policy tightening
+   during isolation is not implemented (CLI output says so).
+10. **E2E harness cannot pass as configured**: `hack/setup-test-cluster.sh`
+    installs Cilium but never installs chorister CRDs, never deploys the
+    operator, and never builds the `chorister` binary the tests shell out to;
+    CI does not install helm/cilium CLIs. The scenario suite
+    (`test/scenarios/`) is the real integration suite — it is not in CI yet.
+    Note: e2e approve steps also need a second identity now (see
+    `cho_as`/`cho_grant_approver` in `test/scenarios/lib/chorister.sh`).
+11. **Residual approval trust boundary**: a principal with `update` RBAC on
+    `chopromotionrequests/status` who ALSO can bypass the validating webhook
+    (i.e. cluster-admin deleting the webhook config) can still forge
+    approvals. That is the standard Kubernetes admission trust model;
+    break-glass cluster-admin is outside the product contract.
+12. **License mismatch (owner decision required)**: `LICENSE` is MIT
+    (DevGuards, 2024) while all Go file headers are Apache-2.0 (2026). Pick
+    one and align.
+13. **Queue/cache engines bypass their operators**: ChoQueue/ChoCache create
+    raw `nats`/`dragonfly` StatefulSets rather than using the NATS/Dragonfly
+    operators that `ChoCluster` deploys. Converge on one approach.
+14. **Pre-existing lint debt**: `make lint` reports ~130 issues (goconst,
+    lll, errcheck on print calls, two pre-existing gocyclo in
+    `choapplication`/`chosandbox` Reconcile). These accumulated while the
+    build was broken and the lint gate could not run. They are style-level,
+    not correctness issues — burn down in a dedicated pass so the lint CI
+    job can be made blocking again.
+
+## Open product decisions (not engineering tasks)
+
+- Input format: raw CRD YAML vs DSL (YAML/CUE) vs web-UI authoring (§1 above).
+- Monetization / first design partner: no document currently says who pays
+  or who the first real user is.
+- License: MIT vs Apache-2.0 (§12 above).

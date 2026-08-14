@@ -126,56 +126,21 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{}, r.Status().Update(ctx, membership)
 	}
 
-	// Determine target namespaces — sandbox namespaces get the role-appropriate binding,
-	// production namespace always gets view-only for human roles.
 	domainNs := fmt.Sprintf("%s-%s", membership.Spec.Application, membership.Spec.Domain)
 
-	// Map role to ClusterRole name for sandbox/domain namespace
-	clusterRole := roleToClusterRole(membership.Spec.Role)
-
-	// Create RoleBinding in sandbox namespace (domain namespace used as primary workspace)
-	rbName := fmt.Sprintf("membership-%s", membership.Name)
-	if err := r.ensureRoleBinding(ctx, membership, rbName, domainNs, clusterRole); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	// Production RBAC lockdown: all human roles get view-only in production namespace
-	// Production namespace is the same as domain namespace for now.
-	// The sandbox namespaces get the full role, production namespaces get view-only.
-	// For sandbox-specific bindings, list all sandbox namespaces for this domain.
-	sandboxList := &choristerv1alpha1.ChoSandboxList{}
-	if err := r.List(ctx, sandboxList, client.InNamespace(membership.Namespace)); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	for _, sb := range sandboxList.Items {
-		if sb.Spec.Application == membership.Spec.Application && sb.Spec.Domain == membership.Spec.Domain {
-			// Only grant access to the sandbox owned by this member (Gap 21)
-			if sb.Spec.Owner != membership.Spec.Identity {
-				continue
-			}
-			sbNs := SandboxNamespace(sb.Spec.Application, sb.Spec.Domain, sb.Spec.Name)
-			sbRbName := fmt.Sprintf("membership-%s", membership.Name)
-			if err := r.ensureRoleBinding(ctx, membership, sbRbName, sbNs, clusterRole); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-	}
-
-	// Production namespace: view-only for all human roles
-	prodRbName := fmt.Sprintf("membership-%s-prod", membership.Name)
-	if err := r.ensureRoleBinding(ctx, membership, prodRbName, domainNs, "view"); err != nil {
+	prodRbName, err := r.reconcileMembershipBindings(ctx, membership, domainNs)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	// Update status
 	membership.Status.Phase = "Active"
-	membership.Status.RoleBindingRef = rbName
+	membership.Status.RoleBindingRef = prodRbName
 	setCondition(&membership.Status.Conditions, metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionTrue,
 		Reason:             "Reconciled",
-		Message:            fmt.Sprintf("RoleBinding created in namespace %s", domainNs),
+		Message:            fmt.Sprintf("View-only RoleBinding created in production namespace %s; role %q bound in owned sandbox namespaces", domainNs, membership.Spec.Role),
 		ObservedGeneration: membership.Generation,
 	})
 
@@ -203,6 +168,50 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// reconcileMembershipBindings creates the RoleBindings for a membership.
+// Sandbox namespaces owned by the member get the role-appropriate binding;
+// the production (domain) namespace is view-only for every human role.
+// RBAC is additive, so the full role must never be bound in production:
+// a single edit/admin binding there would void the read-only guarantee.
+// It returns the name of the production view-only RoleBinding.
+func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, domainNs string) (string, error) {
+	clusterRole := roleToClusterRole(membership.Spec.Role)
+	rbName := fmt.Sprintf("membership-%s", membership.Name)
+
+	// Remove the legacy full-role binding in the production namespace left by
+	// earlier controller versions, which bound the member's role there.
+	legacyRb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: rbName, Namespace: domainNs}}
+	if err := r.Delete(ctx, legacyRb); err != nil && !errors.IsNotFound(err) {
+		return "", err
+	}
+
+	// For sandbox-specific bindings, list all sandbox namespaces for this domain.
+	sandboxList := &choristerv1alpha1.ChoSandboxList{}
+	if err := r.List(ctx, sandboxList, client.InNamespace(membership.Namespace)); err != nil {
+		return "", err
+	}
+
+	for _, sb := range sandboxList.Items {
+		if sb.Spec.Application == membership.Spec.Application && sb.Spec.Domain == membership.Spec.Domain {
+			// Only grant access to the sandbox owned by this member (Gap 21)
+			if sb.Spec.Owner != membership.Spec.Identity {
+				continue
+			}
+			sbNs := SandboxNamespace(sb.Spec.Application, sb.Spec.Domain, sb.Spec.Name)
+			if err := r.ensureRoleBinding(ctx, membership, rbName, sbNs, clusterRole); err != nil {
+				return "", err
+			}
+		}
+	}
+
+	// Production namespace: view-only for all human roles
+	prodRbName := fmt.Sprintf("membership-%s-prod", membership.Name)
+	if err := r.ensureRoleBinding(ctx, membership, prodRbName, domainNs, "view"); err != nil {
+		return "", err
+	}
+	return prodRbName, nil
 }
 
 // handleDeprovisionedMembership removes RoleBindings when OIDC group membership is lost.
