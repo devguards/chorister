@@ -359,7 +359,11 @@ means:
   8 KB is still cut.
 - **Who did it**: a webhook notes the authenticated user of every edit of a spec,
   isolation and deletion in the annotation `chorister.dev/edits` of the object.
-  Nobody else can write that, nor `status.audited`. The controller makes them the
+  Nobody else can write that, nor the status of these objects, where chorister
+  notes what the log has, which network rules it wrote and who holds a role: an
+  administrator could otherwise change a network policy and then the note about it.
+  The exceptions are `status.lastApplyTime` of a sandbox, for `chorister apply`, and
+  approvals and rejections. A `ChoVulnerabilityReport` is the controller's altogether. The controller makes the notes the
   actors of its events, with the time of the edit (`editedAt`, `deletedAt`). When
   several people edit before it looks, the last one is the actor of the change
   and each of the others gets an event of their own, such as `ApplicationEdited`.

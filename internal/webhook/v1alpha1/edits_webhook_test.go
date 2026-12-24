@@ -118,7 +118,7 @@ var _ = Describe("The notes about who changed an object", func() {
 			[]byte(`{"metadata":{"annotations":{"chorister.dev/edits":null}}}`)))).To(Succeed())
 		Expect(notes(app)).To(Equal(want))
 		Expect(bob.Status().Patch(ctx, app, client.RawPatch("application/merge-patch+json",
-			[]byte(`{"metadata":{"annotations":{"chorister.dev/edits":"[]"}},"status":{"phase":"x"}}`)))).To(Succeed())
+			[]byte(`{"metadata":{"annotations":{"chorister.dev/edits":"[]"}}}`)))).To(Succeed())
 		Expect(notes(app)).To(Equal(want))
 	})
 
@@ -152,13 +152,45 @@ var _ = Describe("The notes about who changed an object", func() {
 		Expect(notes(app)).To(Equal([]string{"alice isolated:api x1", "alice restored:api x1"}))
 	})
 
-	It("should let nobody but the controller say what is on record", func() {
-		Expect(alice.Create(ctx, app)).To(Succeed())
-		app.Status.Audited = &choristerv1alpha1.AuditedState{Revision: 1, Edits: 99}
-		Expect(alice.Status().Update(ctx, app)).To(MatchError(ContainSubstring("belongs to the controller")))
-		Expect(controller.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
-		app.Status.Phase = "Active"
-		Expect(alice.Status().Update(ctx, app)).To(Succeed(), "the rest is not about names")
+	It("should let nobody but the controller write what chorister notes in a status", func() {
+		meta := metav1.ObjectMeta{GenerateName: "edits-", Namespace: "default"}
+		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: meta, Spec: choristerv1alpha1.ChoSandboxSpec{Application: "a", Domain: "d", Name: "s", Owner: "alice"}}
+		for _, obj := range []client.Object{
+			app, sandbox,
+			&choristerv1alpha1.ChoCluster{ObjectMeta: meta},
+			&choristerv1alpha1.ChoDomainMembership{ObjectMeta: meta, Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "a", Domain: "d", Identity: "x@y", Role: "viewer"}},
+			&choristerv1alpha1.ChoNetwork{ObjectMeta: meta, Spec: choristerv1alpha1.ChoNetworkSpec{Application: "a", Domain: "d"}},
+			&choristerv1alpha1.ChoVulnerabilityReport{ObjectMeta: meta, Spec: choristerv1alpha1.ChoVulnerabilityReportSpec{Application: "a", Domain: "d", Images: []string{"x:1"}}},
+		} {
+			author := alice
+			if _, isReport := obj.(*choristerv1alpha1.ChoVulnerabilityReport); isReport {
+				Expect(alice.Create(ctx, obj.DeepCopyObject().(client.Object))).To(MatchError(ContainSubstring("belongs to the controller")))
+				author = controller
+			}
+			Expect(author.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(controller.Delete(ctx, obj))).To(Succeed()) })
+			statuses := []string{`{"conditions":[{"type":"NetworkIsolated","status":"True","reason":"x","message":"","lastTransitionTime":"2026-01-01T00:00:00Z"}]}`}
+			switch obj.(type) {
+			case *choristerv1alpha1.ChoApplication, *choristerv1alpha1.ChoSandbox, *choristerv1alpha1.ChoNetwork:
+				statuses = append(statuses, `{"rules":{"written":{"NetworkPolicy/x/y":"1/2"}}}`, `{"audited":{"revision":1,"edits":99}}`)
+			}
+			for _, status := range statuses {
+				patch := client.RawPatch("application/merge-patch+json", []byte(`{"status":`+status+`}`))
+				Expect(alice.Status().Patch(ctx, obj.DeepCopyObject().(client.Object), patch)).To(
+					MatchError(ContainSubstring("belongs to the controller")), "%T %s", obj, status)
+				Expect(controller.Status().Patch(ctx, obj.DeepCopyObject().(client.Object), patch, client.DryRunAll)).To(Succeed())
+			}
+		}
+
+		By("saying when a sandbox was used, as chorister apply does")
+		Expect(alice.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox)).To(Succeed())
+		sandbox.Status.Phase = "Active"
+		Expect(controller.Status().Update(ctx, sandbox)).To(Succeed())
+		now := metav1.Now()
+		sandbox.Status.LastApplyTime = &now
+		Expect(alice.Status().Update(ctx, sandbox)).To(Succeed())
+		sandbox.Status.Phase = "Failed"
+		Expect(alice.Status().Update(ctx, sandbox)).To(MatchError(ContainSubstring("belongs to the controller")))
 	})
 
 	It("should refuse the change of one more person when no event could be written for a hundred", func() {

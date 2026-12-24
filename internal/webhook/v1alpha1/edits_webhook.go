@@ -102,7 +102,7 @@ func byController(self string, user authenticationv1.UserInfo) bool {
 		(!strings.HasPrefix(self, "system:serviceaccount:") || len(user.Extra[podOfToken]) > 0)
 }
 
-// +kubebuilder:webhook:path=/mutate-chorister-dev-v1alpha1-edits,mutating=true,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=choapplications;choapplications/status;choclusters;choclusters/status;chodomainmemberships;chodomainmemberships/status;chosandboxes;chosandboxes/status;chonetworks;chonetworks/status;chopromotionrequests,verbs=create;update,versions=v1alpha1,name=medits-v1alpha1.kb.io,admissionReviewVersions=v1,reinvocationPolicy=IfNeeded
+// +kubebuilder:webhook:path=/mutate-chorister-dev-v1alpha1-edits,mutating=true,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=choapplications;choapplications/status;choclusters;choclusters/status;chodomainmemberships;chodomainmemberships/status;chosandboxes;chosandboxes/status;chonetworks;chonetworks/status;chopromotionrequests;chovulnerabilityreports;chovulnerabilityreports/status,verbs=create;update,versions=v1alpha1,name=medits-v1alpha1.kb.io,admissionReviewVersions=v1,reinvocationPolicy=IfNeeded
 
 // editRecorder notes who changes the spec, or isolates a domain, in an annotation
 // that nobody else can write. What it doesn't note is what the audit log doesn't
@@ -123,10 +123,16 @@ func (r *editRecorder) Handle(_ context.Context, req admission.Request) admissio
 	user := req.UserInfo.Username
 	own := byController(r.controllerUser, req.UserInfo)
 
-	if req.SubResource == "status" {
-		// It says which changes the log tells of. Whoever changes it can hide some.
-		if !own && !equality.Semantic.DeepEqual(before.status["audited"], after.status["audited"]) {
-			return admission.Denied("status.audited belongs to the controller")
+	if report := req.Kind.Kind == "ChoVulnerabilityReport"; report || req.SubResource == "status" {
+		// chorister compares the cluster with what it says there: which changes the log has,
+		// which network policies it wrote, what was scanned. Whoever changes it can hide some.
+		if req.Kind.Kind == "ChoSandbox" {
+			delete(before.status, "lastApplyTime") // "chorister apply" writes it.
+			delete(after.status, "lastApplyTime")
+		}
+		if !own && (!equality.Semantic.DeepEqual(before.status, after.status) ||
+			report && !equality.Semantic.DeepEqual(before.content, after.content)) {
+			return admission.Denied(fmt.Sprintf("what chorister notes in the status of a %s belongs to the controller", req.Kind.Kind))
 		}
 		return admission.Allowed("")
 	}
