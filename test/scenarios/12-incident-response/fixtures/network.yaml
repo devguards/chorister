@@ -1,0 +1,28 @@
+# The internet reaches /healthz of the service "api"
+apiVersion: v1
+kind: Service
+metadata: {name: api, namespace: scen12-shop-payments}
+spec: {selector: {app: api}, ports: [{port: 8080}]}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: chorister-internet-gateway, namespace: scen12-shop-payments}
+spec:
+  gatewayClassName: cilium
+  listeners: [{name: http, port: 80, protocol: HTTP}]
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoNetwork
+metadata: {name: api, namespace: scen12-shop-payments}
+spec:
+  application: scen12-shop
+  domain: payments
+  ingress:
+    from: internet
+    port: 8080
+    auth: {jwt: {issuer: "https://idp.example.com", jwksUri: "https://idp.example.com/keys"}}
+    routes:
+    - {path: /healthz, auth: none}
+    - {path: /private}
+  egress:
+    allowlist: [partner.scen12-outside.svc.cluster.local]

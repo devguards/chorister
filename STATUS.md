@@ -256,8 +256,10 @@ Status fields only claim what the controller verified:
 8. **`chorister setup` requires the repo checkout** (`--crd-dir` defaults to
    `config/crd/bases`; CRDs are not embedded in the binary) and installs no
    RBAC/ServiceAccount for the controller it deploys.
-9. **`admin isolate` freezes promotions only.** Network-policy tightening
-   during isolation is not implemented (CLI output says so).
+9. **`admin isolate` has limits.** It closes every way in and out of a domain,
+   also while the audit log is down, and cuts open connections. The node a pod
+   runs on can still reach it, and so can pods on the network of that node.
+   Sandboxes of the domain stay as they are.
 10. **E2E harness cannot pass as configured**: `hack/setup-test-cluster.sh`
     installs Cilium but never installs chorister CRDs, never deploys the
     operator, and never builds the `chorister` binary the tests shell out to;

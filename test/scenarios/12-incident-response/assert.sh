@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Scenario 12: Incident Response — Isolate and Recover — assert.sh
-# Requires: Cilium.
+# Requires: Cilium with its Gateway API, the chorister CLI and python3 on this machine
+#
+# SCENARIO_OUTSIDE_IP is the address at which pods reach this machine; the default fits Kind
+# on Linux. A server here stands in for a partner on the internet.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,203 +11,130 @@ LIB_DIR="${SCRIPT_DIR}/../lib"
 source "${LIB_DIR}/assert.sh"
 source "${LIB_DIR}/kubectl.sh"
 source "${LIB_DIR}/chorister.sh"
+source "${LIB_DIR}/traffic.sh"
 
-APP_NAME="scen12-myapp"
-DOMAIN="payments"
-PROD_NS="${APP_NAME}-${DOMAIN}"
-SANDBOX_NAME="dev"
-SANDBOX_NS="${APP_NAME}-${DOMAIN}-sandbox-${SANDBOX_NAME}"
-OTHER_NS="${APP_NAME}-auth"
+APP=scen12-shop
+PAY="${APP}-payments"
+NAMESPACES=("$PAY" "${APP}-web" scen12-bank-office scen12-outside)
+SERVER=""
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
+echo "--- Scenario 12: Incident Response — Isolate and Recover ---"
+traffic_require_cluster "${NAMESPACES[@]}"
+stop() {
+  if [[ -n "$SERVER" ]]; then kill "$SERVER" 2>/dev/null || true; fi
+  # The CLI finds applications only in cho-system, which isn't this scenario's to delete
+  kctl delete choapplication -n cho-system "$APP" scen12-bank --ignore-not-found --timeout=60s >/dev/null || true
+  kctl get chopromotionrequest -n cho-system -o name | { grep "/${PAY}-" || true; } |
+    xargs -r -n 1 kubectl ${KUBECTL_CONTEXT:+--context "$KUBECTL_CONTEXT"} delete -n cho-system >/dev/null || true
+  traffic_cleanup "${NAMESPACES[@]}"
+}
+trap stop EXIT
+# The CLI has no --context
+kctl config view --minify --flatten > "${TRAFFIC_DIR}/kubeconfig"
+cli() { cho --kubeconfig "${TRAFFIC_DIR}/kubeconfig" "$@" 2>&1; }
 
-require_cilium() {
-  if ! kctl get daemonset -n kube-system cilium &>/dev/null; then
-    echo "[SKIP] Scenario 12 requires Cilium. Not installed. Skipping."
-    exit 0
-  fi
+OUTSIDE_IP="${SCENARIO_OUTSIDE_IP:-$(kctl exec -n kube-system ds/cilium -c cilium-agent -- ip route show default 2>/dev/null | awk '{print $3; exit}')}"
+mkdir "${TRAFFIC_DIR}/www"
+echo ok > "${TRAFFIC_DIR}/www/index.html"
+python3 -m http.server 18445 --bind "$OUTSIDE_IP" --directory "${TRAFFIC_DIR}/www" >/dev/null 2>&1 &
+SERVER=$!
+
+kctl get namespace cho-system >/dev/null 2>&1 || kctl create namespace cho-system
+kctl create -f "${SCRIPT_DIR}/fixtures/applications.yaml"
+kctl create -f - <<Y2
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata: {name: partner, namespace: scen12-outside, labels: {kubernetes.io/service-name: partner}}
+addressType: IPv4
+ports: [{port: 18445}]
+endpoints: [{addresses: ["${OUTSIDE_IP}"]}]
+Y2
+# Egress is for pods with the labels every workload of chorister has
+TRAFFIC_LABELS=", chorister.dev/application: ${APP}, chorister.dev/domain: payments"
+traffic_pods "${NAMESPACES[@]}"
+kctl exec -n "$PAY" api -- sh -c 'echo ok > /tmp/www/healthz'
+kctl create -f "${SCRIPT_DIR}/fixtures/network.yaml"
+for _ in $(seq 30); do
+  if kctl get service -n "$PAY" cilium-gateway-chorister-internet-gateway >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+GATEWAY="$(kctl get service -n "$PAY" cilium-gateway-chorister-internet-gateway -o jsonpath='{.spec.clusterIP}')"
+
+# Without DNS a name is looked for until the time is up, so there is a limit.
+# look: the ways between payments and the world. Prints "<way in> <way out> <DNS>"
+look() {
+  # shellcheck disable=SC2016 # expands in the pod
+  {
+    kctl exec -n scen12-outside db -- sh -c '
+      [ "$(wget -q -T 2 -O- --header "Host: '"$PAY"'.chorister.internal" "http://$0/healthz" 2>&1)" = ok ] && echo 1:open || echo 1:closed' "$GATEWAY" &
+    kctl exec -n "$PAY" db -- sh -c '
+      ( [ "$(wget -q -T 2 -O- http://$0:18445/ 2>&1)" = ok ] && echo 3:open-by-address || echo 3:closed ) &
+      ( [ "$(timeout 4 wget -q -T 2 -O- http://partner.scen12-outside.svc.cluster.local:18445/ 2>&1)" = ok ] && echo 2:open || echo 2:closed ) &
+      ( timeout 4 nslookup -type=a kubernetes.default.svc.cluster.local 2>&1 | grep -q Name: && echo 4:open || echo 4:closed ) &
+      wait' "$OUTSIDE_IP" &
+    wait
+  } 2>>"${TRAFFIC_DIR}/errors" | sort | cut -d: -f2 | tr '\n' ' '
 }
 
-curl_from_pod() {
-  local ns="$1" label="$2" url="$3" timeout="${4:-5}"
-  # The pod says CONNECTION_FAILED itself, so an exec that fails can't pass for a closed path
-  pod_exec "$ns" "$label" sh -c \
-    "timeout $timeout wget -qO- -T $timeout $url 2>&1 || echo CONNECTION_FAILED" 2>/dev/null || echo "PROBE_DID_NOT_RUN"
-}
-
-# ── Setup ─────────────────────────────────────────────────────────────────────
-
-setup() {
-  cho admin app create "$APP_NAME" \
-    --owners test@chorister.dev \
-    --compliance essential \
-    --domains "${DOMAIN},auth"
-  wait_for_namespace "$PROD_NS" 60
-  wait_for_namespace "$OTHER_NS" 60
-
-  # Deploy echo-api in production namespace
-  kctl apply -n "$PROD_NS" -f "${SCRIPT_DIR}/fixtures/echo-api-deployment.yaml"
-  wait_for_deployment_ready "$PROD_NS" "echo-api" 120
-
-  # Deploy a pod in another domain for cross-domain traffic tests
-  kctl apply -n "$OTHER_NS" -f "${SCRIPT_DIR}/fixtures/echo-api-pod.yaml"
-  wait_for_pod_running "$OTHER_NS" "app=echo-api" 60
-}
-
-# ── 12-assert-crash-loop-flags-degraded ──────────────────────────────────────
-
-assert_crash_loop_flags_degraded() {
-  # Patch the Deployment to use a bad command that crashes
-  kctl patch deployment echo-api -n "$PROD_NS" \
-    --type='json' \
-    -p='[{"op":"replace","path":"/spec/template/spec/containers/0/command","value":["/bin/sh","-c","exit 1"]}]' \
-    2>/dev/null || {
-    _assert_fail "Patch deployment to crash-loop" "kubectl patch failed"
-    return
-  }
-
-  # Wait for crash loop back-off (CrashLoopBackOff condition)
-  local elapsed=0
-  while [[ "$elapsed" -lt 60 ]]; do
-    local phase
-    phase=$(kctl get pods -n "$PROD_NS" -l app=echo-api \
-      -o jsonpath='{.items[0].status.containerStatuses[0].state.waiting.reason}' \
-      2>/dev/null || true)
-    if echo "$phase" | grep -qi "CrashLoop\|Error"; then
-      _assert_pass "Pod entered CrashLoopBackOff"
-      break
-    fi
-    sleep 5; elapsed=$((elapsed + 5))
+# expect_ways <description> <in> <out by name> <out by address> <DNS>: twice in a row, within the time limit
+expect_ways() {
+  local start=$SECONDS good=0 got
+  while [[ "$good" -lt 2 && $((SECONDS - start)) -lt "$TRAFFIC_TIMEOUT" ]]; do
+    got="$(look)"
+    if [[ "$got" == "$2 $3 $4 $5 " ]]; then good=$((good + 1)); else good=0; fi
   done
-
-  # Check ChoApplication status for DomainHealthy condition (controller sets DomainHealthy-{domain})
-  local cond
-  cond=$(kctl get choapplications scen12-myapp -n cho-system \
-    -o jsonpath="{.status.conditions[?(@.type==\"DomainHealthy-${DOMAIN}\")].status}" \
-    2>/dev/null || echo "")
-  if [[ "$cond" == "False" ]]; then
-    _assert_pass "ChoApplication status shows DomainHealthy-${DOMAIN} condition False (degraded)"
-  else
-    _assert_fail "ChoApplication status shows DomainHealthy-${DOMAIN} condition False (degraded)" "condition not set or not False (got: ${cond})"
-  fi
+  if [[ "$good" -eq 2 ]]; then _assert_pass "$1 ($((SECONDS - start)) s)"; else _assert_fail "$1" "gateway, partner by name, by address, DNS: ${got}"; fi
 }
 
-# ── 12-assert-isolate-freezes-promotions ─────────────────────────────────────
-
-assert_isolate_freezes_promotions() {
-  local rc=0
-  local output
-  output="$(cho admin isolate --domain "$DOMAIN" --app "$APP_NAME" 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "chorister admin isolate exits 0"
-
-  # Check isolation flag in status
-  local isolated
-  isolated=$(kctl get choapplications scen12-myapp -n cho-system \
-    -o jsonpath='{.status.isolated}' 2>/dev/null || echo "")
-  if [[ "$isolated" == "true" ]]; then
-    _assert_pass "ChoApplication status shows isolated=true"
-  else
-    _assert_fail "ChoApplication status shows isolated=true" "got: ${isolated}"
-  fi
-
-  # Attempt to promote — should be rejected
-  cho sandbox create --domain "$DOMAIN" --name "$SANDBOX_NAME" --app "$APP_NAME" \
-    2>/dev/null || true
-  wait_for_namespace "$SANDBOX_NS" 20 2>/dev/null || true
-
-  local promote_rc=0
-  local promote_out
-  promote_out="$(cho promote --domain "$DOMAIN" --sandbox "$SANDBOX_NAME" \
-    --app "$APP_NAME" 2>&1)" || promote_rc=$?
-  if [[ "$promote_rc" -ne 0 ]] || echo "$promote_out" | grep -qi "isolat\|blocked\|reject"; then
-    _assert_pass "Promotion rejected while domain is isolated"
-  else
-    _assert_fail "Promotion rejected while domain is isolated" "output: ${promote_out}"
-  fi
+health() {
+  kctl get choapplication "$APP" -n cho-system -o jsonpath="{.status.conditions[?(@.type==\"DomainHealthy-payments\")].status}"
 }
 
-# ── 12-assert-isolate-tightens-network ────────────────────────────────────────
+traffic_expect opening "before the incident every declared path is open, and nothing else" "${SCRIPT_DIR}/expected-declared.txt" "${NAMESPACES[@]}"
+expect_ways "and the ways to and from the internet" open open open-by-address open
+traffic_hold in "${APP}-web/api" "${PAY}/api"
+traffic_hold out "${PAY}/db" scen12-bank-office/api
+traffic_hold control "${PAY}/db" "${PAY}/api"
+traffic_wait_held in out control
 
-assert_isolate_tightens_network() {
-  # From auth domain pod, try to reach payments service
-  local svc="echo-api.${PROD_NS}.svc.cluster.local:8080"
-  local out
-  out="$(curl_from_pod "$OTHER_NS" "app=echo-api" "http://${svc}/healthz" 3)"
-  if echo "$out" | grep -q "CONNECTION_FAILED\|timeout\|refused"; then
-    _assert_pass "Cross-domain traffic to isolated domain is blocked"
-  else
-    echo "[SKIP] Network isolation tightening not enforced (Cilium policy may not be applied)"
-  fi
-}
+# Something in payments goes wrong: a pod that runs and never gets ready
+kctl create -f - >/dev/null <<Y2
+apiVersion: v1
+kind: Pod
+metadata: {name: broken, namespace: ${PAY}}
+spec:
+  terminationGracePeriodSeconds: 0
+  securityContext: {runAsNonRoot: true, runAsUser: 1000, seccompProfile: {type: RuntimeDefault}}
+  containers:
+  - name: broken
+    image: ${TRAFFIC_IMAGE}
+    imagePullPolicy: IfNotPresent
+    command: [sleep, "3600"]
+    readinessProbe: {exec: {command: ["false"]}}
+    securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+Y2
+kctl wait pod broken -n "$PAY" --for=condition=Ready=false --timeout=30s >/dev/null
 
-# ── 12-assert-unisolate-restores ──────────────────────────────────────────────
+rc=0
+out="$(cli admin isolate --app "$APP" --domain payments)" || rc=$?
+assert_eq "0 1" "$rc $(grep -c 'payments in application scen12-shop is isolated' <<<"$out")" "admin isolate says that the domain is isolated"
+traffic_expect closing "isolated: nothing gets in or out, and its own pods still talk" "${SCRIPT_DIR}/expected-isolated.txt" "${NAMESPACES[@]}"
+traffic_expect_cut control in out
+expect_ways "no way to or from the internet, no DNS" closed closed closed closed
+assert_eq False "$(health)" "the status says that the domain is not healthy"
+rc=0
+out="$(cli promote --app "$APP" --domain payments --sandbox alice)" || rc=$?
+assert_eq "1 1" "$rc $(grep -c 'is isolated' <<<"$out")" "a promotion to it is refused"
 
-assert_unisolate_restores() {
-  # Restore the Deployment to a working state first
-  kctl patch deployment echo-api -n "$PROD_NS" \
-    --type='json' \
-    -p='[{"op":"remove","path":"/spec/template/spec/containers/0/command"}]' \
-    2>/dev/null || true
-  wait_for_deployment_ready "$PROD_NS" "echo-api" 90
+kctl delete pod broken -n "$PAY" >/dev/null
+rc=0
+cli admin unisolate --app "$APP" --domain payments || rc=$?
+assert_eq 0 "$rc" "admin unisolate works"
+traffic_expect opening "afterwards the declared paths are open again, and nothing else" "${SCRIPT_DIR}/expected-declared.txt" "${NAMESPACES[@]}"
+expect_ways "and the ways to and from the internet" open open open-by-address open
+assert_eq True "$(health)" "the domain is healthy again"
+rc=0
+cli promote --app "$APP" --domain payments --sandbox alice || rc=$?
+assert_eq 0 "$rc" "promotions can be requested again"
 
-  # Unisolate
-  local rc=0
-  cho admin unisolate --domain "$DOMAIN" --app "$APP_NAME" 2>&1 || rc=$?
-  assert_exit_ok "$rc" "chorister admin unisolate exits 0"
-
-  # Check isolation cleared
-  local isolated
-  isolated=$(kctl get choapplications scen12-myapp -n cho-system \
-    -o jsonpath='{.status.isolated}' 2>/dev/null || echo "")
-  if [[ "$isolated" != "true" ]]; then
-    _assert_pass "ChoApplication isolation cleared after unisolate"
-  else
-    _assert_fail "ChoApplication isolation cleared after unisolate" "still isolated"
-  fi
-
-  # Assert cross-domain traffic resumes
-  local svc="echo-api.${PROD_NS}.svc.cluster.local:8080"
-  local out
-  out="$(curl_from_pod "$OTHER_NS" "app=echo-api" "http://${svc}/healthz" 5)"
-  if echo "$out" | grep -q "ok\|200\|healthz"; then
-    _assert_pass "Cross-domain traffic resumes after unisolate"
-  else
-    echo "[SKIP] Cross-domain traffic check inconclusive after unisolate: ${out}"
-  fi
-
-  # Assert new promotions are accepted
-  local promote_rc=0
-  cho promote --domain "$DOMAIN" --sandbox "$SANDBOX_NAME" \
-    --app "$APP_NAME" 2>&1 || promote_rc=$?
-  if [[ "$promote_rc" -eq 0 ]]; then
-    _assert_pass "Promotions accepted after unisolate"
-  else
-    _assert_fail "Promotions accepted after unisolate" "exit code: ${promote_rc}"
-  fi
-}
-
-# ── Cleanup ───────────────────────────────────────────────────────────────────
-
-cleanup() {
-  cho sandbox destroy --domain "$DOMAIN" --name "$SANDBOX_NAME" --app "$APP_NAME" \
-    2>/dev/null || true
-  cho admin app delete "$APP_NAME" --confirm 2>/dev/null || true
-}
-
-# ── Main ──────────────────────────────────────────────────────────────────────
-
-main() {
-  echo "--- Scenario 12: Incident Response — Isolate and Recover ---"
-  require_cilium
-
-  setup
-  assert_crash_loop_flags_degraded
-  assert_isolate_freezes_promotions
-  assert_isolate_tightens_network
-  assert_unisolate_restores
-  cleanup
-
-  print_summary
-}
-
-main
+print_summary

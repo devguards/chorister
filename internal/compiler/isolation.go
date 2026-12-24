@@ -123,10 +123,16 @@ func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string,
 	policies := []client.Object{
 		CompileDefaultDeny(namespace, map[string]string{"chorister.dev/application": app.Name}),
 		CompileAllowSameNamespace(namespace, map[string]string{"chorister.dev/application": app.Name}),
-		CompileAllowDNS(namespace, map[string]string{"chorister.dev/application": app.Name}),
 	}
+	if app.IsIsolated(domain) {
+		return append(policies, CompileIsolated(app, domain))
+	}
+	policies = append(policies, CompileAllowDNS(namespace, map[string]string{"chorister.dev/application": app.Name}))
 	paths, _ := ResolvePaths(app)
 	for _, path := range paths {
+		if app.IsIsolated(path.Consumer) || app.IsIsolated(path.Supplier) {
+			continue
+		}
 		if !owners.HasDomain(app, path.Consumer) || !owners.HasDomain(app, path.Supplier) {
 			continue
 		}
@@ -161,6 +167,12 @@ func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.L
 	}
 	if !app.DeletionTimestamp.IsZero() || !target.DeletionTimestamp.IsZero() {
 		return "one of the applications is being deleted"
+	}
+	if app.IsIsolated(consumer) {
+		return fmt.Sprintf("domain %q is isolated", consumer)
+	}
+	if target.IsIsolated(link.TargetDomain) {
+		return fmt.Sprintf("domain %q of application %q is isolated", link.TargetDomain, target.Name)
 	}
 	i := slices.IndexFunc(target.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == link.TargetDomain })
 	if i < 0 {
@@ -333,6 +345,41 @@ func CompileDefaultDeny(namespace string, labels map[string]string) *networkingv
 	return networkPolicy(namespace, "default-deny", labels, networkingv1.NetworkPolicySpec{
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
 	})
+}
+
+// IsolatedPolicy is the name of the policy that cuts off an isolated domain.
+const IsolatedPolicy = "isolated"
+
+// CompileIsolated refuses all traffic between a domain and anything outside its namespace.
+//
+// Leaving out the policies that open paths isn't enough: policies add up, so one that
+// somebody else put there keeps its path open. A deny rule of Cilium wins over every
+// allow rule. It also keeps the domain closed as a whole until this one policy goes.
+//
+// Kubernetes checks the health of a pod from its node ("host"), and restarts pods whose
+// checks fail. That would destroy what an investigation needs, so the node still gets in.
+func CompileIsolated(app *choristerv1alpha1.ChoApplication, domain string) client.Object {
+	namespace := app.Name + "-" + domain
+	const key = "k8s:io.kubernetes.pod.namespace"
+	otherPods := []any{map[string]any{"matchExpressions": []any{
+		// What isn't a pod has no namespace, and NotIn alone would match it: the node too.
+		map[string]any{"key": key, "operator": "Exists"},
+		map[string]any{"key": key, "operator": "NotIn", "values": []any{namespace}},
+	}}}
+	policy := newUnstructured(ciliumNetworkPolicyGVK, namespace, IsolatedPolicy)
+	policy.SetLabels(map[string]string{"chorister.dev/application": app.Name})
+	policy.Object["spec"] = map[string]any{
+		"endpointSelector": map[string]any{},
+		"ingressDeny": []any{
+			map[string]any{"fromEntities": []any{"world", "ingress", "remote-node"}},
+			map[string]any{"fromEndpoints": otherPods},
+		},
+		"egressDeny": []any{
+			map[string]any{"toEntities": []any{"world", "ingress", "remote-node", "host", "kube-apiserver"}},
+			map[string]any{"toEndpoints": otherPods},
+		},
+	}
+	return policy
 }
 
 // CompileAllowDNS lets the pods of a namespace look up the names of the cluster.

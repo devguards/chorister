@@ -1,0 +1,44 @@
+# Domain "payments" has every kind of path there is: web calls it, scen12-bank links to it,
+# it links to scen12-bank, and a ChoNetwork (network.yaml) opens a way in from the internet
+# and one out to the service "partner". That one gets the address of this machine.
+apiVersion: v1
+kind: Namespace
+metadata: {name: scen12-outside}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: partner, namespace: scen12-outside}
+spec: {clusterIP: None, ports: [{port: 18445}]}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoApplication
+metadata: {name: scen12-shop, namespace: cho-system}
+spec:
+  owners: [platform-admin@example.com]
+  policy:
+    compliance: essential
+    promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}
+    network:
+      egress:
+        allowlist: [{host: partner.scen12-outside.svc.cluster.local, port: 18445}]
+  domains:
+  - name: payments
+    supplies: {services: [api], port: 8080, consumers: [{application: scen12-bank, domain: office}]}
+  - name: web
+    consumes: [{domain: payments, services: [api], port: 8080}]
+  links:
+  - {name: rates, target: scen12-bank, targetDomain: office, port: 8080, consumers: [payments]}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoApplication
+metadata: {name: scen12-bank, namespace: cho-system}
+spec:
+  owners: [platform-admin@example.com]
+  policy:
+    compliance: essential
+    promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}
+  domains:
+  - name: office
+    supplies: {services: [api], port: 8080, consumers: [{application: scen12-shop, domain: payments}]}
+  links:
+  - {name: refunds, target: scen12-shop, targetDomain: payments, port: 8080, consumers: [office]}

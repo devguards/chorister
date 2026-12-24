@@ -13,7 +13,7 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 
 ## 1. Only declared links are reachable
 
-Nothing left here. Scenarios 04, 09 and 14 in `test/scenarios/` try every path on a real cluster. Section 3 lists the ways around it that are still open.
+Nothing left here. Scenarios 04, 09, 12 and 14 in `test/scenarios/` try every path on a real cluster. Section 3 lists the ways around it that are still open.
 
 ## 2. Evidence that is true
 
@@ -38,7 +38,6 @@ Nothing left here. Scenarios 04, 09 and 14 in `test/scenarios/` try every path o
       Policies the controller didn't write aren't reported.
 - [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
       chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
-- [ ] **`admin isolate` doesn't isolate.** It freezes promotions but leaves the network open.
 - [ ] **Encryption in transit is claimed, not enforced.** The "wireguard" policy is a placeholder: a label that nothing
       reads. A confidential or restricted domain is Ready only when Cilium really encrypts between nodes, and the
       report says Fail when it doesn't. Cilium doesn't encrypt between pods on the same node; say so in the evidence.
@@ -70,8 +69,7 @@ Nothing left here. Scenarios 04, 09 and 14 in `test/scenarios/` try every path o
       09 needs the webhooks off, because they refuse its impostor before the controller can.
       `run-all.sh` makes a cluster without Cilium. In 05, 07, 08, 10 and 11 fixtures have fields the API doesn't know
       (05 then takes that error for "route without login refused"), in 06 the application has.
-      A missing requirement prints `[SKIP]` and counts as passed. The image 12 probes from has no shell or `wget`,
-      so its "is blocked" check can't run. `run.sh` of the others leaves the cluster behind when a check fails.
+      A missing requirement prints `[SKIP]` and counts as passed. `run.sh` of the others leaves the cluster behind when a check fails.
 - [ ] **Operators and monitoring can't reach domain pods.** Default-deny also blocks StackGres and metrics
       scraping. Allow them by name so they show up in the access matrix.
 - [ ] **The monitoring stack runs, but nothing is connected (seen).** Tempo takes traces only from inside its

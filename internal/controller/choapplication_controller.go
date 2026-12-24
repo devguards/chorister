@@ -682,14 +682,6 @@ func (r *ChoApplicationReconciler) updateDomainHealthStatus(ctx context.Context,
 	})
 }
 
-// IsDomainIsolated checks if the given domain has the isolation annotation.
-func IsDomainIsolated(app *choristerv1alpha1.ChoApplication, domainName string) bool {
-	if app.Annotations == nil {
-		return false
-	}
-	return app.Annotations[isolationAnnotationPrefix+domainName] == "true"
-}
-
 // updateEgressHealthStatus initialises the per-FQDN egress health map so
 // operators can see the full configured allowlist. Runtime verification
 // (Hubble flow data) is not wired yet, so entries are recorded as Unknown
@@ -717,7 +709,9 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	specChanges := builder.WithPredicates(predicate.GenerationChangedPredicate{})
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoApplication{}).
-		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.linkedApplications), specChanges).
+		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.linkedApplications),
+			// Isolating a domain is an annotation, and it closes the links to it.
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace)).
 		// A new image has to be scanned, and there may have been nothing to scan before.
 		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).

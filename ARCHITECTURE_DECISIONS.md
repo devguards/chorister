@@ -691,7 +691,7 @@ chorister detects and responds to service degradation — not full incident mana
 | Egress provider degraded | Flag in status.egressHealth, alert |
 | New CVE in running image | Flag in status.vulnerabilities, alert |
 
-Lifecycle: `chorister admin isolate` (tighten NetworkPolicy, freeze promotions) → investigate → `chorister promote --rollback` or fix forward → `chorister admin unisolate`.
+Lifecycle: `chorister admin isolate` (close the network of the domain in both directions, freeze promotions) → investigate → `chorister promote --rollback` or fix forward → `chorister admin unisolate`.
 
 ---
 

@@ -39,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -47,6 +48,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/loader"
 	"github.com/chorister-dev/chorister/internal/query"
@@ -1313,8 +1315,7 @@ The controller handles approval gating (if configured) and security scan require
 			} else if err != nil {
 				return err
 			}
-			isolateKey := fmt.Sprintf("chorister.dev/isolate-%s", domain)
-			if choApp.Annotations != nil && choApp.Annotations[isolateKey] == "true" {
+			if choApp.IsIsolated(domain) {
 				return fmt.Errorf("domain %s is isolated — promotions are blocked during isolation", domain)
 			}
 
@@ -2440,9 +2441,18 @@ func newAdminComplianceStatusCmd() *cobra.Command {
 
 func newAdminIsolateCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "isolate",
-		Short:   "Isolate a domain (freeze promotions)",
-		Long:    `Sets the chorister.dev/isolate-<domain>=true annotation on the ChoApplication. The controller blocks new promotion requests for the domain while isolated. Network-policy tightening during isolation is not implemented yet. Use during incident response.`,
+		Use:   "isolate",
+		Short: "Cut a domain off from everything outside it and freeze its promotions",
+		Long: `Closes the network of a domain in both directions: other domains, links, internet ingress, egress
+and DNS. Connections that are already open are cut too. Promotions to the domain are refused. Use it
+during an incident.
+
+It works by the annotation chorister.dev/isolate-<domain>=true on the ChoApplication. The controller
+closes the network at once, also while the audit log is down. This command waits until it has.
+
+What stays possible: traffic between the pods of the domain, and traffic from the node a pod runs on to
+the pod (Kubernetes checks the health of pods that way). Nothing is stopped or deleted. Sandboxes of the
+domain have namespaces of their own and are not affected.`,
 		Example: `  chorister admin isolate --domain payments --app myproduct`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			domainName, _ := cmd.Flags().GetString("domain")
@@ -2465,7 +2475,12 @@ func newAdminIsolateCmd() *cobra.Command {
 				return err
 			}
 
-			annotationKey := fmt.Sprintf("chorister.dev/isolate-%s", domainName)
+			if !slices.ContainsFunc(choApp.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool {
+				return d.Name == domainName
+			}) {
+				return fmt.Errorf("application %s has no domain %q, so nothing was isolated", app, domainName)
+			}
+			annotationKey := choristerv1alpha1.IsolateAnnotationPrefix + domainName
 			patch := client.MergeFrom(choApp.DeepCopy())
 			if choApp.Annotations == nil {
 				choApp.Annotations = make(map[string]string)
@@ -2475,22 +2490,49 @@ func newAdminIsolateCmd() *cobra.Command {
 				return fmt.Errorf("patch ChoApplication %s: %w", app, err)
 			}
 
-			fmt.Fprintf(cmd.OutOrStdout(), "Domain %s in application %s is now isolated.\n", domainName, app)
-			fmt.Fprintf(cmd.OutOrStdout(), "Annotation %s=true set. New promotion requests for this domain are blocked. (Network-policy tightening during isolation is not implemented yet.)\n", annotationKey)
+			timeout, _ := cmd.Flags().GetDuration("timeout")
+			if err := waitForIsolation(cmd.Context(), c, app+"-"+domainName, timeout); err != nil {
+				return fmt.Errorf("promotions of domain %s are blocked, but ITS NETWORK MAY STILL BE OPEN: %w. "+
+					"The controller closes it as soon as it can; look at its log and at the status of ChoApplication %s",
+					domainName, err, app)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), `Domain %s in application %s is isolated.
+Closed: all traffic between it and other domains, links, the internet and DNS. Promotions are blocked.
+Still possible: traffic between its own pods, and from the node a pod runs on. Its sandboxes are not affected.
+`, domainName, app)
 			return nil
 		},
 	}
 	cmd.Flags().String("app", "", "Application name")
 	cmd.Flags().String("domain", "", "Domain name to isolate")
+	cmd.Flags().Duration("timeout", 30*time.Second, "How long to wait until the network is closed")
 	return cmd
+}
+
+// waitForIsolation waits until the policy that cuts off an isolated domain is in place.
+func waitForIsolation(ctx context.Context, c client.Client, namespace string, timeout time.Duration) error {
+	policy := &unstructured.Unstructured{}
+	policy.SetAPIVersion("cilium.io/v2")
+	policy.SetKind("CiliumNetworkPolicy")
+	var last error
+	err := wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, timeout, true, func(ctx context.Context) (bool, error) {
+		last = c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: compiler.IsolatedPolicy}, policy)
+		return last == nil, nil
+	})
+	if err != nil {
+		return fmt.Errorf("after %s: %w", timeout, last)
+	}
+	return nil
 }
 
 func newAdminUnisolateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "unisolate",
 		Short:   "Restore a previously isolated domain",
-		Long:    `Removes the chorister.dev/isolate-<domain> annotation, reverting network policies to their normal state and unblocking promotion requests.`,
 		Example: `  chorister admin unisolate --domain payments --app myproduct`,
+		Long: `Removes the chorister.dev/isolate-<domain> annotation. Promotions are possible again at once.
+The controller opens the paths that are declared as soon as the audit log has recorded it; while the log
+is down the network stays closed.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			domainName, _ := cmd.Flags().GetString("domain")
 			if domainName == "" {
@@ -2512,9 +2554,9 @@ func newAdminUnisolateCmd() *cobra.Command {
 				return err
 			}
 
-			annotationKey := fmt.Sprintf("chorister.dev/isolate-%s", domainName)
+			annotationKey := choristerv1alpha1.IsolateAnnotationPrefix + domainName
 			if choApp.Annotations == nil || choApp.Annotations[annotationKey] == "" {
-				fmt.Fprintf(cmd.OutOrStdout(), "Domain %s in application %s is not currently isolated.\n", domainName, app)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Domain %s in application %s is not currently isolated.\n", domainName, app)
 				return nil
 			}
 
@@ -2524,8 +2566,10 @@ func newAdminUnisolateCmd() *cobra.Command {
 				return fmt.Errorf("patch ChoApplication %s: %w", app, err)
 			}
 
-			fmt.Fprintf(cmd.OutOrStdout(), "Domain %s in application %s is now restored.\n", domainName, app)
-			fmt.Fprintf(cmd.OutOrStdout(), "Annotation %s removed. The controller will revert network policies and unblock promotions.\n", annotationKey)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), `Domain %s in application %s is no longer isolated.
+Promotions are possible again.
+Its declared network paths open once the audit log has recorded this. While the log is down they stay closed.
+`, domainName, app)
 			return nil
 		},
 	}

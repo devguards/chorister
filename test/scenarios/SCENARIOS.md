@@ -493,30 +493,17 @@ Not covered: traffic to the internet (the API server and the unknown namespace s
 
 **Location:** `test/scenarios/12-incident-response/`
 
-**Requires:** Cilium.
+**Requires:** Cilium with its Gateway API, the CLI (`go build -o bin/chorister ./cmd/chorister`) and python3 on this machine. On an existing
+cluster: `run.sh --context NAME`.
 
-- [x] **12-run** — `run.sh`
+`payments` has every kind of path: a domain that consumes it, a link in, a link out, internet ingress and egress.
+Everything is tried with real requests.
 
-- [x] **12-setup** — Create production `payments` domain with `echo-api` compute.
-  - Verify it is healthy (GET /healthz returns 200).
-
-- [x] **12-assert-crash-loop-flags-degraded** — Patch the Deployment to use a bad command that crashes.
-  - Wait for crash loop.
-  - Assert `ChoApplication.status` or domain condition shows `Degraded`.
-
-- [x] **12-assert-isolate-freezes-promotions** — `chorister admin isolate --domain payments`
-  - Assert `ChoApplication.status` shows isolation flag.
-  - Attempt `chorister promote --domain payments --sandbox dev`.
-  - Assert promotion is rejected with isolation message.
-
-- [x] **12-assert-isolate-tightens-network** — From another domain's pod, attempt to reach `payments` service.
-  - Assert blocked (isolation tightens NetworkPolicy beyond declared consumes).
-
-- [x] **12-assert-unisolate-restores** — `chorister admin unisolate --domain payments`
-  - Restore the Deployment.
-  - Assert domain condition returns to `Ready`.
-  - Assert cross-domain traffic resumes.
-  - Assert new promotions are accepted.
+- [x] Before: the declared paths are open, and nothing else.
+- [x] A pod of `payments` never gets ready: the application's status says `DomainHealthy-payments` is False.
+- [x] `chorister admin isolate --domain payments`: every path in and out is closed, DNS included. Connections that were
+  open carry nothing any more. The pods of the domain still reach each other. A promotion is refused.
+- [x] `chorister admin unisolate --domain payments`: exactly the declared paths are open again, and promotions can be requested.
 
 ---
 

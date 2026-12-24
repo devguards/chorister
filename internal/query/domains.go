@@ -18,7 +18,6 @@ package query
 
 import (
 	"context"
-	"fmt"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -78,15 +77,6 @@ func domainsFromApp(_ context.Context, _ *Querier, app *choristerv1alpha1.ChoApp
 			sensitivity = "internal"
 		}
 
-		// Check isolation annotation
-		isolated := false
-		if app.Annotations != nil {
-			key := fmt.Sprintf("chorister.dev/isolate-%s", d.Name)
-			if app.Annotations[key] == "true" {
-				isolated = true
-			}
-		}
-
 		phase := "Pending"
 		if ns != "" {
 			phase = "Active"
@@ -98,7 +88,7 @@ func domainsFromApp(_ context.Context, _ *Querier, app *choristerv1alpha1.ChoApp
 			Namespace:   ns,
 			Sensitivity: sensitivity,
 			Phase:       phase,
-			Isolated:    isolated,
+			Isolated:    app.IsIsolated(d.Name),
 		})
 	}
 	return domains, nil

@@ -96,9 +96,15 @@ func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choriste
 	}
 	var errs []error
 	for _, domain := range domains {
-		if owners.HasDomain(app, domain.Name) {
-			errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, pathKinds))
+		if !owners.HasDomain(app, domain.Name) {
+			continue
 		}
+		if app.IsIsolated(domain.Name) {
+			isolated := toUnstructured(compiler.CompileIsolated(app, domain.Name))
+			setDomainLabels(app, domain.Name, isolated)
+			errs = append(errs, ensureUnstructured(ctx, r.Client, isolated))
+		}
+		errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, true))
 	}
 	return goerrors.Join(errs...)
 }
@@ -203,7 +209,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 	}
 	for _, domain := range app.Spec.Domains {
 		if owners.HasDomain(app, domain.Name) {
-			errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, isolationKinds))
+			errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, false))
 		}
 	}
 	for _, domain := range app.Spec.Domains {
@@ -251,15 +257,19 @@ func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alph
 	}
 
 	for _, object := range objects {
-		labels := object.GetLabels()
-		if labels == nil {
-			labels = map[string]string{}
-		}
-		maps.Copy(labels, ownership.ForDomain(app, domain.Name).Labels)
-		labels[labelManagedBy] = managedByApplication
-		object.SetLabels(labels)
+		setDomainLabels(app, domain.Name, object)
 	}
 	return objects
+}
+
+func setDomainLabels(app *choristerv1alpha1.ChoApplication, domain string, object *unstructured.Unstructured) {
+	labels := object.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	maps.Copy(labels, ownership.ForDomain(app, domain).Labels)
+	labels[labelManagedBy] = managedByApplication
+	object.SetLabels(labels)
 }
 
 func isSensitive(domain choristerv1alpha1.DomainSpec) bool {
@@ -292,12 +302,17 @@ func setEncryptionCondition(app *choristerv1alpha1.ChoApplication) {
 // pruneDomain deletes what the application made in the namespace of a domain and
 // no longer wants there, and takes out of its policies what they open too much.
 // It knows its own objects by a label, so it leaves alone what a ChoNetwork or a
-// person made.
-func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, kinds []schema.GroupVersionKind) error {
+// person made. With onlyClose it leaves everything that isn't a path, and the policy
+// that cuts off an isolated domain: without that one, paths are open again.
+func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, onlyClose bool) error {
 	namespace := app.Name + "-" + domain.Name
 	wanted := map[string]*unstructured.Unstructured{}
 	for _, object := range domainObjects(app, domain, neighbours, owners) {
 		wanted[object.GetKind()+"/"+object.GetName()] = object
+	}
+	kinds := isolationKinds
+	if onlyClose {
+		kinds = pathKinds
 	}
 	var errs []error
 	for _, gvk := range kinds {
@@ -326,7 +341,7 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 					}
 					continue
 				}
-			} else if object.GetLabels()[labelManagedBy] != managedByApplication {
+			} else if object.GetLabels()[labelManagedBy] != managedByApplication || onlyClose && object.GetName() == compiler.IsolatedPolicy {
 				continue
 			}
 			if err := r.Delete(ctx, object); client.IgnoreNotFound(err) != nil {

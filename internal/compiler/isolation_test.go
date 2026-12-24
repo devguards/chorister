@@ -17,8 +17,10 @@ limitations under the License.
 package compiler
 
 import (
+	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -175,5 +177,21 @@ func TestLinkProblem(t *testing.T) {
 	}
 	if got := LinkProblem(app, link{Target: "bank"}, "web", nil, nil); !strings.Contains(got, "there is no application") {
 		t.Errorf("link to nothing: %q", got)
+	}
+}
+
+// Kubernetes restarts pods whose health it can't check, and it checks them from the node.
+func TestCompileIsolatedLetsTheNodeIn(t *testing.T) {
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop"}}
+	spec := getSpec(t, CompileIsolated(app, "pay").(*unstructured.Unstructured))
+	for _, item := range spec["ingressDeny"].([]any) {
+		rule := item.(map[string]any)
+		if entities, ok := rule["fromEntities"].([]any); ok && (slices.Contains(entities, any("host")) || slices.Contains(entities, any("cluster")) || slices.Contains(entities, any("all"))) {
+			t.Errorf("refuses the node: %v", entities)
+		}
+		// NotIn alone also means everything that has no namespace, and the node is one of those.
+		if endpoints, ok := rule["fromEndpoints"].([]any); ok && !strings.Contains(fmt.Sprint(endpoints), "operator:Exists") {
+			t.Errorf("refuses what isn't a pod: %v", endpoints)
+		}
 	}
 }

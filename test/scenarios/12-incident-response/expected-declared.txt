@@ -1,0 +1,13 @@
+# Open paths between pods. Format: see lib/traffic.sh
+scen12-shop-payments/*  scen12-shop-payments/*  *
+scen12-shop-web/*       scen12-shop-web/*       *
+scen12-bank-office/*    scen12-bank-office/*    *
+
+# Not managed by chorister
+scen12-outside/*        scen12-outside/*        *
+scen12-outside/*        cluster/apiserver       tcp/443
+
+# Declared
+scen12-shop-web/*       scen12-shop-payments/api  tcp/8080
+scen12-bank-office/*    scen12-shop-payments/api  tcp/8080
+scen12-shop-payments/*  scen12-bank-office/api    tcp/8080

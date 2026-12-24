@@ -516,6 +516,82 @@ var _ = Describe("Application isolation", func() {
 		Expect(policyNames("sink-auth")).To(ConsistOf("default-deny", "allow-same-namespace"))
 	})
 
+	It("cuts off an isolated domain at once and opens it again only on record", func() {
+		supplies := &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080, Consumers: []choristerv1alpha1.SupplyConsumer{{Application: "isobank", Domain: "till"}}}
+		app := newApp("isoshop",
+			choristerv1alpha1.DomainSpec{Name: "pay", Supplies: supplies},
+			choristerv1alpha1.DomainSpec{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "pay", Services: []string{"api"}, Port: 8080}}},
+		)
+		bank := newApp("isobank", choristerv1alpha1.DomainSpec{Name: "till"})
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "good.example", Port: 443}}}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		bank.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "p", Target: "isoshop", TargetDomain: "pay", Port: 8080, Consumers: []string{"till"}}}
+		Expect(k8sClient.Update(ctx, bank)).To(Succeed())
+		Expect(reconcileApp(bank)).To(Succeed())
+		Expect(reconcileApp(app)).To(Succeed())
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "isoshop-pay"}, Spec: choristerv1alpha1.ChoNetworkSpec{
+			Application: "isoshop", Domain: "pay", Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"good.example"}},
+		}}
+		Expect(k8sClient.Create(ctx, network)).To(Succeed())
+		networkReady := func() *metav1.Condition {
+			r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
+			return meta.FindStatusCondition(network.Status.Conditions, "Ready")
+		}
+		open := func() {
+			GinkgoHelper()
+			Expect(reconcileApp(bank)).To(Succeed())
+			Expect(networkReady().Status).To(Equal(metav1.ConditionTrue))
+			Expect(policyNames("isoshop-pay")).To(ConsistOf("default-deny", "allow-same-namespace", "allow-ingress-from-web-8080", "link-ingress-from-isobank-till-8080"))
+			Expect(ciliumPolicyNames("isoshop-pay")).To(ConsistOf("allow-dns", "api-egress"))
+			Expect(policyNames("isoshop-web")).To(ContainElement("allow-egress-to-pay-8080"))
+			Expect(policyNames("isobank-till")).To(ContainElement("link-egress-to-isoshop-pay-8080"))
+		}
+		open()
+		down := audit.NewFailingLogger(errors.New("loki is down"))
+		isolate := func(value string) {
+			app.Annotations = map[string]string{"chorister.dev/isolate-pay": value}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		}
+
+		By("closing both sides while the audit log is down")
+		isolate("true")
+		Expect(reconcileWith(down, app)).To(MatchError(ContainSubstring("audit write failed")))
+		closed := func() {
+			GinkgoHelper()
+			Expect(policyNames("isoshop-pay")).To(ConsistOf("default-deny", "allow-same-namespace"))
+			Expect(ciliumPolicyNames("isoshop-pay")).To(ContainElement("isolated"))
+			Expect(ciliumPolicyNames("isoshop-pay")).NotTo(ContainElement("allow-dns"))
+		}
+		closed()
+		Expect(policyNames("isoshop-web")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		Expect(ciliumPolicyNames("isoshop-web")).To(ConsistOf("allow-dns"), "the other domain is not isolated")
+		Expect(reconcileApp(bank)).To(Succeed())
+		Expect(policyNames("isobank-till")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		Expect(meta.FindStatusCondition(bank.Status.Conditions, "LinksReady").Message).To(ContainSubstring("is isolated"))
+		Expect(networkReady().Reason).To(Equal("DomainIsolated"))
+		Expect(ciliumPolicyNames("isoshop-pay")).To(ConsistOf("isolated"))
+
+		By("repairing the policy that cuts it off")
+		cut := unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "isoshop-pay", "isolated", nil)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cut), cut)).To(Succeed())
+		cut.Object["spec"] = map[string]any{"endpointSelector": map[string]any{}}
+		Expect(k8sClient.Update(ctx, cut)).To(Succeed())
+		Expect(reconcileWith(down, app)).NotTo(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cut), cut)).To(Succeed())
+		Expect(cut.Object["spec"]).To(HaveKey("egressDeny"))
+
+		By("staying closed after the isolation ends, until that is on record")
+		Expect(reconcileApp(app)).To(Succeed())
+		isolate("false")
+		Expect(reconcileWith(down, app)).To(MatchError(ContainSubstring("audit write failed")))
+		closed()
+		Expect(reconcileApp(app)).To(Succeed())
+		open()
+	})
+
 	inNamespace := func(namespace string, app *choristerv1alpha1.ChoApplication) *choristerv1alpha1.ChoApplication {
 		other := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: namespace}, Spec: *app.Spec.DeepCopy()}
 		return other

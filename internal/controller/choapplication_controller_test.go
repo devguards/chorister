@@ -741,15 +741,11 @@ var _ = Describe("ChoApplication Controller", func() {
 		})
 
 		It("should detect isolated domains", func() {
-			Expect(IsDomainIsolated(&choristerv1alpha1.ChoApplication{
-				ObjectMeta: metav1.ObjectMeta{
-					Annotations: map[string]string{"chorister.dev/isolate-payments": "true"},
-				},
-			}, "payments")).To(BeTrue())
-
-			Expect(IsDomainIsolated(&choristerv1alpha1.ChoApplication{
-				ObjectMeta: metav1.ObjectMeta{},
-			}, "payments")).To(BeFalse())
+			app := &choristerv1alpha1.ChoApplication{}
+			Expect(app.IsIsolated("payments")).To(BeFalse())
+			app.Annotations = map[string]string{"chorister.dev/isolate-payments": "true"}
+			Expect(app.IsIsolated("payments")).To(BeTrue())
+			Expect(app.IsIsolated("auth")).To(BeFalse())
 		})
 	})
 

@@ -314,14 +314,12 @@ func auditRefusedDomains(ctx context.Context, c client.Client, logger audit.Logg
 	return recordChange(ctx, c, logger, app, choristerv1alpha1.AuditedState{Generation: app.Generation, Facts: facts}, events...)
 }
 
-const isolationAnnotationPrefix = "chorister.dev/isolate-"
-
 // auditIsolation records which domains were isolated or restored. It runs after
 // auditSpec.
 func auditIsolation(ctx context.Context, c client.Client, logger audit.Logger, app *choristerv1alpha1.ChoApplication) error {
 	var isolated []string
 	for key, value := range app.Annotations {
-		if domain, ok := strings.CutPrefix(key, isolationAnnotationPrefix); ok && value == "true" {
+		if domain, ok := strings.CutPrefix(key, choristerv1alpha1.IsolateAnnotationPrefix); ok && value == "true" {
 			isolated = append(isolated, domain)
 		}
 	}

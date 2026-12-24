@@ -382,6 +382,14 @@ type ChoApplication struct {
 	Status ChoApplicationStatus `json:"status,omitempty"`
 }
 
+// IsolateAnnotationPrefix and the name of a domain make the annotation that isolates it.
+const IsolateAnnotationPrefix = "chorister.dev/isolate-"
+
+// IsIsolated tells whether a domain is cut off from everything outside its namespace.
+func (a *ChoApplication) IsIsolated(domain string) bool {
+	return a.Annotations[IsolateAnnotationPrefix+domain] == "true"
+}
+
 // +kubebuilder:object:root=true
 
 // ChoApplicationList contains a list of ChoApplication.

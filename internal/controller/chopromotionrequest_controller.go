@@ -190,7 +190,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		if err := r.Get(ctx, types.NamespacedName{Name: pr.Spec.Application, Namespace: pr.Namespace}, app); err != nil {
 			return ctrl.Result{}, err
 		}
-		if IsDomainIsolated(app, pr.Spec.Domain) {
+		if app.IsIsolated(pr.Spec.Domain) {
 			log.Info("Promotion blocked: domain is isolated", "name", pr.Name, "domain", pr.Spec.Domain)
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "DomainIsolated",
 				fmt.Sprintf("Domain %q is isolated; promotion blocked", pr.Spec.Domain))

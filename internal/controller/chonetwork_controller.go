@@ -133,6 +133,9 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if len(validationErrors) > 0 {
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "ValidationFailed", strings.Join(validationErrors, "; ")
 	}
+	if app != nil && app.IsIsolated(network.Spec.Domain) {
+		ready.Reason = "DomainIsolated"
+	}
 
 	// Re-fetch before status update
 	if err := r.Get(ctx, req.NamespacedName, network); err != nil {
@@ -274,7 +277,8 @@ func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoNetwork{}).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.networksOfApplication),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			// Isolating a domain is an annotation.
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
 		Named("chonetwork").
 		Complete(r)
 }

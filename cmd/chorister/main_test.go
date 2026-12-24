@@ -43,6 +43,7 @@ import (
 	eventsv1 "k8s.io/api/events/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -2762,5 +2763,42 @@ func TestCLI_Export_UnresolvedNamespace(t *testing.T) {
 	_, err := executeCmdWithClient(fc, "export", "--domain", "backend", "--app", "nonamespace-app", "--output", t.TempDir())
 	if err == nil {
 		t.Fatal("export for unresolved namespace should return an error")
+	}
+}
+
+// isolate says that a domain is closed only once the policy that closes it is there.
+func TestCLI_AdminIsolate(t *testing.T) {
+	policy := &unstructured.Unstructured{}
+	policy.SetAPIVersion("cilium.io/v2")
+	policy.SetKind("CiliumNetworkPolicy")
+	policy.SetNamespace("shop-pay")
+	policy.SetName("isolated")
+	for name, tc := range map[string]struct {
+		domain   string
+		objects  []client.Object
+		isolated bool
+		out, err string
+	}{
+		"closed":          {domain: "pay", objects: []client.Object{policy}, isolated: true, out: "is isolated"},
+		"not closed yet":  {domain: "pay", isolated: true, err: "NETWORK MAY STILL BE OPEN"},
+		"a misspelt name": {domain: "pya", err: "no domain"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay"}}, "Active", "essential")
+			fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(append(tc.objects, app)...).Build()
+			out, err := executeCmdWithClient(fc, "admin", "isolate", "--app", "shop", "--domain", tc.domain, "--timeout", "1ms")
+			if tc.err == "" != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("want error %q, got %v", tc.err, err)
+			}
+			if tc.out == "" && strings.Contains(out, "is isolated.") || !strings.Contains(out, tc.out) {
+				t.Errorf("want output %q, got %q", tc.out, out)
+			}
+			if err := fc.Get(context.Background(), client.ObjectKeyFromObject(app), app); err != nil {
+				t.Fatal(err)
+			}
+			if app.IsIsolated(tc.domain) != tc.isolated {
+				t.Errorf("want isolated %v, annotations %v", tc.isolated, app.Annotations)
+			}
+		})
 	}
 }
