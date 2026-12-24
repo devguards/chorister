@@ -10,6 +10,7 @@ spec:
     compliance: essential
     promotion:
       requiredApprovers: 1
+      allowedRoles: [org-admin]
   domains:
     - name: payments
       sensitivity: internal

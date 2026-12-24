@@ -13,9 +13,7 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 
 ## 1. Only declared links are reachable
 
-- [ ] **No test would notice.** Scenario 04 calls `kubectl exec -l`, which doesn't exist, so every "is blocked"
-      check passes because the command fails. Its fixtures don't match the CRD. Test every pair of
-      namespaces, and require the declared path to be open.
+Nothing left here. Scenarios 04 and 09 in `test/scenarios/` try every path on a real cluster. Section 3 lists the ways around it that are still open.
 
 ## 2. Evidence that is true
 
@@ -67,6 +65,11 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
       chorister's own controller. It also needs a checkout of this repository.
 - [ ] **The real-cluster tests don't run in CI.** Neither the e2e nor the scenario suite can pass as set up.
       All workflows are manual for now; turn on push and pull request triggers again before the first user.
+      On an existing cluster with Cilium (`run.sh --context`) 09 passes and 04 shows only the known hole of section 3. What's in the way of the rest:
+      `run-all.sh` makes a cluster without Cilium. In 05, 07, 08, 10 and 11 fixtures have fields the API doesn't know
+      (05 then takes that error for "route without login refused"), in 06 the application has.
+      A missing requirement prints `[SKIP]` and counts as passed. The image 12 probes from has no shell or `wget`,
+      so its "is blocked" check can't run. `run.sh` of the others leaves the cluster behind when a check fails.
 - [ ] **Operators and monitoring can't reach domain pods.** Default-deny also blocks StackGres and metrics
       scraping. Allow them by name so they show up in the access matrix.
 - [ ] **The monitoring stack runs, but nothing is connected (seen).** Tempo takes traces only from inside its

@@ -112,7 +112,7 @@ run_sequential() {
       results+=("[PASS] ${name}")
     else
       fail=$((fail + 1))
-      results+=("[FAIL] ${name}")
+      results+=("[FAIL] ${name} (exit code ${rc})")
     fi
   done < <(find_scenarios)
 
@@ -152,11 +152,12 @@ run_parallel() {
         --skip-apps \
         >"$log_file" 2>&1
 
+      rc=0
       bash "${scenario_dir}/run.sh" \
         --cluster-name "$cluster_name" \
         --skip-setup \
-        >>"$log_file" 2>&1
-      echo $? >"$rc_file"
+        >>"$log_file" 2>&1 || rc=$?
+      echo "$rc" >"$rc_file"
 
       bash "${SCRIPT_DIR}/teardown-scenario-cluster.sh" \
         --cluster-name "$cluster_name" \
@@ -177,14 +178,14 @@ run_parallel() {
   for name in "${names[@]}"; do
     local rc_file="${tmpdir}/${name}.rc"
     local log_file="${tmpdir}/${name}.log"
-    local rc=0
+    local rc=1 # No file means the scenario never got to the end
     [[ -f "$rc_file" ]] && rc="$(cat "$rc_file")"
     if [[ "$rc" -eq 0 ]]; then
       pass=$((pass + 1))
       echo "[PASS] ${name}"
     else
       fail=$((fail + 1))
-      echo "[FAIL] ${name}"
+      echo "[FAIL] ${name} (exit code ${rc})"
       echo "--- Log: ---"
       cat "$log_file"
       echo "--- End log ---"

@@ -137,7 +137,7 @@ assert_api_with_valid_jwt() {
 
   # Get a token from the mock JWKS server
   local token
-  token="$(kctl exec -n "$CHO_SYSTEM" -l app=mock-jwks -- \
+  token="$(pod_exec "$CHO_SYSTEM" app=mock-jwks \
     wget -qO- http://localhost:8080/token 2>/dev/null || echo "")"
 
   if [[ -z "$token" ]]; then

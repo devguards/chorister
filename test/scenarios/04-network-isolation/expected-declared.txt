@@ -1,0 +1,18 @@
+# Open paths while payments consumes auth and vault. Format: see lib/traffic.sh.
+scen04-shop-payments/*                scen04-shop-auth/api                  tcp/8080
+scen04-shop-payments/*                scen04-shop-vault/api                 tcp/8080
+
+# Free traffic within a namespace
+scen04-shop-payments/*                scen04-shop-payments/*                *
+scen04-shop-auth/*                    scen04-shop-auth/*                    *
+scen04-shop-vault/*                   scen04-shop-vault/*                   *
+scen04-shop-web/*                     scen04-shop-web/*                     *
+scen04-shop-payments-sandbox-alice/*  scen04-shop-payments-sandbox-alice/*  *
+
+# Not managed by chorister
+scen04-outside/*                      scen04-outside/*                      *
+scen04-outside/*                      cluster/apiserver                     tcp/443
+
+# CHECKLIST section 3: edit rights in a namespace are enough to add a policy that opens more
+KNOWN scen04-shop-payments-sandbox-alice/*  scen04-outside/*   *
+KNOWN scen04-shop-payments-sandbox-alice/*  cluster/apiserver  tcp/443

@@ -29,6 +29,9 @@ means:
   supplier doesn't match stays closed and sets `Valid` to False. Removing a
   declaration removes its policies, certificate and namespace. `Ready` is False
   when a reconcile fails or the spec has problems.
+  Connections that are open when their path closes are cut as well, in both directions and
+  also behind the proxy of a restricted domain. Measured with Cilium 1.18.4: under a second.
+  Another network plugin may keep them; Kubernetes doesn't promise either.
 - **Links between applications** → direct traffic from one domain to the supplied
   services of another application in the same namespace, open only while the
   target names the consumer in `supplies.consumers`. `LinksReady` says what is
@@ -196,6 +199,9 @@ Status fields only claim what the controller verified:
     operator, and never builds the `chorister` binary the tests shell out to;
     CI does not install helm/cilium CLIs. The scenario suite
     (`test/scenarios/`) is the real integration suite — it is not in CI yet.
+    Scenarios 04 and 09 try every path between their pods on an existing Kind
+    cluster with Cilium. 09 passes; 04 exits with 3, because the known hole of section 3 of
+    `CHECKLIST.md` is open. The other scenarios don't pass yet, see section 5 there.
     Note: e2e approve steps also need a second identity now (see
     `cho_as`/`cho_grant_approver` in `test/scenarios/lib/chorister.sh`).
 11. **Residual approval trust boundary**: a principal with `update` RBAC on

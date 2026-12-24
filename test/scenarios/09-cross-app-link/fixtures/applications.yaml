@@ -1,0 +1,29 @@
+# retail wants a link, capital hasn't agreed to it. "outside" is a namespace chorister knows nothing about.
+apiVersion: v1
+kind: Namespace
+metadata: {name: scen09}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: scen09-outside}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoApplication
+metadata: {name: scen09-retail, namespace: scen09}
+spec:
+  owners: [retail@example.com]
+  policy: {compliance: essential, promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}}
+  domains:
+  - {name: payments}
+  - {name: web}
+  links:
+  - {name: pricing, target: scen09-capital, targetDomain: pricing, port: 8080, consumers: [payments]}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoApplication
+metadata: {name: scen09-capital, namespace: scen09}
+spec:
+  owners: [capital@example.com]
+  policy: {compliance: essential, promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}}
+  domains:
+  - {name: pricing, supplies: {services: [api], port: 8080}}

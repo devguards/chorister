@@ -1,0 +1,5 @@
+# What a developer with edit rights in their own sandbox can add: "let me out to everywhere".
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: mine, namespace: scen04-shop-payments-sandbox-alice}
+spec: {podSelector: {}, policyTypes: [Egress], egress: [{}]}

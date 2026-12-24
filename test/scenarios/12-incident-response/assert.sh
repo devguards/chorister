@@ -27,8 +27,9 @@ require_cilium() {
 
 curl_from_pod() {
   local ns="$1" label="$2" url="$3" timeout="${4:-5}"
-  kctl exec -n "$ns" -l "$label" -- \
-    timeout "$timeout" wget -qO- --timeout="$timeout" "$url" 2>&1 || echo "CONNECTION_FAILED"
+  # The pod says CONNECTION_FAILED itself, so an exec that fails can't pass for a closed path
+  pod_exec "$ns" "$label" sh -c \
+    "timeout $timeout wget -qO- -T $timeout $url 2>&1 || echo CONNECTION_FAILED" 2>/dev/null || echo "PROBE_DID_NOT_RUN"
 }
 
 # ── Setup ─────────────────────────────────────────────────────────────────────

@@ -1,0 +1,12 @@
+# Open paths while retail links to pricing and capital agrees. Format: see lib/traffic.sh.
+scen09-retail-payments/*   scen09-capital-pricing/api tcp/8080
+
+# Free traffic within a namespace
+scen09-retail-payments/*   scen09-retail-payments/*   *
+scen09-retail-web/*        scen09-retail-web/*        *
+scen09-capital-pricing/*   scen09-capital-pricing/*   *
+scen09-capital-evil/*      scen09-capital-evil/*      *
+
+# Not managed by chorister
+scen09-outside/*           scen09-outside/*           *
+scen09-outside/*           cluster/apiserver          tcp/443

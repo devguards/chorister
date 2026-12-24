@@ -217,6 +217,8 @@ Controller enforces during reconciliation:
 
 Level 2 replaces the Level 1 ingress policy for callers from other domains and applications. They reach the declared services on the declared port, and the proxy answers anything that isn't HTTP/1.1 or newer itself (400, or 426 for HTTP/1.0). Every method and path is allowed, because the spec has no field to name them. Traffic within the domain is not filtered. A `ChoNetwork` with ingress on the supplied port of a restricted domain is refused, because it would cancel the rule.
 
+When a path closes, connections that are already open stop too. Cilium checks each packet, not only the first one of a connection. Seen with 1.18.4, directly and through the proxy: nothing more arrives in either direction, while the two ends are not told and wait for their own timeout. This is Cilium's behaviour; the NetworkPolicy API leaves it open, so another network plugin needs its own check.
+
 ### Data sensitivity classification
 
 Domain-level, not per-resource. The domain IS the sensitivity boundary.

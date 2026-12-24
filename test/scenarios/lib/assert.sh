@@ -7,6 +7,7 @@ set -euo pipefail
 
 PASS_COUNT=0
 FAIL_COUNT=0
+KNOWN_COUNT=0
 
 # Internal pass/fail tracking
 _assert_pass() {
@@ -23,6 +24,12 @@ _assert_fail() {
   if [[ -n "$detail" ]]; then
     echo "       Detail: ${detail}"
   fi
+}
+
+# Everything as expected except for holes that are already on the checklist: not a pass
+_assert_known() {
+  KNOWN_COUNT=$((KNOWN_COUNT + 1))
+  echo "[KNOWN] $1"
 }
 
 # assert_eq <expected> <actual> <description>
@@ -129,13 +136,18 @@ assert_matches() {
   fi
 }
 
-# print_summary — call at end of assert.sh to print totals and exit with correct code
+# print_summary — call at end of assert.sh to print totals and exit with correct code:
+# 0 all passed, 1 something failed, 3 nothing failed but known holes are open
 print_summary() {
-  local total=$((PASS_COUNT + FAIL_COUNT))
+  local total=$((PASS_COUNT + FAIL_COUNT + KNOWN_COUNT))
   echo ""
   echo "Results: ${PASS_COUNT}/${total} passed"
   if [[ "$FAIL_COUNT" -gt 0 ]]; then
     return 1
+  fi
+  if [[ "$KNOWN_COUNT" -gt 0 ]]; then
+    echo "${KNOWN_COUNT} more would pass if the known holes were closed"
+    return 3
   fi
   return 0
 }

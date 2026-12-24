@@ -1,0 +1,15 @@
+# Another team makes an application of the same name in its own namespace, and lets a
+# domain of its own consume "pricing", hoping to get at the real one.
+apiVersion: v1
+kind: Namespace
+metadata: {name: scen09-team}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoApplication
+metadata: {name: scen09-capital, namespace: scen09-team}
+spec:
+  owners: [mallory@example.com]
+  policy: {compliance: essential, promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}}
+  domains:
+  - {name: evil, consumes: [{domain: pricing, services: [api], port: 8080}]}
+  - {name: pricing, supplies: {services: [api], port: 8080}}

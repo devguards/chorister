@@ -35,9 +35,9 @@ The existing make targets need new names to distinguish the two Go-based test la
 | Requirement | Scenarios that need it |
 |---|---|
 | Kind cluster with Cilium | All |
-| Gateway API CRDs | 04, 05, 09 |
+| Gateway API CRDs | 05 |
 | NATS operator | 02, 03, 07, 08 |
-| cert-manager | 05, 09 |
+| cert-manager | 05 |
 | Dragonfly operator (or plain Deployment) | 02, 03, 07 |
 | StackGres (or stub DB) | 02, 03, 06, 07, 08 |
 | Tetragon | 08 (security events) |
@@ -247,28 +247,27 @@ Each task is self-contained. Work one task at a time. Mark `[x]` when done.
 
 **Requires:** Cilium in cluster.
 
-- [x] **04-run** — `run.sh`
+Run it against a cluster that has Cilium and a running controller (about a minute, removes what it made):
+```bash
+test/scenarios/04-network-isolation/run.sh --context kind-NAME [--image busybox:1.36]
+```
+It exits with 0 when everything is as declared, 3 when the only undeclared open paths are the ones
+`CHECKLIST.md` already lists, and 1 for anything else, also when it couldn't look.
 
-- [x] **04-setup** — Create `ChoApplication` with:
-  - `payments` domain: `consumes auth:8080`, deploys `echo-api` pod
-  - `auth` domain: `supplies :8080`, deploys `echo-api` pod
-  - `unrelated` domain: no declares
+How it checks (`lib/traffic.sh`): each namespace gets the pods `api` and `db`. Every pod tries every other pod on
+TCP and UDP 8080 and 9090, plus the API server. `expected-*.txt` lists the open paths; everything else has to be
+closed. A path that wasn't tried, or a pod that nobody could reach, is a failure and not "closed".
+`lib/traffic_test.sh` checks that judgement without a cluster, as part of `make test`.
 
-- [x] **04-assert-cross-domain-allowed** — From `payments` pod, curl `auth-echo-api.myapp-auth.svc.cluster.local:8080/healthz`
-  - Assert HTTP 200
+- [x] **04-setup** — One application, `payments` consumes `auth` and `vault` (restricted), `web` declares nothing.
+  Also a sandbox whose developer added an egress policy to everywhere, and a namespace chorister doesn't know.
+- [x] **04-declared** — Only the declared paths are open, `expected-declared.txt`
+- [x] **04-restricted** — Text that isn't HTTP is refused by the proxy in front of `vault`, but arrives from within `vault`
+- [x] **04-removed** — After `consumes` is removed its paths are closed, `expected-removed.txt`
+- [x] **04-open-connections** — Two connections that were open at that moment (direct, and through the proxy) carry
+  nothing more in either direction. A third one, whose path stays, goes on.
 
-- [x] **04-assert-wrong-port-blocked** — From `payments` pod, curl `auth` service on port 9090
-  - Assert connection refused / timeout (NetworkPolicy blocks it)
-
-- [x] **04-assert-unrelated-blocked** — From `unrelated` domain pod, curl `auth` service on port 8080
-  - Assert connection refused / timeout
-
-- [x] **04-assert-reverse-blocked** — From `auth` pod, curl `payments` service (auth does not `consumes payments`)
-  - Assert connection refused
-
-- [x] **04-assert-egress-blocked** — From `payments` pod, curl an undeclared external IP
-  - Assert connection blocked (requires Cilium FQDN egress enforcement)
-  - **Note:** Only runs if cluster has Cilium egress enforcement enabled
+Not covered: traffic to the internet (the API server and the unknown namespace stand in for it), DNS, IPv6, more than one node.
 
 ---
 
@@ -410,28 +409,15 @@ Each task is self-contained. Work one task at a time. Mark `[x]` when done.
 
 **Location:** `test/scenarios/09-cross-app-link/`
 
-**Requires:** Cilium, Gateway API.
+**Requires:** Cilium in cluster. Runs and checks like scenario 04.
 
-- [x] **09-run** — `run.sh`
-
-- [x] **09-setup** — Create two `ChoApplication` resources:
-  - `retail` app with `payments` domain (consumer)
-  - `capital-markets` app with `pricing` domain (supplier)
-  - Declare a bilateral `link` in `retail` → `capital-markets/pricing:8080`
-  - Deploy `echo-api` in both domains.
-
-- [x] **09-assert-direct-pod-to-pod-blocked** — From `retail-payments` pod, curl `pricing` pod IP directly.
-  - Assert blocked (NetworkPolicy / Cilium).
-
-- [x] **09-assert-httproute-and-referencegrant-exist** — `kubectl get httproute,referencegrant -A`
-  - Assert HTTPRoute in `retail-payments` exists.
-  - Assert ReferenceGrant in `capital-markets-pricing` exists.
-
-- [x] **09-assert-traffic-via-gateway** — From `retail-payments` pod, curl the internal gateway path to `pricing`.
-  - Assert HTTP 200.
-
-- [x] **09-assert-undeclared-consumer-blocked** — From a third application's pod, attempt the gateway path to `pricing`.
-  - Assert HTTP 403 / blocked (CiliumNetworkPolicy L7).
+- [x] **09-setup** — `retail` (`payments`, `web`) links to `pricing` of `capital`. Another team has an application
+  that is also called `capital`, with a domain that consumes `pricing`.
+- [x] **09-no-consent** — `capital` hasn't agreed: closed, `expected-no-consent.txt`
+- [x] **09-consent** — `capital` names retail's `payments` in `supplies.consumers`: open for that domain only, `expected-consent.txt`
+- [x] **09-withdrawn** — Consent withdrawn: closed again, and a connection that was open is cut
+- [x] **09-same-name** — The other `capital` never gets a path, is refused with `NamespaceRefused`, and deleting it
+  leaves the real `pricing` namespace alone
 
 ---
 
@@ -710,5 +696,5 @@ Implement in this order to unlock the most scenarios fastest:
 9. **06-archive-safety** — Stateful resource safety
 10. **11-finops-budget** — FinOps quotas
 11. **stub-app-security-trigger** + **08-security** — Tetragon-dependent
-12. **05-ingress-jwt** + **09-cross-app-link** — Gateway API dependent
+12. **05-ingress-jwt** — Gateway API dependent, **09-cross-app-link** — Cilium-dependent
 13. **12-incident-response** — Cilium + full stack required
