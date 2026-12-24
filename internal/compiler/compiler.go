@@ -31,6 +31,7 @@ import (
 )
 
 var (
+	gatewayGVK                = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "Gateway"}
 	httpRouteGVK              = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"}
 	ciliumNetworkPolicyGVK    = schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"}
 	tetragonTracingPolicyGVK  = schema.GroupVersionKind{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicyNamespaced"}
@@ -88,9 +89,9 @@ func CompileIngressHTTPRoute(network *choristerv1alpha1.ChoNetwork) *unstructure
 	}
 	route.Object["spec"] = map[string]any{
 		"parentRefs": []any{
-			map[string]any{"name": "chorister-internet-gateway"},
+			map[string]any{"name": GatewayName},
 		},
-		"hostnames": []any{fmt.Sprintf("%s-%s.chorister.internal", network.Spec.Application, network.Spec.Domain)},
+		"hostnames": []any{publicHost(network.Spec.Application, network.Spec.Domain)},
 		"rules": []any{
 			map[string]any{
 				"matches": matches,
@@ -104,6 +105,32 @@ func CompileIngressHTTPRoute(network *choristerv1alpha1.ChoNetwork) *unstructure
 		},
 	}
 	return route
+}
+
+// GatewayName is the name of the way in from the internet to a domain, in its namespace.
+const GatewayName = "chorister-internet-gateway"
+
+func publicHost(app, domain string) string {
+	return fmt.Sprintf("%s-%s.chorister.internal", app, domain)
+}
+
+// CompileGateway returns the gateway that the routes of a domain refer to. It opens nothing
+// by itself: that takes a route, and only those in its own namespace count. What it carries
+// isn't encrypted, which is one more reason to keep paths with a login off it. The defaults
+// of the API server are spelled out, so that the result can be compared.
+func CompileGateway(app, domain, class string) *unstructured.Unstructured {
+	gateway := newUnstructured(gatewayGVK, app+"-"+domain, GatewayName)
+	gateway.Object["spec"] = map[string]any{
+		"gatewayClassName": class,
+		"listeners": []any{map[string]any{
+			"name": "http", "port": int64(80), "protocol": "HTTP", "hostname": publicHost(app, domain),
+			"allowedRoutes": map[string]any{
+				"namespaces": map[string]any{"from": "Same"},
+				"kinds":      []any{map[string]any{"group": httpRouteGVK.Group, "kind": httpRouteGVK.Kind}},
+			},
+		}},
+	}
+	return gateway
 }
 
 // CompileEgressCiliumPolicy lets a domain out to the hosts it names, on the ports that the

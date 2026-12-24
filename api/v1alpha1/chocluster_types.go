@@ -36,6 +36,12 @@ type ChoClusterSpec struct {
 	// +optional
 	FinOps *FinOpsSpec `json:"finops,omitempty"`
 
+	// gatewayClassName is the GatewayClass of the gateways that chorister makes for what a
+	// ChoNetwork publishes. Its controller has to be Cilium: the network policies let nobody
+	// else in. Without it, "cilium".
+	// +optional
+	GatewayClassName string `json:"gatewayClassName,omitempty"`
+
 	// controllerRevision is the current stable controller revision name.
 	// +optional
 	ControllerRevision string `json:"controllerRevision,omitempty"`

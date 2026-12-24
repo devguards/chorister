@@ -54,11 +54,16 @@ operator_kctl exec -n "$WEB" api -- sh -c 'echo ok > /tmp/www/healthz; echo ok >
 # Something that answers on port 53 and isn't the DNS server of the cluster
 operator_kctl exec -n scen14-outside api -- httpd -p 53 -h /tmp/www
 chorister_kctl create -f "${SCRIPT_DIR}/fixtures/network.yaml"
-for _ in $(seq 30); do
-  if kctl get service -n "$WEB" cilium-gateway-chorister-internet-gateway >/dev/null 2>&1; then break; fi
-  sleep 1
-done
-GATEWAY="$(kctl get service -n "$WEB" cilium-gateway-chorister-internet-gateway -o jsonpath='{.spec.clusterIP}')"
+# find_gateway: chorister makes the gateway, Cilium its Service. A new one has a new address.
+find_gateway() {
+  for _ in $(seq 30); do
+    if GATEWAY="$(kctl get service -n "$WEB" cilium-gateway-chorister-internet-gateway -o jsonpath='{.spec.clusterIP}' 2>/dev/null)"; then return 0; fi
+    sleep 1
+  done
+  echo "[FAIL] Cilium made no Service for a gateway in $WEB. $(kctl get gateway -n "$WEB" 2>&1)" >&2
+  exit 1
+}
+find_gateway
 
 # look: try every way in and out at once. One line per attempt: <from> <what> <result>
 look() {
@@ -92,10 +97,11 @@ look() {
 # expected, within the time limit. The unmanaged namespace is the control: it gets through
 # everywhere, so "closed" from a domain isn't a server that is down.
 expect_edges() {
-  local start=$SECONDS good=0 want got ns
+  local start=$SECONDS good=0 want got ns private=404
+  if [[ "$2" == closed ]]; then private=closed; fi # There is no gateway any more that says so.
   want="$({
     echo "scen14-outside gateway/healthz $2"
-    echo "scen14-outside gateway/private 404"
+    echo "scen14-outside gateway/private $private"
     for ns in "${NAMESPACES[@]}"; do
       local partner=closed other=closed approved=refused secret=refused
       if [[ "$ns" == "$WEB" ]]; then partner="$3"; if [[ "$3" == open ]]; then approved=answered; fi; fi
@@ -110,6 +116,9 @@ expect_edges() {
   } | sort)"
   while [[ "$good" -lt 2 && $((SECONDS - start)) -lt "$TRAFFIC_TIMEOUT" ]]; do
     got="$(look | sort)"
+    # Then its address belongs to nobody. The request leaves the cluster, and a proxy out there
+    # may answer. Only the gateway says 404.
+    if [[ "$2" == closed ]]; then got="$(sed -E 's#(gateway/[a-z]+) 403$#\1 closed#' <<<"$got")"; fi
     if [[ "$got" == "$want" ]]; then good=$((good + 1)); else good=0; fi
   done
   if [[ "$good" -eq 2 ]]; then
@@ -125,12 +134,21 @@ expect_edges "in: only the public path, through the gateway. Out: only the appro
 traffic_expect opening "past the gateway nobody gets in" "${SCRIPT_DIR}/expected-pairs.txt" "${NAMESPACES[@]}"
 assert_eq False "$(kctl get chonetwork api -n "$WEB" -o jsonpath='{.status.conditions[?(@.type=="JWTEnforced")].status}')" \
   "the status says that nobody checks the login"
+refusal="$(kctl delete gateway chorister-internet-gateway -n "$WEB" 2>&1 || true)"
+assert_contains "$refusal" "only chorister changes network policies" "nobody else changes the gateway"
+gateway_uid() { kctl get gateway chorister-internet-gateway -n "$WEB" -o jsonpath='{.metadata.uid}' 2>/dev/null || true; }
+before="$(gateway_uid)"
+chorister_kctl delete gateway chorister-internet-gateway -n "$WEB" >/dev/null
+for _ in $(seq 10); do after="$(gateway_uid)"; if [[ -n "$after" && "$after" != "$before" ]]; then break; fi; sleep 1; done
+assert_eq yes "$(if [[ -n "$after" && "$after" != "$before" ]]; then echo yes; fi)" "a gateway that is gone comes back"
 
 ingress="$(kctl get chonetwork api -n "$WEB" -o jsonpath='{.spec.ingress}')"
 network '[{"op": "remove", "path": "/spec/ingress"}]'
-expect_edges "removing ingress closes the way in and nothing else" 404 open
+expect_edges "removing ingress closes the way in and nothing else" closed open
+assert_eq "" "$(kctl get gateway -n "$WEB" -o name)" "the gateway goes with the last ingress"
 
 network "[{\"op\": \"add\", \"path\": \"/spec/ingress\", \"value\": ${ingress}}]"
+find_gateway
 kctl patch choapplication "$APP" -n "$HOME_NS" --type=json \
   -p '[{"op": "remove", "path": "/spec/policy/network/egress"}]' >/dev/null
 expect_edges "a host the application no longer approves is closed, the way in stays" open closed
@@ -139,7 +157,7 @@ kctl patch choapplication "$APP" -n "$HOME_NS" --type=json \
   -p '[{"op": "replace", "path": "/spec/policy/network/ingress/allowAnonymousRoutes", "value": false}]' >/dev/null
 expect_edges "a path without a login closes when the application no longer allows those" 404 closed
 
-kctl delete chonetwork api -n "$WEB" >/dev/null
-expect_edges "deleting the ChoNetwork closes both" 404 closed
+chorister_kctl delete chonetwork api -n "$WEB" >/dev/null
+expect_edges "deleting the ChoNetwork closes both" closed closed
 
 print_summary

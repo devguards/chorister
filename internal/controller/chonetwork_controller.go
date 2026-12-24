@@ -158,9 +158,14 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		Message:            fmt.Sprintf("ChoNetwork %s reconciled", network.Name),
 		ObservedGeneration: network.Generation,
 	}
+	if slices.ContainsFunc(wanted, isRoute) {
+		if ready.Status, ready.Reason, ready.Message, err = gatewayCondition(ctx, r.Client, network.Namespace); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	jwt := jwtCondition(open, wanted)
 	if jwt != nil {
-		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "JWTNotEnforced", jwt.Message
+		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "JWTNotEnforced", jwt.Message+". "+ready.Message
 	}
 	if len(waiting) > 0 {
 		ready.Status, ready.Reason = metav1.ConditionFalse, "WaitingForAuditLog"
@@ -191,7 +196,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{}, nil
 }
 
-// jwtCondition says that nobody checks the login an ingress asks for, and what is open in
+// jwtCondition says that nobody checks the login an ingress asks for, and what is published in
 // spite of that. It returns nil if the ingress asks for none.
 func jwtCondition(network *choristerv1alpha1.ChoNetwork, opened []*unstructured.Unstructured) *metav1.Condition {
 	ingress := network.Spec.Ingress
@@ -199,8 +204,8 @@ func jwtCondition(network *choristerv1alpha1.ChoNetwork, opened []*unstructured.
 		return nil
 	}
 	message := "chorister can't check JWTs yet, so it publishes nothing that asks for one. "
-	if slices.ContainsFunc(opened, func(o *unstructured.Unstructured) bool { return o.GetKind() == "HTTPRoute" }) {
-		message += "Open to the internet without a login, as declared: " + strings.Join(compiler.PublicPaths(ingress), ", ")
+	if slices.ContainsFunc(opened, isRoute) {
+		message += "Published without a login, as declared: " + strings.Join(compiler.PublicPaths(ingress), ", ")
 	} else {
 		message += "Nothing of this ingress is open to the internet"
 	}
@@ -212,6 +217,8 @@ func jwtCondition(network *choristerv1alpha1.ChoNetwork, opened []*unstructured.
 		ObservedGeneration: network.Generation,
 	}
 }
+
+func isRoute(o *unstructured.Unstructured) bool { return o.GetKind() == httpRouteKind.Kind }
 
 const managedByNetwork = "chonetwork-controller"
 
@@ -357,7 +364,25 @@ func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
+	if err := watchRules(mgr, c, r.networksOfGateway, gatewayKind); err != nil {
+		return err
+	}
 	return watchRules(mgr, c, networkOf, httpRouteKind, pathKinds[1])
+}
+
+// networksOfGateway returns the ChoNetworks beside a gateway: whether they are Ready
+// depends on it.
+func (r *ChoNetworkReconciler) networksOfGateway(ctx context.Context, gateway client.Object) []reconcile.Request {
+	list := &choristerv1alpha1.ChoNetworkList{}
+	if err := r.List(ctx, list, client.InNamespace(gateway.GetNamespace())); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list ChoNetworks for a Gateway")
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+	}
+	return requests
 }
 
 // networkOf maps a rule to the ChoNetwork that its name says it is for. That one may not

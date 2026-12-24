@@ -281,6 +281,13 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoNetwork")
 		os.Exit(1)
 	}
+	if err := (&controller.GatewayReconciler{
+		Client:             mgr.GetClient(),
+		ControllerRevision: controllerRevision,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "Gateway")
+		os.Exit(1)
+	}
 	if err := (&controller.ChoDomainMembershipReconciler{
 		Client:      mgr.GetClient(),
 		APIReader:   mgr.GetAPIReader(),

@@ -1,0 +1,184 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/ownership"
+)
+
+var _ = Describe("The gateway to the internet", func() {
+	const home, production, sandbox = "gateway-home", "gate-web", "gate-web-sandbox-dana"
+	var networks *ChoNetworkReconciler
+	var gateways *GatewayReconciler
+	reconcileBoth := func(namespace string, names ...string) {
+		GinkgoHelper()
+		for _, name := range names {
+			_, err := networks.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: namespace, Name: name}})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		_, err := gateways.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: namespace}})
+		Expect(err).NotTo(HaveOccurred())
+	}
+	gateway := func(namespace string) *unstructured.Unstructured {
+		GinkgoHelper()
+		found, err := gatewayOf(ctx, k8sClient, namespace)
+		Expect(err).NotTo(HaveOccurred())
+		return found
+	}
+	network := func(namespace, name string, routes ...choristerv1alpha1.NetworkRouteSpec) *choristerv1alpha1.ChoNetwork {
+		return &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}, Spec: choristerv1alpha1.ChoNetworkSpec{
+			Application: "gate", Domain: "web", Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080, Routes: routes,
+				Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}}}}}
+	}
+	ready := func(namespace string) string {
+		GinkgoHelper()
+		found := &choristerv1alpha1.ChoNetwork{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "api"}, found)).To(Succeed())
+		return meta.FindStatusCondition(found.Status.Conditions, "Ready").Message
+	}
+	open, private := choristerv1alpha1.NetworkRouteSpec{Path: "/open", Auth: "none"}, choristerv1alpha1.NetworkRouteSpec{Path: "/private"}
+
+	BeforeEach(func() {
+		networks = &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
+		gateways = &GatewayReconciler{Client: k8sClient}
+	})
+
+	It("is there as long as something of a production domain is published", func() {
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: home}})).To(Succeed())
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "gate", Namespace: home}, Spec: choristerv1alpha1.ChoApplicationSpec{
+			Owners: []string{"o@example.com"}, Domains: []choristerv1alpha1.DomainSpec{{Name: "web"}},
+			Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential",
+				Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}},
+				Network: &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true,
+					AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}}}}
+		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		putOnRecord(app)
+		dana := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "dana", Namespace: home},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: "gate", Domain: "web", Name: "dana", Owner: "dana@example.com"}}
+		Expect(k8sClient.Create(ctx, dana)).To(Succeed())
+		owners := map[string]string{production: ownership.ApplicationOwner(app), sandbox: ownership.ForSandbox(dana).Owner}
+		for name, labels := range map[string]map[string]string{production: {}, sandbox: {labelSandbox: "dana"}} {
+			labels[labelApplication], labels[labelDomain] = "gate", "web"
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels,
+				Annotations: map[string]string{ownership.Annotation: owners[name]}}})).To(Succeed())
+			Expect(k8sClient.Create(ctx, network(name, "api", private))).To(Succeed())
+		}
+
+		By("publishing nothing while every path asks for a login")
+		reconcileBoth(production, "api")
+		Expect(gateway(production)).To(BeNil())
+
+		By("publishing from two ChoNetworks")
+		change := func(namespace string, routes ...choristerv1alpha1.NetworkRouteSpec) {
+			GinkgoHelper()
+			found := &choristerv1alpha1.ChoNetwork{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: "api"}, found)).To(Succeed())
+			found.Spec.Ingress.Routes = routes
+			Expect(k8sClient.Update(ctx, found)).To(Succeed())
+		}
+		change(production, open, private)
+		Expect(k8sClient.Create(ctx, network(production, "docs", choristerv1alpha1.NetworkRouteSpec{Path: "/docs", Auth: "none"}, private))).To(Succeed())
+		reconcileBoth(production, "api", "docs")
+		Expect(ready(production)).To(ContainSubstring("there is no Gateway"))
+		made := gateway(production)
+		Expect(made).NotTo(BeNil())
+		Expect(made.Object["spec"]).To(Equal(map[string]any{"gatewayClassName": "cilium", "listeners": []any{map[string]any{
+			"name": "http", "port": int64(80), "protocol": "HTTP", "hostname": "gate-web.chorister.internal",
+			"allowedRoutes": map[string]any{"namespaces": map[string]any{"from": "Same"},
+				"kinds": []any{map[string]any{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute"}}}}}}))
+
+		By("being ready only when its operator says so, about this version of it")
+		reconcileBoth(production, "api")
+		Expect(ready(production)).To(ContainSubstring("isn't Accepted"))
+		say := func(generation int64, programmed string) {
+			GinkgoHelper()
+			made = gateway(production)
+			condition := func(kind, status string) any {
+				return map[string]any{"type": kind, "status": status, "reason": "Test", "message": "no address yet", "lastTransitionTime": "2026-01-01T00:00:00Z", "observedGeneration": generation}
+			}
+			made.Object["status"] = map[string]any{"conditions": []any{condition("Accepted", "True"), condition("Programmed", programmed)}}
+			Expect(k8sClient.Status().Update(ctx, made)).To(Succeed())
+			reconcileBoth(production, "api")
+		}
+		say(made.GetGeneration(), "False")
+		Expect(ready(production)).To(ContainSubstring("isn't Programmed. no address yet"))
+		say(made.GetGeneration(), "True")
+		Expect(ready(production)).To(ContainSubstring("Published through the Gateway chorister-internet-gateway, not encrypted"))
+
+		By("undoing what others change")
+		revision := gateway(production).GetResourceVersion()
+		reconcileBoth(production)
+		Expect(gateway(production).GetResourceVersion()).To(Equal(revision), "nothing to change")
+		Expect(k8sClient.Patch(ctx, gateway(production), client.RawPatch(types.JSONPatchType, []byte(
+			`[{"op":"add","path":"/spec/listeners/-","value":{"name":"all","port":81,"protocol":"HTTP","allowedRoutes":{"namespaces":{"from":"All"}}}}]`)))).To(Succeed())
+		reconcileBoth(production, "api")
+		Expect(gateway(production).Object["spec"]).To(Equal(made.Object["spec"]))
+		Expect(ready(production)).To(ContainSubstring("isn't Accepted"), "what is known is about the gateway before")
+		Expect(k8sClient.Delete(ctx, gateway(production))).To(Succeed())
+		reconcileBoth(production)
+		Expect(gateway(production)).NotTo(BeNil())
+
+		By("staying while the domain is isolated, so that its address does")
+		isolate := func(patch string) {
+			GinkgoHelper()
+			Expect(k8sClient.Patch(ctx, app, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"chorister.dev/isolate-web":`+patch+`}}}`)))).To(Succeed())
+			reconcileBoth(production, "api", "docs")
+		}
+		isolate(`"true"`)
+		route := &unstructured.Unstructured{}
+		route.SetGroupVersionKind(httpRouteKind)
+		Expect(client.IgnoreNotFound(k8sClient.Get(ctx, types.NamespacedName{Namespace: production, Name: "api-ingress"}, route))).To(Succeed())
+		Expect(route.GetUID()).To(BeEmpty(), "the way in is closed")
+		Expect(gateway(production)).NotTo(BeNil())
+		isolate("null")
+
+		By("taking the class from the ChoCluster")
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "gateway-class"}, Spec: choristerv1alpha1.ChoClusterSpec{GatewayClassName: "cilium-internal"}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		reconcileBoth(production)
+		class, _, _ := unstructured.NestedString(gateway(production).Object, "spec", "gatewayClassName")
+		Expect(class).To(Equal("cilium-internal"))
+		Expect(k8sClient.Delete(ctx, cluster)).To(Succeed())
+
+		By("making none for a sandbox")
+		change(sandbox, open, private)
+		reconcileBoth(sandbox, "api")
+		Expect(gateway(sandbox)).To(BeNil())
+		Expect(ready(sandbox)).To(ContainSubstring("Nothing in a sandbox can be reached from the internet"))
+
+		By("going with the last path")
+		change(production, private)
+		reconcileBoth(production, "api")
+		Expect(gateway(production)).NotTo(BeNil(), "docs still needs it")
+		docs := network(production, "docs")
+		Expect(k8sClient.Delete(ctx, docs)).To(Succeed())
+		reconcileBoth(production, "docs")
+		Expect(gateway(production)).To(BeNil())
+	})
+})

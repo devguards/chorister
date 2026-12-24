@@ -181,6 +181,12 @@ spec:
                         x-kubernetes-int-or-string: true
                     type: object
                 type: object
+              gatewayClassName:
+                description: |-
+                  gatewayClassName is the GatewayClass of the gateways that chorister makes for what a
+                  ChoNetwork publishes. Its controller has to be Cilium: the network policies let nobody
+                  else in. Without it, "cilium".
+                type: string
               observability:
                 description: observability defines the observability stack configuration.
                 properties:

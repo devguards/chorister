@@ -73,8 +73,10 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       the application is looked up in the home cluster only, so the copy can land in somebody else's namespace.
 - [ ] **Internet ingress can't check a login.** Paths that ask for a JWT, a claim or a signature stay unpublished, so a
       ChoNetwork with ingress is never Ready. Cilium's Gateway API can't check them. Its Envoy has the filter
-      (`jwt_authn`), but that takes a listener of our own (CiliumEnvoyConfig), or another gateway. Chorister doesn't create
-      the gateway its route refers to either.
+      (`jwt_authn`), but that takes a listener of our own (CiliumEnvoyConfig), or another gateway.
+- [ ] **What is published to the internet isn't encrypted, under a name that nobody can look up.** The gateway listens on
+      port 80 for `<application>-<domain>.chorister.internal`. HTTPS needs a decision: which public host names, and who
+      issues the certificates. Before that, a path with a login may not be published.
 - [ ] **DNS works only with the usual setup**: `k8s-app: kube-dns` in `kube-system` on port 53, names in `cluster.local`.
       OpenShift and node-local DNS caches differ, and domains can't look up anything there. Make it a setting.
 - [ ] **`Ready` of a database doesn't mean that it runs**, only that StackGres took the request. Read the state of its cluster.
