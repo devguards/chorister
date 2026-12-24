@@ -33,10 +33,13 @@ import (
 // The audit log says of a ChoNetwork who changed its spec, and each path that opened or
 // closed, whoever caused that. The facts in status.audited are the paths that are open. A
 // path starts as "opening=", because its event is saved before the log has it, and becomes
-// "open=" when no event waits any more. Only then does chorister open it.
+// "open=" when no event waits any more. Only then does chorister open it. Closing goes
+// ahead of the log, so a closed path is "closing=" until there is an event about that.
+// Without this it would look open, and open again without waiting.
 const (
 	openFact    = "open="
 	openingFact = "opening="
+	closingFact = "closing="
 )
 
 func egressPath(network *choristerv1alpha1.ChoNetwork, target choristerv1alpha1.EgressTarget) string {
@@ -105,6 +108,29 @@ func pathsOnRecord(network *choristerv1alpha1.ChoNetwork) []string {
 	return paths
 }
 
+// closingPaths returns the paths that are closed, but not yet in an event.
+func closingPaths(network *choristerv1alpha1.ChoNetwork) []string {
+	var paths []string
+	for _, fact := range auditedFacts(network.Status.Audited) {
+		if path, ok := strings.CutPrefix(fact, closingFact); ok {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+// noteClosing notes in the status that all open paths but these are about to close, and
+// tells whether there are any.
+func noteClosing(network *choristerv1alpha1.ChoNetwork, paths []string) bool {
+	changed := false
+	for i, fact := range auditedFacts(network.Status.Audited) {
+		if path, ok := strings.CutPrefix(fact, openFact); ok && !slices.Contains(paths, path) {
+			network.Status.Audited.Facts[i], changed = closingFact+path, true
+		}
+	}
+	return changed
+}
+
 // auditNetwork records who changed the spec of a ChoNetwork, and which paths open and
 // close now that these are the ones that are left.
 func auditNetwork(ctx context.Context, r *ChoNetworkReconciler, network *choristerv1alpha1.ChoNetwork, paths []string) error {
@@ -121,7 +147,9 @@ func auditNetwork(ctx context.Context, r *ChoNetworkReconciler, network *chorist
 		last := events[len(events)-1]
 		addPromotion(network, last.Actor, last.Details)
 	}
-	var opened, closed []string
+	var opened []string
+	closed := closingPaths(network)
+	reopened := slices.ContainsFunc(closed, func(path string) bool { return slices.Contains(paths, path) })
 	for _, path := range paths {
 		if slices.Contains(known, path) {
 			next.Facts = append(next.Facts, openFact+path)
@@ -152,6 +180,9 @@ func auditNetwork(ctx context.Context, r *ChoNetworkReconciler, network *chorist
 		if len(closed) > 0 {
 			event.Details["closed"], closed = joinSome(closed)
 		}
+		if reopened {
+			event.Details["order"] = "A path that is under closed and under opened was closed first"
+		}
 	}
 	return recordChange(ctx, r.Client, r.AuditLogger, network, next, events...)
 }
@@ -173,8 +204,8 @@ func auditNetworkEnd(ctx context.Context, r *ChoNetworkReconciler, network *chor
 		return err
 	}
 	details := map[string]string{}
-	if known := pathsOnRecord(network); len(known) > 0 {
-		details["closed"] = strings.Join(known, ", ")
+	if closed := append(pathsOnRecord(network), closingPaths(network)...); len(closed) > 0 {
+		details["closed"] = strings.Join(closed, ", ")
 	}
 	addPromotion(network, deleter(network, map[string]string{}), details)
 	return auditEnd(ctx, r.Client, r.AuditLogger, network, "NetworkDeleted", details)

@@ -601,6 +601,76 @@ var _ = Describe("Audit events", func() {
 			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network))).To(BeTrue())
 		})
 
+		It("opens what the application allows when the log has that change", func() {
+			network.Spec.Ingress = nil
+			network.Spec.Egress.Allowlist = []string{"a.example", "b.example"}
+			Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			allowed := app.Spec.Policy.Network.Egress.Allowlist
+			allow := func(targets ...choristerv1alpha1.EgressTarget) {
+				GinkgoHelper()
+				app.Spec.Policy.Network.Egress.Allowlist = targets
+				Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			}
+			ready := func() *metav1.Condition {
+				GinkgoHelper()
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
+				return meta.FindStatusCondition(network.Status.Conditions, "Ready")
+			}
+			allow(allowed[0])
+			putOnRecord(app)
+			settle(r, network)
+			Expect(open()).To(Equal([]string{"443", "a.example"}))
+			_ = events()
+
+			By("adding a host, and a port, to those of a policy that is there already")
+			allow(allowed...)
+			settle(r, network)
+			Expect(open()).To(Equal([]string{"443", "a.example"}))
+			Expect(ready().Reason).To(Equal("WaitingForAuditLog"))
+			Expect(ready().Message).To(HaveSuffix(": " + from + "a.example:8443, " + from + "b.example:443"))
+			Expect(events()).To(BeEmpty())
+			app.Status.Audited = &choristerv1alpha1.AuditedState{Generation: app.Generation, Pending: []string{"{}"}}
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+			settle(r, network)
+			Expect(open()).To(Equal([]string{"443", "a.example"}), "saved isn't written")
+			putOnRecord(app)
+			settle(r, network)
+			Expect(open()).To(Equal([]string{"443", "8443", "a.example", "b.example"}))
+			Expect(ready().Reason).To(Equal("Reconciled"))
+			Expect(events()).To(Equal([]string{"NetworkPathsChanged" + byController}))
+
+			By("taking a host away and allowing it again while the log is down")
+			allow(allowed[:2]...)
+			refused(r, network) // This one saves an event, so from now on nothing new is saved.
+			allow(allowed[0])
+			refused(r, network)
+			Expect(open()).To(Equal([]string{"443", "a.example"}))
+			allow(allowed...)
+			refused(r, network)
+			Expect(open()).To(Equal([]string{"443", "a.example"}), "what was closed waits like what was never open")
+			settle(r, network)
+			Expect(open()).To(Equal([]string{"443", "a.example"}))
+			putOnRecord(app)
+			settle(r, network)
+			Expect(open()).To(Equal([]string{"443", "8443", "a.example", "b.example"}))
+
+			By("taking a host away and allowing it again in the ChoNetwork itself, while the log is down")
+			_ = events()
+			edit(network, "alice", edits.Spec, func() { network.Spec.Egress.Allowlist = []string{"a.example", "other.example"} })
+			refused(r, network)
+			edit(network, "alice", edits.Spec, func() { network.Spec.Egress.Allowlist = []string{"other.example"} })
+			refused(r, network)
+			Expect(open()).To(BeEmpty())
+			edit(network, "bob", edits.Spec, func() { network.Spec.Egress.Allowlist = []string{"a.example", "b.example"} })
+			refused(r, network)
+			Expect(open()).To(BeEmpty())
+			settle(r, network)
+			Expect(last()["closed"]).To(Equal(from + "a.example:443, " + from + "a.example:8443"))
+			Expect(last()["opened"]).To(Equal(from + "a.example:443, " + from + "a.example:8443, " + from + "b.example:443"))
+			Expect(last()["order"]).NotTo(BeEmpty())
+			Expect(open()).To(Equal([]string{"443", "8443", "a.example", "b.example"}))
+		})
+
 		It("names every path, also if there are too many for one event", func() {
 			hosts := make([]string, 0, 300)
 			for i := range 300 {

@@ -119,12 +119,23 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// host off the allowlist means the open path too, not only the next edit.
 	var validationErrors []string
 	var wanted, left []*unstructured.Unstructured
+	var waiting []string
+	open := network // as far as its paths may be open
 	if refused {
 		validationErrors = []string{err.Error()}
 	} else {
 		wanted, validationErrors = validation.CompileNetwork(network, app)
 		// What is still declared of the paths that the audit log has.
-		left, _ = validation.CompileNetwork(onlyPaths(network, app, pathsOnRecord(network)))
+		known, knownApp := onlyPaths(network, app, pathsOnRecord(network))
+		left, _ = validation.CompileNetwork(known, knownApp)
+		if app != nil && !onRecord(app) {
+			// The latest change of the application may be what allows the others.
+			declared := openedBy(network, app, wanted)
+			open, app = known, knownApp
+			wanted, _ = validation.CompileNetwork(open, app)
+			paths := openedBy(open, app, wanted)
+			waiting = slices.DeleteFunc(declared, func(path string) bool { return slices.Contains(paths, path) })
+		}
 	}
 	for _, object := range slices.Concat(wanted, left) {
 		object.SetLabels(map[string]string{
@@ -136,9 +147,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 	}
-	declared := len(wanted)
-	wanted = holdBack(network, app, wanted)
-	if err := r.reconcileRules(ctx, network, left, wanted, openedBy(network, app, wanted)); err != nil {
+	if err := r.reconcileRules(ctx, network, left, wanted, openedBy(open, app, wanted)); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -149,13 +158,13 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		Message:            fmt.Sprintf("ChoNetwork %s reconciled", network.Name),
 		ObservedGeneration: network.Generation,
 	}
-	jwt := jwtCondition(network, wanted)
+	jwt := jwtCondition(open, wanted)
 	if jwt != nil {
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "JWTNotEnforced", jwt.Message
 	}
-	if len(wanted) < declared {
+	if len(waiting) > 0 {
 		ready.Status, ready.Reason = metav1.ConditionFalse, "WaitingForAuditLog"
-		ready.Message = fmt.Sprintf("Rules that aren't there yet wait until the audit log has the latest change of application %s", app.Name)
+		ready.Message = fmt.Sprintf("Closed until the audit log has the latest change of application %s: %s", app.Name, strings.Join(waiting, ", "))
 	}
 	if len(validationErrors) > 0 {
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "ValidationFailed", strings.Join(validationErrors, "; ")
@@ -201,18 +210,6 @@ func jwtCondition(network *choristerv1alpha1.ChoNetwork, opened []*unstructured.
 	}
 }
 
-// holdBack leaves out the rules that chorister hasn't written yet while the audit log
-// doesn't have the latest change of the application: that change may be what allows them.
-// The others stay in, because the change can also make them narrower.
-func holdBack(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoApplication, wanted []*unstructured.Unstructured) []*unstructured.Unstructured {
-	if app == nil || onRecord(app) {
-		return wanted
-	}
-	return slices.DeleteFunc(wanted, func(o *unstructured.Unstructured) bool {
-		return network.Status.Rules == nil || network.Status.Rules.Written[ruleKey(o)] == ""
-	})
-}
-
 // onRecord tells whether the audit log has all that is known about an application.
 func onRecord(app *choristerv1alpha1.ChoApplication) bool {
 	audited := app.Status.Audited
@@ -240,6 +237,11 @@ func (r *ChoNetworkReconciler) patchFinalizers(ctx context.Context, network *cho
 // also what others did to the rules, without waiting for the audit log. The others open
 // when the log has taken them.
 func (r *ChoNetworkReconciler) reconcileRules(ctx context.Context, network *choristerv1alpha1.ChoNetwork, left, wanted []*unstructured.Unstructured, paths []string) error {
+	if noteClosing(network, paths) {
+		if err := r.Status().Update(ctx, network); err != nil {
+			return err
+		}
+	}
 	name := client.ObjectKeyFromObject(network)
 	keeper := &ruleKeeper{home: r.Client, target: r.Client, obj: network, managedBy: managedByNetwork}
 	leftover, err := r.closePaths(ctx, name, left, false)

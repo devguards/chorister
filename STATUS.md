@@ -55,7 +55,8 @@ means:
   declares, or isn't valid any more (an administrator took the host off the application's
   allowlist, say), is closed; the other direction stays. Deleting it closes both. That and
   every other closing doesn't wait for the audit log; a deleted ChoNetwork itself stays until
-  the log has it. A path that its spec adds opens when the log has who added it. `ingress.from`
+  the log has it. A path that its spec or its application adds opens when the log has that change;
+  until then `Ready` is False (`WaitingForAuditLog`) and names it. `ingress.from`
   can only be `internet`. That opens one port on
   the pods of the service with the name of the ChoNetwork, for Cilium's gateway and nobody
   else. chorister doesn't create the gateway: the route expects one named
