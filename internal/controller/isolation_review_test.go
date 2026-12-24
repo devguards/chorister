@@ -40,6 +40,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 var _ = Describe("Isolation in unusual states", func() {
@@ -199,6 +200,63 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(links.Status).To(Equal(metav1.ConditionFalse))
 		Expect(links.ObservedGeneration).To(Equal(app.Generation))
 		Expect(links.Message).To(ContainSubstring("has not agreed"))
+	})
+
+	It("doesn't call a link open that it closed while the audit log is down", func() {
+		target := newApp("downbank", nil, pricingFor("downshop"))
+		app := newApp("downshop", linkTo("downbank"), domainSpec{Name: "web"}, domainSpec{Name: "other"})
+		open := func() {
+			Expect(reconcileApp(app)).To(Succeed())
+			Expect(reconcileApp(target)).To(Succeed())
+			Expect(reconcileApp(app)).To(Succeed())
+			Expect(condition(app, "LinksReady").Status).To(Equal(metav1.ConditionTrue))
+		}
+		linksWithoutLog := func() metav1.Condition {
+			r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewFailingLogger(errors.New("loki is down"))}
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+			ExpectWithOffset(1, err).To(MatchError(ContainSubstring("loki is down")))
+			ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			ExpectWithOffset(1, condition(app, "Ready").Reason).To(Equal("AuditWriteFailed"))
+			return condition(app, "LinksReady")
+		}
+		consent := target.Spec.Domains[0].Supplies.Consumers
+		agree := func(consumers []choristerv1alpha1.SupplyConsumer) {
+			target.Spec.Domains[0].Supplies.Consumers = consumers
+			ExpectWithOffset(1, k8sClient.Update(ctx, target)).To(Succeed())
+		}
+		open()
+
+		By("waiting with a change of its own when the consent is withdrawn")
+		app.Spec.Owners = []string{"b@example.com"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(linksWithoutLog().Status).To(Equal(metav1.ConditionUnknown))
+		agree(nil)
+		links := linksWithoutLog()
+		Expect(policyNames("downshop-web")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		Expect(links.Status).To(Equal(metav1.ConditionFalse))
+		Expect(links.Message).To(ContainSubstring("has not agreed"))
+		version := app.ResourceVersion
+		linksWithoutLog()
+		Expect(app.ResourceVersion).To(Equal(version), "a write per retry wakes the controller again")
+		agree(consent)
+		open()
+
+		By("waiting to record that a namespace was refused")
+		other := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "downshop-other"}, other)).To(Succeed())
+		other.Annotations[ownership.Annotation] = "ChoApplication/else/downshop"
+		Expect(k8sClient.Update(ctx, other)).To(Succeed())
+		Expect(linksWithoutLog().Status).To(Equal(metav1.ConditionUnknown))
+		other.Annotations[ownership.Annotation] = ownership.ApplicationOwner(app)
+		Expect(k8sClient.Update(ctx, other)).To(Succeed())
+		open()
+
+		By("being deleted")
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		links = linksWithoutLog()
+		Expect(policyNames("downshop-web")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		Expect(links.Status).To(Equal(metav1.ConditionFalse))
+		Expect(links.Message).To(ContainSubstring("being deleted"))
 	})
 
 	It("finishes the other policies when one can't be written", func() {

@@ -462,7 +462,8 @@ func (r *ChoApplicationReconciler) reportFailure(ctx context.Context, app *chori
 		return // A conflict means somebody else changed the object; the retry sorts it out.
 	}
 	if waits := (*auditWriteError)(nil); goerrors.As(err, &waits) {
-		return // writeAudit has reported it.
+		r.reportWaitingLinks(ctx, app) // writeAudit has reported the rest.
+		return
 	}
 	reason := "ReconcileFailed"
 	if ownership.IsRefused(err) {
@@ -477,6 +478,34 @@ func (r *ChoApplicationReconciler) reportFailure(ctx context.Context, app *chori
 	})
 	if updateErr := r.Status().Update(ctx, app); updateErr != nil {
 		logf.FromContext(ctx).Error(updateErr, "Failed to report the error in the status")
+	}
+}
+
+// reportWaitingLinks updates LinksReady when a reconcile stops because the audit log
+// is down. Paths have been closed by then, and a link must not be called open that
+// isn't. writeAudit has saved a copy of its own, so this starts from the saved one.
+func (r *ChoApplicationReconciler) reportWaitingLinks(ctx context.Context, app *choristerv1alpha1.ChoApplication) {
+	log := logf.FromContext(ctx)
+	fresh := &choristerv1alpha1.ChoApplication{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(app), fresh); err != nil {
+		log.Error(err, "Failed to read ChoApplication to report its links")
+		return
+	}
+	neighbours, err := r.neighbours(ctx, fresh)
+	var owners ownership.Owners
+	if err == nil {
+		owners, err = ownership.ListOwners(ctx, r.Client)
+	}
+	if err != nil {
+		log.Error(err, "Failed to look up the links of ChoApplication")
+	}
+	before := fresh.DeepCopy()
+	setLinksCondition(fresh, neighbours, owners, true)
+	if equality.Semantic.DeepEqual(before.Status, fresh.Status) {
+		return
+	}
+	if err := r.Status().Update(ctx, fresh); err != nil {
+		log.Error(err, "Failed to report the links of ChoApplication")
 	}
 }
 

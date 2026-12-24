@@ -91,6 +91,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, errNoAuditLogger
 	}
 
+	// Without this, Ready would keep the value of an earlier generation.
+	defer func() { r.reportFailure(ctx, app, err) }()
+
 	// Handle deletion via finalizer
 	if !app.DeletionTimestamp.IsZero() {
 		if controllerutil.ContainsFinalizer(app, applicationFinalizerName) {
@@ -117,9 +120,6 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{}, err
 		}
 	}
-
-	// Without this, Ready would keep the value of an earlier generation.
-	defer func() { r.reportFailure(ctx, app, err) }()
 
 	// Build desired domain namespace set
 	desiredDomains := make(map[string]string, len(app.Spec.Domains))
