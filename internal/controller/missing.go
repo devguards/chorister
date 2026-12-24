@@ -224,6 +224,9 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 			action := actionMissing
 			if one.volume != nil {
 				action = actionVolumeLost
+				if strings.HasPrefix(key, sgClusterGVK.Kind+"/") {
+					action = actionDatabaseLost
+				}
 			}
 			events = append(events, r.lossEvent(app, action, key, &one))
 		}
@@ -320,8 +323,11 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 		}
 	}
 	if one.volume != nil {
-		details["claim"], details["component"] = ruleName(key), ruleName(one.volume.Component)
-		details["uid"], details["volume"] = one.volume.UID, one.volume.Volume
+		details[holderDetail(key)], details["component"] = ruleName(key), ruleName(one.volume.Component)
+		details["uid"] = one.volume.UID
+		if one.volume.Volume != "" {
+			details["volume"] = one.volume.Volume
+		}
 	}
 	if until := one.component.DeletableAfter; until != nil {
 		details["archivedUntil"] = until.UTC().Format(time.RFC3339)

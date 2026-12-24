@@ -122,6 +122,14 @@ func TestFindingsOverThePeriod(t *testing.T) {
 				c.declared.Application.Status.Rules.Foreign = nil
 				c.declared.Application.Status.Missing = map[string]string{"PersistentVolumeClaim/shop-web/data-jobs-0": "was deleted"}
 			}},
+		{name: "database", title: "The SGCluster of a database in production was deleted, or is another one**: SGCluster shop-web/web-main",
+			found: event("ProductionDatabaseLost", "sgCluster", "SGCluster shop-web/web-main", "component", "ChoDatabase shop-web/main"),
+			gone:  event("ProductionDatabaseSettled", "sgCluster", "SGCluster shop-web/web-main", "component", "ChoDatabase shop-web/main"),
+			holds: func(c *content) {
+				foreign("")(c)
+				c.declared.Application.Status.Rules.Foreign = nil
+				c.declared.Application.Status.Missing = map[string]string{"SGCluster/shop-web/web-main": "was deleted"}
+			}},
 		{name: "admission rules", title: "The rules that let only chorister change the network, access and production",
 			found: audit.Event{Action: "AdmissionRulesMissing", Resource: "ChoCluster/cluster", Details: map[string]string{"problems": "ValidatingAdmissionPolicy chorister-rights is missing"}},
 			gone:  audit.Event{Action: "AdmissionRulesRestored", Resource: "ChoCluster/cluster", Details: map[string]string{"previous.problems": "ValidatingAdmissionPolicy chorister-rights is missing"}},

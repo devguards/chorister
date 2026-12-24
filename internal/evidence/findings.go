@@ -327,6 +327,8 @@ const (
 	ofMissing = "missing"
 	// ofClaim is the detail that names the claim of a volume in production.
 	ofClaim = "claim"
+	// ofCluster is the detail that names the SGCluster of a database in production.
+	ofCluster = "sgCluster"
 )
 
 // remarkable are the events that say that something is there that chorister didn't make, or
@@ -339,6 +341,7 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"UnpromotedComponentFound", "UnpromotedComponentGone", "component"},
 	{"PromotedComponentMissing", "PromotedComponentSettled", ofMissing},
 	{"ProductionVolumeLost", "ProductionVolumeSettled", ofClaim},
+	{"ProductionDatabaseLost", "ProductionDatabaseSettled", ofCluster},
 }
 
 // difference is something that the controller found when it compared declared and actual
@@ -508,8 +511,11 @@ func (s *summary) foreignNow() map[string][]string {
 	for _, key := range slices.Sorted(maps.Keys(s.c.declared.Application.Status.Missing)) {
 		kind, name, _ := strings.Cut(key, "/")
 		detail := ofMissing
-		if kind == "PersistentVolumeClaim" {
+		switch kind {
+		case "PersistentVolumeClaim":
 			detail = ofClaim
+		case "SGCluster":
+			detail = ofCluster
 		}
 		now[detail] = append(now[detail], kind+" "+name)
 	}
@@ -608,15 +614,19 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				f.add(e.finding(otherRights, "Rights that no membership gives", name+where+rights(e.detail("found"))))
 			case "component":
 				f.add(e.finding(notPromoted, "Something in production that no promotion put there like this", name+where))
-			case ofClaim:
+			case ofClaim, ofCluster:
 				if component := e.detail("component"); component != "" {
 					where = ", with the data of " + component
 				}
 				text := name + where + lost(e.detail)
 				if state := e.detail("state"); state != "" {
-					text += ". The claim " + state
+					text += ". It " + state
 				}
-				f.add(e.finding(notPromoted, "The volume of a component in production was deleted, or is another one", text))
+				what := "The volume of a component"
+				if kind.detail == ofCluster {
+					what = "The SGCluster of a database"
+				}
+				f.add(e.finding(notPromoted, what+" in production was deleted, or is another one", text))
 			case ofMissing:
 				f.add(e.finding(notPromoted, "Something is missing in production that no promotion took away", name+where+lost(e.detail)))
 			}
@@ -757,6 +767,7 @@ var protected = []struct{ rule, objects string }{
 	{"chorister-promotions", "components, such as ChoCompute and ChoDatabase"},
 	{"chorister-components", "Deployments, jobs and pods"},
 	{"chorister-volumes", "PersistentVolumeClaims, and whether one was deleted and made again"},
+	{"chorister-parts", "Secrets, ConfigMaps and SGClusters, and whether an SGCluster was deleted and made again"},
 	{"chorister-services", "Services and their endpoints"},
 	{"chorister-connections", "pods, though a shell in one leaves no trace there"},
 	{ownNamespaceRule, ""}, // not in the namespaces of an application

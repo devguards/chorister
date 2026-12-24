@@ -765,8 +765,9 @@ spec:
                 type: object
               volumes:
                 additionalProperties:
-                  description: PromotedVolume is a volume with the data of a component
-                    in production.
+                  description: |-
+                    PromotedVolume is what has the data of a component in production: a volume, or the SGCluster
+                    of a database.
                   properties:
                     component:
                       description: component is the one with its data there, as "Kind/namespace/name".
@@ -777,10 +778,10 @@ spec:
                         written, or when the volume was found missing. A later one settles that.
                       type: string
                     uid:
-                      description: uid is that of the volume claim.
+                      description: uid is that of the volume claim or the SGCluster.
                       type: string
                     volume:
-                      description: volume is the PersistentVolume behind the claim,
+                      description: volume is the PersistentVolume behind a claim,
                         and volumeUID its UID.
                       type: string
                     volumeUID:
@@ -788,8 +789,6 @@ spec:
                   required:
                   - component
                   - uid
-                  - volume
-                  - volumeUID
                   type: object
                 description: |-
                   volumes says which volumes the components in promoted have their data on, by

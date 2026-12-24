@@ -81,15 +81,15 @@ To get a shell in a production pod, or a port of it, delete the binding `chorist
 | Acting as | lets an administrator do this in production | What chorister's audit log says |
 |---|---|---|
 | `namespace-controller` of `kube-system` | delete components and network rules, but only in a namespace that chorister is deleting anyway | the deletion of the namespace |
-| `generic-garbage-collector` of `kube-system` | delete network rules that have an owner, such as the route of a ChoNetwork | `NetworkRulesChanged`; chorister puts them back |
+| `generic-garbage-collector` of `kube-system` | delete network rules that have an owner, such as the route of a ChoNetwork; delete the Secrets and settings of a component | `NetworkRulesChanged` for network rules, nothing for the rest; chorister makes both again, a Secret with another password |
 | another account of `kube-system`, or `system:kube-controller-manager` | make and change pods, Deployments and the like, also with the name of a component; and what the next line says | nothing for a pod; chorister puts back its own Deployments and Services |
-| any service account that isn't the domain's own, as operators have | make pods without the name of a component, get into pods, take tokens, make roles for accounts of the same namespace, change Services | `ForeignRoleBindingFound` for a RoleBinding, nothing for the rest |
+| any service account that isn't the domain's own, as operators have | make pods without the name of a component, get into pods, take tokens, make roles for accounts of the same namespace, change Services; with the name of a pod added also change the Secrets, settings and SGCluster of a component | `ForeignRoleBindingFound` for a RoleBinding, nothing for the rest |
 | a node (`system:nodes`) | take tokens of the service accounts in the namespace, change the status of pods | nothing |
 | chorister, with the name of a pod added | everything that chorister may do, deleting a namespace included | `DomainNamespaceGone` and `PromotedComponentMissing` for what is gone, not who it was |
 
 `system:kube-controller-manager` counts as the first two as well, because some clusters run them under that name. Only the audit log of the Kubernetes API server says who really sent such a request (`user` beside `impersonatedUser`).
 
-**The data itself.** Nobody but chorister deletes a volume claim (PersistentVolumeClaim) in production, and Kubernetes does it only while chorister deletes the namespace. An owner that somebody writes on a claim changes nothing: Kubernetes' deletion for it is refused as well. When the time of an archived component is over, chorister marks its claims with the annotation `chorister.dev/expired`, and then an administrator may delete them, also after the component. A pod of a StackGres database may delete its own claim, to start that copy again. To delete another claim, for instance one that a smaller queue left over, delete the binding `chorister-volumes` first. If the claim of a component goes nevertheless, the audit log has `ProductionVolumeLost` with the claim, the component and the time, and `AsPromoted=False` names it until a promotion puts the component there again. That promotion doesn't bring the data back.
+**The data itself.** Nobody but chorister deletes a volume claim (PersistentVolumeClaim) in production, and Kubernetes does it only while chorister deletes the namespace. An owner that somebody writes on a claim changes nothing: Kubernetes' deletion for it is refused as well. When the time of an archived component is over, chorister marks its claims with the annotation `chorister.dev/expired`, and then an administrator may delete them, also after the component. A pod of a StackGres database may delete its own claim, to start that copy again; that StackGres does so comes from reading its source, not from running it. To delete another claim, for instance one that a smaller queue left over, delete the binding `chorister-volumes` first. If the claim of a component goes nevertheless, the audit log has `ProductionVolumeLost` with the claim, the component and the time, and `AsPromoted=False` names it until a promotion puts the component there again. That promotion doesn't bring the data back.
 
 The disks behind the claims (PersistentVolumes) belong to the whole cluster, and no rule of chorister protects them:
 
@@ -99,7 +99,14 @@ The disks behind the claims (PersistentVolumes) belong to the whole cluster, and
 
 chorister also sees no change in the storage behind the cluster, such as a disk that somebody deletes at the cloud provider.
 
-**Not refused yet:** an administrator can delete a Secret, a ConfigMap or the SGCluster behind a ChoDatabase in production, or give it an owner that doesn't exist, and then Kubernetes deletes it. chorister's audit log says nothing about it. The volume claims of the database stay, but it is down meanwhile. A Deployment can be deleted too, but chorister makes it again.
+**What a component is made of besides that:** the Secret with its password, the ConfigMap with its settings, and the SGCluster that StackGres makes a database from. Only chorister and operators change or delete those, or give them an owner (rule `chorister-parts`). It knows them by a label or an owner of `chorister.dev` or `stackgres.io`. A Secret, a ConfigMap or an object of StackGres that people put there themselves has neither and stays theirs, except under the name of a password that chorister would use (`<domain>--database--<name>-credentials`, the same with `queue` and `cache`). An operator counts only with a token that belongs to a pod. Only chorister deletes an SGCluster, together with its ChoDatabase, and after the last backup. If one goes nevertheless, chorister makes it again, the audit log has `ProductionDatabaseLost`, and `AsPromoted=False` names it until a promotion puts the database there again. For Secrets and ConfigMaps there is no such event: chorister makes them again if they are gone, and `AdmissionRulesMissing` says that the rule was off.
+
+These rules were tried with StackGres' definitions (version 1.19.8), but without StackGres itself. Whether it needs something that they refuse, and what becomes of the data when its SGCluster is made again, only a cluster with StackGres shows.
+
+**Not refused:**
+
+- What people put there themselves can change a database: the SGPoolingConfig and the SGObjectStorage that chorister's SGClusters name, and an SGDbOps or SGStream, which restart a database or copy its changes elsewhere.
+- A Deployment can be deleted, but chorister makes it again.
 
 The webhooks are different: chorister puts their configurations back within a second. If they are in the way in an emergency, for instance because chorister doesn't answer, stop chorister first, and start it again afterwards:
 

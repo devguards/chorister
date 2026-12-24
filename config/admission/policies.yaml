@@ -432,6 +432,91 @@ spec:
   policyName: volumes
   validationActions: [Deny]
 ---
+# What a component is made of besides its pods and volumes: the Secret with its password, its
+# settings, and the database cluster itself, which StackGres makes from the SGCluster. Whoever changes
+# one changes production without a promotion. Only what chorister or an operator made is meant
+# here. What people put into the namespace themselves stays theirs.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: parts
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+      - {key: chorister.dev/application, operator: Exists}
+      - {key: chorister.dev/sandbox, operator: DoesNotExist}
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [secrets, configmaps]
+    - apiGroups: [stackgres.io]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: ["*/*"]
+      scope: Namespaced
+  variables:
+  - name: chorister
+    expression: >-
+      "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
+      request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
+  # An operator, or a pod of a database: Patroni keeps its state in ConfigMaps. Their tokens belong to a pod.
+  - name: operator
+    expression: >-
+      request.userInfo.username.startsWith("system:serviceaccount:") &&
+      request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
+  # Chorister's and StackGres' own things have such a label or owner, before or after the change.
+  # chorister also uses a Secret that is there already under the name that it would give it.
+  - name: made # before and after
+    expression: >-
+      [request.operation == "CREATE" ? null : oldObject, request.operation == "DELETE" ? null : object].map(o, o != null && (
+      request.resource.resource == "secrets" && request.name.matches("^.+--(database|queue|cache)--.+-credentials$") ||
+      o.metadata.?labels.orValue({}).exists(k, k.startsWith("chorister.dev/") || k.startsWith("stackgres.io/")) ||
+      o.metadata.?ownerReferences.orValue([]).exists(r, r.apiVersion.startsWith("chorister.dev/") || r.apiVersion.startsWith("stackgres.io/"))))
+  - name: cluster
+    expression: request.resource.resource == "sgclusters"
+  # Kubernetes, when a namespace or an owner goes. An administrator may act under these names, so
+  # they count only for an object that such a deletion can be about. An SGCluster never has an owner.
+  - name: cleanup
+    expression: >-
+      request.operation == "DELETE" && (
+      request.userInfo.username in ["system:serviceaccount:kube-system:namespace-controller", "system:kube-controller-manager"] &&
+      namespaceObject.metadata.?deletionTimestamp.hasValue() ||
+      request.userInfo.username in ["system:serviceaccount:kube-system:generic-garbage-collector", "system:kube-controller-manager"] &&
+      !variables.cluster && oldObject.metadata.?ownerReferences.orValue([]).size() > 0)
+  # The garbage collector ends a deletion with --cascade=foreground or orphan: it takes off the
+  # finalizer for that, and owners that went, but not the last sign of who made it: then people
+  # could change it. Secrets and ConfigMaps have no generation.
+  - name: unhook
+    expression: >-
+      request.operation == "UPDATE" && request.?subResource.orValue("") == "" && variables.made[1] &&
+      request.userInfo.username in ["system:serviceaccount:kube-system:generic-garbage-collector", "system:kube-controller-manager"] &&
+      object.metadata.?generation == oldObject.metadata.?generation &&
+      object.?data == oldObject.?data && object.?binaryData == oldObject.?binaryData && object.?immutable == oldObject.?immutable &&
+      object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+      object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
+      object.metadata.?ownerReferences.orValue([]).all(o, oldObject.metadata.?ownerReferences.orValue([]).exists(p, p.uid == o.uid)) &&
+      oldObject.metadata.?finalizers.orValue([]).all(f, f in ["foregroundDeletion", "orphan"] || f in object.metadata.?finalizers.orValue([]))
+  validations:
+  - expression: >-
+      !variables.made.exists(m, m) || variables.chorister || variables.cleanup || variables.unhook ||
+      variables.operator && !(variables.cluster && request.operation == "DELETE")
+    reason: Forbidden
+    message: >-
+      only chorister and operators change or delete what they made for a component in production, such as
+      its password, its settings or its SGCluster. Change the component in a sandbox and promote it. In an
+      emergency, see "Break-glass" in SECURITY_COMPLIANCE.md
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: parts
+spec:
+  policyName: parts
+  validationActions: [Deny]
+---
 # Where a name leads in production is part of what was promoted: with a Service of the name of a
 # component, or one that leads out of the cluster, the traffic for it ends up somewhere else.
 # Operators make Services for databases, Patroni says in Endpoints which one leads, and

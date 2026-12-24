@@ -260,11 +260,16 @@ var _ = Describe("ChoQueue Controller", func() {
 					},
 				},
 			}
+			// Somebody put a ConfigMap with the right content there first.
+			content, err := buildJetStreamConfig(queue.Spec.JetStream)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "events-js-config-js-config", Namespace: "default"},
+				Data: map[string]string{"jetstream.conf": content}})).To(Succeed())
 			Expect(k8sClient.Create(ctx, queue)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, queue) }()
 
 			reconciler := &ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: types.NamespacedName{Name: queue.Name, Namespace: queue.Namespace},
 			})
 			Expect(err).NotTo(HaveOccurred())
@@ -274,7 +279,9 @@ var _ = Describe("ChoQueue Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
 				Name: "events-js-config-js-config", Namespace: "default",
 			}, cm)).To(Succeed())
+			Expect(cm.Data).To(HaveLen(1))
 			Expect(cm.Data).To(HaveKey("jetstream.conf"))
+			Expect(metav1.IsControlledBy(cm, queue)).To(BeTrue())
 			Expect(cm.Data["jetstream.conf"]).To(ContainSubstring("max_mem_store: 536870912\n"))
 
 			// Assert StatefulSet has config volume mount

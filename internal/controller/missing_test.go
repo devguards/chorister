@@ -25,9 +25,13 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -288,6 +292,60 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(log.GetEvents()[0].Action).To(Equal("ArchivedComponentDeleted"))
 		Expect(log.GetEvents()[0].Details).To(HaveKeyWithValue("claim", name))
 		Expect(app.Status.Volumes).To(BeEmpty())
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("is reported when the SGCluster of a database goes, although the database stays", func() {
+		// There is no StackGres here, so this says which SGClusters there are.
+		clusters, database := map[client.ObjectKey]types.UID{}, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}}
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		apps.Client = interceptor.NewClient(direct, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+			if u, ok := o.(*unstructured.Unstructured); ok && u.GroupVersionKind() == sgClusterGVK {
+				if clusters[key] == "" {
+					return apierrors.NewNotFound(schema.GroupResource{Resource: "sgclusters"}, key.Name)
+				}
+				u.SetName(key.Name)
+				u.SetNamespace(key.Namespace)
+				u.SetUID(clusters[key])
+				return nil
+			}
+			return c.Get(ctx, key, o, options...)
+		}})
+		Expect(k8sClient.Create(ctx, database)).To(Succeed())
+		key := client.ObjectKey{Namespace: production, Name: "api-main"}
+		about := func() (all []string) {
+			for _, e := range log.GetEvents() {
+				if e.Details["sgCluster"] != "" {
+					Expect(e.Details["sgCluster"] + " of " + e.Details["component"]).To(Equal("SGCluster " + production + "/api-main of ChoDatabase " + production + "/main"))
+					all = append(all, e.Action+" "+e.Details["state"]+e.Details["how"])
+				}
+			}
+			Expect(said()).To(BeEmpty(), "the component stays")
+			return all
+		}
+		promote()
+		reconcileApp()
+		Expect(about()).To(BeEmpty(), "StackGres wasn't asked yet")
+		clusters[key] = "one"
+		reconcileApp()
+		Expect(about()).To(BeEmpty())
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+
+		delete(clusters, key)
+		reconcileApp()
+		Expect(about()).To(Equal([]string{"ProductionDatabaseLost was deleted"}))
+		Expect(condition().Status).To(Equal(metav1.ConditionFalse))
+		Expect(condition().Message).To(ContainSubstring("SGCluster " + production + "/api-main, with the data of ChoDatabase " + production + "/main, was deleted"))
+		clusters[key] = "two"
+		reconcileApp()
+		Expect(about()).To(Equal([]string{"ProductionDatabaseLost was deleted, and another one has its name"}))
+		reconcileApp()
+		Expect(about()).To(BeEmpty())
+		again := promote()
+		reconcileApp()
+		Expect(about()).To(Equal([]string{"ProductionDatabaseSettled promotion " + again + " put the component there since, with the SGCluster that is there now. chorister can't tell what is on it"}))
 		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
 	})
 

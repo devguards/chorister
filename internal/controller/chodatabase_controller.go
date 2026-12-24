@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/validation"
@@ -139,17 +140,17 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	// Ensure StackGres SGInstanceProfile
-	profileName := fmt.Sprintf("%s-%s", db.Spec.Domain, db.Name)
+	profileName := sgClusterName(db)
 	if err := r.ensureSGInstanceProfile(ctx, db, profileName); err != nil {
 		log.Error(err, "Failed to ensure SGInstanceProfile", "name", profileName)
 		// Non-fatal: continue even if StackGres CRDs are not installed
 	}
 
 	// Ensure StackGres SGCluster
-	sgClusterName := fmt.Sprintf("%s-%s", db.Spec.Domain, db.Name)
-	clusterErr := r.ensureSGCluster(ctx, db, sgClusterName, profileName, instances, where.class)
+	clusterName := sgClusterName(db)
+	clusterErr := r.ensureSGCluster(ctx, db, clusterName, profileName, instances, where.class)
 	if clusterErr != nil {
-		log.Error(clusterErr, "Failed to ensure SGCluster", "name", sgClusterName)
+		log.Error(clusterErr, "Failed to ensure SGCluster", "name", clusterName)
 		// Non-fatal: continue even if StackGres CRDs are not installed
 	}
 
@@ -206,12 +207,14 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 	// Check if in sandbox namespace — immediate deletion
 	if r.isInSandbox(ctx, db.Namespace) {
 		log.Info("Deleting sandbox ChoDatabase immediately", "name", db.Name)
+		if err := r.deleteCluster(ctx, db); err != nil {
+			return ctrl.Result{}, err
+		}
 		controllerutil.RemoveFinalizer(db, dbFinalizerName)
 		return ctrl.Result{}, r.Update(ctx, db)
 	}
 
 	// Production: trigger StackGres SGBackup before removing finalizer.
-	sgClusterName := fmt.Sprintf("%s-%s", db.Spec.Domain, db.Name)
 	if db.Status.FinalSnapshotRef == "" {
 		backupName := fmt.Sprintf("final-%s-%s", db.Name, time.Now().Format("20060102-150405"))
 		sgBackup := &unstructured.Unstructured{
@@ -223,7 +226,7 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 					"namespace": db.Namespace,
 				},
 				"spec": map[string]any{
-					"sgCluster":        sgClusterName,
+					"sgCluster":        sgClusterName(db),
 					"managedLifecycle": false,
 				},
 			},
@@ -256,8 +259,32 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 	}
 	// Backup completed, not found, or failed — proceed with deletion.
 
+	if err := r.deleteCluster(ctx, db); err != nil {
+		return ctrl.Result{}, err
+	}
 	controllerutil.RemoveFinalizer(db, dbFinalizerName)
 	return ctrl.Result{}, r.Update(ctx, db)
+}
+
+// sgClusterName is the name of the SGCluster of db, and of its SGInstanceProfile.
+func sgClusterName(db *choristerv1alpha1.ChoDatabase) string {
+	return db.Spec.Domain + "-" + db.Name
+}
+
+// deleteCluster deletes what StackGres runs the database from. Neither has an owner, because
+// Kubernetes would delete what has one for whoever acts under the name of its garbage
+// collector, so nobody else does it.
+func (r *ChoDatabaseReconciler) deleteCluster(ctx context.Context, db *choristerv1alpha1.ChoDatabase) error {
+	for _, gvk := range []schema.GroupVersionKind{sgClusterGVK, sgInstanceProfileGVK} {
+		object := &unstructured.Unstructured{}
+		object.SetGroupVersionKind(gvk)
+		object.SetNamespace(db.Namespace)
+		object.SetName(sgClusterName(db))
+		if err := r.Delete(ctx, object); err != nil && !errors.IsNotFound(err) && !isNoMatchError(err) {
+			return fmt.Errorf("delete %s %s: %w", gvk.Kind, object.GetName(), err)
+		}
+	}
+	return nil
 }
 
 // isNoMatchError returns true if the error indicates no matching CRD was found.
@@ -495,12 +522,31 @@ func generatePassword(length int) (string, error) {
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	c, err := ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoDatabase{}).
 		Owns(&corev1.Secret{}).
 		Watches(&storagev1.StorageClass{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{})).
 		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{}),
 			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, getsOnRecord))).
 		Named("chodatabase").
-		Complete(r)
+		Build(r)
+	if err != nil {
+		return err
+	}
+	return watchRules(mgr, c, r.databaseOf, sgClusterGVK)
+}
+
+// databaseOf maps an SGCluster to its ChoDatabase, which makes it again if it is gone.
+func (r *ChoDatabaseReconciler) databaseOf(ctx context.Context, cluster client.Object) []reconcile.Request {
+	list := &choristerv1alpha1.ChoDatabaseList{}
+	if err := r.List(ctx, list, client.InNamespace(cluster.GetNamespace())); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list databases for an SGCluster")
+		return nil
+	}
+	for i := range list.Items {
+		if sgClusterName(&list.Items[i]) == cluster.GetName() {
+			return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])}}
+		}
+	}
+	return nil
 }

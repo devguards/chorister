@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -568,6 +569,18 @@ var _ = Describe("ChoDatabase Controller", func() {
 	// Gap 07 — Final snapshot on deletion
 	// -----------------------------------------------------------------------
 	Context("Gap 07 — Final snapshot on deletion", func() {
+		// deleted has what a reconciler with watched deletes. StackGres isn't installed here.
+		var deleted []string
+		watched := func() client.Client {
+			GinkgoHelper()
+			deleted = nil
+			c, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			return interceptor.NewClient(c, interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.DeleteOption) error {
+				deleted = append(deleted, o.GetObjectKind().GroupVersionKind().Kind+" "+o.GetName())
+				return c.Delete(ctx, o, options...)
+			}})
+		}
 		It("should set finalSnapshotRef and remove finalizer on production deletion", func() {
 			db := &choristerv1alpha1.ChoDatabase{
 				ObjectMeta: metav1.ObjectMeta{Name: "final-snap-db", Namespace: "default"},
@@ -580,7 +593,7 @@ var _ = Describe("ChoDatabase Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, db)).To(Succeed())
 
-			reconciler := &ChoDatabaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoDatabaseReconciler{Client: watched(), Scheme: k8sClient.Scheme()}
 			req := reconcile.Request{NamespacedName: types.NamespacedName{Name: db.Name, Namespace: db.Namespace}}
 
 			// First reconcile: adds finalizer
@@ -608,10 +621,13 @@ var _ = Describe("ChoDatabase Controller", func() {
 
 			// In envtest (no StackGres CRDs), the controller sets the ref and requeues
 			Expect(result.RequeueAfter).To(Equal(10 * time.Second))
+			Expect(deleted).To(BeEmpty(), "the backup needs the database")
 
 			// Second reconcile: backup not found (no StackGres) → removes finalizer
 			_, err = reconciler.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
+
+			Expect(deleted).To(Equal([]string{"SGCluster payments-final-snap-db", "SGInstanceProfile payments-final-snap-db"}))
 
 			// Object should now be gone (finalizer removed, K8s completes deletion)
 			err = k8sClient.Get(ctx, req.NamespacedName, db)
@@ -639,7 +655,7 @@ var _ = Describe("ChoDatabase Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, db)).To(Succeed())
 
-			reconciler := &ChoDatabaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoDatabaseReconciler{Client: watched(), Scheme: k8sClient.Scheme()}
 			req := reconcile.Request{NamespacedName: types.NamespacedName{Name: db.Name, Namespace: db.Namespace}}
 
 			// First reconcile: adds finalizer
@@ -656,6 +672,8 @@ var _ = Describe("ChoDatabase Controller", func() {
 			// Reconcile during deletion: sandbox skips backup, removes finalizer immediately
 			_, err = reconciler.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
+
+			Expect(deleted).To(Equal([]string{"SGCluster dev-sandbox-snap-db", "SGInstanceProfile dev-sandbox-snap-db"}))
 
 			// Object should be gone — no FinalSnapshotRef, no requeue
 			err = k8sClient.Get(ctx, req.NamespacedName, db)

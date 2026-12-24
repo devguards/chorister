@@ -41,9 +41,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -651,6 +653,11 @@ func networkOfRule(name string) string {
 	return ""
 }
 
+// comesOrGoes leaves out all changes of an object but its deletion.
+var comesOrGoes = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+	return e.ObjectOld.GetUID() != e.ObjectNew.GetUID() || e.ObjectOld.GetDeletionTimestamp().IsZero() != e.ObjectNew.GetDeletionTimestamp().IsZero()
+}}
+
 // watchRules wakes a controller when something happens to objects of these kinds. A watch
 // on a kind that isn't installed would stop the manager, so this waits for each of them.
 func watchRules(mgr ctrl.Manager, c controller.Controller, wake handler.MapFunc, kinds ...schema.GroupVersionKind) error {
@@ -663,7 +670,11 @@ func watchRules(mgr ctrl.Manager, c controller.Controller, wake handler.MapFunc,
 				// Its metadata is enough to know that something happened.
 				object := &metav1.PartialObjectMetadata{}
 				object.SetGroupVersionKind(kind)
-				err := c.Watch(source.Kind[client.Object](mgr.GetCache(), object, handler.EnqueueRequestsFromMapFunc(wake)))
+				var when []predicate.Predicate
+				if kind == sgClusterGVK {
+					when = append(when, comesOrGoes) // StackGres writes into its status all the time.
+				}
+				err := c.Watch(source.Kind[client.Object](mgr.GetCache(), object, handler.EnqueueRequestsFromMapFunc(wake), when...))
 				if err != nil {
 					logf.FromContext(ctx).Error(err, "Failed to watch network rules, trying again", "kind", kind.Kind)
 				}

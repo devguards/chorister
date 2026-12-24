@@ -419,17 +419,20 @@ type PromotedComponent struct {
 	DeletableAfter *metav1.Time `json:"deletableAfter,omitempty"`
 }
 
-// PromotedVolume is a volume with the data of a component in production.
+// PromotedVolume is what has the data of a component in production: a volume, or the SGCluster
+// of a database.
 type PromotedVolume struct {
 	// component is the one with its data there, as "Kind/namespace/name".
 	Component string `json:"component"`
 
-	// uid is that of the volume claim.
+	// uid is that of the volume claim or the SGCluster.
 	UID string `json:"uid"`
 
-	// volume is the PersistentVolume behind the claim, and volumeUID its UID.
-	Volume    string `json:"volume"`
-	VolumeUID string `json:"volumeUID"`
+	// volume is the PersistentVolume behind a claim, and volumeUID its UID.
+	// +optional
+	Volume string `json:"volume,omitempty"`
+	// +optional
+	VolumeUID string `json:"volumeUID,omitempty"`
 
 	// request is the promotion request that had last copied the component when this was
 	// written, or when the volume was found missing. A later one settles that.

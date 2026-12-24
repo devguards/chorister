@@ -438,8 +438,12 @@ func (r *ChoQueueReconciler) ensureJetStreamConfigMap(ctx context.Context, queue
 	if err != nil {
 		return err
 	}
-	if existing.Data["jetstream.conf"] != config {
-		existing.Data["jetstream.conf"] = config
+	if existing.Data["jetstream.conf"] != config || !hasOwnerRef(existing, queue) {
+		// Without the owner the rule "parts" would leave it to whoever had put it there.
+		if err := controllerutil.SetControllerReference(queue, existing, r.Scheme); err != nil {
+			return err
+		}
+		existing.Data = map[string]string{"jetstream.conf": config}
 		return r.Update(ctx, existing)
 	}
 	return nil

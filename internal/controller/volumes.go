@@ -39,6 +39,10 @@ const (
 	actionVolumeLost    = "ProductionVolumeLost"
 	actionVolumeSettled = "ProductionVolumeSettled"
 
+	// The same for the SGCluster of a database.
+	actionDatabaseLost    = "ProductionDatabaseLost"
+	actionDatabaseSettled = "ProductionDatabaseSettled"
+
 	volumeDeleted = "was deleted"
 	volumeLost    = "has no volume behind it any more"
 	volumeOther   = "has another volume behind it"
@@ -60,8 +64,8 @@ var volumeChanges = builder.WithPredicates(predicate.Funcs{
 	},
 })
 
-// findVolumes compares the volumes of the components in a domain with those on record, and
-// puts new ones on record. before and after are the components on record before and after
+// findVolumes compares the volumes of the components in a domain, and the SGClusters of its
+// databases, with those on record, and puts new ones on record. before and after are the components on record before and after
 // content was read. What a promotion works on right now is left for later.
 func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication, domain string, before, after []choristerv1alpha1.PromotedComponent, content promotionContent) error {
 	namespace := app.Name + "-" + domain
@@ -69,7 +73,7 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 	if err := c.List(ctx, list, client.InNamespace(namespace)); err != nil {
 		return fmt.Errorf("list volume claims: %w", err)
 	}
-	claims := map[string]*corev1.PersistentVolumeClaim{}
+	claims := map[string]client.Object{}
 	for i := range list.Items {
 		claims[kindClaim+"/"+namespace+"/"+list.Items[i].Name] = &list.Items[i]
 	}
@@ -92,14 +96,30 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 			if kept == nil || kept.isVolume == nil {
 				continue // A promotion can have changed that. What is on the old ones isn't used any more.
 			}
-			for key, claim := range claims {
-				if _, known := mine[key]; !known && kept.isVolume(claim) {
+			for key, object := range claims {
+				claim, ok := object.(*corev1.PersistentVolumeClaim)
+				if _, known := mine[key]; ok && !known && kept.isVolume(claim) {
+					mine[key] = choristerv1alpha1.PromotedVolume{Component: owner}
+				}
+			}
+			if db, ok := obj.(*choristerv1alpha1.ChoDatabase); ok {
+				key := sgClusterGVK.Kind + "/" + namespace + "/" + sgClusterName(db)
+				if _, known := mine[key]; !known {
 					mine[key] = choristerv1alpha1.PromotedVolume{Component: owner}
 				}
 			}
 		}
 		for _, key := range slices.Sorted(maps.Keys(mine)) {
 			was := mine[key]
+			if name, ok := strings.CutPrefix(key, sgClusterGVK.Kind+"/"+namespace+"/"); ok {
+				cluster, err := clusterNow(ctx, c, client.ObjectKey{Namespace: namespace, Name: name})
+				if err != nil {
+					return err
+				}
+				if cluster != nil {
+					claims[key] = cluster
+				}
+			}
 			now, err := volumeNow(ctx, c, claims[key])
 			if err != nil {
 				return err
@@ -113,7 +133,7 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 					continue
 				}
 				if was.UID == "" {
-					continue // It has no volume yet.
+					continue // It has none yet.
 				}
 			}
 			if one := volumeLoss(component, &was, claims[key], now); one != nil {
@@ -129,9 +149,29 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 	return nil
 }
 
-// volumeNow returns the volume behind claim, or nil if there is none.
-func volumeNow(ctx context.Context, c client.Reader, claim *corev1.PersistentVolumeClaim) (*choristerv1alpha1.PromotedVolume, error) {
-	if claim == nil || claim.DeletionTimestamp != nil || claim.Status.Phase != corev1.ClaimBound || claim.Spec.VolumeName == "" {
+// clusterNow returns the SGCluster of a database, or nil if there is none. Like all that is
+// unstructured it comes from the API server and not from the cache.
+func clusterNow(ctx context.Context, c client.Reader, key client.ObjectKey) (client.Object, error) {
+	cluster := &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(sgClusterGVK)
+	if err := c.Get(ctx, key, cluster); apierrors.IsNotFound(err) || isNoMatchError(err) {
+		return nil, nil // Whoever deletes the kind deletes all of them.
+	} else if err != nil {
+		return nil, fmt.Errorf("read SGCluster %s: %w", key.Name, err)
+	}
+	return cluster, nil
+}
+
+// volumeNow returns the volume behind object, which is a claim or an SGCluster, or nil if there is none.
+func volumeNow(ctx context.Context, c client.Reader, object client.Object) (*choristerv1alpha1.PromotedVolume, error) {
+	if object == nil || object.GetDeletionTimestamp() != nil {
+		return nil, nil
+	}
+	claim, ok := object.(*corev1.PersistentVolumeClaim)
+	if !ok {
+		return &choristerv1alpha1.PromotedVolume{UID: string(object.GetUID())}, nil
+	}
+	if claim.Status.Phase != corev1.ClaimBound || claim.Spec.VolumeName == "" {
 		return nil, nil
 	}
 	// Unstructured, so that it comes from the API server and nothing keeps all volumes of the cluster.
@@ -145,18 +185,18 @@ func volumeNow(ctx context.Context, c client.Reader, claim *corev1.PersistentVol
 	return &choristerv1alpha1.PromotedVolume{UID: string(claim.UID), Volume: volume.GetName(), VolumeUID: string(volume.GetUID())}, nil
 }
 
-// volumeLoss returns nil if claim still has the volume on record.
-func volumeLoss(component choristerv1alpha1.PromotedComponent, was *choristerv1alpha1.PromotedVolume, claim *corev1.PersistentVolumeClaim, now *choristerv1alpha1.PromotedVolume) *loss {
+// volumeLoss returns nil if claim, or the SGCluster, still has the volume on record.
+func volumeLoss(component choristerv1alpha1.PromotedComponent, was *choristerv1alpha1.PromotedVolume, claim client.Object, now *choristerv1alpha1.PromotedVolume) *loss {
 	one := lossOf(component, nil) // for whether its time is over
 	one.volume = was
 	switch {
 	case claim == nil:
 		one.state = volumeDeleted
-	case string(claim.UID) != was.UID:
-		created := claim.CreationTimestamp
+	case string(claim.GetUID()) != was.UID:
+		created := claim.GetCreationTimestamp()
 		one.state, one.replaced = missingReplaced, &created
-	case claim.DeletionTimestamp != nil:
-		one.state, one.deleted = volumeDeleted, claim.DeletionTimestamp
+	case claim.GetDeletionTimestamp() != nil:
+		one.state, one.deleted = volumeDeleted, claim.GetDeletionTimestamp()
 	case now == nil:
 		one.state = volumeLost
 	case now.VolumeUID != was.VolumeUID:
@@ -167,13 +207,25 @@ func volumeLoss(component choristerv1alpha1.PromotedComponent, was *choristerv1a
 	return one
 }
 
+// holderDetail is the detail of an event that names what had the data.
+func holderDetail(key string) string {
+	if strings.HasPrefix(key, sgClusterGVK.Kind+"/") {
+		return "sgCluster"
+	}
+	return "claim"
+}
+
 // volumeSettledEvent says why the volume that was on record doesn't count as lost any more.
 // now is what is on record from now on, if there is anything.
 func volumeSettledEvent(app *choristerv1alpha1.ChoApplication, key string, was, now choristerv1alpha1.PromotedVolume, there bool) audit.Event {
+	action, what := actionVolumeSettled, "volume"
+	if strings.HasPrefix(key, sgClusterGVK.Kind+"/") {
+		action, what = actionDatabaseSettled, sgClusterGVK.Kind
+	}
 	how := "it is there again, with the volume that it had"
 	switch {
 	case there && (now.UID != was.UID || now.VolumeUID != was.VolumeUID):
-		how = "promotion " + now.Request + " put the component there since, with the volume that is there now. chorister can't tell what is on it"
+		how = "promotion " + now.Request + " put the component there since, with the " + what + " that is there now. chorister can't tell what is on it"
 	case !there:
 		how = howSettled(app, was.Component)
 		if strings.HasPrefix(how, "it is there") {
@@ -181,8 +233,8 @@ func volumeSettledEvent(app *choristerv1alpha1.ChoApplication, key string, was, 
 		}
 	}
 	settled := settledBy(app, key, how)
-	settled.Action = actionVolumeSettled
-	settled.Details["claim"], settled.Details["component"] = ruleName(key), ruleName(was.Component)
+	settled.Action = action
+	settled.Details[holderDetail(key)], settled.Details["component"] = ruleName(key), ruleName(was.Component)
 	return settled
 }
 

@@ -37,10 +37,16 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
       chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
 
-- [ ] **An administrator can still delete what a component in production is made of, without a record** (seen by lane prevent): the
-      Secrets and ConfigMaps that chorister or an operator made, and the SGCluster of a database. Giving one an owner that never was
-      does the same. Refuse people both, and a change too, and leave what they put there themselves alone. Volume claims are done. An
-      event is needed only for the SGCluster: the others are made again.
+- [ ] **An administrator can still change a database with StackGres' own kinds, without a record** (found by reading): an
+      SGStream copies its changes elsewhere, an SGDbOps restarts or upgrades it, and the SGObjectStorage and SGPoolingConfig
+      that every SGCluster names are made by people. Decide how those get into production: by chorister, or by a promotion.
+
+- [ ] **Try the rules with StackGres running.** Only its definitions were installed. Look whether it can do everything that it
+      needs, whether a deleted SGCluster that chorister makes again finds its data, and whether the last backup stays.
+
+- [ ] **Anybody with the rights can delete the last backup of a database, or call it finished** (found by reading). chorister
+      makes the SGBackup without a label, so the rule `chorister-parts` takes it for somebody's own. With the label nobody could
+      delete it later either, so decide first who may, and when.
 
 - [ ] **Whoever acts as an account of `kube-system` or an operator can run a pod in production unseen** (found by reading). The rules
       can't tell them from the real one, and chorister doesn't look for pods that no component explains. It could.

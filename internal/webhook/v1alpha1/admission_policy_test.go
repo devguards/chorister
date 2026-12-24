@@ -40,6 +40,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
@@ -144,6 +145,13 @@ var _ = Describe("Admission policies", Ordered, func() {
 					Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{Name: "v1", Served: true, Storage: true,
 						Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object"}}}},
 				}}, {
+				ObjectMeta: metav1.ObjectMeta{Name: "sgclusters.stackgres.io"},
+				Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+					Group: "stackgres.io", Scope: apiextensionsv1.NamespaceScoped,
+					Names: apiextensionsv1.CustomResourceDefinitionNames{Kind: "SGCluster", Plural: "sgclusters"},
+					Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{Name: "v1", Served: true, Storage: true,
+						Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: ptr.To(true)}}}},
+				}}, {
 				ObjectMeta: metav1.ObjectMeta{Name: "ciliumenvoyconfigs.cilium.io"},
 				Spec: apiextensionsv1.CustomResourceDefinitionSpec{
 					Group: "cilium.io", Scope: apiextensionsv1.NamespaceScoped,
@@ -161,6 +169,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}})).To(Succeed())
 			Expect(k8sClient.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "default"}})).To(Succeed())
 		}
+		marked := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "early", Labels: map[string]string{"chorister.dev/domain": "pay"}}}
 		expired := claim(production, "early")
 		expired.Annotations = map[string]string{"chorister.dev/expired": "true"}
 		early := map[string]client.Object{
@@ -170,6 +179,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 			"nobody runs or changes pods in production by hand": pod(production, "early", "api"),
 			"production changes only by promotion":              component(production, "early"),
 			"only chorister deletes a volume claim":             expired,
+			"only chorister and operators change or delete":     marked,
 			"nobody changes by hand where a name":               service(production, "early"),
 			"only chorister changes the labels and annotations": &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guard-early", Labels: map[string]string{"chorister.dev/application": "guard"}}},
 		}
@@ -217,7 +227,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(admission.Problems(ctx, k8sClient, "controller-home")).To(ConsistOf(
 			"MutatingWebhookConfiguration chorister-mutating-webhook-configuration is missing",
 			"ValidatingWebhookConfiguration chorister-validating-webhook-configuration is missing"))
-		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(9+2), "the policies name the namespace, their bindings don't")
+		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(10+2), "the policies name the namespace, their bindings don't")
 	})
 
 	It("are the same whether kustomize or chorister installs them", func() {
@@ -717,6 +727,102 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(person.Delete(ctx, claim(ending, "three"))).To(refused)
 		Expect(person.Create(ctx, claim(sandbox, "data-jobs-0"))).To(Succeed())
 		Expect(person.Delete(ctx, claim(sandbox, "data-jobs-0"))).To(Succeed())
+	})
+
+	It("let nobody change what chorister or an operator made for a component", func() {
+		const ending = "guard-parts-ending"
+		refused := beRefused("only chorister and operators change or delete what they made")
+		merge := func(text string) client.Patch {
+			return client.RawPatch("application/merge-patch+json", []byte(text))
+		}
+		change, owner := merge(`{"data":{"password":"bWluZQ=="},"spec":{"instances":7}}`),
+			merge(`{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"ConfigMap","name":"gone","uid":"1"}]}}`)
+		own := map[string]string{"chorister.dev/domain": "pay"}
+		secret := func(ns, name string, labels map[string]string) client.Object {
+			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: labels}, Data: map[string][]byte{"password": []byte("x")}}
+		}
+		settings := func(ns, name string, labels map[string]string) client.Object {
+			return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Labels: labels}, Data: map[string]string{"password": "x"}}
+		}
+		cluster := func(ns, name string, labels map[string]string) client.Object {
+			u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "stackgres.io/v1", "kind": "SGCluster", "spec": map[string]any{"instances": int64(1)}}}
+			u.SetNamespace(ns)
+			u.SetName(name)
+			u.SetLabels(labels)
+			return u
+		}
+		build := map[string]func(ns, name string, labels map[string]string) client.Object{"Secret": secret, "ConfigMap": settings, "SGCluster": cluster}
+		operator := withPod("system:serviceaccount:stackgres:stackgres-operator", "system:serviceaccounts", "system:serviceaccounts:stackgres")
+		patroni := withPod("system:serviceaccount:"+production+":pay-main-patroni", "system:serviceaccounts", "system:serviceaccounts:"+production)
+		namespaces := as("system:serviceaccount:kube-system:namespace-controller", "system:serviceaccounts:kube-system")
+		all := as("system:kube-controller-manager")
+		others := map[string]client.Client{"a person": person, "the name of an operator": stackGres, "an impostor": impostor, "the garbage collector": cleanup,
+			"the namespace controller": namespaces, "both": all}
+		Expect(controller.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ending, Labels: map[string]string{"chorister.dev/application": "guard"}}})).To(Succeed())
+
+		for kind, object := range build {
+			isCluster := kind == "SGCluster"
+			labelled, ofStackGres := object(production, "labelled", own), object(production, "stackgres", map[string]string{"stackgres.io/cluster-name": "pay-main"})
+			child := object(production, "owned", nil)
+			child.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "chorister.dev/v1alpha1", Kind: "ChoQueue", Name: "jobs", UID: "1"}})
+			grandchild := object(production, "owned-by-stackgres", nil)
+			grandchild.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "stackgres.io/v1", Kind: "SGCluster", Name: "pay-main", UID: "1"}})
+			for _, made := range []client.Object{labelled, ofStackGres, child, grandchild} {
+				name := made.GetName()
+				what := kind + " " + name
+				Expect(person.Create(ctx, made.DeepCopyObject().(client.Object))).To(refused, what)
+				Expect(controller.Create(ctx, made)).To(Succeed(), what)
+				for who, someone := range others {
+					who = what + ", " + who
+					Expect(someone.Patch(ctx, object(production, name, nil), change)).To(refused, who)
+					Expect(someone.Patch(ctx, object(production, name, nil), owner)).To(refused, who)
+					Expect(someone.Patch(ctx, object(production, name, nil), merge(`{"metadata":{"labels":null,"ownerReferences":null}}`))).To(refused, who)
+				}
+				Expect(person.Delete(ctx, object(production, name, nil))).To(refused, what)
+				Expect(namespaces.Delete(ctx, object(production, name, nil))).To(refused, what)
+				if isCluster || len(made.GetOwnerReferences()) == 0 {
+					Expect(cleanup.Delete(ctx, object(production, name, nil))).To(refused, what)
+				} else {
+					Expect(cleanup.Delete(ctx, object(production, name, nil), client.DryRunAll)).To(Succeed(), what)
+				}
+				for _, someone := range []client.Client{operator, patroni} {
+					Expect(someone.Patch(ctx, object(production, name, nil), change)).To(Succeed(), what)
+				}
+				if isCluster {
+					Expect(operator.Delete(ctx, object(production, name, nil))).To(refused, what)
+				} else {
+					Expect(operator.Delete(ctx, object(production, name, nil), client.DryRunAll)).To(Succeed(), what)
+				}
+				Expect(controller.Delete(ctx, object(production, name, nil), client.DryRunAll)).To(Succeed(), what)
+			}
+
+			By("a deletion of a " + kind + " that waits for the garbage collector")
+			Expect(controller.Delete(ctx, object(production, "owned", nil), client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
+			Expect(cleanup.Patch(ctx, object(production, "owned", nil), merge(`{"data":{"password":"b3RoZXI="},"spec":{"instances":8},"metadata":{"finalizers":null}}`))).To(refused)
+			Expect(cleanup.Patch(ctx, object(production, "owned", nil), merge(`{"metadata":{"finalizers":null}}`))).To(Succeed())
+
+			By("what a person put there: a " + kind)
+			Expect(person.Create(ctx, object(production, "mine", nil))).To(Succeed())
+			Expect(person.Patch(ctx, object(production, "mine", nil), change)).To(Succeed())
+			Expect(person.Patch(ctx, object(production, "mine", nil), merge(`{"metadata":{"labels":{"chorister.dev/domain":"pay"}}}`))).To(refused)
+			if !isCluster {
+				Expect(cleanup.Patch(ctx, object(production, "mine", nil), merge(`{"metadata":{"labels":{"a":"b"}}}`))).To(Succeed())
+			}
+			Expect(person.Delete(ctx, object(production, "mine", nil))).To(Succeed())
+			Expect(person.Create(ctx, object(sandbox, "mine", own))).To(Succeed())
+			Expect(person.Delete(ctx, object(sandbox, "mine", nil))).To(Succeed())
+			for _, name := range []string{"one", "two"} {
+				Expect(controller.Create(ctx, object(ending, name, own))).To(Succeed())
+			}
+		}
+		Expect(person.Create(ctx, secret(production, "pay--database--later-credentials", nil))).To(refused, "chorister would use it")
+
+		By("a namespace that goes")
+		Expect(controller.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ending}})).To(Succeed())
+		for kind, object := range build {
+			Eventually(func() error { return namespaces.Delete(ctx, object(ending, "one", nil)) }, "10s").Should(Succeed(), kind)
+			Expect(person.Delete(ctx, object(ending, "two", nil))).To(refused, kind)
+		}
 	})
 
 	It("keep people out of the pods in production", func() {
