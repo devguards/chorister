@@ -22,7 +22,7 @@ traffic_require_cluster "$HOME_NS" scen09-team "${NAMESPACES[@]}"
 trap 'traffic_cleanup "$HOME_NS" scen09-team "${NAMESPACES[@]}"' EXIT
 
 kctl create -f "${SCRIPT_DIR}/fixtures/applications.yaml"
-wait_for_namespace scen09-capital-pricing 30
+wait_for_namespace scen09-capital-pricing
 pricing_uid="$(kctl get namespace scen09-capital-pricing -o jsonpath='{.metadata.uid}')"
 kctl create -f "${SCRIPT_DIR}/fixtures/impostor.yaml"
 refusal="$(kctl patch choapplication scen09-capital -n scen09-team --type=merge -p '{"spec": {"domains": [

@@ -23,7 +23,7 @@ fi
 trap 'traffic_cleanup scen05 scen05-outside "$PAY"' EXIT
 
 kctl create -f "${SCRIPT_DIR}/fixtures/application.yaml"
-wait_for_namespace "$PAY" 30
+wait_for_namespace "$PAY"
 traffic_pods scen05-outside
 # The component as chorister runs it, with the Service that chorister makes for it
 chorister_kctl create -f - <<Y

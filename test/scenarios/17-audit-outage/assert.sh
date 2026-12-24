@@ -118,7 +118,7 @@ pods "$SHOP" pay "${SHOP}-pay" "$AL"
 pods "$GONE" shop "${GONE}-shop"
 pods "$BANK" any "${BANK}-office" "${BANK}-vault" "$OUT"
 for pid in "${STARTING[@]}"; do wait "$pid"; done
-wait_for_namespace "${SHOP}-pay-sandbox-new" 30
+wait_for_namespace "${SHOP}-pay-sandbox-new"
 operator_kctl exec -n "${GONE}-shop" api -- sh -c 'echo ok > /tmp/www/healthz'
 chorister_kctl create -f "${SCRIPT_DIR}/fixtures/networks.yaml" >/dev/null
 for who in removed short kept; do member setup "$who" viewer; done

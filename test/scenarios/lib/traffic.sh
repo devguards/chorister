@@ -46,7 +46,7 @@ traffic_require_cluster() {
 traffic_pods() {
   local ns pod
   for ns in "$@"; do
-    wait_for_namespace "$ns" 30
+    wait_for_namespace "$ns"
     for pod in api db; do
       cat <<Y
 ---
@@ -190,9 +190,10 @@ traffic_judge() {
 traffic_expect() {
   local change="$1" desc="$2" expected="$3"
   shift 3
-  local start=$SECONDS good=0 rounds=0 rc out
+  local start=$SECONDS good=0 rounds=0 began rc out
   : > "${TRAFFIC_DIR}/errors"
   while true; do
+    began=$SECONDS # A round can take longer than the timeout. One that began before says nothing yet.
     traffic_probe "$@" > "${TRAFFIC_DIR}/results"
     rounds=$((rounds + 1))
     rc=0
@@ -204,7 +205,7 @@ traffic_expect() {
     fi
     good=0
     if [[ "$change" == opening ]] && grep -qE ': (open|answered.*), expected closed$' <<<"$out"; then break; fi
-    if [[ $((SECONDS - start)) -ge "$TRAFFIC_TIMEOUT" ]]; then break; fi
+    if [[ $((began - start)) -ge "$TRAFFIC_TIMEOUT" ]]; then break; fi
   done
   # Undeclared paths that are open come first, the rest often follows from one cause
   { grep 'open, expected closed$' <<<"$out"; grep WRONG <<<"$out" | grep -v 'open, expected closed$'; } | head -n 20 || true
