@@ -308,6 +308,30 @@ manager --audit-sink=auto
 
 ---
 
+## Who can reach what
+
+`chorister admin access --app myproduct` compares what an application declares with what the network policies in the cluster allow, whoever wrote them. It covers the paths into, out of and between its domains and sandboxes:
+
+| Verdict | Meaning |
+|---|---|
+| `declared-and-open` | As it should be |
+| `declared-but-closed` | Declared, but a policy is missing or refuses it, or the domain is isolated |
+| `OPEN-BUT-NOT-DECLARED` | Nobody declared it, and a policy allows it or none closes it |
+| `unknown` | A policy says something this command can't interpret, or nothing shows that the policies are enforced |
+
+What is closed and not declared gets no line. The command fails on `OPEN-BUT-NOT-DECLARED` and on `unknown`, so you can use it in a pipeline. It doesn't fail on `declared-but-closed`.
+
+It also looks at paths nobody uses yet. A policy that lets in namespaces with the label `team=x` is reported even if there is no such namespace.
+
+What it can't show:
+
+- It reads policies and sends no traffic. Cilium can need half a minute to notice a new label on a namespace; the command counts it at once.
+- The node a pod runs on always gets in, and so do pods on the network of that node. No policy applies to them. The command lists those pods, but doesn't count them as a failure unless they run in one of the application's namespaces.
+- For ingress from the internet it checks the network, not the routes at the gateway.
+- It knows the rules of Cilium. With another network plugin the result is always incomplete, and the command fails.
+
+You need the right to read pods, namespaces, nodes and network policies in the whole cluster.
+
 ## Encryption
 
 chorister doesn't encrypt anything itself. For domains with `sensitivity: confidential` or `restricted` it checks that the platform does.

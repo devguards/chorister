@@ -1,0 +1,247 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+package access
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/validation"
+)
+
+// declaration is traffic that a spec asks for. It is read from the spec and not from the
+// policies that chorister makes of it, so that a mistake in those shows.
+type declaration struct {
+	from, to peer
+	ports    []portRange // nil means everything
+	only     []string    // the only requests, nil means any
+	by       string
+	// suspended says why the path has to be closed all the same.
+	suspended string
+}
+
+func (d *declaration) matches(from, to *party) bool {
+	return d.from.matches(from) == yes && d.to.matches(to) == yes
+}
+
+func pods(namespace string, services ...string) peer {
+	s := &selector{}
+	s.add(namespaceLabel, metav1.LabelSelectorOpIn, namespace)
+	if len(services) > 0 {
+		s.add("app", metav1.LabelSelectorOpIn, services...)
+	}
+	return peer{selector: s}
+}
+
+func port(protocol string, number int) portRange {
+	return portRange{protocol: protocol, first: number, last: number}
+}
+
+// ownNamespaces returns the namespaces of the domains and sandboxes of the application,
+// each with its domain, and what is missing.
+func ownNamespaces(in *Input) (mine map[string]string, missing []string) {
+	owners := owners(in)
+	mine = map[string]string{}
+	add := func(claim ownership.Claim, what, domain string) {
+		if owners[claim.Namespace] == claim.Owner {
+			mine[claim.Namespace] = domain
+			return
+		}
+		missing = append(missing, fmt.Sprintf("%s has no namespace %s in this cluster that belongs to it", what, claim.Namespace))
+	}
+	for _, domain := range in.App.Spec.Domains {
+		add(ownership.ForDomain(in.App, domain.Name), "domain "+domain.Name, domain.Name)
+	}
+	for i := range in.Sandboxes {
+		s := &in.Sandboxes[i]
+		if s.Spec.Application == in.App.Name && s.Namespace == in.App.Namespace {
+			add(ownership.ForSandbox(s), "sandbox "+s.Name, s.Spec.Domain)
+		}
+	}
+	return mine, missing
+}
+
+func owners(in *Input) ownership.Owners {
+	owners := ownership.Owners{}
+	for i := range in.Namespaces {
+		if owner := in.Namespaces[i].Annotations[ownership.Annotation]; owner != "" {
+			owners[in.Namespaces[i].Name] = owner
+		}
+	}
+	return owners
+}
+
+// withoutIsolation returns what an application would declare if no domain were isolated.
+func withoutIsolation(app *choristerv1alpha1.ChoApplication) *choristerv1alpha1.ChoApplication {
+	app = app.DeepCopy()
+	for key := range app.Annotations {
+		if strings.HasPrefix(key, choristerv1alpha1.IsolateAnnotationPrefix) {
+			delete(app.Annotations, key)
+		}
+	}
+	return app
+}
+
+func isolated(app *choristerv1alpha1.ChoApplication, domains ...string) string {
+	for _, domain := range domains {
+		if app.IsIsolated(domain) {
+			return fmt.Sprintf("domain %s of application %s is isolated", domain, app.Name)
+		}
+	}
+	return ""
+}
+
+func requests(app *choristerv1alpha1.ChoApplication, domain string) []string {
+	if compiler.IsRestricted(app, domain) {
+		return []string{anyRequest}
+	}
+	return nil
+}
+
+// declarations returns everything that applies to the namespaces of the application, and
+// what doesn't count because it isn't agreed or isn't valid.
+func declarations(in *Input, mine map[string]string) (declared []declaration, notAgreed []string) {
+	app := in.App
+	production := func(domain string) bool { return mine[app.Name+"-"+domain] != "" }
+
+	lookups := map[string][]string{}
+	for _, name := range sortedKeys(mine) {
+		what := "same domain"
+		if strings.Contains(owners(in)[name], "ChoSandbox/") {
+			what = "same sandbox"
+		}
+		declared = append(declared, declaration{from: pods(name), to: pods(name), by: what})
+		lookups[name] = []string{lookupOf("*.cluster.local")}
+	}
+
+	paths, problems := compiler.ResolvePaths(app)
+	notAgreed = append(notAgreed, problems...)
+	for _, p := range paths {
+		if production(p.Consumer) && production(p.Supplier) {
+			declared = append(declared, declaration{
+				from: pods(app.Name + "-" + p.Consumer), to: pods(app.Name+"-"+p.Supplier, p.Services...),
+				ports: []portRange{port("TCP", p.Port)}, only: requests(app, p.Supplier), suspended: isolated(app, p.Consumer, p.Supplier),
+				by: fmt.Sprintf("consumes of domain %s, supplies of domain %s", p.Consumer, p.Supplier),
+			})
+		}
+	}
+
+	links, problems := declaredLinks(in)
+	declared, notAgreed = append(declared, links...), append(notAgreed, problems...)
+
+	for i := range in.Networks {
+		network := &in.Networks[i]
+		name := fmt.Sprintf("ChoNetwork %s/%s", network.Namespace, network.Name)
+		if mine[network.Namespace] == "" {
+			continue
+		}
+		if network.Spec.Application != app.Name || network.Spec.Domain != mine[network.Namespace] {
+			notAgreed = append(notAgreed, name+" is in the namespace of another application or domain than it says")
+			continue
+		}
+		// That also closes the ChoNetworks in the sandboxes of an isolated domain.
+		suspended := isolated(app, network.Spec.Domain)
+		objects, problems := validation.CompileNetwork(network, withoutIsolation(app))
+		notAgreed = append(notAgreed, problems...)
+		for _, object := range objects {
+			if object.GetKind() == kindCiliumPolicy && network.Spec.Ingress != nil && object.GetName() == network.Name+"-ingress" {
+				declared = append(declared, declaration{from: peer{entity: "ingress"}, to: pods(network.Namespace, network.Name),
+					ports: []portRange{port("TCP", network.Spec.Ingress.Port)}, by: name + " ingress", suspended: suspended})
+			}
+		}
+		if network.Spec.Egress == nil || app.Spec.Policy.Network == nil || app.Spec.Policy.Network.Egress == nil {
+			continue
+		}
+		for _, target := range app.Spec.Policy.Network.Egress.Allowlist {
+			if !slices.Contains(network.Spec.Egress.Allowlist, target.Host) {
+				continue
+			}
+			from := pods(network.Namespace)
+			from.selector.add(ownership.LabelApplication, metav1.LabelSelectorOpIn, app.Name)
+			from.selector.add(ownership.LabelDomain, metav1.LabelSelectorOpIn, network.Spec.Domain)
+			declared = append(declared, declaration{from: from, to: peer{host: target.Host}, ports: []portRange{port("TCP", target.Port)},
+				by: name + " egress, allowlist of the application", suspended: suspended})
+			lookups[network.Namespace] = addOnce(lookups[network.Namespace], lookupOf(target.Host))
+		}
+	}
+
+	dns := pods("kube-system")
+	dns.selector.add("k8s-app", metav1.LabelSelectorOpIn, "kube-dns")
+	for _, name := range sortedKeys(mine) {
+		suspended := ""
+		if name == app.Name+"-"+mine[name] {
+			suspended = isolated(app, mine[name])
+		}
+		declared = append(declared, declaration{from: pods(name), to: dns, ports: []portRange{port("UDP", 53), port("TCP", 53)},
+			only: lookups[name], by: "dns", suspended: suspended})
+	}
+	return declared, notAgreed
+}
+
+// declaredLinks returns the links from and to the application that both sides agree to.
+func declaredLinks(in *Input) (declared []declaration, notAgreed []string) {
+	owners := owners(in)
+	add := func(app, target *choristerv1alpha1.ChoApplication, link choristerv1alpha1.LinkSpec) {
+		var open *choristerv1alpha1.ChoApplication
+		if target != nil {
+			open = withoutIsolation(target)
+		}
+		for _, consumer := range link.Consumers {
+			if problem := compiler.LinkProblem(withoutIsolation(app), link, consumer, open, owners); problem != "" {
+				notAgreed = append(notAgreed, fmt.Sprintf("link %s of application %s, for domain %s: %s", link.Name, app.Name, consumer, problem))
+				continue
+			}
+			suspended := isolated(app, consumer)
+			if suspended == "" {
+				suspended = isolated(target, link.TargetDomain)
+			}
+			var services []string
+			for i := range target.Spec.Domains {
+				if domain := &target.Spec.Domains[i]; domain.Name == link.TargetDomain {
+					services = domain.Supplies.Services
+				}
+			}
+			declared = append(declared, declaration{
+				from: pods(app.Name + "-" + consumer), to: pods(target.Name+"-"+link.TargetDomain, services...),
+				ports: []portRange{port("TCP", link.Port)}, only: requests(target, link.TargetDomain), suspended: suspended,
+				by: fmt.Sprintf("link %s of application %s, supplies of domain %s of application %s", link.Name, app.Name, link.TargetDomain, target.Name),
+			})
+		}
+	}
+	others := map[string]*choristerv1alpha1.ChoApplication{}
+	for i := range in.Applications {
+		if other := &in.Applications[i]; other.Namespace == in.App.Namespace && other.Name != in.App.Name {
+			others[other.Name] = other
+		}
+	}
+	for _, link := range in.App.Spec.Links {
+		add(in.App, others[link.Target], link)
+	}
+	for _, name := range sortedKeys(others) {
+		for _, link := range others[name].Spec.Links {
+			if link.Target == in.App.Name {
+				add(others[name], in.App, link)
+			}
+		}
+	}
+	return declared, notAgreed
+}

@@ -1553,6 +1553,7 @@ func newAdminCmd() *cobra.Command {
 		newAdminClusterCmd(),
 		newAdminMemberCmd(),
 		newAdminComplianceCmd(),
+		newAdminAccessCmd(),
 		newAdminAuditCmd(),
 		newAdminFinOpsCmd(),
 		newAdminQuotasCmd(),

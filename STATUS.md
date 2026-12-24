@@ -190,6 +190,12 @@ means:
   compliance escalation rules, dependency cycles, retention floor).
 - **CLI**: ~70 commands including a real OIDC device-code `login`, and
   `serve`, which hosts the local web dashboard (`internal/web`).
+- **Access matrix**: `admin access --app X` compares declared with allowed
+  paths, for NetworkPolicies and both kinds of Cilium policies, and fails on what
+  is open and not declared or can't be judged. Compared with real traffic on
+  Cilium 1.18 for 21 hand-made policies. Not compared with traffic: hosts outside
+  the cluster by name, the gateway, more than one node. The controller doesn't
+  run it yet.
 - **Audit**: events go to Loki synchronously, fail-closed once Loki has taken
   a first one; until then to stdout, delivered later (`--audit-sink=auto`).
   Events are chained by hash; `admin audit verify` finds changes, a missing
