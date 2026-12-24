@@ -286,6 +286,21 @@ var _ = Describe("ChoQueue Controller", func() {
 			Expect(container.Args).To(ContainElement("-c"))
 			Expect(container.Args).To(ContainElement("/etc/nats/jetstream.conf"))
 			Expect(container.VolumeMounts).To(HaveLen(2)) // data + js-config
+
+			// NATS reads the file only when it starts, so another content must be another pod.
+			before := sts.Spec.Template
+			template := func() corev1.PodTemplateSpec {
+				GinkgoHelper()
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(queue)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sts), sts)).To(Succeed())
+				return sts.Spec.Template
+			}
+			Expect(template()).To(Equal(before), "nothing changed, so nothing restarts")
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(queue), queue)).To(Succeed())
+			queue.Spec.JetStream.MaxBytes = "1Gi"
+			Expect(k8sClient.Update(ctx, queue)).To(Succeed())
+			Expect(template()).NotTo(Equal(before))
 		})
 
 		It("should update status after reconciliation", func() {

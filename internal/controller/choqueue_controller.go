@@ -19,6 +19,7 @@ package controller
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"strings"
 
@@ -262,6 +263,9 @@ func (r *ChoQueueReconciler) handleQueueDeletion(ctx context.Context, queue *cho
 	return ctrl.Result{}, r.Update(ctx, queue)
 }
 
+// configHashAnnotation, on the pod template, is a hash of the file that NATS reads.
+const configHashAnnotation = "chorister.dev/config-hash"
+
 func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *choristerv1alpha1.ChoQueue, size resource.Quantity, jsConfig, storageClass string) error {
 	labels := queueLabels(queue)
 	resources := queueResources(queue)
@@ -273,6 +277,7 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *ch
 	// Build JetStream config file content if custom settings are provided.
 	var configVolumeSource *corev1.VolumeSource
 	var configVolumeMount *corev1.VolumeMount
+	var annotations map[string]string
 	if jsConfig != "" {
 		natsArgs = append(natsArgs, "-c", "/etc/nats/jetstream.conf")
 		configVolumeSource = &corev1.VolumeSource{
@@ -285,6 +290,8 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *ch
 		configVolumeMount = &corev1.VolumeMount{
 			Name: "js-config", MountPath: "/etc/nats",
 		}
+		// NATS reads the file only when it starts. Another hash makes another pod.
+		annotations = map[string]string{configHashAnnotation: fmt.Sprintf("%x", sha256.Sum256([]byte(jsConfig)))}
 		// Ensure the ConfigMap exists.
 		if err := r.ensureJetStreamConfigMap(ctx, queue, jsConfig); err != nil {
 			return err
@@ -319,7 +326,7 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *ch
 				MatchLabels: labels,
 			},
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: annotations},
 				Spec: corev1.PodSpec{
 					Containers: []corev1.Container{
 						{
