@@ -156,7 +156,7 @@ func CompileNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha
 	if network.Spec.Ingress != nil && len(ingress) == 0 {
 		objects = append(objects, compiler.CompileIngressCiliumPolicy(network), compiler.CompileIngressHTTPRoute(network))
 	}
-	if network.Spec.Egress != nil && len(egress) == 0 {
+	if network.Spec.Egress != nil && len(network.Spec.Egress.Allowlist) > 0 && len(egress) == 0 {
 		objects = append(objects, compiler.CompileEgressCiliumPolicy(network))
 	}
 	return objects, append(ingress, egress...)

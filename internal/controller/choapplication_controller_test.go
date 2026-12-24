@@ -402,7 +402,7 @@ var _ = Describe("ChoApplication Controller", func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 
-			// Assert deny-all NetworkPolicy + DNS-allow exists
+			// Assert deny-all NetworkPolicy, and that DNS has a policy of its own
 			np := &networkingv1.NetworkPolicy{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "default-deny", Namespace: app.Name + "-payments"}, np)).To(Succeed())
 			Expect(np.Spec.PolicyTypes).To(ContainElements(
@@ -411,9 +411,8 @@ var _ = Describe("ChoApplication Controller", func() {
 			))
 			// Ingress should be empty (deny all)
 			Expect(np.Spec.Ingress).To(BeEmpty())
-			// Egress should allow DNS only
-			Expect(np.Spec.Egress).To(HaveLen(1))
-			Expect(np.Spec.Egress[0].Ports).To(HaveLen(2)) // UDP 53 + TCP 53
+			Expect(np.Spec.Egress).To(BeEmpty())
+			Expect(ciliumPolicyNames(app.Name + "-payments")).To(ConsistOf("allow-dns"))
 		})
 
 		It("should create ResourceQuota from application policy", func() {

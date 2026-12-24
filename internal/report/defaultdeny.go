@@ -28,7 +28,6 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
 // denyJudgement says what the NetworkPolicies of one namespace leave open.
@@ -56,10 +55,6 @@ func judgePolicies(policies []networkingv1.NetworkPolicy) denyJudgement {
 				j.addRule(policy.Name, "ingress", rule.From, len(rule.Ports) > 0)...)
 		}
 		for _, rule := range policy.Spec.Egress {
-			// The default-deny policy of chorister itself lets DNS go anywhere.
-			if onlyPort(rule.Ports, 53, corev1.ProtocolUDP, corev1.ProtocolTCP) {
-				continue
-			}
 			ranges[networkingv1.PolicyTypeEgress] = append(ranges[networkingv1.PolicyTypeEgress],
 				j.addRule(policy.Name, "egress", rule.To, len(rule.Ports) > 0)...)
 		}
@@ -175,21 +170,6 @@ func (j *denyJudgement) addRanges(direction string, ranges []addressRange) {
 	} else {
 		j.unclear = append(j.unclear, text)
 	}
-}
-
-// onlyPort tells whether a rule is limited to one port of the given protocols.
-func onlyPort(ports []networkingv1.NetworkPolicyPort, number int, protocols ...corev1.Protocol) bool {
-	for _, p := range ports {
-		protocol := corev1.ProtocolTCP
-		if p.Protocol != nil {
-			protocol = *p.Protocol
-		}
-		if p.Port == nil || p.Port.Type != intstr.Int || p.Port.IntValue() != number || p.EndPort != nil ||
-			!slices.Contains(protocols, protocol) {
-			return false
-		}
-	}
-	return len(ports) > 0
 }
 
 func selectsAll(s *metav1.LabelSelector) bool {

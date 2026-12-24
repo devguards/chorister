@@ -18,14 +18,54 @@ package compiler
 
 import (
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
+
+// Any name of the cluster may be looked up, also one that the search list of a pod made
+// longer, and no other. Only the cluster's own DNS server is asked.
+func TestCompileAllowDNS(t *testing.T) {
+	spec := getSpec(t, CompileAllowDNS("shop-pay", nil).(*unstructured.Unstructured))
+	rules := spec["egress"].([]any)
+	if len(rules) != 1 {
+		t.Fatalf("want one rule, got %v", rules)
+	}
+	rule := rules[0].(map[string]any)
+	server := []any{map[string]any{"matchLabels": map[string]any{"k8s:io.kubernetes.pod.namespace": "kube-system", "k8s:k8s-app": "kube-dns"}}}
+	if !reflect.DeepEqual(rule["toEndpoints"], server) {
+		t.Errorf("want only the DNS server of the cluster, got %v", rule["toEndpoints"])
+	}
+	allowed := func(name string) bool {
+		for _, item := range rule["toPorts"].([]any)[0].(map[string]any)["rules"].(map[string]any)["dns"].([]any) {
+			pattern := item.(map[string]any)["matchPattern"].(string)
+			// As Cilium reads it: a * is any number of characters, but never a dot.
+			if regexp.MustCompile("^" + strings.ReplaceAll(strings.ReplaceAll(pattern, ".", "[.]"), "*", "[-a-zA-Z0-9_]*") + "$").MatchString(name) {
+				return true
+			}
+		}
+		return false
+	}
+	for name, want := range map[string]bool{
+		"kubernetes.default.svc.cluster.local":                  true,
+		"_http._tcp.api.shop-pay.svc.cluster.local":             true,
+		"api.eu.partner.example.com.shop-pay.svc.cluster.local": true,
+		"example.com":                     false,
+		"secret.example.com":              false,
+		"cluster.local.example.com":       false,
+		"x.svc.cluster.local.example.com": false,
+	} {
+		if allowed(name) != want {
+			t.Errorf("%s: allowed is %v", name, !want)
+		}
+	}
+}
 
 func TestResolvePaths(t *testing.T) {
 	type consumes = []choristerv1alpha1.ConsumeRef

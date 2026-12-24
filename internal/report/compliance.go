@@ -364,7 +364,7 @@ func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alph
 	if !hasCilium {
 		looked = "Read the NetworkPolicies of each domain namespace in this cluster, which has no Cilium policies installed. "
 	}
-	f.apply(&check, looked+"Rules for DNS only (port 53, outgoing) were not counted. No traffic was sent")
+	f.apply(&check, looked+"No traffic was sent")
 	return check
 }
 

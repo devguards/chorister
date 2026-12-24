@@ -511,6 +511,7 @@ Day 1 provider: `k8s`. Runs inside the controller. Adding a resource type = impl
 | Cross-domain (intra-app) | ❌ Deny | `consumes`/`supplies` → NetworkPolicy |
 | Internet ingress | ❌ Deny | JWT required (infra-enforced) |
 | Internet egress | ❌ Deny | Application-level allowlist |
+| DNS | ✅ Allow | The cluster's DNS server, for names of the cluster and approved hosts → CiliumNetworkPolicy |
 | Cross-application | ❌ Deny | Bilateral `link` + `supplies.consumers` → NetworkPolicy (gateway undecided) |
 
 ### Egress: application ceiling, domain selection

@@ -43,6 +43,14 @@ means:
   services with HTTP only (any method and path); Cilium's proxy refuses the rest,
   except after a service accepts a WebSocket (see "Known gaps").
   gRPC through the proxy is untested. Internet ingress on the same port is refused.
+- **DNS** → pods of a domain or sandbox can ask the DNS server of the cluster, and only for
+  names in `cluster.local`. Any other question is refused, because the server would pass it on
+  to the internet. It takes Cilium, whose agent reads the questions: while the agent of a node
+  restarts, pods there can't look up names, and without Cilium not at all. The server has
+  to be the pods labelled `k8s-app: kube-dns` in `kube-system`, on port 53. Nodes that
+  add a search domain of their own (AWS does) make pods ask for names that are refused. A
+  program with glibc goes on to the next name (tried); if one with musl (Alpine) gives up, set
+  `dnsProxy.dnsRejectResponseCode=nameError` in Cilium (not tried).
 - **ChoNetwork** → internet ingress and an egress allowlist for a domain. What it no longer
   declares, or isn't valid any more (an administrator took the host off the application's
   allowlist, say), is closed; the other direction stays. Deleting it closes both, also
@@ -173,9 +181,8 @@ Status fields only claim what the controller verified:
   encryption, a volume made by hand, a network rule for an address range or for namespaces chosen by labels
   other than their name, an API error) is `Unknown`, and an application with
   unknowns is `Unverified`, not `Compliant`.
-  Default-deny (CC-2) fails if a rule is open to anybody, also on one port. Two
-  exceptions pass: outgoing DNS, and an internet ingress declared by a
-  `ChoNetwork`, which the evidence names.
+  Default-deny (CC-2) fails if a rule is open to anybody, also on one port. Internet
+  ingress declared by a `ChoNetwork` passes and the evidence names it.
   It also reads Cilium's policies, those for the whole cluster too. One that is
   exactly what the application or a `ChoNetwork` declares now passes, one that is
   open to anybody fails, and any other that allows something is `Unknown`.

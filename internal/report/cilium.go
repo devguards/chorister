@@ -159,7 +159,7 @@ func (j *denyJudgement) addCiliumRule(policy, direction, peers string, clusterWi
 		return items
 	}
 	limited := len(list("toPorts")) > 0
-	if len(rule) == 0 || direction == "egress" && onlyCiliumDNS(list("toPorts")) {
+	if len(rule) == 0 {
 		return nil // Cilium takes a rule without content for "nothing".
 	}
 
@@ -195,24 +195,6 @@ func (j *denyJudgement) addCiliumRule(policy, direction, peers string, clusterWi
 		j.unclear = addOnce(j.unclear, policy+" allows some "+direction+" that chorister didn't declare")
 	}
 	return ranges
-}
-
-// onlyCiliumDNS tells whether a rule is only for DNS, which chorister lets out itself.
-func onlyCiliumDNS(toPorts []any) bool {
-	for _, item := range toPorts {
-		content, _ := item.(map[string]any)
-		ports, _ := content["ports"].([]any)
-		for _, p := range ports {
-			port, _ := p.(map[string]any)
-			if port["port"] != "53" || port["endPort"] != nil {
-				return false
-			}
-		}
-		if len(ports) == 0 {
-			return false
-		}
-	}
-	return len(toPorts) > 0
 }
 
 // readCiliumSelector reads a selector without the "k8s:" or "any:" that Cilium

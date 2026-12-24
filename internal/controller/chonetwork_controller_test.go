@@ -317,7 +317,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			Expect(validCondition.Message).To(ContainSubstring("port"))
 		})
 
-		It("should always allow DNS egress on port 53", func() {
+		It("should allow DNS egress only for names of the cluster", func() {
 			app := &choristerv1alpha1.ChoApplication{
 				ObjectMeta: metav1.ObjectMeta{Name: "netpol-dns-test", Namespace: "default"},
 				Spec: choristerv1alpha1.ChoApplicationSpec{
@@ -348,13 +348,13 @@ var _ = Describe("ChoNetwork Controller", func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 
-			// Verify default-deny policy allows DNS on port 53
+			// A plain rule for port 53 would let through every question.
 			denyPolicy := &networkingv1.NetworkPolicy{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
 				Name: "default-deny", Namespace: "netpol-dns-test-web",
 			}, denyPolicy)).To(Succeed())
-			Expect(denyPolicy.Spec.Egress).To(HaveLen(1))
-			Expect(denyPolicy.Spec.Egress[0].Ports).To(HaveLen(2)) // UDP + TCP for DNS
+			Expect(denyPolicy.Spec.Egress).To(BeEmpty())
+			Expect(ciliumPolicyNames("netpol-dns-test-web")).To(ConsistOf("allow-dns"))
 		})
 
 		It("should generate CiliumNetworkPolicy FQDN rules for egress allowlist", func() {

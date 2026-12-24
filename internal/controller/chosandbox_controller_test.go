@@ -126,9 +126,11 @@ var _ = Describe("ChoSandbox Controller", func() {
 						networkingv1.PolicyTypeIngress,
 						networkingv1.PolicyTypeEgress,
 					))
+					Expect(np.Spec.Egress).To(BeEmpty())
 				}
 			}
 			Expect(found).To(BeTrue(), "expected default-deny NetworkPolicy")
+			Expect(ciliumPolicyNames(expectedNS)).To(ConsistOf("allow-dns"))
 
 			// Cleanup
 			Expect(k8sClient.Delete(ctx, sandbox)).To(Succeed())

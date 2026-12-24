@@ -176,23 +176,13 @@ func CompileCertManagerCertificate(app *choristerv1alpha1.ChoApplication, domain
 	return cert
 }
 
+// compileEgressRules lets a domain look up the hosts and connect to them. Cilium only
+// knows the addresses of a host from the answers it has seen pass by.
 func compileEgressRules(spec *choristerv1alpha1.NetworkEgressSpec) []any {
-	rules := []any{
-		map[string]any{
-			"toPorts": []any{
-				map[string]any{
-					"ports": []any{
-						map[string]any{"port": "53", "protocol": "UDP"},
-						map[string]any{"port": "53", "protocol": "TCP"},
-					},
-				},
-			},
-		},
-	}
-	if spec == nil {
-		return rules
-	}
-	for _, host := range spec.Allowlist {
+	names := make([]any, len(spec.Allowlist))
+	rules := make([]any, 1, len(names)+1)
+	for i, host := range spec.Allowlist {
+		names[i] = map[string]any{"matchName": host}
 		rules = append(rules, map[string]any{
 			"toFQDNs": []any{map[string]any{"matchName": host}},
 			"toPorts": []any{
@@ -204,6 +194,7 @@ func compileEgressRules(spec *choristerv1alpha1.NetworkEgressSpec) []any {
 			},
 		})
 	}
+	rules[0] = dnsRule(names)
 	return rules
 }
 

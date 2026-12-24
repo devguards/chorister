@@ -91,8 +91,7 @@ var _ = Describe("Sandbox isolation", func() {
 		deny := &networkingv1.NetworkPolicy{}
 		Expect(k8sClient.Get(ctx, keyOf(ns.Name, "default-deny"), deny)).To(Succeed())
 		Expect(deny.Spec.PolicyTypes).To(ConsistOf(networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress))
-		Expect(deny.Spec.Egress).To(HaveLen(1))
-		Expect(deny.Spec.Egress[0].Ports).To(HaveLen(2))
+		Expect(deny.Spec.Egress).To(BeEmpty())
 
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox)).To(Succeed())
 		ready := meta.FindStatusCondition(sandbox.Status.Conditions, "Ready")

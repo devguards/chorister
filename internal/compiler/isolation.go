@@ -123,6 +123,7 @@ func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string,
 	policies := []client.Object{
 		CompileDefaultDeny(namespace, map[string]string{"chorister.dev/application": app.Name}),
 		CompileAllowSameNamespace(namespace, map[string]string{"chorister.dev/application": app.Name}),
+		CompileAllowDNS(namespace, map[string]string{"chorister.dev/application": app.Name}),
 	}
 	paths, _ := ResolvePaths(app)
 	for _, path := range paths {
@@ -327,16 +328,50 @@ func ExactNamespace(name string) *metav1.LabelSelector {
 	return &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: name}}
 }
 
-// CompileDefaultDeny closes a namespace in both directions, except for DNS.
+// CompileDefaultDeny closes a namespace in both directions.
 func CompileDefaultDeny(namespace string, labels map[string]string) *networkingv1.NetworkPolicy {
-	udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
-	dns := intstr.FromInt32(53)
 	return networkPolicy(namespace, "default-deny", labels, networkingv1.NetworkPolicySpec{
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
-		Egress: []networkingv1.NetworkPolicyEgressRule{{
-			Ports: []networkingv1.NetworkPolicyPort{{Protocol: &udp, Port: &dns}, {Protocol: &tcp, Port: &dns}},
-		}},
 	})
+}
+
+// CompileAllowDNS lets the pods of a namespace look up the names of the cluster.
+//
+// A NetworkPolicy can only open the port of the DNS server. That is a way out of the
+// cluster: the server passes a question about any other name on to the internet, to
+// whoever owns that name. Cilium reads the question. Policies add up, so there must be
+// no plain rule for this port next to it.
+func CompileAllowDNS(namespace string, labels map[string]string) client.Object {
+	// A * stands for one part of a name. The search list of a pod makes long ones: it
+	// looks for api.example.com as api.example.com.<namespace>.svc.cluster.local first.
+	var names []any
+	for pattern := "*.cluster.local"; len(names) < 10; pattern = "*." + pattern {
+		names = append(names, map[string]any{"matchPattern": pattern})
+	}
+	policy := newUnstructured(ciliumNetworkPolicyGVK, namespace, "allow-dns")
+	policy.SetLabels(labels)
+	policy.Object["spec"] = map[string]any{
+		"endpointSelector": map[string]any{},
+		"egress":           []any{dnsRule(names)},
+	}
+	return policy
+}
+
+// dnsRule allows questions about these names to the DNS server of the cluster.
+func dnsRule(names []any) map[string]any {
+	return map[string]any{
+		"toEndpoints": []any{map[string]any{"matchLabels": map[string]any{
+			"k8s:io.kubernetes.pod.namespace": "kube-system",
+			"k8s:k8s-app":                     "kube-dns",
+		}}},
+		"toPorts": []any{map[string]any{
+			"ports": []any{
+				map[string]any{"port": "53", "protocol": "UDP"},
+				map[string]any{"port": "53", "protocol": "TCP"},
+			},
+			"rules": map[string]any{"dns": names},
+		}},
+	}
 }
 
 // CompileAllowSameNamespace lets the pods of one namespace talk to each other: a

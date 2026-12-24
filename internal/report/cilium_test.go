@@ -66,8 +66,8 @@ func ciliumFixture(t *testing.T) (app *choristerv1alpha1.ChoApplication, objects
 			}
 		}
 	}
-	if cilium != 2 {
-		t.Fatalf("want a Cilium policy for the consumer and one for the link, got %d", cilium)
+	if cilium != 4 {
+		t.Fatalf("want a Cilium policy for DNS in both domains, one for the consumer and one for the link, got %d", cilium)
 	}
 	return app, objects
 }
@@ -98,7 +98,8 @@ func TestComplianceReport_CiliumPolicies(t *testing.T) {
 		{"nothing let in", false, "", `{"endpointSelector":{}}`, CheckPass, "ok"},
 		{"a rule without content", false, "", in(`{}`), CheckPass, "ok"},
 		{"only a deny", false, "", `{"endpointSelector":{},"ingressDeny":[{"fromEntities":["all"]}]}`, CheckPass, "ok"},
-		{"DNS out", false, "", out(`{"toEndpoints":[{}],"toPorts":[{"ports":[{"port":"53","protocol":"ANY"}]}]}`), CheckPass, "ok"},
+		{"DNS out", false, "", out(`{"toEndpoints":[{}],"toPorts":[{"ports":[{"port":"53","protocol":"ANY"}]}]}`), CheckUnknown, "allows some egress"},
+		{"DNS to anybody", false, "", out(`{"toPorts":[{"ports":[{"port":"53","protocol":"UDP"}]}]}`), CheckFail, "limited only by port"},
 
 		{"everybody", false, "", in(`{"fromEntities":["all"]}`), CheckFail, "Cilium policy extra allows all ingress"},
 		{"the whole cluster", false, "", in(`{"fromEntities":["host","cluster"]}`), CheckFail, "allows all ingress"},

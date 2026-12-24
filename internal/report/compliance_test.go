@@ -511,13 +511,13 @@ func TestComplianceReport_DefaultDenyExceptions(t *testing.T) {
 		{"two /8 networks", in, cidrs("10.0.0.0/8", "11.0.0.0/8"), web, CheckFail, "2 address range(s)"},
 		{"range that may hold every pod", in, cidrs("10.0.0.0/8", "10.1.0.0/16"), web, CheckUnknown, "1 address range(s), the widest 10.0.0.0/8"},
 		{"range that can't be read", in, cidrs("everywhere"), web, CheckUnknown, "can't be read"},
+		{"DNS out", out, nil, dns, CheckFail, "with anybody"},
 		{"DNS in", in, nil, dns, CheckFail, "with anybody"},
 		{"DNS and more", out, nil, append([]networkingv1.NetworkPolicyPort{port(&tcp, 443)}, dns...), CheckFail, "with anybody"},
 		{"DNS and up", out, nil, []networkingv1.NetworkPolicyPort{port(&udp, 53, 65535)}, CheckFail, "with anybody"},
 
 		{"one address", out, cidrs("203.0.113.7/32"), web, CheckPass, ""},
 		// What chorister writes itself.
-		{"DNS", out, nil, dns, CheckPass, "Rules for DNS only"},
 		{"same namespace", in, from(nil, all), nil, CheckPass, ""},
 		{"declared path out", out, from(named, api), web, CheckPass, ""},
 		{"declared path in", in, from(named, nil), web, CheckPass, ""},

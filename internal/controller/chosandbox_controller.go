@@ -336,7 +336,10 @@ func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandb
 	if err := ensureObject(ctx, targetClient, compiler.CompileDefaultDeny(nsName, labels)); err != nil {
 		return err
 	}
-	return ensureObject(ctx, targetClient, compiler.CompileAllowSameNamespace(nsName, labels))
+	if err := ensureObject(ctx, targetClient, compiler.CompileAllowSameNamespace(nsName, labels)); err != nil {
+		return err
+	}
+	return ensureObject(ctx, targetClient, compiler.CompileAllowDNS(nsName, labels))
 }
 
 // readyCondition reports the sandbox as ready unless something in it gets around

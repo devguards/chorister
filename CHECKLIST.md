@@ -40,7 +40,6 @@ Nothing left here. Scenarios 04 and 09 in `test/scenarios/` try every path on a 
       the status says Ready. Say so in the status, and don't publish a route that claims auth it doesn't have.
 - [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
       chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
-- [ ] **DNS egress goes to any address on port 53**, which is an open tunnel out. Allow cluster DNS only.
 - [ ] **The egress allowlist ignores the approved port**, always opening 443, and lacks the DNS rule Cilium
       needs to match names.
 - [ ] **`admin isolate` doesn't isolate.** It freezes promotions but leaves the network open.
@@ -92,6 +91,8 @@ Nothing left here. Scenarios 04 and 09 in `test/scenarios/` try every path on a 
       request in `cho-system` and writing its status needs a role that chorister doesn't ship.
 - [ ] **A promotion to a remote production cluster checks the wrong cluster.** Whether the target namespace belongs to
       the application is looked up in the home cluster only, so the copy can land in somebody else's namespace.
+- [ ] **DNS works only with the usual setup**: `k8s-app: kube-dns` in `kube-system` on port 53, names in `cluster.local`.
+      OpenShift and node-local DNS caches differ, and domains can't look up anything there. Make it a setting.
 - [ ] **People removed from an OIDC group keep access.** The group check is never configured.
 - [ ] **Multi-cluster falls back to the local cluster silently** when the remote one isn't registered.
 
