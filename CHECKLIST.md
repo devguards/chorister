@@ -20,6 +20,17 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **Nobody can tell who changed what runs in a sandbox.** Making, editing or deleting a ChoCompute, ChoDatabase,
       ChoQueue, ChoCache or ChoStorage there leaves no event in the audit log, and that matters because a sandbox can
       reach the internet and its content is what gets promoted.
+- [ ] **A promotion doesn't wait until the audit log has the application's latest change.** Asking for fewer approvals,
+      dropping the scan or lifting an isolation lets a waiting promotion through before anything says who did that.
+- [ ] **A membership gives rights that another object's change allows, before the log has that change**: a new owner of
+      a sandbox gets into it, and a role that the application newly counts for approvals may approve.
+- [ ] **Moving the end of a membership works before the log has it.** While the log is down, the rights outlive the
+      recorded end.
+- [ ] **An approval counts although the log doesn't have the approver's membership yet**, if another membership lets that
+      person write approvals already.
+- [ ] **A lower `sensitivity` lets a disk without encryption be made before the log has that change.**
+- [ ] **While the log is down, the monitoring stack follows changes of the ChoCluster that the log doesn't have**, such as
+      another version. Repairing Loki needs no log, but it should use the spec on record.
 
 ## 3. Keeping it closed
 
