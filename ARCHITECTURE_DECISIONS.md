@@ -729,11 +729,11 @@ $ chorister apply --domain payments --sandbox alice
 
 ```
 Resource:  {domain}--{resource-type}--{name}     # payments--compute--api
-Namespace: {application}-{domain}                 # myproduct-payments
+Namespace: {application}-{domain}                 # myproduct-payments; one owner, in annotation chorister.dev/owner
 Sandbox:   {application}-{domain}-sandbox-{name}  # myproduct-payments-sandbox-alice
 ```
 
-Production has no suffix. Sandboxes always have `-sandbox-{name}`. Impossible to confuse the two.
+Production has no suffix. Sandboxes always have `-sandbox-{name}`. Names alone can still collide (a domain may be called `pay-sandbox-x`, two applications may share a name), so the annotation `chorister.dev/owner` on the namespace decides who may use it. The first one has it, anybody else is refused.
 
 ---
 

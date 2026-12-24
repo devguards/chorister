@@ -37,11 +37,12 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/multicluster"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 const (
 	sandboxFinalizerName = "chorister.dev/sandbox-cleanup"
-	labelSandbox         = "chorister.dev/sandbox"
+	labelSandbox         = ownership.LabelSandbox
 
 	// hoursPerMonth is used for FinOps monthly cost estimation (730h/month).
 	hoursPerMonth = 730.0
@@ -69,7 +70,7 @@ type ChoSandboxReconciler struct {
 
 // SandboxNamespace returns the namespace name for a sandbox.
 func SandboxNamespace(app, domain, name string) string {
-	return fmt.Sprintf("%s-%s-sandbox-%s", app, domain, name)
+	return ownership.SandboxNamespace(app, domain, name)
 }
 
 // Reconcile moves the cluster state to match the desired ChoSandbox spec.
@@ -96,7 +97,9 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			if err := auditSandboxEnd(ctx, r.Client, r.AuditLogger, sandbox); err != nil {
 				return ctrl.Result{}, err
 			}
-			if err := r.deleteSandboxNamespace(ctx, nsName); err != nil {
+			targetClient, _ := r.resolveTargetClient(ctx)
+			recorded := func(*corev1.Namespace) error { return nil }
+			if err := deleteClaimed(ctx, r.Client, targetClient, ownership.ForSandbox(sandbox), recorded); err != nil {
 				return ctrl.Result{}, err
 			}
 			log.Info("Cleaned up sandbox namespace", "namespace", nsName)
@@ -125,6 +128,19 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	// Determine the target cluster client for workload resources.
 	targetClient, targetClusterName := r.resolveTargetClient(ctx)
+
+	// Refused before it is recorded as created, because it won't be.
+	refused, err := r.checkNamespace(ctx, sandbox, targetClient)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if refused != nil {
+		if err := auditSandbox(ctx, r.Client, r.AuditLogger, sandbox, refused); err != nil {
+			return ctrl.Result{}, err
+		}
+		r.reportRefusal(ctx, sandbox, refused)
+		return ctrl.Result{}, refused
+	}
 
 	// Phase 20.3: Budget enforcement — check before creating namespace
 	if app != nil && app.Spec.Policy.Sandbox != nil && app.Spec.Policy.Sandbox.DefaultBudgetPerDomain != nil {
@@ -160,7 +176,7 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 	}
-	if err := auditSandbox(ctx, r.Client, r.AuditLogger, sandbox); err != nil {
+	if err := auditSandbox(ctx, r.Client, r.AuditLogger, sandbox, nil); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -241,6 +257,25 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{RequeueAfter: sandboxRequeueInterval}, nil
 }
 
+// reportRefusal says in the status that the namespace belongs to somebody else.
+func (r *ChoSandboxReconciler) reportRefusal(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, err error) {
+	if !ownership.IsRefused(err) {
+		return
+	}
+	sandbox.Status.Phase = ""
+	sandbox.Status.Namespace = ""
+	setCondition(&sandbox.Status.Conditions, metav1.Condition{
+		Type:               "Ready",
+		Status:             metav1.ConditionFalse,
+		Reason:             "NamespaceRefused",
+		Message:            err.Error(),
+		ObservedGeneration: sandbox.Generation,
+	})
+	if updateErr := r.Status().Update(ctx, sandbox); updateErr != nil {
+		logf.FromContext(ctx).Error(updateErr, "Failed to report the refused namespace in the status")
+	}
+}
+
 // resolveTargetClient returns the client for sandbox workloads and the cluster name.
 // If a sandbox-role cluster is registered, it returns that remote client.
 // Otherwise it falls back to the local (home) client with an empty cluster name.
@@ -275,6 +310,22 @@ func (r *ChoSandboxReconciler) resolveClusterNameForRole(ctx context.Context, ro
 	return ""
 }
 
+// checkNamespace tells why the sandbox can't have its namespace, or returns nil.
+func (r *ChoSandboxReconciler) checkNamespace(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, targetClient client.Client) (refused, err error) {
+	claim := ownership.ForSandbox(sandbox)
+	ns := &corev1.Namespace{}
+	if err := targetClient.Get(ctx, types.NamespacedName{Name: claim.Namespace}, ns); errors.IsNotFound(err) {
+		ns = nil
+	} else if err != nil {
+		return nil, err
+	}
+	err = claim.Check(ctx, r.Client, ns)
+	if ownership.IsRefused(err) {
+		return err, nil
+	}
+	return nil, err
+}
+
 // ensureSandboxIsolation creates the sandbox namespace and its policies, or puts
 // back what is missing or changed. app is nil when the application is unknown.
 func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, app *choristerv1alpha1.ChoApplication, nsName string, targetClient client.Client) error {
@@ -282,11 +333,7 @@ func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandb
 	if app != nil {
 		psaLevel = psaLevelForCompliance(app.Spec.Policy.Compliance)
 	}
-	if err := ensureIsolatedNamespace(ctx, targetClient, nsName, map[string]string{
-		labelApplication: sandbox.Spec.Application,
-		labelDomain:      sandbox.Spec.Domain,
-		labelSandbox:     sandbox.Spec.Name,
-	}, psaLevel); err != nil {
+	if err := ensureIsolatedNamespace(ctx, r.Client, targetClient, ownership.ForSandbox(sandbox), psaLevel); err != nil {
 		return err
 	}
 	labels := map[string]string{labelApplication: sandbox.Spec.Application, labelSandbox: sandbox.Spec.Name}
@@ -317,23 +364,6 @@ func (r *ChoSandboxReconciler) readyCondition(ctx context.Context, sandbox *chor
 			"They started before this was forbidden here and keep running until someone deletes them", strings.Join(pods, ", "))
 	}
 	return condition, nil
-}
-
-func (r *ChoSandboxReconciler) deleteSandboxNamespace(ctx context.Context, nsName string) error {
-	// Resolve the target client to delete namespace on the correct cluster.
-	targetClient, _ := r.resolveTargetClient(ctx)
-	ns := &corev1.Namespace{}
-	err := targetClient.Get(ctx, types.NamespacedName{Name: nsName}, ns)
-	if errors.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if ns.Labels[labelApplication] != "" && ns.Labels[labelSandbox] == "" {
-		return nil // a production domain that happens to have this name
-	}
-	return targetClient.Delete(ctx, ns)
 }
 
 // lookupApplication finds the parent ChoApplication in the sandbox's namespace.

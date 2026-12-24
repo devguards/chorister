@@ -12,6 +12,13 @@ Given a cluster with the chorister CRDs installed, the controller running, and
 the component stack (Cilium, StackGres, Gateway API) pre-installed by other
 means:
 
+- **Namespace ownership**: every namespace chorister makes carries the annotation
+  `chorister.dev/owner` with the one application or sandbox it belongs to. A second
+  object that arrives at the same name (an application of the same name in another
+  namespace, `a-b` + `c` against `a` + `b-c`, a sandbox against a domain) is refused
+  at admission and by the controller with Ready=False, reason `NamespaceRefused`, and
+  so are namespaces chorister didn't make and names starting with `kube-`. After an
+  upgrade the oldest object keeps the namespace.
 - **ChoApplication** → per-domain namespaces with PSA labels, default-deny
   NetworkPolicy, free traffic inside a domain, allow-policies compiled from the
   `consumes`/`supplies` dependency graph (with cycle detection). They open the
@@ -83,7 +90,8 @@ means:
   (requested, each approval, rejected, approved, executing, completed, failed),
   memberships (granted, changed, expired, deprovisioned, invalid, removed),
   sandboxes (created, changed, destroyed, auto-destroyed), application and
-  cluster specs, domains isolated or restored, domain namespaces deleted. An
+  cluster specs, domains isolated or restored, domain namespaces deleted, and a
+  namespace refused to an application or sandbox because it isn't theirs. An
   event is written before its status is saved. If the write fails, the change
   waits and `Ready` is False. Three things don't wait: people's access is taken
   away, network paths nobody declares any more are closed, and Loki itself is

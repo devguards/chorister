@@ -40,14 +40,15 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/scanning"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 const (
 	applicationFinalizerName = "chorister.dev/application-cleanup"
-	labelApplication         = "chorister.dev/application"
-	labelDomain              = "chorister.dev/domain"
+	labelApplication         = ownership.LabelApplication
+	labelDomain              = ownership.LabelDomain
 )
 
 // ChoApplicationReconciler reconciles a ChoApplication object
@@ -154,7 +155,8 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// The network first: a problem further down must not keep a path open.
-	if err := r.reconcileNetworkIsolation(ctx, app, desiredDomains, neighbours); err != nil {
+	owners, err := r.reconcileNetworkIsolation(ctx, app, neighbours)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -205,7 +207,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		})
 	}
 
-	setLinksCondition(app, neighbours)
+	setLinksCondition(app, neighbours, owners)
 	ready := metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionTrue,
@@ -510,7 +512,7 @@ func (r *ChoApplicationReconciler) ensureLimitRange(ctx context.Context, app *ch
 func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
 	log := logf.FromContext(ctx)
 	for domainName, nsName := range app.Status.DomainNamespaces {
-		if err := r.deleteNamespace(ctx, app, domainName, nsName); err != nil {
+		if err := r.deleteNamespace(ctx, app, domainName); err != nil {
 			return err
 		}
 		log.Info("Cleaned up domain namespace", "namespace", nsName, "domain", domainName)
@@ -520,10 +522,29 @@ func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, 
 
 // deleteNamespace records and deletes the namespace of a domain if it exists and
 // belongs to it.
-func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *choristerv1alpha1.ChoApplication, domainName, nsName string) error {
+func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *choristerv1alpha1.ChoApplication, domainName string) error {
+	return deleteClaimed(ctx, r.Client, r.Client, ownership.ForDomain(app, domainName), func(ns *corev1.Namespace) error {
+		reason := "domain removed from the application"
+		if !app.DeletionTimestamp.IsZero() {
+			reason = "application deleted"
+		}
+		event := newAuditEvent(app, "DomainNamespaceDeleted", auditActorUnknown, auditResultStarted,
+			map[string]string{"namespace": ns.Name, "reason": reason}, string(ns.UID))
+		event.Domain = domainName
+		return writeAudit(ctx, r.Client, r.AuditLogger, app, event)
+	})
+}
+
+// deleteClaimed deletes the namespace of a claim, unless it belongs to somebody else.
+// record is called first, once per deletion.
+func deleteClaimed(ctx context.Context, home, c client.Client, claim ownership.Claim, record func(*corev1.Namespace) error) error {
 	ns := &corev1.Namespace{}
-	err := r.Get(ctx, types.NamespacedName{Name: nsName}, ns)
-	if errors.IsNotFound(err) {
+	if err := c.Get(ctx, types.NamespacedName{Name: claim.Namespace}, ns); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	err := claim.Check(ctx, home, ns)
+	if ownership.IsRefused(err) {
+		logf.FromContext(ctx).Info("Left a namespace alone", "namespace", claim.Namespace, "reason", err.Error())
 		return nil
 	}
 	if err != nil {
@@ -532,21 +553,10 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 	if !ns.DeletionTimestamp.IsZero() {
 		return nil // already recorded
 	}
-	if err := checkNamespaceOwner(ns, domainIdentity(app, domainName)); err != nil {
-		logf.FromContext(ctx).Info("Left a namespace alone", "namespace", nsName, "reason", err.Error())
-		return nil
-	}
-	reason := "domain removed from the application"
-	if !app.DeletionTimestamp.IsZero() {
-		reason = "application deleted"
-	}
-	event := newAuditEvent(app, "DomainNamespaceDeleted", auditActorUnknown, auditResultStarted,
-		map[string]string{"namespace": nsName, "reason": reason}, string(ns.UID))
-	event.Domain = domainName
-	if err := writeAudit(ctx, r.Client, r.AuditLogger, app, event); err != nil {
+	if err := record(ns); err != nil {
 		return err
 	}
-	return client.IgnoreNotFound(r.Delete(ctx, ns))
+	return client.IgnoreNotFound(c.Delete(ctx, ns))
 }
 
 // setCondition updates or adds a condition in the conditions slice.
@@ -646,6 +656,7 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&choristerv1alpha1.ChoApplication{}).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.linkedApplications),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace)).
 		Named("choapplication").
 		Complete(r)
 }

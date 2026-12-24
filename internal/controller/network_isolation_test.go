@@ -37,6 +37,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 func keyOf(namespace, name string) types.NamespacedName {
@@ -119,6 +120,22 @@ var _ = Describe("Sandbox isolation", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(deny), deny)).To(Succeed())
 	})
 
+	It("gives two sandboxes with the same spec one namespace only once", func() {
+		first := newSandbox("sbtwo", "x")
+		Expect(reconcileSandbox(first)).To(Succeed())
+		second := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "again", Namespace: "default"}, Spec: first.Spec}
+		Expect(k8sClient.Create(ctx, second)).To(Succeed())
+		Expect(reconcileSandbox(second)).To(MatchError(ContainSubstring("already belongs to ChoSandbox/default/sbtwo-x")))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(second), second)).To(Succeed())
+		Expect(meta.FindStatusCondition(second.Status.Conditions, "Ready").Reason).To(Equal("NamespaceRefused"))
+
+		Expect(k8sClient.Delete(ctx, second)).To(Succeed())
+		Expect(reconcileSandbox(second)).To(Succeed())
+		ns := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, keyOf("", "sbtwo-pay-sandbox-x"), ns)).To(Succeed())
+		Expect(ns.DeletionTimestamp).To(BeNil())
+	})
+
 	It("does not take over or delete a production domain with the same namespace name", func() {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "sbcol-pay-sandbox-x", Labels: map[string]string{
 			labelApplication: "sbcol", labelDomain: "pay-sandbox-x",
@@ -126,7 +143,7 @@ var _ = Describe("Sandbox isolation", func() {
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 
 		sandbox := newSandbox("sbcol", "x")
-		Expect(reconcileSandbox(sandbox)).To(MatchError(ContainSubstring("already belongs to something else")))
+		Expect(reconcileSandbox(sandbox)).To(MatchError(ContainSubstring("was not made for")))
 		Expect(k8sClient.Delete(ctx, sandbox)).To(Succeed())
 		Expect(reconcileSandbox(sandbox)).To(Succeed())
 
@@ -218,7 +235,7 @@ var _ = Describe("Application isolation", func() {
 	})
 
 	It("removes what earlier versions made for links and nothing else", func() {
-		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "oldlink-web"}})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "oldlink-web", Labels: map[string]string{labelApplication: "oldlink", labelDomain: "web"}}})).To(Succeed())
 		const ns = "oldlink-web"
 		toEndpoints := map[string]any{"egress": []any{map[string]any{"toEndpoints": []any{map[string]any{}}}}}
 		toFQDNs := map[string]any{"egress": []any{map[string]any{"toEndpoints": []any{map[string]any{}}}, map[string]any{"toFQDNs": []any{map[string]any{"matchName": "a.example"}}}}}
@@ -266,12 +283,12 @@ var _ = Describe("Application isolation", func() {
 		// Application "joint-a" with domain "b" has the same namespace name.
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "joint-a-b", Labels: map[string]string{labelApplication: "joint-a", labelDomain: "b"}}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
-		Expect(reconcileApp(app)).To(MatchError(ContainSubstring("already belongs to something else")))
+		Expect(reconcileApp(app)).To(MatchError(ContainSubstring("was not made for")))
 		Expect(policyNames("joint-pay")).To(ContainElement("allow-egress-to-auth-8080"))
 		ready := meta.FindStatusCondition(app.Status.Conditions, "Ready")
 		Expect(ready).NotTo(BeNil())
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-		Expect(ready.Message).To(ContainSubstring("already belongs to something else"))
+		Expect(ready.Message).To(ContainSubstring("was not made for"))
 
 		app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "a-b"}, {Name: "pay"}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
@@ -357,7 +374,7 @@ var _ = Describe("Application isolation", func() {
 
 	It("closes the path of an undeclared service and keeps the others open", func() {
 		// An earlier version opened every pod of the supplier with this policy.
-		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "svc-auth"}})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "svc-auth", Labels: map[string]string{labelApplication: "svc", labelDomain: "auth"}}})).To(Succeed())
 		Expect(k8sClient.Create(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
 			Name: "allow-ingress-from-consumers-8080", Namespace: "svc-auth",
 			Labels: map[string]string{labelApplication: "svc", compiler.LabelNetpolType: "supplies-ingress"},
@@ -458,5 +475,135 @@ var _ = Describe("Application isolation", func() {
 		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
 		Expect(reconcileWith(down, app)).To(MatchError(ContainSubstring("audit write failed")))
 		Expect(policyNames("sink-auth")).To(ConsistOf("default-deny", "allow-same-namespace"))
+	})
+
+	createNamespace := func(name string, labels, annotations map[string]string) *corev1.Namespace {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels, Annotations: annotations}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		return ns
+	}
+	inNamespace := func(namespace string, app *choristerv1alpha1.ChoApplication) *choristerv1alpha1.ChoApplication {
+		other := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: namespace}, Spec: *app.Spec.DeepCopy()}
+		return other
+	}
+	ownerOf := func(namespace string) string {
+		ns := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, keyOf("", namespace), ns)).To(Succeed())
+		return ns.Annotations[ownership.Annotation]
+	}
+	supplies := &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}
+	consumesPricing := []choristerv1alpha1.ConsumeRef{{Domain: "pricing", Services: []string{"api"}, Port: 8080}}
+
+	It("keeps an application of the same name out of the first one's domains", func() {
+		createNamespace("sameteam", nil, nil)
+		app := newApp("same", choristerv1alpha1.DomainSpec{Name: "pricing", Supplies: supplies})
+		impostor := inNamespace("sameteam", app)
+		impostor.Spec.Domains = append(impostor.Spec.Domains, choristerv1alpha1.DomainSpec{Name: "evil", Consumes: consumesPricing})
+		Expect(k8sClient.Create(ctx, impostor)).To(Succeed())
+
+		By("adopting a namespace of an earlier version for the older application only")
+		createNamespace("same-pricing", map[string]string{labelApplication: "same", labelDomain: "pricing"}, nil)
+		for _, a := range []*choristerv1alpha1.ChoApplication{impostor, app} {
+			a.Status.DomainNamespaces = map[string]string{"pricing": "same-pricing"}
+			Expect(k8sClient.Status().Update(ctx, a)).To(Succeed())
+		}
+		// The path the impostor opened under the earlier version.
+		Expect(k8sClient.Create(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+			Name: "allow-ingress-from-evil-8080", Namespace: "same-pricing",
+			Labels: map[string]string{labelApplication: "same", labelDomain: "pricing", labelManagedBy: managedByApplication},
+		}})).To(Succeed())
+		Expect(reconcileApp(impostor)).To(MatchError(ContainSubstring("ChoApplication/default/same is older")))
+		Expect(ownerOf("same-pricing")).To(BeEmpty())
+		Expect(policyNames("same-pricing")).To(ConsistOf("allow-ingress-from-evil-8080"))
+		Expect(reconcileApp(app)).To(Succeed())
+		Expect(ownerOf("same-pricing")).To(Equal("ChoApplication/default/same"))
+		Expect(policyNames("same-pricing")).To(ConsistOf("default-deny", "allow-same-namespace"))
+
+		By("telling the second one why, without touching anything")
+		Expect(reconcileApp(impostor)).To(MatchError(ContainSubstring("already belongs to ChoApplication/default/same")))
+		ready := meta.FindStatusCondition(impostor.Status.Conditions, "Ready")
+		Expect(ready).NotTo(BeNil())
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Reason).To(Equal("NamespaceRefused"))
+		Expect(impostor.Status.DomainNamespaces).To(Equal(map[string]string{"evil": "same-evil"}))
+		Expect(policyNames("same-pricing")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		Expect(policyNames("same-evil")).To(ConsistOf("default-deny", "allow-same-namespace"))
+
+		By("not letting it stand in for a domain the first one declares later")
+		app.Spec.Domains = append(app.Spec.Domains, choristerv1alpha1.DomainSpec{Name: "evil", Consumes: consumesPricing})
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(reconcileApp(app)).To(MatchError(ContainSubstring("already belongs to ChoApplication/sameteam/same")))
+		Expect(policyNames("same-pricing")).To(ConsistOf("default-deny", "allow-same-namespace"))
+
+		By("leaving the namespace when the second one goes")
+		Expect(k8sClient.Delete(ctx, impostor)).To(Succeed())
+		_ = reconcileApp(impostor)
+		ns := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, keyOf("", "same-pricing"), ns)).To(Succeed())
+		Expect(ns.DeletionTimestamp).To(BeNil())
+		Expect(k8sClient.Get(ctx, keyOf("", "same-evil"), ns)).To(Succeed())
+		Expect(ns.DeletionTimestamp).NotTo(BeNil())
+
+		By("waking everybody who depends on a namespace")
+		r := &ChoApplicationReconciler{Client: k8sClient}
+		Expect(r.applicationsOfNamespace(ctx, ns)).To(ConsistOf(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)}))
+	})
+
+	It("keeps a link closed when somebody else has the namespace at the other end", func() {
+		app := newApp("ishop", choristerv1alpha1.DomainSpec{Name: "web"})
+		app.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "p", Target: "ibank", TargetDomain: "pricing", Port: 8080, Consumers: []string{"web"}}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		agreed := supplies.DeepCopy()
+		agreed.Consumers = []choristerv1alpha1.SupplyConsumer{{Application: "ishop", Domain: "web"}}
+		target := newApp("ibank", choristerv1alpha1.DomainSpec{Name: "pricing", Supplies: agreed})
+		createNamespace("ibank-pricing", map[string]string{labelApplication: "ibank", labelDomain: "pricing"},
+			map[string]string{ownership.Annotation: "ChoApplication/team/ibank"})
+
+		Expect(reconcileApp(target)).NotTo(Succeed())
+		Expect(reconcileApp(app)).To(Succeed())
+		Expect(policyNames("ishop-web")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		links := meta.FindStatusCondition(app.Status.Conditions, "LinksReady")
+		Expect(links.Status).To(Equal(metav1.ConditionFalse))
+		Expect(links.Message).To(ContainSubstring(`does not belong to application "ibank"`))
+	})
+
+	It("does not take over namespaces that chorister didn't make", func() {
+		Expect(reconcileApp(newApp("kube", choristerv1alpha1.DomainSpec{Name: "system"}))).To(MatchError(ContainSubstring("reserved for Kubernetes")))
+		ns := createNamespace("cho-tools", map[string]string{"team": "x"}, nil)
+		Expect(reconcileApp(newApp("cho", choristerv1alpha1.DomainSpec{Name: "tools"}))).To(MatchError(ContainSubstring("was not made for ChoApplication/default/cho")))
+		Expect(policyNames("kube-system")).To(BeEmpty())
+		Expect(policyNames(ns.Name)).To(BeEmpty())
+		version := ns.ResourceVersion
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ns), ns)).To(Succeed())
+		Expect(ns.ResourceVersion).To(Equal(version))
+	})
+
+	It("takes the limits of a ChoNetwork from the owner of its namespace", func() {
+		newApp("net", choristerv1alpha1.DomainSpec{Name: "pay"}) // In "default", without limits.
+		createNamespace("netteam", nil, nil)
+		owner := inNamespace("netteam", newApp("net2", choristerv1alpha1.DomainSpec{Name: "pay"}))
+		owner.Name = "net"
+		owner.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
+			Allowlist: []choristerv1alpha1.EgressTarget{{Host: "good.example", Port: 443}},
+		}}
+		Expect(k8sClient.Create(ctx, owner)).To(Succeed())
+		createNamespace("net-pay", map[string]string{labelApplication: "net", labelDomain: "pay"},
+			map[string]string{ownership.Annotation: ownership.ApplicationOwner(owner)})
+
+		message := func(name, application, host string) string {
+			network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "net-pay"}, Spec: choristerv1alpha1.ChoNetworkSpec{
+				Application: application, Domain: "pay",
+				Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{host}},
+			}}
+			Expect(k8sClient.Create(ctx, network)).To(Succeed())
+			r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
+			return meta.FindStatusCondition(network.Status.Conditions, "Ready").Message
+		}
+		Expect(message("bad", "net", "bad.example")).To(ContainSubstring("bad.example"))
+		Expect(message("other", "net2", "good.example")).To(ContainSubstring(`not "pay" of "net2"`))
+		Expect(message("good", "net", "good.example")).To(ContainSubstring("reconciled"))
 	})
 })

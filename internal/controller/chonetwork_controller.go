@@ -37,6 +37,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -87,7 +88,12 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	validationErrors = append(validationErrors, validation.ValidateEgressWildcard(network)...)
 
 	// Validate against application policy (allowed IdPs)
-	app, appFound := r.lookupApplication(ctx, network)
+	app, appFound, err := r.lookupApplication(ctx, network)
+	if ownership.IsRefused(err) {
+		validationErrors = append(validationErrors, err.Error())
+	} else if err != nil {
+		return ctrl.Result{}, err
+	}
 	if appFound {
 		validationErrors = append(validationErrors, validation.ValidateIngressAllowedIdP(network, app.Spec.Policy)...)
 		validationErrors = append(validationErrors, validation.ValidateEgressAllowedDestinations(network, app.Spec.Policy)...)
@@ -210,14 +216,43 @@ func (r *ChoNetworkReconciler) reconcileEgressPolicy(ctx context.Context, networ
 	return ensureUnstructured(ctx, r.Client, policy)
 }
 
-func (r *ChoNetworkReconciler) lookupApplication(ctx context.Context, network *choristerv1alpha1.ChoNetwork) (*choristerv1alpha1.ChoApplication, bool) {
-	for _, namespace := range []string{network.Namespace, "default"} {
+// lookupApplication finds the application whose policy limits a ChoNetwork. That is
+// the one the namespace belongs to. The spec names an application too, but anybody
+// can write a name there, for instance one with a wider allowlist or none at all.
+func (r *ChoNetworkReconciler) lookupApplication(ctx context.Context, network *choristerv1alpha1.ChoNetwork) (*choristerv1alpha1.ChoApplication, bool, error) {
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, types.NamespacedName{Name: network.Namespace}, ns); err != nil {
+		return nil, false, err
+	}
+	owner, owned := ns.Annotations[ownership.Annotation]
+	if !owned && ns.Labels[labelApplication] != "" {
+		return nil, false, fmt.Errorf("namespace %s has no owner yet", ns.Name) // Just after an upgrade.
+	}
+	places := []string{network.Namespace, "default"}
+	if owned {
+		if ns.Labels[labelApplication] != network.Spec.Application || ns.Labels[labelDomain] != network.Spec.Domain {
+			return nil, false, &ownership.RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("it is for domain %q of application %q, not %q of %q",
+				ns.Labels[labelDomain], ns.Labels[labelApplication], network.Spec.Domain, network.Spec.Application)}
+		}
+		places = []string{ownership.HomeOf(owner)}
+	}
+	if network.Spec.Application == "" {
+		return nil, false, nil
+	}
+	for _, namespace := range places {
 		app := &choristerv1alpha1.ChoApplication{}
-		if err := r.Get(ctx, types.NamespacedName{Name: network.Spec.Application, Namespace: namespace}, app); err == nil {
-			return app, true
+		err := r.Get(ctx, types.NamespacedName{Name: network.Spec.Application, Namespace: namespace}, app)
+		if err == nil {
+			return app, true, nil
+		}
+		if !errors.IsNotFound(err) {
+			return nil, false, err
 		}
 	}
-	return nil, false
+	if owned {
+		return nil, false, &ownership.RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("there is no application %q in namespace %s, so nobody can tell what it allows", network.Spec.Application, places[0])}
+	}
+	return nil, false, nil
 }
 
 func getUnstructuredSpec(obj *unstructured.Unstructured) map[string]any {

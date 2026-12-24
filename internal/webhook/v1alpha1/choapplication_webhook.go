@@ -18,16 +18,19 @@ package v1alpha1
 
 import (
 	"context"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -38,7 +41,7 @@ var choapplicationlog = logf.Log.WithName("choapplication-resource")
 // SetupChoApplicationWebhookWithManager registers the webhook for ChoApplication in the manager.
 func SetupChoApplicationWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoApplication{}).
-		WithValidator(&ChoApplicationCustomValidator{}).
+		WithValidator(&ChoApplicationCustomValidator{Reader: mgr.GetClient()}).
 		Complete()
 }
 
@@ -54,24 +57,24 @@ func SetupChoApplicationWebhookWithManager(mgr ctrl.Manager) error {
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type ChoApplicationCustomValidator struct {
-	// TODO(user): Add more fields as needed for validation
+	Reader client.Reader
 }
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ChoApplication.
-func (v *ChoApplicationCustomValidator) ValidateCreate(_ context.Context, obj *choristerv1alpha1.ChoApplication) (admission.Warnings, error) {
+func (v *ChoApplicationCustomValidator) ValidateCreate(ctx context.Context, obj *choristerv1alpha1.ChoApplication) (admission.Warnings, error) {
 	choapplicationlog.Info("Validation for ChoApplication upon creation", "name", obj.GetName())
-	return nil, validateChoApplication(obj)
+	return nil, v.validate(ctx, nil, obj)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ChoApplication.
-func (v *ChoApplicationCustomValidator) ValidateUpdate(_ context.Context, oldObj, newObj *choristerv1alpha1.ChoApplication) (admission.Warnings, error) {
+func (v *ChoApplicationCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *choristerv1alpha1.ChoApplication) (admission.Warnings, error) {
 	choapplicationlog.Info("Validation for ChoApplication upon update", "name", newObj.GetName())
 	// An application from before a rule existed must still be able to lose its
 	// finalizer, or it could never be deleted.
 	if equality.Semantic.DeepEqual(oldObj.Spec, newObj.Spec) {
 		return nil, nil
 	}
-	return nil, validateChoApplication(newObj)
+	return nil, v.validate(ctx, oldObj.Spec.Domains, newObj)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ChoApplication.
@@ -80,8 +83,22 @@ func (v *ChoApplicationCustomValidator) ValidateDelete(_ context.Context, obj *c
 	return nil, nil
 }
 
-func validateChoApplication(app *choristerv1alpha1.ChoApplication) error {
+// validate checks an application. Only for domains that are new does it look at who
+// owns the namespace: a refusal there must not block an edit that closes a path.
+func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before []choristerv1alpha1.DomainSpec, app *choristerv1alpha1.ChoApplication) error {
 	var allErrs field.ErrorList
+
+	for i, domain := range app.Spec.Domains {
+		if slices.ContainsFunc(before, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain.Name }) {
+			continue
+		}
+		err := ownership.ForDomain(app, domain.Name).Verify(ctx, v.Reader)
+		if ownership.IsRefused(err) {
+			allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "domains").Index(i).Child("name"), domain.Name, err.Error()))
+		} else if err != nil {
+			return err
+		}
+	}
 
 	// Consumes/supplies consistency
 	if errs := validation.ValidateConsumesSupplies(app); len(errs) > 0 {

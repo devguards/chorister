@@ -27,7 +27,7 @@ var _ = Describe("ChoSandbox Webhook", func() {
 	var validator ChoSandboxCustomValidator
 
 	BeforeEach(func() {
-		validator = ChoSandboxCustomValidator{}
+		validator = ChoSandboxCustomValidator{Reader: k8sClient}
 	})
 
 	Context("When validating ChoSandbox", func() {

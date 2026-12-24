@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	goerrors "errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -259,6 +260,36 @@ func auditSpec(ctx context.Context, c client.Client, logger audit.Logger, obj cl
 	return saveAudited(ctx, c, obj, auditedFacts(audited))
 }
 
+// refusedFact marks the domains in status.audited whose namespace was refused. The
+// other facts of an application are the names of isolated domains.
+const refusedFact = "refused="
+
+// auditRefusedDomains records, once, that a domain can't have its namespace because
+// it belongs to somebody else.
+func auditRefusedDomains(ctx context.Context, c client.Client, logger audit.Logger, app *choristerv1alpha1.ChoApplication, refused map[string]error) error {
+	known := auditedFacts(app.Status.Audited)
+	facts := slices.DeleteFunc(slices.Clone(known), func(fact string) bool {
+		domain, ok := strings.CutPrefix(fact, refusedFact)
+		return ok && refused[domain] == nil
+	})
+	var events []audit.Event
+	for _, domain := range slices.Sorted(maps.Keys(refused)) {
+		if fact := refusedFact + domain; !slices.Contains(known, fact) {
+			event := newAuditEvent(app, "NamespaceRefused", auditActorController, auditResultFailure,
+				map[string]string{"reason": refused[domain].Error()}, domain, auditedRevision(app.Status.Audited))
+			event.Domain = domain
+			facts, events = append(facts, fact), append(events, event)
+		}
+	}
+	if slices.Equal(facts, known) {
+		return nil
+	}
+	if err := writeAudit(ctx, c, logger, app, events...); err != nil {
+		return err
+	}
+	return saveAudited(ctx, c, app, facts)
+}
+
 const isolationAnnotationPrefix = "chorister.dev/isolate-"
 
 // auditIsolation records which domains were isolated or restored.
@@ -281,7 +312,7 @@ func auditIsolation(ctx context.Context, c client.Client, logger audit.Logger, a
 		return saveAudited(ctx, c, app, facts)
 	}
 	for _, domain := range auditedFacts(app.Status.Audited) {
-		if !slices.Contains(isolated, domain) {
+		if !slices.Contains(isolated, domain) && !strings.HasPrefix(domain, refusedFact) {
 			rest := slices.DeleteFunc(slices.Clone(app.Status.Audited.Facts), func(d string) bool { return d == domain })
 			if err := record("DomainRestored", domain, rest); err != nil {
 				return err
@@ -352,22 +383,33 @@ func membershipFacts(m *choristerv1alpha1.ChoDomainMembership) []string {
 	return facts
 }
 
-// auditSandbox records that a sandbox was created or changed.
-func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb *choristerv1alpha1.ChoSandbox) error {
+const sandboxRefusedFact = "state=refused"
+
+// auditSandbox records that a sandbox was created or changed, or that it can't have
+// its namespace.
+func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb *choristerv1alpha1.ChoSandbox, refused error) error {
 	audited := sb.Status.Audited
 	facts := []string{"name=" + sb.Spec.Name, "owner=" + sb.Spec.Owner,
 		"application=" + sb.Spec.Application, "domain=" + sb.Spec.Domain}
-	action := "SandboxChanged"
+	if refused != nil {
+		facts = append(facts, sandboxRefusedFact)
+	}
+	action, actor, result := "SandboxChanged", auditActorUnknown, auditResultStarted
 	switch {
 	case audited != nil && slices.Equal(audited.Facts, facts):
 		return nil
+	case refused != nil:
+		action, actor, result = "SandboxRefused", auditActorController, auditResultFailure
 	case audited == nil && sb.Status.Namespace != "":
 		action = "SandboxBaseline"
-	case audited == nil:
+	case audited == nil || sb.Status.Namespace == "" && slices.Contains(audited.Facts, sandboxRefusedFact):
 		action = "SandboxCreated"
 	}
-	if err := writeAudit(ctx, c, logger, sb, newAuditEvent(sb, action, auditActorUnknown, auditResultStarted,
-		factDetails(audited, facts), retryKey(audited, facts)...)); err != nil {
+	details := factDetails(audited, facts)
+	if refused != nil {
+		details["reason"] = refused.Error()
+	}
+	if err := writeAudit(ctx, c, logger, sb, newAuditEvent(sb, action, actor, result, details, retryKey(audited, facts)...)); err != nil {
 		return err
 	}
 	return saveAudited(ctx, c, sb, facts)
@@ -375,8 +417,8 @@ func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb 
 
 // auditSandboxEnd records that a sandbox goes, before its namespace does.
 func auditSandboxEnd(ctx context.Context, c client.Client, logger audit.Logger, sb *choristerv1alpha1.ChoSandbox) error {
-	if sb.Status.Audited == nil && sb.Status.Namespace == "" {
-		return nil // over budget from the start: there never was a namespace
+	if sb.Status.Namespace == "" && (sb.Status.Audited == nil || slices.Contains(sb.Status.Audited.Facts, sandboxRefusedFact)) {
+		return nil // over budget or refused from the start: there never was a namespace
 	}
 	action, actor := "SandboxDestroyed", auditActorUnknown
 	details := map[string]string{"name": sb.Spec.Name, "owner": sb.Spec.Owner}

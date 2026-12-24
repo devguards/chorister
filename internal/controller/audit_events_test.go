@@ -37,6 +37,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 // switchLogger keeps events, and refuses them while broken.
@@ -423,6 +424,60 @@ var _ = Describe("Audit events", func() {
 			settle(r, sb)
 			Expect(events()).To(Equal([]string{end}))
 		}
+	})
+
+	It("records once that a namespace belongs to somebody else", func() {
+		taken := func(namespace string) *corev1.Namespace {
+			other := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace,
+				Annotations: map[string]string{ownership.Annotation: "ChoApplication/team/other"}}}
+			Expect(k8sClient.Create(ctx, other)).To(Succeed())
+			return other
+		}
+		retry := func(r reconcile.Reconciler, obj client.Object) {
+			for range 3 {
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
+				ExpectWithOffset(1, err).To(MatchError(ContainSubstring("already belongs to ChoApplication/team/other")))
+			}
+			ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+		}
+
+		By("an application, whose isolated domains stay on record next to it")
+		apiNs := taken(name + "-api")
+		app := newApp("api", "web")
+		app.Annotations = map[string]string{"chorister.dev/isolate-web": "true"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		refused(r, app)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Name: name + "-web"}, &corev1.Namespace{}))).To(BeTrue())
+		retry(r, app)
+		Expect(log.Events[2].Domain).To(Equal("api"))
+		Expect(log.Events[2].Result).To(Equal("failure"))
+		Expect(events()).To(Equal([]string{"ApplicationCreated by unknown", "DomainIsolated by unknown", "NamespaceRefused" + byController}))
+
+		By("again only after it had the namespace in between")
+		apiNs.Annotations[ownership.Annotation] = ownership.ApplicationOwner(app)
+		Expect(k8sClient.Update(ctx, apiNs)).To(Succeed())
+		settle(r, app)
+		Expect(events()).To(BeEmpty())
+		apiNs = &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: name + "-api"}, apiNs)).To(Succeed())
+		apiNs.Annotations[ownership.Annotation] = "ChoApplication/team/other"
+		Expect(k8sClient.Update(ctx, apiNs)).To(Succeed())
+		retry(r, app)
+		Expect(events()).To(Equal([]string{"NamespaceRefused" + byController}))
+
+		By("a sandbox, which was never created and so is never destroyed")
+		taken(SandboxNamespace(name, "api", "x"))
+		sb := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: name, Domain: "api", Name: "x", Owner: "alice"}}
+		Expect(k8sClient.Create(ctx, sb)).To(Succeed())
+		sr := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		retry(sr, sb)
+		Expect(meta.FindStatusCondition(sb.Status.Conditions, "Ready").Reason).To(Equal("NamespaceRefused"))
+		Expect(events()).To(Equal([]string{"SandboxRefused" + byController}))
+		Expect(k8sClient.Delete(ctx, sb)).To(Succeed())
+		settle(sr, sb)
+		Expect(events()).To(BeEmpty())
 	})
 })
 

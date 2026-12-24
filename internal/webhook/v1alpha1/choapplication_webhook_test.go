@@ -20,9 +20,11 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 var _ = Describe("ChoApplication Webhook", func() {
@@ -31,7 +33,7 @@ var _ = Describe("ChoApplication Webhook", func() {
 	)
 
 	BeforeEach(func() {
-		validator = ChoApplicationCustomValidator{}
+		validator = ChoApplicationCustomValidator{Reader: k8sClient}
 	})
 
 	Context("When creating or updating ChoApplication under Validating Webhook", func() {
@@ -55,6 +57,35 @@ var _ = Describe("ChoApplication Webhook", func() {
 			warnings, err := validator.ValidateCreate(ctx, obj)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(warnings).To(BeNil())
+		})
+
+		It("Should deny a new domain whose namespace belongs to somebody else", func() {
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "whbank-pricing", Annotations: map[string]string{ownership.Annotation: "ChoApplication/default/whbank"}}}
+			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+			with := func(name, namespace string, domains ...string) *choristerv1alpha1.ChoApplication {
+				app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+				app.Spec.Policy.Compliance = "essential"
+				for _, domain := range domains {
+					app.Spec.Domains = append(app.Spec.Domains, choristerv1alpha1.DomainSpec{Name: domain})
+				}
+				return app
+			}
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cilium-x"}})).To(Succeed())
+			for name, app := range map[string]*choristerv1alpha1.ChoApplication{
+				"same name":     with("whbank", "team", "web", "pricing"),
+				"not chorister": with("cilium", "default", "x"),
+				"reserved":      with("kube", "default", "anything"),
+			} {
+				_, err := validator.ValidateCreate(ctx, app)
+				Expect(err).To(MatchError(ContainSubstring("can't be used")), name)
+			}
+			_, err := validator.ValidateCreate(ctx, with("whbank", "default", "pricing"))
+			Expect(err).NotTo(HaveOccurred())
+			_, err = validator.ValidateUpdate(ctx, with("whbank", "team", "web"), with("whbank", "team", "web", "pricing"))
+			Expect(err).To(MatchError(ContainSubstring("can't be used")))
+			// An application that already has the domain must be able to close other paths.
+			_, err = validator.ValidateUpdate(ctx, with("whbank", "team", "web", "pricing"), with("whbank", "team", "pricing"))
+			Expect(err).NotTo(HaveOccurred())
 		})
 
 		It("Should deny creation when consumes reference is unresolved", func() {

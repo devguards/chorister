@@ -40,6 +40,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 // ensureObject creates the object or overwrites the one in the cluster. It goes
@@ -91,9 +92,15 @@ func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choriste
 			domains = append(domains, choristerv1alpha1.DomainSpec{Name: name})
 		}
 	}
+	owners, err := ownership.ListOwners(ctx, r.Client)
+	if err != nil {
+		return err
+	}
 	var errs []error
 	for _, domain := range domains {
-		errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, pathKinds))
+		if owners.HasDomain(app, domain.Name) {
+			errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, pathKinds))
+		}
 	}
 	return goerrors.Join(errs...)
 }
@@ -148,60 +155,91 @@ func serviceSelector(node any) map[string]any {
 }
 
 // reconcileNetworkIsolation makes the paths in the cluster equal to the paths in
-// the spec. It writes only in the application's own namespaces. neighbours are the
-// applications it may have links with.
+// the spec. It writes only in namespaces that belong to the application. neighbours
+// are the applications it may have links with. It returns who owns which namespace.
 //
 // It closes before it opens, and a problem in one domain doesn't stop the work on
 // the others: a path needs both sides, so closing either one is enough.
-func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context, app *choristerv1alpha1.ChoApplication, namespaces map[string]string, neighbours map[string]*choristerv1alpha1.ChoApplication) error {
-	if err := r.recordNamespaces(ctx, app, namespaces); err != nil {
-		return err
+func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication) (ownership.Owners, error) {
+	owners, err := ownership.ListOwners(ctx, r.Client)
+	if err != nil {
+		return nil, err
 	}
 
 	var errs []error
-	for domain, namespace := range app.Status.DomainNamespaces {
-		if _, declared := namespaces[domain]; !declared {
-			errs = append(errs, r.deleteNamespace(ctx, app, domain, namespace))
-		}
-	}
+	declared, mine := map[string]bool{}, map[string]string{}
+	recorded, refused := maps.Clone(app.Status.DomainNamespaces), map[string]error{}
 	for _, domain := range app.Spec.Domains {
-		errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, isolationKinds))
-	}
-	for _, domain := range app.Spec.Domains {
-		if err := ensureIsolatedNamespace(ctx, r.Client, namespaces[domain.Name], domainIdentity(app, domain.Name),
-			psaLevelForCompliance(app.Spec.Policy.Compliance)); err != nil {
+		declared[domain.Name] = true
+		claim := ownership.ForDomain(app, domain.Name)
+		if err := claim.Verify(ctx, r.Client); err != nil {
 			errs = append(errs, err)
+			if ownership.IsRefused(err) {
+				delete(recorded, domain.Name)
+				refused[domain.Name] = err
+			}
 			continue
 		}
-		for _, object := range domainObjects(app, domain, neighbours) {
+		mine[domain.Name] = claim.Namespace
+	}
+	if err := auditRefusedDomains(ctx, r.Client, r.AuditLogger, app, refused); err != nil {
+		return owners, goerrors.Join(append(errs, err)...)
+	}
+	if err := r.recordNamespaces(ctx, app, recorded, mine); err != nil {
+		return owners, goerrors.Join(append(errs, err)...)
+	}
+
+	for domain := range app.Status.DomainNamespaces {
+		if !declared[domain] {
+			errs = append(errs, r.deleteNamespace(ctx, app, domain))
+		}
+	}
+	for domain, namespace := range mine {
+		if err := ensureIsolatedNamespace(ctx, r.Client, r.Client, ownership.ForDomain(app, domain),
+			psaLevelForCompliance(app.Spec.Policy.Compliance)); err != nil {
+			errs = append(errs, err)
+			delete(mine, domain)
+			continue
+		}
+		owners[namespace] = ownership.ApplicationOwner(app) // The cache may not know yet.
+	}
+	for _, domain := range app.Spec.Domains {
+		if owners.HasDomain(app, domain.Name) {
+			errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, isolationKinds))
+		}
+	}
+	for _, domain := range app.Spec.Domains {
+		if mine[domain.Name] == "" {
+			continue
+		}
+		for _, object := range domainObjects(app, domain, neighbours, owners) {
 			if err := ensureUnstructured(ctx, r.Client, object); err != nil {
 				errs = append(errs, fmt.Errorf("%s %s/%s: %w", object.GetKind(), object.GetNamespace(), object.GetName(), err))
 			}
 		}
 	}
-	return goerrors.Join(errs...)
+	return owners, goerrors.Join(errs...)
 }
 
 // recordNamespaces writes the namespaces to the status before they are created.
 // Afterwards is too late: if something fails in between and the domain is then
 // removed, nobody remembers the namespace and it stays, with its open paths.
-func (r *ChoApplicationReconciler) recordNamespaces(ctx context.Context, app *choristerv1alpha1.ChoApplication, namespaces map[string]string) error {
-	all := maps.Clone(app.Status.DomainNamespaces)
-	if all == nil {
-		all = map[string]string{}
+func (r *ChoApplicationReconciler) recordNamespaces(ctx context.Context, app *choristerv1alpha1.ChoApplication, recorded, added map[string]string) error {
+	if recorded == nil {
+		recorded = map[string]string{}
 	}
-	maps.Copy(all, namespaces)
-	if maps.Equal(all, app.Status.DomainNamespaces) {
+	maps.Copy(recorded, added)
+	if maps.Equal(recorded, app.Status.DomainNamespaces) {
 		return nil
 	}
-	app.Status.DomainNamespaces = all
+	app.Status.DomainNamespaces = recorded
 	return r.Status().Update(ctx, app)
 }
 
 // domainObjects returns everything the application wants in the namespace of a domain.
-func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication) []*unstructured.Unstructured {
+func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) []*unstructured.Unstructured {
 	var objects []*unstructured.Unstructured
-	policies := append(compiler.CompileDomainPolicies(app, domain.Name), compiler.CompileLinkPolicies(app, domain.Name, neighbours)...)
+	policies := append(compiler.CompileDomainPolicies(app, domain.Name, owners), compiler.CompileLinkPolicies(app, domain.Name, neighbours, owners)...)
 	for _, policy := range policies {
 		objects = append(objects, toUnstructured(policy))
 	}
@@ -226,7 +264,7 @@ func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alph
 		if labels == nil {
 			labels = map[string]string{}
 		}
-		maps.Copy(labels, domainIdentity(app, domain.Name))
+		maps.Copy(labels, ownership.ForDomain(app, domain.Name).Labels)
 		labels[labelManagedBy] = managedByApplication
 		object.SetLabels(labels)
 	}
@@ -235,18 +273,10 @@ func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alph
 
 // pruneDomain deletes what the application made in the namespace of a domain and
 // no longer wants there, and takes out of its policies what they open too much.
-func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, kinds []schema.GroupVersionKind) error {
+func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, kinds []schema.GroupVersionKind) error {
 	namespace := app.Name + "-" + domain.Name
-	ns := &corev1.Namespace{}
-	if err := r.Get(ctx, types.NamespacedName{Name: namespace}, ns); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	if err := checkNamespaceOwner(ns, domainIdentity(app, domain.Name)); err != nil {
-		return nil // Not ours. Creating the policies reports it.
-	}
-
 	wanted := map[string]*unstructured.Unstructured{}
-	for _, object := range domainObjects(app, domain, neighbours) {
+	for _, object := range domainObjects(app, domain, neighbours, owners) {
 		wanted[object.GetKind()+"/"+object.GetName()] = object
 	}
 	var errs []error
@@ -373,8 +403,28 @@ func (r *ChoApplicationReconciler) linkedApplications(ctx context.Context, objec
 	return requests
 }
 
+// applicationsOfNamespace maps a namespace to every application with a domain that
+// has this name, and to those at the other end of their links. Both write policies
+// that depend on who owns it.
+func (r *ChoApplicationReconciler) applicationsOfNamespace(ctx context.Context, ns client.Object) []reconcile.Request {
+	list := &choristerv1alpha1.ChoApplicationList{}
+	if err := r.List(ctx, list); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list applications for a namespace")
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range list.Items {
+		app := &list.Items[i]
+		if slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return app.Name+"-"+d.Name == ns.GetName() }) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+			requests = append(requests, r.linkedApplications(ctx, app)...)
+		}
+	}
+	return requests
+}
+
 // setLinksCondition says for each link whether it is open, and if not, what to do.
-func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication) {
+func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) {
 	if len(app.Spec.Links) == 0 {
 		meta.RemoveStatusCondition(&app.Status.Conditions, "LinksReady")
 		return
@@ -389,7 +439,7 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 	for _, link := range app.Spec.Links {
 		for _, consumer := range link.Consumers {
 			path := fmt.Sprintf("link %q from %s to %s/%s:%d", link.Name, consumer, link.Target, link.TargetDomain, link.Port)
-			switch problem := compiler.LinkProblem(app, link, consumer, neighbours[link.Target]); {
+			switch problem := compiler.LinkProblem(app, link, consumer, neighbours[link.Target], owners); {
 			case problem != "":
 				condition.Status, condition.Reason = metav1.ConditionFalse, "Closed"
 				messages = append(messages, path+" is closed: "+problem)
@@ -426,10 +476,14 @@ func (r *ChoApplicationReconciler) reportFailure(ctx context.Context, app *chori
 	if waits := (*auditWriteError)(nil); goerrors.As(err, &waits) {
 		return // writeAudit has reported it.
 	}
+	reason := "ReconcileFailed"
+	if ownership.IsRefused(err) {
+		reason = "NamespaceRefused"
+	}
 	setCondition(&app.Status.Conditions, metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionFalse,
-		Reason:             "ReconcileFailed",
+		Reason:             reason,
 		Message:            err.Error(),
 		ObservedGeneration: app.Generation,
 	})
@@ -438,51 +492,37 @@ func (r *ChoApplicationReconciler) reportFailure(ctx context.Context, app *chori
 	}
 }
 
-func domainIdentity(app *choristerv1alpha1.ChoApplication, domain string) map[string]string {
-	return map[string]string{labelApplication: app.Name, labelDomain: domain}
-}
-
-// checkNamespaceOwner refuses a namespace whose chorister.dev labels name another
-// owner. A label that is missing altogether was removed, and is put back.
-func checkNamespaceOwner(ns *corev1.Namespace, identity map[string]string) error {
-	for _, k := range []string{labelApplication, labelDomain, labelSandbox} {
-		current, labelled := ns.Labels[k]
-		wanted, expected := identity[k]
-		if labelled && (!expected || current != wanted) {
-			return fmt.Errorf("namespace %s already belongs to something else: label %s is %q", ns.Name, k, current)
-		}
-	}
-	return nil
-}
-
-// ensureIsolatedNamespace creates the namespace, or puts back labels that are
-// missing or changed. The Pod Security labels matter for the network as well: a
+// ensureIsolatedNamespace creates the namespace of a claim, or puts back labels that
+// are missing or changed. The Pod Security labels matter for the network as well: a
 // pod on the network of its node is outside the reach of every network policy.
 //
-// identity holds the chorister.dev labels. "shop-pay-sandbox-x" can be the
-// sandbox x of domain pay or a domain called "pay-sandbox-x", so a namespace
-// that already belongs to something else is refused, not taken over.
-func ensureIsolatedNamespace(ctx context.Context, c client.Client, name string, identity map[string]string, psaLevel string) error {
+// home is the cluster with the application or sandbox, c the one with the namespace.
+func ensureIsolatedNamespace(ctx context.Context, home, c client.Client, claim ownership.Claim, psaLevel string) error {
 	desired := map[string]string{
 		"pod-security.kubernetes.io/enforce": psaLevel,
 		"pod-security.kubernetes.io/audit":   psaLevel,
 		"pod-security.kubernetes.io/warn":    psaLevel,
 	}
-	maps.Copy(desired, identity)
+	maps.Copy(desired, claim.Labels)
 
 	ns := &corev1.Namespace{}
-	err := c.Get(ctx, types.NamespacedName{Name: name}, ns)
+	err := c.Get(ctx, types.NamespacedName{Name: claim.Namespace}, ns)
 	if errors.IsNotFound(err) {
-		return c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: desired}})
+		if err := claim.Check(ctx, home, nil); err != nil {
+			return err
+		}
+		return c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: claim.Namespace, Labels: desired, Annotations: map[string]string{ownership.Annotation: claim.Owner},
+		}})
 	}
 	if err != nil {
 		return err
 	}
 
-	if err := checkNamespaceOwner(ns, identity); err != nil {
+	if err := claim.Check(ctx, home, ns); err != nil {
 		return err
 	}
-	changed := false
+	changed := ns.Annotations[ownership.Annotation] != claim.Owner
 	if ns.Labels == nil {
 		ns.Labels = map[string]string{}
 	}
@@ -495,6 +535,10 @@ func ensureIsolatedNamespace(ctx context.Context, c client.Client, name string, 
 	if !changed {
 		return nil
 	}
+	if ns.Annotations == nil {
+		ns.Annotations = map[string]string{}
+	}
+	ns.Annotations[ownership.Annotation] = claim.Owner
 	return c.Update(ctx, ns)
 }
 

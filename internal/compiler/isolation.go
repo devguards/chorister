@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 // LabelNetpolType marks the policies that open a path, and says which kind.
@@ -109,8 +110,9 @@ func ResolvePaths(app *choristerv1alpha1.ChoApplication) (paths []Path, problems
 }
 
 // CompileDomainPolicies returns every NetworkPolicy the application puts in the
-// namespace of one of its domains.
-func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string) []*networkingv1.NetworkPolicy {
+// namespace of one of its domains. A path to a namespace that isn't the
+// application's own (yet) stays closed.
+func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string, owners ownership.Owners) []*networkingv1.NetworkPolicy {
 	namespaceOf := func(domain string) string { return app.Name + "-" + domain }
 	namespace := namespaceOf(domain)
 	labels := func(kind string) map[string]string {
@@ -123,6 +125,9 @@ func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string)
 	}
 	paths, _ := ResolvePaths(app)
 	for _, path := range paths {
+		if !owners.HasDomain(app, path.Consumer) || !owners.HasDomain(app, path.Supplier) {
+			continue
+		}
 		if path.Consumer == domain {
 			policies = append(policies, egressPolicy(namespace, fmt.Sprintf("allow-egress-to-%s-%d", path.Supplier, path.Port),
 				labels("consumes-egress"), namespaceOf(path.Supplier), path.Services, path.Port))
@@ -138,8 +143,8 @@ func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string)
 // LinkProblem tells why a link is closed for one of its consumers, or returns ""
 // when both applications declare the same path. Both sides ask this function, each
 // for the policy in its own namespace. target is nil when there is no such
-// application.
-func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.LinkSpec, consumer string, target *choristerv1alpha1.ChoApplication) string {
+// application. owners tells whether the namespaces are really theirs.
+func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.LinkSpec, consumer string, target *choristerv1alpha1.ChoApplication, owners ownership.Owners) string {
 	if !slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == consumer }) {
 		return fmt.Sprintf("%q is not a domain of application %q", consumer, app.Name)
 	}
@@ -172,6 +177,10 @@ func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.L
 		return fmt.Sprintf("port %d is not between 1 and 65535", link.Port)
 	case len(suppliedServices(supplies)) == 0:
 		return fmt.Sprintf("domain %q of application %q supplies no service with a valid name", link.TargetDomain, target.Name)
+	case !owners.HasDomain(app, consumer):
+		return fmt.Sprintf("the namespace of domain %q does not belong to application %q", consumer, app.Name)
+	case !owners.HasDomain(target, link.TargetDomain):
+		return fmt.Sprintf("the namespace of domain %q does not belong to application %q", link.TargetDomain, target.Name)
 	}
 	return ""
 }
@@ -179,13 +188,13 @@ func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.L
 // CompileLinkPolicies returns the policies for links in the namespace of one
 // domain: out to the applications it links to, in from those that link to it.
 // others holds the other applications in the same namespace as app.
-func CompileLinkPolicies(app *choristerv1alpha1.ChoApplication, domain string, others map[string]*choristerv1alpha1.ChoApplication) []*networkingv1.NetworkPolicy {
+func CompileLinkPolicies(app *choristerv1alpha1.ChoApplication, domain string, others map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) []*networkingv1.NetworkPolicy {
 	namespace := app.Name + "-" + domain
 	labels := map[string]string{LabelNetpolType: "link"}
 	var policies []*networkingv1.NetworkPolicy
 	for _, link := range app.Spec.Links {
 		target := others[link.Target]
-		if !slices.Contains(link.Consumers, domain) || LinkProblem(app, link, domain, target) != "" {
+		if !slices.Contains(link.Consumers, domain) || LinkProblem(app, link, domain, target, owners) != "" {
 			continue
 		}
 		targetNamespace := target.Name + "-" + link.TargetDomain
@@ -198,7 +207,7 @@ func CompileLinkPolicies(app *choristerv1alpha1.ChoApplication, domain string, o
 				continue
 			}
 			for _, consumer := range link.Consumers {
-				if LinkProblem(other, link, consumer, app) != "" {
+				if LinkProblem(other, link, consumer, app, owners) != "" {
 					continue
 				}
 				source := other.Name + "-" + consumer

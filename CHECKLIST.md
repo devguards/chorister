@@ -13,9 +13,6 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 
 ## 1. Only declared links are reachable
 
-- [ ] **Two applications with the same name share their namespaces (seen).** A ChoApplication `bank` in another
-      namespace can declare a new domain that consumes from `bank`'s real one, and the path opens. Record which
-      ChoApplication owns a namespace, and refuse the second.
 - [ ] **The policies for confidential and restricted domains don't do what they say.** The L7 policy only
       selects the domain's own namespace, so callers from other domains are never filtered.
 - [ ] **No test would notice.** Scenario 04 calls `kubectl exec -l`, which doesn't exist, so every "is blocked"

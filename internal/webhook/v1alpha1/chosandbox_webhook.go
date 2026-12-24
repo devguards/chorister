@@ -24,10 +24,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 // nolint:unused
@@ -38,17 +40,27 @@ var sandboxNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 // SetupChoSandboxWebhookWithManager registers the webhook for ChoSandbox in the manager.
 func SetupChoSandboxWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoSandbox{}).
-		WithValidator(&ChoSandboxCustomValidator{}).
+		WithValidator(&ChoSandboxCustomValidator{Reader: mgr.GetClient()}).
 		Complete()
 }
 
 // +kubebuilder:webhook:path=/validate-chorister-dev-v1alpha1-chosandbox,mutating=false,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=chosandboxes,verbs=create;update,versions=v1alpha1,name=vchosandbox-v1alpha1.kb.io,admissionReviewVersions=v1
 
-type ChoSandboxCustomValidator struct{}
+type ChoSandboxCustomValidator struct {
+	Reader client.Reader
+}
 
-func (v *ChoSandboxCustomValidator) ValidateCreate(_ context.Context, obj *choristerv1alpha1.ChoSandbox) (admission.Warnings, error) {
+func (v *ChoSandboxCustomValidator) ValidateCreate(ctx context.Context, obj *choristerv1alpha1.ChoSandbox) (admission.Warnings, error) {
 	chosandboxlog.Info("Validation for ChoSandbox upon creation", "name", obj.GetName())
-	return nil, validateChoSandbox(obj)
+	if err := validateChoSandbox(obj); err != nil {
+		return nil, err
+	}
+	err := ownership.ForSandbox(obj).Verify(ctx, v.Reader)
+	if ownership.IsRefused(err) {
+		return nil, apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: "ChoSandbox"}, obj.Name,
+			field.ErrorList{field.Invalid(field.NewPath("spec", "name"), obj.Spec.Name, err.Error())})
+	}
+	return nil, err
 }
 
 func (v *ChoSandboxCustomValidator) ValidateUpdate(_ context.Context, _, newObj *choristerv1alpha1.ChoSandbox) (admission.Warnings, error) {
