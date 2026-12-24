@@ -29,6 +29,9 @@ means:
   - CLI `approve` derives the approver from the authenticated caller
     (SelfSubjectReview) and the role from the caller's own active
     `ChoDomainMembership`. The `--approver`/`--role` flags are gone.
+  - An approval by a role that the application's `allowedRoles` don't count is
+    refused with the roles that count. CLI and web say so before they send
+    it, if the approver may read the `ChoApplication`; else the webhook does.
   - The requester can never approve their own request; each identity counts
     at most once (enforced in CLI, web, controller counting, and webhook).
   - The ChoPromotionRequest validating webhook intercepts **status**

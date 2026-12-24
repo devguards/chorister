@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -33,16 +34,24 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
 	"github.com/chorister-dev/chorister/internal/query"
+	"github.com/chorister-dev/chorister/internal/web"
+	webhookv1alpha1 "github.com/chorister-dev/chorister/internal/webhook/v1alpha1"
+	admissionv1 "k8s.io/api/admission/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 // ---------------------------------------------------------------------------
@@ -1419,6 +1428,14 @@ func testApproverMembership(identity, role string) *choristerv1alpha1.ChoDomainM
 	}
 }
 
+// testApprovalApp is the application of testPendingPR.
+func testApprovalApp(allowedRoles ...string) *choristerv1alpha1.ChoApplication {
+	app := &choristerv1alpha1.ChoApplication{}
+	app.Name, app.Namespace = "myproduct", controlPlaneNamespace
+	app.Spec.Policy.Promotion.AllowedRoles = allowedRoles
+	return app
+}
+
 func TestCLI_Reject_RecordsWhoRejected(t *testing.T) {
 	cases := map[string]struct {
 		requestedBy string
@@ -1462,7 +1479,8 @@ func TestCLI_Approve_UsesAuthenticatedIdentityAndMembershipRole(t *testing.T) {
 	s := testScheme()
 	pr := testPendingPR("pr-1", "someone-else@chorister.dev")
 	m := testApproverMembership(testUsername, "domain-admin")
-	fc := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(pr).WithObjects(pr, m).Build()
+	fc := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(pr).
+		WithObjects(pr, m, testApprovalApp("domain-admin")).Build()
 
 	out, err := executeCmdWithClient(fc, "approve", "pr-1")
 	if err != nil {
@@ -1526,6 +1544,122 @@ func TestCLI_Approve_RejectsDuplicateApproval(t *testing.T) {
 	if !strings.Contains(err.Error(), "already approved") {
 		t.Fatalf("error should mention duplicate approval, got: %v", err)
 	}
+}
+
+// An approval that the policy doesn't count would leave the promotion Pending
+// with no hint why.
+func TestCLI_Approve_OnlyRolesThatCount(t *testing.T) {
+	second := testApproverMembership(testUsername, "org-admin")
+	second.Name = "m-2"
+	for name, tc := range map[string]struct {
+		allowed  []string
+		wantRole string
+	}{
+		"none of them counts":              {[]string{"release-manager", "viewer"}, ""},
+		"the less privileged of two roles": {[]string{"domain-admin"}, "domain-admin"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pr := testPendingPR("pr-1", "someone-else@chorister.dev")
+			fc := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(pr).
+				WithObjects(pr, testApprovalApp(tc.allowed...), second.DeepCopy(),
+					testApproverMembership(testUsername, "domain-admin")).Build()
+			_, err := executeCmdWithClient(fc, "approve", "pr-1")
+			if tc.wantRole == "" {
+				page := httptest.NewRecorder()
+				post := httptest.NewRequest(http.MethodPost, "/promotions/pr-1/approve", nil)
+				web.NewServer(fc, testUsername).ServeHTTP(page, post)
+				if page.Code != http.StatusForbidden || !strings.Contains(page.Body.String(), "release-manager, viewer") {
+					t.Errorf("the web UI must refuse it too, got %d %s", page.Code, page.Body)
+				}
+			}
+			if getErr := fc.Get(context.Background(), client.ObjectKeyFromObject(pr), pr); getErr != nil {
+				t.Fatal(getErr)
+			}
+			if tc.wantRole == "" {
+				if err == nil || !strings.Contains(err.Error(), "release-manager, viewer") || len(pr.Status.Approvals) != 0 {
+					t.Fatalf("want a refusal that names the roles that count, got %v, approvals %+v", err, pr.Status.Approvals)
+				}
+				return
+			}
+			if err != nil || len(pr.Status.Approvals) != 1 || pr.Status.Approvals[0].Role != tc.wantRole {
+				t.Fatalf("want an approval as %s, got %v, approvals %+v", tc.wantRole, err, pr.Status.Approvals)
+			}
+		})
+	}
+}
+
+// Approvers may be unable to read the application. Then the webhook, which can,
+// has to judge the role, and they have to see what it says.
+func TestApprove_WithoutReadAccessToApplication(t *testing.T) {
+	approveCLI := func(c client.Client) error {
+		_, err := executeCmdWithClient(c, "approve", "pr-1")
+		return err
+	}
+	approveWeb := func(c client.Client) error {
+		page := httptest.NewRecorder()
+		web.NewServer(c, testUsername).ServeHTTP(page, httptest.NewRequest(http.MethodPost, "/promotions/pr-1/approve", nil))
+		switch page.Code {
+		case http.StatusSeeOther:
+			return nil
+		case http.StatusForbidden:
+			return errors.New(page.Body.String())
+		}
+		return fmt.Errorf("status %d", page.Code)
+	}
+	for name, approve := range map[string]func(client.Client) error{"CLI": approveCLI, "web UI": approveWeb} {
+		t.Run(name, func(t *testing.T) {
+			try := func(countedRole string) (*choristerv1alpha1.ChoPromotionRequest, error) {
+				pr := testPendingPR("pr-1", "someone-else@chorister.dev")
+				server := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(pr).
+					WithObjects(pr, testApprovalApp(countedRole), testApproverMembership(testUsername, "domain-admin")).Build()
+				err := approve(approverClient(server))
+				if getErr := server.Get(context.Background(), client.ObjectKeyFromObject(pr), pr); getErr != nil {
+					t.Fatal(getErr)
+				}
+				return pr, err
+			}
+			if pr, err := try("domain-admin"); err != nil || len(pr.Status.Approvals) != 1 {
+				t.Errorf("want an approval, got %v, approvals %+v", err, pr.Status.Approvals)
+			}
+			pr, err := try("release-manager")
+			if err == nil || !strings.Contains(err.Error(), "only counts approvals by release-manager") ||
+				len(pr.Status.Approvals) != 0 {
+				t.Errorf("want the reason the webhook gives, got %v, approvals %+v", err, pr.Status.Approvals)
+			}
+		})
+	}
+}
+
+// approverClient is server as testUsername sees it: applications can't be read,
+// and the real webhook checks each write to a status.
+func approverClient(server client.WithWatch) client.Client {
+	hook := &webhookv1alpha1.ChoPromotionRequestCustomValidator{Client: server}
+	return interceptor.NewClient(server, interceptor.Funcs{
+		Get: func(
+			ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption,
+		) error {
+			if _, isApp := obj.(*choristerv1alpha1.ChoApplication); isApp {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "choapplications"}, key.Name, errors.New("no access"))
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		SubResourceUpdate: func(
+			ctx context.Context, c client.Client, _ string, obj client.Object, opts ...client.SubResourceUpdateOption,
+		) error {
+			request := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+				SubResource: "status", UserInfo: authenticationv1.UserInfo{Username: testUsername},
+			}}
+			pr := obj.(*choristerv1alpha1.ChoPromotionRequest)
+			old := &choristerv1alpha1.ChoPromotionRequest{}
+			if err := c.Get(ctx, client.ObjectKeyFromObject(pr), old); err != nil {
+				return err
+			}
+			if _, err := hook.ValidateUpdate(admission.NewContextWithRequest(ctx, request), old, pr); err != nil {
+				return err
+			}
+			return c.Status().Update(ctx, obj, opts...)
+		},
+	})
 }
 
 // ---------------------------------------------------------------------------

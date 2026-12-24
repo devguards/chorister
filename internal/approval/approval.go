@@ -24,8 +24,11 @@ package approval
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -109,6 +112,55 @@ func CanApprove(pr *choristerv1alpha1.ChoPromotionRequest, approver string) erro
 		}
 	}
 	return nil
+}
+
+// Approve adds the approval of identity to pr, for the caller to save, and
+// returns the role it was given in: of those that identity holds, the most
+// privileged one that counts. Approvers needn't be able to read the application.
+// If this one can't, the webhook, which can, has to judge the role.
+func Approve(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, identity string, now time.Time) (string, error) {
+	if err := CanApprove(pr, identity); err != nil {
+		return "", err
+	}
+	roles, err := MembershipRoles(ctx, c, pr.Namespace, pr.Spec.Application, pr.Spec.Domain, identity, now)
+	if err != nil {
+		return "", err
+	}
+	if len(roles) == 0 {
+		return "", fmt.Errorf("%q has no active ChoDomainMembership for application %q domain %q, and approval rights come from memberships",
+			identity, pr.Spec.Application, pr.Spec.Domain)
+	}
+	allowed, err := AllowedRoles(ctx, c, pr)
+	if apierrors.IsForbidden(err) {
+		allowed = roles
+	} else if err != nil {
+		return "", err
+	}
+	role := PickRole(slices.DeleteFunc(slices.Clone(roles), func(r string) bool { return !HasRole(allowed, r) }))
+	if role == "" {
+		return "", NotCounted(pr, identity, roles, allowed)
+	}
+	pr.Status.Approvals = append(pr.Status.Approvals, choristerv1alpha1.PromotionApproval{
+		Approver: identity, Role: role, ApprovedAt: metav1.NewTime(now),
+	})
+	return role, nil
+}
+
+// AllowedRoles returns the roles whose approvals count for pr, from the
+// promotion policy of its application.
+func AllowedRoles(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest) ([]string, error) {
+	app := &choristerv1alpha1.ChoApplication{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.Application}, app); err != nil {
+		return nil, fmt.Errorf("read which roles may approve from ChoApplication %q: %w", pr.Spec.Application, err)
+	}
+	return app.Spec.Policy.Promotion.AllowedRoles, nil
+}
+
+// NotCounted is the error for an approval that would leave pr Pending, because
+// the policy counts none of the approver's roles.
+func NotCounted(pr *choristerv1alpha1.ChoPromotionRequest, identity string, roles, allowed []string) error {
+	return fmt.Errorf("an approval by %q (%s) does not count: application %q only counts approvals by %s",
+		identity, strings.Join(roles, ", "), pr.Spec.Application, strings.Join(allowed, ", "))
 }
 
 // Reject marks pr as rejected by identity, for the caller to save. It asks for

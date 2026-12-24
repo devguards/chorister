@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
@@ -50,7 +51,9 @@ func approvalValidator(t *testing.T, memberships ...*choristerv1alpha1.ChoDomain
 	if err := choristerv1alpha1.AddToScheme(s); err != nil {
 		t.Fatal(err)
 	}
-	b := fake.NewClientBuilder().WithScheme(s)
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "myproduct", Namespace: approvalTestNS}}
+	app.Spec.Policy.Promotion.AllowedRoles = []string{"domain-admin", "org-admin"}
+	b := fake.NewClientBuilder().WithScheme(s).WithObjects(app)
 	for _, m := range memberships {
 		b = b.WithObjects(m)
 	}
@@ -119,6 +122,18 @@ func TestApprovalWebhook_RejectsRoleWithoutMembership(t *testing.T) {
 
 	if _, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), oldPR, newPR); err == nil {
 		t.Fatal("a claimed role not granted by any membership must be rejected")
+	}
+}
+
+func TestApprovalWebhook_RejectsRoleThatDoesNotCount(t *testing.T) {
+	v := approvalValidator(t, approverMembership("bob@chorister.dev", "developer"))
+	newPR := approvalPR(choristerv1alpha1.PromotionApproval{
+		Approver: "bob@chorister.dev", Role: "developer", ApprovedAt: metav1.Now(),
+	})
+
+	_, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), approvalPR(), newPR)
+	if err == nil || !strings.Contains(err.Error(), "domain-admin, org-admin") {
+		t.Fatalf("want a refusal that names the roles that count, got: %v", err)
 	}
 }
 

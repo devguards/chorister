@@ -158,7 +158,8 @@ func forbidPromotion(pr *choristerv1alpha1.ChoPromotionRequest, format string, a
 // approvals are append-only, and every appended approval must (a) name the
 // authenticated user performing the write, (b) not duplicate an existing
 // approver, (c) not come from the requester, and (d) claim a role the
-// approver actually holds via an active ChoDomainMembership.
+// approver actually holds via an active ChoDomainMembership and that the
+// application's promotion policy counts.
 func (v *ChoPromotionRequestCustomValidator) validateApprovalChanges(ctx context.Context, oldPR, newPR *choristerv1alpha1.ChoPromotionRequest) error {
 	oldApprovals := oldPR.Status.Approvals
 	newApprovals := newPR.Status.Approvals
@@ -217,6 +218,13 @@ func (v *ChoPromotionRequestCustomValidator) validateApprovalChanges(ctx context
 			return apierrors.NewForbidden(
 				schema.GroupResource{Group: "chorister.dev", Resource: "chopromotionrequests"},
 				newPR.Name, fmt.Errorf("role %q is not granted to %q by any active ChoDomainMembership for application %q domain %q", a.Role, a.Approver, newPR.Spec.Application, newPR.Spec.Domain))
+		}
+		allowed, err := approval.AllowedRoles(ctx, v.Client, newPR)
+		if err != nil {
+			return err
+		}
+		if !approval.HasRole(allowed, a.Role) {
+			return forbidPromotion(newPR, "%w", approval.NotCounted(newPR, a.Approver, []string{a.Role}, allowed))
 		}
 	}
 	return nil

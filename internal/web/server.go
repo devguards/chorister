@@ -26,7 +26,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/web/pages"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -155,29 +155,16 @@ func (s *Server) handlePromotionApprove(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, fmt.Sprintf("promotion request not found: %v", err), http.StatusNotFound)
 		return
 	}
-	if err := approval.CanApprove(pr, approver); err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+	if _, err := approval.Approve(r.Context(), s.client, pr, approver, time.Now()); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-
-	roles, err := approval.MembershipRoles(r.Context(), s.client, controlPlaneNamespace, pr.Spec.Application, pr.Spec.Domain, approver, time.Now())
-	if err != nil {
-		http.Error(w, fmt.Sprintf("resolve approver memberships: %v", err), http.StatusInternalServerError)
-		return
-	}
-	role := approval.PickRole(roles)
-	if role == "" {
-		http.Error(w, fmt.Sprintf("%q has no active ChoDomainMembership for application %q domain %q", approver, pr.Spec.Application, pr.Spec.Domain), http.StatusForbidden)
-		return
-	}
-
-	pr.Status.Approvals = append(pr.Status.Approvals, choristerv1alpha1.PromotionApproval{
-		Approver:   approver,
-		Role:       role,
-		ApprovedAt: metav1.Now(),
-	})
 	if err := s.client.Status().Update(r.Context(), pr); err != nil {
-		http.Error(w, fmt.Sprintf("update promotion request: %v", err), http.StatusInternalServerError)
+		code := http.StatusInternalServerError
+		if apierrors.IsForbidden(err) { // the webhook refused the approval
+			code = http.StatusForbidden
+		}
+		http.Error(w, fmt.Sprintf("update promotion request: %v", err), code)
 		return
 	}
 	http.Redirect(w, r, "/promotions", http.StatusSeeOther)

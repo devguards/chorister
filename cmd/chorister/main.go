@@ -1350,9 +1350,12 @@ The controller handles approval gating (if configured) and security scan require
 
 func newApproveCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "approve [promotion-id]",
-		Short:   "Approve a ChoPromotionRequest",
-		Long:    `Records your approval on a pending ChoPromotionRequest. When the required number of approvals is reached, the controller begins executing the promotion.`,
+		Use:   "approve [promotion-id]",
+		Short: "Approve a ChoPromotionRequest",
+		Long: `Records your approval on a pending ChoPromotionRequest. When the required number of
+approvals is reached, the controller begins executing the promotion.
+
+You need an active membership in the domain with one of the roles that the application's promotion policy counts.`,
 		Example: "  chorister approve myproduct-payments-abc123",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1377,25 +1380,10 @@ func newApproveCmd() *cobra.Command {
 				return fmt.Errorf("get ChoPromotionRequest %q: %w", name, err)
 			}
 
-			if err := approval.CanApprove(pr, approver); err != nil {
-				return err
-			}
-
-			roles, err := approval.MembershipRoles(cmd.Context(), c, namespace, pr.Spec.Application, pr.Spec.Domain, approver, time.Now())
+			role, err := approval.Approve(cmd.Context(), c, pr, approver, time.Now())
 			if err != nil {
 				return err
 			}
-			role := approval.PickRole(roles)
-			if role == "" {
-				return fmt.Errorf("%q has no active ChoDomainMembership for application %q domain %q — approval rights come from memberships, not flags", approver, pr.Spec.Application, pr.Spec.Domain)
-			}
-
-			pr.Status.Approvals = append(pr.Status.Approvals, choristerv1alpha1.PromotionApproval{
-				Approver:   approver,
-				Role:       role,
-				ApprovedAt: metav1.Now(),
-			})
-
 			if err := c.Status().Update(cmd.Context(), pr); err != nil {
 				return fmt.Errorf("update ChoPromotionRequest status: %w", err)
 			}
