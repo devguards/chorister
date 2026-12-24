@@ -58,6 +58,9 @@ means:
   the pods of the service with the name of the ChoNetwork, for Cilium's gateway and nobody
   else. chorister doesn't create the gateway: the route expects one named
   `chorister-internet-gateway` in the namespace of the domain.
+  Nothing checks a JWT, a claim or a signature yet. So only paths with `auth: none` are
+  published, exactly as written; not one with a wildcard, because it could cover a path that
+  asks for a login. `JWTEnforced` is False and so is `Ready`, and both say what is open.
   Egress opens the approved hosts on the ports the application's allowlist gives them, TCP
   only, for pods with the labels of the domain, as every ChoCompute has. A host nobody
   approved stays closed and sets `Ready` to False; the approved ones next to it stay open.

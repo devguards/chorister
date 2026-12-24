@@ -19,8 +19,10 @@ package compiler
 
 import (
 	"fmt"
+	"path"
+	"regexp"
+	"slices"
 	"strconv"
-	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -53,15 +55,37 @@ func CompileIngressCiliumPolicy(network *choristerv1alpha1.ChoNetwork) *unstruct
 	return policy
 }
 
+// PublicPaths returns the paths of an ingress that chorister publishes: those declared
+// open to everybody. Nothing checks tokens, claims or signatures yet, so a path that asks
+// for one stays off the gateway. That also goes for an open path with a wildcard, because
+// it can cover one that asks for a login.
+func PublicPaths(ingress *choristerv1alpha1.NetworkIngressSpec) []string {
+	open := func(route choristerv1alpha1.NetworkRouteSpec) bool {
+		return route.Auth == "none" && !route.HMAC && len(route.Claims) == 0
+	}
+	var paths []string
+	for _, route := range ingress.Routes {
+		if open(route) && plainPath.MatchString(route.Path) && path.Clean(route.Path) == route.Path &&
+			!slices.ContainsFunc(ingress.Routes, func(other choristerv1alpha1.NetworkRouteSpec) bool {
+				return other.Path == route.Path && !open(other)
+			}) {
+			paths = append(paths, route.Path)
+		}
+	}
+	return paths
+}
+
+var plainPath = regexp.MustCompile(`^/[-/A-Za-z0-9_.~]*$`)
+
+// CompileIngressHTTPRoute leads the public paths of a ChoNetwork, and only them, from the
+// gateway to the service with its name.
 func CompileIngressHTTPRoute(network *choristerv1alpha1.ChoNetwork) *unstructured.Unstructured {
 	route := newUnstructured(httpRouteGVK, network.Namespace, network.Name+"-ingress")
-	annotations := map[string]string{}
-	if network.Spec.Ingress != nil && network.Spec.Ingress.Auth != nil && network.Spec.Ingress.Auth.JWT != nil {
-		annotations["chorister.dev/jwt-issuer"] = network.Spec.Ingress.Auth.JWT.Issuer
-		annotations["chorister.dev/jwt-jwks-uri"] = network.Spec.Ingress.Auth.JWT.JWKSUri
-		annotations["chorister.dev/jwt-audiences"] = strings.Join(network.Spec.Ingress.Auth.JWT.Audience, ",")
+	paths := PublicPaths(network.Spec.Ingress)
+	matches := make([]any, 0, len(paths))
+	for _, public := range paths {
+		matches = append(matches, map[string]any{"path": map[string]any{"type": "Exact", "value": public}})
 	}
-	route.SetAnnotations(annotations)
 	route.Object["spec"] = map[string]any{
 		"parentRefs": []any{
 			map[string]any{"name": "chorister-internet-gateway"},
@@ -69,14 +93,7 @@ func CompileIngressHTTPRoute(network *choristerv1alpha1.ChoNetwork) *unstructure
 		"hostnames": []any{fmt.Sprintf("%s-%s.chorister.internal", network.Spec.Application, network.Spec.Domain)},
 		"rules": []any{
 			map[string]any{
-				"matches": []any{
-					map[string]any{
-						"path": map[string]any{
-							"type":  "PathPrefix",
-							"value": "/",
-						},
-					},
-				},
+				"matches": matches,
 				"backendRefs": []any{
 					map[string]any{
 						"name": network.Name,

@@ -36,8 +36,6 @@ Nothing left here. Scenarios 04 and 09 in `test/scenarios/` try every path on a 
       controller, at admission.
 - [ ] **Drift isn't noticed.** Deleting or editing a policy by hand isn't repaired until the app next changes.
       Policies the controller didn't write aren't reported.
-- [ ] **JWT is written down, not enforced.** The issuer and audience end up in annotations nothing reads, while
-      the status says Ready. Say so in the status, and don't publish a route that claims auth it doesn't have.
 - [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
       chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
 - [ ] **`admin isolate` doesn't isolate.** It freezes promotions but leaves the network open.
@@ -89,6 +87,10 @@ Nothing left here. Scenarios 04 and 09 in `test/scenarios/` try every path on a 
       request in `cho-system` and writing its status needs a role that chorister doesn't ship.
 - [ ] **A promotion to a remote production cluster checks the wrong cluster.** Whether the target namespace belongs to
       the application is looked up in the home cluster only, so the copy can land in somebody else's namespace.
+- [ ] **Internet ingress can't check a login.** Paths that ask for a JWT, a claim or a signature stay unpublished, so a
+      ChoNetwork with ingress is never Ready. Cilium's Gateway API can't check them. Its Envoy has the filter
+      (`jwt_authn`), but that takes a listener of our own (CiliumEnvoyConfig), or another gateway. Chorister doesn't create
+      the gateway its route refers to either.
 - [ ] **DNS works only with the usual setup**: `k8s-app: kube-dns` in `kube-system` on port 53, names in `cluster.local`.
       OpenShift and node-local DNS caches differ, and domains can't look up anything there. Make it a setting.
 - [ ] **People removed from an OIDC group keep access.** The group check is never configured.

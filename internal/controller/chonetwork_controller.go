@@ -20,6 +20,7 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -41,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -117,46 +119,60 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	if len(validationErrors) > 0 {
-		// Re-fetch before status update
-		if err := r.Get(ctx, req.NamespacedName, network); err != nil {
-			return ctrl.Result{}, err
-		}
-		network.Status.Ready = false
-		setCondition(&network.Status.Conditions, metav1.Condition{
-			Type:               "Ready",
-			Status:             metav1.ConditionFalse,
-			Reason:             "ValidationFailed",
-			Message:            strings.Join(validationErrors, "; "),
-			ObservedGeneration: network.Generation,
-		})
-		if err := r.Status().Update(ctx, network); err != nil {
-			return ctrl.Result{}, err
-		}
-		log.Info("ChoNetwork validation failed", "name", network.Name, "errors", validationErrors)
-		return ctrl.Result{}, nil
-	}
-
-	// Update status
-	if err := r.Get(ctx, req.NamespacedName, network); err != nil {
-		return ctrl.Result{}, err
-	}
-	network.Status.Ready = true
-
-	setCondition(&network.Status.Conditions, metav1.Condition{
+	ready := metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionTrue,
 		Reason:             "Reconciled",
 		Message:            fmt.Sprintf("ChoNetwork %s reconciled", network.Name),
 		ObservedGeneration: network.Generation,
-	})
+	}
+	jwt := jwtCondition(network, wanted)
+	if jwt != nil {
+		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "JWTNotEnforced", jwt.Message
+	}
+	if len(validationErrors) > 0 {
+		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "ValidationFailed", strings.Join(validationErrors, "; ")
+	}
 
+	// Re-fetch before status update
+	if err := r.Get(ctx, req.NamespacedName, network); err != nil {
+		return ctrl.Result{}, err
+	}
+	network.Status.Ready = ready.Status == metav1.ConditionTrue
+	setCondition(&network.Status.Conditions, ready)
+	if jwt != nil {
+		setCondition(&network.Status.Conditions, *jwt)
+	} else {
+		meta.RemoveStatusCondition(&network.Status.Conditions, "JWTEnforced")
+	}
 	if err := r.Status().Update(ctx, network); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	log.Info("Reconciled ChoNetwork", "name", network.Name)
+	log.Info("Reconciled ChoNetwork", "name", network.Name, "ready", network.Status.Ready, "reason", ready.Reason)
 	return ctrl.Result{}, nil
+}
+
+// jwtCondition says that nobody checks the login an ingress asks for, and what is open in
+// spite of that. It returns nil if the ingress asks for none.
+func jwtCondition(network *choristerv1alpha1.ChoNetwork, opened []*unstructured.Unstructured) *metav1.Condition {
+	ingress := network.Spec.Ingress
+	if ingress == nil || ingress.Auth == nil || ingress.Auth.JWT == nil {
+		return nil
+	}
+	message := "chorister can't check JWTs yet, so it publishes nothing that asks for one. "
+	if slices.ContainsFunc(opened, func(o *unstructured.Unstructured) bool { return o.GetKind() == "HTTPRoute" }) {
+		message += "Open to the internet without a login, as declared: " + strings.Join(compiler.PublicPaths(ingress), ", ")
+	} else {
+		message += "Nothing of this ingress is open to the internet"
+	}
+	return &metav1.Condition{
+		Type:               "JWTEnforced",
+		Status:             metav1.ConditionFalse,
+		Reason:             "NotEnforced",
+		Message:            message,
+		ObservedGeneration: network.Generation,
+	}
 }
 
 const managedByNetwork = "chonetwork-controller"

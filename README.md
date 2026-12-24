@@ -80,7 +80,7 @@ That's it. `chorister apply` and you get:
 - **HA Postgres** (Patroni failover, PgBouncer pooling, automated backups) — no Cloud SQL bill
 - **NATS JetStream** queue, **Dragonfly** caches — all on-cluster
 - **Zero-trust networking** — payments can reach auth:8080, dashboard can reach both, nothing else is allowed
-- **JWT-authenticated ingress** via Gateway API + Cilium L7 filtering
+- **JWT-authenticated ingress** via Gateway API + Cilium (planned: until tokens are checked, only paths declared public are published)
 - **Egress locked** to Stripe and Slack only — no surprise outbound traffic
 - **`standard` compliance** enforced: image scanning before promotion, audit logs to Loki, OPA admission policies, RBAC lifecycle, HA databases, continuous vulnerability scanning
 - **Grafana dashboards** with metrics, logs, and traces wired automatically

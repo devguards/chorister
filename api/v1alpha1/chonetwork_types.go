@@ -57,7 +57,8 @@ type NetworkIngressSpec struct {
 	Routes []NetworkRouteSpec `json:"routes,omitempty"`
 }
 
-// NetworkAuthSpec defines authentication for ingress.
+// NetworkAuthSpec defines authentication for ingress. Nothing enforces it yet, so
+// chorister publishes only the routes that ask for no authentication.
 type NetworkAuthSpec struct {
 	// jwt defines JWT-based authentication.
 	// +optional

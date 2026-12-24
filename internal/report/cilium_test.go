@@ -215,6 +215,7 @@ func TestComplianceReport_CiliumDeclaredNetwork(t *testing.T) {
 		status, evidence string
 	}{
 		{"as declared", func(*choristerv1alpha1.ChoNetwork) {}, CheckPass, internet},
+		{"no public path", func(n *choristerv1alpha1.ChoNetwork) { n.Spec.Ingress.Routes = nil }, CheckUnknown, "public-ingress allows some ingress"},
 		{"another port", func(n *choristerv1alpha1.ChoNetwork) { n.Spec.Ingress.Port = 9091 }, CheckUnknown, "public-ingress allows some ingress"},
 		{"another source", func(n *choristerv1alpha1.ChoNetwork) { n.Spec.Ingress.From = "billing" }, CheckUnknown, "public-ingress allows some ingress"},
 		{"ingress only", func(n *choristerv1alpha1.ChoNetwork) { n.Spec.Egress = nil }, CheckUnknown, "public-egress allows some egress"},
@@ -227,7 +228,8 @@ func TestComplianceReport_CiliumDeclaredNetwork(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "myproduct-payments"},
 			Spec: choristerv1alpha1.ChoNetworkSpec{Application: "myproduct", Domain: "payments",
 				Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 9090, Auth: &choristerv1alpha1.NetworkAuthSpec{
-					JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}}},
+					JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}},
+					Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/healthz", Auth: "none"}, {Path: "/api/*"}}},
 				Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"api.stripe.com"}}},
 		}
 		objects = append(objects, network.DeepCopy(), compiler.CompileIngressCiliumPolicy(network), compiler.CompileEgressCiliumPolicy(network, approved))

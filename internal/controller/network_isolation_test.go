@@ -300,7 +300,8 @@ var _ = Describe("Application isolation", func() {
 		By("closing internet ingress that moves to the port of the declared consumers")
 		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "l7-auth"}, Spec: choristerv1alpha1.ChoNetworkSpec{
 			Application: "l7", Domain: "auth",
-			Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 9090, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}}},
+			Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 9090, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}},
+				Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/healthz", Auth: "none"}, {Path: "/api/*"}}},
 		}}
 		Expect(k8sClient.Create(ctx, network)).To(Succeed())
 		r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}

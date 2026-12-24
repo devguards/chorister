@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -438,7 +439,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 				Application: app.Name, Domain: "pay",
 				Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080, Auth: &choristerv1alpha1.NetworkAuthSpec{
 					JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"},
-				}},
+				}, Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/healthz", Auth: "none"}, {Path: "/api/*"}}},
 				Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"api.stripe.com"}},
 			}
 			change()
@@ -479,6 +480,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			{"ingress removed", func() { network.Spec.Ingress = nil }, egress},
 			{"egress removed", func() { network.Spec.Egress = nil }, ingress},
 			{"ingress from another service", func() { network.Spec.Ingress.From = "billing" }, egress},
+			{"ingress without a public path", func() { network.Spec.Ingress.Routes = nil }, egress},
 			{"ingress without login", func() { network.Spec.Ingress.Auth = nil }, egress},
 			{"egress nobody approved", func() { network.Spec.Egress.Allowlist = []string{"evil.example"} }, ingress},
 			{"egress with one host nobody approved", func() { network.Spec.Egress.Allowlist = []string{"api.stripe.com", "evil.example"} }, both},
@@ -577,7 +579,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			Expect(readyCondition.Message).To(ContainSubstring("requires an auth block"))
 		})
 
-		It("should accept internet ingress with auth block", func() {
+		It("should not publish internet ingress whose login nobody checks, and say so", func() {
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guardrail-auth-payments"}}
 			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, ns) }()
@@ -609,7 +611,31 @@ var _ = Describe("ChoNetwork Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: network.Name, Namespace: network.Namespace}, network)).To(Succeed())
+			Expect(network.Status.Ready).To(BeFalse())
+			ready := meta.FindStatusCondition(network.Status.Conditions, "Ready")
+			Expect(ready.Reason).To(Equal("JWTNotEnforced"))
+			enforced := meta.FindStatusCondition(network.Status.Conditions, "JWTEnforced")
+			Expect(enforced).NotTo(BeNil())
+			Expect(enforced.Status).To(Equal(metav1.ConditionFalse))
+			Expect(enforced.Message).To(ContainSubstring("Nothing of this ingress is open"))
+			Expect(ciliumPolicyNames(network.Namespace)).To(BeEmpty())
+
+			network.Spec.Ingress.Routes = []choristerv1alpha1.NetworkRouteSpec{{Path: "/healthz", Auth: "none"}, {Path: "/api/*"}}
+			Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(ciliumPolicyNames(network.Namespace)).To(ConsistOf("auth-ingress-ingress"))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
+			Expect(network.Status.Ready).To(BeFalse())
+			Expect(meta.FindStatusCondition(network.Status.Conditions, "JWTEnforced").Message).To(HaveSuffix("as declared: /healthz"))
+
+			network.Spec.Ingress = nil
+			Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
 			Expect(network.Status.Ready).To(BeTrue())
+			Expect(meta.FindStatusCondition(network.Status.Conditions, "JWTEnforced")).To(BeNil())
 		})
 
 		It("should reject wildcard egress", func() {

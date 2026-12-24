@@ -231,7 +231,7 @@ Where frameworks overlap, chorister satisfies multiple requirements with a singl
 | **Dual audit logs (Loki + K8s)** | 8.1–8.5, 8.9, 8.10 | — | CC4.1, CC7.1 | A.12.4.1–3, A.16.1.7 |
 | **OPA/Gatekeeper constraints** | 4.1, 2.5 | 5.2.1–9 | CC5.1–3 | A.14.1.1 |
 | **cert-manager TLS** | 3.10 | — | CC6.7 | A.10.1.1, A.14.1.2 |
-| **JWT ingress requirement** | 6.3, 13.10 | — | CC6.6 | A.9.1.2, A.14.1.2–3 |
+| **JWT ingress requirement** (not enforced yet: such paths stay closed) | 6.3, 13.10 | — | CC6.6 | A.9.1.2, A.14.1.2–3 |
 | **Egress allowlist** | 3.3, 12.2 | — | CC6.7 | A.13.2.1 |
 | **Grafana LGTM** | 8.2, 13.1, 13.6 | — | CC4.1, CC7.2 | A.12.4.1 |
 | **StackGres backups** | 11.1–11.3 | — | A1.2, CC9.1 | A.12.3.1, A.17.2.1 |

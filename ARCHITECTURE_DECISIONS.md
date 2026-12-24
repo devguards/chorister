@@ -509,7 +509,7 @@ Day 1 provider: `k8s`. Runs inside the controller. Adding a resource type = impl
 |---|---|---|
 | Intra-domain (same namespace) | ✅ Allow | None |
 | Cross-domain (intra-app) | ❌ Deny | `consumes`/`supplies` → NetworkPolicy |
-| Internet ingress | ❌ Deny | JWT required (infra-enforced) |
+| Internet ingress | ❌ Deny | JWT required (not enforced yet, so not published) |
 | Internet egress | ❌ Deny | Application-level allowlist |
 | DNS | ✅ Allow | The cluster's DNS server, for names of the cluster and approved hosts → CiliumNetworkPolicy |
 | Cross-application | ❌ Deny | Bilateral `link` + `supplies.consumers` → NetworkPolicy (gateway undecided) |
@@ -539,7 +539,9 @@ network "api-boundary" {
 }
 ```
 
-Compiles to: Gateway API HTTPRoute + CiliumNetworkPolicy L7 (JWT verification).
+Compiles to: Gateway API HTTPRoute + CiliumNetworkPolicy that lets in the gateway only.
+
+**Not built yet: JWT, claims and HMAC.** Cilium's Gateway API has no setting for them. Until something checks them, only paths with `auth = "none"` are published, without wildcards, and `JWTEnforced` is False.
 
 ### Guardrails (compile errors)
 

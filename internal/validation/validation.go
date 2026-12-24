@@ -156,7 +156,7 @@ func ValidateNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alph
 // with the rest. The compiler itself can't tell, because this package builds on it.
 func CompileNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoApplication) (objects []*unstructured.Unstructured, problems []string) {
 	ingress, egress := ValidateNetwork(network, app)
-	if network.Spec.Ingress != nil && len(ingress) == 0 {
+	if network.Spec.Ingress != nil && len(ingress) == 0 && len(compiler.PublicPaths(network.Spec.Ingress)) > 0 {
 		objects = append(objects, compiler.CompileIngressCiliumPolicy(network), compiler.CompileIngressHTTPRoute(network))
 	}
 	// The approved hosts stay open when another one isn't approved.

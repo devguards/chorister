@@ -35,6 +35,7 @@ import (
 
 // --- ChoNetwork compilation ---
 
+// Only what is declared open to everybody reaches the gateway, and exactly that path.
 func TestCompileNetwork_IngressHTTPRoute(t *testing.T) {
 	network := &choristerv1alpha1.ChoNetwork{
 		ObjectMeta: metav1.ObjectMeta{Name: "public-api", Namespace: "myapp-payments"},
@@ -44,32 +45,30 @@ func TestCompileNetwork_IngressHTTPRoute(t *testing.T) {
 			Ingress: &choristerv1alpha1.NetworkIngressSpec{
 				From: "internet",
 				Port: 443,
-				Auth: &choristerv1alpha1.NetworkAuthSpec{
-					JWT: &choristerv1alpha1.JWTAuthSpec{
-						JWKSUri:  "https://auth.example.com/.well-known/jwks.json",
-						Issuer:   "https://auth.example.com",
-						Audience: []string{"payments-api"},
-					},
+				Routes: []choristerv1alpha1.NetworkRouteSpec{
+					{Path: "/healthz", Auth: "none"},
+					{Path: "/api/*"},
+					{Path: "/default"},
+					{Path: "/all/*", Auth: "none"},                                     // Can cover a path that asks for a login.
+					{Path: "/hook", Auth: "none", HMAC: true},                          // Nobody checks the signature.
+					{Path: "/role", Auth: "none", Claims: map[string]string{"r": "a"}}, // Nor the claim.
+					{Path: "/both", Auth: "none"}, {Path: "/both"},                     // Contradicts itself.
+					{Path: "/a/../admin", Auth: "none"}, {Path: "/a//b", Auth: "none"}, // Another path in disguise.
+					{Path: "/a%2fb", Auth: "none"}, {Path: "relative", Auth: "none"}, {Auth: "none"},
 				},
 			},
 		},
 	}
-
 	route := CompileIngressHTTPRoute(network)
-	if route.GetKind() != "HTTPRoute" {
-		t.Fatalf("expected HTTPRoute, got %s", route.GetKind())
+	if route.GetKind() != "HTTPRoute" || route.GetName() != "public-api-ingress" {
+		t.Fatalf("unexpected route %s %s", route.GetKind(), route.GetName())
 	}
-	if route.GetName() != "public-api-ingress" {
-		t.Fatalf("expected route name public-api-ingress, got %s", route.GetName())
-	}
-	if route.GetAnnotations()["chorister.dev/jwt-issuer"] != "https://auth.example.com" {
-		t.Fatalf("expected JWT issuer annotation, got %v", route.GetAnnotations())
-	}
-	spec := getSpec(t, route)
-	rules := spec["rules"].([]any)
-	backendRefs := rules[0].(map[string]any)["backendRefs"].([]any)
-	if backendRefs[0].(map[string]any)["port"].(int) != 443 {
-		t.Fatalf("expected backend port 443, got %v", backendRefs[0])
+	want := []any{map[string]any{
+		"matches":     []any{map[string]any{"path": map[string]any{"type": "Exact", "value": "/healthz"}}},
+		"backendRefs": []any{map[string]any{"name": "public-api", "port": 443}},
+	}}
+	if got := getSpec(t, route)["rules"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
 
