@@ -75,6 +75,8 @@ Nothing left here. Scenarios 04 and 09 in `test/scenarios/` try every path on a 
 - [ ] **The real-cluster tests don't run in CI.** Neither the e2e nor the scenario suite can pass as set up.
       All workflows are manual for now; turn on push and pull request triggers again before the first user.
       On an existing cluster with Cilium (`run.sh --context`) 09 passes and 04 shows only the known hole of section 3. What's in the way of the rest:
+      09 needs the webhooks off, because they refuse its impostor before the controller can. 03 looks for the promotion in
+      namespace `default`, but the CLI makes it in `cho-system`, and its approver has no Kubernetes rights there.
       `run-all.sh` makes a cluster without Cilium. In 05, 07, 08, 10 and 11 fixtures have fields the API doesn't know
       (05 then takes that error for "route without login refused"), in 06 the application has.
       A missing requirement prints `[SKIP]` and counts as passed. The image 12 probes from has no shell or `wget`,
@@ -89,6 +91,10 @@ Nothing left here. Scenarios 04 and 09 in `test/scenarios/` try every path on a 
       notices added events, but nothing stops them or hides the log. Let only the controller and Grafana in.
 - [ ] **A domain can't offer its database to another one.** The pods of a database don't carry the name that the
       policies look for, so a supplied database stays closed. The app's status says so; make it work.
+- [ ] **An approver can't approve without extra rights (seen).** A membership gives rights in the domain only. Reading the
+      request in `cho-system` and writing its status needs a role that chorister doesn't ship.
+- [ ] **A promotion to a remote production cluster checks the wrong cluster.** Whether the target namespace belongs to
+      the application is looked up in the home cluster only, so the copy can land in somebody else's namespace.
 - [ ] **People removed from an OIDC group keep access.** The group check is never configured.
 - [ ] **Multi-cluster falls back to the local cluster silently** when the remote one isn't registered.
 

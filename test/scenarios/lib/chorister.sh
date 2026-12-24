@@ -96,7 +96,7 @@ cho_as() {
   local ctx kuser
   ctx="$(KUBECONFIG="$kc" kubectl config current-context)"
   kuser="$(KUBECONFIG="$kc" kubectl config view -o jsonpath="{.contexts[?(@.name == \"${ctx}\")].context.user}")"
-  KUBECONFIG="$kc" kubectl config set "users.${kuser}.as" "$user" >/dev/null
+  KUBECONFIG="$kc" kubectl config set "users.${kuser}.act-as" "$user" >/dev/null
   echo "[CLI as ${user}] chorister $*" >&2
   "$CHORISTER" --kubeconfig "$kc" "$@"
 }
