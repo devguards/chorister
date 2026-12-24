@@ -334,6 +334,24 @@ What it can't show:
 
 You need the right to read pods, namespaces, nodes and network policies in the whole cluster.
 
+## Evidence for an audit
+
+```bash
+kubectl port-forward -n cho-monitoring svc/loki 3100:3100 &
+export CHORISTER_LOKI_URL=http://localhost:3100
+chorister admin evidence collect --app myproduct --since 90d --output myproduct.tar.gz
+```
+
+writes one bundle for somebody who has no access to the cluster. `SUMMARY.md` says in words what is in it, and starts with what is wrong and what could not be checked. The other files hold what it is made from, as JSON: who can reach what, the network policies, promotions with who approved them, memberships, image scans, compliance checks and the audit log. `manifest.json` has the SHA-256 of every file, and says when, by whom and from which cluster the bundle was made. All times are UTC.
+
+- **It holds personal data**: who asked, who approved, who has access. The files can only be read by the user who made them. The audit log in the bundle is that of the whole cluster, also with the events of other applications, because its chain can't be checked otherwise.
+- `--since` is about the audit log. Everything else is as it is at that moment, not over the period.
+- What can't be read is named in the summary and the manifest, with the reason. The bundle is written all the same, but the command fails unless you add `--allow-partial`. A finding, such as an open path, is no failure of this command.
+- Secrets are never read, nor values from the environment of pods.
+- The command prints the digest of the manifest, which stands for the whole bundle. Give it to the auditor in another way than the bundle.
+
+You need the rights that `admin access` needs, and must be able to read chorister's own resources and ConfigMap `chorister-audit-head` in `cho-system`.
+
 ## Encryption
 
 chorister doesn't encrypt anything itself. For domains with `sensitivity: confidential` or `restricted` it checks that the platform does.

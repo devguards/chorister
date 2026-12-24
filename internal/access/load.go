@@ -103,6 +103,38 @@ func Load(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplic
 	return in, in.checkEnforcement(ctx, c, mine)
 }
 
+// Policies returns the policies that m is about, for whoever wants to check it: those in
+// the namespaces of the application, those for the whole cluster, and those elsewhere
+// that a row names.
+func (in *Input) Policies(m *Matrix) ([]unstructured.Unstructured, error) {
+	mine, _ := ownNamespaces(in)
+	named := map[string]bool{}
+	for i := range m.Rows {
+		for _, policy := range m.Rows[i].AllowedBy {
+			named[policy] = true
+		}
+	}
+	found := []unstructured.Unstructured{}
+	add := func(p *unstructured.Unstructured) {
+		if ns := p.GetNamespace(); ns == "" || mine[ns] != "" || named[p.GetKind()+" "+ns+"/"+p.GetName()] {
+			found = append(found, *p)
+		}
+	}
+	for i := range in.NetworkPolicies {
+		object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&in.NetworkPolicies[i])
+		if err != nil {
+			return nil, fmt.Errorf("copy NetworkPolicy %s/%s: %w", in.NetworkPolicies[i].Namespace, in.NetworkPolicies[i].Name, err)
+		}
+		p := &unstructured.Unstructured{Object: object}
+		p.SetGroupVersionKind(networkingv1.SchemeGroupVersion.WithKind(kindNetworkPolicy))
+		add(p)
+	}
+	for i := range in.CiliumPolicies {
+		add(&in.CiliumPolicies[i])
+	}
+	return found, nil
+}
+
 func ciliumKind(kind string) schema.GroupVersionKind {
 	return schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: kind}
 }

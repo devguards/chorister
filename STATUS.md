@@ -211,6 +211,11 @@ means:
   Cilium 1.18 for 21 hand-made policies. Not compared with traffic: hosts outside
   the cluster by name, the gateway, more than one node. The controller doesn't
   run it yet.
+- **Evidence bundle**: `admin evidence collect --app X` writes the access matrix,
+  policies, promotions, memberships, scans, compliance checks and the raw audit
+  log of a period, with checksums and a summary for people that starts with what
+  is wrong or couldn't be checked. Tried on a real cluster. It shows the state at
+  one moment; only the audit log covers the period.
 - **Audit**: events go to Loki synchronously, fail-closed once Loki has taken
   a first one; until then to stdout, delivered later (`--audit-sink=auto`).
   Events are chained by hash; `admin audit verify` finds changes, a missing

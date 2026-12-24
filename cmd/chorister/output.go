@@ -20,9 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/chorister-dev/chorister/internal/report"
 	"github.com/spf13/cobra"
@@ -155,24 +153,8 @@ func renderStatusSummary(w io.Writer, ss *report.StatusSummary) {
 	}
 }
 
-// safeText makes text safe to print on a terminal, within one line. Names, actors
-// and messages come from other people: a line break in one of them could add a row
-// to a table, and a terminal's control codes could erase or rewrite one. Whatever
-// isn't a visible character or a space is shown the way Go writes it, as in \x1b.
-func safeText(s string) string {
-	var b strings.Builder
-	for len(s) > 0 {
-		r, size := utf8.DecodeRuneInString(s)
-		if strconv.IsPrint(r) && (r != utf8.RuneError || size > 1) {
-			b.WriteString(s[:size])
-		} else {
-			quoted := strconv.Quote(s[:size])
-			b.WriteString(quoted[1 : len(quoted)-1])
-		}
-		s = s[size:]
-	}
-	return b.String()
-}
+// safeText is report.SafeText.
+func safeText(s string) string { return report.SafeText(s) }
 
 // safeError is safeText for an error. Our own messages may have several lines, so
 // the ones after the first are indented to tell them from output.

@@ -121,6 +121,16 @@ func (q *Querier) QueryAuditLog(ctx context.Context, lokiURL string, filters Aud
 // VerifyAuditLog checks that no audit event since the given time was changed,
 // removed or added in Loki. Zero means the whole log, from event 1.
 func (q *Querier) VerifyAuditLog(ctx context.Context, lokiURL string, since time.Duration) (*audit.ChainReport, error) {
+	excerpt, err := q.ReadAuditLog(ctx, lokiURL, since)
+	if err != nil {
+		return nil, err
+	}
+	return excerpt.Verify(), nil
+}
+
+// ReadAuditLog returns the lines of the audit log as they are, with what is needed
+// to check them. Zero means the whole log, from event 1.
+func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.Duration) (*audit.Excerpt, error) {
 	head, err := audit.ReadHead(ctx, q.client) // before and after the lines, see VerifyChain
 	if err != nil {
 		return nil, err
@@ -144,9 +154,9 @@ func (q *Querier) VerifyAuditLog(ctx context.Context, lokiURL string, since time
 	}
 	lines := make([]audit.Line, 0, len(found))
 	for _, line := range found {
-		lines = append(lines, audit.Line{Time: time.Unix(0, line.time), Text: line.text})
+		lines = append(lines, audit.Line{Time: time.Unix(0, line.time).UTC(), Text: line.text})
 	}
-	return audit.VerifyChain(lines, head, after, from, since == 0), nil
+	return &audit.Excerpt{From: from.UTC(), Whole: since == 0, Read: now.UTC(), Head: head, After: after, Lines: lines}, nil
 }
 
 // fetchAuditLines reads the lines filed in [start, end), newest first, up to

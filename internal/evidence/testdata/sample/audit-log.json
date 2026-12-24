@@ -1,0 +1,149 @@
+{
+  "from": "2026-09-25T12:56:21.169999227Z",
+  "whole": false,
+  "read": "2026-12-24T12:56:21.169999227Z",
+  "head": {
+    "chain": "2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1",
+    "seq": 20,
+    "hash": "a38e071be802941fb700784e05b794f97ec43ffd49f5712b809902ee3b1ffedc",
+    "time": "2026-12-24T12:55:30.577517979Z",
+    "checked": "2026-12-24T12:55:30.585080678Z",
+    "began": "2026-12-24T12:29:41.022493191Z",
+    "recentIDs": [
+      "cc7fe731f2f815664ae8863f460ca40b89c7ca5f857ec0b682f09a096e7a1b74",
+      "2f4414c46c40b5f66ccd2d31a2e77454afdb92b73fe5a110f468aaf2ebc7b17f",
+      "96d108f95c6e23ee62f9fa49dd3eb76ec15a0ea2bf92c3f56169f481a2f75898",
+      "512da6ebf041311f68e3bc819d687a4f70aeabe01c96c9ac340258ff19f18dc7",
+      "0bc2a32f0fdee9ecac3218bc589ac069d7f2516424c17cf3c83747d4cbfc935c",
+      "9a719532965eea5a7ce86a5263a16d6689d7a4e418931e56189504f7c219dfbd",
+      "ff8e07f34354f5f8b7ecd6604fdb4d824e505e7e932d1af7b464f0420d9c48c0",
+      "06eeade4ee5f0ccddc68994411961d79bcfa73be9d4dbc10aa1c8ff147b6a434",
+      "3e3238a8830191ca359e74f8bf359176291a2f3fb6595d16e99d5d1c1a5c7a14",
+      "d54f44160b2f578c99e1dd2f8aabd7330b74c5ad6d5071cfdb89404e51b2a22e",
+      "918d15970d19031642ac4532a7f34f99f010bbaa7bf9629b43dd95ab4cd0fa97",
+      "4ab16b0c151d1315fff288c344a648df8883a7e32a128bc82adcf51d263d2d1e",
+      "10133dfffe5dc95d0344b640b79904e5cf62a3e82a3cd6bfd523a2d94897e2f9",
+      "6b468760c22640a5e0d55b3fa8371bf862bb455c7fceb493424ebbf579572460",
+      "885d3d264c0b186cc4e719fe8924d6fc3f2879f6ccadeb8ff469ea96634f86d8",
+      "3aa06558316a5e299cd1a7283188175963382588a1644f31e044e6e8eca65577",
+      "6af7bf4f198512eaacdbf77a36f32e1ad5e77b2038a92d9d38d108190caede3e",
+      "c87ac8de4fd2542b6647ef40765bc4e6dac6942ff65ee8985eaf40d80d3ba1a4",
+      "930b4820b57314ed0c54e1994a53f2cec158c53112168cc3a5502bdd96ad081f",
+      "0b558b8e9b249105c64ab80ee7770c1923cf0f5df9bec9db6708576f6e17769d"
+    ],
+    "delivered": true
+  },
+  "after": {
+    "chain": "2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1",
+    "seq": 20,
+    "hash": "a38e071be802941fb700784e05b794f97ec43ffd49f5712b809902ee3b1ffedc",
+    "time": "2026-12-24T12:55:30.577517979Z",
+    "checked": "2026-12-24T12:55:30.585080678Z",
+    "began": "2026-12-24T12:29:41.022493191Z",
+    "recentIDs": [
+      "cc7fe731f2f815664ae8863f460ca40b89c7ca5f857ec0b682f09a096e7a1b74",
+      "2f4414c46c40b5f66ccd2d31a2e77454afdb92b73fe5a110f468aaf2ebc7b17f",
+      "96d108f95c6e23ee62f9fa49dd3eb76ec15a0ea2bf92c3f56169f481a2f75898",
+      "512da6ebf041311f68e3bc819d687a4f70aeabe01c96c9ac340258ff19f18dc7",
+      "0bc2a32f0fdee9ecac3218bc589ac069d7f2516424c17cf3c83747d4cbfc935c",
+      "9a719532965eea5a7ce86a5263a16d6689d7a4e418931e56189504f7c219dfbd",
+      "ff8e07f34354f5f8b7ecd6604fdb4d824e505e7e932d1af7b464f0420d9c48c0",
+      "06eeade4ee5f0ccddc68994411961d79bcfa73be9d4dbc10aa1c8ff147b6a434",
+      "3e3238a8830191ca359e74f8bf359176291a2f3fb6595d16e99d5d1c1a5c7a14",
+      "d54f44160b2f578c99e1dd2f8aabd7330b74c5ad6d5071cfdb89404e51b2a22e",
+      "918d15970d19031642ac4532a7f34f99f010bbaa7bf9629b43dd95ab4cd0fa97",
+      "4ab16b0c151d1315fff288c344a648df8883a7e32a128bc82adcf51d263d2d1e",
+      "10133dfffe5dc95d0344b640b79904e5cf62a3e82a3cd6bfd523a2d94897e2f9",
+      "6b468760c22640a5e0d55b3fa8371bf862bb455c7fceb493424ebbf579572460",
+      "885d3d264c0b186cc4e719fe8924d6fc3f2879f6ccadeb8ff469ea96634f86d8",
+      "3aa06558316a5e299cd1a7283188175963382588a1644f31e044e6e8eca65577",
+      "6af7bf4f198512eaacdbf77a36f32e1ad5e77b2038a92d9d38d108190caede3e",
+      "c87ac8de4fd2542b6647ef40765bc4e6dac6942ff65ee8985eaf40d80d3ba1a4",
+      "930b4820b57314ed0c54e1994a53f2cec158c53112168cc3a5502bdd96ad081f",
+      "0b558b8e9b249105c64ab80ee7770c1923cf0f5df9bec9db6708576f6e17769d"
+    ],
+    "delivered": true
+  },
+  "lines": [
+    {
+      "time": "2026-12-24T12:55:30.581114852Z",
+      "text": "{\"id\":\"0b558b8e9b249105c64ab80ee7770c1923cf0f5df9bec9db6708576f6e17769d\",\"timestamp\":\"2026-12-24T12:55:30.553044872Z\",\"actor\":\"unknown\",\"action\":\"UnpromotedComponentFound\",\"resource\":\"ChoApplication/store\",\"namespace\":\"cho-system\",\"application\":\"store\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"actorUnknown\":\"chorister sees the change but not who made it. The audit log of the Kubernetes API server says that, if it is turned on\",\"appliesTo\":\"store-payments\",\"component\":\"ChoCompute store-payments/api\",\"found\":\"{\\\"spec\\\":{\\\"application\\\":\\\"store\\\",\\\"command\\\":[\\\"httpd\\\",\\\"-f\\\",\\\"-p\\\",\\\"8080\\\"],\\\"domain\\\":\\\"payments\\\",\\\"env\\\":[{\\\"name\\\":\\\"DB_PASSWORD\\\",\\\"value\\\":\\\"hunter2-in-clear\\\"}],\\\"image\\\":\\\"busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662\\\",\\\"port\\\":8080,\\\"replicas\\\":1,\\\"runAsUser\\\":1000,\\\"variant\\\":\\\"long-running\\\"}}\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":20,\"prev\":\"594e3b6d95146e5ac80b2098cebd163eafccbc1a1184c00ab4d95c08e3413031\",\"hash\":\"a38e071be802941fb700784e05b794f97ec43ffd49f5712b809902ee3b1ffedc\"}"
+    },
+    {
+      "time": "2026-12-24T12:32:27.052762667Z",
+      "text": "{\"id\":\"930b4820b57314ed0c54e1994a53f2cec158c53112168cc3a5502bdd96ad081f\",\"timestamp\":\"2026-12-24T12:32:27.019088838Z\",\"actor\":\"system:chorister-controller\",\"action\":\"PromotionCompleted\",\"resource\":\"ChoPromotionRequest/store-payments-cwmzm\",\"namespace\":\"cho-system\",\"application\":\"store\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"contentHash\":\"e0831af73740e096ea9da45595b8c8be70f0629aec7503838864e81c17ae018e\",\"message\":\"The promoted resources run in production\",\"reason\":\"PromotionComplete\",\"resources\":\"ChoCompute/api busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662\",\"sandbox\":\"dana\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":19,\"prev\":\"e5c8f1da8f5ff6fe86e189664cc61e3482d8ecd56247a79f2e94bb1b8caabb1a\",\"hash\":\"594e3b6d95146e5ac80b2098cebd163eafccbc1a1184c00ab4d95c08e3413031\"}"
+    },
+    {
+      "time": "2026-12-24T12:32:14.843536797Z",
+      "text": "{\"id\":\"c87ac8de4fd2542b6647ef40765bc4e6dac6942ff65ee8985eaf40d80d3ba1a4\",\"timestamp\":\"2026-12-24T12:32:14.811998275Z\",\"actor\":\"kubernetes-admin\",\"action\":\"DomainIsolated\",\"resource\":\"ChoApplication/store\",\"namespace\":\"cho-system\",\"application\":\"store\",\"domain\":\"web\",\"result\":\"success\",\"details\":{\"editedAt\":\"2026-12-24T12:32:14Z\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":18,\"prev\":\"12f79b940cede5475f49f8a666ca6c9373d91de1cfbabe76d198790367cc14dc\",\"hash\":\"e5c8f1da8f5ff6fe86e189664cc61e3482d8ecd56247a79f2e94bb1b8caabb1a\"}"
+    },
+    {
+      "time": "2026-12-24T12:32:14.334753999Z",
+      "text": "{\"id\":\"6af7bf4f198512eaacdbf77a36f32e1ad5e77b2038a92d9d38d108190caede3e\",\"timestamp\":\"2026-12-24T12:32:14.284299563Z\",\"actor\":\"unknown\",\"action\":\"AdmissionRulesRestored\",\"resource\":\"ChoCluster/cluster\",\"result\":\"success\",\"details\":{\"actorUnknown\":\"chorister sees the change but not who made it. The audit log of the Kubernetes API server says that, if it is turned on\",\"previous.problems\":\"ValidatingAdmissionPolicyBinding chorister-network-policies is missing\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":17,\"prev\":\"bac27f7b2a357573486d239a230f51de131842418043ae0b1cba69db71bc6643\",\"hash\":\"12f79b940cede5475f49f8a666ca6c9373d91de1cfbabe76d198790367cc14dc\"}"
+    },
+    {
+      "time": "2026-12-24T12:32:09.161512129Z",
+      "text": "{\"id\":\"3aa06558316a5e299cd1a7283188175963382588a1644f31e044e6e8eca65577\",\"timestamp\":\"2026-12-24T12:32:08.999915885Z\",\"actor\":\"unknown\",\"action\":\"ForeignNetworkPolicyFound\",\"resource\":\"ChoApplication/store\",\"namespace\":\"cho-system\",\"application\":\"store\",\"domain\":\"auth\",\"result\":\"success\",\"details\":{\"actorUnknown\":\"chorister sees the change but not who made it. The audit log of the Kubernetes API server says that, if it is turned on\",\"appliesTo\":\"store-auth\",\"found\":\"{\\\"spec\\\":{\\\"ingress\\\":[{\\\"from\\\":[{\\\"namespaceSelector\\\":{\\\"matchLabels\\\":{\\\"kubernetes.io/metadata.name\\\":\\\"outside\\\"}}}]}],\\\"podSelector\\\":{},\\\"policyTypes\\\":[\\\"Ingress\\\"]}}\",\"policy\":\"NetworkPolicy store-auth/emergency\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":16,\"prev\":\"4ba2ff6a2394e88f911c972dc32476324ca54bb1352f9449ede123cbb95f8648\",\"hash\":\"bac27f7b2a357573486d239a230f51de131842418043ae0b1cba69db71bc6643\"}"
+    },
+    {
+      "time": "2026-12-24T12:32:02.803312899Z",
+      "text": "{\"id\":\"885d3d264c0b186cc4e719fe8924d6fc3f2879f6ccadeb8ff469ea96634f86d8\",\"timestamp\":\"2026-12-24T12:32:02.773504576Z\",\"actor\":\"unknown\",\"action\":\"AdmissionRulesMissing\",\"resource\":\"ChoCluster/cluster\",\"result\":\"success\",\"details\":{\"actorUnknown\":\"chorister sees the change but not who made it. The audit log of the Kubernetes API server says that, if it is turned on\",\"problems\":\"ValidatingAdmissionPolicyBinding chorister-network-policies is missing\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":15,\"prev\":\"3b31db01467c54f58591c15a183cfa6e0619f92e3dbd6eaa1221be7a89700fdf\",\"hash\":\"4ba2ff6a2394e88f911c972dc32476324ca54bb1352f9449ede123cbb95f8648\"}"
+    },
+    {
+      "time": "2026-12-24T12:30:46.267125739Z",
+      "text": "{\"id\":\"6b468760c22640a5e0d55b3fa8371bf862bb455c7fceb493424ebbf579572460\",\"timestamp\":\"2026-12-24T12:30:46.252662969Z\",\"actor\":\"system:chorister-controller\",\"action\":\"PromotionExecuting\",\"resource\":\"ChoPromotionRequest/store-payments-cwmzm\",\"namespace\":\"cho-system\",\"application\":\"store\",\"domain\":\"payments\",\"result\":\"started\",\"details\":{\"contentHash\":\"e0831af73740e096ea9da45595b8c8be70f0629aec7503838864e81c17ae018e\",\"message\":\"Copying sandbox resources to production namespace\",\"reason\":\"CopyingManifests\",\"resources\":\"ChoCompute/api busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662\",\"sandbox\":\"dana\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":14,\"prev\":\"edd575db249aab7eaed07ebc7630d3b3b2d599593b8607210848806346a1dd5f\",\"hash\":\"3b31db01467c54f58591c15a183cfa6e0619f92e3dbd6eaa1221be7a89700fdf\"}"
+    },
+    {
+      "time": "2026-12-24T12:30:46.23235692Z",
+      "text": "{\"id\":\"10133dfffe5dc95d0344b640b79904e5cf62a3e82a3cd6bfd523a2d94897e2f9\",\"timestamp\":\"2026-12-24T12:30:46.213889239Z\",\"actor\":\"system:chorister-controller\",\"action\":\"PromotionApproved\",\"resource\":\"ChoPromotionRequest/store-payments-cwmzm\",\"namespace\":\"cho-system\",\"application\":\"store\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"contentHash\":\"e0831af73740e096ea9da45595b8c8be70f0629aec7503838864e81c17ae018e\",\"message\":\"1 of 1 required approvals received\",\"reason\":\"ApprovalsComplete\",\"resources\":\"ChoCompute/api busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662\",\"sandbox\":\"dana\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":13,\"prev\":\"42e7f34cdaa917cd3809266341911117bfaf1b081357e47a7945248a3132c24a\",\"hash\":\"edd575db249aab7eaed07ebc7630d3b3b2d599593b8607210848806346a1dd5f\"}"
+    },
+    {
+      "time": "2026-12-24T12:30:37.675221884Z",
+      "text": "{\"id\":\"4ab16b0c151d1315fff288c344a648df8883a7e32a128bc82adcf51d263d2d1e\",\"timestamp\":\"2026-12-24T12:30:37.641899769Z\",\"actor\":\"olga@example.com\",\"action\":\"PromotionApprovalGiven\",\"resource\":\"ChoPromotionRequest/store-payments-cwmzm\",\"namespace\":\"cho-system\",\"application\":\"store\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"approvedAt\":\"2026-12-24T12:30:37Z\",\"contentHash\":\"e0831af73740e096ea9da45595b8c8be70f0629aec7503838864e81c17ae018e\",\"resources\":\"ChoCompute/api busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662\",\"role\":\"org-admin\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":12,\"prev\":\"ca12ba2899de9a8dd4df778c6ef82f3e2482106c52fd168b000d87e79afe3792\",\"hash\":\"42e7f34cdaa917cd3809266341911117bfaf1b081357e47a7945248a3132c24a\"}"
+    },
+    {
+      "time": "2026-12-24T12:30:36.143064534Z",
+      "text": "{\"id\":\"918d15970d19031642ac4532a7f34f99f010bbaa7bf9629b43dd95ab4cd0fa97\",\"timestamp\":\"2026-12-24T12:30:36.123824226Z\",\"actor\":\"dana@example.com\",\"action\":\"PromotionRequested\",\"resource\":\"ChoPromotionRequest/store-payments-cwmzm\",\"namespace\":\"cho-system\",\"application\":\"store\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"contentHash\":\"e0831af73740e096ea9da45595b8c8be70f0629aec7503838864e81c17ae018e\",\"requestedAt\":\"2026-12-24T12:30:35Z\",\"requestedBy\":\"dana@example.com\",\"resources\":\"ChoCompute/api busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662\",\"sandbox\":\"dana\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":11,\"prev\":\"eb0959e2de99ac3b8b426c719b6758c20cfd03c5a59664d7646d6d6134189d9f\",\"hash\":\"ca12ba2899de9a8dd4df778c6ef82f3e2482106c52fd168b000d87e79afe3792\"}"
+    },
+    {
+      "time": "2026-12-24T12:30:26.644859341Z",
+      "text": "{\"id\":\"d54f44160b2f578c99e1dd2f8aabd7330b74c5ad6d5071cfdb89404e51b2a22e\",\"timestamp\":\"2026-12-24T12:30:26.635067304Z\",\"actor\":\"kubernetes-admin\",\"action\":\"MembershipGranted\",\"resource\":\"ChoDomainMembership/store-payments-pfd9m\",\"namespace\":\"cho-system\",\"application\":\"store\",\"domain\":\"payments\",\"result\":\"started\",\"details\":{\"application\":\"store\",\"domain\":\"payments\",\"editedAt\":\"2026-12-24T12:30:26Z\",\"identity\":\"olga@example.com\",\"role\":\"org-admin\",\"source\":\"manual\",\"state\":\"Active\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":10,\"prev\":\"3c014734a8e20d98aa272019edfd4601182c0b7db1df977547bc5b59b4c479a6\",\"hash\":\"eb0959e2de99ac3b8b426c719b6758c20cfd03c5a59664d7646d6d6134189d9f\"}"
+    },
+    {
+      "time": "2026-12-24T12:30:26.496202177Z",
+      "text": "{\"id\":\"3e3238a8830191ca359e74f8bf359176291a2f3fb6595d16e99d5d1c1a5c7a14\",\"timestamp\":\"2026-12-24T12:30:26.475349319Z\",\"actor\":\"kubernetes-admin\",\"action\":\"ApplicationChanged\",\"resource\":\"ChoApplication/store\",\"namespace\":\"cho-system\",\"application\":\"store\",\"result\":\"success\",\"details\":{\"changed\":\"domains[auth], domains[payments]\",\"editedAt\":\"2026-12-24T12:30:26Z\",\"generation\":\"2\",\"previous.generation\":\"1\",\"spec\":\"{\\\"owners\\\":[\\\"platform-admin@example.com\\\"],\\\"policy\\\":{\\\"compliance\\\":\\\"standard\\\",\\\"promotion\\\":{\\\"requiredApprovers\\\":1,\\\"allowedRoles\\\":[\\\"org-admin\\\"]}},\\\"domains\\\":[{\\\"name\\\":\\\"payments\\\",\\\"sensitivity\\\":\\\"internal\\\",\\\"consumes\\\":[{\\\"domain\\\":\\\"auth\\\",\\\"services\\\":[\\\"api\\\"],\\\"port\\\":8080}]},{\\\"name\\\":\\\"auth\\\",\\\"sensitivity\\\":\\\"internal\\\",\\\"supplies\\\":{\\\"services\\\":[\\\"api\\\"],\\\"port\\\":8080}},{\\\"name\\\":\\\"web\\\",\\\"sensitivity\\\":\\\"internal\\\"}]}\",\"spec.domains[auth]\":\"{\\\"name\\\":\\\"auth\\\",\\\"sensitivity\\\":\\\"internal\\\",\\\"supplies\\\":{\\\"services\\\":[\\\"api\\\"],\\\"port\\\":8080}}\",\"spec.domains[payments]\":\"{\\\"name\\\":\\\"payments\\\",\\\"sensitivity\\\":\\\"internal\\\",\\\"consumes\\\":[{\\\"domain\\\":\\\"auth\\\",\\\"services\\\":[\\\"api\\\"],\\\"port\\\":8080}]}\",\"specHash\":\"62a619b6c40eaa9fba36e3566ae8e8fcfef7dbeeb6a124014aec88dc7b512f8f\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":9,\"prev\":\"497d2ce1d40a141cb430889b4d7d8dfe069b8c23d45ef56f9ef96f99993cfe7a\",\"hash\":\"3c014734a8e20d98aa272019edfd4601182c0b7db1df977547bc5b59b4c479a6\"}"
+    },
+    {
+      "time": "2026-12-24T12:30:26.253198259Z",
+      "text": "{\"id\":\"06eeade4ee5f0ccddc68994411961d79bcfa73be9d4dbc10aa1c8ff147b6a434\",\"timestamp\":\"2026-12-24T12:30:26.236336555Z\",\"actor\":\"kubernetes-admin\",\"action\":\"MembershipGranted\",\"resource\":\"ChoDomainMembership/store-payments-pqzqh\",\"namespace\":\"cho-system\",\"application\":\"store\",\"domain\":\"payments\",\"result\":\"started\",\"details\":{\"application\":\"store\",\"domain\":\"payments\",\"editedAt\":\"2026-12-24T12:30:26Z\",\"identity\":\"dana@example.com\",\"role\":\"developer\",\"source\":\"manual\",\"state\":\"Active\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":8,\"prev\":\"f13e8fb0252c4dc33d10cc7fe09dcd4b117d1fc71bb80fa23d61d196e474cb6b\",\"hash\":\"497d2ce1d40a141cb430889b4d7d8dfe069b8c23d45ef56f9ef96f99993cfe7a\"}"
+    },
+    {
+      "time": "2026-12-24T12:30:26.187447238Z",
+      "text": "{\"id\":\"ff8e07f34354f5f8b7ecd6604fdb4d824e505e7e932d1af7b464f0420d9c48c0\",\"timestamp\":\"2026-12-24T12:30:26.174670525Z\",\"actor\":\"kubernetes-admin\",\"action\":\"SandboxCreated\",\"resource\":\"ChoSandbox/store-payments-svfq6\",\"namespace\":\"cho-system\",\"application\":\"store\",\"domain\":\"payments\",\"result\":\"started\",\"details\":{\"application\":\"store\",\"domain\":\"payments\",\"editedAt\":\"2026-12-24T12:30:26Z\",\"name\":\"dana\",\"owner\":\"dana@example.com\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":7,\"prev\":\"f50c9041d6790577d6130c9b0c37fabf8011ae05f20c7538beeb2cfa9bef92e7\",\"hash\":\"f13e8fb0252c4dc33d10cc7fe09dcd4b117d1fc71bb80fa23d61d196e474cb6b\"}"
+    },
+    {
+      "time": "2026-12-24T12:30:10.473663174Z",
+      "text": "{\"id\":\"9a719532965eea5a7ce86a5263a16d6689d7a4e418931e56189504f7c219dfbd\",\"timestamp\":\"2026-12-24T12:30:10.462004075Z\",\"actor\":\"kubernetes-admin\",\"action\":\"ApplicationCreated\",\"resource\":\"ChoApplication/store\",\"namespace\":\"cho-system\",\"application\":\"store\",\"result\":\"success\",\"details\":{\"editedAt\":\"2026-12-24T12:30:10Z\",\"generation\":\"1\",\"spec\":\"{\\\"owners\\\":[\\\"platform-admin@example.com\\\"],\\\"policy\\\":{\\\"compliance\\\":\\\"standard\\\",\\\"promotion\\\":{\\\"requiredApprovers\\\":1,\\\"allowedRoles\\\":[\\\"org-admin\\\"]}},\\\"domains\\\":[{\\\"name\\\":\\\"payments\\\",\\\"sensitivity\\\":\\\"internal\\\"},{\\\"name\\\":\\\"auth\\\",\\\"sensitivity\\\":\\\"internal\\\"},{\\\"name\\\":\\\"web\\\",\\\"sensitivity\\\":\\\"internal\\\"}]}\",\"specHash\":\"faf3d856863ed0f56db4235ad611704d2df9abdfc4caf37b3983393e67342447\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":6,\"prev\":\"6e6d02f38004558cf5144deb594377aa38491ea5612c317969dd94fd9c6e92a1\",\"hash\":\"f50c9041d6790577d6130c9b0c37fabf8011ae05f20c7538beeb2cfa9bef92e7\"}"
+    },
+    {
+      "time": "2026-12-24T12:30:10.473663173Z",
+      "text": "{\"id\":\"0bc2a32f0fdee9ecac3218bc589ac069d7f2516424c17cf3c83747d4cbfc935c\",\"timestamp\":\"2026-12-24T12:30:04.390949608Z\",\"actor\":\"unknown\",\"action\":\"AdmissionRulesRestored\",\"resource\":\"ChoCluster/cluster\",\"result\":\"success\",\"details\":{\"actorUnknown\":\"chorister sees the change but not who made it. The audit log of the Kubernetes API server says that, if it is turned on\",\"previous.problems\":\"ValidatingAdmissionPolicy chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicy chorister-role-bindings is missing; ValidatingAdmissionPolicyBinding chorister-role-bindings is missing; ValidatingAdmissionPolicyBinding chorister-components is missing\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":5,\"prev\":\"39149b816ed7cee3afef6df7333df4c0c5b50df97b45f7ac7e7efc09deaf8410\",\"hash\":\"6e6d02f38004558cf5144deb594377aa38491ea5612c317969dd94fd9c6e92a1\"}"
+    },
+    {
+      "time": "2026-12-24T12:30:10.473663172Z",
+      "text": "{\"id\":\"512da6ebf041311f68e3bc819d687a4f70aeabe01c96c9ac340258ff19f18dc7\",\"timestamp\":\"2026-12-24T12:30:04.234116377Z\",\"actor\":\"unknown\",\"action\":\"AdmissionRulesMissing\",\"resource\":\"ChoCluster/cluster\",\"result\":\"success\",\"details\":{\"actorUnknown\":\"chorister sees the change but not who made it. The audit log of the Kubernetes API server says that, if it is turned on\",\"previous.problems\":\"ValidatingAdmissionPolicy chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicy chorister-role-bindings is missing; ValidatingAdmissionPolicyBinding chorister-role-bindings is missing; ValidatingAdmissionPolicy chorister-components is missing; ValidatingAdmissionPolicyBinding chorister-components is missing\",\"problems\":\"ValidatingAdmissionPolicy chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicy chorister-role-bindings is missing; ValidatingAdmissionPolicyBinding chorister-role-bindings is missing; ValidatingAdmissionPolicyBinding chorister-components is missing\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":4,\"prev\":\"3c37e37e8ba42065dbae79c061720d3d8e3eddfb9644e4da49dddd872b14dcbc\",\"hash\":\"39149b816ed7cee3afef6df7333df4c0c5b50df97b45f7ac7e7efc09deaf8410\"}"
+    },
+    {
+      "time": "2026-12-24T12:30:10.473663171Z",
+      "text": "{\"id\":\"96d108f95c6e23ee62f9fa49dd3eb76ec15a0ea2bf92c3f56169f481a2f75898\",\"timestamp\":\"2026-12-24T12:29:41.272055535Z\",\"actor\":\"system:chorister-controller\",\"action\":\"ClusterChanged\",\"resource\":\"ChoCluster/cluster\",\"result\":\"success\",\"details\":{\"changed\":\"sizingTemplates\",\"editedAt\":\"2026-12-24T12:29:41Z\",\"generation\":\"2\",\"previous.generation\":\"1\",\"spec\":\"{\\\"sizingTemplates\\\":{\\\"cache\\\":{\\\"templates\\\":{\\\"large\\\":{\\\"cpu\\\":\\\"1\\\",\\\"memory\\\":\\\"2Gi\\\",\\\"storage\\\":\\\"0\\\"},\\\"medium\\\":{\\\"cpu\\\":\\\"250m\\\",\\\"memory\\\":\\\"512Mi\\\",\\\"storage\\\":\\\"0\\\"},\\\"small\\\":{\\\"cpu\\\":\\\"100m\\\",\\\"memory\\\":\\\"128Mi\\\",\\\"storage\\\":\\\"0\\\"}}},\\\"compute\\\":{\\\"templates\\\":{\\\"large\\\":{\\\"cpu\\\":\\\"2\\\",\\\"memory\\\":\\\"2Gi\\\",\\\"storage\\\":\\\"0\\\"},\\\"medium\\\":{\\\"cpu\\\":\\\"500m\\\",\\\"memory\\\":\\\"512Mi\\\",\\\"storage\\\":\\\"0\\\"},\\\"small\\\":{\\\"cpu\\\":\\\"100m\\\",\\\"memory\\\":\\\"128Mi\\\",\\\"storage\\\":\\\"0\\\"}}},\\\"database\\\":{\\\"templates\\\":{\\\"large\\\":{\\\"cpu\\\":\\\"4\\\",\\\"memory\\\":\\\"8Gi\\\",\\\"storage\\\":\\\"200Gi\\\"},\\\"medium\\\":{\\\"cpu\\\":\\\"1\\\",\\\"memory\\\":\\\"2Gi\\\",\\\"storage\\\":\\\"50Gi\\\"},\\\"small\\\":{\\\"cpu\\\":\\\"250m\\\",\\\"memory\\\":\\\"512Mi\\\",\\\"storage\\\":\\\"10Gi\\\"}}},\\\"queue\\\":{\\\"templates\\\":{\\\"large\\\":{\\\"cpu\\\":\\\"2\\\",\\\"memory\\\":\\\"4Gi\\\",\\\"storage\\\":\\\"100Gi\\\"},\\\"medium\\\":{\\\"cpu\\\":\\\"500m\\\",\\\"memory\\\":\\\"1Gi\\\",\\\"storage\\\":\\\"20Gi\\\"},\\\"small\\\":{\\\"cpu\\\":\\\"100m\\\",\\\"memory\\\":\\\"256Mi\\\",\\\"storage\\\":\\\"5Gi\\\"}}}},\\\"observability\\\":{\\\"monitoringNamespace\\\":\\\"cho-monitoring\\\",\\\"retention\\\":{\\\"metrics\\\":\\\"7d\\\",\\\"logs\\\":\\\"90d\\\",\\\"traces\\\":\\\"7d\\\"}}}\",\"spec.sizingTemplates\":\"{\\\"cache\\\":{\\\"templates\\\":{\\\"large\\\":{\\\"cpu\\\":\\\"1\\\",\\\"memory\\\":\\\"2Gi\\\",\\\"storage\\\":\\\"0\\\"},\\\"medium\\\":{\\\"cpu\\\":\\\"250m\\\",\\\"memory\\\":\\\"512Mi\\\",\\\"storage\\\":\\\"0\\\"},\\\"small\\\":{\\\"cpu\\\":\\\"100m\\\",\\\"memory\\\":\\\"128Mi\\\",\\\"storage\\\":\\\"0\\\"}}},\\\"compute\\\":{\\\"templates\\\":{\\\"large\\\":{\\\"cpu\\\":\\\"2\\\",\\\"memory\\\":\\\"2Gi\\\",\\\"storage\\\":\\\"0\\\"},\\\"medium\\\":{\\\"cpu\\\":\\\"500m\\\",\\\"memory\\\":\\\"512Mi\\\",\\\"storage\\\":\\\"0\\\"},\\\"small\\\":{\\\"cpu\\\":\\\"100m\\\",\\\"memory\\\":\\\"128Mi\\\",\\\"storage\\\":\\\"0\\\"}}},\\\"database\\\":{\\\"templates\\\":{\\\"large\\\":{\\\"cpu\\\":\\\"4\\\",\\\"memory\\\":\\\"8Gi\\\",\\\"storage\\\":\\\"200Gi\\\"},\\\"medium\\\":{\\\"cpu\\\":\\\"1\\\",\\\"memory\\\":\\\"2Gi\\\",\\\"storage\\\":\\\"50Gi\\\"},\\\"small\\\":{\\\"cpu\\\":\\\"250m\\\",\\\"memory\\\":\\\"512Mi\\\",\\\"storage\\\":\\\"10Gi\\\"}}},\\\"queue\\\":{\\\"templates\\\":{\\\"large\\\":{\\\"cpu\\\":\\\"2\\\",\\\"memory\\\":\\\"4Gi\\\",\\\"storage\\\":\\\"100Gi\\\"},\\\"medium\\\":{\\\"cpu\\\":\\\"500m\\\",\\\"memory\\\":\\\"1Gi\\\",\\\"storage\\\":\\\"20Gi\\\"},\\\"small\\\":{\\\"cpu\\\":\\\"100m\\\",\\\"memory\\\":\\\"256Mi\\\",\\\"storage\\\":\\\"5Gi\\\"}}}}\",\"specHash\":\"8d14db8b1b6b64238e83fcd509e5033b446fc15824a941a78879566b730b3b08\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":3,\"prev\":\"d593efc7dd5bc2ca89c44e62b36895a394d78ddaaa8d651d44fbef407b884a70\",\"hash\":\"3c37e37e8ba42065dbae79c061720d3d8e3eddfb9644e4da49dddd872b14dcbc\"}"
+    },
+    {
+      "time": "2026-12-24T12:30:10.47366317Z",
+      "text": "{\"id\":\"2f4414c46c40b5f66ccd2d31a2e77454afdb92b73fe5a110f468aaf2ebc7b17f\",\"timestamp\":\"2026-12-24T12:29:41.0406628Z\",\"actor\":\"unknown\",\"action\":\"AdmissionRulesMissing\",\"resource\":\"ChoCluster/cluster\",\"result\":\"success\",\"details\":{\"actorUnknown\":\"chorister sees the change but not who made it. The audit log of the Kubernetes API server says that, if it is turned on\",\"problems\":\"ValidatingAdmissionPolicy chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicy chorister-role-bindings is missing; ValidatingAdmissionPolicyBinding chorister-role-bindings is missing; ValidatingAdmissionPolicy chorister-components is missing; ValidatingAdmissionPolicyBinding chorister-components is missing\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":2,\"prev\":\"28ff6de84a0faa1ddc6b44da0a56c7c38e74b0b94fca52555795f93a69e898d9\",\"hash\":\"d593efc7dd5bc2ca89c44e62b36895a394d78ddaaa8d651d44fbef407b884a70\"}"
+    },
+    {
+      "time": "2026-12-24T12:30:10.473663169Z",
+      "text": "{\"id\":\"cc7fe731f2f815664ae8863f460ca40b89c7ca5f857ec0b682f09a096e7a1b74\",\"timestamp\":\"2026-12-24T12:29:41.015439419Z\",\"actor\":\"kubernetes-admin\",\"action\":\"ClusterCreated\",\"resource\":\"ChoCluster/cluster\",\"result\":\"success\",\"details\":{\"editedAt\":\"2026-12-24T12:29:41Z\",\"generation\":\"1\",\"spec\":\"{\\\"observability\\\":{\\\"monitoringNamespace\\\":\\\"cho-monitoring\\\",\\\"retention\\\":{\\\"metrics\\\":\\\"7d\\\",\\\"logs\\\":\\\"90d\\\",\\\"traces\\\":\\\"7d\\\"}}}\",\"specHash\":\"245238c98b376b09fdccc78521117d4408bbc18f65c1ef71ad7c86069a4fd14c\"},\"chain\":\"2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1\",\"seq\":1,\"prev\":\"\",\"hash\":\"28ff6de84a0faa1ddc6b44da0a56c7c38e74b0b94fca52555795f93a69e898d9\"}"
+    }
+  ]
+}

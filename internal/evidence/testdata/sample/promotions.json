@@ -1,0 +1,120 @@
+[
+  {
+    "kind": "ChoPromotionRequest",
+    "apiVersion": "chorister.dev/v1alpha1",
+    "metadata": {
+      "name": "store-payments-cwmzm",
+      "generateName": "store-payments-",
+      "namespace": "cho-system",
+      "uid": "599d7ab6-5cf9-43be-b999-226a8f7cc26f",
+      "generation": 1,
+      "creationTimestamp": "2026-12-24T12:30:35Z",
+      "annotations": {
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"dana@example.com\",\"what\":\"spec\",\"at\":\"2026-12-24T12:30:35Z\",\"generation\":1,\"count\":1}]"
+      },
+      "finalizers": [
+        "chorister.dev/promotion-audit"
+      ]
+    },
+    "spec": {
+      "application": "store",
+      "domain": "payments",
+      "sandbox": "dana",
+      "requestedBy": "dana@example.com"
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "ImagesResolved",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-24T12:30:36Z",
+          "reason": "DigestsFound",
+          "message": "Images are requested by digest (1), so a tag that moves later changes nothing"
+        },
+        {
+          "type": "Pending",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-24T12:30:36Z",
+          "reason": "AwaitingApproval",
+          "message": "Promotion request is awaiting required approvals"
+        },
+        {
+          "type": "SecurityScanReady",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-24T12:30:46Z",
+          "reason": "ScanCompleted",
+          "message": "Scanned 1 images with trivy: nothing critical"
+        },
+        {
+          "type": "Approved",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-24T12:30:46Z",
+          "reason": "ApprovalsComplete",
+          "message": "1 of 1 required approvals received"
+        },
+        {
+          "type": "Executing",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-24T12:30:46Z",
+          "reason": "CopyingManifests",
+          "message": "Copying sandbox resources to production namespace"
+        },
+        {
+          "type": "Copied",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-24T12:30:46Z",
+          "reason": "ResourcesCopied",
+          "message": "Resources copied to production namespace store-payments"
+        },
+        {
+          "type": "RolledOut",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-24T12:32:27Z",
+          "reason": "Running",
+          "message": "The promoted resources run in production"
+        },
+        {
+          "type": "Completed",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-24T12:32:27Z",
+          "reason": "PromotionComplete",
+          "message": "The promoted resources run in production"
+        }
+      ],
+      "audited": {
+        "revision": 5,
+        "generation": 1,
+        "facts": [
+          "requested",
+          "approval=olga@example.com"
+        ]
+      },
+      "phase": "Completed",
+      "content": {
+        "hash": "e0831af73740e096ea9da45595b8c8be70f0629aec7503838864e81c17ae018e",
+        "resources": [
+          {
+            "kind": "ChoCompute",
+            "name": "api",
+            "image": "busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+          }
+        ]
+      },
+      "approvals": [
+        {
+          "approver": "olga@example.com",
+          "role": "org-admin",
+          "approvedAt": "2026-12-24T12:30:37Z"
+        }
+      ]
+    }
+  }
+]

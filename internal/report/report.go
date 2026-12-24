@@ -19,8 +19,10 @@ package report
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -100,4 +102,23 @@ func ConditionsFromMeta(conditions []metav1.Condition) []ConditionSummary {
 		}
 	}
 	return result
+}
+
+// SafeText makes text safe to print on a terminal, within one line. Names, actors
+// and messages come from other people: a line break in one of them could add a row
+// to a table, and a terminal's control codes could erase or rewrite one. Whatever
+// isn't a visible character or a space is shown the way Go writes it, as in \x1b.
+func SafeText(s string) string {
+	var b strings.Builder
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		if strconv.IsPrint(r) && (r != utf8.RuneError || size > 1) {
+			b.WriteString(s[:size])
+		} else {
+			quoted := strconv.Quote(s[:size])
+			b.WriteString(quoted[1 : len(quoted)-1])
+		}
+		s = s[size:]
+	}
+	return b.String()
 }

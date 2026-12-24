@@ -35,8 +35,6 @@ Nothing left here.
 - [ ] **Nobody is told when access differs from what is declared.** `chorister admin access` compares them when somebody
       runs it. The controller should do it too: a summary in the app's status (counts, first differences, time) and an
       audit event when it changes.
-- [ ] **`chorister admin evidence collect`.** One command that writes a dated bundle: access matrix, policies,
-      promotions with approvers, memberships, scans, compliance checks and audit events, each with a checksum.
 - [ ] **`chorister admin evidence verify`.** Checks a bundle offline, so an auditor needn't trust who sent it.
 
 ## 5. Before the first production cluster

@@ -1,0 +1,255 @@
+{
+  "application": {
+    "metadata": {
+      "name": "store",
+      "namespace": "cho-system",
+      "uid": "cb2f5044-4c4b-4402-8d3d-9b305eb517ed",
+      "generation": 2,
+      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "annotations": {
+        "chorister.dev/isolate-web": "true",
+        "chorister.dev/scan-request-auth": "2026-12-24T12:32:15.057379294Z",
+        "chorister.dev/scan-request-payments": "2026-12-24T12:32:15.057379294Z",
+        "chorister.dev/scan-request-web": "2026-12-24T12:32:15.057379294Z"
+      },
+      "finalizers": [
+        "chorister.dev/application-cleanup"
+      ]
+    },
+    "spec": {
+      "owners": [
+        "platform-admin@example.com"
+      ],
+      "policy": {
+        "compliance": "standard",
+        "promotion": {
+          "requiredApprovers": 1,
+          "allowedRoles": [
+            "org-admin"
+          ]
+        }
+      },
+      "domains": [
+        {
+          "name": "payments",
+          "sensitivity": "internal",
+          "consumes": [
+            {
+              "domain": "auth",
+              "services": [
+                "api"
+              ],
+              "port": 8080
+            }
+          ]
+        },
+        {
+          "name": "auth",
+          "sensitivity": "internal",
+          "supplies": {
+            "services": [
+              "api"
+            ],
+            "port": 8080
+          }
+        },
+        {
+          "name": "web",
+          "sensitivity": "internal"
+        }
+      ]
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "DomainHealthy-payments",
+          "status": "True",
+          "observedGeneration": 2,
+          "lastTransitionTime": "2026-12-24T12:55:30Z",
+          "reason": "Healthy",
+          "message": "Domain payments is healthy"
+        },
+        {
+          "type": "DomainHealthy-auth",
+          "status": "Unknown",
+          "observedGeneration": 2,
+          "lastTransitionTime": "2026-12-24T12:30:10Z",
+          "reason": "NoPods",
+          "message": "Domain auth runs no pods"
+        },
+        {
+          "type": "DomainHealthy-web",
+          "status": "Unknown",
+          "observedGeneration": 2,
+          "lastTransitionTime": "2026-12-24T12:30:10Z",
+          "reason": "NoPods",
+          "message": "Domain web runs no pods"
+        },
+        {
+          "type": "Valid",
+          "status": "True",
+          "observedGeneration": 2,
+          "lastTransitionTime": "2026-12-24T12:30:10Z",
+          "reason": "Valid",
+          "message": "All consumes/supplies declarations are valid"
+        },
+        {
+          "type": "Ready",
+          "status": "True",
+          "observedGeneration": 2,
+          "lastTransitionTime": "2026-12-24T12:30:10Z",
+          "reason": "Reconciled",
+          "message": "All domain namespaces reconciled"
+        },
+        {
+          "type": "AuditReady",
+          "status": "True",
+          "lastTransitionTime": "2026-12-24T12:30:10Z",
+          "reason": "Loki",
+          "message": "Loki takes audit events. This is checked every 1m0s while the controller runs"
+        },
+        {
+          "type": "NetworkIsolated",
+          "status": "False",
+          "observedGeneration": 2,
+          "lastTransitionTime": "2026-12-24T12:32:08Z",
+          "reason": "ForeignPolicies",
+          "message": "chorister didn't write these policies, which can open paths that nobody declared. Delete them, or declare the path: NetworkPolicy store-auth/emergency"
+        },
+        {
+          "type": "VulnerabilityScanningReady",
+          "status": "True",
+          "observedGeneration": 2,
+          "lastTransitionTime": "2026-12-24T12:31:36Z",
+          "reason": "ScanCompleted",
+          "message": "Scanned 1 images with trivy, and again every day; nothing to scan, because there is no ChoCompute: store-auth, store-web"
+        },
+        {
+          "type": "NoCriticalVulnerabilities",
+          "status": "True",
+          "observedGeneration": 2,
+          "lastTransitionTime": "2026-12-24T12:31:36Z",
+          "reason": "NoneFound",
+          "message": "The last scans found nothing critical in the images that run"
+        },
+        {
+          "type": "OnlyPromoted",
+          "status": "False",
+          "observedGeneration": 2,
+          "lastTransitionTime": "2026-12-24T12:55:30Z",
+          "reason": "NotPromoted",
+          "message": "No promotion on record put these components into production like this. The next one replaces or removes them, or archives them if they hold data: ChoCompute store-payments/api"
+        }
+      ],
+      "audited": {
+        "revision": 5,
+        "generation": 2,
+        "edits": 3,
+        "facts": [
+          "web"
+        ],
+        "specParts": {
+          "domains[auth]": "96396542d181feb0c696e343bdba20bf575e1403babf70c53f220d722a74d8dc",
+          "domains[payments]": "34e120545a81b17b7c08f514ec1d5318f61455cd2c124aaeb0681ff2da7a71ac",
+          "domains[web]": "5e70fdc2fc4d0bdc7a4b172ad9b44227fa13a2e840f37110ce86fe9a1523488d",
+          "owners": "4eb12f5c2d18f50fa994fbee0892c906532cf554c37f216b40cd9fb62dadaf07",
+          "policy": "4ad63b93e9fad45e870bf4dea3a54cdec120b5fcf7506c6cebb21cc141627d3e"
+        }
+      },
+      "rules": {
+        "written": {
+          "CiliumNetworkPolicy/store-auth/allow-dns": "f699098155839448/a048c9dcbc6cb781",
+          "CiliumNetworkPolicy/store-payments/allow-dns": "7c7ec093168e1411/636593bd3fdc76dc",
+          "CiliumNetworkPolicy/store-web/isolated": "26401729e4a51cb5/584e78d3820b5c95",
+          "NetworkPolicy/store-auth/allow-ingress-from-payments-8080": "ccc00b04c2a8873e/32771ecf73ca7fc7",
+          "NetworkPolicy/store-auth/allow-same-namespace": "2784420d8ad88163/ab39e5fdbb763ec0",
+          "NetworkPolicy/store-auth/default-deny": "59fa72752dd464e4/13f9a492eaccc42e",
+          "NetworkPolicy/store-payments/allow-egress-to-auth-8080": "3f74fa5985ced991/3872a8a831091b69",
+          "NetworkPolicy/store-payments/allow-same-namespace": "0262c19f0104d031/748748d072469ef7",
+          "NetworkPolicy/store-payments/default-deny": "844cdf0df583ab9a/d7ec614b8e05964e",
+          "NetworkPolicy/store-web/allow-same-namespace": "8de552a889aca020/ef7e3a06b5b52b58",
+          "NetworkPolicy/store-web/default-deny": "3a0d6bacc7f2d02a/8465fcecf68e2cc4"
+        },
+        "foreign": {
+          "ChoCompute/store-payments/api": "56036804c3d77bdf",
+          "NetworkPolicy/store-auth/emergency": "7a7da2cd55c14eb6"
+        }
+      },
+      "phase": "Active",
+      "domainNamespaces": {
+        "auth": "store-auth",
+        "payments": "store-payments",
+        "web": "store-web"
+      }
+    }
+  },
+  "sandboxes": [
+    {
+      "kind": "ChoSandbox",
+      "apiVersion": "chorister.dev/v1alpha1",
+      "metadata": {
+        "name": "store-payments-svfq6",
+        "generateName": "store-payments-",
+        "namespace": "cho-system",
+        "uid": "163b648d-5712-4da5-b2c5-60f271e81420",
+        "generation": 1,
+        "creationTimestamp": "2026-12-24T12:30:26Z",
+        "annotations": {
+          "chorister.dev/edits": "[{\"seq\":1,\"user\":\"kubernetes-admin\",\"what\":\"spec\",\"at\":\"2026-12-24T12:30:26Z\",\"generation\":1,\"count\":1}]"
+        },
+        "finalizers": [
+          "chorister.dev/sandbox-cleanup"
+        ]
+      },
+      "spec": {
+        "application": "store",
+        "domain": "payments",
+        "name": "dana",
+        "owner": "dana@example.com"
+      },
+      "status": {
+        "conditions": [
+          {
+            "type": "NetworkIsolated",
+            "status": "True",
+            "observedGeneration": 1,
+            "lastTransitionTime": "2026-12-24T12:30:26Z",
+            "reason": "OnlyDeclared",
+            "message": "chorister wrote every network policy that applies here"
+          },
+          {
+            "type": "Ready",
+            "status": "True",
+            "observedGeneration": 1,
+            "lastTransitionTime": "2026-12-24T12:30:26Z",
+            "reason": "NamespaceReady",
+            "message": "Sandbox namespace store-payments-sandbox-dana is ready"
+          }
+        ],
+        "audited": {
+          "revision": 1,
+          "generation": 1,
+          "edits": 1,
+          "facts": [
+            "name=dana",
+            "owner=dana@example.com",
+            "application=store",
+            "domain=payments"
+          ]
+        },
+        "rules": {
+          "written": {
+            "CiliumNetworkPolicy/store-payments-sandbox-dana/allow-dns": "53ae00bbac4bc208/2bd5e1478acebc2a",
+            "NetworkPolicy/store-payments-sandbox-dana/allow-same-namespace": "028463af729b0c65/d9514af96b1cf30c",
+            "NetworkPolicy/store-payments-sandbox-dana/default-deny": "9fe7f34fdc698e2c/07981a8fe8743f89"
+          }
+        },
+        "phase": "Active",
+        "namespace": "store-payments-sandbox-dana",
+        "lastApplyTime": "2026-12-24T12:30:26Z",
+        "estimatedMonthlyCost": "0.00"
+      }
+    }
+  ],
+  "networks": []
+}

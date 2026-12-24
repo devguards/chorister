@@ -1,0 +1,196 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package evidence
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"slices"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/access"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/query"
+	"github.com/chorister-dev/chorister/internal/report"
+)
+
+// Request says what to collect.
+type Request struct {
+	App *choristerv1alpha1.ChoApplication
+	// Collector is who asks, as the cluster knows them.
+	Collector string
+	Tool      string
+	Now       time.Time
+	// AuditLog reads the log of the period.
+	AuditLog func(context.Context) (*audit.Excerpt, error)
+	Since    time.Duration
+}
+
+// Collect reads the cluster. A source that fails is named in the manifest, and the rest
+// is collected all the same.
+func Collect(ctx context.Context, c client.Client, r Request) (*Bundle, error) {
+	system := &corev1.Namespace{}
+	if err := c.Get(ctx, client.ObjectKey{Name: "kube-system"}, system); err != nil {
+		return nil, fmt.Errorf("find out which cluster this is: %w", err)
+	}
+	now := r.Now.UTC()
+	b := &Bundle{Files: map[string][]byte{}, Manifest: &Manifest{
+		Format: format, Application: r.App.Name, CollectedAt: now, CollectedBy: r.Collector,
+		Cluster: string(system.UID), Tool: r.Tool, Period: Period{From: now.Add(-r.Since), To: now},
+		Missing: []Missing{}, Files: []File{},
+	}}
+	add := func(name string, v any, err error) {
+		var data []byte
+		if err == nil {
+			data, err = encode(v)
+		}
+		if err != nil {
+			b.Manifest.Missing = append(b.Manifest.Missing, Missing{name, err.Error()})
+			return
+		}
+		b.Files[name] = data
+	}
+
+	application, err := collectDeclared(ctx, c, r.App)
+	add(applicationFile, application, err)
+
+	var matrix *access.Matrix
+	var policies []unstructured.Unstructured
+	in, err := access.Load(ctx, c, r.App)
+	if err == nil {
+		matrix = access.Compare(in)
+		policies, err = in.Policies(matrix)
+		for i := range policies {
+			clean(&policies[i])
+		}
+		byName(policies, func(p *unstructured.Unstructured) client.Object { return p })
+	}
+	add(accessFile, matrix, err)
+	add(policiesFile, policies, err)
+
+	promotions := &choristerv1alpha1.ChoPromotionRequestList{}
+	err = c.List(ctx, promotions, client.InNamespace(r.App.Namespace))
+	add(promotionsFile, own(promotions.Items, r.App.Name, func(p *choristerv1alpha1.ChoPromotionRequest) (client.Object, string) {
+		return p, p.Spec.Application
+	}), err)
+	memberships := &choristerv1alpha1.ChoDomainMembershipList{}
+	err = c.List(ctx, memberships)
+	add(membershipsFile, own(memberships.Items, r.App.Name, func(m *choristerv1alpha1.ChoDomainMembership) (client.Object, string) {
+		return m, m.Spec.Application
+	}), err)
+	scans := &choristerv1alpha1.ChoVulnerabilityReportList{}
+	err = c.List(ctx, scans, client.InNamespace(r.App.Namespace))
+	add(scansFile, own(scans.Items, r.App.Name, func(s *choristerv1alpha1.ChoVulnerabilityReport) (client.Object, string) {
+		return s, s.Spec.Application
+	}), err)
+
+	compliance, err := report.ComplianceReport(ctx, query.NewQuerier(c), r.App)
+	add(complianceFile, compliance, err)
+
+	// Last, so that it has what happened while the rest was read.
+	log, err := r.AuditLog(ctx)
+	if err == nil {
+		b.Manifest.Period = Period{From: log.From, To: log.Read}
+	}
+	add(auditLogFile, log, err)
+
+	return b, b.close()
+}
+
+// close writes the summary and the manifest.
+func (b *Bundle) close() error {
+	summary, err := render(b.Manifest, b.Files)
+	if err != nil {
+		return err
+	}
+	b.Files[SummaryFile] = summary
+	b.Manifest.Files = append(b.Manifest.Files, b.entry(SummaryFile, "What the other files say, in words. Start here"))
+	for _, s := range sources {
+		if b.Files[s.name] != nil {
+			b.Manifest.Files = append(b.Manifest.Files, b.entry(s.name, s.about))
+		}
+	}
+	b.Files[ManifestFile], err = encode(b.Manifest)
+	return err
+}
+
+func (b *Bundle) entry(name, about string) File {
+	return File{Name: name, SHA256: checksum(b.Files[name]), Size: len(b.Files[name]), About: about}
+}
+
+func collectDeclared(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) (*declared, error) {
+	sandboxes := &choristerv1alpha1.ChoSandboxList{}
+	if err := c.List(ctx, sandboxes, client.InNamespace(app.Namespace)); err != nil {
+		return nil, fmt.Errorf("read the sandboxes: %w", err)
+	}
+	networks := &choristerv1alpha1.ChoNetworkList{}
+	if err := c.List(ctx, networks); err != nil {
+		return nil, fmt.Errorf("read the ChoNetworks: %w", err)
+	}
+	app = app.DeepCopy()
+	clean(app)
+	return &declared{
+		Application: *app,
+		Sandboxes: own(sandboxes.Items, app.Name, func(s *choristerv1alpha1.ChoSandbox) (client.Object, string) {
+			return s, s.Spec.Application
+		}),
+		Networks: own(networks.Items, app.Name, func(n *choristerv1alpha1.ChoNetwork) (client.Object, string) {
+			return n, n.Spec.Application
+		}),
+	}, nil
+}
+
+// own returns the items of one application, always in the same order.
+func own[T any](items []T, app string, of func(*T) (client.Object, string)) []T {
+	mine := []T{}
+	for i := range items {
+		object, application := of(&items[i])
+		if application == app {
+			clean(object)
+			mine = append(mine, items[i])
+		}
+	}
+	byName(mine, func(item *T) client.Object { object, _ := of(item); return object })
+	return mine
+}
+
+func byName[T any](items []T, of func(*T) client.Object) {
+	slices.SortFunc(items, func(a, b T) int {
+		x, y := of(&a), of(&b)
+		return cmp.Or(cmp.Compare(x.GetNamespace(), y.GetNamespace()), cmp.Compare(kindOf(x), kindOf(y)), cmp.Compare(x.GetName(), y.GetName()))
+	})
+}
+
+func kindOf(o runtime.Object) string { return o.GetObjectKind().GroupVersionKind().Kind }
+
+// clean removes bookkeeping. The copy that kubectl keeps in an annotation can hold text
+// that was taken out of the object since.
+func clean(o client.Object) {
+	o.SetManagedFields(nil)
+	o.SetResourceVersion("")
+	if annotations := o.GetAnnotations(); annotations[corev1.LastAppliedConfigAnnotation] != "" {
+		delete(annotations, corev1.LastAppliedConfigAnnotation)
+		o.SetAnnotations(annotations)
+	}
+}

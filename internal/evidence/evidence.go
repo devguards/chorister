@@ -1,0 +1,177 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package evidence makes a dated bundle of what the cluster says about an application,
+// for an auditor who has no access to the cluster.
+package evidence
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/access"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/report"
+)
+
+// The files of a bundle. Each holds what one source said.
+const (
+	SummaryFile  = "SUMMARY.md"
+	ManifestFile = "manifest.json"
+
+	applicationFile = "application.json"
+	accessFile      = "access.json"
+	policiesFile    = "policies.json"
+	promotionsFile  = "promotions.json"
+	membershipsFile = "memberships.json"
+	scansFile       = "scans.json"
+	complianceFile  = "compliance.json"
+	auditLogFile    = "audit-log.json"
+)
+
+// sources says what is in each file, in the order of the bundle.
+var sources = []struct{ name, about string }{
+	{applicationFile, "What the application declares, with its sandboxes and its openings to the internet"},
+	{accessFile, "Who can reach what, compared with what is declared"},
+	{policiesFile, "The network policies behind that: those of the application and for the whole cluster, and those of others that open a path to it"},
+	{promotionsFile, "All requests to change production that still exist, with who asked and who approved"},
+	{membershipsFile, "Who was given access to the application, with which role and until when"},
+	{scansFile, "Results of the scans of container images for known vulnerabilities"},
+	{complianceFile, "The checks of the application and the cluster, each with what was looked at"},
+	{auditLogFile, "The audit log of the period as it is stored, with the numbers and hashes that show gaps and changes. It covers every application in the cluster"},
+}
+
+// format is the version of the files and of how the summary is made of them. Raise it
+// when the same files would give another summary: an older bundle can't be compared then.
+const format = 1
+
+// Manifest says what is in a bundle, where it is from, and what is missing.
+type Manifest struct {
+	Format      int       `json:"format"`
+	Application string    `json:"application"`
+	CollectedAt time.Time `json:"collectedAt"`
+	// CollectedBy is who the cluster says ran the command.
+	CollectedBy string `json:"collectedBy"`
+	// Cluster is the UID of the namespace kube-system, which no two clusters share.
+	Cluster string `json:"cluster"`
+	// Tool is the version of chorister that made the bundle.
+	Tool   string `json:"tool"`
+	Period Period `json:"period"`
+	// Missing is what could not be collected.
+	Missing []Missing `json:"missing"`
+	Files   []File    `json:"files"`
+}
+
+// Period is what the audit log covers. The rest is as it was when it was collected.
+type Period struct {
+	From time.Time `json:"from"`
+	To   time.Time `json:"to"`
+}
+
+// Missing is a file that isn't there, and why.
+type Missing struct {
+	File   string `json:"file"`
+	Reason string `json:"reason"`
+}
+
+// File is a file of the bundle with its checksum.
+type File struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+	Size   int    `json:"size"`
+	About  string `json:"about"`
+}
+
+// Bundle is a manifest and all the files, the manifest too, by name.
+type Bundle struct {
+	Manifest *Manifest
+	Files    map[string][]byte
+}
+
+// Digest is the checksum of the manifest. As that has the checksums of all the other
+// files, it stands for the whole bundle.
+func (b *Bundle) Digest() string { return "sha256:" + checksum(b.Files[ManifestFile]) }
+
+// names returns the files in the order in which people should see them.
+func (b *Bundle) names() []string {
+	names := append(make([]string, 0, len(sources)+2), SummaryFile, ManifestFile)
+	for _, s := range sources {
+		names = append(names, s.name)
+	}
+	return slices.DeleteFunc(names, func(name string) bool { return b.Files[name] == nil })
+}
+
+func checksum(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func encode(v any) ([]byte, error) {
+	var out bytes.Buffer
+	e := json.NewEncoder(&out)
+	e.SetEscapeHTML(false)
+	e.SetIndent("", "  ")
+	if err := e.Encode(v); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// declared is the content of applicationFile.
+type declared struct {
+	Application choristerv1alpha1.ChoApplication `json:"application"`
+	Sandboxes   []choristerv1alpha1.ChoSandbox   `json:"sandboxes"`
+	Networks    []choristerv1alpha1.ChoNetwork   `json:"networks"`
+}
+
+// content is what the files say. What is missing is nil.
+type content struct {
+	declared    *declared
+	access      *access.Matrix
+	policies    []unstructured.Unstructured
+	promotions  []choristerv1alpha1.ChoPromotionRequest
+	memberships []choristerv1alpha1.ChoDomainMembership
+	scans       []choristerv1alpha1.ChoVulnerabilityReport
+	compliance  *report.ComplianceResult
+	log         *audit.Excerpt
+}
+
+func read(files map[string][]byte) (*content, error) {
+	c := &content{}
+	for name, into := range map[string]any{
+		applicationFile: &c.declared, accessFile: &c.access, policiesFile: &c.policies, promotionsFile: &c.promotions,
+		membershipsFile: &c.memberships, scansFile: &c.scans, complianceFile: &c.compliance, auditLogFile: &c.log,
+	} {
+		if files[name] == nil {
+			continue
+		}
+		if err := json.Unmarshal(files[name], into); err != nil {
+			return nil, fmt.Errorf("%s can't be read: %w", name, err)
+		}
+		if string(bytes.TrimSpace(files[name])) == "null" {
+			return nil, fmt.Errorf("%s says nothing", name)
+		}
+	}
+	return c, nil
+}

@@ -89,9 +89,9 @@ func verifySince(t *testing.T, c client.Client, loki *lokitest.Server, start tim
 		return stored
 	})
 	if start.IsZero() {
-		return audit.VerifyChain(lines, head, head, time.Now().Add(-time.Hour), true)
+		return audit.VerifyChain(lines, head, head, time.Now().Add(-time.Hour), time.Now(), true)
 	}
-	return audit.VerifyChain(lines, head, head, start, false)
+	return audit.VerifyChain(lines, head, head, start, time.Now(), false)
 }
 
 // editHead changes what the cluster remembers, to make time pass.
@@ -382,15 +382,15 @@ func TestVerifyChain_WrittenMeanwhile(t *testing.T) {
 		lines = append(lines, audit.Line{Time: time.Now(), Text: loki.Texts()[i]})
 	}
 	from := time.Now().Add(-time.Hour)
-	r := audit.VerifyChain(lines[:2], heads[0], heads[1], from, true)
+	r := audit.VerifyChain(lines[:2], heads[0], heads[1], from, time.Now(), true)
 	if len(r.Problems) != 0 || r.Verified != 1 || !strings.Contains(strings.Join(r.Notes, "\n"), "event 2 ") {
 		t.Errorf("a new event is no problem, but isn't checked either, got %+v", r)
 	}
-	if r := audit.VerifyChain(lines, heads[0], heads[1], from, true); kinds(r) != "added" {
+	if r := audit.VerifyChain(lines, heads[0], heads[1], from, time.Now(), true); kinds(r) != "added" {
 		t.Errorf("event 3 is one the cluster doesn't know, got %+v", r)
 	}
 	for name, after := range map[string]*audit.Head{"removed": nil, "set back": heads[0]} {
-		if r := audit.VerifyChain(lines, heads[2], after, from, true); !strings.Contains(kinds(r), "conflict") {
+		if r := audit.VerifyChain(lines, heads[2], after, from, time.Now(), true); !strings.Contains(kinds(r), "conflict") {
 			t.Errorf("end of the chain %s: got %+v", name, r)
 		}
 	}

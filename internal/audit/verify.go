@@ -17,6 +17,7 @@ limitations under the License.
 package audit
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -28,8 +29,63 @@ const minRetention = 24 * time.Hour
 
 // Line is one line of the log and the time Loki filed it under.
 type Line struct {
-	Time time.Time
-	Text string
+	Time time.Time `json:"time"`
+	Text string    `json:"text"`
+}
+
+// Excerpt is a part of the log with what is needed to check it, also later and
+// without the cluster.
+type Excerpt struct {
+	// From is the start of the period. Whole says that it is before event 1.
+	From  time.Time `json:"from"`
+	Whole bool      `json:"whole"`
+	// Read is when the log was read.
+	Read time.Time `json:"read"`
+	// Head and After are what the cluster knew before and after it was read.
+	Head  *Head  `json:"head"`
+	After *Head  `json:"after"`
+	Lines []Line `json:"lines"`
+}
+
+// Verify is VerifyChain with the clock at the time the log was read, so that the
+// result is the same whenever it is called.
+func (e *Excerpt) Verify() *ChainReport {
+	return VerifyChain(e.Lines, e.Head, e.After, e.From, e.Read, e.Whole)
+}
+
+// Record is an event with its number, which is 0 if it has none.
+type Record struct {
+	Event
+	Seq uint64
+}
+
+// Records returns the events, oldest first, also those that Loki doesn't have yet.
+// Lines that aren't events are left out: Verify names them.
+func (e *Excerpt) Records() []Record {
+	texts := make([]string, 0, len(e.Lines))
+	for _, line := range e.Lines {
+		texts = append(texts, line.Text)
+	}
+	if e.Head != nil {
+		texts = append(texts, e.Head.Pending...)
+	}
+	var records []Record
+	seen := map[string]bool{}
+	for _, text := range texts {
+		var c chained
+		if seen[text] || json.Unmarshal([]byte(text), &c) != nil {
+			continue
+		}
+		seen[text] = true
+		records = append(records, Record{c.Event, c.Seq})
+	}
+	slices.SortStableFunc(records, func(a, b Record) int {
+		if a.Seq > 0 && b.Seq > 0 {
+			return cmp.Compare(a.Seq, b.Seq)
+		}
+		return a.Timestamp.Compare(b.Timestamp)
+	})
+	return records
 }
 
 // ChainReport is the result of checking a log against itself and its head.
@@ -96,12 +152,12 @@ type link struct {
 
 // VerifyChain checks the lines filed since from. head must have been read before
 // the lines, and after once they were read: what the first knows must be in the
-// log, and what the second doesn't know must not be. whole says that event 1 has
-// to be there too, however old it is.
+// log, and what the second doesn't know must not be. now is when that was. whole
+// says that event 1 has to be there too, however old it is.
 //
 // It finds events that were changed, removed, added or swapped in Loki. It can't
 // find a rewrite by someone who also changed the head in the cluster.
-func VerifyChain(lines []Line, head, after *Head, from time.Time, whole bool) *ChainReport {
+func VerifyChain(lines []Line, head, after *Head, from, now time.Time, whole bool) *ChainReport {
 	r := &ChainReport{Problems: []ChainProblem{}, Notes: []string{}}
 	if head != nil {
 		r.HeadSeq, r.HeadHash = head.Seq, head.Hash
@@ -165,7 +221,7 @@ func VerifyChain(lines []Line, head, after *Head, from time.Time, whole bool) *C
 	own := chains[head.Chain]
 	r.checkNewer(own, head, after)
 	r.checkLinks(own, changed[head.Chain])
-	r.checkStart(own, changed[head.Chain], head, from, whole)
+	r.checkStart(own, changed[head.Chain], head, from, now, whole)
 	r.checkEnd(own, changed[head.Chain], head, from)
 	r.checkPlain(plain, head.Began, from)
 	return r
@@ -226,7 +282,7 @@ func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bo
 }
 
 // checkStart checks that the log is there from event 1 on, or says that it can't.
-func (r *ChainReport) checkStart(events map[uint64][]link, changed map[uint64]bool, head *Head, from time.Time, whole bool) {
+func (r *ChainReport) checkStart(events map[uint64][]link, changed map[uint64]bool, head *Head, from, now time.Time, whole bool) {
 	if head.StdoutOnly > 0 {
 		r.note("events 1 to %d were written only to the controller's output, because there was no Loki yet", head.StdoutOnly)
 	}
@@ -251,7 +307,7 @@ func (r *ChainReport) checkStart(events map[uint64][]link, changed map[uint64]bo
 	for end < seqs[0] && !changed[end] {
 		end++
 	}
-	if end > first && time.Since(head.Began) > minRetention {
+	if end > first && now.Sub(head.Began) > minRetention {
 		r.problem(KindExpired, "%s in the log. Loki's retention may have removed them, or somebody did: this check can't tell. %s",
 			eventRange(first, end-1, "is not", "are not"), oldest(seqs[0]))
 		first = end

@@ -1,0 +1,744 @@
+[
+  {
+    "apiVersion": "cilium.io/v2",
+    "kind": "CiliumNetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "generation": 1,
+      "labels": {
+        "chorister.dev/application": "store",
+        "chorister.dev/domain": "auth",
+        "chorister.dev/managed-by": "choapplication-controller"
+      },
+      "name": "allow-dns",
+      "namespace": "store-auth",
+      "uid": "aa212f08-7be2-4f22-aeda-725c2ea37476"
+    },
+    "spec": {
+      "egress": [
+        {
+          "toEndpoints": [
+            {
+              "matchLabels": {
+                "k8s:io.kubernetes.pod.namespace": "kube-system",
+                "k8s:k8s-app": "kube-dns"
+              }
+            }
+          ],
+          "toPorts": [
+            {
+              "ports": [
+                {
+                  "port": "53",
+                  "protocol": "UDP"
+                },
+                {
+                  "port": "53",
+                  "protocol": "TCP"
+                }
+              ],
+              "rules": {
+                "dns": [
+                  {
+                    "matchPattern": "*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.*.*.*.*.cluster.local"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "endpointSelector": {}
+    },
+    "status": {
+      "conditions": [
+        {
+          "lastTransitionTime": "2026-12-24T12:30:10Z",
+          "message": "Policy validation succeeded",
+          "status": "True",
+          "type": "Valid"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:30:26Z",
+      "generation": 1,
+      "labels": {
+        "chorister.dev/application": "store",
+        "chorister.dev/domain": "auth",
+        "chorister.dev/managed-by": "choapplication-controller",
+        "chorister.dev/netpol-type": "supplies-ingress"
+      },
+      "name": "allow-ingress-from-payments-8080",
+      "namespace": "store-auth",
+      "uid": "0fa6f49b-a18c-4be1-8692-b8c6ffe4efa6"
+    },
+    "spec": {
+      "ingress": [
+        {
+          "from": [
+            {
+              "namespaceSelector": {
+                "matchLabels": {
+                  "kubernetes.io/metadata.name": "store-payments"
+                }
+              }
+            }
+          ],
+          "ports": [
+            {
+              "port": 8080,
+              "protocol": "TCP"
+            }
+          ]
+        }
+      ],
+      "podSelector": {
+        "matchExpressions": [
+          {
+            "key": "app",
+            "operator": "In",
+            "values": [
+              "api"
+            ]
+          }
+        ]
+      },
+      "policyTypes": [
+        "Ingress"
+      ]
+    }
+  },
+  {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "generation": 1,
+      "labels": {
+        "chorister.dev/application": "store",
+        "chorister.dev/domain": "auth",
+        "chorister.dev/managed-by": "choapplication-controller"
+      },
+      "name": "allow-same-namespace",
+      "namespace": "store-auth",
+      "uid": "e727f6b8-1aa3-4164-8baa-866a90d137fa"
+    },
+    "spec": {
+      "egress": [
+        {
+          "to": [
+            {
+              "podSelector": {}
+            }
+          ]
+        }
+      ],
+      "ingress": [
+        {
+          "from": [
+            {
+              "podSelector": {}
+            }
+          ]
+        }
+      ],
+      "podSelector": {},
+      "policyTypes": [
+        "Ingress",
+        "Egress"
+      ]
+    }
+  },
+  {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "generation": 1,
+      "labels": {
+        "chorister.dev/application": "store",
+        "chorister.dev/domain": "auth",
+        "chorister.dev/managed-by": "choapplication-controller"
+      },
+      "name": "default-deny",
+      "namespace": "store-auth",
+      "uid": "b490940e-ea67-4b42-aba0-aeae0ec98b7b"
+    },
+    "spec": {
+      "podSelector": {},
+      "policyTypes": [
+        "Ingress",
+        "Egress"
+      ]
+    }
+  },
+  {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:32:08Z",
+      "generation": 1,
+      "name": "emergency",
+      "namespace": "store-auth",
+      "uid": "1e81d740-a07c-47cd-9cd9-a09e17df216a"
+    },
+    "spec": {
+      "ingress": [
+        {
+          "from": [
+            {
+              "namespaceSelector": {
+                "matchLabels": {
+                  "kubernetes.io/metadata.name": "outside"
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "podSelector": {},
+      "policyTypes": [
+        "Ingress"
+      ]
+    }
+  },
+  {
+    "apiVersion": "cilium.io/v2",
+    "kind": "CiliumNetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "generation": 1,
+      "labels": {
+        "chorister.dev/application": "store",
+        "chorister.dev/domain": "payments",
+        "chorister.dev/managed-by": "choapplication-controller"
+      },
+      "name": "allow-dns",
+      "namespace": "store-payments",
+      "uid": "1c532d75-5d17-41f8-bd6d-34523b714f04"
+    },
+    "spec": {
+      "egress": [
+        {
+          "toEndpoints": [
+            {
+              "matchLabels": {
+                "k8s:io.kubernetes.pod.namespace": "kube-system",
+                "k8s:k8s-app": "kube-dns"
+              }
+            }
+          ],
+          "toPorts": [
+            {
+              "ports": [
+                {
+                  "port": "53",
+                  "protocol": "UDP"
+                },
+                {
+                  "port": "53",
+                  "protocol": "TCP"
+                }
+              ],
+              "rules": {
+                "dns": [
+                  {
+                    "matchPattern": "*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.*.*.*.*.cluster.local"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "endpointSelector": {}
+    },
+    "status": {
+      "conditions": [
+        {
+          "lastTransitionTime": "2026-12-24T12:30:10Z",
+          "message": "Policy validation succeeded",
+          "status": "True",
+          "type": "Valid"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:30:26Z",
+      "generation": 1,
+      "labels": {
+        "chorister.dev/application": "store",
+        "chorister.dev/domain": "payments",
+        "chorister.dev/managed-by": "choapplication-controller",
+        "chorister.dev/netpol-type": "consumes-egress"
+      },
+      "name": "allow-egress-to-auth-8080",
+      "namespace": "store-payments",
+      "uid": "a2657e1f-0425-4f43-b54c-76e386c9f577"
+    },
+    "spec": {
+      "egress": [
+        {
+          "ports": [
+            {
+              "port": 8080,
+              "protocol": "TCP"
+            }
+          ],
+          "to": [
+            {
+              "namespaceSelector": {
+                "matchLabels": {
+                  "kubernetes.io/metadata.name": "store-auth"
+                }
+              },
+              "podSelector": {
+                "matchExpressions": [
+                  {
+                    "key": "app",
+                    "operator": "In",
+                    "values": [
+                      "api"
+                    ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "podSelector": {},
+      "policyTypes": [
+        "Egress"
+      ]
+    }
+  },
+  {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "generation": 1,
+      "labels": {
+        "chorister.dev/application": "store",
+        "chorister.dev/domain": "payments",
+        "chorister.dev/managed-by": "choapplication-controller"
+      },
+      "name": "allow-same-namespace",
+      "namespace": "store-payments",
+      "uid": "72e21738-5e95-4d64-a7d9-ff4168eced4b"
+    },
+    "spec": {
+      "egress": [
+        {
+          "to": [
+            {
+              "podSelector": {}
+            }
+          ]
+        }
+      ],
+      "ingress": [
+        {
+          "from": [
+            {
+              "podSelector": {}
+            }
+          ]
+        }
+      ],
+      "podSelector": {},
+      "policyTypes": [
+        "Ingress",
+        "Egress"
+      ]
+    }
+  },
+  {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "generation": 1,
+      "labels": {
+        "chorister.dev/application": "store",
+        "chorister.dev/domain": "payments",
+        "chorister.dev/managed-by": "choapplication-controller"
+      },
+      "name": "default-deny",
+      "namespace": "store-payments",
+      "uid": "177794c7-76ef-47a3-8c9a-a4aa987e9f78"
+    },
+    "spec": {
+      "podSelector": {},
+      "policyTypes": [
+        "Ingress",
+        "Egress"
+      ]
+    }
+  },
+  {
+    "apiVersion": "cilium.io/v2",
+    "kind": "CiliumNetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:30:26Z",
+      "generation": 1,
+      "labels": {
+        "chorister.dev/application": "store",
+        "chorister.dev/sandbox": "dana"
+      },
+      "name": "allow-dns",
+      "namespace": "store-payments-sandbox-dana",
+      "uid": "fec7a44e-a01d-4679-98b5-eb6233d7af8b"
+    },
+    "spec": {
+      "egress": [
+        {
+          "toEndpoints": [
+            {
+              "matchLabels": {
+                "k8s:io.kubernetes.pod.namespace": "kube-system",
+                "k8s:k8s-app": "kube-dns"
+              }
+            }
+          ],
+          "toPorts": [
+            {
+              "ports": [
+                {
+                  "port": "53",
+                  "protocol": "UDP"
+                },
+                {
+                  "port": "53",
+                  "protocol": "TCP"
+                }
+              ],
+              "rules": {
+                "dns": [
+                  {
+                    "matchPattern": "*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.*.*.*.cluster.local"
+                  },
+                  {
+                    "matchPattern": "*.*.*.*.*.*.*.*.*.*.cluster.local"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "endpointSelector": {}
+    },
+    "status": {
+      "conditions": [
+        {
+          "lastTransitionTime": "2026-12-24T12:30:26Z",
+          "message": "Policy validation succeeded",
+          "status": "True",
+          "type": "Valid"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:30:26Z",
+      "generation": 1,
+      "labels": {
+        "chorister.dev/application": "store",
+        "chorister.dev/sandbox": "dana"
+      },
+      "name": "allow-same-namespace",
+      "namespace": "store-payments-sandbox-dana",
+      "uid": "eb8b0087-3e72-43b7-80cb-9fc5615aacfa"
+    },
+    "spec": {
+      "egress": [
+        {
+          "to": [
+            {
+              "podSelector": {}
+            }
+          ]
+        }
+      ],
+      "ingress": [
+        {
+          "from": [
+            {
+              "podSelector": {}
+            }
+          ]
+        }
+      ],
+      "podSelector": {},
+      "policyTypes": [
+        "Ingress",
+        "Egress"
+      ]
+    }
+  },
+  {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:30:26Z",
+      "generation": 1,
+      "labels": {
+        "chorister.dev/application": "store",
+        "chorister.dev/sandbox": "dana"
+      },
+      "name": "default-deny",
+      "namespace": "store-payments-sandbox-dana",
+      "uid": "6c00dab2-a9ad-4c81-bcb9-322bf254ea3e"
+    },
+    "spec": {
+      "podSelector": {},
+      "policyTypes": [
+        "Ingress",
+        "Egress"
+      ]
+    }
+  },
+  {
+    "apiVersion": "cilium.io/v2",
+    "kind": "CiliumNetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:32:14Z",
+      "generation": 1,
+      "labels": {
+        "chorister.dev/application": "store",
+        "chorister.dev/domain": "web",
+        "chorister.dev/managed-by": "choapplication-controller"
+      },
+      "name": "isolated",
+      "namespace": "store-web",
+      "uid": "0822c5ea-ccd0-4af7-b993-e95d20de9805"
+    },
+    "spec": {
+      "egressDeny": [
+        {
+          "toEntities": [
+            "world",
+            "ingress",
+            "remote-node",
+            "host",
+            "kube-apiserver"
+          ]
+        },
+        {
+          "toEndpoints": [
+            {
+              "matchExpressions": [
+                {
+                  "key": "k8s:io.kubernetes.pod.namespace",
+                  "operator": "Exists"
+                },
+                {
+                  "key": "k8s:io.kubernetes.pod.namespace",
+                  "operator": "NotIn",
+                  "values": [
+                    "store-web"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "endpointSelector": {},
+      "ingressDeny": [
+        {
+          "fromEntities": [
+            "world",
+            "ingress",
+            "remote-node"
+          ]
+        },
+        {
+          "fromEndpoints": [
+            {
+              "matchExpressions": [
+                {
+                  "key": "k8s:io.kubernetes.pod.namespace",
+                  "operator": "Exists"
+                },
+                {
+                  "key": "k8s:io.kubernetes.pod.namespace",
+                  "operator": "NotIn",
+                  "values": [
+                    "store-web"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "status": {
+      "conditions": [
+        {
+          "lastTransitionTime": "2026-12-24T12:32:14Z",
+          "message": "Policy validation succeeded",
+          "status": "True",
+          "type": "Valid"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "generation": 1,
+      "labels": {
+        "chorister.dev/application": "store",
+        "chorister.dev/domain": "web",
+        "chorister.dev/managed-by": "choapplication-controller"
+      },
+      "name": "allow-same-namespace",
+      "namespace": "store-web",
+      "uid": "13d96486-d7e1-4a43-9deb-bcdbc25e1d2b"
+    },
+    "spec": {
+      "egress": [
+        {
+          "to": [
+            {
+              "podSelector": {}
+            }
+          ]
+        }
+      ],
+      "ingress": [
+        {
+          "from": [
+            {
+              "podSelector": {}
+            }
+          ]
+        }
+      ],
+      "podSelector": {},
+      "policyTypes": [
+        "Ingress",
+        "Egress"
+      ]
+    }
+  },
+  {
+    "apiVersion": "networking.k8s.io/v1",
+    "kind": "NetworkPolicy",
+    "metadata": {
+      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "generation": 1,
+      "labels": {
+        "chorister.dev/application": "store",
+        "chorister.dev/domain": "web",
+        "chorister.dev/managed-by": "choapplication-controller"
+      },
+      "name": "default-deny",
+      "namespace": "store-web",
+      "uid": "eeafc070-073d-447a-ad7c-b3e531fd99ce"
+    },
+    "spec": {
+      "podSelector": {},
+      "policyTypes": [
+        "Ingress",
+        "Egress"
+      ]
+    }
+  }
+]

@@ -1,0 +1,181 @@
+{
+  "application": "store",
+  "rows": [
+    {
+      "from": "outside (all pods)",
+      "to": "store-auth (all pods)",
+      "ports": "everything",
+      "allowedBy": [
+        "NetworkPolicy store-auth/emergency"
+      ],
+      "verdict": "OPEN-BUT-NOT-DECLARED",
+      "noPodsNow": true
+    },
+    {
+      "from": "store-web (all pods)",
+      "to": "kube-system/kube-dns",
+      "ports": "TCP 53, UDP 53",
+      "declaredBy": [
+        "dns"
+      ],
+      "verdict": "declared-but-closed",
+      "why": "domain web of application store is isolated",
+      "noPodsNow": true
+    },
+    {
+      "from": "store-auth (all pods)",
+      "to": "kube-system/kube-dns",
+      "ports": "TCP 53, UDP 53",
+      "only": [
+        "lookups of names in cluster.local"
+      ],
+      "declaredBy": [
+        "dns"
+      ],
+      "allowedBy": [
+        "CiliumNetworkPolicy store-auth/allow-dns"
+      ],
+      "verdict": "declared-and-open",
+      "noPodsNow": true
+    },
+    {
+      "from": "store-auth (all pods)",
+      "to": "store-auth (all pods)",
+      "ports": "everything",
+      "declaredBy": [
+        "same domain"
+      ],
+      "allowedBy": [
+        "NetworkPolicy store-auth/allow-same-namespace"
+      ],
+      "verdict": "declared-and-open",
+      "noPodsNow": true
+    },
+    {
+      "from": "store-payments (all pods)",
+      "to": "kube-system/kube-dns",
+      "ports": "TCP 53, UDP 53",
+      "only": [
+        "lookups of names in cluster.local"
+      ],
+      "declaredBy": [
+        "dns"
+      ],
+      "allowedBy": [
+        "CiliumNetworkPolicy store-payments/allow-dns"
+      ],
+      "verdict": "declared-and-open"
+    },
+    {
+      "from": "store-payments (all pods)",
+      "to": "store-auth/api",
+      "ports": "TCP 8080",
+      "declaredBy": [
+        "consumes of domain payments, supplies of domain auth"
+      ],
+      "allowedBy": [
+        "NetworkPolicy store-payments/allow-egress-to-auth-8080",
+        "NetworkPolicy store-auth/allow-ingress-from-payments-8080"
+      ],
+      "verdict": "declared-and-open",
+      "noPodsNow": true
+    },
+    {
+      "from": "store-payments (all pods)",
+      "to": "store-payments (all pods)",
+      "ports": "everything",
+      "declaredBy": [
+        "same domain"
+      ],
+      "allowedBy": [
+        "NetworkPolicy store-payments/allow-same-namespace"
+      ],
+      "verdict": "declared-and-open"
+    },
+    {
+      "from": "store-payments-sandbox-dana (all pods)",
+      "to": "kube-system/kube-dns",
+      "ports": "TCP 53, UDP 53",
+      "only": [
+        "lookups of names in cluster.local"
+      ],
+      "declaredBy": [
+        "dns"
+      ],
+      "allowedBy": [
+        "CiliumNetworkPolicy store-payments-sandbox-dana/allow-dns"
+      ],
+      "verdict": "declared-and-open"
+    },
+    {
+      "from": "store-payments-sandbox-dana (all pods)",
+      "to": "store-payments-sandbox-dana (all pods)",
+      "ports": "everything",
+      "declaredBy": [
+        "same sandbox"
+      ],
+      "allowedBy": [
+        "NetworkPolicy store-payments-sandbox-dana/allow-same-namespace"
+      ],
+      "verdict": "declared-and-open"
+    },
+    {
+      "from": "store-web (all pods)",
+      "to": "store-web (all pods)",
+      "ports": "everything",
+      "declaredBy": [
+        "same domain"
+      ],
+      "allowedBy": [
+        "NetworkPolicy store-web/allow-same-namespace"
+      ],
+      "verdict": "declared-and-open",
+      "noPodsNow": true
+    }
+  ],
+  "notAgreed": [],
+  "onNodeNetwork": [
+    "kube-system/cilium-5h4kl on cho-net-control-plane",
+    "kube-system/cilium-envoy-8pvv8 on cho-net-control-plane",
+    "kube-system/cilium-operator-58fcd5848f-kk2jk on cho-net-control-plane",
+    "kube-system/etcd-cho-net-control-plane on cho-net-control-plane",
+    "kube-system/kube-apiserver-cho-net-control-plane on cho-net-control-plane",
+    "kube-system/kube-controller-manager-cho-net-control-plane on cho-net-control-plane",
+    "kube-system/kube-scheduler-cho-net-control-plane on cho-net-control-plane"
+  ],
+  "unchecked": [],
+  "notes": [
+    "The node a pod runs on always gets in, because Kubernetes checks the health of pods from there. So does whoever has access to that node.",
+    "A host outside the cluster is recognised by its address. Other hosts on the same address can be reached too.",
+    "Ingress from the internet also needs a route at the gateway. This compares what the network lets through."
+  ],
+  "ends": [
+    {
+      "name": "kube-system/kube-dns",
+      "pods": [
+        "kube-system/coredns-674b8bbfcf-25zlt",
+        "kube-system/coredns-674b8bbfcf-m4x6z"
+      ]
+    },
+    {
+      "name": "outside (all pods)",
+      "pods": [
+        "outside/api",
+        "outside/db"
+      ]
+    },
+    {
+      "name": "store-payments (all pods)",
+      "pods": [
+        "store-payments/api-75956f87d8-zn7hl"
+      ]
+    },
+    {
+      "name": "store-payments-sandbox-dana (all pods)",
+      "pods": [
+        "store-payments-sandbox-dana/api-745b8f847d-vtctr"
+      ]
+    }
+  ],
+  "compared": 462
+}
