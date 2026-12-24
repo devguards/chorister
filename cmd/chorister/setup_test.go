@@ -26,6 +26,7 @@ import (
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -39,6 +40,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -196,6 +198,19 @@ func TestSetup(t *testing.T) {
 	if len(webhooks.Webhooks[0].ClientConfig.CABundle) == 0 {
 		t.Error("setup took the certificate out of the webhooks")
 	}
+
+	// The pod is ready, and the one before it still has the work. What the ChoCluster says is from that one.
+	lease := &coordinationv1.Lease{}
+	must(c.Get(ctx, client.ObjectKey{Namespace: controlPlaneNamespace, Name: "manager"}, lease))
+	lease.Spec.HolderIdentity = ptr.To("before_1")
+	must(c.Update(ctx, lease))
+	auditLog := waitForAuditLog
+	waitForAuditLog = time.Second
+	refused(c, "the new version doesn't do its work, not after 1s: its pod is ready, but hasn't taken over the work",
+		"setup")
+	waitForAuditLog = auditLog
+	lease.Spec.HolderIdentity = ptr.To("manager_1")
+	must(c.Update(ctx, lease))
 
 	// Another change stops setup, and so does nothing before it.
 	d.Spec.Template.Spec.ServiceAccountName = "other"
@@ -381,6 +396,11 @@ func pretendController(ctx context.Context, c client.Client, server []byte) {
 			d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation,
 				Replicas: n, UpdatedReplicas: n, ReadyReplicas: n, AvailableReplicas: n}
 			_ = c.Status().Update(ctx, d)
+			in := metav1.ObjectMeta{Namespace: controlPlaneNamespace, Name: "manager", Labels: d.Spec.Template.Labels}
+			_ = c.Create(ctx, &corev1.Pod{ObjectMeta: in,
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "manager", Image: "a"}}}})
+			_ = c.Create(ctx, &coordinationv1.Lease{ObjectMeta: in,
+				Spec: coordinationv1.LeaseSpec{HolderIdentity: ptr.To("manager_1")}})
 		}
 		cluster := &choristerv1alpha1.ChoCluster{}
 		if c.Get(ctx, client.ObjectKey{Name: "default"}, cluster) == nil {

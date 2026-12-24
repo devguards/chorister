@@ -29,6 +29,7 @@ import (
 	"github.com/spf13/cobra"
 	appsv1 "k8s.io/api/apps/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -37,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/discovery"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -527,6 +529,33 @@ func (i *installer) waitForController(ctx context.Context) error {
 	return nil
 }
 
+// controllerLeads says whether a pod of the controller that isn't about to stop does the work.
+// Only one does at a time, and that one has the Lease.
+func (i *installer) controllerLeads(ctx context.Context) (bool, error) {
+	d := &appsv1.Deployment{}
+	if err := i.Get(ctx, client.ObjectKey{Namespace: controlPlaneNamespace, Name: controllerName}, d); err != nil {
+		return false, err
+	}
+	matching, err := metav1.LabelSelectorAsSelector(d.Spec.Selector)
+	if err != nil {
+		return false, err
+	}
+	pods, leases := &corev1.PodList{}, &coordinationv1.LeaseList{}
+	if err := i.List(ctx, pods, client.InNamespace(controlPlaneNamespace),
+		client.MatchingLabelsSelector{Selector: matching}); err != nil {
+		return false, err
+	}
+	if err := i.List(ctx, leases, client.InNamespace(controlPlaneNamespace)); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(leases.Items, func(lease coordinationv1.Lease) bool {
+		holder, _, _ := strings.Cut(ptr.Deref(lease.Spec.HolderIdentity, ""), "_")
+		return slices.ContainsFunc(pods.Items, func(pod corev1.Pod) bool {
+			return pod.Name == holder && pod.DeletionTimestamp.IsZero()
+		})
+	}), nil
+}
+
 // podProblem says why a pod of the controller can't start.
 func (i *installer) podProblem(ctx context.Context, selector *metav1.LabelSelector) (string, error) {
 	matching, err := metav1.LabelSelectorAsSelector(selector)
@@ -585,7 +614,15 @@ func (i *installer) ensureCluster(ctx context.Context) error {
 func (i *installer) waitForAuditLog(ctx context.Context) error {
 	i.say("Waiting for the audit log")
 	var state *metav1.Condition
+	leads := false
 	err := until(ctx, waitForAuditLog, func(ctx context.Context) (string, error) {
+		// Until then the ChoCluster still says what the controller before this one found.
+		if !leads {
+			var err error
+			if leads, err = i.controllerLeads(ctx); err != nil || !leads {
+				return "its pod is ready, but hasn't taken over the work", err
+			}
+		}
 		cluster, err := i.cluster(ctx)
 		if err != nil {
 			return "", err
@@ -603,6 +640,10 @@ func (i *installer) waitForAuditLog(ctx context.Context) error {
 		return "", nil
 	})
 	const look = "To look again: chorister admin cluster status"
+	if err != nil && !leads {
+		return fmt.Errorf("the new version doesn't do its work, %w. See: kubectl -n %s logs deployment/%s",
+			err, controlPlaneNamespace, controllerName)
+	}
 	if err != nil {
 		// Without a disk Loki never comes, and chorister works with less. Setup has said so.
 		if state != nil && state.Reason == string(audit.StateStdout) && ctx.Err() == nil {
