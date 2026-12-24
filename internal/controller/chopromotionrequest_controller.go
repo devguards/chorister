@@ -321,7 +321,11 @@ func (r *ChoPromotionRequestReconciler) checkPolicy(ctx context.Context, pr *cho
 // rulesOf says for an event which rules let a promotion through. The event about the
 // application that names this generation has them in full.
 func rulesOf(app *choristerv1alpha1.ChoApplication) string {
-	return fmt.Sprintf("the rules in generation %d of application %s", app.Generation, app.Name)
+	return "the " + rulesIn(app.Generation, app.Name)
+}
+
+func rulesIn(generation int64, application string) string {
+	return fmt.Sprintf("rules in generation %d of application %s", generation, application)
 }
 
 // askAgain ends a promotion because something changed after people had agreed to it.
@@ -413,8 +417,11 @@ func (r *ChoPromotionRequestReconciler) moveTo(ctx context.Context, pr *choriste
 		Message:            message,
 		ObservedGeneration: pr.Generation,
 	})
-	return recordChange(ctx, r.Client, r.AuditLogger, pr,
-		choristerv1alpha1.AuditedState{Generation: pr.Generation, Facts: auditedFacts(pr.Status.Audited)},
+	facts := slices.Clone(auditedFacts(pr.Status.Audited))
+	if phase == choristerv1alpha1.PromotionRejected {
+		facts = append(facts, factRejected)
+	}
+	return recordChange(ctx, r.Client, r.AuditLogger, pr, choristerv1alpha1.AuditedState{Generation: pr.Generation, Facts: facts},
 		newAuditEvent(pr, "Promotion"+phase, auditActorController, result, details))
 }
 
@@ -454,19 +461,18 @@ func isRoleAllowed(role string, allowed []string) bool {
 	return slices.Contains(allowed, role)
 }
 
-// countValidApprovals counts approvals from allowed roles. Each approver
-// counts at most once, and the requester can never approve their own request
-// (the webhook enforces the same rules at admission; this is defense in
-// depth for clusters running without webhooks).
+// countValidApprovals counts approvals that the webhook admitted, from allowed
+// roles. Each approver counts at most once, and the requester can never approve
+// their own request.
 func countValidApprovals(pr *choristerv1alpha1.ChoPromotionRequest, allowedRoles []string) int {
 	count := 0
 	seen := map[string]bool{}
-	for _, approval := range pr.Status.Approvals {
-		if seen[approval.Approver] || approval.Approver == pr.Spec.RequestedBy {
+	for _, a := range pr.Status.Approvals {
+		if seen[a.Approver] || a.Approver == pr.Spec.RequestedBy || !approval.Sealed(pr, a) {
 			continue
 		}
-		seen[approval.Approver] = true
-		if isRoleAllowed(approval.Role, allowedRoles) {
+		seen[a.Approver] = true
+		if isRoleAllowed(a.Role, allowedRoles) {
 			count++
 		}
 	}

@@ -100,6 +100,12 @@ spec:
                   description: PromotionApproval represents a single approval for
                     a promotion request.
                   properties:
+                    applicationGeneration:
+                      description: |-
+                        applicationGeneration is the generation of the application whose rules let the
+                        approver decide. The webhook fills it in.
+                      format: int64
+                      type: integer
                     approvedAt:
                       description: approvedAt is when the approval was granted.
                       format: date-time
@@ -109,6 +115,12 @@ spec:
                       type: string
                     role:
                       description: role is the role of the approver.
+                      type: string
+                    seal:
+                      description: |-
+                        seal shows that chorister's webhook admitted this approval, for this request and
+                        its content. The webhook makes it with a key that only chorister has. An approval
+                        without it doesn't count.
                       type: string
                   required:
                   - approvedAt
@@ -321,6 +333,10 @@ spec:
                     description: |-
                       role is the membership role that allowed the rejection. Empty when
                       requesters withdraw their own request.
+                    type: string
+                  seal:
+                    description: seal shows that chorister's webhook admitted this
+                      rejection, like that of an approval.
                     type: string
                 required:
                 - rejectedAt

@@ -44,6 +44,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/controller"
 	"github.com/chorister-dev/chorister/internal/kubeversion"
 	"github.com/chorister-dev/chorister/internal/multicluster"
+	"github.com/chorister-dev/chorister/internal/vouch"
 	webhookv1alpha1 "github.com/chorister-dev/chorister/internal/webhook/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/webhookcert"
 	// +kubebuilder:scaffold:imports
@@ -225,6 +226,10 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	if err := vouch.Load(context.Background(), directClient, controller.Namespace()); err != nil {
+		setupLog.Error(err, "Failed to get the key that approvals are sealed with")
+		os.Exit(1)
+	}
 	auditLogger, err := audit.NewLogger(auditSink, lokiURL, directClient)
 	if err != nil {
 		setupLog.Error(err, "Failed to set up the audit log")
@@ -356,6 +361,9 @@ func main() {
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoSandbox")
 		os.Exit(1)
+	}
+	if os.Getenv("ENABLE_WEBHOOKS") == "false" {
+		setupLog.Info("Webhooks are off, so no approval can be given and nothing gets promoted that needs one")
 	}
 	// nolint:goconst
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {

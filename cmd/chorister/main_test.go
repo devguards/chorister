@@ -31,11 +31,13 @@ import (
 	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/report"
 	"github.com/chorister-dev/chorister/internal/scanning"
+	"github.com/chorister-dev/chorister/internal/vouch"
 	"github.com/chorister-dev/chorister/internal/web"
 	webhookv1alpha1 "github.com/chorister-dev/chorister/internal/webhook/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
@@ -1687,6 +1689,7 @@ func TestApprove_WithoutReadAccessToApplication(t *testing.T) {
 // and the real webhook checks each write to a status.
 func approverClient(server client.WithWatch) client.Client {
 	hook := &webhookv1alpha1.ChoPromotionRequestCustomValidator{Client: server}
+	vouch.Use([]byte("the key of the tests"))
 	return interceptor.NewClient(server, interceptor.Funcs{
 		Get: func(
 			ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption,
@@ -1706,6 +1709,11 @@ func approverClient(server client.WithWatch) client.Client {
 			old := &choristerv1alpha1.ChoPromotionRequest{}
 			if err := c.Get(ctx, client.ObjectKeyFromObject(pr), old); err != nil {
 				return err
+			}
+			for i := range pr.Status.Approvals { // as the webhook before it does
+				if err := approval.Seal(ctx, c, pr, &pr.Status.Approvals[i]); err != nil {
+					return err
+				}
 			}
 			if _, err := hook.ValidateUpdate(admission.NewContextWithRequest(ctx, request), old, pr); err != nil {
 				return err

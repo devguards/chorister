@@ -139,7 +139,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 					ApprovedAt: metav1.Now(),
 				},
 			}
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 
 			// Reconcile → Approved → Executing → Completed
 			for range 5 {
@@ -221,7 +221,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 					ApprovedAt: metav1.Now(),
 				},
 			}
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 
 			// Reconcile → still Pending
 			_, err = reconciler.Reconcile(ctx, reconcile.Request{
@@ -293,7 +293,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 					ApprovedAt: metav1.Now(),
 				},
 			}
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 
 			// Reconcile → still Pending (developer not counted)
 			_, err = reconciler.Reconcile(ctx, reconcile.Request{
@@ -388,7 +388,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{
 				{Approver: "admin@example.com", Role: "org-admin", ApprovedAt: metav1.Now()},
 			}
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 
 			// Reconcile through full lifecycle
 			for range 5 {
@@ -475,7 +475,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{
 				{Approver: "admin@example.com", Role: "org-admin", ApprovedAt: metav1.Now()},
 			}
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 
 			for range 5 {
 				_, err = reconciler.Reconcile(ctx, reconcile.Request{
@@ -549,7 +549,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{
 				{Approver: "admin@example.com", Role: "org-admin", ApprovedAt: metav1.Now()},
 			}
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 
 			// Reconcile → Approved
 			_, err = reconciler.Reconcile(ctx, reconcile.Request{
@@ -633,7 +633,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: pr.Name, Namespace: pr.Namespace}, pr)).To(Succeed())
 			pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: "admin@example.com", Role: "org-admin", ApprovedAt: metav1.Now()}}
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 
 			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: pr.Name, Namespace: pr.Namespace}})
 			Expect(err).NotTo(HaveOccurred())
@@ -792,7 +792,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{
 				{Approver: "admin@example.com", Role: "org-admin", ApprovedAt: metav1.Now()},
 			}
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 
 			// Reconcile through full lifecycle
 			for range 5 {
@@ -866,7 +866,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{
 				{Approver: "admin@example.com", Role: "org-admin", ApprovedAt: metav1.Now()},
 			}
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 
 			for range 5 {
 				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: pr.Name, Namespace: pr.Namespace}})
@@ -971,7 +971,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{
 				{Approver: "admin@example.com", Role: "org-admin", ApprovedAt: metav1.Now()},
 			}
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 
 			// Reconcile — should fail with ArchivedDependency
 			for range 5 {
@@ -1070,7 +1070,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{
 				{Approver: "admin@example.com", Role: "org-admin", ApprovedAt: metav1.Now()},
 			}
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 
 			for range 5 {
 				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: pr.Name, Namespace: pr.Namespace}})

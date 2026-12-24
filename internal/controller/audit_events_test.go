@@ -155,7 +155,7 @@ var _ = Describe("Audit events", func() {
 		approve := func(who string) {
 			pr.Status.Approvals = append(pr.Status.Approvals,
 				choristerv1alpha1.PromotionApproval{Approver: who, Role: "developer", ApprovedAt: metav1.Now()})
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 		}
 		BeforeEach(func() {
 			putOnRecord(newApp("api"))
@@ -182,7 +182,7 @@ var _ = Describe("Audit events", func() {
 		It("records a rejection the controller only sees when it is final", func() {
 			pr.Status.Phase = "Rejected"
 			pr.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "carol@example.com", Role: "viewer", RejectedAt: metav1.Now()}
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 			settle(r, pr)
 			Expect(events()).To(Equal([]string{"PromotionRequested by alice@example.com", "PromotionRejected by carol@example.com"}))
 		})

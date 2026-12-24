@@ -18,9 +18,13 @@ package v1alpha1
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"time"
 
+	"gomodules.xyz/jsonpatch/v2"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -31,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -48,12 +53,10 @@ func SetupChoPromotionRequestWebhookWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoPromotionRequest{}).
-		WithValidator(&ChoPromotionRequestCustomValidator{
-			Client:         mgr.GetClient(),
-			ControllerUser: self,
-		}).
-		Complete()
+	validator := &ChoPromotionRequestCustomValidator{Client: mgr.GetClient(), ControllerUser: self}
+	mgr.GetWebhookServer().Register(sealDecisionsPath, &webhook.Admission{Handler: &decisionSealer{
+		validator: validator, decoder: admission.NewDecoder(mgr.GetScheme())}})
+	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoPromotionRequest{}).WithValidator(validator).Complete()
 }
 
 // +kubebuilder:webhook:path=/validate-chorister-dev-v1alpha1-chopromotionrequest,mutating=false,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=chopromotionrequests;chopromotionrequests/status,verbs=create;update,versions=v1alpha1,name=vchopromotionrequest-v1alpha1.kb.io,admissionReviewVersions=v1
@@ -162,6 +165,9 @@ func (v *ChoPromotionRequestCustomValidator) validateStatusOwnership(ctx context
 		if err := approval.CheckRejection(ctx, v.Client, oldPR, rejection, time.Now()); err != nil {
 			return forbidPromotion(newPR, "%w", err)
 		}
+		if !approval.RejectionSealed(newPR) {
+			return forbidPromotion(newPR, notSealed, "rejection")
+		}
 		allowed.Phase = choristerv1alpha1.PromotionRejected
 		allowed.Rejection = rejection
 		if c := meta.FindStatusCondition(newPR.Status.Conditions, choristerv1alpha1.PromotionRejected); c != nil {
@@ -173,6 +179,9 @@ func (v *ChoPromotionRequestCustomValidator) validateStatusOwnership(ctx context
 	}
 	return nil
 }
+
+// notSealed is for when the other webhook is missing: it has to come first.
+const notSealed = "chorister did not seal this %s, because its webhook configuration \"chorister-mutating-webhook-configuration\" is missing or was changed"
 
 func forbidPromotion(pr *choristerv1alpha1.ChoPromotionRequest, format string, args ...any) error {
 	return apierrors.NewForbidden(
@@ -190,15 +199,29 @@ func (v *ChoPromotionRequestCustomValidator) validateApprovalChanges(ctx context
 	oldApprovals := oldPR.Status.Approvals
 	newApprovals := newPR.Status.Approvals
 
+	if equality.Semantic.DeepEqual(oldApprovals, newApprovals) {
+		return nil
+	}
+	req, err := admission.RequestFromContext(ctx)
+	if err != nil {
+		return fmt.Errorf("approval writes require admission context: %w", err)
+	}
+	if byController(v.ControllerUser, req.UserInfo) {
+		// It takes out what this webhook never admitted.
+		if slices.ContainsFunc(newApprovals, func(a choristerv1alpha1.PromotionApproval) bool {
+			return !slices.ContainsFunc(oldApprovals, func(b choristerv1alpha1.PromotionApproval) bool { return equality.Semantic.DeepEqual(a, b) })
+		}) {
+			return forbidPromotion(newPR, "the controller gives no approvals")
+		}
+		return nil
+	}
 	if len(newApprovals) < len(oldApprovals) {
 		return apierrors.NewForbidden(
 			schema.GroupResource{Group: "chorister.dev", Resource: "chopromotionrequests"},
 			newPR.Name, fmt.Errorf("approvals are append-only and cannot be removed"))
 	}
 	for i := range oldApprovals {
-		if newApprovals[i].Approver != oldApprovals[i].Approver ||
-			newApprovals[i].Role != oldApprovals[i].Role ||
-			!newApprovals[i].ApprovedAt.Equal(&oldApprovals[i].ApprovedAt) {
+		if !equality.Semantic.DeepEqual(newApprovals[i], oldApprovals[i]) {
 			return apierrors.NewForbidden(
 				schema.GroupResource{Group: "chorister.dev", Resource: "chopromotionrequests"},
 				newPR.Name, fmt.Errorf("existing approvals cannot be modified"))
@@ -206,14 +229,6 @@ func (v *ChoPromotionRequestCustomValidator) validateApprovalChanges(ctx context
 	}
 
 	added := newApprovals[len(oldApprovals):]
-	if len(added) == 0 {
-		return nil
-	}
-
-	req, err := admission.RequestFromContext(ctx)
-	if err != nil {
-		return fmt.Errorf("approval writes require admission context: %w", err)
-	}
 	username := req.UserInfo.Username
 
 	seen := map[string]bool{}
@@ -255,8 +270,68 @@ func (v *ChoPromotionRequestCustomValidator) validateApprovalChanges(ctx context
 		if !approval.HasRole(allowed, a.Role) {
 			return forbidPromotion(newPR, "%w", approval.NotCounted(newPR, a.Approver, []string{a.Role}, allowed))
 		}
+		if !approval.Sealed(newPR, a) {
+			return forbidPromotion(newPR, notSealed, "approval")
+		}
 	}
 	return nil
+}
+
+const sealDecisionsPath = "/mutate-chorister-dev-v1alpha1-decisions"
+
+// +kubebuilder:webhook:path=/mutate-chorister-dev-v1alpha1-decisions,mutating=true,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=chopromotionrequests/status,verbs=update,versions=v1alpha1,name=mdecisions-v1alpha1.kb.io,admissionReviewVersions=v1,reinvocationPolicy=IfNeeded
+
+// decisionSealer puts the seal on approvals and rejections that the validator admits. The
+// controller counts no others, so one that somebody writes while the webhooks are off is
+// worth nothing.
+type decisionSealer struct {
+	validator *ChoPromotionRequestCustomValidator
+	decoder   admission.Decoder
+}
+
+// Handle implements admission.Handler.
+func (s *decisionSealer) Handle(ctx context.Context, req admission.Request) admission.Response {
+	if byController(s.validator.ControllerUser, req.UserInfo) {
+		return admission.Allowed("")
+	}
+	before, after := &choristerv1alpha1.ChoPromotionRequest{}, &choristerv1alpha1.ChoPromotionRequest{}
+	if err := errors.Join(s.decoder.DecodeRaw(req.OldObject, before), s.decoder.DecodeRaw(req.Object, after)); err != nil {
+		return admission.Errored(http.StatusBadRequest, err)
+	}
+	ctx = admission.NewContextWithRequest(ctx, req)
+
+	var patches []jsonpatch.JsonPatchOperation
+	for i := len(before.Status.Approvals); i < len(after.Status.Approvals); i++ {
+		a := &after.Status.Approvals[i]
+		if err := approval.Seal(ctx, s.validator.Client, after, a); err != nil {
+			return refuse(err)
+		}
+		path := fmt.Sprintf("/status/approvals/%d/", i)
+		patches = append(patches, jsonpatch.NewOperation("add", path+"applicationGeneration", a.ApplicationGeneration),
+			jsonpatch.NewOperation("add", path+"seal", a.Seal))
+	}
+	if after.Status.Rejection != nil && before.Status.Rejection == nil {
+		approval.SealRejection(after)
+		patches = append(patches, jsonpatch.NewOperation("add", "/status/rejection/seal", after.Status.Rejection.Seal))
+	}
+	if len(patches) == 0 {
+		return admission.Allowed("")
+	}
+	// The validator isn't asked by the API server while somebody has switched it off.
+	if _, err := s.validator.ValidateUpdate(ctx, before, after); err != nil {
+		return refuse(err)
+	}
+	return admission.Patched("", patches...)
+}
+
+// refuse is the answer that the validating webhook would give.
+func refuse(err error) admission.Response {
+	response := admission.Denied(err.Error())
+	if status := apierrors.APIStatus(nil); errors.As(err, &status) {
+		result := status.Status()
+		response.Result = &result
+	}
+	return response
 }
 
 // ValidateDelete implements webhook.CustomValidator.

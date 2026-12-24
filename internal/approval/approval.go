@@ -229,11 +229,19 @@ func countedRole(ctx context.Context, c client.Client, pr *choristerv1alpha1.Cho
 // AllowedRoles returns the roles whose approvals and rejections count for pr, from the
 // promotion policy of its application.
 func AllowedRoles(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest) ([]string, error) {
+	app, err := applicationOf(ctx, c, pr)
+	if err != nil {
+		return nil, err
+	}
+	return app.Spec.Policy.Promotion.AllowedRoles, nil
+}
+
+func applicationOf(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest) (*choristerv1alpha1.ChoApplication, error) {
 	app := &choristerv1alpha1.ChoApplication{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.Application}, app); err != nil {
 		return nil, fmt.Errorf("read which roles may approve from ChoApplication %q: %w", pr.Spec.Application, err)
 	}
-	return app.Spec.Policy.Promotion.AllowedRoles, nil
+	return app, nil
 }
 
 // NotCounted is the error for a decision on pr by somebody whose roles the policy

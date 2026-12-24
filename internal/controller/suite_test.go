@@ -36,7 +36,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/registry"
+	"github.com/chorister-dev/chorister/internal/vouch"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -53,6 +55,7 @@ var (
 
 func TestControllers(t *testing.T) {
 	RegisterFailHandler(Fail)
+	vouch.Use([]byte("the key of the tests"))
 
 	RunSpecs(t, "Controller Suite")
 }
@@ -139,4 +142,16 @@ func init() {
 	resolveImage = func(_ context.Context, image string, _ []registry.Credentials) (string, error) {
 		return image + digestOf(image), nil
 	}
+}
+
+// decided puts the seals of the webhook on the decisions in pr, which these tests write
+// without one.
+func decided(pr *choristerv1alpha1.ChoPromotionRequest) *choristerv1alpha1.ChoPromotionRequest {
+	for i := range pr.Status.Approvals {
+		ExpectWithOffset(1, approval.Seal(context.Background(), k8sClient, pr, &pr.Status.Approvals[i])).To(Succeed())
+	}
+	if pr.Status.Rejection != nil {
+		approval.SealRejection(pr)
+	}
+	return pr
 }

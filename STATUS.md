@@ -217,6 +217,15 @@ means:
     `status.rejection` and needs a live membership in a role that counts, as an
     approval does; requesters may withdraw their own request whatever their role. Nobody but the controller can
     set any other phase or status field.
+  - **Only what the webhook admitted counts**: it puts a seal on each approval and rejection it lets
+    through, over the person, the role, the time, the request, what the request covers and the
+    generation of the application whose rules applied. The key is in the Secret
+    `chorister-seal-key` in chorister's namespace; the controller makes it. What somebody writes into
+    the status while the webhooks are off has no seal: the controller takes it out, says so in the
+    condition `DecisionsAdmitted=False` and records `PromotionApprovalRefused` or
+    `PromotionRejectionRefused` with the name that was used. The person named can then still decide.
+    A request marked as rejected like that ends as failed. If the Secret is lost, open requests need
+    their approvals again. Without webhooks (`ENABLE_WEBHOOKS=false`) no approval counts.
   - A membership that is being removed or isn't valid no longer allows
     approving, and one whose latest change the audit log doesn't have doesn't yet.
     Rejecting doesn't wait for the log.
@@ -487,11 +496,10 @@ ChoPromotionRequest only.
     yet, see section 5 of `CHECKLIST.md`.
     Note: e2e approve steps also need a second identity now (see
     `cho_as`/`cho_grant_approver` in `test/scenarios/lib/chorister.sh`).
-11. **Residual approval trust boundary**: a principal with `update` RBAC on
-    `chopromotionrequests/status` who ALSO can bypass the validating webhook
-    (i.e. cluster-admin deleting the webhook config) can still forge
-    approvals. That is the standard Kubernetes admission trust model;
-    break-glass cluster-admin is outside the product contract.
+11. **What the seal of an approval doesn't hold against**: a cluster administrator who
+    reads the Secret `chorister-seal-key`, who acts as the approver (`kubectl --as`), or who
+    sends the webhook a made-up question of the API server, gets its seal, and writes that into the
+    request while the webhooks are off. Kubernetes doesn't tell a webhook who asks it.
 12. **License mismatch (owner decision required)**: `LICENSE` is MIT
     (DevGuards, 2024) while all Go file headers are Apache-2.0 (2026). Pick
     one and align.

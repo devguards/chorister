@@ -81,6 +81,17 @@ type PromotionApproval struct {
 
 	// approvedAt is when the approval was granted.
 	ApprovedAt metav1.Time `json:"approvedAt"`
+
+	// applicationGeneration is the generation of the application whose rules let the
+	// approver decide. The webhook fills it in.
+	// +optional
+	ApplicationGeneration int64 `json:"applicationGeneration,omitempty"`
+
+	// seal shows that chorister's webhook admitted this approval, for this request and
+	// its content. The webhook makes it with a key that only chorister has. An approval
+	// without it doesn't count.
+	// +optional
+	Seal string `json:"seal,omitempty"`
 }
 
 // PromotionRejection records who turned a promotion request down.
@@ -95,6 +106,10 @@ type PromotionRejection struct {
 
 	// rejectedAt is when the request was rejected.
 	RejectedAt metav1.Time `json:"rejectedAt"`
+
+	// seal shows that chorister's webhook admitted this rejection, like that of an approval.
+	// +optional
+	Seal string `json:"seal,omitempty"`
 }
 
 // PromotionContent says what a promotion request covers.

@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // These are plain go tests (not part of the envtest ginkgo suite): they
@@ -100,6 +103,60 @@ func approverMembership(identity, role string) *choristerv1alpha1.ChoDomainMembe
 	}
 }
 
+// sealed is pr with the seals that the first webhook puts on.
+func sealed(t *testing.T, v *ChoPromotionRequestCustomValidator, pr *choristerv1alpha1.ChoPromotionRequest) *choristerv1alpha1.ChoPromotionRequest {
+	t.Helper()
+	vouch.Use([]byte("the key of the tests"))
+	for i := range pr.Status.Approvals {
+		if err := approval.Seal(context.Background(), v.Client, pr, &pr.Status.Approvals[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if pr.Status.Rejection != nil {
+		approval.SealRejection(pr)
+	}
+	return pr
+}
+
+// The seal stands for everything the validator checks, also while somebody has switched the
+// validator off. And the validator lets nothing through that the controller wouldn't count.
+func TestDecisionSealer(t *testing.T) {
+	const bob, mallory = "bob@chorister.dev", "mallory@chorister.dev"
+	v := approvalValidator(t, approverMembership(bob, "domain-admin"))
+	vouch.Use([]byte("the key of the tests"))
+	handler := &decisionSealer{validator: v, decoder: admission.NewDecoder(v.Client.Scheme())}
+	before := approvalPR()
+	approved := approvalPR(choristerv1alpha1.PromotionApproval{Approver: bob, Role: "domain-admin", ApprovedAt: metav1.Now(), Seal: "made up"})
+	rejected := approvalPR()
+	rejected.Status.Phase = choristerv1alpha1.PromotionRejected
+	rejected.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: bob, Role: "domain-admin", RejectedAt: metav1.Now()}
+	for name, pr := range map[string]*choristerv1alpha1.ChoPromotionRequest{"approval": approved, "rejection": rejected} {
+		if _, err := v.ValidateUpdate(approvalCtx(bob), before, pr); err == nil || !strings.Contains(err.Error(), "did not seal") {
+			t.Errorf("%s without a seal: want a refusal that says so, got %v", name, err)
+		}
+		request := func(user string) admission.Request {
+			raw := func(o *choristerv1alpha1.ChoPromotionRequest) runtime.RawExtension {
+				data, err := json.Marshal(o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return runtime.RawExtension{Raw: data}
+			}
+			return admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{SubResource: "status", Operation: admissionv1.Update,
+				UserInfo: authenticationv1.UserInfo{Username: user}, OldObject: raw(before), Object: raw(pr)}}
+		}
+		if got := handler.Handle(context.Background(), request(mallory)); got.Allowed || len(got.Patches) > 0 {
+			t.Errorf("sealed an %s in somebody else's name: %+v", name, got)
+		}
+		if got := handler.Handle(context.Background(), request(bob)); !got.Allowed || len(got.Patches) == 0 {
+			t.Errorf("no seal on an %s by the person named: %+v", name, got)
+		}
+		if _, err := v.ValidateUpdate(approvalCtx(bob), before, sealed(t, v, pr)); err != nil {
+			t.Errorf("refused a sealed %s: %v", name, err)
+		}
+	}
+}
+
 func TestApprovalWebhook_AcceptsSelfRecordedApprovalWithMembership(t *testing.T) {
 	v := approvalValidator(t, approverMembership("bob@chorister.dev", "domain-admin"))
 	oldPR := approvalPR()
@@ -107,7 +164,7 @@ func TestApprovalWebhook_AcceptsSelfRecordedApprovalWithMembership(t *testing.T)
 		Approver: "bob@chorister.dev", Role: "domain-admin", ApprovedAt: metav1.Now(),
 	})
 
-	if _, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), oldPR, newPR); err != nil {
+	if _, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), oldPR, sealed(t, v, newPR)); err != nil {
 		t.Fatalf("expected approval to be accepted, got: %v", err)
 	}
 }
@@ -187,6 +244,11 @@ func TestApprovalWebhook_RejectsRemovalAndMutation(t *testing.T) {
 	mutated.Role = "viewer"
 	if _, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), approvalPR(existing), approvalPR(mutated)); err == nil {
 		t.Fatal("mutating an existing approval must be rejected")
+	}
+	stripped := approvalPR(existing)
+	stripped.Status.Approvals[0].Seal = "another"
+	if _, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), approvalPR(existing), stripped); err == nil {
+		t.Fatal("somebody else must not take the seal off an approval")
 	}
 	redated := existing
 	redated.ApprovedAt = metav1.NewTime(existing.ApprovedAt.Add(time.Minute))
@@ -269,7 +331,7 @@ func TestRejectionWebhook(t *testing.T) {
 	v := approvalValidator(t, approverMembership(bob, "domain-admin"), approverMembership("dev@chorister.dev", "developer"))
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := v.ValidateUpdate(approvalCtx(tc.user), approvalPR(), tc.pr); (err == nil) != tc.ok {
+			if _, err := v.ValidateUpdate(approvalCtx(tc.user), approvalPR(), sealed(t, v, tc.pr)); (err == nil) != tc.ok {
 				t.Fatalf("accepted=%v, want %v: %v", err == nil, tc.ok, err)
 			}
 		})
@@ -295,7 +357,7 @@ func TestApprovalWebhook_MembershipNotOnRecord(t *testing.T) {
 	rejected := approvalPR()
 	rejected.Status.Phase = choristerv1alpha1.PromotionRejected
 	rejected.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: bob, Role: "domain-admin", RejectedAt: metav1.Now()}
-	if _, err := v.ValidateUpdate(approvalCtx(bob), approvalPR(), rejected); err != nil {
+	if _, err := v.ValidateUpdate(approvalCtx(bob), approvalPR(), sealed(t, v, rejected)); err != nil {
 		t.Errorf("a rejection waited for the audit log: %v", err)
 	}
 }
@@ -308,7 +370,7 @@ func TestApprovalWebhook_RejectsWrongTime(t *testing.T) {
 	for off, ok := range map[time.Duration]bool{-2 * time.Minute: true, 2 * time.Minute: true,
 		-6 * time.Minute: false, 6 * time.Minute: false, -200 * 365 * 24 * time.Hour: false} {
 		pr := approvalPR(choristerv1alpha1.PromotionApproval{Approver: bob, Role: "domain-admin", ApprovedAt: metav1.NewTime(time.Now().Add(off))})
-		if _, err := v.ValidateUpdate(approvalCtx(bob), approvalPR(), pr); (err == nil) != ok {
+		if _, err := v.ValidateUpdate(approvalCtx(bob), approvalPR(), sealed(t, v, pr)); (err == nil) != ok {
 			t.Errorf("%s off: accepted=%v, want %v: %v", off, err == nil, ok, err)
 		}
 	}

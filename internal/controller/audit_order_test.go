@@ -376,7 +376,7 @@ var _ = Describe("No change is missing from the audit log", func() {
 			settle(healthy, pr)
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
 			pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: "bob", Role: "developer", ApprovedAt: metav1.Now()}}
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 
 			kill := &killSwitch{left: steps}
 			done = reconcileOnce(&ChoPromotionRequestReconciler{Client: everythingRuns{kill.client()}, Scheme: k8sClient.Scheme(),

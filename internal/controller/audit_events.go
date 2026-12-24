@@ -597,12 +597,14 @@ func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.
 	}
 	record("requested", newAuditEvent(pr, "PromotionRequested", pr.Spec.RequestedBy, auditResultSuccess, requested))
 
+	events = append(events, refuseUnsealed(pr, known)...)
 	for _, a := range pr.Status.Approvals {
 		record("approval="+a.Approver, newAuditEvent(pr, "PromotionApprovalGiven", a.Approver, auditResultSuccess,
-			contentDetails(pr, map[string]string{"role": a.Role, "approvedAt": a.ApprovedAt.UTC().Format(time.RFC3339)}), a.Approver))
+			contentDetails(pr, map[string]string{"role": a.Role, "approvedAt": a.ApprovedAt.UTC().Format(time.RFC3339),
+				"rules": rulesIn(a.ApplicationGeneration, pr.Spec.Application)}), a.Approver))
 	}
 	if rej := pr.Status.Rejection; rej != nil {
-		record("rejected", newAuditEvent(pr, "PromotionRejected", rej.RejectedBy, auditResultSuccess,
+		record(factRejected, newAuditEvent(pr, "PromotionRejected", rej.RejectedBy, auditResultSuccess,
 			map[string]string{"role": rej.Role, "rejectedAt": rej.RejectedAt.UTC().Format(time.RFC3339)}, rej.RejectedBy))
 	}
 	if len(events) == 0 {

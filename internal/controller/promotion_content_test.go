@@ -121,7 +121,7 @@ var _ = Describe("What was approved is what runs", func() {
 	approve := func(who string) {
 		pr.Status.Approvals = append(pr.Status.Approvals,
 			choristerv1alpha1.PromotionApproval{Approver: who, Role: "developer", ApprovedAt: metav1.Now()})
-		ExpectWithOffset(1, k8sClient.Status().Update(ctx, pr)).To(Succeed())
+		ExpectWithOffset(1, k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 	}
 	setImage := func(image string) {
 		compute.Spec.Image = image
@@ -140,6 +140,96 @@ var _ = Describe("What was approved is what runs", func() {
 		ExpectWithOffset(1, pr.Status.Phase).To(Equal("Failed"))
 		return meta.FindStatusCondition(pr.Status.Conditions, "Failed").Message
 	}
+
+	// Whoever switches the webhooks off can write anything into the status.
+	Describe("counts no approval that the webhook did not admit", func() {
+		forge := func(who string) *choristerv1alpha1.PromotionApproval {
+			pr.Status.Approvals = append(pr.Status.Approvals, choristerv1alpha1.PromotionApproval{Approver: who, Role: "developer", ApprovedAt: metav1.Now()})
+			return &pr.Status.Approvals[len(pr.Status.Approvals)-1]
+		}
+		for name, write := range map[string]func(){
+			"without a seal": func() { forge("carol@example.com") },
+			"with the seal of another approval": func() {
+				forge("carol@example.com").Seal = pr.Status.Approvals[0].Seal
+			},
+			"with the seal for another request": func() {
+				other := pr.DeepCopy()
+				other.UID, other.Status.Approvals = "another", nil
+				a := choristerv1alpha1.PromotionApproval{Approver: "carol@example.com", Role: "developer", ApprovedAt: metav1.Now()}
+				Expect(approval.Seal(ctx, k8sClient, other, &a)).To(Succeed())
+				pr.Status.Approvals = append(pr.Status.Approvals, a)
+			},
+			"that the request claims to be on record": func() {
+				forge("carol@example.com")
+				pr.Status.Audited.Facts = append(pr.Status.Audited.Facts, "approval=carol@example.com")
+			},
+		} {
+			It(name, func() {
+				settle()
+				approve("bob@example.com")
+				write()
+				Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+				settle()
+				Expect(pr.Status.Phase).To(Equal("Pending"))
+				Expect(inProduction()).To(BeEmpty())
+				Expect(pr.Status.Approvals).To(HaveExactElements(HaveField("Approver", "bob@example.com")))
+				condition := meta.FindStatusCondition(pr.Status.Conditions, "DecisionsAdmitted")
+				Expect(condition).NotTo(BeNil())
+				Expect(condition.Message).To(ContainSubstring("carol@example.com"))
+				var given []string
+				var refused []audit.Event
+				for _, e := range log.GetEvents() {
+					switch e.Action {
+					case "PromotionApprovalGiven":
+						given = append(given, e.Actor)
+					case "PromotionApprovalRefused":
+						refused = append(refused, e)
+					}
+				}
+				Expect(given).To(Equal([]string{"bob@example.com"}))
+				Expect(refused).To(HaveExactElements(And(HaveField("Actor", "unknown"), HaveField("Details", HaveKeyWithValue("named", "carol@example.com")))))
+
+				By("letting the person named decide themselves")
+				approve("carol@example.com")
+				settle()
+				Expect(pr.Status.Phase).To(Equal("Completed"))
+			})
+		}
+
+		It("when what was approved is exchanged in the request and in the sandbox", func() {
+			settle()
+			approve("bob@example.com")
+			settle()
+			setImage("evil:1" + digestOf("good:1"))
+			content, err := readPromotionContent(ctx, k8sClient, compute.Namespace)
+			Expect(err).NotTo(HaveOccurred())
+			pr.Status.Content, err = content.summary()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			settle()
+			approve("carol@example.com")
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Pending"), "one of the two is for something else")
+			Expect(pr.Status.Approvals).To(HaveExactElements(HaveField("Approver", "carol@example.com")))
+			Expect(inProduction()).To(BeEmpty())
+		})
+
+		It("nor a rejection", func() {
+			settle()
+			pr.Status.Phase = "Rejected"
+			pr.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "carol@example.com", Role: "developer", RejectedAt: metav1.Now()}
+			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			settle()
+			Expect(failure()).To(ContainSubstring("ask again"))
+			Expect(pr.Status.Rejection).To(BeNil())
+			events := log.GetEvents()
+			said := make([]string, 0, len(events))
+			for _, e := range events {
+				said = append(said, e.Action+" by "+e.Actor)
+			}
+			Expect(said).To(Equal([]string{"PromotionRequested by alice@example.com", "PromotionRejectionRefused by unknown", "PromotionFailed by system:chorister-controller"}))
+		})
+	})
 
 	It("names the content in every event and copies it", func() {
 		settle()
@@ -593,7 +683,7 @@ var _ = Describe("What was approved is what runs", func() {
 			if app.Spec.Policy.Promotion.RequiredApprovers > 1 {
 				pr.Status.Approvals = append(pr.Status.Approvals, choristerv1alpha1.PromotionApproval{Approver: "carol@example.com",
 					Role: app.Spec.Policy.Promotion.AllowedRoles[len(app.Spec.Policy.Promotion.AllowedRoles)-1], ApprovedAt: metav1.Now()})
-				Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+				Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 			}
 			waits()
 
@@ -619,7 +709,7 @@ var _ = Describe("What was approved is what runs", func() {
 		waits()
 		pr.Status.Phase = "Rejected"
 		pr.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "carol@example.com", Role: "developer", RejectedAt: metav1.Now()}
-		Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 		settle()
 		Expect(meta.FindStatusCondition(pr.Status.Conditions, "ApplicationRecorded")).To(BeNil())
 	})

@@ -1,0 +1,72 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package approval
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"time"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/vouch"
+)
+
+// Seal marks a, an approval of pr that the webhook is about to admit, as admitted, under the
+// rules that the application has now.
+func Seal(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, a *choristerv1alpha1.PromotionApproval) error {
+	app, err := applicationOf(ctx, c, pr)
+	if err != nil {
+		return err
+	}
+	a.ApplicationGeneration = app.Generation
+	a.Seal = vouch.Seal(approvalParts(pr, *a)...)
+	return nil
+}
+
+// Sealed reports whether the webhook admitted a, for pr as it is now.
+func Sealed(pr *choristerv1alpha1.ChoPromotionRequest, a choristerv1alpha1.PromotionApproval) bool {
+	return vouch.Good(a.Seal, approvalParts(pr, a)...)
+}
+
+// SealRejection marks the rejection of pr as admitted.
+func SealRejection(pr *choristerv1alpha1.ChoPromotionRequest) {
+	pr.Status.Rejection.Seal = vouch.Seal(rejectionParts(pr)...)
+}
+
+// RejectionSealed reports whether the webhook admitted the rejection of pr.
+func RejectionSealed(pr *choristerv1alpha1.ChoPromotionRequest) bool {
+	return vouch.Good(pr.Status.Rejection.Seal, rejectionParts(pr)...)
+}
+
+func approvalParts(pr *choristerv1alpha1.ChoPromotionRequest, a choristerv1alpha1.PromotionApproval) []string {
+	return append([]string{"approval", a.Approver, a.Role, a.ApprovedAt.UTC().Format(time.RFC3339), strconv.FormatInt(a.ApplicationGeneration, 10)}, about(pr)...)
+}
+
+func rejectionParts(pr *choristerv1alpha1.ChoPromotionRequest) []string {
+	r := pr.Status.Rejection
+	return append([]string{"rejection", r.RejectedBy, r.Role, r.RejectedAt.UTC().Format(time.RFC3339)}, about(pr)...)
+}
+
+// about is what a decision is about. The UID differs for a request that somebody makes again
+// under the same name.
+func about(pr *choristerv1alpha1.ChoPromotionRequest) []string {
+	what, _ := json.Marshal([]any{pr.Spec, pr.Status.Content})
+	return []string{string(pr.UID), pr.Namespace, pr.Name, string(what)}
+}

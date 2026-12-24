@@ -1,0 +1,53 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package vouch
+
+import (
+	"context"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+func TestKey(t *testing.T) {
+	ctx := context.Background()
+	key.Store(nil)
+	if Good("", "a") || Good(Seal("a"), "a") {
+		t.Fatal("a seal is good without a key")
+	}
+	c := fake.NewClientBuilder().Build()
+	if err := Load(ctx, c, "home"); err != nil {
+		t.Fatal(err)
+	}
+	seal := Seal("a", "bc")
+	if !Good(seal, "a", "bc") || Good(seal, "ab", "c") || Good("", "a", "bc") {
+		t.Error("a seal is for its parts and nothing else")
+	}
+	key.Store(nil) // a restart
+	if err := Load(ctx, c, "home"); err != nil || !Good(seal, "a", "bc") {
+		t.Errorf("the key isn't the one from before: %v", err)
+	}
+	if err := Load(ctx, fake.NewClientBuilder().Build(), "home"); err != nil || Good(seal, "a", "bc") {
+		t.Errorf("another cluster has the same key: %v", err)
+	}
+	short := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "home", Name: SecretName}, Data: map[string][]byte{secretKey: []byte("short")}}
+	if err := Load(ctx, fake.NewClientBuilder().WithObjects(short).Build(), "home"); err == nil {
+		t.Error("took a key that can be guessed")
+	}
+}

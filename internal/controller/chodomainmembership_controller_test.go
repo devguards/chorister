@@ -617,7 +617,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			role, err := approval.Approve(ctx, approver, pr, "approves", time.Now())
 			Expect(err).NotTo(HaveOccurred())
 			Expect(role).To(Equal("developer"))
-			Expect(approver.Status().Update(ctx, pr)).To(Succeed())
+			Expect(approver.Status().Update(ctx, decided(pr))).To(Succeed())
 			_, err = promotions.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(k8sClient.Get(ctx, key, pr)).To(Succeed())

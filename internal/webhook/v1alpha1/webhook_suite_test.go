@@ -40,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/vouch"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -56,6 +57,7 @@ var (
 
 func TestAPIs(t *testing.T) {
 	RegisterFailHandler(Fail)
+	vouch.Use([]byte("the key of the tests"))
 
 	RunSpecs(t, "Webhook Suite")
 }
