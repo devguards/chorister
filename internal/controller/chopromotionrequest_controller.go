@@ -306,16 +306,26 @@ func isTerminalPromotion(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 	return false
 }
 
-// checkSandbox makes sure that a sandbox namespace belongs to a sandbox of the same
-// team as the request. It is found by name, and a sandbox of another team can have
-// the same one.
+// checkSandbox makes sure that a sandbox namespace belongs to the sandbox the request
+// names. It is found by name, and another sandbox can have the same one: that of
+// another team, or that of domain "b-c" of application "a" for "c" of "a-b".
 func (r *ChoPromotionRequestReconciler) checkSandbox(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, sandboxNs string) error {
 	ns := &corev1.Namespace{}
 	if err := r.Get(ctx, types.NamespacedName{Name: sandboxNs}, ns); err != nil {
 		return client.IgnoreNotFound(err) // Nothing to copy.
 	}
-	if owner := ns.Annotations[ownership.Annotation]; !strings.HasPrefix(owner, "ChoSandbox/"+pr.Namespace+"/") {
+	owner := ns.Annotations[ownership.Annotation]
+	name, sameTeam := strings.CutPrefix(owner, "ChoSandbox/"+pr.Namespace+"/")
+	if !sameTeam {
 		return &ownership.RefusedError{Namespace: sandboxNs, Reason: fmt.Sprintf("it belongs to %q, not to a sandbox in namespace %s", owner, pr.Namespace)}
+	}
+	sandbox := &choristerv1alpha1.ChoSandbox{}
+	if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: pr.Namespace}, sandbox); client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	if spec := sandbox.Spec; spec.Application != pr.Spec.Application || spec.Domain != pr.Spec.Domain || spec.Name != pr.Spec.Sandbox {
+		return &ownership.RefusedError{Namespace: sandboxNs, Reason: fmt.Sprintf("it belongs to %q, which is not sandbox %q of domain %q of application %q",
+			owner, pr.Spec.Sandbox, pr.Spec.Domain, pr.Spec.Application)}
 	}
 	return nil
 }

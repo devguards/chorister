@@ -640,6 +640,37 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 		})
 	})
 
+	Context("Another sandbox whose namespace has the same name", func() {
+		It("should not promote domain b-c of application a as domain c of a-b", func() {
+			for namespace, owner := range map[string]string{
+				"clash-b-c":           "ChoApplication/default/clash-b",
+				"clash-b-c-sandbox-x": "ChoSandbox/default/clash-x",
+			} {
+				Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+					Name: namespace, Annotations: map[string]string{ownership.Annotation: owner},
+				}})).To(Succeed())
+			}
+			Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "clash-x", Namespace: "default"},
+				Spec: choristerv1alpha1.ChoSandboxSpec{Application: "clash", Domain: "b-c", Name: "x", Owner: "a@example.com"}})).To(Succeed())
+			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "clash-b", Namespace: "default"}}
+			app.Spec.Owners = []string{"b@example.com"}
+			app.Spec.Policy = choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}}
+			app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "c"}}
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "clash", Namespace: "default"}}
+			pr.Spec = choristerv1alpha1.ChoPromotionRequestSpec{Application: "clash-b", Domain: "c", Sandbox: "x", RequestedBy: "b@example.com"}
+			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: &audit.MemoryLogger{}, Client: k8sClient, Scheme: k8sClient.Scheme()}
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+			Expect(pr.Status.Phase).To(Equal("Failed"))
+			Expect(pr.Status.Conditions[0].Message).To(ContainSubstring(`"ChoSandbox/default/clash-x", which is not sandbox "x" of domain "c" of application "clash-b"`))
+			Expect(pr.Status.Content).To(BeNil(), "shows what is in somebody else's sandbox")
+		})
+	})
+
 	Context("Another application of the same name", func() {
 		It("should neither fill nor be filled from namespaces that belong to somebody else", func() {
 			for namespace, owner := range map[string]string{
@@ -1165,11 +1196,17 @@ func printResources(ctx context.Context, namespace string) {
 }
 
 // madeByChorister returns the owner annotation that the controllers write on a
-// namespace of an application or sandbox in "default".
+// namespace of an application or sandbox in "default". For a sandbox it also creates
+// the ChoSandbox, because a promotion looks at what that says.
 func madeByChorister(namespace string) map[string]string {
 	owner := "ChoApplication/default/" + namespace[:strings.LastIndex(namespace, "-")]
 	if strings.Contains(namespace, "-sandbox-") {
 		owner = "ChoSandbox/default/" + namespace
+		production, name, _ := strings.Cut(namespace, "-sandbox-")
+		dash := strings.LastIndex(production, "-")
+		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: namespace, Namespace: "default"},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: production[:dash], Domain: production[dash+1:], Name: name, Owner: "a@example.com"}}
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, sandbox))).To(Succeed())
 	}
 	return map[string]string{ownership.Annotation: owner}
 }
