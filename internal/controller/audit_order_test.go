@@ -130,7 +130,18 @@ var _ = Describe("No change is missing from the audit log", func() {
 		return app
 	}
 	newNamespace := func(name string) {
-		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: madeByChorister(name)}})).To(Succeed())
+	}
+	newMembership := func() client.Object {
+		app := newApp()
+		newNamespace(app.Name + "-api")
+		m := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: ns},
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name, Domain: "api", Identity: "carol", Role: "developer"}}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		return m
+	}
+	membershipReconciler := func(c client.Client, l audit.Logger) reconcile.Reconciler {
+		return &ChoDomainMembershipReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: l}
 	}
 
 	// A subject is an object with a value that is changed and changed back.
@@ -143,22 +154,26 @@ var _ = Describe("No change is missing from the audit log", func() {
 	}
 	subjects := map[string]subject{
 		"the role of a membership": {
-			create: func() client.Object {
-				app := newApp()
-				newNamespace(app.Name + "-api")
-				m := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: ns},
-					Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name, Domain: "api", Identity: "carol", Role: "developer"}}
-				Expect(k8sClient.Create(ctx, m)).To(Succeed())
-				return m
-			},
-			reconciler: func(c client.Client, l audit.Logger) reconcile.Reconciler {
-				return &ChoDomainMembershipReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: l}
-			},
+			create:     newMembership,
+			reconciler: membershipReconciler,
 			set: func(obj client.Object, value string) {
 				obj.(*choristerv1alpha1.ChoDomainMembership).Spec.Role = map[string]string{"a": "developer", "b": "org-admin"}[value]
 			},
 			said: func(e audit.Event) string {
 				return map[string]string{"developer": "a", "org-admin": "b"}[e.Details["role"]]
+			},
+		},
+		"the owner of the namespace of a membership": {
+			create:     newMembership,
+			reconciler: membershipReconciler,
+			set: func(obj client.Object, value string) {
+				domain := &corev1.Namespace{}
+				Expect(k8sClient.Get(ctx, client.ObjectKey{Name: obj.GetName() + "-api"}, domain)).To(Succeed())
+				domain.Annotations[ownership.Annotation] = map[string]string{"a": "ChoApplication/default/", "b": "ChoApplication/team/"}[value] + obj.GetName()
+				Expect(k8sClient.Update(ctx, domain)).To(Succeed())
+			},
+			said: func(e audit.Event) string {
+				return map[string]string{"MembershipGranted": "a", "MembershipRefused": "b"}[e.Action]
 			},
 		},
 		"the isolation of a domain": {

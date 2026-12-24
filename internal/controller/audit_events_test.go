@@ -113,7 +113,7 @@ var _ = Describe("Audit events", func() {
 		return app
 	}
 	newNamespace := func(n string) {
-		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: n}})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: n, Annotations: madeByChorister(n)}})).To(Succeed())
 	}
 	const byController = " by system:chorister-controller"
 
@@ -248,6 +248,30 @@ var _ = Describe("Audit events", func() {
 			Expect(k8sClient.Delete(ctx, m)).To(Succeed())
 			settle(r, m)
 			Expect(events()).To(Equal([]string{"MembershipRemoved by unknown"}))
+		})
+
+		It("records one refusal, not one per retry", func() {
+			owner := func(value string) {
+				domain := &corev1.Namespace{}
+				Expect(k8sClient.Get(ctx, client.ObjectKey{Name: name + "-api"}, domain)).To(Succeed())
+				domain.Annotations[ownership.Annotation] = value
+				Expect(k8sClient.Update(ctx, domain)).To(Succeed())
+			}
+			settle(r, m)
+			log.Events = nil
+			owner("ChoApplication/team/" + name)
+			refused(r, m)
+			Expect(bindings()).To(Equal(0), "taken away, although it can't be recorded yet")
+			settle(r, m)
+			settle(r, m)
+			Expect(events()).To(Equal([]string{"MembershipRefused" + byController}))
+			Expect(m.Status.Phase).To(BeEmpty())
+			Expect(m.Status.RoleBindingRef).To(BeEmpty())
+
+			owner("ChoApplication/" + ns + "/" + name)
+			settle(r, m)
+			Expect(events()).To(Equal([]string{"MembershipGranted by unknown"}))
+			Expect(bindings()).To(Equal(1))
 		})
 
 		It("gives no access without a record, but takes it away without one", func() {

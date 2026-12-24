@@ -267,7 +267,7 @@ func (r *ChoSandboxReconciler) reportRefusal(ctx context.Context, sandbox *chori
 	setCondition(&sandbox.Status.Conditions, metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionFalse,
-		Reason:             "NamespaceRefused",
+		Reason:             reasonNamespaceRefused,
 		Message:            err.Error(),
 		ObservedGeneration: sandbox.Generation,
 	})

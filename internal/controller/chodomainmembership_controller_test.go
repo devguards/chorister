@@ -35,6 +35,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 var _ = Describe("ChoDomainMembership Controller", func() {
@@ -127,6 +128,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 						labelApplication: appName,
 						labelDomain:      domainName,
 					},
+					Annotations: madeByChorister(appName + "-" + domainName),
 				},
 			}
 			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
@@ -142,6 +144,32 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 
 		BeforeEach(func() {
 			reconciler = &ChoDomainMembershipReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
+		})
+
+		It("should give no access to a namespace that belongs to another application of the same name", func() {
+			cleanup := setupAppAndNamespace("rbac-same-app", "payments", "internal")
+			defer cleanup()
+			key := types.NamespacedName{Name: "rbac-same-app-payments"}
+			ns := &corev1.Namespace{}
+			Expect(k8sClient.Get(ctx, key, ns)).To(Succeed())
+			ns.Annotations[ownership.Annotation] = "ChoApplication/team/rbac-same-app"
+			Expect(k8sClient.Update(ctx, ns)).To(Succeed())
+
+			membership := &choristerv1alpha1.ChoDomainMembership{
+				ObjectMeta: metav1.ObjectMeta{Name: "same-membership", Namespace: "default"},
+				Spec:       choristerv1alpha1.ChoDomainMembershipSpec{Application: "rbac-same-app", Domain: "payments", Identity: "m@example.com", Role: "developer"},
+			}
+			Expect(k8sClient.Create(ctx, membership)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, membership) }()
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(membership)})
+			Expect(err).NotTo(HaveOccurred())
+
+			bindings := &rbacv1.RoleBindingList{}
+			Expect(k8sClient.List(ctx, bindings, client.InNamespace(ns.Name))).To(Succeed())
+			Expect(bindings.Items).To(BeEmpty())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(membership), membership)).To(Succeed())
+			Expect(membership.Status.Phase).To(BeEmpty())
+			Expect(membership.Status.Conditions[0].Reason).To(Equal("NamespaceRefused"))
 		})
 
 		It("should create edit RoleBinding for developer", func() {
@@ -440,9 +468,9 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			// Create two sandboxes: alice's and bob's
 			aliceSbNs := "gap21-app-eng-sandbox-alice"
 			bobSbNs := "gap21-app-eng-sandbox-bob"
-			for _, ns := range []string{aliceSbNs, bobSbNs} {
+			for ns, owner := range map[string]string{aliceSbNs: "ChoSandbox/default/gap21-alice-sb", bobSbNs: "ChoSandbox/default/gap21-bob-sb"} {
 				Expect(k8sClient.Create(ctx, &corev1.Namespace{
-					ObjectMeta: metav1.ObjectMeta{Name: ns},
+					ObjectMeta: metav1.ObjectMeta{Name: ns, Annotations: map[string]string{ownership.Annotation: owner}},
 				})).To(Succeed())
 			}
 			defer func() {
@@ -543,7 +571,8 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				appName = fmt.Sprintf("ends-app-%d", specs)
 				prod, sbNs = appName+"-eng", appName+"-eng-sandbox-alice"
 				cleanup = setupAppAndNamespace(appName, "eng", "internal")
-				Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sbNs}})).To(Succeed())
+				Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sbNs,
+					Annotations: map[string]string{ownership.Annotation: "ChoSandbox/default/ends-alice-sb"}}})).To(Succeed())
 				sandbox = &choristerv1alpha1.ChoSandbox{
 					ObjectMeta: metav1.ObjectMeta{Name: "ends-alice-sb", Namespace: "default"},
 					Spec: choristerv1alpha1.ChoSandboxSpec{
@@ -603,8 +632,52 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			It("takes the old access away even when the new domain has no namespace", func() {
 				membership.Spec.Domain = "nowhere"
 				Expect(k8sClient.Update(ctx, membership)).To(Succeed())
-				Expect(run()).NotTo(Succeed())
+				Expect(run()).To(Succeed())
 				Expect(access()).To(BeEmpty())
+				refetch()
+				Expect(membership.Status.Conditions[0].Message).To(ContainSubstring("doesn't exist yet"))
+			})
+
+			It("gives nothing in a sandbox of somebody else, and is told when a namespace changes hands", func() {
+				ns := &corev1.Namespace{}
+				Expect(k8sClient.Get(ctx, client.ObjectKey{Name: sbNs}, ns)).To(Succeed())
+				ns.Labels[labelApplication] = appName
+				Expect(reconciler.membershipsFor(ctx, ns)).To(HaveLen(1))
+				ns.Annotations[ownership.Annotation] = "ChoSandbox/team-b/alice"
+				Expect(k8sClient.Update(ctx, ns)).To(Succeed())
+				Expect(run()).To(Succeed())
+				Expect(access()).To(ConsistOf(prod + " alice@example.com view"))
+			})
+
+			It("replaces what a membership of the same name left before it was made anew", func() {
+				old := &rbacv1.RoleBinding{}
+				key := types.NamespacedName{Namespace: prod, Name: "membership-ends-alice-prod"}
+				Expect(k8sClient.Get(ctx, key, old)).To(Succeed())
+				old.Labels[labelMembershipUID] = "of-the-one-in-the-backup"
+				Expect(k8sClient.Update(ctx, old)).To(Succeed())
+				Expect(run()).To(Succeed())
+				current := &rbacv1.RoleBinding{}
+				Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+				Expect(current.UID).NotTo(Equal(old.UID))
+				Expect(current.Labels).To(HaveKeyWithValue(labelMembershipUID, string(membership.UID)))
+			})
+
+			It("doesn't touch a RoleBinding somebody else made under its name", func() {
+				membership.Spec.Domain = "ops"
+				Expect(k8sClient.Update(ctx, membership)).To(Succeed())
+				ops := appName + "-ops"
+				Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ops, Annotations: madeByChorister(ops)}})).To(Succeed())
+				foreign := &rbacv1.RoleBinding{
+					ObjectMeta: metav1.ObjectMeta{Namespace: ops, Name: "membership-ends-alice-prod"},
+					RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "edit"},
+				}
+				Expect(k8sClient.Create(ctx, foreign)).To(Succeed())
+				Expect(run()).To(Succeed())
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(foreign), foreign)).To(Succeed())
+				Expect(foreign.RoleRef.Name).To(Equal("edit"))
+				Expect(access()).To(BeEmpty())
+				refetch()
+				Expect(membership.Status.Conditions[0].Reason).To(Equal(reasonNamespaceRefused))
 			})
 
 			It("revokes when the domain turns restricted, and is told about it", func() {

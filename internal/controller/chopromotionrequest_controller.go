@@ -21,9 +21,11 @@ import (
 	goerrors "errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -35,6 +37,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/multicluster"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/scanning"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -77,9 +80,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	if r.AuditLogger == nil {
 		return ctrl.Result{}, errNoAuditLogger
 	}
-	content, err := r.promotionContent(ctx, pr)
-	if err != nil {
-		return ctrl.Result{}, err
+	content, refusal := r.promotionContent(ctx, pr)
+	if refusal != nil && !ownership.IsRefused(refusal) {
+		return ctrl.Result{}, refusal
 	}
 	if err := auditPromotionDecisions(ctx, r.Client, r.AuditLogger, pr); err != nil {
 		return ctrl.Result{}, err
@@ -88,6 +91,10 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	// Terminal states — nothing to do
 	if isTerminalPromotion(pr) {
 		return ctrl.Result{}, nil
+	}
+
+	if refusal != nil {
+		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reasonNamespaceRefused, refusal.Error())
 	}
 
 	// Approvals are for what the sandbox held at the time of the request.
@@ -157,9 +164,8 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 	}
 
-	// If Approved, execute the promotion
-	if pr.Status.Phase == "Approved" {
-		// Check domain isolation before executing
+	// Checked again under Executing: a promotion can be picked up there after a restart.
+	if pr.Status.Phase == choristerv1alpha1.PromotionApproved || pr.Status.Phase == choristerv1alpha1.PromotionExecuting {
 		app := &choristerv1alpha1.ChoApplication{}
 		if err := r.Get(ctx, types.NamespacedName{Name: pr.Spec.Application, Namespace: pr.Namespace}, app); err != nil {
 			return ctrl.Result{}, err
@@ -169,7 +175,18 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "DomainIsolated",
 				fmt.Sprintf("Domain %q is isolated; promotion blocked", pr.Spec.Domain))
 		}
+		// Another application of the same name may have this namespace.
+		err := ownership.RequireOwner(ctx, r.Client, app.Name+"-"+pr.Spec.Domain, ownership.ApplicationOwner(app))
+		if ownership.IsRefused(err) {
+			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reasonNamespaceRefused, err.Error())
+		}
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 
+	// If Approved, execute the promotion
+	if pr.Status.Phase == "Approved" {
 		// Check for archived dependencies in the production namespace
 		prodNs := fmt.Sprintf("%s-%s", pr.Spec.Application, pr.Spec.Domain)
 		if archivedErrs := r.checkArchivedDependencies(ctx, prodNs); len(archivedErrs) > 0 {
@@ -222,12 +239,17 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 }
 
 // promotionContent reads what the promotion copies. The first time, it saves the
-// summary in the status, which the approvals then stand for.
+// summary in the status, which the approvals then stand for. It returns a
+// RefusedError for somebody else's sandbox, before anything of it can be seen.
 func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (promotionContent, error) {
 	if isTerminalPromotion(pr) {
 		return nil, nil
 	}
-	content, err := readPromotionContent(ctx, r.Client, SandboxNamespace(pr.Spec.Application, pr.Spec.Domain, pr.Spec.Sandbox))
+	sandboxNs := SandboxNamespace(pr.Spec.Application, pr.Spec.Domain, pr.Spec.Sandbox)
+	if err := r.checkSandbox(ctx, pr, sandboxNs); err != nil {
+		return nil, err
+	}
+	content, err := readPromotionContent(ctx, r.Client, sandboxNs)
 	if err != nil || pr.Status.Content != nil {
 		return content, err
 	}
@@ -271,6 +293,20 @@ func isTerminalPromotion(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 		return true
 	}
 	return false
+}
+
+// checkSandbox makes sure that a sandbox namespace belongs to a sandbox of the same
+// team as the request. It is found by name, and a sandbox of another team can have
+// the same one.
+func (r *ChoPromotionRequestReconciler) checkSandbox(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, sandboxNs string) error {
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, types.NamespacedName{Name: sandboxNs}, ns); err != nil {
+		return client.IgnoreNotFound(err) // Nothing to copy.
+	}
+	if owner := ns.Annotations[ownership.Annotation]; !strings.HasPrefix(owner, "ChoSandbox/"+pr.Namespace+"/") {
+		return &ownership.RefusedError{Namespace: sandboxNs, Reason: fmt.Sprintf("it belongs to %q, not to a sandbox in namespace %s", owner, pr.Namespace)}
+	}
+	return nil
 }
 
 func isRoleAllowed(role string, allowed []string) bool {

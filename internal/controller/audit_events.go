@@ -291,7 +291,7 @@ func auditRefusedDomains(ctx context.Context, c client.Client, logger audit.Logg
 	var events []audit.Event
 	for _, domain := range slices.Sorted(maps.Keys(refused)) {
 		if fact := refusedFact + domain; !slices.Contains(known, fact) {
-			event := newAuditEvent(app, "NamespaceRefused", auditActorController, auditResultFailure,
+			event := newAuditEvent(app, reasonNamespaceRefused, auditActorController, auditResultFailure,
 				map[string]string{"reason": refused[domain].Error()}, domain)
 			event.Domain = domain
 			facts, events = append(facts, fact), append(events, event)
@@ -343,7 +343,13 @@ func auditIsolation(ctx context.Context, c client.Client, logger audit.Logger, a
 		choristerv1alpha1.AuditedState{Generation: app.Generation, Facts: append(isolated, others...)}, events...)
 }
 
-const membershipStateInvalid = "Invalid"
+// reasonNamespaceRefused says that a namespace belongs to somebody else.
+const reasonNamespaceRefused = "NamespaceRefused"
+
+const (
+	membershipStateInvalid = "Invalid"
+	membershipStateRefused = "Refused"
+)
 
 // auditMembership records that a membership was granted, changed, expired,
 // deprovisioned or found invalid. Nothing is written when that is already on

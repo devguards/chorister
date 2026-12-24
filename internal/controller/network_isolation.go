@@ -478,7 +478,7 @@ func (r *ChoApplicationReconciler) reportFailure(ctx context.Context, app *chori
 	}
 	reason := "ReconcileFailed"
 	if ownership.IsRefused(err) {
-		reason = "NamespaceRefused"
+		reason = reasonNamespaceRefused
 	}
 	setCondition(&app.Status.Conditions, metav1.Condition{
 		Type:               "Ready",

@@ -19,6 +19,9 @@ means:
   at admission and by the controller with Ready=False, reason `NamespaceRefused`, and
   so are namespaces chorister didn't make and names starting with `kube-`. After an
   upgrade the oldest object keeps the namespace.
+  Promotions and memberships also act only in namespaces of their own application.
+  A promotion for another one ends as Failed; a membership loses the access it had
+  and shows Ready=False, reason `NamespaceRefused`. Each refusal is one audit event.
 - **ChoApplication** → per-domain namespaces with PSA labels, default-deny
   NetworkPolicy, free traffic inside a domain, allow-policies compiled from the
   `consumes`/`supplies` dependency graph (with cycle detection). They open the
@@ -82,6 +85,8 @@ means:
   role or domain, or stops being valid (its domain turned restricted, its
   application is gone), its RoleBindings are deleted in every namespace. A
   finalizer keeps a deleted membership visible until that has happened.
+  Each RoleBinding carries the namespace, name and UID of its membership, so one
+  of the same name in another namespace isn't touched.
 - **Validation**: 15 validators + 12 fail-closed validating webhooks
   (wildcard egress rejected, unauthenticated internet routes rejected,
   compliance escalation rules, dependency cycles, retention floor).
@@ -95,7 +100,8 @@ means:
   A write that is repeated within the next 256 events is stored once.
 - **What is recorded**: one event per real change, not per reconcile: promotions
   (requested, each approval, rejected, approved, executing, completed, failed),
-  memberships (granted, changed, expired, deprovisioned, invalid, removed),
+  memberships (granted, changed, expired, deprovisioned, invalid, refused,
+  removed),
   sandboxes (created, changed, destroyed, auto-destroyed), application and
   cluster specs, domains isolated or restored, domain namespaces deleted, and a
   namespace refused to an application or sandbox because it isn't theirs. The

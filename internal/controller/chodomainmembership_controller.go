@@ -23,6 +23,7 @@ import (
 	"slices"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -40,6 +41,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 const (
@@ -47,6 +49,8 @@ const (
 	// labelMembershipNamespace tells apart memberships of the same name in
 	// different namespaces, so that one never deletes the bindings of the other.
 	labelMembershipNamespace = "chorister.dev/membership-namespace"
+	// labelMembershipUID tells a membership from an earlier one of the same name.
+	labelMembershipUID = "chorister.dev/membership-uid"
 	// membershipFinalizerName keeps a deleted membership until its access is gone.
 	membershipFinalizerName = "chorister.dev/membership-access"
 
@@ -77,6 +81,7 @@ type ChoDomainMembershipReconciler struct {
 // +kubebuilder:rbac:groups=chorister.dev,resources=chodomainmemberships/finalizers,verbs=update
 // +kubebuilder:rbac:groups=chorister.dev,resources=choapplications,verbs=get;list;watch
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 
 // Reconcile creates or removes RoleBindings based on membership spec and expiry.
 func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -154,7 +159,15 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	domainNs := fmt.Sprintf("%s-%s", membership.Spec.Application, membership.Spec.Domain)
 
-	prodRbName, err := r.reconcileMembershipBindings(ctx, membership, domainNs)
+	// Another application of the same name may have this namespace.
+	err := ownership.RequireOwner(ctx, r.Client, domainNs, ownership.ApplicationOwner(app))
+	var prodRbName string
+	if err == nil {
+		prodRbName, err = r.reconcileMembershipBindings(ctx, membership, domainNs)
+	}
+	if ownership.IsRefused(err) {
+		return ctrl.Result{RequeueAfter: time.Minute}, r.revokeMembership(ctx, membership, "", reasonNamespaceRefused, err.Error())
+	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -206,13 +219,6 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 	clusterRole := roleToClusterRole(membership.Spec.Role)
 	rbName := fmt.Sprintf("membership-%s", membership.Name)
 
-	// Remove the legacy full-role binding in the production namespace left by
-	// earlier controller versions, which bound the member's role there.
-	legacyRb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: rbName, Namespace: domainNs}}
-	if err := r.Delete(ctx, legacyRb); err != nil && !errors.IsNotFound(err) {
-		return "", err
-	}
-
 	// For sandbox-specific bindings, list all sandbox namespaces for this domain.
 	sandboxList := &choristerv1alpha1.ChoSandboxList{}
 	if err := r.List(ctx, sandboxList, client.InNamespace(membership.Namespace)); err != nil {
@@ -227,6 +233,11 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 				continue
 			}
 			sbNs := SandboxNamespace(sb.Spec.Application, sb.Spec.Domain, sb.Spec.Name)
+			if err := ownership.RequireOwner(ctx, r.Client, sbNs, ownership.ForSandbox(&sb).Owner); ownership.IsRefused(err) {
+				continue // Somebody else's sandbox, or not created yet.
+			} else if err != nil {
+				return "", err
+			}
 			desired = append(desired, membershipRoleBinding(membership, rbName, sbNs, clusterRole))
 		}
 	}
@@ -240,12 +251,20 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 	if err := r.deleteMembershipBindings(ctx, membership, desired); err != nil {
 		return "", err
 	}
+	var missing []*rbacv1.RoleBinding
+	for _, rb := range desired {
+		if exists, err := r.hasBinding(ctx, rb); err != nil {
+			return "", err
+		} else if !exists {
+			missing = append(missing, rb)
+		}
+	}
 	// New access only once it is on record.
 	if err := auditMembership(ctx, r.Client, r.AuditLogger, membership, membershipActive, ""); err != nil {
 		return "", err
 	}
-	for _, rb := range desired {
-		if err := r.ensureRoleBinding(ctx, rb); err != nil {
+	for _, rb := range missing {
+		if err := r.Create(ctx, rb); err != nil {
 			return "", err
 		}
 	}
@@ -278,29 +297,33 @@ func (r *ChoDomainMembershipReconciler) finalizeMembership(ctx context.Context, 
 	return nil
 }
 
-// deleteMembershipBindings deletes every RoleBinding of the membership, in any
-// namespace, that doesn't grant exactly what one in keep grants. One that can't
-// be deleted doesn't stop the others from going.
-func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, keep []*rbacv1.RoleBinding) error {
-	var reader client.Reader = r.Client
+// uncached reads past the cache, see APIReader.
+func (r *ChoDomainMembershipReconciler) uncached() client.Reader {
 	if r.APIReader != nil {
-		reader = r.APIReader
+		return r.APIReader
 	}
+	return r.Client
+}
+
+// deleteMembershipBindings deletes every RoleBinding of the membership, in any
+// namespace, that isn't exactly like one in keep. One that can't be deleted
+// doesn't stop the others from going. Another namespace can have a membership of
+// the same name, so both are compared. The UID isn't, to find what an earlier
+// membership of this name left behind.
+func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, keep []*rbacv1.RoleBinding) error {
 	rbList := &rbacv1.RoleBindingList{}
-	if err := reader.List(ctx, rbList, client.MatchingLabels{labelMembership: membership.Name}); err != nil {
+	if err := r.uncached().List(ctx, rbList, client.MatchingLabels{
+		labelMembership:          membership.Name,
+		labelMembershipNamespace: membership.Namespace,
+	}); err != nil {
 		return err
 	}
 
 	var errs []error
 	for i := range rbList.Items {
 		rb := &rbList.Items[i]
-		// Bindings from earlier controller versions don't have this label.
-		if ns, ok := rb.Labels[labelMembershipNamespace]; ok && ns != membership.Namespace {
-			continue
-		}
 		if slices.ContainsFunc(keep, func(k *rbacv1.RoleBinding) bool {
-			return k.Name == rb.Name && k.Namespace == rb.Namespace && k.RoleRef == rb.RoleRef &&
-				equality.Semantic.DeepEqual(k.Subjects, rb.Subjects)
+			return k.Name == rb.Name && k.Namespace == rb.Namespace && sameBinding(rb, k)
 		}) {
 			continue
 		}
@@ -318,7 +341,10 @@ func (r *ChoDomainMembershipReconciler) revokeMembership(ctx context.Context, me
 		return err
 	}
 	state := phase
-	if state == "" {
+	switch {
+	case reason == reasonNamespaceRefused:
+		state = membershipStateRefused
+	case state == "":
 		state = membershipStateInvalid
 	}
 	if err := auditMembership(ctx, r.Client, r.AuditLogger, membership, state, message); err != nil {
@@ -352,6 +378,7 @@ func membershipRoleBinding(membership *choristerv1alpha1.ChoDomainMembership, na
 				labelDomain:              membership.Spec.Domain,
 				labelMembership:          membership.Name,
 				labelMembershipNamespace: membership.Namespace,
+				labelMembershipUID:       string(membership.UID),
 			},
 		},
 		Subjects: []rbacv1.Subject{
@@ -369,39 +396,29 @@ func membershipRoleBinding(membership *choristerv1alpha1.ChoDomainMembership, na
 	}
 }
 
-// ensureRoleBinding creates or updates a RoleBinding.
-func (r *ChoDomainMembershipReconciler) ensureRoleBinding(ctx context.Context, desired *rbacv1.RoleBinding) error {
-	existing := &rbacv1.RoleBinding{}
-	err := r.Get(ctx, client.ObjectKeyFromObject(desired), existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	// Update if labels, subjects or roleRef changed
-	needsUpdate := false
-	if existing.Labels[labelMembershipNamespace] != desired.Labels[labelMembershipNamespace] {
-		existing.Labels = desired.Labels
-		needsUpdate = true
-	}
-	if len(existing.Subjects) != len(desired.Subjects) ||
-		(len(existing.Subjects) > 0 && existing.Subjects[0].Name != desired.Subjects[0].Name) {
-		existing.Subjects = desired.Subjects
-		needsUpdate = true
-	}
-	if existing.RoleRef.Name != desired.RoleRef.Name {
-		// RoleRef is immutable — delete and recreate
-		if err := r.Delete(ctx, existing); err != nil {
-			return err
+// sameBinding tells whether a RoleBinding gives the desired access and belongs to
+// the same membership, down to its UID.
+func sameBinding(existing, desired *rbacv1.RoleBinding) bool {
+	for key, value := range desired.Labels {
+		if existing.Labels[key] != value {
+			return false
 		}
-		return r.Create(ctx, desired)
 	}
-	if needsUpdate {
-		return r.Update(ctx, existing)
+	return existing.RoleRef == desired.RoleRef && equality.Semantic.DeepEqual(existing.Subjects, desired.Subjects)
+}
+
+// hasBinding tells whether the desired RoleBinding is there. It returns a
+// RefusedError if somebody else's has its name: that isn't chorister's to change.
+func (r *ChoDomainMembershipReconciler) hasBinding(ctx context.Context, desired *rbacv1.RoleBinding) (bool, error) {
+	existing := &rbacv1.RoleBinding{}
+	if err := r.uncached().Get(ctx, client.ObjectKeyFromObject(desired), existing); err != nil {
+		return false, client.IgnoreNotFound(err)
 	}
-	return nil
+	if !sameBinding(existing, desired) {
+		return false, &ownership.RefusedError{Namespace: desired.Namespace, Reason: fmt.Sprintf(
+			"RoleBinding %s exists already and was not made for this membership: remove it or rename the membership", desired.Name)}
+	}
+	return true, nil
 }
 
 // roleToClusterRole maps a membership role to the corresponding Kubernetes ClusterRole.
@@ -421,14 +438,22 @@ func roleToClusterRole(role string) string {
 }
 
 // membershipsFor returns the memberships that a change of an application or a
-// sandbox can touch: a domain that turned restricted, or a new sandbox owner.
+// sandbox can touch: a domain that turned restricted, or a new sandbox owner. The
+// namespace of a domain or sandbox counts too, because access waits until it is there.
 func (r *ChoDomainMembershipReconciler) membershipsFor(ctx context.Context, obj client.Object) []reconcile.Request {
 	app := obj.GetName()
 	if sb, ok := obj.(*choristerv1alpha1.ChoSandbox); ok {
 		app = sb.Spec.Application
 	}
+	home := obj.GetNamespace()
+	if ns, ok := obj.(*corev1.Namespace); ok {
+		app, home = ns.Labels[labelApplication], ownership.HomeOf(ns.Annotations[ownership.Annotation])
+	}
+	if app == "" {
+		return nil
+	}
 	list := &choristerv1alpha1.ChoDomainMembershipList{}
-	if err := r.List(ctx, list, client.InNamespace(obj.GetNamespace())); err != nil {
+	if err := r.List(ctx, list, client.InNamespace(home)); err != nil {
 		logf.FromContext(ctx).Error(err, "Failed to list ChoDomainMemberships", "application", app)
 		return nil
 	}
@@ -448,6 +473,7 @@ func (r *ChoDomainMembershipReconciler) SetupWithManager(mgr ctrl.Manager) error
 		For(&choristerv1alpha1.ChoDomainMembership{}).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor), onSpecChange).
 		Watches(&choristerv1alpha1.ChoSandbox{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor), onSpecChange).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor)).
 		Named("chodomainmembership").
 		Complete(r)
 }

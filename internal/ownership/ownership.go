@@ -231,3 +231,21 @@ func ListOwners(ctx context.Context, reader client.Reader) (Owners, error) {
 func (o Owners) HasDomain(app *choristerv1alpha1.ChoApplication, domain string) bool {
 	return o[app.Name+"-"+domain] == ApplicationOwner(app)
 }
+
+// RequireOwner returns a RefusedError unless a namespace exists and belongs to
+// owner. It is for those who act in a namespace that another object claimed, on the
+// word of an application name: a promotion or a membership in some other namespace
+// can name any application.
+func RequireOwner(ctx context.Context, reader client.Reader, namespace, owner string) error {
+	ns := &corev1.Namespace{}
+	if err := reader.Get(ctx, client.ObjectKey{Name: namespace}, ns); client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	if ns.Name == "" {
+		return &RefusedError{Namespace: namespace, Reason: "it doesn't exist yet"}
+	}
+	if current := ns.Annotations[Annotation]; current != owner {
+		return &RefusedError{Namespace: namespace, Reason: fmt.Sprintf("it belongs to %q, not to %s", current, owner)}
+	}
+	return nil
+}

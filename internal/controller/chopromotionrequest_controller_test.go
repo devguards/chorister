@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -34,6 +35,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/scanning"
 )
 
@@ -71,7 +73,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 
 			// Ensure production namespace exists
 			prodNs := &corev1.Namespace{
-				ObjectMeta: metav1.ObjectMeta{Name: "promo-lifecycle-app-payments"},
+				ObjectMeta: metav1.ObjectMeta{Name: "promo-lifecycle-app-payments", Annotations: madeByChorister("promo-lifecycle-app-payments")},
 			}
 			err := k8sClient.Get(ctx, types.NamespacedName{Name: prodNs.Name}, &corev1.Namespace{})
 			if errors.IsNotFound(err) {
@@ -80,7 +82,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 
 			// Ensure sandbox namespace exists
 			sandboxNs := &corev1.Namespace{
-				ObjectMeta: metav1.ObjectMeta{Name: "promo-lifecycle-app-payments-sandbox-alice"},
+				ObjectMeta: metav1.ObjectMeta{Name: "promo-lifecycle-app-payments-sandbox-alice", Annotations: madeByChorister("promo-lifecycle-app-payments-sandbox-alice")},
 			}
 			err = k8sClient.Get(ctx, types.NamespacedName{Name: sandboxNs.Name}, &corev1.Namespace{})
 			if errors.IsNotFound(err) {
@@ -331,7 +333,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 
 			// Create namespaces
 			for _, nsName := range []string{"promo-copy-app-api", "promo-copy-app-api-sandbox-dev"} {
-				ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
+				ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName, Annotations: madeByChorister(nsName)}}
 				err := k8sClient.Get(ctx, types.NamespacedName{Name: nsName}, &corev1.Namespace{})
 				if errors.IsNotFound(err) {
 					Expect(k8sClient.Create(ctx, ns)).To(Succeed())
@@ -432,7 +434,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 
 			// Create namespaces
 			for _, nsName := range []string{"promo-rev-app-data", "promo-rev-app-data-sandbox-rev"} {
-				ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
+				ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName, Annotations: madeByChorister(nsName)}}
 				err := k8sClient.Get(ctx, types.NamespacedName{Name: nsName}, &corev1.Namespace{})
 				if errors.IsNotFound(err) {
 					Expect(k8sClient.Create(ctx, ns)).To(Succeed())
@@ -587,7 +589,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
 			for _, nsName := range []string{"promo-scan-app-payments", "promo-scan-app-payments-sandbox-dev"} {
-				ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName}}
+				ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: nsName, Annotations: madeByChorister(nsName)}}
 				err := k8sClient.Get(ctx, types.NamespacedName{Name: nsName}, &corev1.Namespace{})
 				if errors.IsNotFound(err) {
 					Expect(k8sClient.Create(ctx, ns)).To(Succeed())
@@ -635,6 +637,54 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			report := &choristerv1alpha1.ChoVulnerabilityReport{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "promo-scan-scan", Namespace: "default"}, report)).To(Succeed())
 			Expect(report.Status.CriticalCount).To(BeNumerically(">", 0))
+		})
+	})
+
+	Context("Another application of the same name", func() {
+		It("should neither fill nor be filled from namespaces that belong to somebody else", func() {
+			for namespace, owner := range map[string]string{
+				"promo-same-pay":           "ChoApplication/team/promo-same",
+				"promo-same-web":           "ChoApplication/default/promo-same",
+				"promo-same-web-sandbox-x": "ChoSandbox/team/x",
+			} {
+				Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+					Name: namespace, Annotations: map[string]string{ownership.Annotation: owner},
+				}})).To(Succeed())
+			}
+			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "promo-same", Namespace: "default"}}
+			app.Spec.Owners = []string{"a@example.com"}
+			app.Spec.Policy = choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}}
+			app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "web"}}
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			log := &audit.MemoryLogger{}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: log, Client: k8sClient, Scheme: k8sClient.Scheme()}
+			for domain, problem := range map[string]string{"pay": "ChoApplication/team/promo-same", "web": "ChoSandbox/team/x", "gone": "doesn't exist"} {
+				for _, phase := range []string{choristerv1alpha1.PromotionApproved, choristerv1alpha1.PromotionExecuting} {
+					log.Events = nil
+					pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "promo-same-" + domain + "-" + strings.ToLower(phase), Namespace: "default"}}
+					pr.Spec = choristerv1alpha1.ChoPromotionRequestSpec{Application: app.Name, Domain: domain, Sandbox: "x", RequestedBy: "a@example.com"}
+					Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+					pr.Status.Phase = phase
+					Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+					for range 2 {
+						_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+						Expect(err).NotTo(HaveOccurred())
+					}
+					Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+					Expect(pr.Status.Phase).To(Equal("Failed"), domain)
+					Expect(pr.Status.Conditions[0].Message).To(ContainSubstring(problem))
+					var failures int
+					for _, event := range log.Events {
+						if event.Action == "PromotionFailed" {
+							failures++
+						}
+					}
+					Expect(failures).To(Equal(1), "one event per refusal")
+					if domain == "web" {
+						Expect(pr.Status.Content).To(BeNil(), "shows what is in somebody else's sandbox")
+					}
+				}
+			}
 		})
 	})
 
@@ -1089,7 +1139,7 @@ func ensureNamespaceExists(ctx context.Context, name string) error {
 	ns := &corev1.Namespace{}
 	err := k8sClient.Get(ctx, types.NamespacedName{Name: name}, ns)
 	if errors.IsNotFound(err) {
-		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		ns = &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: madeByChorister(name)}}
 		return k8sClient.Create(ctx, ns)
 	}
 	return err
@@ -1112,4 +1162,14 @@ func printResources(ctx context.Context, namespace string) {
 	for _, c := range list.Items {
 		fmt.Printf("  ChoCompute: %s/%s image=%s\n", c.Namespace, c.Name, c.Spec.Image)
 	}
+}
+
+// madeByChorister returns the owner annotation that the controllers write on a
+// namespace of an application or sandbox in "default".
+func madeByChorister(namespace string) map[string]string {
+	owner := "ChoApplication/default/" + namespace[:strings.LastIndex(namespace, "-")]
+	if strings.Contains(namespace, "-sandbox-") {
+		owner = "ChoSandbox/default/" + namespace
+	}
+	return map[string]string{ownership.Annotation: owner}
 }

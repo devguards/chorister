@@ -79,8 +79,8 @@ var _ = Describe("What was approved is what runs", func() {
 			},
 		}
 		for _, obj := range []client.Object{
-			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name + "-api"}},
-			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: compute.Namespace}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name + "-api", Annotations: madeByChorister(name + "-api")}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: compute.Namespace, Annotations: madeByChorister(compute.Namespace)}},
 			app, compute, pr,
 		} {
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
