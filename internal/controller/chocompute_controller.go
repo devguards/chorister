@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -248,6 +247,20 @@ func (r *ChoComputeReconciler) reconcileService(ctx context.Context, compute *ch
 	return nil
 }
 
+// jobRunAnnotation is on a Job and tells what it was made for.
+const jobRunAnnotation = "chorister.dev/job-run"
+
+// jobRun changes when a job is edited, and so has to run again. It is about what the
+// ChoCompute says and not about the Job made from it, because a new version of chorister
+// that makes it a little differently is no reason to run a migration twice.
+func jobRun(compute *choristerv1alpha1.ChoCompute) string {
+	s := compute.Spec
+	return shortHash(s.Image, s.Command, s.Args, s.Env, s.Resources, s.RunAsUser)
+}
+
+// reconcileJob makes the Job. One that was made for an earlier version of the ChoCompute
+// is stopped, if it still runs, and replaced once its pods are gone: two versions never
+// run at the same time.
 func (r *ChoComputeReconciler) reconcileJob(ctx context.Context, compute *choristerv1alpha1.ChoCompute) error {
 	labels := computeLabels(compute)
 	container := corev1.Container{
@@ -261,9 +274,10 @@ func (r *ChoComputeReconciler) reconcileJob(ctx context.Context, compute *choris
 
 	desired := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      compute.Name,
-			Namespace: compute.Namespace,
-			Labels:    labels,
+			Name:        compute.Name,
+			Namespace:   compute.Namespace,
+			Labels:      labels,
+			Annotations: map[string]string{jobRunAnnotation: jobRun(compute)},
 		},
 		Spec: batchv1.JobSpec{
 			Template: corev1.PodTemplateSpec{
@@ -285,8 +299,14 @@ func (r *ChoComputeReconciler) reconcileJob(ctx context.Context, compute *choris
 	if errors.IsNotFound(err) {
 		return r.Create(ctx, desired)
 	}
-	// Jobs are immutable after creation — no update
-	return err
+	if err != nil || existing.Annotations[jobRunAnnotation] == jobRun(compute) ||
+		!metav1.IsControlledBy(existing, compute) || existing.DeletionTimestamp != nil {
+		return err
+	}
+	// Kubernetes can't change the pods of a Job. The UID, because the cache may still have
+	// the old Job when the new one is there.
+	return client.IgnoreNotFound(r.Delete(ctx, existing, client.PropagationPolicy(metav1.DeletePropagationForeground),
+		client.Preconditions{UID: &existing.UID}))
 }
 
 func (r *ChoComputeReconciler) reconcileCronJob(ctx context.Context, compute *choristerv1alpha1.ChoCompute) error {
@@ -477,11 +497,12 @@ func (r *ChoComputeReconciler) updateStatus(ctx context.Context, compute *choris
 	case "job":
 		job := &batchv1.Job{}
 		problem, err = workloadProblem(ctx, r.Client, key, job)
-		// A Job can't be changed, so an edit of the ChoCompute has no effect.
-		for _, made := range job.Spec.Template.Spec.Containers {
-			if made.Image != compute.Spec.Image || !slices.Equal(made.Command, compute.Spec.Command) || !slices.Equal(made.Args, compute.Spec.Args) {
-				problem = "the Job is that of an older version, delete it to run this one"
-			}
+		switch {
+		case job.UID == "": // It isn't there yet.
+		case !metav1.IsControlledBy(job, compute):
+			problem = "there is a Job with this name that chorister didn't make: delete or rename it"
+		case job.Annotations[jobRunAnnotation] != jobRun(compute):
+			problem = "the Job of the version before is stopping"
 		}
 	}
 	if err != nil {

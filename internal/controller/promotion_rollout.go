@@ -105,7 +105,10 @@ func rolloutState(ctx context.Context, production client.Client, namespace strin
 			return nil, nil, fmt.Errorf("read the status of %s: %w", name, err)
 		}
 		ready := meta.FindStatusCondition(status.Status.Conditions, "Ready")
+		image, _, _ := unstructured.NestedString(obj.Object, "spec", "image")
 		switch {
+		case res.Image != "" && image != res.Image: // Then its state says nothing about what was approved.
+			waiting = append(waiting, name+" has another image by now: "+image)
 		case ready == nil || ready.ObservedGeneration < obj.GetGeneration():
 			waiting = append(waiting, name+" wasn't picked up yet")
 		case ready.Status != metav1.ConditionTrue:

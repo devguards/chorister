@@ -248,7 +248,11 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		// Resolve the production cluster client.
 		prodClient, targetClusterName := r.resolveProductionClient(ctx)
 
-		if err := content.copyTo(ctx, prodClient, prodNs); err != nil {
+		err := content.copyTo(ctx, prodClient, prodNs)
+		if errors.IsConflict(err) {
+			return ctrl.Result{}, err // Something wrote its status in between. Copying starts over.
+		}
+		if err != nil {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ExecutionFailed",
 				fmt.Sprintf("Failed to copy resources: %v", err))
 		}

@@ -26,7 +26,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -194,6 +196,68 @@ var _ = Describe("ChoCompute Controller", func() {
 			deploy := &appsv1.Deployment{}
 			err = k8sClient.Get(ctx, types.NamespacedName{Name: "migrate-job", Namespace: "default"}, deploy)
 			Expect(errors.IsNotFound(err)).To(BeTrue())
+		})
+
+		It("should replace the Job when the ChoCompute was edited, after the old one has stopped", func() {
+			compute := &choristerv1alpha1.ChoCompute{
+				ObjectMeta: metav1.ObjectMeta{Name: "edited-job", Namespace: "default"},
+				Spec:       choristerv1alpha1.ChoComputeSpec{Application: "myapp", Domain: "payments", Image: "migrate:1", Variant: "job"},
+			}
+			Expect(k8sClient.Create(ctx, compute)).To(Succeed())
+			key := client.ObjectKeyFromObject(compute)
+			defer func() { _ = k8sClient.Delete(ctx, compute) }()
+			// settle returns the Job, and what Ready says if it isn't True.
+			settle := func() (*batchv1.Job, string) {
+				reconciler := &ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+				for range 3 {
+					_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+					ExpectWithOffset(1, err).NotTo(HaveOccurred())
+				}
+				ExpectWithOffset(1, k8sClient.Get(ctx, key, compute)).To(Succeed())
+				job := &batchv1.Job{}
+				ExpectWithOffset(1, k8sClient.Get(ctx, key, job)).To(Succeed())
+				ready := meta.FindStatusCondition(compute.Status.Conditions, "Ready")
+				ExpectWithOffset(1, ready.ObservedGeneration).To(Equal(compute.Generation))
+				if compute.Status.Ready {
+					return job, ""
+				}
+				return job, ready.Message
+			}
+			first, _ := settle()
+			first.Status.Succeeded = 1
+			Expect(k8sClient.Status().Update(ctx, first)).To(Succeed())
+
+			By("not running it again for something else")
+			compute.Spec.Port = ptr.To(int32(8080))
+			Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+			job, problem := settle()
+			Expect(job.UID).To(Equal(first.UID))
+			Expect(problem).To(BeEmpty())
+
+			compute.Spec.Env = []corev1.EnvVar{{Name: "A", Value: "b"}}
+			Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+			job, problem = settle()
+			Expect(job.UID).To(Equal(first.UID), "its pods may still run")
+			Expect(job.DeletionTimestamp).NotTo(BeNil())
+			Expect(problem).To(Equal("Doesn't run: the Job of the version before is stopping"), "a promotion must not take it for the new one")
+
+			By("letting Kubernetes finish, which nobody does in envtest")
+			job.Finalizers = nil
+			Expect(k8sClient.Update(ctx, job)).To(Succeed())
+			job, problem = settle()
+			Expect(job.UID).NotTo(Equal(first.UID))
+			Expect(job.DeletionTimestamp).To(BeNil())
+			Expect(job.Spec.Template.Spec.Containers[0].Env).To(HaveLen(1))
+			Expect(problem).To(Equal("Doesn't run: 0 of 1 pods of this version are ready"))
+
+			By("leaving a Job alone that somebody else made")
+			job.OwnerReferences, job.Annotations = nil, nil
+			Expect(k8sClient.Update(ctx, job)).To(Succeed())
+			mine, problem := settle()
+			Expect(mine.UID).To(Equal(job.UID))
+			Expect(mine.DeletionTimestamp).To(BeNil())
+			Expect(problem).To(ContainSubstring("chorister didn't make"))
+			Expect(k8sClient.Delete(ctx, mine)).To(Succeed())
 		})
 
 		It("should create CronJob for cronjob variant", func() {

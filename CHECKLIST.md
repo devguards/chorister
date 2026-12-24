@@ -64,8 +64,6 @@ Nothing left here.
       the gateway its route refers to either.
 - [ ] **DNS works only with the usual setup**: `k8s-app: kube-dns` in `kube-system` on port 53, names in `cluster.local`.
       OpenShift and node-local DNS caches differ, and domains can't look up anything there. Make it a setting.
-- [ ] **Editing a job does nothing.** Kubernetes can't change a Job, and chorister doesn't replace it. The ChoCompute
-      says so and isn't Ready, so a promotion with a new image for a job fails until somebody deletes the old Job.
 - [ ] **`Ready` of a database doesn't mean that it runs**, only that StackGres took the request. Read the state of its cluster.
 - [ ] **People removed from an OIDC group keep access.** The group check is never configured.
 - [ ] **Multi-cluster falls back to the local cluster silently** when the remote one isn't registered.

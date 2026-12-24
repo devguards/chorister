@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -187,11 +188,37 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(rolledOut()).To(Equal("ChoCompute/web: no such image"))
 		Expect(inProduction()).To(Equal("good:1" + digestOf("good:1")))
 
+		By("not taking the state of another version for that of its own")
+		web.Spec.Image = "newer:1"
+		Expect(k8sClient.Update(ctx, web)).To(Succeed())
+		say(metav1.ConditionTrue, "", web.Generation)
+		Expect(rolledOut()).To(Equal("ChoCompute/web has another image by now: newer:1"))
+		web.Spec.Image = "good:1" + digestOf("good:1")
+		Expect(k8sClient.Update(ctx, web)).To(Succeed())
+		say(metav1.ConditionFalse, "no such image", web.Generation)
+
 		r.RolloutLimit = time.Nanosecond
 		settle()
 		Expect(failure()).To(And(ContainSubstring("are in production"), ContainSubstring("no such image")))
 		events := log.GetEvents()
 		Expect(events[len(events)-1].Details).To(HaveKeyWithValue("reason", "RolloutFailed"))
+	})
+
+	It("tries again when somebody writes to the resource at the same moment", func() {
+		production := compute.DeepCopy()
+		production.ObjectMeta = metav1.ObjectMeta{Name: "web", Namespace: app.Name + "-api"}
+		production.Spec.Image = "old:1"
+		Expect(k8sClient.Create(ctx, production)).To(Succeed())
+		conflicts := 1
+		r.Client = conflictingUpdates{r.Client, &conflicts}
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+		Expect(err).To(MatchError(ContainSubstring("object has been modified")))
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+		Expect(inProduction()).To(Equal("good:1" + digestOf("good:1")))
 	})
 
 	// registry answers with one digest per tag, or not at all.
@@ -419,6 +446,20 @@ func (c everythingRuns) Get(ctx context.Context, key client.ObjectKey, obj clien
 		}}, "status", "conditions")
 	}
 	return err
+}
+
+// conflictingUpdates refuses the first updates of a ChoCompute.
+type conflictingUpdates struct {
+	client.Client
+	left *int
+}
+
+func (c conflictingUpdates) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if _, ok := obj.(*choristerv1alpha1.ChoCompute); ok && *c.left > 0 {
+		*c.left--
+		return apierrors.NewConflict(schema.GroupResource{Resource: "chocomputes"}, obj.GetName(), errors.New("the object has been modified"))
+	}
+	return c.Client.Update(ctx, obj, opts...)
 }
 
 // withReportWebhook returns a client whose vulnerability reports go through the
