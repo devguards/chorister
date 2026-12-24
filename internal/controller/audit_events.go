@@ -64,7 +64,7 @@ const (
 	auditResultFailure = "failure"
 
 	conditionAuditReady    = "AuditReady"
-	reasonAuditWriteFailed = "AuditWriteFailed"
+	reasonAuditWriteFailed = choristerv1alpha1.ReasonAuditWriteFailed
 )
 
 // errNoAuditLogger stops a reconciler that would work without leaving a trace.
@@ -411,9 +411,7 @@ var getsOnRecord = predicate.Funcs{
 	UpdateFunc:  func(e event.UpdateEvent) bool { return !onRecord(e.ObjectOld) && onRecord(e.ObjectNew) },
 }
 
-// reasonWaitingForAuditLog says that something waits until the audit log has the change it
-// comes from.
-const reasonWaitingForAuditLog = "WaitingForAuditLog"
+const reasonWaitingForAuditLog = choristerv1alpha1.ReasonWaitingForAuditLog
 
 // isolationChanges returns the facts that are true now and an event for each domain
 // that was isolated or restored. Whoever did the opposite of what is true now, or

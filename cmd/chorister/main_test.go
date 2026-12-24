@@ -1449,6 +1449,7 @@ func testApproverMembership(identity, role string) *choristerv1alpha1.ChoDomainM
 			Identity:    identity,
 			Role:        role,
 		},
+		Status: choristerv1alpha1.ChoDomainMembershipStatus{Audited: &choristerv1alpha1.AuditedState{}},
 	}
 }
 

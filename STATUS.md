@@ -216,7 +216,8 @@ means:
     approval does; requesters may withdraw their own request whatever their role. Nobody but the controller can
     set any other phase or status field.
   - A membership that is being removed or isn't valid no longer allows
-    approving.
+    approving, and one whose latest change the audit log doesn't have doesn't yet.
+    Rejecting doesn't wait for the log.
 - **Production RBAC lockdown**: memberships bind the member's role only in
   sandbox namespaces they own; the production (domain) namespace gets a
   view-only binding for every role including org-admin. Legacy full-role

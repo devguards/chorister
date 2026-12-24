@@ -18,6 +18,7 @@ package approval
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -40,6 +41,7 @@ func membership(name, app, domain, identity, role string, mutate func(*chorister
 			Role:        role,
 		},
 	}
+	m.Status.Audited = &choristerv1alpha1.AuditedState{}
 	if mutate != nil {
 		mutate(m)
 	}
@@ -84,34 +86,46 @@ func TestMembershipRoles(t *testing.T) {
 		membership("m9", "app", "payments", "grace", "domain-admin", func(m *choristerv1alpha1.ChoDomainMembership) {
 			m.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: "ExpiryRequired"}}
 		}),
+		membership("m10", "app", "payments", "heidi", "domain-admin", func(m *choristerv1alpha1.ChoDomainMembership) {
+			m.Status.Audited.Pending = []string{"{}"}
+			m.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: "AuditWriteFailed"}}
+		}),
+		membership("m11", "app", "payments", "ivan", "viewer", nil),
+		membership("m12", "app", "payments", "ivan", "domain-admin", func(m *choristerv1alpha1.ChoDomainMembership) { m.Generation = 2 }),
 	).Build()
 
 	cases := []struct {
 		identity string
 		want     []string
+		rejects  []string // instead of want, for a rejection
 	}{
 		// direct domain membership plus org-admin from another domain of the same app
-		{"alice", []string{"domain-admin", "org-admin"}},
-		{"bob", []string{"viewer"}},
-		{"carol", nil}, // expired by timestamp
-		{"dave", nil},  // deprovisioned by status
-		{"erin", []string{"domain-admin"}},
-		{"frank", nil},   // being removed
-		{"grace", nil},   // invalid since the domain turned restricted
-		{"mallory", nil}, // no membership at all
+		{"alice", []string{"domain-admin", "org-admin"}, nil},
+		{"bob", []string{"viewer"}, nil},
+		{"carol", nil, nil}, // expired by timestamp
+		{"dave", nil, nil},  // deprovisioned by status
+		{"erin", []string{"domain-admin"}, nil},
+		{"frank", nil, nil},                                              // being removed
+		{"grace", nil, nil},                                              // invalid since the domain turned restricted
+		{"heidi", nil, []string{"domain-admin"}},                         // the audit log can't be written
+		{"ivan", []string{"viewer"}, []string{"domain-admin", "viewer"}}, // promoted, and not on record yet
+		{"mallory", nil, nil},                                            // no membership at all
 	}
+	pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Namespace: ns},
+		Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: "app", Domain: "payments"}}
 	for _, tc := range cases {
-		roles, err := MembershipRoles(context.Background(), c, ns, "app", "payments", tc.identity, now)
-		if err != nil {
-			t.Fatalf("%s: %v", tc.identity, err)
-		}
-		if len(roles) != len(tc.want) {
-			t.Errorf("%s: got roles %v, want %v", tc.identity, roles, tc.want)
-			continue
-		}
-		for _, w := range tc.want {
-			if !HasRole(roles, w) {
-				t.Errorf("%s: missing role %q in %v", tc.identity, w, roles)
+		for _, approves := range []bool{true, false} {
+			want := tc.want
+			if !approves && tc.rejects != nil {
+				want = tc.rejects
+			}
+			roles, err := MembershipRoles(context.Background(), c, pr, tc.identity, approves, now)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.identity, err)
+			}
+			slices.Sort(roles)
+			if !slices.Equal(roles, want) {
+				t.Errorf("%s, approves=%v: got roles %v, want %v", tc.identity, approves, roles, want)
 			}
 		}
 	}

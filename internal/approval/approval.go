@@ -63,26 +63,34 @@ func ImagesProblem(pr *choristerv1alpha1.ChoPromotionRequest) string {
 	return ""
 }
 
-// MembershipRoles returns the roles that identity actively holds for the given
-// application and domain, based on ChoDomainMembership resources in namespace.
+// MembershipRoles returns the roles that identity actively holds for the
+// application and domain of pr, based on ChoDomainMembership resources in its namespace.
 // An org-admin membership counts for every domain of its application. Expired,
 // deprovisioned, invalid or deleted memberships never grant a role.
-func MembershipRoles(ctx context.Context, c client.Client, namespace, application, domain, identity string, now time.Time) ([]string, error) {
-	memberships, err := readableMemberships(ctx, c, namespace)
+// For an approval the audit log must have the latest change of the membership. A rejection
+// opens nothing, so it doesn't wait for that.
+func MembershipRoles(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, identity string, approves bool, now time.Time) ([]string, error) {
+	memberships, err := readableMemberships(ctx, c, pr.Namespace)
 	if err != nil {
 		return nil, fmt.Errorf("list ChoDomainMemberships: %w", err)
 	}
 
 	var roles []string
 	for _, m := range memberships {
-		if m.Spec.Application != application || m.Spec.Identity != identity {
+		if m.Spec.Application != pr.Spec.Application || m.Spec.Identity != identity {
 			continue
 		}
-		if m.Spec.Domain != domain && m.Spec.Role != "org-admin" {
+		if m.Spec.Domain != pr.Spec.Domain && m.Spec.Role != "org-admin" {
 			continue
 		}
-		if !m.DeletionTimestamp.IsZero() || meta.IsStatusConditionFalse(m.Status.Conditions, "Ready") {
+		if !m.DeletionTimestamp.IsZero() || approves && !m.Status.Audited.Covers(m.Generation) {
 			continue
+		}
+		if ready := meta.FindStatusCondition(m.Status.Conditions, "Ready"); ready != nil && ready.Status == metav1.ConditionFalse {
+			waits := ready.Reason == choristerv1alpha1.ReasonAuditWriteFailed || ready.Reason == choristerv1alpha1.ReasonWaitingForAuditLog
+			if approves || !waits {
+				continue
+			}
 		}
 		if m.Status.Phase == "Expired" || m.Status.Phase == "Deprovisioned" {
 			continue
@@ -184,12 +192,12 @@ func Approve(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoProm
 	if err := CanApprove(pr, identity); err != nil {
 		return "", err
 	}
-	roles, err := MembershipRoles(ctx, c, pr.Namespace, pr.Spec.Application, pr.Spec.Domain, identity, now)
+	roles, err := MembershipRoles(ctx, c, pr, identity, true, now)
 	if err != nil {
 		return "", err
 	}
 	if len(roles) == 0 {
-		return "", fmt.Errorf("%q has no active ChoDomainMembership for application %q domain %q, and approval rights come from memberships",
+		return "", fmt.Errorf("%q has no active ChoDomainMembership for application %q domain %q that the audit log knows, and approval rights come from memberships",
 			identity, pr.Spec.Application, pr.Spec.Domain)
 	}
 	role, err := countedRole(ctx, c, pr, identity, roles)
@@ -245,7 +253,7 @@ func Reject(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromo
 	rejection := &choristerv1alpha1.PromotionRejection{RejectedBy: identity, RejectedAt: metav1.NewTime(now)}
 	message := fmt.Sprintf("Withdrawn by the requester %s via %s", identity, via)
 	if identity != pr.Spec.RequestedBy {
-		roles, err := MembershipRoles(ctx, c, pr.Namespace, pr.Spec.Application, pr.Spec.Domain, identity, now)
+		roles, err := MembershipRoles(ctx, c, pr, identity, false, now)
 		if err != nil {
 			return err
 		}
@@ -278,7 +286,7 @@ func CheckRejection(ctx context.Context, c client.Client, pr *choristerv1alpha1.
 	if rejection.Role == "" && rejection.RejectedBy == pr.Spec.RequestedBy {
 		return nil
 	}
-	roles, err := MembershipRoles(ctx, c, pr.Namespace, pr.Spec.Application, pr.Spec.Domain, rejection.RejectedBy, now)
+	roles, err := MembershipRoles(ctx, c, pr, rejection.RejectedBy, false, now)
 	if err != nil {
 		return err
 	}

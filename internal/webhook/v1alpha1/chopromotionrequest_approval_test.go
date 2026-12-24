@@ -96,6 +96,7 @@ func approverMembership(identity, role string) *choristerv1alpha1.ChoDomainMembe
 			Identity:    identity,
 			Role:        role,
 		},
+		Status: choristerv1alpha1.ChoDomainMembershipStatus{Audited: &choristerv1alpha1.AuditedState{}},
 	}
 }
 
@@ -278,6 +279,24 @@ func TestRejectionWebhook(t *testing.T) {
 	old := rejected(bob, "domain-admin", nil)
 	if _, err := v.ValidateUpdate(approvalCtx(bob), old, approvalPR()); err == nil {
 		t.Fatal("a rejection must not be undone")
+	}
+}
+
+// Somebody who may write approvals anyway gets a role that counts while the audit log is down.
+func TestApprovalWebhook_MembershipNotOnRecord(t *testing.T) {
+	const bob = "bob@chorister.dev"
+	promoted := approverMembership(bob, "domain-admin")
+	promoted.Name, promoted.Generation = "m-new", 1
+	v := approvalValidator(t, approverMembership(bob, "developer"), promoted)
+	approved := approvalPR(choristerv1alpha1.PromotionApproval{Approver: bob, Role: "domain-admin", ApprovedAt: metav1.Now()})
+	if _, err := v.ValidateUpdate(approvalCtx(bob), approvalPR(), approved); err == nil || !strings.Contains(err.Error(), "that the audit log knows") {
+		t.Errorf("want a refusal that names the audit log, got: %v", err)
+	}
+	rejected := approvalPR()
+	rejected.Status.Phase = choristerv1alpha1.PromotionRejected
+	rejected.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: bob, Role: "domain-admin", RejectedAt: metav1.Now()}
+	if _, err := v.ValidateUpdate(approvalCtx(bob), approvalPR(), rejected); err != nil {
+		t.Errorf("a rejection waited for the audit log: %v", err)
 	}
 }
 

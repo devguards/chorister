@@ -51,6 +51,15 @@ type AuditedState struct {
 	Pending []string `json:"pending,omitempty"`
 }
 
+// Reasons of the condition Ready of an object that waits for the audit log.
+const (
+	// ReasonAuditWriteFailed says that the latest change of the object can't be recorded.
+	ReasonAuditWriteFailed = "AuditWriteFailed"
+	// ReasonWaitingForAuditLog says that something waits until the audit log has the change
+	// that it comes from.
+	ReasonWaitingForAuditLog = "WaitingForAuditLog"
+)
+
 // Covers tells whether the audit log has every change of an object up to generation.
 func (a *AuditedState) Covers(generation int64) bool {
 	return a != nil && a.Generation == generation && len(a.Pending) == 0
