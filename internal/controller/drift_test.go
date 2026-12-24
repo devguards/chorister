@@ -189,7 +189,7 @@ var _ = Describe("Changes by others", func() {
 					ExpectWithOffset(1, e.Details["found"]).To(And(ContainSubstring(`"roleRef":{`), ContainSubstring(`"subjects":[{`)))
 				}
 				out = append(out, e.Domain+": "+e.Action+" "+e.Details["binding"])
-			case "AdmissionRulesMissing", "AdmissionRulesRestored", "AdmissionRulesUpdated", "WebhooksMissing", "WebhooksRestored", "WebhooksUpdated":
+			case "AdmissionRulesMissing", "AdmissionRulesRestored", "AdmissionRulesUpdated", "AdmissionRulesRecorded", "WebhooksRecorded", "WebhooksMissing", "WebhooksRestored", "WebhooksUpdated":
 				out = append(out, e.Action+" "+e.Details["problems"])
 			}
 		}

@@ -54,6 +54,7 @@ func setWebhooksSeen(cluster *choristerv1alpha1.ChoCluster, since time.Duration)
 	cluster.Status.Audited = &choristerv1alpha1.AuditedState{Facts: []string{
 		older.fact("MutatingWebhookConfiguration a"), record.fact("ValidatingWebhookConfiguration b")}}
 	meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{Type: conditionWebhooks, Status: metav1.ConditionTrue, Reason: "Installed"})
+	sealRecord(cluster)
 	ExpectWithOffset(1, k8sClient.Status().Update(ctx, cluster)).To(Succeed())
 }
 
@@ -364,6 +365,12 @@ var _ = Describe("ChoSandbox Controller", func() {
 			Expect(after(9*day, 0)).To(Equal("nothing"))
 			setWebhooksSeen(cluster, 9*day)
 			meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{Type: conditionWebhooks, Status: metav1.ConditionFalse, Reason: "Missing"})
+			Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+			Expect(after(9*day, 0)).To(HavePrefix("Unknown"))
+
+			By("somebody else having written since when the webhooks are there")
+			setWebhooksSeen(cluster, 9*day)
+			cluster.Status.Seal = "forged"
 			Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
 			Expect(after(9*day, 0)).To(HavePrefix("Unknown"))
 

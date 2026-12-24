@@ -27,7 +27,7 @@ Wrong for a while in the period, and over:
 
 - From 2026-12-24 13:52:52 to 13:53:04: **A network policy that is not from chorister**: NetworkPolicy store-auth/tryout lets in namespace outside, any port (see events 23 and 27)
 - From 2026-12-24 13:52:55 to 13:52:58: **The network rules of chorister were changed**: NetworkPolicy store-auth/default-deny and NetworkPolicy store-payments/default-deny in the domains auth and payments. chorister put this right at once (see events 24 and 25)
-- From 2026-12-24 13:52:46 to 13:53:09: **The rules that let only chorister change the network, access and production were not all in force**: chorister-network-policies and chorister-rights (see events 21 and 28)
+- From 2026-12-24 13:52:46 to 13:53:09: **The rules that let only chorister change the network, access and production were not all in force**: chorister-network-policies and chorister-rights. An administrator could change things in that time without a record. Look at these in the namespaces of store: network policies, Ingresses and routes; Roles, RoleBindings, Secrets and pods with a service account. By itself, chorister only reports network policies, RoleBindings and components that differ there now, not the rest, and not what was undone before it looked (see events 21 and 28)
 
 Not checked, so it may be right or wrong:
 

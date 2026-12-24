@@ -260,6 +260,9 @@ type rulesFound struct {
 	problems []string
 	// gaps are rules that are right now and weren't for a while.
 	gaps []string
+	// first are the rules that are right if chorister has none on record yet. That is so for
+	// a new record, and for one from its first moment that somebody put back.
+	first []string
 	// updated are the rules that came with another version of chorister.
 	updated []string
 	// until is when the last gap ended, if the objects say so.
@@ -303,7 +306,11 @@ func compareRules(rules []admission.Rule, known map[string]ruleRecord, recorded 
 		switch {
 		case rule.Problem != "":
 			found.problems = append(found.problems, rule.Problem)
-		case !isKnown || wasWrong:
+		case wasWrong:
+		case !isKnown && len(known) == 0:
+			found.first = append(found.first, rule.Name)
+		case !isKnown:
+			found.updated = append(found.updated, rule.Name+" (new)")
 		case was.uid != have.uid:
 			found.mayBeUpdate = false
 			found.gaps = append(found.gaps, rule.Name+" was deleted and made again")
@@ -346,6 +353,16 @@ func times(n int64) string {
 // if chorister had seen both ends, with the times as far as anybody knows them.
 func ruleEvents(cluster *choristerv1alpha1.ChoCluster, group *ruleGroup, found *rulesFound, recorded []string, seen rulesSeen, guard *WebhookGuard) []audit.Event {
 	var events []audit.Event
+	if len(found.first) > 0 {
+		first := map[string]string{
+			"rules":  strings.Join(found.first, "; "),
+			"reason": "chorister had none of them on record before",
+		}
+		if !seen.right.IsZero() {
+			first["notBefore"] = seen.right.UTC().Format(time.RFC3339)
+		}
+		events = append(events, newAuditEvent(cluster, group.events+"Recorded", auditActorController, auditResultSuccess, first))
+	}
 	if len(found.updated) > 0 {
 		events = append(events, newAuditEvent(cluster, group.events+"Updated", auditActorUnknown, auditResultSuccess, map[string]string{
 			"rules":            strings.Join(found.updated, "; "),

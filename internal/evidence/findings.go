@@ -595,13 +595,14 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 		}
 	}
 	s.findChanges(f, events)
-	findRefused(f, events)
+	s.findRefused(f, events)
 	return strays
 }
 
 // findRefused adds what chorister didn't recognise as its own. It counted none of that. The
 // event has the reason, also whether the key for the seals was new.
-func findRefused(f *findings, events []audit.Record) {
+func (s *summary) findRefused(f *findings, events []audit.Record) {
+	told := map[string]bool{}
 	for i := range events {
 		e := &events[i]
 		found := finding{rank: notApproved, from: e.Timestamp, until: e.Timestamp, events: []uint64{e.Seq}}
@@ -620,6 +621,23 @@ func findRefused(f *findings, events []audit.Record) {
 			found.rank = pathOpen // Without policies in force everything is open.
 			found.title = "A note about the settings of Cilium that chorister did not go by"
 			found.detail = fmt.Sprintf("in %s, %s. The reason: %s", e.Resource, e.Details["claimed"], e.Details["reason"])
+		case "ClusterRecordRefused", "ClusterRecordMissing":
+			if isSetup(s.c.log.Records(), e) {
+				continue // There was nothing yet that somebody could have changed.
+			}
+			told["AdmissionRulesRecorded"], told["WebhooksRecorded"] = true, true
+			found.rank = rulesOff
+			found.title = "What chorister had on record about its rules and webhooks can't be relied on"
+			found.detail = s.neverKnown(e, false)
+		case "AdmissionRulesRecorded", "WebhooksRecorded":
+			// A new record always comes with these.
+			if again := told[e.Action]; again || isSetup(s.c.log.Records(), e) {
+				told[e.Action] = false
+				continue
+			}
+			found.rank = rulesOff
+			found.title = "chorister had its " + map[bool]string{true: "webhooks", false: "rules"}[e.Action == "WebhooksRecorded"] + " on record only from then on"
+			found.detail = s.neverKnown(e, e.Action == "WebhooksRecorded")
 		default:
 			continue
 		}
@@ -661,12 +679,73 @@ func (s *summary) findUnsure(f *findings) {
 	}
 }
 
+// neverKnown says that nobody can tell what was before an event about what is on record.
+func (s *summary) neverKnown(e *audit.Record, webhooks bool) string {
+	since := " before that"
+	if right, err := time.Parse(time.RFC3339, e.Details["notBefore"]); err == nil {
+		since = " since " + at(right) + ", when it last saw them in force"
+	}
+	return fmt.Sprintf("in %s. The reason: %s. So nobody can tell whether they were off%s", e.Resource, e.Details["reason"], since) +
+		s.noRecord(webhooks, nil, true)
+}
+
+// protected names what each rule protects in the namespaces of an application, in the order
+// of the text.
+var protected = []struct{ rule, objects string }{
+	{"chorister-network-policies", "network policies, Ingresses and routes"},
+	{"chorister-rights", "Roles, RoleBindings, Secrets and pods with a service account"},
+	{"chorister-namespaces", "labels of the namespaces themselves"},
+	{"chorister-promotions", "components, such as ChoCompute and ChoDatabase"},
+	{"chorister-components", "Deployments, jobs and pods"},
+	{"chorister-services", "Services and their endpoints"},
+	{"chorister-connections", "pods, though a shell in one leaves no trace there"},
+	{ownNamespaceRule, ""}, // not in the namespaces of an application
+}
+
+const ownNamespaceRule = "chorister-own-namespace"
+
+// noRecord says what a gap means, and which objects somebody has to look at because of it.
+// rules are the names of those that were off, none for all of them and the webhooks.
+func (s *summary) noRecord(webhooks bool, rules []string, over bool) string {
+	text := ". An administrator could change things in that time without a record"
+	if !over {
+		text = ". Until they are all back, an administrator can change things without a record"
+	}
+	own := fmt.Sprintf("the application %s, its memberships, sandboxes, ChoNetworks and promotion requests, with their status", s.m.Application)
+	if webhooks {
+		return text + ". Look at " + own
+	}
+	known := func(rule string) bool {
+		return slices.ContainsFunc(protected, func(p struct{ rule, objects string }) bool { return p.rule == rule })
+	}
+	if slices.ContainsFunc(rules, func(rule string) bool { return !known(rule) }) {
+		rules = nil // One that nobody can place may have protected anything.
+	}
+	var places, objects []string
+	for _, p := range protected {
+		if len(rules) > 0 && !slices.Contains(rules, p.rule) {
+			continue
+		}
+		if p.rule == ownNamespaceRule {
+			places = append(places, "everything in chorister's own namespace")
+		} else {
+			objects = append(objects, p.objects)
+		}
+	}
+	if len(objects) > 0 {
+		places = slices.Insert(places, 0, fmt.Sprintf("these in the namespaces of %s: %s", s.m.Application, strings.Join(objects, "; ")))
+	}
+	if len(rules) == 0 {
+		places = slices.Insert(places, 0, own)
+	}
+	return text + ". Look at " + strings.Join(places, ". Also at ") + ". By itself, chorister only reports network policies, RoleBindings and components that differ there now, not the rest, and not what was undone before it looked"
+}
+
 // findRulesOff tells the rules that somebody took away from those that weren't there yet.
 func (s *summary) findRulesOff(f *findings, e *episode, webhooks bool) {
-	rules, meaning := "The rules that let only chorister change the network, access and production", ""
+	rules := "The rules that let only chorister change the network, access and production"
 	if webhooks {
 		rules = "The webhooks that check every change of applications, memberships and requests"
-		meaning = ". Whoever had the rights could change these unchecked, and the log may not know who did"
 	}
 	if e.end != nil && isSetup(s.c.log.Records(), e.end) {
 		f.setup = append(f.setup, fmt.Sprintf("%s were installed at %s, before there was any application (see %s). Until then everybody with rights in the cluster could change these",
@@ -686,7 +765,7 @@ func (s *summary) findRulesOff(f *findings, e *episode, webhooks bool) {
 	if e.ended() {
 		title = rules + " were not all in force"
 	}
-	found := e.finding(rulesOff, title, some(names, 3)+meaning)
+	found := e.finding(rulesOff, title, some(names, 3))
 	// chorister can notice later, for instance because it wasn't running.
 	told := func(event *audit.Record, key string) time.Time {
 		if event == nil {
@@ -707,6 +786,7 @@ func (s *summary) findRulesOff(f *findings, e *episode, webhooks bool) {
 	if !found.until.IsZero() && found.from.After(found.until) {
 		found.from = found.until // Both are whole seconds.
 	}
+	found.detail += s.noRecord(webhooks, names, e.ended())
 	f.add(found)
 }
 

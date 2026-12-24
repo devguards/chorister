@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/report"
@@ -322,6 +323,17 @@ func TestFindingsFromEvents(t *testing.T) {
 		policy  = "NetworkPolicy shop-web/emergency"
 		missing = "ValidatingAdmissionPolicy chorister-rights is missing; ValidatingAdmissionPolicyBinding chorister-rights is missing"
 	)
+	const (
+		meanwhile = ". An administrator could change things in that time without a record. Look at "
+		ofShop    = "the application shop, its memberships, sandboxes, ChoNetworks and promotion requests, with their status"
+		rights    = "these in the namespaces of shop: Roles, RoleBindings, Secrets and pods with a service account"
+		itself    = ". By itself, chorister only reports network policies, RoleBindings and components that differ there now, not the rest, and not what was undone before it looked"
+	)
+	everything := ". Also at these in the namespaces of shop"
+	for i, p := range protected[:len(protected)-1] {
+		everything += map[bool]string{true: ": ", false: "; "}[i == 0] + p.objects
+	}
+	everything += ". Also at everything in chorister's own namespace"
 	stray := event("ForeignNetworkPolicyFound", "policy", policy, "found", everybody)
 	path := access.Row{From: "outside (all pods)", To: "shop-web (all pods)", Ports: "everything", Verdict: access.NotDeclared, AllowedBy: []string{policy}}
 	differs := event("AccessDifferenceFound", "difference", string(access.NotDeclared), "cause", policy, "paths", "outside (all pods) -> shop-web (all pods), everything")
@@ -394,22 +406,35 @@ func TestFindingsFromEvents(t *testing.T) {
 		"settings of Cilium without a seal": {events: []audit.Event{{Action: "CiliumSettingsRefused", Resource: "ChoCluster/cluster", Details: map[string]string{"claimed": "policy-audit-mode: false (agents: 1)", "reason": "no seal fits"}}}, ended: []string{
 			"At 2026-01-01 01:00:00: **A note about the settings of Cilium that chorister did not go by**: in ChoCluster/cluster, policy-audit-mode: false (agents: 1). The reason: no seal fits (see event 1)"}},
 		"rules that are off": {events: []audit.Event{cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesMissing", "ValidatingAdmissionPolicy chorister-promotions is missing")}, holds: []string{
-			"**The rules that let only chorister change the network, access and production are not all in force**: chorister-rights and chorister-promotions. Since 2026-01-01 01:00:00 (see events 1 and 2)"}},
+			"**The rules that let only chorister change the network, access and production are not all in force**: chorister-rights and chorister-promotions. " +
+				"Until they are all back, an administrator can change things without a record. Look at " + rights + "; components, such as ChoCompute and ChoDatabase" + itself + ". Since 2026-01-01 01:00:00 (see events 1 and 2)"}},
 		"rules that were off": {events: []audit.Event{cluster("ClusterCreated", ""), event("ApplicationCreated"), cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesRestored", "")}, ended: []string{
-			"From 2026-01-01 03:00:00 to 04:00:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-rights (see events 3 and 4)"}},
+			"From 2026-01-01 03:00:00 to 04:00:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-rights" + meanwhile + rights + itself + " (see events 3 and 4)"}},
 		"rules that weren't there yet": {events: []audit.Event{cluster("ClusterCreated", ""), cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesRestored", ""), event("ApplicationCreated")},
 			setup: "were installed at 2026-01-01 03:00:00, before there was any application (see events 2 and 3)"},
 		"a log that began again": {events: []audit.Event{cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesRestored", "")}, ended: []string{
-			"From 2026-01-01 01:00:00 to 02:00:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-rights (see events 1 and 2)"}},
+			"From 2026-01-01 01:00:00 to 02:00:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-rights" + meanwhile + rights + itself + " (see events 1 and 2)"}},
 		"webhooks that were off for a moment": {events: []audit.Event{event("ApplicationCreated"),
 			cluster("WebhooksMissing", "ValidatingWebhookConfiguration chorister-validating-webhook-configuration was deleted and made again", "from", "2026-01-01T01:59:58Z"),
 			cluster("WebhooksRestored", "", "until", "2026-01-01T02:00:00Z")}, ended: []string{
-			"From 2026-01-01 01:59:58 to 02:00:00: **The webhooks that check every change of applications, memberships and requests were not all in force**: chorister-validating-webhook-configuration. " +
-				"Whoever had the rights could change these unchecked, and the log may not know who did (see events 2 and 3)"}},
+			"From 2026-01-01 01:59:58 to 02:00:00: **The webhooks that check every change of applications, memberships and requests were not all in force**: chorister-validating-webhook-configuration" + meanwhile + ofShop + " (see events 2 and 3)"}},
 		"rules that were off while chorister was": {events: []audit.Event{event("ApplicationCreated"), cluster("AdmissionRulesMissing", missing, "notBefore", "2026-01-01T00:30:00Z"),
 			cluster("AdmissionRulesRestored", "", "until", "2026-01-01T01:10:00Z")}, ended: []string{
 			"At 2026-01-01 01:10:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-rights. " +
-				"Nobody knows since when: chorister was not running then. It had last put them on record as right at 2026-01-01 00:30:00 (see events 2 and 3)"}},
+				"Nobody knows since when: chorister was not running then. It had last put them on record as right at 2026-01-01 00:30:00" + meanwhile + rights + itself + " (see events 2 and 3)"}},
+		"a rule that nobody can place": {events: []audit.Event{event("ApplicationCreated"), cluster("AdmissionRulesMissing", "ValidatingAdmissionPolicy chorister-new is missing"),
+			cluster("AdmissionRulesRestored", "")}, ended: []string{
+			"From 2026-01-01 02:00:00 to 03:00:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-new" + meanwhile + ofShop + everything + itself + " (see events 2 and 3)"}},
+		"the rule for its own namespace": {events: []audit.Event{event("ApplicationCreated"), cluster("AdmissionRulesMissing", "ValidatingAdmissionPolicyBinding chorister-own-namespace is missing"),
+			cluster("AdmissionRulesRestored", "")}, ended: []string{
+			"From 2026-01-01 02:00:00 to 03:00:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-own-namespace" + meanwhile + "everything in chorister's own namespace" + itself + " (see events 2 and 3)"}},
+		"a record that isn't chorister's": {events: []audit.Event{event("ApplicationCreated"), cluster("ClusterRecordRefused", "", "reason", "no seal", "notBefore", "2026-01-01T01:30:00Z"), cluster("WebhooksRecorded", ""), cluster("ClusterRecordMissing", "", "reason", "none")}, ended: []string{
+			"At 2026-01-01 02:00:00: **What chorister had on record about its rules and webhooks can't be relied on**: in ChoCluster/cluster. The reason: no seal. So nobody can tell whether they were off since 2026-01-01 01:30:00, when it last saw them in force" +
+				meanwhile + ofShop + everything + itself + " (see event 2)",
+			"At 2026-01-01 04:00:00: **What chorister had on record about its rules and webhooks can't be relied on**: in ChoCluster/cluster. The reason: none. So nobody can tell whether they were off before that" + meanwhile + ofShop + everything + itself + " (see event 4)"}},
+		"an old record from before the rules were in it": {events: []audit.Event{cluster("ClusterCreated", ""), cluster("WebhooksRecorded", ""), event("ApplicationCreated"), cluster("WebhooksRecorded", "", "reason", "none")}, ended: []string{
+			"At 2026-01-01 04:00:00: **chorister had its webhooks on record only from then on**: in ChoCluster/cluster. The reason: none. So nobody can tell whether they were off before that" + meanwhile + ofShop + " (see event 4)"}},
+		"a record that began before there was anything": {events: []audit.Event{cluster("ClusterCreated", ""), cluster("ClusterRecordRefused", ""), cluster("AdmissionRulesRecorded", ""), event("ApplicationCreated")}},
 		"changes within a minute": {events: []audit.Event{
 			changed(web, time.Hour, "NetworkPolicy shop-web/a was changed. chorister put it back; NetworkPolicy shop-web/b was deleted. chorister put it back"),
 			changed("auth", time.Hour+time.Second, "NetworkPolicy shop-auth/a was changed. chorister put it back"),
@@ -450,6 +475,22 @@ func TestFindingsFromEvents(t *testing.T) {
 				t.Errorf("got %q, want %q", got, c.setup)
 			}
 		})
+	}
+}
+
+// A rule that part 1 doesn't know counts as all of them, which nobody wants to look through.
+func TestEveryRuleSaysWhatItProtects(t *testing.T) {
+	objects, err := admission.Objects("cho-system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range objects {
+		if name := o.GetName(); !slices.ContainsFunc(protected, func(p struct{ rule, objects string }) bool { return p.rule == name }) {
+			t.Errorf("part 1 doesn't say what %s protects", name)
+		}
+	}
+	if len(objects) < len(protected) {
+		t.Errorf("only %d objects", len(objects))
 	}
 }
 

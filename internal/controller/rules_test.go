@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -36,6 +38,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/webhookcert"
 )
 
@@ -99,7 +102,9 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 		out := []string{}
 		for _, e := range log.GetEvents() {
 			if len(e.Action) > 8 && e.Action[:8] == "Webhooks" {
-				ExpectWithOffset(1, e.Actor).To(Equal(auditActorUnknown))
+				if e.Action != "WebhooksRecorded" { // That one is about chorister's own notes.
+					ExpectWithOffset(1, e.Actor).To(Equal(auditActorUnknown))
+				}
 				out = append(out, e.Action+": "+e.Details["problems"]+e.Details["rules"])
 			}
 		}
@@ -172,7 +177,7 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 			look()
 		}
 		Expect(state().Status).To(Equal(metav1.ConditionTrue), state().Message)
-		Expect(events()).To(BeEmpty())
+		Expect(events()).To(Equal([]string{"WebhooksRecorded: " + mutating + "; " + validating}))
 		version := cluster.ResourceVersion
 		look()
 		Expect(cluster.ResourceVersion).To(Equal(version), "each write wakes the controller again")
@@ -215,6 +220,136 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 		Expect(details("WebhooksMissing", "notBefore")).NotTo(BeEmpty())
 		Expect(details("WebhooksMissing", "from")).To(BeEmpty())
 		Expect(events()).To(Equal([]string{"WebhooksMissing: " + validating + " was changed 2 times, and is as it should be again", "WebhooksRestored: "}))
+	})
+
+	Describe("while somebody also changes the record of that", func() {
+		// away takes a rule away for a while and stops chorister in the meantime.
+		away := func() {
+			ignoreFailures("Validating")
+			Expect(guard.putBack(ctx)).To(Succeed())
+			restart()
+		}
+		// all returns what is said about the record and the rules, and checks that the log
+		// would take each event for a new one.
+		ids := map[string]bool{}
+		all := func() []string {
+			out := []string{}
+			for _, e := range log.GetEvents() {
+				ExpectWithOffset(1, ids).NotTo(HaveKey(e.ID), "%s would be left out", e.Action)
+				ids[e.ID] = true
+				if e.Action != "AdmissionRulesMissing" { // They aren't installed here.
+					out = append(out, e.Action)
+				}
+			}
+			log.Events = nil
+			return out
+		}
+		save := func(record *choristerv1alpha1.AuditedState, seal string) {
+			cluster.Status.Audited, cluster.Status.Seal = record, seal
+			ExpectWithOffset(1, k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+		}
+		// asNow is a record that says that everything is as it should be.
+		asNow := func() *choristerv1alpha1.AuditedState {
+			record := cluster.Status.Audited.DeepCopy()
+			o := get("Validating")
+			for i, fact := range record.Facts {
+				if name, rule, ok := readRuleFact(fact); ok && name == validating {
+					rule.uid, rule.generation = string(o.GetUID()), o.GetGeneration()
+					record.Facts[i] = rule.fact(name)
+				}
+			}
+			return record
+		}
+
+		It("says that it can't know", func() {
+			other := cluster.DeepCopy()
+			other.UID = "another"
+			Expect(isOurRecord(cluster)).To(BeTrue())
+			Expect(isOurRecord(other)).To(BeFalse(), "the seal is for one ChoCluster")
+
+			for _, person := range []string{"ann@x", "bea@x"} {
+				list, err := edits.Add(edits.Of(cluster), 0, edits.Edit{User: person, What: edits.Spec, At: time.Now(), Generation: cluster.Generation + 1})
+				Expect(err).NotTo(HaveOccurred())
+				cluster.Annotations = map[string]string{edits.Annotation: edits.Encode(list)}
+				cluster.Spec.ControllerRevision = person[:3]
+				Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
+			}
+			away()
+			save(asNow(), cluster.Status.Seal)
+			look()
+			Expect(details("ClusterEdited", "note")).To(ContainSubstring("may be in the log already"))
+			Expect(details("ClusterChanged", "unknownEdits")).To(BeEmpty())
+			Expect(details("ClusterRecordRefused", "reason")).To(ContainSubstring("this did not come from chorister"))
+			Expect(details("ClusterChanged", "previous.generation")).To(BeEmpty())
+			Expect(details("ClusterChanged", "note")).To(ContainSubstring("nobody knows whether the spec changed"))
+			Expect(all()).To(Equal([]string{"ClusterRecordRefused", "WebhooksRecorded", "ClusterEdited", "ClusterChanged"}))
+			look()
+			Expect(all()).To(BeEmpty())
+
+			By("without a seal, and with a forged event that waits")
+			record := asNow()
+			record.Pending = []string{`{"action":"ClusterChanged","actor":"olga@x"}`}
+			save(record, "")
+			look()
+			Expect(all()).To(Equal([]string{"AuditEventsRefused", "ClusterRecordRefused", "WebhooksRecorded", "ClusterEdited", "ClusterChanged"}))
+
+			By("going on as before afterwards")
+			away()
+			look()
+			Expect(all()).To(Equal([]string{"WebhooksMissing", "WebhooksRestored"}))
+		})
+
+		It("says that the record is gone, unless there is no log yet", func() {
+			head := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "chorister-audit-head"}}
+			_ = k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: head.Namespace}})
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, head))).To(Succeed())
+			away()
+			save(nil, "")
+			look()
+			Expect(all()).To(Equal([]string{"ClusterCreated", "WebhooksRecorded"}))
+
+			head.Data = map[string]string{"head": `{"chain":"c","seq":1,"hash":"h","began":"2026-01-01T00:00:00Z"}`}
+			Expect(k8sClient.Create(ctx, head)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, head)).To(Succeed()) })
+			save(nil, "")
+			look()
+			Expect(log.GetEvents()[0].Action).To(Equal("ClusterRecordMissing"))
+			log.Events = nil
+			look()
+			Expect(all()).To(BeEmpty())
+		})
+
+		It("shows the gap also after an old record of chorister itself was put back", func() {
+			old, seal := cluster.Status.Audited.DeepCopy(), cluster.Status.Seal
+			for range 2 {
+				away()
+				save(old, seal)
+				look()
+				Expect(all()).To(Equal([]string{"WebhooksMissing", "WebhooksRestored"}))
+			}
+
+			By("naming a rule that wasn't on record yet, as with a new version of chorister")
+			cluster.Status.Audited.Facts = slices.DeleteFunc(cluster.Status.Audited.Facts, func(fact string) bool { return strings.Contains(fact, mutating) })
+			sealRecord(cluster)
+			save(cluster.Status.Audited, cluster.Status.Seal)
+			look()
+			Expect(details("WebhooksUpdated", "rules")).To(Equal(mutating + " (new)"))
+			log.Events = nil
+
+			By("also if it is from its first moment, when the rules weren't in it yet")
+			old.Facts = nil
+			cluster.Status.Audited = old.DeepCopy()
+			sealRecord(cluster)
+			first := cluster.Status.Seal
+			away()
+			save(old, first)
+			look()
+			Expect(details("WebhooksRecorded", "notBefore")).To(BeEmpty(), "chorister was away")
+			Expect(all()).To(Equal([]string{"WebhooksRecorded"}))
+			save(old, first)
+			look()
+			Expect(details("WebhooksRecorded", "notBefore")).NotTo(BeEmpty())
+		})
 	})
 
 	It("are put right at once when somebody changes them, and called a gap when no update explains it", func() {
@@ -284,6 +419,7 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 				cluster.Status.Audited.Facts[i] = record.fact(name)
 			}
 		}
+		sealRecord(cluster)
 		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
 		restart()
 		look()

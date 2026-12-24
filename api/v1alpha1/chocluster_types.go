@@ -243,6 +243,10 @@ type ChoClusterStatus struct {
 	// +optional
 	Audited *AuditedState `json:"audited,omitempty"`
 
+	// seal shows that chorister itself wrote audited. Without it, chorister doesn't go by it.
+	// +optional
+	Seal string `json:"seal,omitempty"`
+
 	// phase is the cluster lifecycle state.
 	// +optional
 	Phase string `json:"phase,omitempty"`

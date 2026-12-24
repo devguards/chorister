@@ -517,6 +517,10 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              seal:
+                description: seal shows that chorister itself wrote audited. Without
+                  it, chorister doesn't go by it.
+                type: string
             type: object
         type: object
     served: true

@@ -157,6 +157,10 @@ means:
   `WebhooksUpdated` or `AdmissionRulesUpdated` instead; the event says how often each rule was changed, but a
   change by hand just before an update isn't told apart from it. If a changed rule could be an
   update, the event comes after 30 seconds, or up to two and a half minutes while a new controller starts.
+  This record is in `status.audited` of the ChoCluster and has a seal, `status.seal`. If somebody changes it, the audit log
+  gets `ClusterRecordRefused`, or `ClusterRecordMissing` if it is gone, and chorister starts a new one.
+  `WebhooksRecorded` and `AdmissionRulesRecorded` say when chorister first had them on record. Part 1 of the evidence names the objects that
+  could have been changed during a gap, see `SECURITY_COMPLIANCE.md`. The records of other objects have no seal.
   An Ingress or route that somebody made while the admission policies were off isn't
   reported. A sandbox in another cluster is only looked at once an hour. A policy that poses as
   the rule of a ChoNetwork that doesn't exist is deleted without an event.

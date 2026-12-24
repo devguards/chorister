@@ -20,9 +20,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **Nobody can tell who changed what runs in a sandbox.** Making, editing or deleting a ChoCompute, ChoDatabase,
       ChoQueue, ChoCache or ChoStorage there leaves no event in the audit log, and that matters because a sandbox can
       reach the internet and its content is what gets promoted.
-- [ ] **While the webhooks are off, the log can still be misled.** chorister puts them back at once and says that they were
-      off, but what somebody wrote in the meantime stays: the notes about who edited an object, and what `status.audited`
-      says is on record.
 - [ ] **The weekly run of kube-bench measures nothing (seen, with the program alone).** Its pod sees neither the processes
       nor the files of its node. Then kube-bench still ends with success and calls 47 of 60 checks of the control plane
       failed, however it is set up. So reading the result as it is would put false findings into the evidence, and it stays Unknown.

@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -984,6 +985,28 @@ var _ = Describe("Audit events", func() {
 		Expect(domainNs.DeletionTimestamp).To(BeNil())
 		settle(r, app)
 		Expect(events()).To(Equal([]string{"DomainNamespaceDeleted by unknown", "ApplicationDeleted by unknown"}))
+	})
+
+	It("doesn't take an event for a retry because somebody put an old status back", func() {
+		app := newApp("api", "web")
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		old := app.Status.DeepCopy()
+		ids := map[string]bool{log.Events[0].ID: true}
+		log.Events = nil
+		for i, owner := range []string{"a@example.com", "b@example.com", "c@example.com"} {
+			app.Status = *old.DeepCopy()
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+			app.Spec.Owners = []string{owner}
+			app.Annotations = map[string]string{"chorister.dev/isolate-api": strconv.FormatBool(i%2 == 0)}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			settle(r, app)
+			for _, e := range log.GetEvents() {
+				Expect(ids).NotTo(HaveKey(e.ID), "the log leaves out %s of round %d", e.Action, i)
+				ids[e.ID] = true
+			}
+			Expect(events()).To(ContainElement("ApplicationChanged by unknown"))
+		}
 	})
 
 	It("shows what changed in a spec that is too long for one event", func() {

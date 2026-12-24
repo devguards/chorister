@@ -127,6 +127,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 	}
+	if err := r.checkRecord(ctx, cluster); err != nil {
+		return ctrl.Result{}, err
+	}
 	record := func() error {
 		if deleting {
 			return auditEnd(ctx, r.Client, r.AuditLogger, cluster, "ClusterDeleted", map[string]string{})

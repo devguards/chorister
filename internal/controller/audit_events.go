@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -105,9 +106,9 @@ func auditSubjectOf(obj client.Object) auditSubject {
 	panic(fmt.Sprintf("no audit events for %T", obj))
 }
 
-// newAuditEvent builds an event about obj. Its ID is new after every recorded
-// change of obj. idParts tell apart events with the same action before that; a
-// retry has to pass the same ones.
+// newAuditEvent builds an event about obj. One that is saved first gets another ID then, see
+// addPending. For the others, which go to the log at once, the ID is the same at a retry, and
+// new after every recorded change of obj. idParts tell apart those with the same action.
 func newAuditEvent(obj client.Object, action, actor, result string, details map[string]string, idParts ...string) audit.Event {
 	s := auditSubjectOf(obj)
 	var revision int64
@@ -204,6 +205,9 @@ func recordChange(ctx context.Context, c client.Client, logger audit.Logger, obj
 // saveChange is recordChange without writing to the log yet. Events that still wait
 // there come first.
 func saveChange(ctx context.Context, c client.Client, obj client.Object, next choristerv1alpha1.AuditedState, events ...audit.Event) error {
+	if !isOurRecord(obj) {
+		return errNotOurRecord
+	}
 	if err := refusePending(obj); err != nil {
 		return err
 	}
@@ -226,11 +230,16 @@ func saveChange(ctx context.Context, c client.Client, obj client.Object, next ch
 			return err
 		}
 	}
+	sealRecord(obj)
 	return c.Status().Update(ctx, obj)
 }
 
-// addPending adds an event to those that wait in the status of obj, sealed.
+// addPending adds an event to those that wait in the status of obj, sealed. A retry sends
+// what was saved, so the ID can be random. It has to be: the log leaves out an event with the
+// ID of an earlier one, and if the ID came from what is on record, somebody who puts an old
+// status back would have the next event about a real change left out.
 func addPending(obj client.Object, e audit.Event) error {
+	e.ID = rand.Text()
 	data, err := json.Marshal(audit.Shorten(e))
 	if err != nil {
 		return fmt.Errorf("marshal audit event: %w", err)
@@ -279,6 +288,9 @@ func refusePending(obj client.Object) error {
 // deliverAudit writes the events that recordChange saved, if they are not marked
 // as written yet. It has to come before anything new about obj is recorded.
 func deliverAudit(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object) error {
+	if !isOurRecord(obj) {
+		return errNotOurRecord
+	}
 	if err := refusePending(obj); err != nil {
 		return err
 	}
@@ -296,6 +308,7 @@ func deliverAudit(ctx context.Context, c client.Client, logger audit.Logger, obj
 		return err
 	}
 	audited.Pending, audited.PendingSeals = nil, nil
+	sealRecord(obj)
 	return c.Status().Update(ctx, obj)
 }
 
@@ -345,6 +358,10 @@ func auditSpec(ctx context.Context, c client.Client, logger audit.Logger, obj cl
 	return recordChange(ctx, c, logger, obj, next, events...)
 }
 
+// recordRefused is the generation on record when chorister doesn't go by its record, see
+// cluster_record.go. What the spec was is then in earlier events only.
+const recordRefused int64 = -1
+
 // specEvents returns the event about a spec that isn't the one on record, after those of
 // people whose edits it replaced. It puts the hashes of the new one in next.
 func specEvents(obj client.Object, spec any, next *choristerv1alpha1.AuditedState) ([]audit.Event, error) {
@@ -372,7 +389,11 @@ func specEvents(obj client.Object, spec any, next *choristerv1alpha1.AuditedStat
 	if !isNew {
 		action = strings.TrimPrefix(s.kind, "Cho") + "Changed"
 		// More than one apart means that others edited it in between.
-		details["previous.generation"] = strconv.FormatInt(audited.Generation, 10)
+		if audited.Generation == recordRefused {
+			details["note"] = "the record of the controller could not be relied on, so nobody knows whether the spec changed"
+		} else {
+			details["previous.generation"] = strconv.FormatInt(audited.Generation, 10)
+		}
 	}
 	actor, others := editor(obj, details)
 	return append(others, newAuditEvent(obj, action, actor, auditResultSuccess, details)), nil

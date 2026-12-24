@@ -330,7 +330,7 @@ func (r *ChoSandboxReconciler) seesActivitySince(ctx context.Context, sandbox *c
 		return since, "", err
 	}
 	for i := range clusters.Items {
-		if meta.IsStatusConditionTrue(clusters.Items[i].Status.Conditions, conditionWebhooks) {
+		if meta.IsStatusConditionTrue(clusters.Items[i].Status.Conditions, conditionWebhooks) && isOurRecord(&clusters.Items[i]) {
 			since = webhooksRightSince(&clusters.Items[i])
 			break
 		}
