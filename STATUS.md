@@ -328,7 +328,7 @@ means:
   back all but the image). Any other change to that Deployment stops it. `--dry-run` says what it would do.
   Objects that only an older version had are named and stay.
 - **`chorister uninstall`** deletes what setup installed, after `--confirm`. It refuses while anything
-  is declared or a namespace of an application exists, and lists what. The namespaces of chorister
+  is declared or a namespace of an application exists, lists what, and says so if all of that is on its way out. The namespaces of chorister
   and of the monitoring stay with the audit log, and it prints how to delete them.
 - **Certificate of the webhooks**: chorister makes it itself, keeps it in Secret
   `cho-system/chorister-webhook-cert`, tells the API server to trust it and renews it 30 days

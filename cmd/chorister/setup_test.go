@@ -252,7 +252,11 @@ func TestSetup(t *testing.T) {
 		Extra:  map[string][]string{"authentication.kubernetes.io/pod-name": {"a"}}}
 	must(connect(itself).Create(ctx, namespace))
 	refused(c, "Namespace shop-pay", "uninstall", "--confirm")
-	delete(namespace.Labels, "chorister.dev/application") // Nobody deletes a namespace here.
+	refused(c, "chorister is in use", "uninstall", "--confirm")
+	must(connect(itself).Delete(ctx, namespace)) // In envtest it stays like this for ever.
+	refused(c, "is being deleted already", "uninstall", "--confirm")
+	must(c.Get(ctx, client.ObjectKeyFromObject(namespace), namespace))
+	delete(namespace.Labels, "chorister.dev/application") // Nobody finishes that here.
 	must(connect(itself).Update(ctx, namespace))
 	refused(c, "run it again with --confirm", "uninstall")
 	controller()

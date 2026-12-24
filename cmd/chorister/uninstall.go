@@ -73,6 +73,11 @@ func (i *installer) uninstall(ctx context.Context, confirm bool) error {
 		for _, object := range inUse {
 			i.say("  %s", describe(object))
 		}
+		if allGoing(inUse) {
+			return errors.New("the above is being deleted already, and chorister sees to it that it goes in the right order. " +
+				"Nothing was changed. Wait until it is gone, then try again. That takes as long as its pods take to stop:\n" +
+				"kubectl get namespaces -l chorister.dev/application")
+		}
 		return errors.New("chorister is in use: deleting it would delete the above too, and what runs for it. " +
 			"Nothing was changed. What deletes them:\n" +
 			"chorister admin app delete <app> --confirm\n" +
@@ -143,6 +148,19 @@ func (i *installer) uninstall(ctx context.Context, confirm bool) error {
 		strings.Join(kept, " and "))
 	i.say("If nobody needs the audit log any more: kubectl delete namespace %s", strings.Join(kept, " "))
 	return nil
+}
+
+// allGoing says whether all of this is being deleted, itself or with its namespace.
+func allGoing(objects []client.Object) bool {
+	namespaces := map[string]bool{}
+	for _, o := range objects {
+		if o.GetNamespace() == "" && !o.GetDeletionTimestamp().IsZero() {
+			namespaces[o.GetName()] = true // The only kind here without a namespace.
+		}
+	}
+	return !slices.ContainsFunc(objects, func(o client.Object) bool {
+		return o.GetDeletionTimestamp().IsZero() && !namespaces[o.GetNamespace()]
+	})
 }
 
 // deleteCluster deletes the ChoCluster while the controller still runs, because that writes

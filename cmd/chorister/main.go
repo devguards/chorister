@@ -1502,7 +1502,9 @@ impact. Requires --confirm to proceed.`,
 				return fmt.Errorf("delete ChoApplication %s: %w", app.Name, err)
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-				"\nChoApplication %s is being deleted, with all of the above. It is gone when they are.\n", app.Name)
+				"\nChoApplication %s is being deleted, with all of the above. "+
+					"The namespaces go last, when their pods have stopped:\n"+
+					"kubectl get namespaces -l chorister.dev/application=%s\n", app.Name, app.Name)
 			return nil
 		},
 	}
