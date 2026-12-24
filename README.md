@@ -217,30 +217,106 @@ Cloud-native exceptions are limited to object storage (S3/GCS/Azure Blob) and co
 
 ## Quick start
 
-chorister needs Kubernetes 1.33 or later. When a namespace is deleted there, its pods go first and its network policies last. Older versions have no such order, so a pod that takes long to stop could be open to everybody. `chorister setup` and the controller refuse to start on an older cluster. Leave the feature gate `OrderedNamespaceDeletion` on: chorister can't see whether somebody turned it off.
+You need a cluster with Kubernetes 1.33 or later and [Cilium](https://docs.cilium.io/en/v1.18/gettingstarted/k8s-install-default/), and a kubeconfig of a cluster administrator. The commands below are all it takes; `test/quick-start.sh` runs exactly these.
+
+**Build it.** Nobody publishes chorister yet, so you build the program and the image of the controller, in this repository:
 
 ```bash
-# Bootstrap the controller (installs CRDs, controller bootstraps the rest)
-chorister setup
-
-# Authenticate
-chorister login
-
-# Create a sandbox
-chorister sandbox create --domain payments --name alice
-
-# Apply your DSL to a sandbox
-chorister apply --domain payments --sandbox alice
-
-# Check status (real-time, streaming)
-chorister status payments
-
-# Compare sandbox to production
-chorister diff payments --sandbox alice
-
-# Promote to production (requires approval)
-chorister promote payments --sandbox alice
+go build -o bin/chorister ./cmd/chorister
+make docker-build IMG=chorister:dev
+kind load docker-image chorister:dev    # on Kind; elsewhere push it to a registry: make docker-push
+export PATH=$PWD/bin:$PATH
 ```
+
+**Install it.** From here on you don't need the repository. `setup` checks first whether the cluster has what chorister needs, says what is missing, and changes nothing in that case. `chorister setup --dry-run` shows what it would do.
+
+```bash
+chorister setup --image chorister:dev
+```
+
+**Two people.** Whoever asks for a promotion can't approve it, so you need two. Usually they come from your identity provider; here each gets a certificate:
+
+```bash
+for person in dana olga; do
+  openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$person@example.com" -keyout $person.key -out $person.csr
+  kubectl create -f - <<EOF
+apiVersion: certificates.k8s.io/v1
+kind: CertificateSigningRequest
+metadata: {name: $person}
+spec: {request: $(base64 < $person.csr | tr -d '\n'), signerName: kubernetes.io/kube-apiserver-client, usages: [client auth]}
+EOF
+  kubectl certificate approve $person
+  kubectl wait csr $person --for=jsonpath='{.status.certificate}'
+  kubectl get csr $person -o jsonpath='{.status.certificate}' | base64 -d > $person.crt
+  kubectl config view --raw --minify --flatten > $person.kubeconfig
+  config="kubectl --kubeconfig $person.kubeconfig config"
+  $config delete-user "$($config view -o jsonpath='{.users[0].name}')"    # you, not them
+  $config set-credentials $person --client-certificate=$person.crt --client-key=$person.key --embed-certs
+  $config set-context --current --user=$person
+done
+```
+
+**An application** with one domain and a sandbox for Dana, who develops. Olga approves:
+
+```bash
+chorister admin app create shop --owners platform@example.com --domains pay
+chorister admin member add --app shop --domain pay --identity dana@example.com --role developer
+chorister admin member add --app shop --domain pay --identity olga@example.com --role org-admin
+chorister sandbox create --app shop --domain pay --name dana --owner dana@example.com
+chorister wait --for Ready --type sandbox --name dana
+sleep 5    # until Dana's membership works in the new sandbox
+```
+
+**Dana** runs something in the sandbox and asks to promote it:
+
+```bash
+cat > api.yaml <<EOF
+apiVersion: chorister.dev/v1alpha1
+kind: ChoCompute
+metadata:
+  name: api
+spec:
+  image: hashicorp/http-echo:1.0
+  args: ["-listen=:8080", "-text=hello"]
+  port: 8080
+EOF
+chorister --kubeconfig dana.kubeconfig apply --app shop --domain pay --sandbox dana --file api.yaml
+chorister --kubeconfig dana.kubeconfig wait --for Ready --type compute --name api --namespace shop-pay-sandbox-dana
+chorister --kubeconfig dana.kubeconfig promote --app shop --domain pay --sandbox dana
+sleep 5    # until the request waits for approvals
+```
+
+**Olga** looks at it and approves. Then it runs in production, where nobody can change it by hand:
+
+```bash
+chorister --kubeconfig olga.kubeconfig requests --app shop
+request=$(kubectl get chopromotionrequests -n cho-system -o jsonpath='{.items[0].metadata.name}')
+chorister --kubeconfig olga.kubeconfig approve $request --confirm
+chorister --kubeconfig olga.kubeconfig wait --for Completed --type promotion --name $request --namespace cho-system
+kubectl get pods -n shop-pay
+```
+
+**The evidence**: that nobody changed the audit log, and what was checked in the cluster:
+
+```bash
+kubectl -n cho-monitoring port-forward service/loki 3100 > /dev/null &
+sleep 3
+CHORISTER_LOKI_URL=http://localhost:3100 chorister admin audit verify
+kill $!
+chorister admin compliance report --app shop
+```
+
+**Take it away again.** Deleting an application leaves its sandboxes, memberships and requests, so they go one by one. `uninstall` refuses while anything is left, and keeps the audit log:
+
+```bash
+chorister sandbox destroy --app shop --domain pay --name dana
+chorister admin app delete shop --confirm
+kubectl delete chodomainmemberships,chopromotionrequests --all -n cho-system
+kubectl wait --for=delete namespace/shop-pay namespace/shop-pay-sandbox-dana --timeout=2m
+chorister uninstall --confirm
+```
+
+chorister needs Kubernetes 1.33 or later. When a namespace is deleted there, its pods go first and its network policies last. Older versions have no such order, so a pod that takes long to stop could be open to everybody. `chorister setup` and the controller refuse to start on an older cluster. Leave the feature gate `OrderedNamespaceDeletion` on: chorister can't see whether somebody turned it off.
 
 ---
 
