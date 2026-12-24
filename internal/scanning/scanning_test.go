@@ -20,7 +20,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 )
 
 // mockRunner is a test double for CommandRunner.
@@ -301,4 +303,29 @@ func TestTrivyScanner_ServerMode(t *testing.T) {
 
 func TestTrivyScanner_ImplementsInterface(t *testing.T) {
 	var _ Scanner = &TrivyScanner{}
+}
+
+func TestExecRunner_SaysWhatWasWrong(t *testing.T) {
+	for script, want := range map[string]string{
+		`printf '2026-12-24T09:36:24Z\tFATAL\tFatal error\tscan error: 1 error occurred:\n\t* remote error: GET https://r/v2/: UNAUTHORIZED\n\n\n' >&2; exit 1`: "exit status 1: remote error: GET https://r/v2/: UNAUTHORIZED",
+		`printf '2026-12-24T09:36:24Z\tFATAL\tFatal error\tinit error: mkdir /tmp/trivy4185095696: read-only\n' >&2; exit 1`:                                    "exit status 1: init error: mkdir /tmp/trivyN: read-only",
+		`exit 3`: "exit status 3",
+	} {
+		if _, err := (execRunner{}).Run(context.Background(), "sh", "-c", script); err == nil || err.Error() != want {
+			t.Errorf("got %v, want %s", err, want)
+		}
+	}
+	if got := lastWords(strings.Repeat("x", 400)); len(got) != 303 {
+		t.Errorf("got %d characters", len(got))
+	}
+}
+
+func TestExecRunner_OneAtATime(t *testing.T) {
+	oneScan <- struct{}{}
+	defer func() { <-oneScan }()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := (execRunner{}).Run(ctx, "true"); err != context.DeadlineExceeded {
+		t.Errorf("got %v, want to wait for the scan that runs", err)
+	}
 }

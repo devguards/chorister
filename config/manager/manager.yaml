@@ -84,16 +84,26 @@ spec:
             port: 8081
           initialDelaySeconds: 5
           periodSeconds: 10
-        # TODO(user): Configure the resources accordingly based on the project requirements.
-        # More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+        env:
+        - name: TRIVY_CACHE_DIR
+          value: /tmp/trivy
+        # The controller runs trivy, one at a time. Scanning a large image takes 850 MiB,
+        # and a pod that goes over its limit loses the controller too.
         resources:
           limits:
-            cpu: 500m
-            memory: 128Mi
+            cpu: "2"
+            memory: 2Gi
           requests:
             cpu: 10m
-            memory: 64Mi
-        volumeMounts: []
-      volumes: []
+            memory: 256Mi
+        # The root filesystem is read-only. trivy needs room for its database of
+        # vulnerabilities (4 GiB with the one for Java) and for the layers it looks at.
+        volumeMounts:
+        - mountPath: /tmp
+          name: tmp
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 10Gi
       serviceAccountName: controller-manager
       terminationGracePeriodSeconds: 10

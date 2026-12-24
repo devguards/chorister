@@ -232,6 +232,9 @@ Status fields only claim what the controller verified:
   open to anybody fails, and any other that allows something is `Unknown`.
   CC-7.1 reads a setting, and whether any domain has a `ChoCompute`: without one
   there is nothing to scan, and it is `NotApplicable`. It doesn't look at results.
+- **The scanner needs room**: trivy runs in the controller's container, one scan at
+  a time, with up to 2 GiB of memory for both and an `emptyDir` for its database.
+  It fetches images and its database over the internet.
 - **Nothing to scan**: only the images of a `ChoCompute` are scanned. Without one,
   there is no vulnerability report, neither for a domain nor for a promotion, and
   the conditions `VulnerabilityScanningReady` and `SecurityScanReady` are Unknown

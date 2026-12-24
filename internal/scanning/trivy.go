@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -85,8 +86,43 @@ type CommandRunner interface {
 
 type execRunner struct{}
 
+// oneScan lets one trivy run at a time. A scan takes up to a gigabyte of memory,
+// which it shares with the controller.
+var oneScan = make(chan struct{}, 1)
+
 func (execRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).Output()
+	select {
+	case oneScan <- struct{}{}:
+		defer func() { <-oneScan }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	out, err := exec.CommandContext(ctx, name, args...).Output()
+	if ctx.Err() != nil {
+		return nil, ctx.Err() // More telling than "signal: killed".
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+		return nil, fmt.Errorf("%w: %s", err, lastWords(string(exit.Stderr)))
+	}
+	return out, err
+}
+
+// changing matches what differs between two failures with the same cause, such as
+// the name of a temporary directory.
+var changing = regexp.MustCompile(`\d{6,}`)
+
+// lastWords returns what a program said was wrong: the last line of its log,
+// without the time.
+func lastWords(stderr string) string {
+	stderr = strings.TrimSpace(stderr)
+	line := stderr[strings.LastIndex(stderr, "\n")+1:]
+	line = strings.TrimSpace(line[strings.LastIndex(line, "\t")+1:])
+	line = changing.ReplaceAllString(strings.TrimPrefix(line, "* "), "N")
+	if r := []rune(line); len(r) > 300 {
+		return string(r[:300]) + "..."
+	}
+	return line
 }
 
 // TrivyScanner shells out to the trivy CLI to scan container images.
@@ -132,7 +168,8 @@ func (t *TrivyScanner) ScanImages(ctx context.Context, images []string) (ScanRes
 }
 
 func (t *TrivyScanner) scanOneImage(ctx context.Context, image string) ([]choristerv1alpha1.VulnerabilityFinding, error) {
-	args := []string{"image", "--format", "json", "--severity", "CRITICAL,HIGH", "--quiet"}
+	// A cluster has no docker or containerd that trivy could ask for the image.
+	args := []string{"image", "--image-src", "remote", "--format", "json", "--severity", "CRITICAL,HIGH", "--quiet"}
 	if t.ServerURL != "" {
 		args = append(args, "--server", t.ServerURL)
 	}
