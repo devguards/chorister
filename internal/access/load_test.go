@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,7 +172,12 @@ func TestAgentsAreRememberedInTheCluster(t *testing.T) {
 	if problem != "" {
 		t.Fatal(problem)
 	}
-	if err := seen.Remember(ctx, c); err != nil {
+	var refused []string
+	refuse := func(cluster *choristerv1alpha1.ChoCluster, forged *choristerv1alpha1.CiliumStatus) error {
+		refused = append(refused, ClaimedInstead(forged, cluster.Status.Cilium))
+		return c.Status().Update(ctx, cluster)
+	}
+	if err := seen.Remember(ctx, c, refuse); err != nil {
 		t.Fatal(err)
 	}
 	memory := stored().Status.Cilium
@@ -185,7 +191,7 @@ func TestAgentsAreRememberedInTheCluster(t *testing.T) {
 		t.Errorf("after a restart of chorister: %q %q", problem, notes)
 	}
 	version := stored().ResourceVersion
-	if err := again.Remember(ctx, c); err != nil || stored().ResourceVersion != version {
+	if err := again.Remember(ctx, c, refuse); err != nil || stored().ResourceVersion != version {
 		t.Errorf("saved again without a change, or %v", err)
 	}
 	if _, problem, notes = look(true); problem != "" || len(notes) != 1 || !strings.Contains(notes[0], "For 200 node(s)") {
@@ -212,7 +218,12 @@ func TestAgentsAreRememberedInTheCluster(t *testing.T) {
 	}
 
 	// Somebody else adds the missing one.
+	if len(refused) > 0 {
+		t.Errorf("chorister refuses what it wrote itself: %q", refused)
+	}
 	forged := stored()
+	forged.Status.Cilium.Agents[0].Settings["policy-audit-mode"] = "x"
+	delete(forged.Status.Cilium.Agents[0].Settings, "enable-policy")
 	forged.Status.Cilium.Agents[0].Containers["other"] = metav1.Time{Time: agentStart}
 	if err := c.Status().Update(ctx, forged); err != nil {
 		t.Fatal(err)
@@ -220,8 +231,14 @@ func TestAgentsAreRememberedInTheCluster(t *testing.T) {
 	if _, problem, _ = look(false); !strings.Contains(problem, "Restart the agent") {
 		t.Errorf("a forged memory counts: %q", problem)
 	}
-	if err := again.Remember(ctx, c); err != nil || stored().Status.Cilium.Agents[0].Containers["other"] != (metav1.Time{}) {
+	if err := again.Remember(ctx, c, refuse); err != nil || stored().Status.Cilium.Agents[0].Containers["other"] != (metav1.Time{}) {
 		t.Errorf("a forged memory stays, or %v", err)
+	}
+	if want := []string{"no enable-policy (agents: 200); policy-audit-mode: x (agents: 200); settings of an agent that chorister knows nothing about (agents: 1)"}; !slices.Equal(refused, want) {
+		t.Errorf("refused %q, want %q", refused, want)
+	}
+	if err := again.Remember(ctx, c, refuse); err != nil || len(refused) != 1 {
+		t.Errorf("refused twice: %q, or %v", refused, err)
 	}
 }
 

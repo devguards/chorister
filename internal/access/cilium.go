@@ -198,8 +198,9 @@ func (l *AgentLogs) recall(ctx context.Context, c client.Reader, pods []corev1.P
 
 // Remember puts what is known about the agents that run now into the status of a ChoCluster,
 // for the time after the next start of chorister and for the command line. By then the logs
-// may have lost their beginning.
-func (l *AgentLogs) Remember(ctx context.Context, c client.Client) error {
+// may have lost their beginning. What is there without the seal of chorister is somebody
+// else's: then refuse has to save the status, which is right again, and gets what it said.
+func (l *AgentLogs) Remember(ctx context.Context, c client.Client, refuse func(cluster *choristerv1alpha1.ChoCluster, forged *choristerv1alpha1.CiliumStatus) error) error {
 	clusters := &choristerv1alpha1.ChoClusterList{}
 	if err := c.List(ctx, clusters); err != nil || len(clusters.Items) == 0 {
 		return err
@@ -212,6 +213,9 @@ func (l *AgentLogs) Remember(ctx context.Context, c client.Client) error {
 	}
 	before := cluster.DeepCopy()
 	cluster.Status.Cilium = memory
+	if forged := before.Status.Cilium; forged != nil && !vouch.Good(forged.Seal, memoryParts(cluster, forged.Agents)...) {
+		return refuse(cluster, forged)
+	}
 	return c.Status().Patch(ctx, cluster, client.MergeFrom(before))
 }
 
@@ -237,6 +241,39 @@ func (l *AgentLogs) agents() []choristerv1alpha1.CiliumAgents {
 		agents = append(agents, *groups[text])
 	}
 	return agents
+}
+
+// ClaimedInstead says in words what a forged memory says otherwise than the real one.
+func ClaimedInstead(forged, memory *choristerv1alpha1.CiliumStatus) string {
+	count := map[string]int{}
+	for _, claimed := range forged.Agents {
+		for container, started := range claimed.Containers {
+			i := slices.IndexFunc(memory.Agents, func(a choristerv1alpha1.CiliumAgents) bool {
+				real, ok := a.Containers[container]
+				return ok && real.Equal(&started)
+			})
+			if i < 0 {
+				count["settings of an agent that chorister knows nothing about"]++
+				continue
+			}
+			for _, name := range judged {
+				value, says := claimed.Settings[name]
+				if real, ok := memory.Agents[i].Settings[name]; says && (!ok || value != real) {
+					count[name+": "+value]++
+				} else if ok && !says {
+					count["no "+name]++
+				}
+			}
+		}
+	}
+	if len(count) == 0 {
+		return "nothing else than chorister had there"
+	}
+	said := make([]string, 0, len(count))
+	for _, what := range slices.Sorted(maps.Keys(count)) {
+		said = append(said, fmt.Sprintf("%s (agents: %d)", what, count[what]))
+	}
+	return strings.Join(said, "; ")
 }
 
 func memoryParts(cluster *choristerv1alpha1.ChoCluster, agents []choristerv1alpha1.CiliumAgents) []string {

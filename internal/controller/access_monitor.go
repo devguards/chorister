@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -98,7 +99,9 @@ func (m *AccessMonitor) check(ctx context.Context) {
 	cluster, readErr := access.ReadCluster(ctx, m, m.AgentLogs, "")
 	var apps []choristerv1alpha1.ChoApplication
 	if readErr == nil {
-		if err := m.AgentLogs.Remember(ctx, m); err != nil {
+		if err := m.AgentLogs.Remember(ctx, m, func(cluster *choristerv1alpha1.ChoCluster, forged *choristerv1alpha1.CiliumStatus) error {
+			return m.refuseMemory(ctx, cluster, forged)
+		}); err != nil {
 			log.Error(err, "Failed to save the settings of Cilium, trying again in the next round")
 		}
 		apps = cluster.Applications()
@@ -132,6 +135,26 @@ func (m *AccessMonitor) check(ctx context.Context) {
 			log.Error(err, "Failed to save the access of an application", "application", app.Name)
 		}
 	}
+}
+
+// refuseMemory saves what chorister itself knows about the agents of Cilium in place of what
+// somebody else wrote there, with an event: it could have hidden that no policy is enforced.
+func (m *AccessMonitor) refuseMemory(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, forged *choristerv1alpha1.CiliumStatus) error {
+	if cluster.Status.Audited == nil {
+		return nil // The first event is that the cluster was created. Nobody goes by the forged one until then.
+	}
+	found, err := json.Marshal(forged.Agents)
+	if err != nil {
+		return err
+	}
+	claimed := access.ClaimedInstead(forged, cluster.Status.Cilium)
+	// The controller of the ChoCluster wakes up from this and delivers the event.
+	return saveChange(ctx, m, cluster, *cluster.Status.Audited.DeepCopy(), newAuditEvent(cluster, "CiliumSettingsRefused", auditActorUnknown, auditResultFailure, map[string]string{
+		"claimed":          claimed,
+		"found":            string(found),
+		"reason":           "status.cilium of the ChoCluster did not have the seal of chorister, so somebody else may have written it",
+		actorUnknownDetail: actorNotSeenReason,
+	}, claimed))
 }
 
 // lastAccess returns what was known before, and that nobody knows whether it is still so.

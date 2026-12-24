@@ -387,6 +387,8 @@ func TestFindingsFromEvents(t *testing.T) {
 			event("AuditEventsRefused", "claimed", "PromotionApprovalGiven by olga@x")}, ended: []string{
 			"At 2026-01-01 01:00:00: **Somebody forged an approval**: in the name of olga@x in request shop. chorister did not count it (see event 1)",
 			"At 2026-01-01 02:00:00: **Somebody forged events for the audit log**: in ChoApplication/shop: PromotionApprovalGiven by olga@x. chorister did not write them (see event 2)"}},
+		"forged settings of Cilium": {events: []audit.Event{{Action: "CiliumSettingsRefused", Resource: "ChoCluster/cluster", Details: map[string]string{"claimed": "policy-audit-mode: false (agents: 1)"}}}, ended: []string{
+			"At 2026-01-01 01:00:00: **Somebody forged what chorister knows about the settings of Cilium**: in ChoCluster/cluster: policy-audit-mode: false (agents: 1). chorister did not go by it (see event 1)"}},
 		"rules that are off": {events: []audit.Event{cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesMissing", "ValidatingAdmissionPolicy chorister-promotions is missing")}, holds: []string{
 			"**The rules that let only chorister change the network, access and production are not all in force**: chorister-rights and chorister-promotions. Since 2026-01-01 01:00:00 (see events 1 and 2)"}},
 		"rules that were off": {events: []audit.Event{cluster("ClusterCreated", ""), event("ApplicationCreated"), cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesRestored", "")}, ended: []string{

@@ -284,6 +284,26 @@ var _ = Describe("Access monitor", func() {
 		Expect(condition()).To(HaveField("Reason", "AsDeclared"))
 		Expect(said()).To(BeEmpty())
 
+		By("throwing out what somebody else wrote there, with an event")
+		get := func() { Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed()) }
+		get()
+		real := cluster.Status.Cilium.DeepCopy()
+		cluster.Status.Cilium.Agents[0].Settings["policy-audit-mode"] = annotationTrue
+		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+		round()
+		get()
+		Expect(cluster.Status.Cilium.Agents).NotTo(Equal(real.Agents), "nothing changes before the cluster itself is on record")
+		cluster.Status.Audited = &choristerv1alpha1.AuditedState{Revision: 1, Generation: cluster.Generation}
+		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+		round()
+		round()
+		get()
+		Expect(cluster.Status.Cilium).To(Equal(real))
+		Expect(cluster.Status.Audited.Pending).To(ConsistOf(And(ContainSubstring(`"action":"CiliumSettingsRefused"`),
+			ContainSubstring(`"claimed":"policy-audit-mode: true (agents: 1)"`))))
+		Expect(cluster.Status.Audited.PendingSeals).To(HaveLen(1))
+		Expect(condition()).To(HaveField("Reason", "AsDeclared"))
+
 		By("not taking one agent for another")
 		started[0].ContainerID = "containerd://2"
 		round()

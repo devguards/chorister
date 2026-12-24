@@ -612,6 +612,10 @@ func findForged(f *findings, events []audit.Record) {
 		case "AuditEventsRefused":
 			found.title = "Somebody forged events for the audit log"
 			found.detail = fmt.Sprintf("in %s: %s. chorister did not write them", e.Resource, e.Details["claimed"])
+		case "CiliumSettingsRefused":
+			found.rank = pathOpen // Without policies in force everything is open.
+			found.title = "Somebody forged what chorister knows about the settings of Cilium"
+			found.detail = fmt.Sprintf("in %s: %s. chorister did not go by it", e.Resource, e.Details["claimed"])
 		default:
 			continue
 		}
