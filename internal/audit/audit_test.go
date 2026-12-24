@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -264,5 +265,17 @@ func TestMemoryLogger_ConcurrentAccess(t *testing.T) {
 	events := logger.GetEvents()
 	if len(events) != 100 {
 		t.Errorf("expected 100 events, got %d", len(events))
+	}
+}
+
+// Events are cut before they are saved for the log, and again when they are written.
+func TestShorten_TwiceIsOnce(t *testing.T) {
+	once := Shorten(Event{Details: map[string]string{"long": strings.Repeat("\x01", 9000), "short": "x"}})
+	twice := Shorten(once)
+	if once.Details["long"] != twice.Details["long"] || once.Details["short"] != "x" {
+		t.Error("cutting an event again changed it")
+	}
+	if !strings.HasSuffix(once.Details["long"], "[cut, was 9000 bytes]") || jsonLen(once.Details["long"]) > maxFieldLen {
+		t.Errorf("want a cut text that says so, got %d bytes", jsonLen(once.Details["long"]))
 	}
 }

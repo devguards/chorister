@@ -31,7 +31,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -202,30 +201,6 @@ var _ = Describe("Audit events", func() {
 			Expect(pr.Status.Phase).To(Equal("Completed"))
 			Expect(meta.FindStatusCondition(pr.Status.Conditions, "AuditReady")).To(BeNil())
 		})
-
-		It("repeats an event with the same ID when its status can't be saved", func() {
-			settle(r, pr)
-			approve("bob@example.com")
-			log.Events = nil
-			base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
-			Expect(err).NotTo(HaveOccurred())
-			r.Client = interceptor.NewClient(base, interceptor.Funcs{SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
-				return errors.New("API server went away")
-			}})
-			for range 2 {
-				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
-				Expect(err).To(HaveOccurred())
-			}
-			Expect(log.Events).To(HaveLen(2))
-			Expect(log.Events[0].ID).To(Equal(log.Events[1].ID))
-		})
-
-		It("invents nothing about requests that ended before this version", func() {
-			pr.Status.Phase = "Completed"
-			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
-			settle(r, pr)
-			Expect(events()).To(BeEmpty())
-		})
 	})
 
 	Describe("memberships", func() {
@@ -275,24 +250,6 @@ var _ = Describe("Audit events", func() {
 			Expect(events()).To(Equal([]string{"MembershipRemoved by unknown"}))
 		})
 
-		It("tells a second edit from a retry of the first", func() {
-			settle(r, m)
-			log.Events = nil
-			base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
-			Expect(err).NotTo(HaveOccurred())
-			r.Client = interceptor.NewClient(base, interceptor.Funcs{SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
-				return errors.New("API server went away")
-			}})
-			for _, role := range []string{"viewer", "domain-admin"} {
-				m.Spec.Role = role
-				Expect(k8sClient.Update(ctx, m)).To(Succeed())
-				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(m)})
-				Expect(err).To(HaveOccurred())
-			}
-			Expect(log.Events).To(HaveLen(2))
-			Expect(log.Events[0].ID).NotTo(Equal(log.Events[1].ID))
-		})
-
 		It("gives no access without a record, but takes it away without one", func() {
 			refused(r, m)
 			Expect(bindings()).To(Equal(0))
@@ -324,12 +281,6 @@ var _ = Describe("Audit events", func() {
 			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m))).To(BeTrue())
 		})
 
-		It("says that access from before this version was found, not granted", func() {
-			m.Status.Phase = "Active"
-			Expect(k8sClient.Status().Update(ctx, m)).To(Succeed())
-			settle(r, m)
-			Expect(events()).To(Equal([]string{"MembershipBaseline" + byController}))
-		})
 	})
 
 	It("records application changes, isolation and deleted domains", func() {
@@ -467,7 +418,7 @@ var _ = Describe("Audit events", func() {
 		Expect(events()).To(Equal([]string{"NamespaceRefused" + byController}))
 
 		By("a sandbox, which was never created and so is never destroyed")
-		taken(SandboxNamespace(name, "api", "x"))
+		sandboxNs := taken(SandboxNamespace(name, "api", "x"))
 		sb := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 			Spec: choristerv1alpha1.ChoSandboxSpec{Application: name, Domain: "api", Name: "x", Owner: "alice"}}
 		Expect(k8sClient.Create(ctx, sb)).To(Succeed())
@@ -478,6 +429,15 @@ var _ = Describe("Audit events", func() {
 		Expect(k8sClient.Delete(ctx, sb)).To(Succeed())
 		settle(sr, sb)
 		Expect(events()).To(BeEmpty())
+
+		By("a sandbox that gets its namespace after all")
+		sb = &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: sb.Spec}
+		Expect(k8sClient.Create(ctx, sb)).To(Succeed())
+		retry(sr, sb)
+		sandboxNs.Annotations[ownership.Annotation] = ownership.ForSandbox(sb).Owner
+		Expect(k8sClient.Update(ctx, sandboxNs)).To(Succeed())
+		settle(sr, sb)
+		Expect(events()).To(Equal([]string{"SandboxRefused" + byController, "SandboxCreated by unknown"}))
 	})
 })
 

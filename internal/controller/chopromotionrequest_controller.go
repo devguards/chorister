@@ -237,7 +237,8 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	return content, r.Status().Update(ctx, pr)
 }
 
-// moveTo records and then saves the next phase of a promotion request.
+// moveTo saves the next phase of a promotion request and records it. Until the
+// log has it, the next reconciliation goes no further than trying that again.
 func (r *ChoPromotionRequestReconciler) moveTo(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, phase, reason, message string) error {
 	result := auditResultSuccess
 	details := contentDetails(pr, map[string]string{"sandbox": pr.Spec.Sandbox, "reason": reason, "message": message})
@@ -251,10 +252,6 @@ func (r *ChoPromotionRequestReconciler) moveTo(ctx context.Context, pr *choriste
 			details["targetCluster"] = pr.Status.TargetCluster
 		}
 	}
-	if err := writeAudit(ctx, r.Client, r.AuditLogger, pr,
-		newAuditEvent(pr, "Promotion"+phase, auditActorController, result, details, reason)); err != nil {
-		return err
-	}
 	pr.Status.Phase = phase
 	setCondition(&pr.Status.Conditions, metav1.Condition{
 		Type:               phase,
@@ -263,7 +260,9 @@ func (r *ChoPromotionRequestReconciler) moveTo(ctx context.Context, pr *choriste
 		Message:            message,
 		ObservedGeneration: pr.Generation,
 	})
-	return r.Status().Update(ctx, pr)
+	return recordChange(ctx, r.Client, r.AuditLogger, pr,
+		choristerv1alpha1.AuditedState{Generation: pr.Generation, Facts: auditedFacts(pr.Status.Audited)},
+		newAuditEvent(pr, "Promotion"+phase, auditActorController, result, details))
 }
 
 func isTerminalPromotion(pr *choristerv1alpha1.ChoPromotionRequest) bool {

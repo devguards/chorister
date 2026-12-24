@@ -16,7 +16,7 @@ limitations under the License.
 
 package v1alpha1
 
-// AuditedState is what the audit log already says about an object. The
+// AuditedState is what the audit log says about an object, or is about to. The
 // controller compares it with the object to write one event per change, also
 // after a restart.
 type AuditedState struct {
@@ -32,4 +32,11 @@ type AuditedState struct {
 	// +listType=atomic
 	// +optional
 	Facts []string `json:"facts,omitempty"`
+
+	// pending are events, as JSON, that the log may not have yet. They are saved
+	// here before they are written, so that a change can't get lost even if it is
+	// undone before the log has taken it.
+	// +listType=atomic
+	// +optional
+	Pending []string `json:"pending,omitempty"`
 }

@@ -98,15 +98,20 @@ means:
   memberships (granted, changed, expired, deprovisioned, invalid, removed),
   sandboxes (created, changed, destroyed, auto-destroyed), application and
   cluster specs, domains isolated or restored, domain namespaces deleted, and a
-  namespace refused to an application or sandbox because it isn't theirs. An
-  event is written before its status is saved. If the write fails, the change
-  waits and `Ready` is False. Three things don't wait: people's access is taken
-  away, network paths nobody declares any more are closed, and Loki itself is
-  deployed and repaired. What existed before this was recorded gets one
-  `...Baseline` event.
+  namespace refused to an application or sandbox because it isn't theirs. The
+  controller saves an event in the object's `status.audited`, writes it to the
+  log, and then marks it as written. So a change that is undone while the log
+  is down shows as two events, and nothing gets lost if the controller stops in
+  between. If the write fails, the change waits and `Ready` is False. Three
+  things don't wait: people's access is taken away, network paths nobody
+  declares any more are closed, and Loki itself is deployed and repaired. An
+  edit that is undone before the controller has seen it leaves no event; for
+  applications and clusters it shows as a jump in `generation`.
 - **`AuditReady`** on applications and clusters rests on a check every minute: a
   test line that Loki has to take, in a stream of its own. The same check
-  delivers events that are still waiting.
+  delivers events that are still waiting. Memberships, promotions and sandboxes
+  have the condition only while a write of theirs fails; they try again within a
+  minute of Loki coming back.
 - **Loki**: runs 3.5.5 with a generated configuration. Audit events are kept as
   long as the longest `auditRetention`, at least 2 years. Tested with the real
   image (`go test -tags docker -run Image ./internal/controller`), not in CI.

@@ -24,6 +24,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -52,23 +53,23 @@ func (m *AuditMonitor) Start(ctx context.Context) error {
 	return nil
 }
 
-// check updates AuditReady on applications and clusters, where it differs.
+// check updates AuditReady where it differs.
 func (m *AuditMonitor) check(ctx context.Context) {
 	log := logf.FromContext(ctx)
 	want := auditCondition(ctx, m.AuditLogger, 0)
 
-	apps, clusters := &choristerv1alpha1.ChoApplicationList{}, &choristerv1alpha1.ChoClusterList{}
-	for _, list := range []client.ObjectList{apps, clusters} {
+	var objs []client.Object
+	for _, list := range []client.ObjectList{
+		&choristerv1alpha1.ChoApplicationList{}, &choristerv1alpha1.ChoClusterList{},
+		&choristerv1alpha1.ChoDomainMembershipList{}, &choristerv1alpha1.ChoPromotionRequestList{}, &choristerv1alpha1.ChoSandboxList{},
+	} {
 		if err := m.List(ctx, list); err != nil {
 			log.Error(err, "Failed to list objects to update AuditReady")
 		}
-	}
-	objs := make([]client.Object, 0, len(apps.Items)+len(clusters.Items))
-	for i := range apps.Items {
-		objs = append(objs, &apps.Items[i])
-	}
-	for i := range clusters.Items {
-		objs = append(objs, &clusters.Items[i])
+		_ = meta.EachListItem(list, func(obj runtime.Object) error {
+			objs = append(objs, obj.(client.Object))
+			return nil
+		})
 	}
 
 	for _, obj := range objs {
@@ -82,7 +83,14 @@ func (m *AuditMonitor) check(ctx context.Context) {
 		case have.Reason == reasonAuditWriteFailed && want.Status != metav1.ConditionTrue:
 			continue // says more: a change is waiting
 		}
-		setCondition(conditions, want)
+		switch obj.(type) {
+		case *choristerv1alpha1.ChoApplication, *choristerv1alpha1.ChoCluster:
+			setCondition(conditions, want)
+		default:
+			// The others only say when a write failed. Removing that wakes the
+			// controller, which might else wait 16 minutes before it tries again.
+			meta.RemoveStatusCondition(conditions, conditionAuditReady)
+		}
 		if err := m.Status().Update(ctx, obj); client.IgnoreNotFound(err) != nil {
 			log.Info("Could not update AuditReady, trying again at the next check", "object", obj.GetName(), "reason", err.Error())
 		}

@@ -165,7 +165,7 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			if err := r.Status().Update(ctx, sandbox); err != nil {
 				return ctrl.Result{}, err
 			}
-			return ctrl.Result{RequeueAfter: sandboxRequeueInterval}, nil
+			return ctrl.Result{RequeueAfter: sandboxRequeueInterval}, deliverAudit(ctx, r.Client, r.AuditLogger, sandbox)
 		}
 	}
 

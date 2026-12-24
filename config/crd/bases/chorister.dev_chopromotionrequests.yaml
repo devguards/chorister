@@ -132,6 +132,15 @@ spec:
                       was written for.
                     format: int64
                     type: integer
+                  pending:
+                    description: |-
+                      pending are events, as JSON, that the log may not have yet. They are saved
+                      here before they are written, so that a change can't get lost even if it is
+                      undone before the log has taken it.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
                   revision:
                     description: |-
                       revision counts the recorded changes. It keeps the IDs of two events apart

@@ -94,7 +94,7 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Nothing is acted on before it is on record, with one exception: this
 	// controller is what deploys and repairs Loki, so that has to go on without an
 	// audit log.
-	if err := auditSpec(ctx, r.Client, r.AuditLogger, cluster, cluster.Spec, cluster.Status.Phase != ""); err != nil {
+	if err := auditSpec(ctx, r.Client, r.AuditLogger, cluster, cluster.Spec); err != nil {
 		// Read again: the failure is already reported in the stored status.
 		if getErr := r.Get(ctx, req.NamespacedName, cluster); getErr != nil {
 			return ctrl.Result{}, fmt.Errorf("%w; Loki could not be repaired either: %w", err, getErr)

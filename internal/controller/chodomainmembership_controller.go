@@ -241,14 +241,8 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 		return "", err
 	}
 	// New access only once it is on record.
-	onRecord := membership.Status.Audited
 	if err := auditMembership(ctx, r.Client, r.AuditLogger, membership, membershipActive, ""); err != nil {
 		return "", err
-	}
-	if membership.Status.Audited != onRecord {
-		if err := r.Status().Update(ctx, membership); err != nil {
-			return "", err
-		}
 	}
 	for _, rb := range desired {
 		if err := r.ensureRoleBinding(ctx, rb); err != nil {
@@ -268,6 +262,9 @@ func (r *ChoDomainMembershipReconciler) finalizeMembership(ctx context.Context, 
 		return err
 	}
 	// The object stays until its removal is on record. The access is gone already.
+	if err := deliverAudit(ctx, r.Client, r.AuditLogger, membership); err != nil {
+		return err
+	}
 	if err := writeAudit(ctx, r.Client, r.AuditLogger, membership, newAuditEvent(membership, "MembershipRemoved",
 		auditActorUnknown, auditResultSuccess, factDetails(nil, membershipFacts(membership)))); err != nil {
 		return err

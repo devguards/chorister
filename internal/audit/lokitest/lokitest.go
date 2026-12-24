@@ -51,6 +51,7 @@ type Server struct {
 	mu     sync.Mutex
 	lines  []Line
 	status int
+	lose   bool
 }
 
 // New starts a fake Loki that stops with the test.
@@ -104,6 +105,13 @@ func (s *Server) Refuse(status int) {
 	s.status = status
 }
 
+// LoseAnswers makes every push store its lines and then break the connection.
+func (s *Server) LoseAnswers(lose bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lose = lose
+}
+
 func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -137,6 +145,9 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 			}
 			s.lines = append(s.lines, Line{Time: ts, Labels: stream.Stream, Text: v[1]})
 		}
+	}
+	if s.lose {
+		panic(http.ErrAbortHandler)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -284,7 +284,7 @@ func (h *Head) add(event Event) (string, error) {
 	if event.Timestamp.IsZero() {
 		event.Timestamp = time.Now()
 	}
-	e := chained{Event: shorten(event), Chain: h.Chain, Seq: h.Seq + 1, Prev: h.Hash}
+	e := chained{Event: Shorten(event), Chain: h.Chain, Seq: h.Seq + 1, Prev: h.Hash}
 	body, err := json.Marshal(e)
 	if err != nil {
 		return "", fmt.Errorf("marshal audit event: %w", err)
@@ -308,21 +308,24 @@ func (h *Head) add(event Event) (string, error) {
 	return line, nil
 }
 
-// shorten cuts the texts of an event to a length Loki accepts, and says so.
-func shorten(event Event) Event {
+// Shorten cuts the texts of an event to a length Loki accepts, and says so. Doing
+// it again changes nothing.
+func Shorten(event Event) Event {
 	cut := func(s string) string {
 		// What counts is the length in the line, where a control character takes 6 bytes.
-		end := len(s)
-		for size := jsonLen(s); size > maxFieldLen; size = jsonLen(s[:end]) {
-			end = end * maxFieldLen / size
+		size := jsonLen(s)
+		if size <= maxFieldLen {
+			return s
+		}
+		mark := fmt.Sprintf(" [cut, was %d bytes]", len(s))
+		end, limit := len(s), maxFieldLen-len(mark)
+		for ; size > limit; size = jsonLen(s[:end]) {
+			end = end * limit / size
 			for end > 0 && !utf8.RuneStart(s[end]) {
 				end--
 			}
 		}
-		if end == len(s) {
-			return s
-		}
-		return fmt.Sprintf("%s [cut, was %d bytes]", s[:end], len(s))
+		return s[:end] + mark
 	}
 	event.Actor, event.Action, event.Resource = cut(event.Actor), cut(event.Action), cut(event.Resource)
 	event.Namespace, event.Application = cut(event.Namespace), cut(event.Application)

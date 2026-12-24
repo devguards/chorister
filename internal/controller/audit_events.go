@@ -39,10 +39,11 @@ import (
 )
 
 // How audit events work here:
-//   - One event per real change. What was already recorded is kept in
-//     status.audited (or, for promotions, follows from the phase).
-//   - The event is written before the status that marks the change as done, so
-//     a crash in between repeats an event, with the same ID, and never loses one.
+//   - One event per real change. What is on record is kept in status.audited.
+//   - recordChange saves the events there first, writes them to the log, and then
+//     marks them as written. A crash or a lost answer in between repeats an event,
+//     with the same ID, and never loses one. What was saved counts as on record
+//     from then on, so undoing the change is a change too, and gets its own event.
 //   - A failed write stops the change, and Ready is False while it waits. The
 //     exception is taking access away from people and closing network paths: that
 //     happens first, and only its status waits for the event.
@@ -96,11 +97,17 @@ func auditSubjectOf(obj client.Object) auditSubject {
 	panic(fmt.Sprintf("no audit events for %T", obj))
 }
 
-// newAuditEvent builds an event about obj. idParts tell apart events with the
-// same action on the same object; a retry has to pass the same ones.
+// newAuditEvent builds an event about obj. Its ID is new after every recorded
+// change of obj. idParts tell apart events with the same action before that; a
+// retry has to pass the same ones.
 func newAuditEvent(obj client.Object, action, actor, result string, details map[string]string, idParts ...string) audit.Event {
 	s := auditSubjectOf(obj)
-	id := sha256.Sum256([]byte(strings.Join(append([]string{string(obj.GetUID()), action}, idParts...), "\x00")))
+	var revision int64
+	if audited := *s.audited; audited != nil {
+		revision = audited.Revision
+	}
+	id := sha256.Sum256([]byte(strings.Join(
+		append([]string{string(obj.GetUID()), strconv.FormatInt(revision, 10), action}, idParts...), "\x00")))
 	return audit.Event{
 		ID:          hex.EncodeToString(id[:]),
 		Timestamp:   time.Now(),
@@ -173,33 +180,48 @@ func reportAuditFailure(ctx context.Context, c client.Client, obj client.Object,
 	}
 }
 
-// saveAudited stores in the status of obj that the log now covers facts.
-func saveAudited(ctx context.Context, c client.Client, obj client.Object, facts []string) error {
-	markAudited(obj, facts)
-	return c.Status().Update(ctx, obj)
-}
-
-func markAudited(obj client.Object, facts []string) {
+// recordChange puts a change of obj on record: next is what the log says about
+// obj after events. It also saves what the caller changed in the status, so that
+// this and the events come together or not at all.
+func recordChange(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object, next choristerv1alpha1.AuditedState, events ...audit.Event) error {
 	audited := auditSubjectOf(obj).audited
-	next := &choristerv1alpha1.AuditedState{Revision: 1, Generation: obj.GetGeneration(), Facts: facts}
+	next.Revision = 1
 	if *audited != nil {
 		next.Revision = (*audited).Revision + 1
 	}
-	*audited = next
-}
-
-func auditedRevision(audited *choristerv1alpha1.AuditedState) string {
-	if audited == nil {
-		return "0"
+	next.Pending = nil
+	for _, event := range events {
+		data, err := json.Marshal(audit.Shorten(event))
+		if err != nil {
+			return fmt.Errorf("marshal audit event: %w", err)
+		}
+		next.Pending = append(next.Pending, string(data))
 	}
-	return strconv.FormatInt(audited.Revision, 10)
+	*audited = &next
+	if err := c.Status().Update(ctx, obj); err != nil {
+		return err
+	}
+	return deliverAudit(ctx, c, logger, obj)
 }
 
-// retryKey identifies the change from what is on record to facts. The revision
-// alone isn't enough: if the object is edited again before the first edit is
-// marked as recorded, the second one would pass for a retry and be left out.
-func retryKey(audited *choristerv1alpha1.AuditedState, facts []string) []string {
-	return append([]string{auditedRevision(audited)}, facts...)
+// deliverAudit writes the events that recordChange saved, if they are not marked
+// as written yet. It has to come before anything new about obj is recorded.
+func deliverAudit(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object) error {
+	audited := *auditSubjectOf(obj).audited
+	if audited == nil || len(audited.Pending) == 0 {
+		return nil
+	}
+	events := make([]audit.Event, len(audited.Pending))
+	for i, data := range audited.Pending {
+		if err := json.Unmarshal([]byte(data), &events[i]); err != nil {
+			return fmt.Errorf("read status.audited.pending: %w", err)
+		}
+	}
+	if err := writeAudit(ctx, c, logger, obj, events...); err != nil {
+		return err
+	}
+	audited.Pending = nil
+	return c.Status().Update(ctx, obj)
 }
 
 func auditedFacts(audited *choristerv1alpha1.AuditedState) []string {
@@ -227,37 +249,31 @@ func factDetails(audited *choristerv1alpha1.AuditedState, facts []string) map[st
 }
 
 // auditSpec records that the spec of an application or a cluster was created or
-// changed, with the new spec. existed says that the object was already in use
-// before the controller recorded such events.
-func auditSpec(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object, spec any, existed bool) error {
+// changed, with the new spec.
+func auditSpec(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object, spec any) error {
+	if err := deliverAudit(ctx, c, logger, obj); err != nil {
+		return err
+	}
 	s := auditSubjectOf(obj)
 	audited := *s.audited
-	kind := strings.TrimPrefix(s.kind, "Cho")
-	action := kind + "Changed"
-	switch {
-	case audited != nil && audited.Generation == obj.GetGeneration():
+	if audited != nil && audited.Generation == obj.GetGeneration() {
 		return nil
-	case audited == nil && existed:
-		action = kind + "Baseline"
-	case audited == nil:
-		action = kind + "Created"
 	}
 
 	specJSON, err := json.Marshal(spec)
 	if err != nil {
 		return err
 	}
-	generation := strconv.FormatInt(obj.GetGeneration(), 10)
-	details := map[string]string{"generation": generation, "spec": string(specJSON)}
+	action := strings.TrimPrefix(s.kind, "Cho") + "Created"
+	details := map[string]string{"generation": strconv.FormatInt(obj.GetGeneration(), 10), "spec": string(specJSON)}
 	if audited != nil {
+		action = strings.TrimPrefix(s.kind, "Cho") + "Changed"
 		// More than one apart means that edits in between were never seen.
 		details["previous.generation"] = strconv.FormatInt(audited.Generation, 10)
 	}
-	if err := writeAudit(ctx, c, logger, obj,
-		newAuditEvent(obj, action, auditActorUnknown, auditResultSuccess, details, generation)); err != nil {
-		return err
-	}
-	return saveAudited(ctx, c, obj, auditedFacts(audited))
+	return recordChange(ctx, c, logger, obj,
+		choristerv1alpha1.AuditedState{Generation: obj.GetGeneration(), Facts: auditedFacts(audited)},
+		newAuditEvent(obj, action, auditActorUnknown, auditResultSuccess, details))
 }
 
 // refusedFact marks the domains in status.audited whose namespace was refused. The
@@ -276,7 +292,7 @@ func auditRefusedDomains(ctx context.Context, c client.Client, logger audit.Logg
 	for _, domain := range slices.Sorted(maps.Keys(refused)) {
 		if fact := refusedFact + domain; !slices.Contains(known, fact) {
 			event := newAuditEvent(app, "NamespaceRefused", auditActorController, auditResultFailure,
-				map[string]string{"reason": refused[domain].Error()}, domain, auditedRevision(app.Status.Audited))
+				map[string]string{"reason": refused[domain].Error()}, domain)
 			event.Domain = domain
 			facts, events = append(facts, fact), append(events, event)
 		}
@@ -284,15 +300,13 @@ func auditRefusedDomains(ctx context.Context, c client.Client, logger audit.Logg
 	if slices.Equal(facts, known) {
 		return nil
 	}
-	if err := writeAudit(ctx, c, logger, app, events...); err != nil {
-		return err
-	}
-	return saveAudited(ctx, c, app, facts)
+	return recordChange(ctx, c, logger, app, choristerv1alpha1.AuditedState{Generation: app.Generation, Facts: facts}, events...)
 }
 
 const isolationAnnotationPrefix = "chorister.dev/isolate-"
 
-// auditIsolation records which domains were isolated or restored.
+// auditIsolation records which domains were isolated or restored. It runs after
+// auditSpec.
 func auditIsolation(ctx context.Context, c client.Client, logger audit.Logger, app *choristerv1alpha1.ChoApplication) error {
 	var isolated []string
 	for key, value := range app.Annotations {
@@ -302,39 +316,42 @@ func auditIsolation(ctx context.Context, c client.Client, logger audit.Logger, a
 	}
 	slices.Sort(isolated)
 
-	// One at a time, so that a failure halfway leaves the record right.
-	record := func(action, domain string, facts []string) error {
-		event := newAuditEvent(app, action, auditActorUnknown, auditResultSuccess, nil, domain, auditedRevision(app.Status.Audited))
-		event.Domain = domain
-		if err := writeAudit(ctx, c, logger, app, event); err != nil {
-			return err
-		}
-		return saveAudited(ctx, c, app, facts)
-	}
-	for _, domain := range auditedFacts(app.Status.Audited) {
-		if !slices.Contains(isolated, domain) && !strings.HasPrefix(domain, refusedFact) {
-			rest := slices.DeleteFunc(slices.Clone(app.Status.Audited.Facts), func(d string) bool { return d == domain })
-			if err := record("DomainRestored", domain, rest); err != nil {
-				return err
+	var events []audit.Event
+	record := func(action string, domains, unless []string) {
+		for _, domain := range domains {
+			if !slices.Contains(unless, domain) {
+				event := newAuditEvent(app, action, auditActorUnknown, auditResultSuccess, nil, domain)
+				event.Domain = domain
+				events = append(events, event)
 			}
 		}
 	}
-	for _, domain := range isolated {
-		if known := auditedFacts(app.Status.Audited); !slices.Contains(known, domain) {
-			if err := record("DomainIsolated", domain, append(slices.Clone(known), domain)); err != nil {
-				return err
-			}
+	var known, others []string
+	for _, fact := range auditedFacts(app.Status.Audited) {
+		if strings.HasPrefix(fact, refusedFact) {
+			others = append(others, fact)
+		} else {
+			known = append(known, fact)
 		}
 	}
-	return nil
+	record("DomainRestored", known, isolated)
+	record("DomainIsolated", isolated, known)
+	if len(events) == 0 {
+		return nil
+	}
+	return recordChange(ctx, c, logger, app,
+		choristerv1alpha1.AuditedState{Generation: app.Generation, Facts: append(isolated, others...)}, events...)
 }
 
 const membershipStateInvalid = "Invalid"
 
 // auditMembership records that a membership was granted, changed, expired,
 // deprovisioned or found invalid. Nothing is written when that is already on
-// record. The caller saves the status.
+// record.
 func auditMembership(ctx context.Context, c client.Client, logger audit.Logger, m *choristerv1alpha1.ChoDomainMembership, state, reason string) error {
+	if err := deliverAudit(ctx, c, logger, m); err != nil {
+		return err
+	}
 	audited := m.Status.Audited
 	facts := append(membershipFacts(m), "state="+state)
 	if audited != nil && slices.Equal(audited.Facts, facts) {
@@ -344,8 +361,6 @@ func auditMembership(ctx context.Context, c client.Client, logger audit.Logger, 
 	action, actor, result := "Membership"+state, auditActorController, auditResultSuccess
 	sameState := slices.Contains(auditedFacts(audited), "state="+state)
 	switch {
-	case audited == nil && m.Status.Phase == state:
-		action = "MembershipBaseline"
 	case sameState:
 		action, actor = "MembershipChanged", auditActorUnknown
 	case state == membershipActive:
@@ -359,12 +374,8 @@ func auditMembership(ctx context.Context, c client.Client, logger audit.Logger, 
 	if reason != "" {
 		details["reason"] = reason
 	}
-	if err := writeAudit(ctx, c, logger, m,
-		newAuditEvent(m, action, actor, result, details, retryKey(audited, facts)...)); err != nil {
-		return err
-	}
-	markAudited(m, facts)
-	return nil
+	return recordChange(ctx, c, logger, m, choristerv1alpha1.AuditedState{Generation: m.Generation, Facts: facts},
+		newAuditEvent(m, action, actor, result, details))
 }
 
 func membershipFacts(m *choristerv1alpha1.ChoDomainMembership) []string {
@@ -388,6 +399,9 @@ const sandboxRefusedFact = "state=refused"
 // auditSandbox records that a sandbox was created or changed, or that it can't have
 // its namespace.
 func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb *choristerv1alpha1.ChoSandbox, refused error) error {
+	if err := deliverAudit(ctx, c, logger, sb); err != nil {
+		return err
+	}
 	audited := sb.Status.Audited
 	facts := []string{"name=" + sb.Spec.Name, "owner=" + sb.Spec.Owner,
 		"application=" + sb.Spec.Application, "domain=" + sb.Spec.Domain}
@@ -400,8 +414,6 @@ func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb 
 		return nil
 	case refused != nil:
 		action, actor, result = "SandboxRefused", auditActorController, auditResultFailure
-	case audited == nil && sb.Status.Namespace != "":
-		action = "SandboxBaseline"
 	case audited == nil || sb.Status.Namespace == "" && slices.Contains(audited.Facts, sandboxRefusedFact):
 		action = "SandboxCreated"
 	}
@@ -409,14 +421,15 @@ func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb 
 	if refused != nil {
 		details["reason"] = refused.Error()
 	}
-	if err := writeAudit(ctx, c, logger, sb, newAuditEvent(sb, action, actor, result, details, retryKey(audited, facts)...)); err != nil {
-		return err
-	}
-	return saveAudited(ctx, c, sb, facts)
+	return recordChange(ctx, c, logger, sb, choristerv1alpha1.AuditedState{Generation: sb.Generation, Facts: facts},
+		newAuditEvent(sb, action, actor, result, details))
 }
 
 // auditSandboxEnd records that a sandbox goes, before its namespace does.
 func auditSandboxEnd(ctx context.Context, c client.Client, logger audit.Logger, sb *choristerv1alpha1.ChoSandbox) error {
+	if err := deliverAudit(ctx, c, logger, sb); err != nil {
+		return err
+	}
 	if sb.Status.Namespace == "" && (sb.Status.Audited == nil || slices.Contains(sb.Status.Audited.Facts, sandboxRefusedFact)) {
 		return nil // over budget or refused from the start: there never was a namespace
 	}
@@ -433,14 +446,10 @@ func auditSandboxEnd(ctx context.Context, c client.Client, logger audit.Logger, 
 // asked, approved or rejected. It looks at every phase, because a rejection is
 // final before the controller sees it.
 func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.Logger, pr *choristerv1alpha1.ChoPromotionRequest) error {
-	audited := pr.Status.Audited
-	// A phase without a record means that an earlier version set it.
-	legacy := audited == nil && pr.Status.Phase != "" && pr.Status.Rejection == nil
-	if legacy && isTerminalPromotion(pr) {
-		return nil
+	if err := deliverAudit(ctx, c, logger, pr); err != nil {
+		return err
 	}
-
-	known := auditedFacts(audited)
+	known := auditedFacts(pr.Status.Audited)
 	facts := slices.Clone(known)
 	var events []audit.Event
 	record := func(fact string, event audit.Event) {
@@ -458,11 +467,7 @@ func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.
 	if pr.Spec.ExternalRef != "" {
 		requested["externalRef"] = pr.Spec.ExternalRef
 	}
-	requester := pr.Spec.RequestedBy
-	if legacy {
-		requester = auditActorUnknown // nobody checked the name at the time
-	}
-	record("requested", newAuditEvent(pr, "PromotionRequested", requester, auditResultSuccess, requested))
+	record("requested", newAuditEvent(pr, "PromotionRequested", pr.Spec.RequestedBy, auditResultSuccess, requested))
 
 	for _, a := range pr.Status.Approvals {
 		record("approval="+a.Approver, newAuditEvent(pr, "PromotionApprovalGiven", a.Approver, auditResultSuccess,
@@ -475,8 +480,5 @@ func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.
 	if len(events) == 0 {
 		return nil
 	}
-	if err := writeAudit(ctx, c, logger, pr, events...); err != nil {
-		return err
-	}
-	return saveAudited(ctx, c, pr, facts)
+	return recordChange(ctx, c, logger, pr, choristerv1alpha1.AuditedState{Generation: pr.Generation, Facts: facts}, events...)
 }

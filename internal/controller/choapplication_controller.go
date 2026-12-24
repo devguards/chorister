@@ -147,7 +147,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// on record. Closing doesn't wait: a path nobody declares any more would stay
 	// open for as long as the audit log is down.
 	closeErr := r.closePaths(ctx, app, neighbours)
-	if err := auditSpec(ctx, r.Client, r.AuditLogger, app, app.Spec, app.Status.DomainNamespaces != nil); err != nil {
+	if err := auditSpec(ctx, r.Client, r.AuditLogger, app, app.Spec); err != nil {
 		return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 	}
 	if err := auditIsolation(ctx, r.Client, r.AuditLogger, app); err != nil {
@@ -511,6 +511,9 @@ func (r *ChoApplicationReconciler) ensureLimitRange(ctx context.Context, app *ch
 // cleanupDomainNamespaces deletes all domain namespaces tracked in status.
 func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
 	log := logf.FromContext(ctx)
+	if err := deliverAudit(ctx, r.Client, r.AuditLogger, app); err != nil {
+		return err
+	}
 	for domainName, nsName := range app.Status.DomainNamespaces {
 		if err := r.deleteNamespace(ctx, app, domainName); err != nil {
 			return err
