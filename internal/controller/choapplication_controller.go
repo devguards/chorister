@@ -771,12 +771,7 @@ func (r *ChoApplicationReconciler) ensureConsumesNetworkPolicies(ctx context.Con
 					{
 						To: []networkingv1.NetworkPolicyPeer{
 							{
-								NamespaceSelector: &metav1.LabelSelector{
-									MatchLabels: map[string]string{
-										labelApplication: app.Name,
-										labelDomain:      consume.Domain,
-									},
-								},
+								NamespaceSelector: compiler.ExactNamespace(domainNamespaces[consume.Domain]),
 							},
 						},
 						Ports: []networkingv1.NetworkPolicyPort{
@@ -875,12 +870,7 @@ func (r *ChoApplicationReconciler) ensureSuppliesNetworkPolicies(ctx context.Con
 	var ingressPeers []networkingv1.NetworkPolicyPeer
 	for _, consumer := range consumers {
 		ingressPeers = append(ingressPeers, networkingv1.NetworkPolicyPeer{
-			NamespaceSelector: &metav1.LabelSelector{
-				MatchLabels: map[string]string{
-					labelApplication: app.Name,
-					labelDomain:      consumer.Name,
-				},
-			},
+			NamespaceSelector: compiler.ExactNamespace(domainNamespaces[consumer.Name]),
 		})
 	}
 

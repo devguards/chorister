@@ -13,9 +13,6 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 
 ## 1. Only declared links are reachable
 
-- [ ] **Sandboxes can reach production (seen).** Sandbox namespaces carry the same app and domain labels as
-      production, and allow rules match on those labels. A developer who adds an egress policy in their own
-      sandbox reaches production `auth`. Match the exact namespace name instead.
 - [ ] **A sandbox pod with `hostNetwork` bypasses every policy (seen).** Sandbox namespaces have no Pod
       Security level. Give them the same level as production, and repair existing ones.
 - [ ] **Links open more than they declare, and don't work (seen).** The policy named `-deny-direct` is an

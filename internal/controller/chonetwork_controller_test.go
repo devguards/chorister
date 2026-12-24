@@ -148,6 +148,14 @@ var _ = Describe("ChoNetwork Controller", func() {
 			}, ingressPolicy)).To(Succeed())
 			Expect(ingressPolicy.Spec.Ingress).To(HaveLen(1))
 			Expect(ingressPolicy.Spec.Ingress[0].From).To(HaveLen(1))
+
+			// Both sides must name the exact production namespace. Sandboxes carry
+			// the same application and domain labels, so matching on those lets a
+			// payments sandbox reach production auth.
+			Expect(egressPolicy.Spec.Egress[0].To[0].NamespaceSelector.MatchLabels).To(Equal(
+				map[string]string{"kubernetes.io/metadata.name": "netpol-consumes-auth"}))
+			Expect(ingressPolicy.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels).To(Equal(
+				map[string]string{"kubernetes.io/metadata.name": "netpol-consumes-payments"}))
 		})
 
 		It("should not generate allow-rule when no consumes declared", func() {
