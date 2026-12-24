@@ -61,14 +61,26 @@ spec:
               application:
                 description: application is the parent application name.
                 type: string
+                x-kubernetes-validations:
+                - message: 'the namespace of a sandbox is named after it and can''t
+                    be renamed: create a new sandbox instead'
+                  rule: self == oldSelf
               domain:
                 description: domain is the domain this sandbox belongs to.
                 type: string
+                x-kubernetes-validations:
+                - message: 'the namespace of a sandbox is named after it and can''t
+                    be renamed: create a new sandbox instead'
+                  rule: self == oldSelf
               name:
                 description: name is the sandbox name (e.g. developer name or feature
                   name).
                 pattern: ^[a-z][a-z0-9-]*$
                 type: string
+                x-kubernetes-validations:
+                - message: 'the namespace of a sandbox is named after it and can''t
+                    be renamed: create a new sandbox instead'
+                  rule: self == oldSelf
               owner:
                 description: owner is the identity of the sandbox owner.
                 type: string

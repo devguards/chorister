@@ -23,13 +23,16 @@ import (
 // ChoSandboxSpec defines the desired state of ChoSandbox.
 type ChoSandboxSpec struct {
 	// application is the parent application name.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the namespace of a sandbox is named after it and can't be renamed: create a new sandbox instead"
 	Application string `json:"application"`
 
 	// domain is the domain this sandbox belongs to.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the namespace of a sandbox is named after it and can't be renamed: create a new sandbox instead"
 	Domain string `json:"domain"`
 
 	// name is the sandbox name (e.g. developer name or feature name).
 	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9-]*$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the namespace of a sandbox is named after it and can't be renamed: create a new sandbox instead"
 	Name string `json:"name"`
 
 	// owner is the identity of the sandbox owner.

@@ -287,6 +287,23 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(get("trb-auth")).To(Succeed())
 	})
 
+	It("doesn't let a sandbox change the names its namespace is made of", func() {
+		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "fixed", Namespace: team},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: "app", Domain: "pay", Name: "al", Owner: "a@example.com"}}
+		Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
+		for _, change := range []func(*choristerv1alpha1.ChoSandboxSpec){
+			func(s *choristerv1alpha1.ChoSandboxSpec) { s.Application = "x" },
+			func(s *choristerv1alpha1.ChoSandboxSpec) { s.Domain = "x" },
+			func(s *choristerv1alpha1.ChoSandboxSpec) { s.Name = "x" },
+		} {
+			changed := sandbox.DeepCopy()
+			change(&changed.Spec)
+			Expect(k8sClient.Update(ctx, changed)).To(MatchError(ContainSubstring("create a new sandbox instead")))
+		}
+		sandbox.Spec.Owner = "b@example.com"
+		Expect(k8sClient.Update(ctx, sandbox)).To(Succeed())
+	})
+
 	It("finishes the other policies when one can't be written", func() {
 		app := newApp("part", nil,
 			domainSpec{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},

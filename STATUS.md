@@ -47,7 +47,8 @@ means:
   the application's production namespaces ("restricted" when the application is
   unknown). Both are put back on every reconcile (hourly, or when the sandbox
   changes). `Ready` is False while a pod uses the network of its node, because no
-  network policy applies to such a pod.
+  network policy applies to such a pod. Its application, domain and name can't be
+  changed later, because its namespace is named after them.
 - **ChoDatabase** → StackGres `SGCluster` + instance profile, crypto-rand
   credential Secret, encrypted StorageClass selection, final `SGBackup` on
   deletion (blocks until complete).
