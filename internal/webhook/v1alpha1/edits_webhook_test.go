@@ -257,8 +257,8 @@ var _ = Describe("The notes about who changed an object", func() {
 		Expect(notes(app)).To(ContainElement("bob deletion x1"))
 	})
 
-	It("should name who deletes an object of every kind", func() {
-		meta := metav1.ObjectMeta{GenerateName: "edits-", Namespace: "default", Finalizers: []string{"chorister.dev/test"}}
+	It("should name who deletes an object of every kind, and let nobody hide it", func() {
+		meta := metav1.ObjectMeta{GenerateName: "edits-", Namespace: "default", Finalizers: []string{"chorister.dev/test", "example.com/other"}}
 		member := choristerv1alpha1.ChoDomainMembershipSpec{Application: "a", Domain: "d", Identity: "x@y", Role: "viewer"}
 		for _, obj := range []client.Object{
 			app,
@@ -288,7 +288,12 @@ var _ = Describe("The notes about who changed an object", func() {
 				Expect(alice.Update(ctx, m)).To(Succeed())
 				Expect(notes(obj)).To(Equal([]string{"bob deletion x1"}), "needed until the object is gone")
 			}
+
+			By("letting only the controller take away its finalizer")
+			obj.SetFinalizers([]string{"chorister.dev/test"})
+			Expect(alice.Update(ctx, obj)).To(Succeed(), "that one isn't chorister's")
 			obj.SetFinalizers(nil)
+			Expect(alice.Update(ctx, obj)).To(MatchError(ContainSubstring("only the controller may remove the finalizer chorister.dev/test")), "%T", obj)
 			Expect(controller.Update(ctx, obj)).To(Succeed())
 		}
 

@@ -134,6 +134,16 @@ func (r *editRecorder) Handle(_ context.Context, req admission.Request) admissio
 		return admission.Allowed("")
 	}
 
+	// Without its finalizer, an object can go before chorister has cleaned up and written the
+	// end of it into the audit log.
+	if !own {
+		for _, finalizer := range before.Metadata.Finalizers {
+			if strings.HasPrefix(finalizer, "chorister.dev/") && !slices.Contains(after.Metadata.Finalizers, finalizer) {
+				return admission.Denied(fmt.Sprintf("only the controller may remove the finalizer %s: it cleans up and records the deletion first", finalizer))
+			}
+		}
+	}
+
 	// What the author of the request sends as the notes doesn't count. Only the
 	// controller writes them itself, see deletionRecorder.
 	notes := edits.Of(&before.Metadata)
