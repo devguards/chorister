@@ -182,6 +182,9 @@ means:
   A database, queue, cache or storage that it no longer has is archived, with its data. The request
   (`status.content.archives` and `removes`), `approve`, the web UI and the audit log show both
   before the approval: first what is archived and until when it is kept at least. What isn't shown there stays as it is.
+  A promotion that archives something while a compute in production goes on using it fails before anybody approves
+  (`ArchivedDependency`, with the names). A use is seen where a compute names the Secret or the address in its
+  variables, command or arguments. Nothing in a compute can name a ChoStorage yet.
   A promotion is `Completed` when the copied resources run in production. Until
   then it stays `Executing`, and the condition `RolledOut` says what it waits for.
   After 10 minutes it is `Failed`; the copied resources stay in production. So is a

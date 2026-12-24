@@ -143,7 +143,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if uses := content.usesArchived(production); len(uses) > 0 {
+		if uses := content.usesArchived(production, pr.Status.Content); len(uses) > 0 {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchivedDependency",
 				fmt.Sprintf("Promotion blocked: %s. Put what they use into the sandbox, or take out what refers to it, and ask again", strings.Join(uses, "; ")))
 		}

@@ -655,6 +655,46 @@ var _ = Describe("What was approved is what runs", func() {
 		})
 	})
 
+	DescribeTable("fails before anybody approves if it archives what a compute goes on using", func(env corev1.EnvVar, used client.Object, message string) {
+		used.SetName("ledger")
+		used.SetNamespace(app.Name + "-api")
+		Expect(k8sClient.Create(ctx, used)).To(Succeed())
+		compute.Spec.Env = []corev1.EnvVar{env}
+		Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+		settle()
+		Expect(pr.Status.Content.Archives).To(HaveLen(1))
+		Expect(failure()).To(HavePrefix("Promotion blocked: ChoCompute web uses " + message + ", and this promotion archives that. "))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(used), used)).To(Succeed())
+		Expect(lifecycleOf(used).archived()).To(BeFalse())
+		Expect(inProduction()).To(BeEmpty())
+	},
+		Entry("a database", corev1.EnvVar{Name: "DB", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "api--database--ledger-credentials"}, Key: "uri"}}},
+			&choristerv1alpha1.ChoDatabase{Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "a", Domain: "api", Engine: "postgres"}}, "ChoDatabase ledger in its variable DB"),
+		Entry("a queue", corev1.EnvVar{Name: "QUEUE", Value: "nats://ledger:4222"},
+			&choristerv1alpha1.ChoQueue{Spec: choristerv1alpha1.ChoQueueSpec{Application: "a", Domain: "api", Type: "nats"}}, "ChoQueue ledger in its variable QUEUE"),
+		Entry("a cache", corev1.EnvVar{Name: "CACHE_HOST", Value: "ledger"},
+			&choristerv1alpha1.ChoCache{Spec: choristerv1alpha1.ChoCacheSpec{Application: "a", Domain: "api"}}, "ChoCache ledger in its variable CACHE_HOST"))
+
+	It("doesn't archive what a compute uses that came to production after the request and stays there", func() {
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "ledger", Namespace: app.Name + "-api"},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres"}}
+		user := func(name string) *choristerv1alpha1.ChoCompute {
+			return &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: db.Namespace},
+				Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "api", Image: "old:1", Args: []string{"--db=ledger:5432"}}}
+		}
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+		Expect(k8sClient.Create(ctx, user("old"))).To(Succeed())
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Pending"), "the promotion removes the only compute that uses it")
+		Expect(k8sClient.Create(ctx, user("later"))).To(Succeed())
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(failure()).To(HavePrefix("Promotion blocked: ChoCompute later uses ChoDatabase ledger in its args, and this promotion archives that. "))
+		Expect(inProduction()).To(BeEmpty())
+	})
+
 	It("tries again when somebody writes to the resource at the same moment", func() {
 		production := compute.DeepCopy()
 		production.ObjectMeta = metav1.ObjectMeta{Name: "web", Namespace: app.Name + "-api"}

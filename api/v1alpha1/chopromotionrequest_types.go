@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -142,6 +143,21 @@ type PromotionContent struct {
 	// +listType=atomic
 	// +optional
 	Archived []ArchivedResource `json:"archived,omitempty"`
+}
+
+// WillArchive returns the entry of a resource in Archives, or nil.
+func (c *PromotionContent) WillArchive(kind, name string) *ArchivedResource {
+	for i := range c.Archives {
+		if c.Archives[i].Kind == kind && c.Archives[i].Name == name {
+			return &c.Archives[i]
+		}
+	}
+	return nil
+}
+
+// WillRemove tells whether a resource is in Removes.
+func (c *PromotionContent) WillRemove(kind, name string) bool {
+	return slices.ContainsFunc(c.Removes, func(r PromotedResource) bool { return r.Kind == kind && r.Name == name })
 }
 
 // ArchivedResource is a resource in production that a promotion archives, or that an earlier one archived.

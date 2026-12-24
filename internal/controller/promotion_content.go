@@ -152,15 +152,13 @@ func (content promotionContent) archiveOrphans(ctx context.Context, target clien
 		return err
 	}
 	for _, r := range content.orphans(production) {
-		i := slices.IndexFunc(pr.Status.Content.Archives, func(a choristerv1alpha1.ArchivedResource) bool {
-			return a.Kind == r.kind && a.Name == r.object.GetName()
-		})
-		if i < 0 {
+		announced := pr.Status.Content.WillArchive(r.kind, r.object.GetName())
+		if announced == nil {
 			continue
 		}
 		now := metav1.Now()
 		until := metav1.NewTime(now.Add(retention))
-		if shown := pr.Status.Content.Archives[i].DeletableAfter; shown != nil && until.Before(shown) {
+		if shown := announced.DeletableAfter; shown != nil && until.Before(shown) {
 			until = *shown
 		}
 		l := lifecycleOf(r.object)
@@ -190,18 +188,30 @@ func (production promotionContent) archived() []choristerv1alpha1.ArchivedResour
 	return archived
 }
 
-// usesArchived says which computes in content use something that is archived in production
-// and that the promotion doesn't bring back.
-func (content promotionContent) usesArchived(production promotionContent) []string {
+// usesArchived says which computes use something that production doesn't have any more after
+// the promotion: archived already, or archived by the promotion. shown is what the approvers
+// see. Only that is archived and removed, so other computes in production stay there.
+func (content promotionContent) usesArchived(production promotionContent, shown *choristerv1alpha1.PromotionContent) []string {
+	promoted := content.computes()
+	staying := slices.DeleteFunc(content.leftovers(production).computes(), func(c choristerv1alpha1.ChoCompute) bool {
+		return shown.WillRemove("ChoCompute", c.Name)
+	})
 	var uses []string
 	for _, r := range production {
 		l := lifecycleOf(r.object)
-		if l == nil || !l.archived() || content.names(r.kind)[r.object.GetName()] {
+		if l == nil || content.names(r.kind)[r.object.GetName()] {
 			continue
 		}
-		for _, compute := range content.computes() {
+		computes, why := promoted, "that is archived"
+		if !l.archived() {
+			if shown.WillArchive(r.kind, r.object.GetName()) == nil {
+				continue
+			}
+			computes, why = slices.Concat(promoted, staying), "this promotion archives that"
+		}
+		for _, compute := range computes {
 			if where := refersTo(&compute, r); where != "" {
-				uses = append(uses, fmt.Sprintf("ChoCompute %s uses %s %s in its %s, and that is archived", compute.Name, r.kind, r.object.GetName(), where))
+				uses = append(uses, fmt.Sprintf("ChoCompute %s uses %s %s in its %s, and %s", compute.Name, r.kind, r.object.GetName(), where, why))
 			}
 		}
 	}
@@ -255,9 +265,7 @@ func (content promotionContent) removeLeftovers(ctx context.Context, target clie
 		return err
 	}
 	for _, r := range content.leftovers(production) {
-		if !slices.ContainsFunc(pr.Status.Content.Removes, func(a choristerv1alpha1.PromotedResource) bool {
-			return a.Kind == r.kind && a.Name == r.object.GetName()
-		}) {
+		if !pr.Status.Content.WillRemove(r.kind, r.object.GetName()) {
 			continue
 		}
 		if r.kind == "ChoNetwork" && r.object.GetDeletionTimestamp() == nil {
