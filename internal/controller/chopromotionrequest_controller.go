@@ -250,7 +250,11 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 
 		// Archive stateful resources that exist in production but not in sandbox
-		if err := content.archiveOrphans(ctx, prodClient, prodNs, pr, archiveRetention(app)); err != nil {
+		err = content.archiveOrphans(ctx, prodClient, prodNs, pr, archiveRetention(app))
+		if errors.IsConflict(err) {
+			return ctrl.Result{}, err // As above.
+		}
+		if err != nil {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchiveFailed",
 				fmt.Sprintf("Failed to archive orphaned resources: %v", err))
 		}

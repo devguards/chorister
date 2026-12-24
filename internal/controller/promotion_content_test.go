@@ -712,6 +712,36 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(inProduction()).To(Equal("good:1" + digestOf("good:1")))
 	})
 
+	It("tries again when somebody writes to what it archives at the same moment", func() {
+		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "events", Namespace: app.Name + "-api"},
+			Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats"}}
+		Expect(k8sClient.Create(ctx, queue)).To(Succeed())
+		base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme(), Mapper: k8sClient.RESTMapper()})
+		Expect(err).NotTo(HaveOccurred())
+		writes := 1
+		r.Client = everythingRuns{interceptor.NewClient(base, interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if _, ok := obj.(*choristerv1alpha1.ChoQueue); ok && writes > 0 {
+					writes--
+					other := queue.DeepCopy()
+					other.Status.CredentialsSecretRef = "written-meanwhile"
+					Expect(k8sClient.Status().Update(ctx, other)).To(Succeed())
+				}
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			},
+		})}
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+		Expect(err).To(MatchError(apierrors.IsConflict, "a conflict"))
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Completed"), "%v", pr.Status.Conditions)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(queue), queue)).To(Succeed())
+		Expect(queue.Status.Lifecycle).To(Equal("Archived"))
+		Expect(queue.Status.CredentialsSecretRef).To(Equal("written-meanwhile"))
+	})
+
 	// registry answers with one digest per tag, or not at all.
 	var asked []string
 	useRegistry := func(answer func(image string) (string, error)) {
