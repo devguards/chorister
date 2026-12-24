@@ -41,6 +41,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 )
 
 // promotionContent is what a promotion copies: the resources of a sandbox, read
@@ -541,65 +542,134 @@ func findUnpromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1
 	return found, nil
 }
 
-// readPromoted returns, by domain, what promotions left in production and what those
+// readPromoted returns, by domain, what promotions left in use in production and what those
 // that are at it now put there. The requests of finished ones don't matter: somebody may
-// have deleted them. A promotion is on record in the application before it is Copied, so
-// the requests are read first.
+// have deleted them.
 func readPromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication) (map[string][]choristerv1alpha1.PromotedResource, error) {
+	executing, record, err := readRecord(ctx, c, app)
+	if err != nil {
+		return nil, err
+	}
 	promoted := map[string][]choristerv1alpha1.PromotedResource{}
-	var requests choristerv1alpha1.ChoPromotionRequestList
-	if err := c.List(ctx, &requests, client.InNamespace(app.Namespace)); err != nil {
-		return nil, err
+	for _, pr := range executing {
+		promoted[pr.Spec.Domain] = append(promoted[pr.Spec.Domain], pr.Status.Content.Resources...)
 	}
-	for i := range requests.Items {
-		pr := &requests.Items[i]
-		if pr.Spec.Application == app.Name && pr.Status.Content != nil && pr.Status.Phase == choristerv1alpha1.PromotionExecuting && !isCopied(pr) {
-			promoted[pr.Spec.Domain] = append(promoted[pr.Spec.Domain], pr.Status.Content.Resources...)
-		}
-	}
-	var apps choristerv1alpha1.ChoApplicationList
-	if err := c.List(ctx, &apps, client.InNamespace(app.Namespace)); err != nil {
-		return nil, err
-	}
-	for i := range apps.Items {
-		if apps.Items[i].Name != app.Name {
-			continue
-		}
-		for domain, last := range apps.Items[i].Status.Promoted {
-			promoted[domain] = append(promoted[domain], last.Resources...)
+	for domain, last := range record {
+		for _, component := range last.Resources {
+			if component.DeletableAfter == nil {
+				promoted[domain] = append(promoted[domain], component.PromotedResource)
+			}
 		}
 	}
 	return promoted, nil
 }
 
-// readInUse returns what is in a namespace of production and neither archived nor being deleted.
-// It asks the cluster itself, because a cache may not have the last copy yet.
-func readInUse(ctx context.Context, c client.Client, namespace string) (promotionContent, error) {
+// readRecord returns the promotions that copy now, and what the application says about the
+// others. A promotion is on record there before it is Copied, so the requests are read first.
+func readRecord(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication) (executing []*choristerv1alpha1.ChoPromotionRequest, record map[string]choristerv1alpha1.LastPromotion, err error) {
+	var requests choristerv1alpha1.ChoPromotionRequestList
+	if err := c.List(ctx, &requests, client.InNamespace(app.Namespace)); err != nil {
+		return nil, nil, err
+	}
+	for i := range requests.Items {
+		pr := &requests.Items[i]
+		if pr.Spec.Application == app.Name && pr.Status.Content != nil && pr.Status.Phase == choristerv1alpha1.PromotionExecuting && !isCopied(pr) {
+			executing = append(executing, pr)
+		}
+	}
+	var apps choristerv1alpha1.ChoApplicationList
+	if err := c.List(ctx, &apps, client.InNamespace(app.Namespace)); err != nil {
+		return nil, nil, err
+	}
+	for i := range apps.Items {
+		if apps.Items[i].Name == app.Name {
+			record = apps.Items[i].Status.Promoted
+		}
+	}
+	return executing, record, nil
+}
+
+// readProduction returns what is in a namespace of production and isn't being deleted: what
+// is in use, and what is archived. It asks the cluster itself, because a cache may not have
+// the last copy yet.
+func readProduction(ctx context.Context, c client.Client, namespace string) (inUse, archived promotionContent, err error) {
 	content, err := readPromotionContent(ctx, liveReader{c}, namespace)
-	return slices.DeleteFunc(content, func(r promotedResource) bool {
-		l := lifecycleOf(r.object)
-		return r.object.GetDeletionTimestamp() != nil || l != nil && l.archived()
-	}), err
+	for _, r := range content {
+		if r.object.GetDeletionTimestamp() != nil {
+			continue
+		}
+		if l := lifecycleOf(r.object); l != nil && l.archived() {
+			archived = append(archived, r)
+		} else {
+			inUse = append(inUse, r)
+		}
+	}
+	return inUse, archived, err
 }
 
 // recordPromoted notes in the application what a promotion has copied. What an earlier one put
-// there and this one left alone stays on record while it is in production: another promotion can
-// have completed after the approvers of this one saw what it removes.
-func recordPromoted(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.ChoPromotionRequest, copied []choristerv1alpha1.PromotedResource, production promotionContent) error {
-	last := choristerv1alpha1.LastPromotion{Request: pr.Name, Resources: slices.Clone(copied)}
-	for _, old := range app.Status.Promoted[pr.Spec.Domain].Resources {
-		if production.names(old.Kind)[old.Name] && !slices.ContainsFunc(copied, func(r choristerv1alpha1.PromotedResource) bool {
-			return r.Kind == old.Kind && r.Name == old.Name
-		}) {
-			last.Resources = append(last.Resources, old)
+// there and this one left alone stays on record: another promotion can have completed after
+// the approvers of this one saw what it removes. So does what somebody else took away, until
+// chorister has reported it.
+func recordPromoted(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.ChoPromotionRequest, copied []choristerv1alpha1.PromotedResource, inUse, archived promotionContent) error {
+	domain, cluster := pr.Spec.Domain, pr.Status.TargetCluster
+	old := app.Status.Promoted[domain]
+	if old.Cluster != cluster {
+		old = choristerv1alpha1.LastPromotion{} // Production moved, and this is about the other one.
+	}
+	last := choristerv1alpha1.LastPromotion{Request: pr.Name, Cluster: cluster}
+	var events []audit.Event
+	known := map[string]bool{}
+	for _, r := range copied {
+		component := choristerv1alpha1.PromotedComponent{PromotedResource: r, Request: pr.Name}
+		if obj := inUse.get(r.Kind, r.Name); obj != nil {
+			component.UID = string(obj.GetUID())
+		}
+		last.Resources = append(last.Resources, component)
+		known[r.Kind+"/"+r.Name] = true
+	}
+	for _, was := range old.Resources {
+		key := componentKey(app.Name, domain, was.PromotedResource)
+		_, reported := app.Status.Missing[key]
+		there := inUse.get(was.Kind, was.Name)
+		switch kept := archived.get(was.Kind, was.Name); {
+		case known[was.Kind+"/"+was.Name]:
+			// Somebody deleted it a moment ago, or while nobody looked, and this made a new one.
+			if one := lossOf(was, there); one != nil && there != nil && !one.expired && !reported {
+				one.domain = domain
+				events = append(events, newLossEvent(app, actionMissing, key, one, app.Status.CompleteAt),
+					settledBy(app, key, "promotion "+pr.Name+" put a new one there"))
+			}
+			continue
+		case kept != nil:
+			was.DeletableAfter = *lifecycleOf(kept).deletableAfter
+		case there == nil && (reported || pr.Status.Content.WillRemove(was.Kind, was.Name)):
+			continue
+		}
+		last.Resources = append(last.Resources, was)
+		known[was.Kind+"/"+was.Name] = true
+	}
+	for _, r := range archived {
+		if name := r.object.GetName(); !known[r.kind+"/"+name] && pr.Status.Content.WillArchive(r.kind, name) != nil {
+			last.Resources = append(last.Resources, choristerv1alpha1.PromotedComponent{
+				PromotedResource: choristerv1alpha1.PromotedResource{Kind: r.kind, Name: name},
+				UID:              string(r.object.GetUID()), DeletableAfter: *lifecycleOf(r.object).deletableAfter})
 		}
 	}
-	if equality.Semantic.DeepEqual(app.Status.Promoted[pr.Spec.Domain], last) {
+	if equality.Semantic.DeepEqual(old.Resources, last.Resources) && (len(copied) == 0 || old.Request == last.Request) {
 		return nil
 	}
 	if app.Status.Promoted == nil {
 		app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{}
 	}
-	app.Status.Promoted[pr.Spec.Domain] = last
-	return c.Status().Update(ctx, app)
+	app.Status.Promoted[domain] = last
+	if len(events) == 0 {
+		return c.Status().Update(ctx, app)
+	}
+	var next choristerv1alpha1.AuditedState
+	if app.Status.Audited != nil {
+		next = *app.Status.Audited.DeepCopy()
+	}
+	// The controller of the application wakes up from this and delivers the events.
+	return saveChange(ctx, c, app, next, events...)
 }

@@ -164,11 +164,16 @@ means:
   An Ingress or route that somebody made while the admission policies were off isn't
   reported. A sandbox in another cluster is only looked at once an hour. A policy that poses as
   the rule of a ChoNetwork that doesn't exist is deleted without an event.
-  The condition `OnlyPromoted` of the application names components in production that aren't as
-  promotions left them, because somebody made or changed them while the rules were off
-  (audit log: `UnpromotedComponentFound`). They go on running. What promotions put there and nobody took away since is in
-  `status.promoted` of the application, so a request can be deleted. Ordinary pods that somebody
-  started then aren't reported, nor is anything in a production cluster of its own.
+  The condition `AsPromoted` of the application compares production with what promotions left there, in both directions.
+  It names components that somebody made or changed while the rules were off (audit log: `UnpromotedComponentFound`), which go on
+  running, and those that are gone although no promotion took them away (`PromotedComponentMissing`, later
+  `PromotedComponentSettled`). An event about a missing one has the promotion that brought it and says between which times it went, but not who
+  took it: only the audit log of the Kubernetes API server says that. One that was deleted and made again counts as missing,
+  because its UID differs and its data is gone. An archived component counts until its time is over; after that its deletion
+  is `ArchivedComponentDeleted`. If somebody else deletes the namespace of a domain, that is `DomainNamespaceGone`. All of
+  this shows also if chorister wasn't running or the rules were off. What promotions put there, with the UIDs, is in
+  `status.promoted` of the application, so a request can be deleted. Whoever may write there while the webhooks are off can hide a loss. Ordinary pods that somebody
+  started then aren't reported. If production is in a cluster of its own, `AsPromoted` is Unknown, because nobody looks there.
   `RightsFromMemberships` of the application or sandbox names RoleBindings that no membership
   gives and no database needs (audit log: `ForeignRoleBindingFound`). Until somebody deletes them, they
   give their rights to whoever has a token. Only the bindings of StackGres are known: those

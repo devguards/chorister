@@ -107,6 +107,13 @@ func TestFindingsOverThePeriod(t *testing.T) {
 		{name: "component", title: "Something in production that no promotion put there like this**: " + compute,
 			found: event("UnpromotedComponentFound", "component", compute), gone: event("UnpromotedComponentGone", "component", compute),
 			holds: foreign("ChoCompute/shop-web/api")},
+		{name: "missing", title: "Something is missing in production that no promotion took away**: " + compute,
+			found: event("PromotedComponentMissing", "component", compute), gone: event("PromotedComponentSettled", "component", compute),
+			holds: func(c *content) {
+				foreign("")(c)
+				c.declared.Application.Status.Rules.Foreign = nil
+				c.declared.Application.Status.Missing = map[string]string{"ChoCompute/shop-web/api": "is gone"}
+			}},
 		{name: "admission rules", title: "The rules that let only chorister change the network, access and production",
 			found: audit.Event{Action: "AdmissionRulesMissing", Resource: "ChoCluster/cluster", Details: map[string]string{"problems": "ValidatingAdmissionPolicy chorister-rights is missing"}},
 			gone:  audit.Event{Action: "AdmissionRulesRestored", Resource: "ChoCluster/cluster", Details: map[string]string{"previous.problems": "ValidatingAdmissionPolicy chorister-rights is missing"}},

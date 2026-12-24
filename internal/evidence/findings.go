@@ -323,16 +323,19 @@ const (
 
 	// ofPolicy is the detail that names a policy.
 	ofPolicy = "policy"
+	// ofMissing stands for the detail "component" in the events about what is missing.
+	ofMissing = "missing"
 )
 
-// remarkable are the events that say that something is there that chorister didn't make,
-// by the detail that names it, and the events that say that it is gone.
+// remarkable are the events that say that something is there that chorister didn't make, or
+// isn't there although it made it, by the detail that names it, and the events that say that it is gone.
 var remarkable = []struct{ found, gone, detail string }{
 	{"AdmissionRulesMissing", "AdmissionRulesRestored", ""},
 	{"WebhooksMissing", "WebhooksRestored", ""},
 	{"ForeignNetworkPolicyFound", "ForeignNetworkPolicyGone", ofPolicy},
 	{"ForeignRoleBindingFound", "ForeignRoleBindingGone", "binding"},
 	{"UnpromotedComponentFound", "UnpromotedComponentGone", "component"},
+	{"PromotedComponentMissing", "PromotedComponentSettled", ofMissing},
 }
 
 // difference is something that the controller found when it compared declared and actual
@@ -399,6 +402,9 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 	for i := range events {
 		e := &events[i]
 		name := e.Details[detail]
+		if detail == ofMissing {
+			name = e.Details["component"]
+		}
 		key := e.Resource + "\x00" + name
 		now := open[key]
 		if now == nil && (e.Action == found || e.Action == gone) {
@@ -496,6 +502,10 @@ func (s *summary) foreignNow() map[string][]string {
 		all = append(all, s.c.declared.Networks[i].Status.Rules)
 	}
 	now := map[string][]string{}
+	for _, key := range slices.Sorted(maps.Keys(s.c.declared.Application.Status.Missing)) {
+		kind, name, _ := strings.Cut(key, "/")
+		now[ofMissing] = append(now[ofMissing], kind+" "+name)
+	}
 	for _, rules := range all {
 		if rules == nil {
 			continue
@@ -591,12 +601,38 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				f.add(e.finding(otherRights, "Rights that no membership gives", name+where+rights(e.detail("found"))))
 			case "component":
 				f.add(e.finding(notPromoted, "Something in production that no promotion put there like this", name+where))
+			case ofMissing:
+				f.add(e.finding(notPromoted, "Something is missing in production that no promotion took away", name+where+lost(e.detail)))
 			}
 		}
 	}
 	s.findChanges(f, events)
 	s.findRefused(f, events)
 	return strays
+}
+
+// lost says which promotion brought what is missing, and when it can have gone.
+func lost(detail func(string) string) string {
+	text := ""
+	if promotion := detail("promotion"); promotion != "" {
+		text = ", which promotion " + promotion + " had put there"
+	}
+	when := func(name string) string {
+		t, err := time.Parse(time.RFC3339, detail(name))
+		if err != nil {
+			return ""
+		}
+		return at(t)
+	}
+	switch deleted, after, before := when("deletedAt"), when("goneAfter"), when("goneBefore"); {
+	case deleted != "":
+		text += ". Somebody deleted it at " + deleted
+	case after != "":
+		text += ". It went between " + after + " and " + before
+	case before != "":
+		text += ". It went before " + before
+	}
+	return text + ". chorister can't tell who did it, only the log of the Kubernetes API server can"
 }
 
 // findRefused adds what chorister didn't recognise as its own. It counted none of that. The
@@ -617,6 +653,10 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 		case "AuditEventsRefused":
 			found.title = "Events that chorister did not take into the audit log"
 			found.detail = fmt.Sprintf("in %s, %s. The reason: %s", e.Resource, e.Details["claimed"], e.Details["reason"])
+		case "DomainNamespaceGone":
+			found.rank = notPromoted
+			found.title = "The namespace of a domain was deleted, and not by chorister"
+			found.detail = e.Details["namespace"] + ", with everything in it" + lost(func(name string) string { return e.Details[name] })
 		case "CiliumSettingsRefused":
 			found.rank = pathOpen // Without policies in force everything is open.
 			found.title = "A note about the settings of Cilium that chorister did not go by"
@@ -667,7 +707,7 @@ func (s *summary) findUnsure(f *findings) {
 		conditions = append(conditions, s.c.declared.Sandboxes[i].Status.Conditions...)
 	}
 	for _, c := range conditions {
-		if c.Status == metav1.ConditionUnknown && slices.Contains([]string{"RightsFromMemberships", "OnlyPromoted", "NetworkIsolated"}, c.Type) {
+		if c.Status == metav1.ConditionUnknown && slices.Contains([]string{"RightsFromMemberships", "AsPromoted", "NetworkIsolated"}, c.Type) {
 			f.doubt("Whether there is something that did not come from chorister", c.Message)
 		}
 	}

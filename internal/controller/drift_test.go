@@ -141,7 +141,8 @@ var _ = Describe("Changes by others", func() {
 		Expect(err).NotTo(HaveOccurred())
 		promoted := &choristerv1alpha1.ChoApplication{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: app}, promoted)).To(Succeed())
-		promoted.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Request: app + "-out", Resources: content.Resources}}
+		promoted.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Request: app + "-out",
+			Resources: []choristerv1alpha1.PromotedComponent{{PromotedResource: content.Resources[0], UID: string(network.UID)}}}}
 		Expect(k8sClient.Status().Update(ctx, promoted)).To(Succeed())
 		return network
 	}
@@ -640,7 +641,7 @@ var _ = Describe("Changes by others", func() {
 		settle(app)
 		Expect(said()).To(BeEmpty())
 		only := func() metav1.ConditionStatus {
-			return meta.FindStatusCondition(app.Status.Conditions, "OnlyPromoted").Status
+			return meta.FindStatusCondition(app.Status.Conditions, "AsPromoted").Status
 		}
 		Expect(only()).To(Equal(metav1.ConditionTrue))
 		compute := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: app.Name + "-auth", Name: "api"},

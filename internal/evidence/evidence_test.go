@@ -399,6 +399,14 @@ func TestFindingsFromEvents(t *testing.T) {
 		}, holds: []string{
 			"**Rights that no membership gives**: RoleBinding shop-web/x in domain web gives eve the role admin. Since 2026-01-01 02:00:00 (see event 2)",
 			"**Something in production that no promotion put there like this**: ChoCompute shop-web/api in domain web. Since 2026-01-01 01:00:00 (see event 1)"}},
+		"what is missing": {events: []audit.Event{
+			event("DomainNamespaceGone", "namespace", "shop-web", "deletedAt", "2026-01-01T00:59:00Z"),
+			event("PromotedComponentMissing", "component", "ChoDatabase shop-web/main", "promotion", "p1", "goneAfter", "2026-01-01T00:30:00Z", "goneBefore", "2026-01-01T02:00:00Z"),
+		}, holds: []string{
+			"**Something is missing in production that no promotion took away**: ChoDatabase shop-web/main in domain web, which promotion p1 had put there. " +
+				"It went between 2026-01-01 00:30:00 and 2026-01-01 02:00:00. chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 02:00:00 (see event 2)"},
+			ended: []string{"At 2026-01-01 01:00:00: **The namespace of a domain was deleted, and not by chorister**: shop-web, with everything in it. " +
+				"Somebody deleted it at 2026-01-01 00:59:00. chorister can't tell who did it, only the log of the Kubernetes API server can (see event 1)"}},
 		"what has no seal": {events: []audit.Event{event("PromotionApprovalRefused", "named", "olga@x", "reason", "no seal fits"),
 			event("AuditEventsRefused", "claimed", "PromotionApprovalGiven by olga@x", "reason", "no seal fits")}, ended: []string{
 			"At 2026-01-01 01:00:00: **An approval that chorister did not count**: in the name of olga@x in request shop. The reason: no seal fits (see event 1)",

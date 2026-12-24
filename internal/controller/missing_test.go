@@ -1,0 +1,260 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+)
+
+var _ = Describe("What promotions put into production", func() {
+	ctx := context.Background()
+	const home = "default"
+	var (
+		run        int
+		log        *switchLogger
+		apps       *ChoApplicationReconciler
+		promotions *ChoPromotionRequestReconciler
+		app        *choristerv1alpha1.ChoApplication
+		sandbox    string
+		production string
+	)
+
+	reconcileApp := func() {
+		GinkgoHelper()
+		for range 3 {
+			_, err := apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(client.IgnoreNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app))).To(Succeed())
+	}
+	// said returns "action component or namespace: state or how" since the last call.
+	said := func() []string {
+		GinkgoHelper()
+		out := []string{}
+		for _, e := range log.GetEvents() {
+			switch e.Action {
+			case actionMissing, actionArchiveDeleted, actionNamespaceGone:
+				Expect(e.Actor).To(Equal(auditActorUnknown))
+				Expect(e.Domain).To(Equal("api"))
+				Expect(e.Details).To(HaveKey(actorUnknownDetail))
+				if e.Details["deletedAt"] == "" {
+					Expect(e.Details).To(HaveKey("goneBefore"))
+				}
+				out = append(out, e.Action+" "+e.Details["component"]+e.Details["namespace"]+": "+e.Details["state"])
+			case actionSettled:
+				out = append(out, e.Action+" "+e.Details["component"]+": "+e.Details["how"])
+			}
+		}
+		log.Events = nil
+		return out
+	}
+	condition := func() *metav1.Condition { return meta.FindStatusCondition(app.Status.Conditions, conditionAsPromoted) }
+	queue := func(name string) *choristerv1alpha1.ChoQueue {
+		return &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats", Size: "small"}}
+	}
+	// promote carries out a promotion of what is in the sandbox and returns its name.
+	promote := func() string {
+		GinkgoHelper()
+		pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{GenerateName: app.Name + "-", Namespace: home},
+			Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: app.Name, Domain: "api", Sandbox: "alice", RequestedBy: "alice@example.com"}}
+		Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+		step := func() {
+			for range 4 {
+				_, err := promotions.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+		}
+		step()
+		pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: "bob@example.com", Role: "developer", ApprovedAt: metav1.Now()}}
+		Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
+		step()
+		Expect(pr.Status.Phase).To(Equal("Completed"), fmt.Sprint(pr.Status.Conditions))
+		return pr.Name
+	}
+	inProduction := func(name string) *choristerv1alpha1.ChoQueue {
+		GinkgoHelper()
+		q := &choristerv1alpha1.ChoQueue{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: name}, q)).To(Succeed())
+		return q
+	}
+
+	BeforeEach(func() {
+		run++
+		log = &switchLogger{}
+		apps = &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		promotions = &ChoPromotionRequestReconciler{Client: everythingRuns{k8sClient}, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		app = &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("missing-%d", run), Namespace: home},
+			Spec: choristerv1alpha1.ChoApplicationSpec{Owners: []string{"owner@example.com"},
+				Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential",
+					Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}}},
+				Domains: []choristerv1alpha1.DomainSpec{{Name: "api"}}}}
+		sandbox, production = SandboxNamespace(app.Name, "api", "alice"), app.Name+"-api"
+		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sandbox, Annotations: madeByChorister(sandbox)}})).To(Succeed())
+		for _, name := range []string{"jobs", "mail"} {
+			Expect(k8sClient.Create(ctx, queue(name))).To(Succeed())
+		}
+		reconcileApp()
+	})
+
+	It("is reported when somebody else takes it away, until a promotion has settled it", func() {
+		first := promote()
+		reconcileApp()
+		Expect(said()).To(BeEmpty())
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+		Expect(app.Status.CompleteAt).NotTo(BeNil())
+
+		Expect(k8sClient.Delete(ctx, inProduction("jobs"))).To(Succeed())
+		reconcileApp()
+		Expect(said()).To(Equal([]string{"PromotedComponentMissing ChoQueue " + production + "/jobs: is gone"}))
+		Expect(condition().Status).To(Equal(metav1.ConditionFalse))
+		Expect(condition().Message).To(HaveSuffix("ChoQueue " + production + "/jobs is gone (from promotion " + first + ")"))
+
+		By("not taking another one for it")
+		byHand := queue("jobs")
+		byHand.Namespace = production
+		Expect(k8sClient.Create(ctx, byHand)).To(Succeed())
+		reconcileApp()
+		Expect(said()).To(Equal([]string{"PromotedComponentMissing ChoQueue " + production + "/jobs: was deleted, and another one has its name"}))
+		Expect(condition().Status).To(Equal(metav1.ConditionFalse))
+
+		second := promote()
+		reconcileApp()
+		Expect(said()).To(Equal([]string{"PromotedComponentSettled ChoQueue " + production + "/jobs: it is there as promotion " + second + " put it there"}))
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+
+		By("a promotion that leaves out what is gone")
+		Expect(k8sClient.Delete(ctx, inProduction("jobs"))).To(Succeed())
+		reconcileApp()
+		Expect(said()).To(HaveLen(1))
+		Expect(k8sClient.Delete(ctx, queue("jobs"))).To(Succeed())
+		third := promote()
+		reconcileApp()
+		Expect(said()).To(Equal([]string{"PromotedComponentSettled ChoQueue " + production + "/jobs: promotion " + third + " left it out"}))
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("is reported also when a promotion makes a new one before anybody noticed", func() {
+		promote()
+		reconcileApp()
+		Expect(k8sClient.Delete(ctx, inProduction("jobs"))).To(Succeed())
+		Expect(k8sClient.Delete(ctx, inProduction("mail"))).To(Succeed())
+		Expect(k8sClient.Delete(ctx, queue("mail"))).To(Succeed())
+		again := promote()
+		reconcileApp()
+		Expect(said()).To(Equal([]string{
+			"PromotedComponentMissing ChoQueue " + production + "/jobs: was deleted, and another one has its name",
+			"PromotedComponentSettled ChoQueue " + production + "/jobs: promotion " + again + " put a new one there",
+			"PromotedComponentMissing ChoQueue " + production + "/mail: is gone"}))
+	})
+
+	It("isn't missing when a promotion archives it, or when its time in the archive is over", func() {
+		promote()
+		Expect(k8sClient.Delete(ctx, queue("jobs"))).To(Succeed())
+		Expect(k8sClient.Delete(ctx, queue("mail"))).To(Succeed())
+		promote()
+		reconcileApp()
+		Expect(said()).To(BeEmpty())
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+
+		By("but what is still archived has to stay")
+		Expect(k8sClient.Delete(ctx, inProduction("jobs"))).To(Succeed())
+		reconcileApp()
+		Expect(said()).To(Equal([]string{"PromotedComponentMissing ChoQueue " + production + "/jobs: is gone"}))
+
+		last := app.Status.Promoted["api"]
+		past := metav1.NewTime(time.Now().Add(-time.Hour))
+		for i := range last.Resources {
+			last.Resources[i].DeletableAfter = &past
+		}
+		app.Status.Missing = nil
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		reconcileApp()
+		Expect(said()).To(Equal([]string{"ArchivedComponentDeleted ChoQueue " + production + "/jobs: is gone"}))
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+		Expect(app.Status.Promoted["api"].Resources).To(ConsistOf(HaveField("Name", "mail")))
+	})
+
+	It("isn't looked for in this cluster when it is in another one", func() {
+		promote()
+		reconcileApp()
+		last := app.Status.Promoted["api"]
+		last.Cluster = "far"
+		app.Status.Promoted["api"] = last
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		Expect(k8sClient.DeleteAllOf(ctx, &choristerv1alpha1.ChoQueue{}, client.InNamespace(production))).To(Succeed())
+		reconcileApp()
+		Expect(said()).To(BeEmpty())
+		Expect(condition().Status).To(Equal(metav1.ConditionUnknown))
+		Expect(condition().Message).To(HaveSuffix("api in far"))
+	})
+
+	It("is reported with the namespace, unless chorister deletes that", func() {
+		promote()
+		reconcileApp()
+		ns := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: production}, ns)).To(Succeed())
+		Expect(app.Status.NamespaceUIDs).To(Equal(map[string]string{"api": string(ns.UID)}))
+
+		By("another one with the same name")
+		app.Status.NamespaceUIDs["api"] = "before"
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		reconcileApp()
+		Expect(said()).To(Equal([]string{"DomainNamespaceGone " + production + ": was deleted, and another one has its name"}))
+		Expect(app.Status.NamespaceUIDs).To(Equal(map[string]string{"api": string(ns.UID)}))
+
+		By("chorister deletes it with the application")
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		for range 2 {
+			_, err := apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+			Expect(err).NotTo(HaveOccurred())
+			// Nothing deletes what is in a namespace here.
+			Expect(k8sClient.DeleteAllOf(ctx, &choristerv1alpha1.ChoQueue{}, client.InNamespace(production))).To(Succeed())
+		}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: production}, ns)).To(Succeed())
+		Expect(ns.DeletionTimestamp).NotTo(BeNil())
+		Expect(said()).To(BeEmpty())
+	})
+
+	It("is reported when somebody else deletes the namespace", func() {
+		promote()
+		reconcileApp()
+		Expect(k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: production}})).To(Succeed())
+		_, _ = apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)}) // Nothing can be made there now.
+		Expect(k8sClient.DeleteAllOf(ctx, &choristerv1alpha1.ChoQueue{}, client.InNamespace(production))).To(Succeed())
+		for range 2 {
+			_, _ = apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		}
+		Expect(said()).To(Equal([]string{"DomainNamespaceGone " + production + ": is gone",
+			"PromotedComponentMissing ChoQueue " + production + "/jobs: is gone",
+			"PromotedComponentMissing ChoQueue " + production + "/mail: is gone"}))
+	})
+})

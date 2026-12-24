@@ -543,6 +543,12 @@ spec:
                 required:
                 - revision
                 type: object
+              completeAt:
+                description: |-
+                  completeAt is when chorister last looked whether all of that is still there. It saves
+                  the time about once an hour.
+                format: date-time
+                type: string
               conditions:
                 description: conditions represent the current state of the ChoApplication.
                 items:
@@ -631,6 +637,20 @@ spec:
                 description: egressHealth summarizes per-FQDN egress health. Nobody
                   measures it yet, so all are Unknown.
                 type: object
+              missing:
+                additionalProperties:
+                  type: string
+                description: |-
+                  missing says what is wrong with components in promoted that aren't in production as the
+                  promotion left them, by "Kind/namespace/name". The audit log has an event about each.
+                type: object
+              namespaceUIDs:
+                additionalProperties:
+                  type: string
+                description: |-
+                  namespaceUIDs maps domain names to the UID of their namespace. Somebody who deletes a
+                  namespace can make another one with the same name, but not with the same UID.
+                type: object
               phase:
                 description: phase is the high-level phase of the application.
                 type: string
@@ -639,16 +659,25 @@ spec:
                   description: LastPromotion is what was promoted in a domain, as
                     the last promotion left it.
                   properties:
+                    cluster:
+                      description: cluster is the cluster that production is in, empty
+                        for the one of the application.
+                      type: string
                     request:
                       description: request is the name of the promotion request.
                       type: string
                     resources:
                       description: resources lists what it copied, and what earlier
-                        ones copied that it left alone.
+                        ones copied or archived that it left alone.
                       items:
-                        description: PromotedResource is one resource that a promotion
-                          copies.
+                        description: PromotedComponent is a component that a promotion
+                          put into production.
                         properties:
+                          deletableAfter:
+                            description: deletableAfter is there if it is archived,
+                              and says until when chorister keeps it.
+                            format: date-time
+                            type: string
                           hash:
                             description: hash is the SHA-256 over kind, name, labels
                               and spec.
@@ -663,6 +692,15 @@ spec:
                           name:
                             description: name is the name of the resource.
                             type: string
+                          request:
+                            description: request is the name of the promotion request
+                              that last copied it.
+                            type: string
+                          uid:
+                            description: |-
+                              uid is the UID of the component. One with the same name and another UID isn't the same,
+                              and doesn't have the data.
+                            type: string
                         required:
                         - kind
                         - name
@@ -673,8 +711,8 @@ spec:
                   - request
                   type: object
                 description: |-
-                  promoted says for each domain what its promotions put into production and is still there.
-                  It stays when somebody deletes the requests.
+                  promoted says for each domain what its promotions put into production and nobody took
+                  away with another one. It stays when somebody deletes the requests.
                 type: object
               rules:
                 description: rules is what chorister knows about the network rules

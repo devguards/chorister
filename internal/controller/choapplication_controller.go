@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
@@ -63,6 +64,10 @@ type ChoApplicationReconciler struct {
 	APIReader   client.Reader
 	Scheme      *runtime.Scheme
 	AuditLogger audit.Logger
+
+	// complete is when this process last found all in production that is on record, by the
+	// UID of the application.
+	complete sync.Map
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=choapplications,verbs=get;list;watch;create;update;patch;delete
@@ -473,7 +478,7 @@ func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, 
 // deleteNamespace records and deletes the namespace of a domain if it exists and
 // belongs to it.
 func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *choristerv1alpha1.ChoApplication, domainName string) error {
-	return deleteClaimed(ctx, r.Client, ownership.ForDomain(app, domainName), func(ns *corev1.Namespace) error {
+	err := deleteClaimed(ctx, r.Client, ownership.ForDomain(app, domainName), func(ns *corev1.Namespace) error {
 		details := map[string]string{"namespace": ns.Name, "reason": "domain removed from the application"}
 		var actor string
 		if app.DeletionTimestamp.IsZero() {
@@ -484,8 +489,15 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 		}
 		event := newAuditEvent(app, "DomainNamespaceDeleted", actor, auditResultStarted, details, string(ns.UID))
 		event.Domain = domainName
-		return writeAudit(ctx, r.Client, r.AuditLogger, app, event)
+		if err := writeAudit(ctx, r.Client, r.AuditLogger, app, event); err != nil {
+			return err
+		}
+		return r.letGo(ctx, app, domainName)
 	})
+	if err != nil {
+		return err
+	}
+	return r.letGo(ctx, app, domainName) // also if somebody else had deleted it
 }
 
 // deleteClaimed deletes the namespace of a claim, unless it belongs to somebody else.
@@ -500,7 +512,7 @@ func deleteClaimed(ctx context.Context, c client.Client, claim ownership.Claim, 
 		return nil
 	}
 	if !ns.DeletionTimestamp.IsZero() {
-		return nil // already recorded
+		return nil // It is on record already: by this, or by checkNamespaces if somebody else did it.
 	}
 	if err := record(ns); err != nil {
 		return err

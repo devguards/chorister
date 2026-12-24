@@ -46,6 +46,13 @@ func (r *ChoPromotionRequestReconciler) finalizePromotion(ctx context.Context, p
 		}
 	}
 	details := contentDetails(pr, map[string]string{"sandbox": pr.Spec.Sandbox, "requestedBy": pr.Spec.RequestedBy, "phase": pr.Status.Phase})
+	if pr.Status.Phase == choristerv1alpha1.PromotionExecuting && !isCopied(pr) {
+		state, err := r.leaveHalfway(ctx, pr)
+		if err != nil {
+			return err
+		}
+		details["message"] = state
+	}
 	actor, err := endedBy(ctx, r.Client, pr, details)
 	if err != nil {
 		return err
@@ -104,7 +111,7 @@ func (r *ChoPromotionRequestReconciler) leaveHalfway(ctx context.Context, pr *ch
 	if err != nil {
 		return fmt.Sprintf("What was copied can't be said: %v", err), nil
 	}
-	production, err := readInUse(ctx, target, pr.Spec.Application+"-"+pr.Spec.Domain)
+	production, archived, err := readProduction(ctx, target, pr.Spec.Application+"-"+pr.Spec.Domain)
 	if err != nil {
 		return fmt.Sprintf("What was copied can't be said: %v", err), nil
 	}
@@ -151,7 +158,7 @@ func (r *ChoPromotionRequestReconciler) leaveHalfway(ctx context.Context, pr *ch
 			state = append(state, part.what+strings.Join(part.names, ", "))
 		}
 	}
-	return strings.Join(state, ". "), r.recordHalfway(ctx, pr, production, copied)
+	return strings.Join(state, ". "), r.recordHalfway(ctx, pr, copied, production, archived)
 }
 
 // copiedInto returns the client for the cluster that a promotion copies into. That stays the
@@ -166,14 +173,11 @@ func (r *ChoPromotionRequestReconciler) copiedInto(ctx context.Context, pr *chor
 	return c, err
 }
 
-// recordHalfway puts what was copied on record.
-func (r *ChoPromotionRequestReconciler) recordHalfway(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, production promotionContent, copied []choristerv1alpha1.PromotedResource) error {
-	if len(copied) == 0 {
-		return nil
-	}
+// recordHalfway puts what was copied on record, and takes off what was removed.
+func (r *ChoPromotionRequestReconciler) recordHalfway(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, copied []choristerv1alpha1.PromotedResource, inUse, archived promotionContent) error {
 	app := &choristerv1alpha1.ChoApplication{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.Application}, app); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	return recordPromoted(ctx, r.Client, app, pr, copied, production)
+	return recordPromoted(ctx, r.Client, app, pr, copied, inUse, archived)
 }

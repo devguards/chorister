@@ -391,6 +391,10 @@ var _ = Describe("What was approved is what runs", func() {
 		jobs.SetNamespace(production)
 		jobs.SetName("jobs")
 		Expect(k8sClient.Delete(ctx, jobs)).To(Succeed())
+		// The controller of the application has said so. Until then it stays on record, see missing_test.go.
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		app.Status.Missing = map[string]string{"ChoQueue/" + production + "/jobs": missingGone}
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 		pr = request("-third", "alice")
 		settle()
 		complete()

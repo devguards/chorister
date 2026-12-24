@@ -1,0 +1,399 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/ownership"
+)
+
+// Whoever may switch the rules off, or write into etcd, can delete a database in production
+// without asking chorister. So status.promoted has each component with its UID, and
+// status.namespaceUIDs the namespaces, and what isn't there any more gets an event. That
+// works however it went, also if chorister wasn't running. What chorister takes away itself
+// leaves these records first: a promotion that removes or archives, a domain that leaves the
+// application, the end of the application.
+
+const (
+	actionMissing        = "PromotedComponentMissing"
+	actionSettled        = "PromotedComponentSettled"
+	actionArchiveDeleted = "ArchivedComponentDeleted"
+	actionNamespaceGone  = "DomainNamespaceGone"
+
+	missingGone     = "is gone"
+	missingReplaced = "was deleted, and another one has its name"
+
+	// completeSaveInterval is how old status.completeAt gets at least before it is saved
+	// again. The access monitor wakes the controller once an hour.
+	completeSaveInterval = accessSaveInterval / 2
+
+	// cacheLag is how far behind the cluster the cache may be that a look goes by.
+	cacheLag = time.Minute
+)
+
+// loss is a component on record that isn't in production as the promotion left it.
+type loss struct {
+	component choristerv1alpha1.PromotedComponent
+	domain    string
+	state     string // as in status.missing
+	expired   bool   // It was archived, and everybody who may delete such things may have done it.
+	deleted   *metav1.Time
+	replaced  *metav1.Time
+}
+
+// componentsLost is what a look at production found, by the keys of status.missing.
+type componentsLost struct {
+	losses map[string]loss
+	// changing are those that a promotion works on right now.
+	changing map[string]bool
+	// elsewhere are the domains whose production is in another cluster, with its name.
+	elsewhere []string
+}
+
+func componentKey(app, domain string, r choristerv1alpha1.PromotedResource) string {
+	return r.Kind + "/" + app + "-" + domain + "/" + r.Name
+}
+
+func (l *componentsLost) states() map[string]string {
+	states := map[string]string{}
+	for key, one := range l.losses {
+		if !one.expired {
+			states[key] = one.state
+		}
+	}
+	return states
+}
+
+func (l *componentsLost) anyExpired() bool {
+	for _, one := range l.losses {
+		if one.expired {
+			return true
+		}
+	}
+	return false
+}
+
+// findLost compares production with the record of what promotions put there.
+func findLost(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) (*componentsLost, error) {
+	lost, err := lookForLost(ctx, c, app)
+	if err != nil || maps.Equal(lost.states(), app.Status.Missing) && !lost.anyExpired() {
+		return lost, err
+	}
+	// The cache can know about a promotion and not yet about what it copied.
+	return lookForLost(ctx, liveReader{c}, app)
+}
+
+func lookForLost(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication) (*componentsLost, error) {
+	// The record is read before and after production, so that only what was on record all the
+	// time counts, and the requests before the record: a promotion takes something off the
+	// record before it is Copied.
+	_, before, err := readRecord(ctx, c, app)
+	if err != nil {
+		return nil, err
+	}
+	content := map[string]promotionContent{}
+	for domain := range before {
+		if before[domain].Cluster == "" {
+			if content[domain], err = readPromotionContent(ctx, c, app.Name+"-"+domain); err != nil {
+				return nil, err
+			}
+		}
+	}
+	executing, after, err := readRecord(ctx, c, app)
+	if err != nil {
+		return nil, err
+	}
+	lost := &componentsLost{losses: map[string]loss{}, changing: map[string]bool{}}
+	for _, pr := range executing {
+		for _, r := range pr.Status.Content.Resources {
+			lost.changing[componentKey(app.Name, pr.Spec.Domain, r)] = true
+		}
+		for _, r := range pr.Status.Content.Removes {
+			lost.changing[componentKey(app.Name, pr.Spec.Domain, r)] = true
+		}
+	}
+	for _, domain := range slices.Sorted(maps.Keys(after)) {
+		if cluster := after[domain].Cluster; cluster != "" {
+			lost.elsewhere = append(lost.elsewhere, fmt.Sprintf("%s in %s", domain, cluster))
+			continue
+		}
+		for _, component := range after[domain].Resources {
+			key := componentKey(app.Name, domain, component.PromotedResource)
+			if lost.changing[key] || !slices.ContainsFunc(before[domain].Resources, component.Same) {
+				continue
+			}
+			if one := lossOf(component, content[domain].get(component.Kind, component.Name)); one != nil {
+				one.domain = domain
+				lost.losses[key] = *one
+			}
+		}
+	}
+	return lost, nil
+}
+
+// lossOf returns nil if obj, which is what has the name of component now, is that component.
+func lossOf(component choristerv1alpha1.PromotedComponent, obj client.Object) *loss {
+	one := &loss{component: component, state: missingGone,
+		expired: component.DeletableAfter != nil && !time.Now().Before(component.DeletableAfter.Time)}
+	switch {
+	case obj == nil:
+	case component.UID != "" && component.UID != string(obj.GetUID()):
+		created := obj.GetCreationTimestamp()
+		one.state, one.replaced = missingReplaced, &created
+	case obj.GetDeletionTimestamp() != nil && !one.expired:
+		one.deleted = obj.GetDeletionTimestamp()
+	default:
+		return nil
+	}
+	return one
+}
+
+// get returns the resource with this kind and name, or nil.
+func (content promotionContent) get(kind, name string) client.Object {
+	for _, r := range content {
+		if r.kind == kind && r.object.GetName() == name {
+			return r.object
+		}
+	}
+	return nil
+}
+
+// checkComplete puts on record what is missing in production, and what isn't missing any
+// more. It returns the events and what the condition should name. The caller saves both.
+func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *choristerv1alpha1.ChoApplication) (events []audit.Event, missing, elsewhere []string, err error) {
+	seen := metav1.NewTime(time.Now().Add(-cacheLag))
+	if events, err = r.checkNamespaces(ctx, app); err != nil {
+		return nil, nil, nil, err
+	}
+	lost, err := findLost(ctx, r.Client, app)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	next := map[string]string{}
+	for _, key := range slices.Sorted(maps.Keys(lost.losses)) {
+		one := lost.losses[key]
+		if one.expired {
+			events = append(events, r.lossEvent(app, actionArchiveDeleted, key, &one))
+			last := app.Status.Promoted[one.domain]
+			last.Resources = slices.DeleteFunc(slices.Clone(last.Resources), one.component.Same)
+			app.Status.Promoted[one.domain] = last
+			continue
+		}
+		next[key] = one.state
+		if app.Status.Missing[key] != one.state {
+			events = append(events, r.lossEvent(app, actionMissing, key, &one))
+		}
+		name := ruleName(key) + " " + one.state
+		if one.component.Request != "" {
+			name += " (from promotion " + one.component.Request + ")"
+		}
+		missing = append(missing, name)
+	}
+	for _, key := range slices.Sorted(maps.Keys(app.Status.Missing)) {
+		if _, still := next[key]; still {
+			continue
+		}
+		if lost.changing[key] {
+			next[key] = app.Status.Missing[key]
+			missing = append(missing, ruleName(key)+" "+next[key])
+			continue
+		}
+		if app.DeletionTimestamp.IsZero() {
+			events = append(events, settledEvent(app, key))
+		}
+	}
+	if len(next) == 0 {
+		next = nil
+	}
+	app.Status.Missing = next
+
+	if len(events) == 0 { // Or they would say so if they have to be made again.
+		r.complete.Store(app.UID, seen)
+	}
+	if app.Status.CompleteAt == nil || seen.Sub(app.Status.CompleteAt.Time) > completeSaveInterval {
+		app.Status.CompleteAt = &seen
+	}
+	return events, missing, lost.elsewhere, nil
+}
+
+// lastComplete is when chorister last saw everything that is on record, but for what it has
+// reported since. This process may know it better than the status does.
+func (r *ChoApplicationReconciler) lastComplete(app *choristerv1alpha1.ChoApplication) *metav1.Time {
+	last := app.Status.CompleteAt
+	if at, ok := r.complete.Load(app.UID); ok {
+		if at := at.(metav1.Time); last.Before(&at) {
+			last = &at
+		}
+	}
+	return last
+}
+
+// goneDetails says between which times something disappeared, and when exactly if the object
+// says so.
+func goneDetails(after, deleted, replaced *metav1.Time) map[string]string {
+	details := map[string]string{actorUnknownDetail: actorNotSeenReason}
+	text := func(at *metav1.Time) string { return at.UTC().Format(time.RFC3339) }
+	if deleted != nil {
+		details["deletedAt"] = text(deleted)
+		return details
+	}
+	now := metav1.Now()
+	before := &now
+	if replaced != nil {
+		before = replaced
+	}
+	details["goneBefore"] = text(before)
+	if after != nil && !before.Before(after) {
+		details["goneAfter"] = text(after)
+	}
+	return details
+}
+
+func (r *ChoApplicationReconciler) lossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one *loss) audit.Event {
+	return newLossEvent(app, action, key, one, r.lastComplete(app))
+}
+
+func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one *loss, after *metav1.Time) audit.Event {
+	details := goneDetails(after, one.deleted, one.replaced)
+	details["component"] = ruleName(key)
+	details["state"] = one.state
+	for name, value := range map[string]string{"promotion": one.component.Request, "uid": one.component.UID, "image": one.component.Image} {
+		if value != "" {
+			details[name] = value
+		}
+	}
+	if until := one.component.DeletableAfter; until != nil {
+		details["archivedUntil"] = until.UTC().Format(time.RFC3339)
+	}
+	event := newAuditEvent(app, action, auditActorUnknown, auditResultSuccess, details, key)
+	event.Domain = one.domain
+	return event
+}
+
+// settledEvent says why a component doesn't count as missing any more.
+func settledEvent(app *choristerv1alpha1.ChoApplication, key string) audit.Event {
+	kind, name, _ := strings.Cut(key, "/")
+	namespace, name, _ := strings.Cut(name, "/")
+	domain := strings.TrimPrefix(namespace, app.Name+"-")
+	how := "the domain isn't part of the application any more"
+	if last, ok := app.Status.Promoted[domain]; ok {
+		how = "promotion " + last.Request + " left it out"
+		if i := slices.IndexFunc(last.Resources, func(c choristerv1alpha1.PromotedComponent) bool { return c.Kind == kind && c.Name == name }); i >= 0 {
+			how = "it is there as promotion " + last.Resources[i].Request + " put it there"
+		}
+	}
+	return settledBy(app, key, how)
+}
+
+func settledBy(app *choristerv1alpha1.ChoApplication, key, how string) audit.Event {
+	event := newAuditEvent(app, actionSettled, auditActorController, auditResultSuccess,
+		map[string]string{"component": ruleName(key), "how": how}, key)
+	event.Domain = strings.TrimPrefix(strings.Split(key, "/")[1], app.Name+"-")
+	return event
+}
+
+// checkNamespaces puts on record that somebody else deleted the namespace of a domain, and
+// notes the UIDs of the ones that are there.
+func (r *ChoApplicationReconciler) checkNamespaces(ctx context.Context, app *choristerv1alpha1.ChoApplication) ([]audit.Event, error) {
+	var events []audit.Event
+	known := maps.Clone(app.Status.NamespaceUIDs)
+	for _, domain := range slices.Sorted(maps.Keys(known)) {
+		name := app.Name + "-" + domain
+		ns := &corev1.Namespace{}
+		if err := r.Get(ctx, client.ObjectKey{Name: name}, ns); client.IgnoreNotFound(err) != nil {
+			return nil, err
+		}
+		if string(ns.UID) == known[domain] && ns.DeletionTimestamp.IsZero() {
+			continue
+		}
+		ns = &corev1.Namespace{}
+		if err := r.live().Get(ctx, client.ObjectKey{Name: name}, ns); client.IgnoreNotFound(err) != nil {
+			return nil, err
+		}
+		one := loss{state: missingGone}
+		switch {
+		case ns.UID == "":
+		case string(ns.UID) != known[domain]:
+			created := ns.CreationTimestamp
+			one.state, one.replaced = missingReplaced, &created
+		case !ns.DeletionTimestamp.IsZero():
+			one.deleted = ns.DeletionTimestamp
+		default:
+			continue
+		}
+		details := goneDetails(r.lastComplete(app), one.deleted, one.replaced)
+		details["namespace"], details["uid"], details["state"] = name, known[domain], one.state
+		event := newAuditEvent(app, actionNamespaceGone, auditActorUnknown, auditResultSuccess, details, known[domain])
+		event.Domain = domain
+		events = append(events, event)
+		delete(known, domain)
+	}
+	if app.DeletionTimestamp.IsZero() {
+		for _, domain := range app.Spec.Domains {
+			ns := &corev1.Namespace{}
+			if err := r.Get(ctx, client.ObjectKey{Name: app.Name + "-" + domain.Name}, ns); apierrors.IsNotFound(err) {
+				continue
+			} else if err != nil {
+				return nil, err
+			}
+			if known[domain.Name] == "" && ns.DeletionTimestamp.IsZero() && ownership.ForDomain(app, domain.Name).Check(ns) == nil {
+				if known == nil {
+					known = map[string]string{}
+				}
+				known[domain.Name] = string(ns.UID)
+			}
+		}
+	}
+	if len(known) == 0 {
+		known = nil
+	}
+	app.Status.NamespaceUIDs = known
+	return events, nil
+}
+
+// live reads past the cache.
+func (r *ChoApplicationReconciler) live() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
+}
+
+// letGo takes a domain off the record of what has to be there. It comes after the event that
+// chorister deletes its namespace, and before the deletion.
+func (r *ChoApplicationReconciler) letGo(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain string) error {
+	_, promoted := app.Status.Promoted[domain]
+	if !promoted && app.Status.NamespaceUIDs[domain] == "" {
+		return nil
+	}
+	delete(app.Status.Promoted, domain)
+	delete(app.Status.NamespaceUIDs, domain)
+	return r.Status().Update(ctx, app)
+}

@@ -45,8 +45,12 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       there makes the namespaces of the domains, and `chorister setup` installs it together with the rules. The rule
       `promotions` lets only a pod of chorister in that cluster change production, and the chorister at home comes with a
       token that belongs to no pod: its copy is refused, and the promotion fails. Without the rules the copy lands, but
-      nothing protects production there, and the chorister over there says that no promotion made it (`OnlyPromoted`),
+      nothing protects production there, and the chorister over there says that no promotion made it (`AsPromoted`),
       because the record of what was promoted is in the application at home.
+
+- [ ] **Nobody looks whether production in a second cluster is as promoted.** What somebody changes or deletes there leaves no
+      event, and `AsPromoted` is Unknown. The chorister at home has a connection, but would have to look every few
+      minutes, because it isn't told of changes, and without making the closing of paths wait for that cluster.
 
 - [ ] **Giving up a sandbox whose cluster is gone for good is clumsy.** An administrator has to take chorister's webhooks
       away for a moment to remove the finalizer. A command that does only this, on record, would be better.

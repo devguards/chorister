@@ -65,6 +65,7 @@ import (
 
 const (
 	conditionNetworkIsolated = "NetworkIsolated"
+	conditionAsPromoted      = "AsPromoted"
 
 	actionRulesChanged = "NetworkRulesChanged"
 	actionForeignFound = "ForeignNetworkPolicyFound"
@@ -89,6 +90,8 @@ type ruleKeeper struct {
 	domainOf func(namespace string) string
 	// checks look for other things in the namespaces that chorister didn't make.
 	checks []foreignCheck
+	// complete looks for what isn't there any more, nil if nothing has to be.
+	complete func(ctx context.Context) (events []audit.Event, missing, elsewhere []string, err error)
 }
 
 // ruleChange is what somebody else did to one rule.
@@ -205,6 +208,13 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 		return err
 	}
 	changes = append(changes, repaired...)
+	var gone []audit.Event
+	var missing, elsewhere []string
+	var completeErr error
+	if k.complete != nil {
+		gone, missing, elsewhere, completeErr = k.complete(ctx)
+		err = goerrors.Join(err, completeErr)
+	}
 	var found map[string]*unstructured.Unstructured
 	var where map[string][]string
 	if len(namespaces) > 0 {
@@ -214,7 +224,11 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 		k.setIsolatedCondition(found, foreignErr)
 		for _, check := range k.checks {
 			objects, checkErr := check.find(ctx)
-			k.setForeignCondition(check.what, objects, checkErr)
+			if check.what == onlyPromoted {
+				k.setPromotedCondition(objects, missing, elsewhere, goerrors.Join(checkErr, completeErr))
+			} else {
+				k.setForeignCondition(check.what, objects, checkErr)
+			}
 			for _, o := range objects {
 				if found != nil {
 					found[ruleKey(o)], where[ruleKey(o)] = o, []string{o.GetNamespace()}
@@ -228,7 +242,7 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 		changes = append(changes, posing...)
 	}
 
-	events := k.changeEvents(changes)
+	events := append(gone, k.changeEvents(changes)...)
 	if found != nil {
 		events = append(events, k.foreignEvents(rules, found, where)...)
 	}
@@ -509,8 +523,8 @@ var (
 	foreignPolicies = foreignKind{detail: "policy", found: actionForeignFound, gone: actionForeignGone}
 	onlyPromoted    = foreignKind{
 		detail: "component", found: "UnpromotedComponentFound", gone: "UnpromotedComponentGone",
-		condition: "OnlyPromoted", reason: "NotPromoted",
-		ok: "Every component in production is as a promotion put it there",
+		condition: conditionAsPromoted, reason: "NotPromoted",
+		ok: "Every component in production is as a promotion put it there, and none is missing",
 		wrong: "No promotion on record put these components into production like this. The next one replaces or removes them, " +
 			"or archives them if they hold data: ",
 	}
@@ -539,6 +553,27 @@ func (k *ruleKeeper) setForeignCondition(what foreignKind, found []*unstructured
 		}
 		slices.Sort(names)
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, what.reason, what.wrong+joinMessages(names)
+	}
+	setCondition(auditSubjectOf(k.obj).conditions, condition)
+}
+
+// setPromotedCondition compares production with what was promoted, in both directions.
+func (k *ruleKeeper) setPromotedCondition(found []*unstructured.Unstructured, missing, elsewhere []string, err error) {
+	k.setForeignCondition(onlyPromoted, found, err)
+	condition := *meta.FindStatusCondition(*auditSubjectOf(k.obj).conditions, conditionAsPromoted)
+	switch {
+	case err != nil:
+		return
+	case len(missing) > 0:
+		text := "No promotion took these away, but they aren't there as it left them. The next promotion makes new ones, " +
+			"without the data, or leaves them out: " + joinMessages(missing)
+		if len(found) > 0 {
+			text += ". " + condition.Message
+		}
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, "Missing", text
+	case len(found) == 0 && len(elsewhere) > 0:
+		condition.Status, condition.Reason = metav1.ConditionUnknown, "NotChecked"
+		condition.Message = "chorister doesn't compare production in another cluster with what was promoted: " + strings.Join(elsewhere, ", ")
 	}
 	setCondition(auditSubjectOf(k.obj).conditions, condition)
 }

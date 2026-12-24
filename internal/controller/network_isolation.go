@@ -40,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/encryption"
 	"github.com/chorister-dev/chorister/internal/ownership"
@@ -289,11 +290,17 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 			})
 		}},
 	}
+	keeper.complete = func(ctx context.Context) ([]audit.Event, []string, []string, error) { return r.checkComplete(ctx, app) }
 	// The promotion requests go with the application. Without them, everything in
 	// production would look as if nobody had promoted it.
 	if app.DeletionTimestamp.IsZero() {
 		keeper.checks = append(keeper.checks, foreignCheck{onlyPromoted, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-			return unpromoted(ctx, r.Client, app, namespaces)
+			// What is still in a namespace that is being deleted goes with it.
+			staying := slices.DeleteFunc(slices.Clone(namespaces), func(name string) bool {
+				ns := &corev1.Namespace{}
+				return r.Get(ctx, types.NamespacedName{Name: name}, ns) == nil && !ns.DeletionTimestamp.IsZero()
+			})
+			return unpromoted(ctx, r.Client, app, staying)
 		}})
 	}
 	return keeper.inspect(ctx, rules, namespaces)

@@ -350,10 +350,25 @@ type ChoApplicationStatus struct {
 	// +optional
 	DomainNamespaces map[string]string `json:"domainNamespaces,omitempty"`
 
-	// promoted says for each domain what its promotions put into production and is still there.
-	// It stays when somebody deletes the requests.
+	// promoted says for each domain what its promotions put into production and nobody took
+	// away with another one. It stays when somebody deletes the requests.
 	// +optional
 	Promoted map[string]LastPromotion `json:"promoted,omitempty"`
+
+	// missing says what is wrong with components in promoted that aren't in production as the
+	// promotion left them, by "Kind/namespace/name". The audit log has an event about each.
+	// +optional
+	Missing map[string]string `json:"missing,omitempty"`
+
+	// namespaceUIDs maps domain names to the UID of their namespace. Somebody who deletes a
+	// namespace can make another one with the same name, but not with the same UID.
+	// +optional
+	NamespaceUIDs map[string]string `json:"namespaceUIDs,omitempty"`
+
+	// completeAt is when chorister last looked whether all of that is still there. It saves
+	// the time about once an hour.
+	// +optional
+	CompleteAt *metav1.Time `json:"completeAt,omitempty"`
 
 	// egressHealth summarizes per-FQDN egress health. Nobody measures it yet, so all are Unknown.
 	// +optional
@@ -370,10 +385,37 @@ type LastPromotion struct {
 	// request is the name of the promotion request.
 	Request string `json:"request"`
 
-	// resources lists what it copied, and what earlier ones copied that it left alone.
+	// cluster is the cluster that production is in, empty for the one of the application.
+	// +optional
+	Cluster string `json:"cluster,omitempty"`
+
+	// resources lists what it copied, and what earlier ones copied or archived that it left alone.
 	// +listType=atomic
 	// +optional
-	Resources []PromotedResource `json:"resources,omitempty"`
+	Resources []PromotedComponent `json:"resources,omitempty"`
+}
+
+// PromotedComponent is a component that a promotion put into production.
+type PromotedComponent struct {
+	PromotedResource `json:",inline"`
+
+	// uid is the UID of the component. One with the same name and another UID isn't the same,
+	// and doesn't have the data.
+	// +optional
+	UID string `json:"uid,omitempty"`
+
+	// request is the name of the promotion request that last copied it.
+	// +optional
+	Request string `json:"request,omitempty"`
+
+	// deletableAfter is there if it is archived, and says until when chorister keeps it.
+	// +optional
+	DeletableAfter *metav1.Time `json:"deletableAfter,omitempty"`
+}
+
+// Same tells whether other is the same object.
+func (c PromotedComponent) Same(other PromotedComponent) bool {
+	return c.Kind == other.Kind && c.Name == other.Name && c.UID == other.UID
 }
 
 // AccessStatus is what a comparison of declared and actual access found.
