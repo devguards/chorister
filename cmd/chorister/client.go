@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -37,6 +38,19 @@ const (
 	usernameContextKey      contextKey = "chorister-username"
 )
 
+// newCLIScheme registers every type the CLI reads or writes: the chorister CRDs
+// plus the built-in Kubernetes kinds (Namespaces, Events, NetworkPolicies, ...).
+func newCLIScheme() (*runtime.Scheme, error) {
+	scheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		return nil, fmt.Errorf("register Kubernetes scheme: %w", err)
+	}
+	if err := choristerv1alpha1.AddToScheme(scheme); err != nil {
+		return nil, fmt.Errorf("register chorister scheme: %w", err)
+	}
+	return scheme, nil
+}
+
 // getClient retrieves the controller-runtime client from command context,
 // or builds one from kubeconfig if not injected (production path).
 // Honors --server and --kubeconfig persistent flags for multi-cluster independence.
@@ -45,9 +59,9 @@ func getClient(cmd *cobra.Command) (client.Client, error) {
 		return c, nil
 	}
 
-	scheme := runtime.NewScheme()
-	if err := choristerv1alpha1.AddToScheme(scheme); err != nil {
-		return nil, fmt.Errorf("register chorister scheme: %w", err)
+	scheme, err := newCLIScheme()
+	if err != nil {
+		return nil, err
 	}
 
 	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
