@@ -220,8 +220,6 @@ Write the full test suite **before** implementing reconciliation logic. Every im
   - **Test:** `make test` (envtest)
 
 - [x] **1A.12 — ChoCluster bootstrap (envtest)**
-  - `TestChoCluster_OperatorInstallation` — ChoCluster triggers operator installations (skip operator CRD checks until Phase 12)
-  - `TestChoCluster_OperatorReinstallation` — deleted operator → controller reinstalls
   - `TestChoCluster_FinOpsRates` — cost rates readable from ChoCluster spec (skip until Phase 20.2)
   - `TestChoCluster_AuditWriteFailureBlocksReconciliation` — synchronous audit sink failure marks reconcile as failed and avoids partial apply (skip until Phase 11.2)
   - **Test:** `make test` (envtest)
@@ -464,18 +462,9 @@ Write the full test suite **before** implementing reconciliation logic. Every im
 
 ---
 
-## Phase 10: OPA/Gatekeeper policy enforcement
+## Phase 10: Policy enforcement
 
-- [x] **10.1 — Install Gatekeeper and constraint templates**
-  - Controller installs Gatekeeper during ChoCluster reconciliation
-  - Constraint templates: no-privileged, no-hostPID, no-hostNetwork, drop-all-caps, non-root, image-allowlist
-  - **Test:** Gatekeeper pods running. Create privileged pod → rejected. Create non-root pod → accepted.
-
-- [x] **10.2 — Compliance-profile-driven constraints**
-  - `essential`: basic pod security (no privilege escalation, non-root)
-  - `regulated`: add seccomp RuntimeDefault, AppArmor
-  - Controller installs the right set of constraints based on ChoApplication compliance profile
-  - **Test:** create application with `compliance: essential` → assert Level 1 constraints exist. Update to `compliance: regulated` → assert seccomp constraint added.
+- **10.1, 10.2 — Gatekeeper with constraint templates**: dropped. chorister sets the Pod Security level of its namespaces and brings admission policies of Kubernetes, which need no other operator. See STATUS.md.
 
 - [x] **10.3 — Compile-time guardrails**
   - Controller rejects manifests at compile time for: internet ingress without auth, wildcard egress, egress to unapproved destinations
@@ -505,15 +494,14 @@ Write the full test suite **before** implementing reconciliation logic. Every im
 
 ## Phase 12: ChoCluster — full stack bootstrap
 
-- [x] **12.1 — ChoCluster reconciler: operator lifecycle**
-  - ChoCluster CRD defines which operators to install and their versions
-  - Controller installs/upgrades: kro, StackGres, NATS operator, Dragonfly operator, cert-manager, Gatekeeper
-  - If operator is deleted, controller reinstalls on next reconciliation
-  - **Test:** create ChoCluster → assert all operators running. Delete StackGres operator → wait for reconciliation → assert reinstalled.
+- [x] **12.1 — ChoCluster reconciler: what the cluster has to bring** (changed: chorister was meant to install operators itself, and doesn't)
+  - The platform team installs Cilium, StackGres, Tetragon and the Gateway API
+  - `ChoCluster.status.requirements` says what is there, what works and what is missing; `chorister admin cluster requirements` prints it with a command to install each
+  - **Test:** create ChoCluster without StackGres → assert that the requirement is reported as missing
 
 - [x] **12.2 — `chorister setup` CLI command**
   - Installs controller Deployment + CRDs into `cho-system` namespace
-  - Creates default ChoCluster CRD to trigger stack bootstrap
+  - Creates default ChoCluster CRD, from which the controller deploys the observability stack
   - Idempotent: running twice is safe
   - **Test:** run `chorister setup` on clean cluster → assert controller running + CRDs registered. Run again → no errors, same state.
 
@@ -590,16 +578,14 @@ Write the full test suite **before** implementing reconciliation logic. Every im
 
 ---
 
-## Phase 16: cert-manager & TLS
+## Phase 16: TLS
 
-- [x] **16.1 — cert-manager installation and wildcard certs**
-  - Controller installs cert-manager via ChoCluster reconciliation
-  - Creates ClusterIssuer (Let's Encrypt or self-signed for dev)
-  - Wildcard Certificate for application domains
-  - **Test:** cert-manager pods running → create Certificate → assert TLS secret generated
+- [ ] **16.1 — Certificates for ingress** (reopened: cert-manager was planned, but chorister neither installs nor uses it)
+  - Decide which public host names there are and who issues their certificates, see CHECKLIST.md
+  - The webhooks need nothing from outside: chorister makes and renews their certificate itself
 
 - [ ] **16.2 — Automatic TLS for cross-domain traffic** (reopened: the policy made for this enforced nothing and was removed)
-  - For `confidential` and `restricted` domains, enforce mTLS via Cilium WireGuard or cert-manager
+  - For `confidential` and `restricted` domains, encrypt the traffic with WireGuard or IPsec of Cilium
   - **Test:** create two confidential domains with consumes/supplies → verify traffic is encrypted (inspect Cilium encryption status)
 
 ---
@@ -718,9 +704,7 @@ Each checkbox above is scoped for a single AI coding session. The pattern:
 | Cilium | Phase 6+, 10+, 13+ | Helm (in setup script) |
 | StackGres | Phase 4 | Helm (in setup script) |
 | NATS operator | Phase 5 | Helm (in setup script) |
-| Gatekeeper | Phase 10 | Helm (in setup script) |
 | Tetragon | Phase 15.2 | Helm (in setup script) |
-| cert-manager | Phase 16 | Helm (in setup script) |
 | Gateway API CRDs | Phase 13 | kubectl apply (in setup script) |
 
 ### What can be deferred

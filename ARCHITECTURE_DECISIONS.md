@@ -4,7 +4,7 @@ Foundational design choices for chorister — an opinionated infrastructure plat
 
 Unless marked as deferred or MVP-only, this document describes the target end-state architecture. It is the canonical source for command semantics and production safety guarantees.
 
-**Core invariant: chorister is a K8s operator.** Users submit DSL as CRDs (or via CLI). The chorister controller reconciles CRDs directly into K8s-native resources, operator CRDs (StackGres, Cilium, cert-manager, etc.), and — only for cloud resources like object storage — kro ResourceGraphDefinitions. K8s is the control plane. etcd is the state store. The CLI is a thin client — it creates/updates CRDs and watches status.
+**Core invariant: chorister is a K8s operator.** Users submit DSL as CRDs (or via CLI). The chorister controller reconciles CRDs directly into K8s-native resources, operator CRDs (StackGres, Cilium, etc.), and — only for cloud resources like object storage — kro ResourceGraphDefinitions. K8s is the control plane. etcd is the state store. The CLI is a thin client — it creates/updates CRDs and watches status.
 
 ---
 
@@ -59,7 +59,7 @@ Unless marked as deferred or MVP-only, this document describes the target end-st
 │       │  • Reconciles ChoPromotionRequest → approval gates   │
 │       │                                                     │
 │       ├──► K8s native ── Deployment, Service, NetworkPolicy │
-│       ├──► Operators ── StackGres, Cilium, cert-manager     │
+│       ├──► Operators ── StackGres, Cilium                   │
 │       └──► kro ── cloud resources only (object storage)     │
 └────────────────────────────────────────────────────────────┘
 ```
@@ -73,17 +73,19 @@ Unless marked as deferred or MVP-only, this document describes the target end-st
 
 Two components:
 
-1. **chorister controller** — Deployment in `cho-system`. Watches CRDs, reconciles them directly into K8s resources and operator CRDs. For cloud resources (object storage), delegates to kro/Crossplane. Bootstraps the rest of the stack (operators, observability) via `ChoCluster` CRD reconciliation.
+1. **chorister controller** — Deployment in `cho-system`. Watches CRDs, reconciles them directly into K8s resources and operator CRDs. For cloud resources (object storage), delegates to kro/Crossplane. Deploys the observability stack from the `ChoCluster`. It installs no operators: those belong to the platform team, and the status of the `ChoCluster` says what is missing.
 2. **chorister CLI** — thin client. Creates CRDs, watches status. No compilation logic.
 
 ```bash
 $ chorister setup   # installs ONLY: controller + CRDs into cho-system
-                    # controller reads ChoCluster CRD → installs operators, LGTM stack
-                    # kro/Crossplane installed only if object storage is configured
+                    # controller reads ChoCluster CRD → deploys the LGTM stack,
+                    # and says in status.requirements which operators are missing
 ```
 
-Why the controller bootstraps the stack (not the CLI):
-- Stack IS desired state — if an operator gets deleted, the controller reinstalls it
+Why the controller doesn't install operators: an operator also needs its own kinds, rights and webhooks, and its project already has a way to install all that. An earlier version made only the Deployment, and none of them could work. So chorister looks whether what it uses is there and works, and says so.
+
+Why the controller deploys the observability stack (not the CLI):
+- Stack IS desired state — if a part of it gets deleted, the controller makes it again
 - `chorister setup` is idempotent (just a CRD). Upgrades = update ChoCluster CRD
 - CLI stays truly thin — no Helm, no templating
 
@@ -362,12 +364,12 @@ Opinionated choices — one per category, no menu:
 | Queues (streaming) | AutoMQ (Strimzi fallback) | Kafka-compatible, S3/GCS-backed |
 | Cache | Dragonfly | Redis-compatible, multi-threaded |
 | Networking | Cilium | CNI + kube-proxy replacement + Gateway API + NetworkPolicy + Hubble observability |
-| TLS | cert-manager | Let's Encrypt wildcard certs |
-| Policy | OPA/Gatekeeper | K8s admission control |
+| TLS | Not decided for ingress | chorister makes and renews the certificate of its own webhooks itself. Nothing needs cert-manager |
+| Policy | Admission policies of Kubernetes, and chorister's webhooks | K8s admission control |
 | Runtime detection | Tetragon | eBPF syscall monitoring, file integrity (opt-in per compliance profile) |
 | Observability | Grafana LGTM | Alloy + Mimir + Loki + Tempo → all on object storage |
 
-`chorister setup` installs the controller. The controller reconciles `ChoCluster` to install operators and the observability stack. If someone deletes an operator, the controller reinstalls it.
+`chorister setup` installs the controller. The controller deploys the observability stack from the `ChoCluster` and puts back what somebody deletes of it. The other tools in this table that aren't part of chorister's own Deployments (Cilium, StackGres, Tetragon, the Gateway API) are installed by the platform team, before or after; `chorister admin cluster requirements` prints what is missing and a command to install it.
 
 ### Direct reconcilers vs kro delegation
 
@@ -381,7 +383,6 @@ The controller uses **two reconciliation strategies** based on whether the targe
 | Dragonfly Deployment | Direct reconciler | K8s API reachable |
 | NetworkPolicy, CiliumNetworkPolicy, CiliumEnvoyConfig | Direct reconciler | K8s API reachable |
 | Gateway API HTTPRoute, ReferenceGrant | Direct reconciler | K8s API reachable |
-| cert-manager Certificate | Direct reconciler | K8s API reachable |
 | Tetragon TracingPolicyNamespaced | Direct reconciler | K8s API reachable |
 | RBAC RoleBindings | Direct reconciler | K8s API reachable |
 | **Object storage (S3/GCS/Azure Blob)** | **kro / Crossplane** | **Requires cloud provider APIs — controller should not embed cloud SDKs** |
@@ -645,7 +646,7 @@ Intent log is **controller-driven and synchronous** — if Loki rejects the writ
 
 | Layer | Tool | Integration |
 |---|---|---|
-| Policy-as-code | OPA/Gatekeeper | K8s admission — chorister installs constraint templates |
+| Policy-as-code | Pod Security levels, admission policies of Kubernetes, chorister's webhooks | K8s admission. Gatekeeper isn't used |
 | Image scanning | Trivy / Grype | chorister reads scan results before promote |
 | Continuous scanning | Controller, one image at a time | `standard`+: daily re-scan of deployed images → ChoVulnerabilityReport CRDs |
 | Cluster hardening | kube-bench | Periodic CronJob. Results in ChoCluster.status.cisBenchmark (not built: nobody collects them) |
@@ -775,7 +776,7 @@ Backends: K8s Secrets (start here), GCP Secret Manager, AWS Secrets Manager, Has
 
 | Gap | Decision | Status |
 |---|---|---|
-| **DNS** | Wildcard DNS + Gateway API routing. Manual `*.company.com → <LB IP>` during setup. cert-manager wildcard cert. | MVP |
+| **DNS** | Wildcard DNS + Gateway API routing. Manual `*.company.com → <LB IP>` during setup. Who issues the certificates is open, so there is no HTTPS yet. | Open |
 | **CI/CD** | Out of scope. `compute.source` is an image reference. chorister provides example CI configs. | Not MVP |
 | **Backup/DR** | StackGres automated backups + Loki on object storage now. etcd backup + PVC snapshots post-MVP. | Partial |
 | **GitOps** | Push-based for MVP (`chorister promote`). `chorister export` dumps compiled Blueprint for ArgoCD/Flux. | MVP |
@@ -951,7 +952,7 @@ WEEK 5-6:
 
 WEEK 7-8:
 ├── Build: Guardrails (compile-time rejection)
-├── Build: `chorister setup` (controller bootstraps stack)
+├── Build: `chorister setup` (controller deploys the observability stack)
 ├── Build: ChoPromotionRequest approval flow
 ├── Polish: error messages, TUI, docs
 └── Milestone: complete flow demo
