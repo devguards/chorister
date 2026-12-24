@@ -17,6 +17,7 @@ namePrefix: chorister-
 resources:
 - ../crd
 - ../rbac
+- ../admission
 - ../manager
 # [WEBHOOK] To enable webhook, uncomment all the sections with [WEBHOOK] prefix including the one in
 # crd/kustomization.yaml
@@ -57,6 +58,19 @@ patches:
 # [CERTMANAGER] To enable cert-manager, uncomment all sections with 'CERTMANAGER' prefix.
 # Uncomment the following replacements to add the cert-manager CA injection annotations
 replacements:
+ # The admission policies let in the service accounts of the controller's own namespace.
+ - source:
+     kind: ServiceAccount
+     name: controller-manager
+     fieldPath: .metadata.namespace
+   targets:
+     - select:
+         kind: ValidatingAdmissionPolicy
+       fieldPaths:
+         - .spec.variables.[name=chorister].expression
+       options: # "system:serviceaccounts:" + "cho-system" in ...
+         delimiter: '"'
+         index: 3
 # - source: # Uncomment the following block to enable certificates for metrics
 #     kind: Service
 #     version: v1

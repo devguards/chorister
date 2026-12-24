@@ -75,6 +75,17 @@ means:
   changes). `Ready` is False while a pod uses the network of its node, because no
   network policy applies to such a pod. Its application, domain and name can't be
   changed later, because its namespace is named after them.
+- **Admission policies** (`config/admission`, installed by `config/default` and
+  `chorister setup`, Kubernetes 1.30 or later) → checked by the API server itself, also while
+  chorister is down, for everybody including cluster administrators, in the namespaces of
+  domains and sandboxes:
+  only chorister changes NetworkPolicies and CiliumNetworkPolicies; a RoleBinding may name
+  only service accounts of its own namespace, because people get access through a
+  membership; and in production only chorister runs pods with the label `app` of a
+  component, because declared paths lead to that label.
+  Not covered: policies for the whole cluster, and what somebody with rights in the whole
+  cluster can do in production without that label, such as starting an ordinary pod
+  in a domain that consumes something, or `kubectl exec` into a running one.
 - **ChoDatabase** → StackGres `SGCluster` + instance profile, crypto-rand
   credential Secret, encrypted StorageClass selection, final `SGBackup` on
   deletion (blocks until complete).
@@ -293,8 +304,8 @@ Status fields only claim what the controller verified:
     CI does not install helm/cilium CLIs. The scenario suite
     (`test/scenarios/`) is the real integration suite — it is not in CI yet.
     Scenarios 04 and 09 try every path between their pods on an existing Kind
-    cluster with Cilium. 09 passes; 04 exits with 3, because the known hole of section 3 of
-    `CHECKLIST.md` is open. The other scenarios don't pass yet, see section 5 there.
+    cluster with Cilium, and pass. The other scenarios don't pass yet, see section 5 of
+    `CHECKLIST.md`.
     Note: e2e approve steps also need a second identity now (see
     `cho_as`/`cho_grant_approver` in `test/scenarios/lib/chorister.sh`).
 11. **Residual approval trust boundary**: a principal with `update` RBAC on

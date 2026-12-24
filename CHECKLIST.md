@@ -22,11 +22,9 @@ Nothing left here. Scenarios 04, 09, 12 and 14 in `test/scenarios/` try every pa
 
 ## 3. Keeping it closed
 
-- [ ] **Anyone with `edit` in a namespace can add a policy that widens access (seen).** Kubernetes policies only
-      ever add access. Refuse changes to network policies in chorister namespaces from anyone but the
-      controller, at admission.
 - [ ] **Drift isn't noticed.** Deleting or editing a policy by hand isn't repaired until the app next changes.
-      Policies the controller didn't write aren't reported.
+      Policies the controller didn't write aren't reported. The admission policies prevent both, but an administrator
+      can switch them off, and nothing in chorister says so then.
 - [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
       chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
 - [ ] **Encryption in transit is claimed, not enforced.** The "wireguard" policy is a placeholder: a label that nothing
@@ -56,7 +54,7 @@ Nothing left here. Scenarios 04, 09, 12 and 14 in `test/scenarios/` try every pa
       chorister's own controller. It also needs a checkout of this repository.
 - [ ] **The real-cluster tests don't run in CI.** Neither the e2e nor the scenario suite can pass as set up.
       All workflows are manual for now; turn on push and pull request triggers again before the first user.
-      On an existing cluster with Cilium (`run.sh --context`) 03 and 09 pass and 04 shows only the known hole of section 3. What's in the way of the rest:
+      On an existing cluster with Cilium (`run.sh --context`) 03, 04 and 09 pass. What's in the way of the rest:
       09 needs the webhooks off, because they refuse its impostor before the controller can.
       `run-all.sh` makes a cluster without Cilium. In 05, 07, 08, 10 and 11 fixtures have fields the API doesn't know
       (05 then takes that error for "route without login refused"), in 06 the application has.

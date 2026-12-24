@@ -10,7 +10,3 @@ scen04-shop-payments-sandbox-alice/*  scen04-shop-payments-sandbox-alice/*  *
 # Not managed by chorister
 scen04-outside/*                      scen04-outside/*                      *
 scen04-outside/*                      cluster/apiserver                     tcp/443
-
-# CHECKLIST section 3: edit rights in a namespace are enough to add a policy that opens more
-KNOWN scen04-shop-payments-sandbox-alice/*  scen04-outside/*   *
-KNOWN scen04-shop-payments-sandbox-alice/*  cluster/apiserver  tcp/443

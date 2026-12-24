@@ -45,6 +45,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
@@ -149,6 +150,7 @@ func newSetupCmd() *cobra.Command {
 			if dryRun {
 				fmt.Fprintln(cmd.OutOrStdout(), "Dry run: would create namespace cho-system")
 				fmt.Fprintln(cmd.OutOrStdout(), "Dry run: would install CRDs into the cluster")
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Dry run: would install the admission policies")
 				fmt.Fprintln(cmd.OutOrStdout(), "Dry run: would deploy chorister controller manager")
 				if image != "" {
 					fmt.Fprintf(cmd.OutOrStdout(), "Dry run: would use image %s\n", image)
@@ -190,7 +192,19 @@ func newSetupCmd() *cobra.Command {
 			}
 			fmt.Fprintf(out, "Installed %d CRDs\n", crdCount)
 
-			// Step 3: Create default ChoCluster.
+			// Step 3: Install the admission policies, before there is anything to protect.
+			guards, err := admission.Objects(controlPlaneNamespace)
+			if err != nil {
+				return err
+			}
+			for _, guard := range guards {
+				if err := applyObject(cmd, c, guard, guard.GetName(), ""); err != nil {
+					return fmt.Errorf("installing %s %s (needs Kubernetes 1.30 or later): %w", guard.GetKind(), guard.GetName(), err)
+				}
+			}
+			_, _ = fmt.Fprintln(out, "Admission policies ready")
+
+			// Step 4: Create default ChoCluster.
 			cluster := &choristerv1alpha1.ChoCluster{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "default",
@@ -203,7 +217,7 @@ func newSetupCmd() *cobra.Command {
 			}
 			fmt.Fprintln(out, "Default ChoCluster created")
 
-			// Step 4: Deploy controller manager.
+			// Step 5: Deploy controller manager.
 			if image != "" {
 				dep := setupControllerDeployment(image)
 				if err := applyObject(cmd, c, dep, dep.GetName(), controlPlaneNamespace); err != nil {
@@ -212,7 +226,7 @@ func newSetupCmd() *cobra.Command {
 				fmt.Fprintf(out, "Controller manager deployed with image %s\n", image)
 			}
 
-			// Step 5: Wait for controller readiness if requested.
+			// Step 6: Wait for controller readiness if requested.
 			if wait && image != "" {
 				fmt.Fprintln(out, "Waiting for controller to become ready...")
 				if err := waitForDeployment(cmd.Context(), c, controlPlaneNamespace, "chorister-controller-manager", 120*time.Second, out); err != nil {

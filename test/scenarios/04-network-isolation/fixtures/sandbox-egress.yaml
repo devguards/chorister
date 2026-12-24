@@ -1,4 +1,4 @@
-# What a developer with edit rights in their own sandbox can add: "let me out to everywhere".
+# "Let me out to everywhere". The role "edit" allows it in a sandbox, the admission policy doesn't.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: mine, namespace: scen04-shop-payments-sandbox-alice}

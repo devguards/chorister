@@ -248,7 +248,7 @@ Each task is self-contained. Work one task at a time. Mark `[x]` when done.
 
 **Requires:** Cilium in cluster.
 
-Run it against a cluster that has Cilium and a running controller (about a minute, removes what it made):
+Run it against a cluster that has Cilium, the admission policies (`config/admission`) and a running controller (about a minute, removes what it made):
 ```bash
 test/scenarios/04-network-isolation/run.sh --context kind-NAME [--image busybox:1.36]
 ```
@@ -261,7 +261,7 @@ closed. A path that wasn't tried, or a pod that nobody could reach, is a failure
 `lib/traffic_test.sh` checks that judgement without a cluster, as part of `make test`.
 
 - [x] **04-setup** — One application, `payments` consumes `auth` and `vault` (restricted), `web` declares nothing.
-  Also a sandbox whose developer added an egress policy to everywhere, and a namespace chorister doesn't know.
+  Also a sandbox, where an egress policy to everywhere is refused, and a namespace chorister doesn't know.
 - [x] **04-declared** — Only the declared paths are open, `expected-declared.txt`
 - [x] **04-restricted** — Text that isn't HTTP is refused by the proxy in front of `vault`, but arrives from within `vault`
 - [x] **04-removed** — After `consumes` is removed its paths are closed, `expected-removed.txt`

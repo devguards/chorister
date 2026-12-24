@@ -76,6 +76,19 @@ CRD asset inventory, OPA software allowlist, pod security standards (no privileg
 
 **Admission enforcement:** Validating webhooks for `ChoApplication` and `ChoNetwork` enforce policy at creation/update time. The webhooks call `internal/validation/` functions including ingress auth requirements, egress allowlist validation, compliance escalation checks, and consumes/supplies consistency. Invalid resources are rejected before they enter the cluster.
 
+Three ValidatingAdmissionPolicies protect what chorister made: network policies, access for people, and the names of components in production. `STATUS.md` says what each refuses.
+
+**Break-glass:** these policies hold for cluster administrators too. In an emergency, an administrator who has to change a network policy by hand deletes the binding first, and puts it back afterwards:
+
+```bash
+kubectl get validatingadmissionpolicybinding chorister-network-policies -o yaml > binding.yaml
+kubectl delete validatingadmissionpolicybinding chorister-network-policies
+# ... the emergency change ...
+kubectl create -f binding.yaml   # remove resourceVersion and uid from the file first; or run "chorister setup" again
+```
+
+The deletion is in the audit log of the Kubernetes API server, if that is turned on. chorister doesn't record it yet. The compliance report fails CC-2 if a policy lets in or out anybody, but doesn't name every policy that chorister didn't write. The binding takes a few seconds to start and to stop working.
+
 ### `standard`
 
 Everything in `essential`, plus: image scanning gate before promotion (Trivy/Grype), daily vulnerability scans of what runs, centralized log alerting, Hubble network anomaly detection, access review automation (flag stale memberships), OIDC group sync, config change alerting, weekly kube-bench re-scans, HA required for databases (`ha: true`), PodDisruptionBudget + min replicas > 1, SOC 2 evidence fields in audit events, structured change management trail.

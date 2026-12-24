@@ -84,7 +84,9 @@ spec:
 Y
     done
   done > "${TRAFFIC_DIR}/pods.yaml"
-  kctl create -f "${TRAFFIC_DIR}/pods.yaml" >/dev/null
+  # In production only chorister may run pods with the label "app", so say that this is chorister
+  kctl create -f "${TRAFFIC_DIR}/pods.yaml" --as=system:serviceaccount:cho-system:scenario \
+    --as-group=system:serviceaccounts:cho-system --as-group=system:masters >/dev/null
   for ns in "$@"; do
     kctl wait pod -n "$ns" --all --for=condition=Ready --timeout=90s >/dev/null
   done

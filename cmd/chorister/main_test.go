@@ -38,6 +38,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/web"
 	webhookv1alpha1 "github.com/chorister-dev/chorister/internal/webhook/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
@@ -522,6 +523,7 @@ spec:
 
 	s := testScheme()
 	_ = corev1.AddToScheme(s)
+	_ = admissionregistrationv1.AddToScheme(s)
 	fc := fake.NewClientBuilder().WithScheme(s).Build()
 	out, err := executeCmdWithClient(fc, "setup", "--crd-dir", crdDir)
 	if err != nil {
@@ -539,6 +541,19 @@ spec:
 	if !strings.Contains(out, "Setup complete") {
 		t.Fatalf("expected setup complete, got: %s", out)
 	}
+	bindings := &admissionregistrationv1.ValidatingAdmissionPolicyBindingList{}
+	if err := fc.List(context.Background(), bindings); err != nil {
+		t.Fatal(err)
+	}
+	for _, binding := range bindings.Items {
+		policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
+		if err := fc.Get(context.Background(), client.ObjectKey{Name: binding.Spec.PolicyName}, policy); err != nil {
+			t.Errorf("binding %s has no policy: %v", binding.Name, err)
+		}
+	}
+	if len(bindings.Items) != 3 {
+		t.Errorf("expected 3 admission policies, got %d", len(bindings.Items))
+	}
 }
 
 func TestCLI_SetupWithImage(t *testing.T) {
@@ -546,6 +561,7 @@ func TestCLI_SetupWithImage(t *testing.T) {
 
 	s := testScheme()
 	_ = corev1.AddToScheme(s)
+	_ = admissionregistrationv1.AddToScheme(s)
 	fc := fake.NewClientBuilder().WithScheme(s).Build()
 	out, err := executeCmdWithClient(fc, "setup",
 		"--crd-dir", crdDir,

@@ -6,6 +6,9 @@
 !**/*.go
 **/*_test.go
 
+# Compiled into the binaries
+!config/admission/policies.yaml
+
 # Re-include Go module files
 !go.mod
 !go.sum

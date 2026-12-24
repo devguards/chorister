@@ -1,0 +1,144 @@
+# Rules the API server itself checks (since Kubernetes 1.30), so they hold while chorister is
+# down. They apply in the namespaces of domains and sandboxes. Nobody is exempt, cluster
+# administrators included. To get round one on purpose, delete its binding; see
+# "Break-glass" in SECURITY_COMPLIANCE.md.
+#
+# "cho-system" is the namespace of the controller. kustomize writes the real one there.
+
+# Policies only ever add access, so one more policy is one more way in or out.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: network-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+      - {key: chorister.dev/application, operator: Exists}
+    resourceRules:
+    - apiGroups: [networking.k8s.io]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [networkpolicies]
+    - apiGroups: [cilium.io]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [ciliumnetworkpolicies]
+  variables:
+  - name: chorister
+    expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
+  - name: cleanup # Kubernetes, when a namespace or an owner goes
+    expression: >-
+      request.userInfo.username in [
+      "system:serviceaccount:kube-system:namespace-controller",
+      "system:serviceaccount:kube-system:generic-garbage-collector",
+      "system:kube-controller-manager"]
+  validations:
+  - expression: variables.chorister || variables.cleanup
+    reason: Forbidden
+    message: >-
+      only chorister changes network policies here. Declare the path instead:
+      consumes and supplies between domains, links between applications, a ChoNetwork for the internet
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: network-policies
+spec:
+  policyName: network-policies
+  validationActions: [Deny]
+---
+# The role "admin" may bind roles in its own sandbox. People get in through a
+# ChoDomainMembership, which is on record and ends.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: role-bindings
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+      - {key: chorister.dev/application, operator: Exists}
+    resourceRules:
+    - apiGroups: [rbac.authorization.k8s.io]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE]
+      resources: [rolebindings]
+  variables:
+  - name: chorister
+    expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
+  validations:
+  - expression: >-
+      variables.chorister || !has(object.subjects) || object.subjects.all(s,
+      s.kind == "ServiceAccount" && has(s.namespace) && s.namespace == request.namespace)
+    reason: Forbidden
+    message: >-
+      a RoleBinding here may name only service accounts of this namespace.
+      Give people access with a ChoDomainMembership: chorister admin member add
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: role-bindings
+spec:
+  policyName: role-bindings
+  validationActions: [Deny]
+---
+# Declared paths lead to pods by their label "app". In production only chorister gives it
+# out: another pod with that label would get the traffic and the access of the real one.
+# In a sandbox it gives nothing that its owner couldn't declare there.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: components
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+      - {key: chorister.dev/application, operator: Exists}
+      - {key: chorister.dev/sandbox, operator: DoesNotExist}
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE]
+      resources: [pods, replicationcontrollers]
+    - apiGroups: [apps]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE]
+      resources: [deployments, replicasets, statefulsets, daemonsets]
+    - apiGroups: [batch]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE]
+      resources: [jobs, cronjobs]
+  variables:
+  - name: chorister
+    expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
+  - name: kubernetes # makes pods from Deployments and the like, which were checked themselves
+    expression: >-
+      "system:serviceaccounts:kube-system" in request.userInfo.groups ||
+      request.userInfo.username == "system:kube-controller-manager"
+  - name: pod
+    expression: >-
+      request.kind.kind == "Pod" ? object :
+      request.kind.kind == "CronJob" ? object.spec.jobTemplate.spec.template : object.spec.template
+  validations:
+  # Names of components start with a small letter or a digit. The databases have
+  # app=StackGresCluster, which their own operator writes.
+  - expression: >-
+      variables.chorister || variables.kubernetes ||
+      !variables.pod.?metadata.?labels[?"app"].orValue("").matches("^[a-z0-9]")
+    reason: Forbidden
+    message: >-
+      only chorister runs pods with the label "app" in production, because access follows
+      that label. Declare a ChoCompute in a sandbox and promote it
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: components
+spec:
+  policyName: components
+  validationActions: [Deny]

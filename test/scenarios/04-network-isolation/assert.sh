@@ -20,7 +20,8 @@ trap 'traffic_cleanup "$HOME_NS" "${NAMESPACES[@]}"' EXIT
 
 kctl create -f "${SCRIPT_DIR}/fixtures/applications.yaml"
 traffic_pods "${NAMESPACES[@]}"
-kctl create -f "${SCRIPT_DIR}/fixtures/sandbox-egress.yaml"
+assert_contains "$(kctl create -f "${SCRIPT_DIR}/fixtures/sandbox-egress.yaml" 2>&1 || true)" \
+  "only chorister changes network policies here" "nobody can add a policy to a sandbox, not even a cluster administrator"
 
 traffic_expect opening "only the declared paths are open" "${SCRIPT_DIR}/expected-declared.txt" "${NAMESPACES[@]}"
 
