@@ -257,6 +257,11 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 				fmt.Sprintf("Failed to copy resources: %v", err))
 		}
 
+		if err := content.removeLeftovers(ctx, prodClient, prodNs, pr.Status.Content.Removes); err != nil {
+			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ExecutionFailed",
+				fmt.Sprintf("Failed to remove what the sandbox doesn't have: %v", err))
+		}
+
 		// Archive stateful resources that exist in production but not in sandbox
 		if err := r.archiveOrphanedStatefulResources(ctx, content, prodNs, pr); err != nil {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchiveFailed",
@@ -305,10 +310,37 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	if err := r.resolveImages(ctx, pr, sandboxNs, content); err != nil {
 		return nil, err
 	}
-	if pr.Status.Content, err = content.summary(); err != nil {
+	summary, err := content.summary()
+	if err != nil {
 		return nil, err
 	}
+	if summary.Removes, err = r.removes(ctx, pr, content); err != nil {
+		return nil, err
+	}
+	pr.Status.Content = summary
 	return content, r.Status().Update(ctx, pr)
+}
+
+// removes lists what the promotion would delete from production. It tells nothing about the
+// namespace of another application: the promotion fails for that later on.
+func (r *ChoPromotionRequestReconciler) removes(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, content promotionContent) ([]choristerv1alpha1.PromotedResource, error) {
+	namespace := pr.Spec.Application + "-" + pr.Spec.Domain
+	owner := ownership.ApplicationOwner(&choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: pr.Namespace, Name: pr.Spec.Application}})
+	if err := ownership.RequireOwner(ctx, r.Client, namespace, owner); ownership.IsRefused(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	production, _ := r.resolveProductionClient(ctx)
+	there, err := readPromotionContent(ctx, production, namespace)
+	if err != nil {
+		return nil, err
+	}
+	summary, err := content.leftovers(there).summary()
+	if err != nil {
+		return nil, err
+	}
+	return summary.Resources, nil
 }
 
 // moveTo saves the next phase of a promotion request and records it. Until the

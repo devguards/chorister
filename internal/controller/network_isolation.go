@@ -255,7 +255,11 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 		}
 	}
 	rules, _ := wantedRules(app, neighbours, owners)
-	return r.keeper(app).inspect(ctx, rules, namespaces)
+	keeper := r.keeper(app)
+	keeper.unpromoted = func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+		return unpromoted(ctx, r.Client, app, namespaces)
+	}
+	return keeper.inspect(ctx, rules, namespaces)
 }
 
 // recordNamespaces writes the namespaces to the status before they are created.

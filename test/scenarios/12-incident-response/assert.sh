@@ -53,7 +53,7 @@ Y2
 TRAFFIC_LABELS=", chorister.dev/application: ${APP}, chorister.dev/domain: payments"
 traffic_pods "${NAMESPACES[@]}"
 kctl exec -n "$PAY" api -- sh -c 'echo ok > /tmp/www/healthz'
-kctl create -f "${SCRIPT_DIR}/fixtures/network.yaml"
+chorister_kctl create -f "${SCRIPT_DIR}/fixtures/network.yaml"
 for _ in $(seq 30); do
   if kctl get service -n "$PAY" cilium-gateway-chorister-internet-gateway >/dev/null 2>&1; then break; fi
   sleep 1
@@ -98,7 +98,7 @@ traffic_hold control "${PAY}/db" "${PAY}/api"
 traffic_wait_held in out control
 
 # Something in payments goes wrong: a pod that runs and never gets ready
-kctl create -f - >/dev/null <<Y2
+chorister_kctl create -f - >/dev/null <<Y2
 apiVersion: v1
 kind: Pod
 metadata: {name: broken, namespace: ${PAY}}

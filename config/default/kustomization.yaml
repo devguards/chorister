@@ -59,6 +59,7 @@ patches:
 # Uncomment the following replacements to add the cert-manager CA injection annotations
 replacements:
  # The admission policies let in the service accounts of the controller's own namespace.
+ # kustomize looks for the name in the comment of a variable as well: no "chorister" there.
  - source:
      kind: ServiceAccount
      name: controller-manager

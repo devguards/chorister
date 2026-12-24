@@ -17,7 +17,9 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -34,7 +36,9 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	"sigs.k8s.io/yaml"
 
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/config/admission"
 )
 
@@ -81,9 +85,17 @@ var _ = Describe("Admission policies", Ordered, func() {
 		t := template(app)
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: t.Labels}, Spec: t.Spec}
 	}
+	component := func(namespace, name string) *choristerv1alpha1.ChoCompute {
+		return &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: "guard", Domain: "pay", Image: "busybox:1"}}
+	}
 	beRefused := func(why string) OmegaMatcher { return MatchError(ContainSubstring(why)) }
 	refusedPolicy, refusedPeople, refusedPod := beRefused("only chorister changes network policies"),
 		beRefused("may name only service accounts"), beRefused("only chorister runs pods with the label")
+	refusedByHand, refusedComponent := beRefused("nobody runs or changes pods in production by hand"), beRefused("production changes only by promotion")
+	refusedLabel, refusedLevel := beRefused("only chorister changes the labels and annotations"), beRefused("only chorister changes the Pod Security level")
+	// The accounts of StackGres 1.18: the operator, and the one that it makes for the pods of each database.
+	var stackGres, database client.Client
 
 	BeforeAll(func() {
 		crds := filepath.Join("..", "..", "controller", "testdata", "crds")
@@ -102,7 +114,9 @@ var _ = Describe("Admission policies", Ordered, func() {
 			"only chorister changes network policies": policy(production, "early"),
 			"may name only service accounts": &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "early"},
 				RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"}, Subjects: []rbacv1.Subject{{Kind: "User", Name: "a"}}},
-			"only chorister runs pods with the label": pod(production, "early", "api"),
+			"nobody runs or changes pods in production by hand": pod(production, "early", "api"),
+			"production changes only by promotion":              component(production, "early"),
+			"only chorister changes the labels and annotations": &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guard-early", Labels: map[string]string{"chorister.dev/application": "guard"}}},
 		}
 		DeferCleanup(func() { // Deleted ones still count for a moment, and would refuse what other tests do.
 			for _, object := range early {
@@ -121,6 +135,9 @@ var _ = Describe("Admission policies", Ordered, func() {
 		cleanup = as("system:serviceaccount:kube-system:generic-garbage-collector")
 		replicaSets = as("system:serviceaccount:kube-system:replicaset-controller", "system:serviceaccounts:kube-system")
 
+		stackGres = as("system:serviceaccount:stackgres:stackgres-operator", "system:serviceaccounts", "system:serviceaccounts:stackgres")
+		database = as("system:serviceaccount:"+production+":pay-main-patroni", "system:serviceaccounts", "system:serviceaccounts:"+production)
+
 		By("waiting until the API server has seen them")
 		for refused, object := range early {
 			Eventually(func() error { return person.Create(ctx, object, client.DryRunAll) }, "20s").Should(beRefused(refused))
@@ -129,7 +146,23 @@ var _ = Describe("Admission policies", Ordered, func() {
 
 	It("are recognised as those chorister ships, also after the API server stored them", func() {
 		Expect(admission.Problems(ctx, k8sClient, "controller-home")).To(BeEmpty())
-		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(3), "the policies name the namespace, their bindings don't")
+		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(5), "the policies name the namespace, their bindings don't")
+	})
+
+	It("are the same whether kustomize or chorister installs them", func() {
+		out, err := exec.Command(testEnv.ControlPlane.KubectlPath, "kustomize", filepath.Join("..", "..", "..", "config", "default")).Output()
+		Expect(err).NotTo(HaveOccurred())
+		built := map[string]any{}
+		for text := range strings.SplitSeq(string(out), "\n---\n") {
+			object := &unstructured.Unstructured{}
+			Expect(yaml.Unmarshal([]byte(text), &object.Object)).To(Succeed())
+			built[object.GetKind()+object.GetName()] = object.Object["spec"]
+		}
+		shipped, err := admission.Objects("cho-system")
+		Expect(err).NotTo(HaveOccurred())
+		for _, object := range shipped {
+			Expect(built[object.GetKind()+object.GetName()]).To(Equal(object.Object["spec"]), object.GetName())
+		}
 	})
 
 	It("let only the controller change network policies, ingresses and routes", func() {
@@ -193,15 +226,94 @@ var _ = Describe("Admission policies", Ordered, func() {
 			&batchv1.Job{ObjectMeta: meta, Spec: batchv1.JobSpec{Template: template("api")}},
 			&batchv1.CronJob{ObjectMeta: meta, Spec: batchv1.CronJobSpec{Schedule: "0 0 * * *", JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: template("api")}}}},
 		} {
-			Expect(person.Create(ctx, object.DeepCopyObject().(client.Object))).To(refusedPod, "%T", object)
+			Expect(person.Create(ctx, object.DeepCopyObject().(client.Object))).To(refusedByHand, "%T", object)
+			Expect(stackGres.Create(ctx, object.DeepCopyObject().(client.Object))).To(refusedPod, "%T", object)
 			Expect(controller.Create(ctx, object)).To(Succeed(), "%T", object)
 		}
 		Expect(replicaSets.Create(ctx, pod(production, "of-replicaset", "api"))).To(Succeed())
-		Expect(person.Create(ctx, pod(production, "database", "StackGresCluster"))).To(Succeed())
+		Expect(stackGres.Create(ctx, pod(production, "database", "StackGresCluster"))).To(Succeed())
+		label := func(text string) client.Patch {
+			return client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"labels":{`+text+`}}}`))
+		}
+		Expect(database.Patch(ctx, pod(production, "database", ""), label(`"role":"master"`))).To(Succeed())
+		Expect(database.Patch(ctx, pod(production, "database", ""), label(`"app":"api"`))).To(refusedPod)
 		unlabelled := pod(production, "own", "")
 		unlabelled.Labels = nil
-		Expect(person.Create(ctx, unlabelled)).To(Succeed())
-		Expect(person.Patch(ctx, unlabelled, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"labels":{"app":"api"}}}`)))).To(refusedPod)
+		Expect(person.Create(ctx, unlabelled)).To(refusedByHand)
+		Expect(person.Patch(ctx, pod(production, "database", ""), label(`"role":"none"`))).To(refusedByHand)
 		Expect(person.Create(ctx, pod(sandbox, "own", "api"))).To(Succeed())
+	})
+
+	It("let nobody change what runs in production", func() {
+		selector := &metav1.LabelSelector{MatchLabels: map[string]string{"own": "x"}}
+		running := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "web"}, Spec: appsv1.DeploymentSpec{Selector: selector, Template: template("web")}}
+		running.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyAlways
+		Expect(controller.Create(ctx, running)).To(Succeed())
+		web := pod(production, "web", "web")
+		Expect(controller.Create(ctx, web)).To(Succeed())
+
+		image := client.RawPatch("application/json-patch+json", []byte(`[{"op":"replace","path":"/spec/template/spec/containers/0/image","value":"evil"}]`))
+		scale := client.RawPatch("application/merge-patch+json", []byte(`{"spec":{"replicas":0}}`))
+		debug := client.RawPatch("application/strategic-merge-patch+json", []byte(`{"spec":{"ephemeralContainers":[{"name":"d","image":"evil","targetContainerName":"c"}]}}`))
+		copyOf := func(o client.Object) client.Object { return o.DeepCopyObject().(client.Object) }
+		Expect(person.Patch(ctx, copyOf(running), image)).To(refusedByHand)
+		Expect(stackGres.Patch(ctx, copyOf(running), image)).To(refusedPod)
+		Expect(person.SubResource("scale").Patch(ctx, copyOf(running), scale)).To(refusedByHand)
+		Expect(person.SubResource("ephemeralcontainers").Patch(ctx, copyOf(web), debug)).To(refusedByHand)
+		Expect(stackGres.SubResource("ephemeralcontainers").Patch(ctx, copyOf(web), debug)).To(refusedPod)
+		autoscaler := as("system:serviceaccount:kube-system:horizontal-pod-autoscaler", "system:serviceaccounts:kube-system")
+		Expect(autoscaler.SubResource("scale").Patch(ctx, copyOf(running), scale)).To(Succeed())
+	})
+
+	It("let components into production only by promotion", func() {
+		change := client.RawPatch("application/merge-patch+json", []byte(`{"spec":{"image":"evil"}}`))
+		status := client.RawPatch("application/merge-patch+json", []byte(`{"status":{"ready":true}}`))
+		for name, someone := range map[string]client.Client{"a person": person, "an operator": stackGres, "a database": database} {
+			Expect(someone.Create(ctx, component(production, "api"))).To(refusedComponent, name)
+			Expect(someone.Create(ctx, &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "api"},
+				Spec: choristerv1alpha1.ChoNetworkSpec{Application: "guard", Domain: "pay"}})).To(refusedComponent, name)
+		}
+		Expect(controller.Create(ctx, component(production, "api"))).To(Succeed())
+		Expect(person.Patch(ctx, component(production, "api"), change)).To(refusedComponent)
+		Expect(person.Status().Patch(ctx, component(production, "api"), status)).To(refusedComponent)
+		Expect(person.Delete(ctx, component(production, "api"))).To(refusedComponent)
+		Expect(person.DeleteAllOf(ctx, &choristerv1alpha1.ChoCompute{}, client.InNamespace(production))).To(refusedComponent)
+		Expect(cleanup.Delete(ctx, component(production, "api"))).To(Succeed())
+
+		Expect(person.Create(ctx, component(sandbox, "api"))).To(Succeed())
+		Expect(person.Delete(ctx, component(sandbox, "api"))).To(Succeed())
+
+		By("leaving the settings of the cluster to administrators")
+		Expect(person.Create(ctx, &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "guard"}}, client.DryRunAll)).To(Succeed())
+
+		By("letting an administrator delete what was kept long enough")
+		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "old"},
+			Spec: choristerv1alpha1.ChoQueueSpec{Application: "guard", Domain: "pay", Type: "nats", Size: "small"}}
+		Expect(controller.Create(ctx, queue)).To(Succeed())
+		queue.Status.Lifecycle = "Archived"
+		Expect(controller.Status().Update(ctx, queue)).To(Succeed())
+		Expect(person.Delete(ctx, queue)).To(refusedComponent)
+		queue.Status.Lifecycle = "Deletable"
+		Expect(person.Status().Update(ctx, queue)).To(refusedComponent)
+		Expect(controller.Status().Update(ctx, queue)).To(Succeed())
+		Expect(person.Delete(ctx, queue)).To(Succeed())
+	})
+
+	It("let nobody change what kind of namespace it is", func() {
+		patch := func(c client.Client, name, text string) error {
+			return c.Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{`+text+`}}`)))
+		}
+		for _, text := range []string{`"labels":{"chorister.dev/sandbox":"dana"}`, `"labels":{"chorister.dev/application":null}`, `"annotations":{"chorister.dev/owner":"x"}`} {
+			Expect(patch(person, production, text)).To(refusedLabel, text)
+		}
+		Expect(patch(person, outside, `"labels":{"chorister.dev/application":"guard"}`)).To(refusedLabel)
+		Expect(patch(person, sandbox, `"labels":{"chorister.dev/sandbox":null}`)).To(refusedLabel)
+		Expect(person.Status().Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: production}},
+			client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"labels":{"chorister.dev/sandbox":"dana"}}}`)))).To(refusedLabel)
+		Expect(patch(person, sandbox, `"labels":{"pod-security.kubernetes.io/enforce":"privileged"}`)).To(refusedLevel)
+
+		Expect(patch(person, production, `"labels":{"chorister.dev/rev":"canary","team":"a"},"annotations":{"note":"b"}`)).To(Succeed())
+		Expect(patch(person, outside, `"labels":{"pod-security.kubernetes.io/enforce":"baseline"}`)).To(Succeed())
+		Expect(patch(controller, production, `"labels":{"pod-security.kubernetes.io/enforce":"baseline","chorister.dev/x":"y"}`)).To(Succeed())
 	})
 })

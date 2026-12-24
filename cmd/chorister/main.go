@@ -1469,6 +1469,9 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 	if len(pr.Status.Content.Resources) == 0 {
 		b.WriteString("  nothing: the sandbox is empty\n")
 	}
+	for _, r := range pr.Status.Content.Removes {
+		fmt.Fprintf(&b, "  removes from production: %s\n", r)
+	}
 	if problem := approval.ImagesProblem(pr); problem != "" {
 		fmt.Fprintf(&b, "Warning: %s\n", problem)
 	}

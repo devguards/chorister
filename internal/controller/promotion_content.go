@@ -22,11 +22,17 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -87,16 +93,57 @@ func (content promotionContent) summary() (*choristerv1alpha1.PromotionContent, 
 	for _, r := range content {
 		spec, image := promotedSpec(r.object)
 		name := r.object.GetName()
-		byKey[r.kind+"/"+name] = hashed{r.kind, name, r.object.GetLabels(), spec}
-		s.Resources = append(s.Resources, choristerv1alpha1.PromotedResource{Kind: r.kind, Name: name, Image: image})
+		one := hashed{r.kind, name, r.object.GetLabels(), spec}
+		byKey[r.kind+"/"+name] = one
+		hash, err := contentHash(one)
+		if err != nil {
+			return nil, err
+		}
+		s.Resources = append(s.Resources, choristerv1alpha1.PromotedResource{Kind: r.kind, Name: name, Image: image, Hash: hash})
 	}
-	data, err := json.Marshal(byKey)
+	var err error
+	s.Hash, err = contentHash(byKey)
+	return s, err
+}
+
+func contentHash(content any) (string, error) {
+	data, err := json.Marshal(content)
 	if err != nil {
-		return nil, fmt.Errorf("hash sandbox contents: %w", err)
+		return "", fmt.Errorf("hash resources: %w", err)
 	}
 	sum := sha256.Sum256(data)
-	s.Hash = hex.EncodeToString(sum[:])
-	return s, nil
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// leftovers returns the computes and networks among the resources in production that
+// aren't in content. They hold no data, so a promotion deletes them.
+func (content promotionContent) leftovers(production promotionContent) promotionContent {
+	var left promotionContent
+	for _, r := range production {
+		if (r.kind == "ChoCompute" || r.kind == "ChoNetwork") && !content.names(r.kind)[r.object.GetName()] {
+			left = append(left, r)
+		}
+	}
+	return left
+}
+
+// removeLeftovers deletes from production what the approvers saw that the promotion removes.
+func (content promotionContent) removeLeftovers(ctx context.Context, target client.Client, namespace string, approved []choristerv1alpha1.PromotedResource) error {
+	production, err := readPromotionContent(ctx, target, namespace)
+	if err != nil {
+		return err
+	}
+	for _, r := range content.leftovers(production) {
+		if !slices.ContainsFunc(approved, func(a choristerv1alpha1.PromotedResource) bool {
+			return a.Kind == r.kind && a.Name == r.object.GetName()
+		}) {
+			continue
+		}
+		if err := target.Delete(ctx, r.object); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("%s %s: %w", r.kind, r.object.GetName(), err)
+		}
+	}
+	return nil
 }
 
 // promotedSpec returns the spec of a promoted resource and the image it runs.
@@ -201,8 +248,115 @@ func contentDetails(pr *choristerv1alpha1.ChoPromotionRequest, details map[strin
 	}
 	details["contentHash"] = content.Hash
 	details["resources"] = strings.Join(resources, ", ")
+	if len(content.Removes) > 0 {
+		removes := make([]string, 0, len(content.Removes))
+		for _, r := range content.Removes {
+			removes = append(removes, r.String())
+		}
+		details["removes"] = strings.Join(removes, ", ")
+	}
 	if images := withoutDigest(content); len(images) > 0 {
 		details["imagesWithoutDigest"] = strings.Join(images, ", ")
 	}
 	return details
+}
+
+// unpromoted returns the resources in the namespaces of an application that aren't as a
+// promotion left them: made or changed while the admission rules were off, or before they
+// were installed. What a promotion archived isn't looked at.
+func unpromoted(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, namespaces []string) ([]*unstructured.Unstructured, error) {
+	found, err := findUnpromoted(ctx, c, app, namespaces)
+	if err != nil || len(found) == 0 {
+		return nil, err
+	}
+	// The cache can know about a component and not yet about its promotion.
+	return findUnpromoted(ctx, liveReader{c}, app, namespaces)
+}
+
+// liveReader lists from the API server, not from a cache: a client does that for
+// unstructured objects.
+type liveReader struct{ client.Client }
+
+func (r liveReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	gvk, err := apiutil.GVKForObject(list, r.Scheme())
+	if err != nil {
+		return err
+	}
+	live := &unstructured.UnstructuredList{}
+	live.SetGroupVersionKind(gvk)
+	if err := r.Client.List(ctx, live, opts...); err != nil {
+		return err
+	}
+	return runtime.DefaultUnstructuredConverter.FromUnstructured(live.UnstructuredContent(), list)
+}
+
+func findUnpromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication, namespaces []string) ([]*unstructured.Unstructured, error) {
+	// Read before and after the components, so that those of a promotion that copies right
+	// now are known in both states.
+	var requests, after choristerv1alpha1.ChoPromotionRequestList
+	if err := c.List(ctx, &requests, client.InNamespace(app.Namespace)); err != nil {
+		return nil, err
+	}
+	content := make([]promotionContent, len(namespaces))
+	for i, namespace := range namespaces {
+		var err error
+		if content[i], err = readPromotionContent(ctx, c, namespace); err != nil {
+			return nil, err
+		}
+	}
+	if err := c.List(ctx, &after, client.InNamespace(app.Namespace)); err != nil {
+		return nil, err
+	}
+	var found []*unstructured.Unstructured
+	for n, namespace := range namespaces {
+		there := content[n]
+		summary, err := there.summary()
+		if err != nil {
+			return nil, err
+		}
+		domain := strings.TrimPrefix(namespace, app.Name+"-")
+		approved := append(inProduction(requests.Items, app.Name, domain), inProduction(after.Items, app.Name, domain)...)
+		for i, r := range summary.Resources {
+			object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(there[i].object)
+			if err != nil {
+				return nil, err
+			}
+			o := &unstructured.Unstructured{Object: object}
+			o.SetGroupVersionKind(choristerv1alpha1.GroupVersion.WithKind(r.Kind))
+			lifecycle, _, _ := unstructured.NestedString(object, "status", "lifecycle")
+			if lifecycle == "Archived" || lifecycle == "Deletable" || o.GetDeletionTimestamp() != nil || slices.Contains(approved, r) {
+				continue
+			}
+			found = append(found, o)
+		}
+	}
+	return found, nil
+}
+
+// inProduction returns what the last promotion of a domain left in production, and what
+// those that are at it now put there.
+func inProduction(requests []choristerv1alpha1.ChoPromotionRequest, app, domain string) []choristerv1alpha1.PromotedResource {
+	var last *choristerv1alpha1.ChoPromotionRequest
+	var when time.Time
+	var resources []choristerv1alpha1.PromotedResource
+	for i := range requests {
+		pr := &requests[i]
+		if pr.Spec.Application != app || pr.Spec.Domain != domain || pr.Status.Content == nil {
+			continue
+		}
+		copied := meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionCopied)
+		if copied == nil || copied.Status != metav1.ConditionTrue {
+			if pr.Status.Phase == choristerv1alpha1.PromotionExecuting {
+				resources = append(resources, pr.Status.Content.Resources...)
+			}
+			continue
+		}
+		if last == nil || copied.LastTransitionTime.After(when) {
+			last, when = pr, copied.LastTransitionTime.Time
+		}
+	}
+	if last != nil {
+		resources = append(resources, last.Status.Content.Resources...)
+	}
+	return resources
 }

@@ -237,12 +237,44 @@ spec:
                     description: hash is the SHA-256 over kind, name, labels and spec
                       of all resources.
                     type: string
+                  removes:
+                    description: |-
+                      removes lists the computes and networks in production that the sandbox doesn't have.
+                      The promotion deletes them. Databases, queues, caches and storage are archived instead.
+                    items:
+                      description: PromotedResource is one resource that a promotion
+                        copies.
+                      properties:
+                        hash:
+                          description: hash is the SHA-256 over kind, name, labels
+                            and spec.
+                          type: string
+                        image:
+                          description: image is the container image, if the resource
+                            names one.
+                          type: string
+                        kind:
+                          description: kind is the kind of the resource.
+                          type: string
+                        name:
+                          description: name is the name of the resource.
+                          type: string
+                      required:
+                      - kind
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
                   resources:
                     description: resources lists what the promotion copies.
                     items:
                       description: PromotedResource is one resource that a promotion
                         copies.
                       properties:
+                        hash:
+                          description: hash is the SHA-256 over kind, name, labels
+                            and spec.
+                          type: string
                         image:
                           description: image is the container image, if the resource
                             names one.

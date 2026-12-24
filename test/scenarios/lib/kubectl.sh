@@ -17,6 +17,14 @@ kctl() {
   fi
 }
 
+# chorister_kctl <args...>: kubectl as a service account of chorister. In production nobody else
+# may write components or start pods. A scenario that isn't about promotions says with it that
+# chorister put them there.
+chorister_kctl() {
+  kctl --as=system:serviceaccount:cho-system:scenario --as-group=system:serviceaccounts:cho-system \
+    --as-group=system:masters "$@"
+}
+
 # wait_for_condition <namespace> <resource> <name> <jsonpath> <expected_value> [timeout=120s]
 # Polls until the jsonpath field on the resource equals the expected value.
 wait_for_condition() {

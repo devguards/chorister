@@ -106,6 +106,12 @@ type PromotionContent struct {
 	// +listType=atomic
 	// +optional
 	Resources []PromotedResource `json:"resources,omitempty"`
+
+	// removes lists the computes and networks in production that the sandbox doesn't have.
+	// The promotion deletes them. Databases, queues, caches and storage are archived instead.
+	// +listType=atomic
+	// +optional
+	Removes []PromotedResource `json:"removes,omitempty"`
 }
 
 // PromotedResource is one resource that a promotion copies.
@@ -119,6 +125,10 @@ type PromotedResource struct {
 	// image is the container image, if the resource names one.
 	// +optional
 	Image string `json:"image,omitempty"`
+
+	// hash is the SHA-256 over kind, name, labels and spec.
+	// +optional
+	Hash string `json:"hash,omitempty"`
 }
 
 // String returns the resource as "Kind/name image".

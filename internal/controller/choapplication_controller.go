@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
@@ -65,7 +66,7 @@ type ChoApplicationReconciler struct {
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnodes,verbs=get;list
-// +kubebuilder:rbac:groups=chorister.dev,resources=chodatabases;chocaches;choqueues,verbs=get;list;watch
+// +kubebuilder:rbac:groups=chorister.dev,resources=chodatabases;chocaches;choqueues;chocomputes;chonetworks;chostorages;chopromotionrequests,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=resourcequotas,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=limitranges,verbs=get;list;watch;create;update;patch;delete
@@ -569,6 +570,14 @@ func (r *ChoApplicationReconciler) updateEgressHealthStatus(app *choristerv1alph
 	}
 }
 
+func applicationOfPromotion(_ context.Context, object client.Object) []reconcile.Request {
+	pr, ok := object.(*choristerv1alpha1.ChoPromotionRequest)
+	if !ok {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: pr.Namespace, Name: pr.Spec.Application}}}
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	specChanges := builder.WithPredicates(predicate.GenerationChangedPredicate{})
@@ -581,6 +590,11 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&choristerv1alpha1.ChoDatabase{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoCache{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoQueue{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
+		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
+		Watches(&choristerv1alpha1.ChoNetwork{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
+		Watches(&choristerv1alpha1.ChoStorage{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
+		// Which components belong in production changes when one has copied its own.
+		Watches(&choristerv1alpha1.ChoPromotionRequest{}, handler.EnqueueRequestsFromMapFunc(applicationOfPromotion)).
 		Named("choapplication").
 		Build(r)
 	if err != nil {

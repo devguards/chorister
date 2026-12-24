@@ -53,7 +53,7 @@ traffic_pods "${NAMESPACES[@]}"
 kctl exec -n "$WEB" api -- sh -c 'echo ok > /tmp/www/healthz; echo ok > /tmp/www/private'
 # Something that answers on port 53 and isn't the DNS server of the cluster
 kctl exec -n scen14-outside api -- httpd -p 53 -h /tmp/www
-kctl create -f "${SCRIPT_DIR}/fixtures/network.yaml"
+chorister_kctl create -f "${SCRIPT_DIR}/fixtures/network.yaml"
 for _ in $(seq 30); do
   if kctl get service -n "$WEB" cilium-gateway-chorister-internet-gateway >/dev/null 2>&1; then break; fi
   sleep 1
@@ -119,7 +119,7 @@ expect_edges() {
   fi
 }
 
-network() { kctl patch chonetwork api -n "$WEB" --type=json -p "$1" >/dev/null; }
+network() { chorister_kctl patch chonetwork api -n "$WEB" --type=json -p "$1" >/dev/null; }
 
 expect_edges "in: only the public path, through the gateway. Out: only the approved host, port and names" open open
 traffic_expect opening "past the gateway nobody gets in" "${SCRIPT_DIR}/expected-pairs.txt" "${NAMESPACES[@]}"

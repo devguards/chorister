@@ -88,11 +88,17 @@ means:
   only chorister changes NetworkPolicies, CiliumNetworkPolicies, Ingresses and the routes
   of the Gateway API, so the way in from the internet is a ChoNetwork; a RoleBinding may name
   only service accounts of its own namespace, because people get access through a
-  membership; and in production only chorister runs pods with the label `app` of a
-  component, because declared paths lead to that label.
-  Not covered: policies for the whole cluster (they are reported, see below), and what somebody with rights in the whole
-  cluster can do in production without that label, such as starting an ordinary pod
-  in a domain that consumes something, or `kubectl exec` into a running one.
+  membership; and into production things come only by promotion. There only chorister
+  creates, changes or deletes chorister's own kinds, and no person starts a pod, changes or
+  scales what makes pods, or adds a container to one. Operators (service accounts) may run
+  pods there, but not with the label `app` of a component, because declared paths lead to
+  that label. What a promotion archived can be deleted by hand once its time is over. The
+  labels and annotations `chorister.dev/...` of a namespace, which decide which rules apply,
+  belong to chorister, except `chorister.dev/rev`; so does the Pod Security level of its namespaces.
+  Not covered: policies for the whole cluster (they are reported, see below), `kubectl exec`
+  into a running pod by somebody with rights in the whole cluster, and somebody who may
+  act as a service account of chorister, `kube-system` or an operator. The Kubernetes role `edit`, given for the
+  whole cluster, includes that.
 - **Changes by others are noticed**, if somebody gets round or switches off the
   admission policies. A network policy or route of chorister that was edited or deleted
   is back within seconds, also while the audit log is down, and the audit log says what
@@ -104,6 +110,10 @@ means:
   An Ingress or route that somebody made while the admission policies were off isn't
   reported. A sandbox in another cluster is only looked at once an hour. A policy that poses as
   the rule of a ChoNetwork that doesn't exist is deleted without an event.
+  The condition `OnlyPromoted` of the application names components in production that aren't as
+  the last promotion left them, because somebody made or changed them while the rules were off
+  (audit log: `UnpromotedComponentFound`). They go on running. Ordinary pods that somebody
+  started then aren't reported, nor is anything in a production cluster of its own.
 - **ChoDatabase** → StackGres `SGCluster` + instance profile, encrypted
   StorageClass selection, final `SGBackup` on deletion (blocks until complete).
 - **ChoCompute / ChoQueue / ChoCache / ChoStorage** → Deployments/Services/
@@ -119,6 +129,8 @@ means:
 - **Sandbox → promotion flow** → `apply` targets sandboxes only (no prod
   path exists in the CLI), `ChoPromotionRequest` approval state machine,
   resource copy to production, orphan archival with a 30-day retention floor.
+  A ChoCompute or ChoNetwork that the sandbox no longer has is deleted from production.
+  `status.content.removes`, `approve` and the web UI show that before the approval.
   A promotion is `Completed` when the copied resources run in production. Until
   then it stays `Executing`, and the condition `RolledOut` says what it waits for.
   After 10 minutes it is `Failed`; the copied resources stay in production. So is a

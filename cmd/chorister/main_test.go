@@ -551,8 +551,8 @@ spec:
 			t.Errorf("binding %s has no policy: %v", binding.Name, err)
 		}
 	}
-	if len(bindings.Items) != 3 {
-		t.Errorf("expected 3 admission policies, got %d", len(bindings.Items))
+	if len(bindings.Items) != 5 {
+		t.Errorf("expected 5 admission policies, got %d", len(bindings.Items))
 	}
 }
 

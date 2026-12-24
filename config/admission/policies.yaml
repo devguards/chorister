@@ -92,9 +92,111 @@ spec:
   policyName: role-bindings
   validationActions: [Deny]
 ---
-# Declared paths lead to pods by their label "app". In production only chorister gives it
-# out: another pod with that label would get the traffic and the access of the real one.
-# In a sandbox it gives nothing that its owner couldn't declare there.
+# Which rules apply follows from the labels of a namespace: with the label of a sandbox,
+# production would be open to its members, and without any label no rule would be left.
+# So these labels, the owner, and the Pod Security level belong to chorister.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: namespaces
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE]
+      resources: [namespaces, namespaces/status, namespaces/finalize] # each can change labels
+  variables:
+  - name: chorister
+    expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
+  - name: labels
+    expression: object.metadata.?labels.orValue({})
+  - name: oldLabels
+    expression: 'request.operation == "CREATE" ? {} : oldObject.metadata.?labels.orValue({})'
+  - name: annotations
+    expression: object.metadata.?annotations.orValue({})
+  - name: oldAnnotations
+    expression: 'request.operation == "CREATE" ? {} : oldObject.metadata.?annotations.orValue({})'
+  validations:
+  # chorister.dev/rev says which of two controllers does the work: administrators set it.
+  - expression: >-
+      variables.chorister || (
+      (variables.labels.map(k, k) + variables.oldLabels.map(k, k)).all(k,
+      !k.startsWith("chorister.dev/") || k == "chorister.dev/rev" || variables.labels[?k] == variables.oldLabels[?k]) &&
+      (variables.annotations.map(k, k) + variables.oldAnnotations.map(k, k)).all(k,
+      !k.startsWith("chorister.dev/") || variables.annotations[?k] == variables.oldAnnotations[?k]))
+    reason: Forbidden
+    message: >-
+      only chorister changes the labels and annotations chorister.dev/... of a namespace, because
+      they decide who may do what there
+  - expression: >-
+      variables.chorister || !("chorister.dev/application" in variables.oldLabels) ||
+      (variables.labels.map(k, k) + variables.oldLabels.map(k, k)).all(k,
+      !k.startsWith("pod-security.kubernetes.io/enforce") || variables.labels[?k] == variables.oldLabels[?k])
+    reason: Forbidden
+    message: >-
+      only chorister changes the Pod Security level here: a pod on the network of its node gets
+      round every network policy
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: namespaces
+spec:
+  policyName: namespaces
+  validationActions: [Deny]
+---
+# Into production only by promotion: whoever could write a ChoCompute there would run
+# something that nobody approved, and chorister itself would start it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: promotions
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+      - {key: chorister.dev/application, operator: Exists}
+      - {key: chorister.dev/sandbox, operator: DoesNotExist}
+    resourceRules:
+    - apiGroups: [chorister.dev]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: ["*/*"] # the status too: it says whether an archived database may go
+      scope: Namespaced # A selector for namespaces lets through what isn't in one, like the ChoCluster.
+  variables:
+  - name: chorister
+    expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
+  - name: cleanup # Kubernetes, when a namespace or an owner goes
+    expression: >-
+      request.userInfo.username in [
+      "system:serviceaccount:kube-system:namespace-controller",
+      "system:serviceaccount:kube-system:generic-garbage-collector",
+      "system:kube-controller-manager"]
+  - name: expired # What a promotion dropped is kept for a time. After that, somebody has to delete it by hand.
+    expression: >-
+      request.operation == "DELETE" && (oldObject.?status.?lifecycle.orValue("") == "Deletable" ||
+      request.kind.kind == "ChoCache" && oldObject.?status.?lifecycle.orValue("") == "Archived")
+  validations:
+  - expression: variables.chorister || variables.cleanup || variables.expired
+    reason: Forbidden
+    message: >-
+      production changes only by promotion. Change it in a sandbox, then: chorister promote
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: promotions
+spec:
+  policyName: promotions
+  validationActions: [Deny]
+---
+# The same for what runs: in production no person starts a pod, changes or scales what makes
+# pods, or adds a container to one. Operators run databases there, but not with the label
+# "app" of a component. Declared paths lead to that label: another pod with it would get the
+# traffic and the access of the real one. A sandbox is its owner's own business.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -110,11 +212,11 @@ spec:
     - apiGroups: [""]
       apiVersions: ["*"]
       operations: [CREATE, UPDATE]
-      resources: [pods, replicationcontrollers]
+      resources: [pods, pods/ephemeralcontainers, replicationcontrollers, replicationcontrollers/scale]
     - apiGroups: [apps]
       apiVersions: ["*"]
       operations: [CREATE, UPDATE]
-      resources: [deployments, replicasets, statefulsets, daemonsets]
+      resources: [deployments, replicasets, statefulsets, daemonsets, "*/scale"]
     - apiGroups: [batch]
       apiVersions: ["*"]
       operations: [CREATE, UPDATE]
@@ -126,11 +228,20 @@ spec:
     expression: >-
       "system:serviceaccounts:kube-system" in request.userInfo.groups ||
       request.userInfo.username == "system:kube-controller-manager"
+  # An operator, or a pod of a database. No account of a domain has any rights but those that
+  # an operator gave it.
+  - name: serviceAccount
+    expression: request.userInfo.username.startsWith("system:serviceaccount:")
   - name: pod
     expression: >-
-      request.kind.kind == "Pod" ? object :
+      request.kind.kind in ["Pod", "Scale"] ? object :
       request.kind.kind == "CronJob" ? object.spec.jobTemplate.spec.template : object.spec.template
   validations:
+  - expression: variables.chorister || variables.kubernetes || variables.serviceAccount
+    reason: Forbidden
+    message: >-
+      nobody runs or changes pods in production by hand. Declare a ChoCompute in a sandbox and
+      promote it
   # Names of components start with a small letter or a digit. The databases have
   # app=StackGresCluster, which their own operator writes.
   - expression: >-

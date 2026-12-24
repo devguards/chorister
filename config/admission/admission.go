@@ -97,7 +97,9 @@ func withDefaults(object *unstructured.Unstructured) *unstructured.Unstructured 
 	if !found {
 		return object
 	}
-	for key, value := range map[string]any{"matchPolicy": "Equivalent", "objectSelector": map[string]any{}} {
+	for key, value := range map[string]any{
+		"matchPolicy": "Equivalent", "namespaceSelector": map[string]any{}, "objectSelector": map[string]any{},
+	} {
 		if _, set := constraints[key]; !set {
 			constraints[key] = value
 		}

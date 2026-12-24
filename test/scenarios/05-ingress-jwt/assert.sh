@@ -48,7 +48,7 @@ setup() {
   wait_for_namespace "$PAYMENTS_NS" 60
 
   # Apply ChoNetwork with JWT auth
-  kctl apply -f "${SCRIPT_DIR}/fixtures/cho-network.yaml" -n "$PAYMENTS_NS"
+  chorister_kctl apply -f "${SCRIPT_DIR}/fixtures/cho-network.yaml" -n "$PAYMENTS_NS"
 
   # Wait for HTTPRoute and Gateway to be created
   local elapsed=0
@@ -61,7 +61,7 @@ setup() {
   done
 
   # Deploy echo-api
-  kctl apply -f "${SCRIPT_DIR}/fixtures/echo-api-compute.yaml" -n "$PAYMENTS_NS"
+  chorister_kctl apply -f "${SCRIPT_DIR}/fixtures/echo-api-compute.yaml" -n "$PAYMENTS_NS"
   wait_for_deployment_ready "$PAYMENTS_NS" "echo-api" 90
 }
 
@@ -70,7 +70,7 @@ setup() {
 assert_no_auth_rejected() {
   # Applying a ChoNetwork with internet ingress but NO auth should be rejected by webhook or controller
   local rc=0
-  kctl apply -f "${SCRIPT_DIR}/fixtures/cho-network-no-auth.yaml" -n "$PAYMENTS_NS" 2>/dev/null || rc=$?
+  chorister_kctl apply -f "${SCRIPT_DIR}/fixtures/cho-network-no-auth.yaml" -n "$PAYMENTS_NS" 2>/dev/null || rc=$?
   if [[ "$rc" -ne 0 ]]; then
     _assert_pass "ChoNetwork with internet ingress and no auth is rejected"
   else

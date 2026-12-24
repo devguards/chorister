@@ -24,6 +24,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -100,6 +101,15 @@ var _ = Describe("Changes by others", func() {
 			Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://i.example.com/k", Issuer: "https://i.example.com"}},
 				Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/open", Auth: "none"}, {Path: "/closed"}}}}}
 		Expect(k8sClient.Create(ctx, network)).To(Succeed())
+		// It belongs in production because of this promotion.
+		content, err := promotionContent{{"ChoNetwork", network}}.summary()
+		Expect(err).NotTo(HaveOccurred())
+		pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: app + "-out", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: app, Domain: "pay", Sandbox: "al", RequestedBy: "a@example.com"}}
+		Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+		pr.Status.Content = content
+		setCondition(&pr.Status.Conditions, metav1.Condition{Type: choristerv1alpha1.PromotionCopied, Status: metav1.ConditionTrue, Reason: "Test"})
+		Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
 		return network
 	}
 	reconcileOnce := func(obj client.Object) error {
@@ -139,6 +149,8 @@ var _ = Describe("Changes by others", func() {
 				out = append(out, e.Domain+": "+e.Details["changed"])
 			case actionForeignFound, actionForeignGone:
 				out = append(out, e.Domain+": "+e.Action+" "+e.Details["policy"])
+			case onlyPromoted.found, onlyPromoted.gone:
+				out = append(out, e.Domain+": "+e.Action+" "+e.Details["component"])
 			case "AdmissionRulesMissing", "AdmissionRulesRestored":
 				out = append(out, e.Action+" "+e.Details["problems"])
 			}
@@ -392,6 +404,8 @@ var _ = Describe("Changes by others", func() {
 		DeferCleanup(func() { // The API server applies the rules a little longer, and the other tests aren't exempt.
 			policy := deny(app.Name + "-pay")
 			Eventually(func() error { return k8sClient.Update(ctx, policy, client.DryRunAll) }, "20s").Should(Succeed())
+			namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-late", Labels: map[string]string{labelApplication: app.Name}}}
+			Eventually(func() error { return k8sClient.Create(ctx, namespace, client.DryRunAll) }, "20s").Should(Succeed())
 			time.Sleep(time.Second)
 		})
 		for _, rule := range rules {
@@ -426,5 +440,25 @@ var _ = Describe("Changes by others", func() {
 		Expect(k8sClient.Update(ctx, audit)).To(Succeed())
 		check(metav1.ConditionTrue, "refuses changes", "AdmissionRulesRestored ")
 		Expect(strings.Join(cluster.Status.Audited.Facts, " ")).NotTo(ContainSubstring(admissionFact))
+	})
+
+	It("show when they put a component into production", func() {
+		app := newApp()
+		settle(app)
+		Expect(said()).To(BeEmpty())
+		only := func() metav1.ConditionStatus {
+			return meta.FindStatusCondition(app.Status.Conditions, "OnlyPromoted").Status
+		}
+		Expect(only()).To(Equal(metav1.ConditionTrue))
+		compute := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: app.Name + "-auth", Name: "api"},
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "auth", Image: "evil:1"}}
+		Expect(k8sClient.Create(ctx, compute)).To(Succeed())
+		settle(app)
+		Expect(only()).To(Equal(metav1.ConditionFalse))
+		Expect(said()).To(Equal([]string{"auth: UnpromotedComponentFound ChoCompute " + app.Name + "-auth/api"}))
+		Expect(k8sClient.Delete(ctx, compute)).To(Succeed())
+		settle(app)
+		Expect(only()).To(Equal(metav1.ConditionTrue))
+		Expect(said()).To(Equal([]string{"auth: UnpromotedComponentGone ChoCompute " + app.Name + "-auth/api"}))
 	})
 })

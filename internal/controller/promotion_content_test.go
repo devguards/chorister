@@ -156,6 +156,53 @@ var _ = Describe("What was approved is what runs", func() {
 			"PromotionApproved", "PromotionExecuting", "PromotionCompleted"}))
 	})
 
+	It("removes from production what the approvers saw it would remove, and nothing else", func() {
+		put := func(obj client.Object, name string) client.Object {
+			obj.SetName(name)
+			obj.SetNamespace(app.Name + "-api")
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			return obj
+		}
+		there := func(obj client.Object) bool {
+			err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)
+			Expect(client.IgnoreNotFound(err)).To(Succeed())
+			return err == nil
+		}
+		spec := choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "api", Image: "old:1"}
+		old := put(&choristerv1alpha1.ChoCompute{Spec: spec}, "old")
+		way := put(&choristerv1alpha1.ChoNetwork{Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api"}}, "way")
+		queue := put(&choristerv1alpha1.ChoQueue{Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats", Size: "small"}}, "events")
+		settle()
+		Expect(pr.Status.Content.Removes).To(HaveLen(2))
+		later := put(&choristerv1alpha1.ChoCompute{Spec: spec}, "later")
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+		Expect(log.GetEvents()[0].Details).To(HaveKeyWithValue("removes", "ChoCompute/old old:1, ChoNetwork/way"))
+		Expect(there(old)).To(BeFalse())
+		Expect(there(way)).To(BeFalse())
+		Expect(there(queue)).To(BeTrue(), "it holds data, so it is archived")
+		Expect(there(later)).To(BeTrue(), "nobody approved its removal")
+
+		By("naming what no promotion put there like this")
+		names := func() []string {
+			found, err := unpromoted(ctx, k8sClient, app, []string{app.Name + "-api"})
+			Expect(err).NotTo(HaveOccurred())
+			names := make([]string, 0, len(found))
+			for _, o := range found {
+				names = append(names, ruleName(ruleKey(o)))
+			}
+			return names
+		}
+		Expect(names()).To(ConsistOf("ChoCompute " + app.Name + "-api/later"))
+		web := &choristerv1alpha1.ChoCompute{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: app.Name + "-api", Name: "web"}, web)).To(Succeed())
+		web.Spec.Image = "evil:1"
+		Expect(k8sClient.Update(ctx, web)).To(Succeed())
+		Expect(names()).To(ConsistOf("ChoCompute "+app.Name+"-api/later", "ChoCompute "+app.Name+"-api/web"))
+	})
+
 	It("isn't completed before the resources run, and says after a time that they don't", func() {
 		r.Client = k8sClient
 		settle()

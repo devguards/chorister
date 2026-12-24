@@ -86,6 +86,8 @@ type ruleKeeper struct {
 	managedBy string
 	// domainOf tells for which domain a namespace is.
 	domainOf func(namespace string) string
+	// unpromoted, if set, finds the components in the namespaces that no promotion put there.
+	unpromoted func(ctx context.Context) ([]*unstructured.Unstructured, error)
 }
 
 // ruleChange is what somebody else did to one rule.
@@ -197,6 +199,14 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 		var foreignErr error
 		found, where, posing, foreignErr = k.foreign(ctx, wanted, namespaces)
 		k.setIsolatedCondition(found, foreignErr)
+		if k.unpromoted != nil {
+			components, componentsErr := k.unpromoted(ctx)
+			k.setForeignCondition(onlyPromoted, components, componentsErr)
+			for _, o := range components {
+				found[ruleKey(o)], where[ruleKey(o)] = o, []string{o.GetNamespace()}
+			}
+			foreignErr = goerrors.Join(foreignErr, componentsErr)
+		}
 		if foreignErr != nil {
 			err, found = goerrors.Join(err, foreignErr), nil
 		}
@@ -461,6 +471,48 @@ func (k *ruleKeeper) changeEvents(changes []ruleChange) []audit.Event {
 	return events
 }
 
+// foreignKind says how the audit log and a condition tell of one kind of things that
+// chorister didn't make.
+type foreignKind struct {
+	detail, found, gone          string
+	condition, reason, ok, wrong string
+}
+
+var (
+	foreignPolicies = foreignKind{detail: "policy", found: actionForeignFound, gone: actionForeignGone}
+	onlyPromoted    = foreignKind{
+		detail: "component", found: "UnpromotedComponentFound", gone: "UnpromotedComponentGone",
+		condition: "OnlyPromoted", reason: "NotPromoted",
+		ok: "Every component in production is as a promotion put it there",
+		wrong: "No promotion on record put these components into production like this. The next one replaces or removes them, " +
+			"or archives them if they hold data: ",
+	}
+)
+
+func foreignOf(key string) foreignKind {
+	if strings.HasPrefix(key, "Cho") {
+		return onlyPromoted
+	}
+	return foreignPolicies
+}
+
+// setForeignCondition names what chorister didn't make.
+func (k *ruleKeeper) setForeignCondition(what foreignKind, found []*unstructured.Unstructured, err error) {
+	condition := metav1.Condition{Type: what.condition, Status: metav1.ConditionTrue, Reason: what.condition, Message: what.ok, ObservedGeneration: k.obj.GetGeneration()}
+	switch {
+	case err != nil:
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, "NotChecked", stableText(err)
+	case len(found) > 0:
+		names := make([]string, 0, len(found))
+		for _, o := range found {
+			names = append(names, ruleName(ruleKey(o)))
+		}
+		slices.Sort(names)
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, what.reason, what.wrong+joinMessages(names)
+	}
+	setCondition(auditSubjectOf(k.obj).conditions, condition)
+}
+
 // foreignEvents returns an event for each policy of others that is new, was changed or
 // is gone since the last time, and remembers what is there now.
 func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found map[string]*unstructured.Unstructured, where map[string][]string) []audit.Event {
@@ -471,15 +523,17 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 		if rules.Foreign[key] == now[key] {
 			continue
 		}
-		details := map[string]string{"policy": ruleName(key), "appliesTo": strings.Join(where[key], ", "), "found": foundSpec(found[key])}
+		what := foreignOf(key)
+		details := map[string]string{what.detail: ruleName(key), "appliesTo": strings.Join(where[key], ", "), "found": foundSpec(found[key])}
 		if rules.Foreign[key] != "" {
 			details["changed"] = strconv.FormatBool(true)
 		}
-		events = append(events, k.newEvent(actionForeignFound, found[key].GetNamespace(), details, key))
+		events = append(events, k.newEvent(what.found, found[key].GetNamespace(), details, key))
 	}
 	for _, key := range slices.Sorted(maps.Keys(rules.Foreign)) {
 		if found[key] == nil {
-			events = append(events, k.newEvent(actionForeignGone, strings.Split(key, "/")[1], map[string]string{"policy": ruleName(key)}, key))
+			what := foreignOf(key)
+			events = append(events, k.newEvent(what.gone, strings.Split(key, "/")[1], map[string]string{what.detail: ruleName(key)}, key))
 		}
 	}
 	rules.Foreign = now
