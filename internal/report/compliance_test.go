@@ -354,6 +354,22 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 	label := func(rb *rbacv1.RoleBinding, name, value string) *rbacv1.RoleBinding {
 		return changed(rb, func(rb *rbacv1.RoleBinding) { rb.Labels["chorister.dev/membership-"+name] = value })
 	}
+	// everywhere gives somebody a role in the whole cluster.
+	everywhere := func(kind, name string, role *rbacv1.ClusterRole, more ...client.Object) []client.Object {
+		s := rbacv1.Subject{Kind: kind, Name: name}
+		if kind == rbacv1.ServiceAccountKind {
+			s.Namespace = "ops"
+		}
+		return append(more, role, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "all-" + role.Name}, Subjects: []rbacv1.Subject{s},
+			RoleRef: rbacv1.RoleRef{Kind: "ClusterRole", Name: role.Name}})
+	}
+	can := func(name, group, resource, verb string) *rbacv1.ClusterRole {
+		return &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{group}, Resources: []string{resource}, Verbs: []string{verb}}}}
+	}
+	reader, master := can("reader", "", "pods/log", "get"), can("master", "*", "*", "*")
+	const farAway = "2999-01-01"
+	end, _ := time.Parse(time.DateOnly, farAway)
+	never := metav1.NewTime(end)
 	deprovisioned, elsewhere, refused := member(&nextYear), member(&nextYear), member(&nextYear)
 	refused.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: "NamespaceRefused"}}
 	deprovisioned.Status.Phase = "Deprovisioned"
@@ -468,6 +484,19 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		{"expired with access to a sandbox", "restricted-access-expires", []client.Object{member(&lastYear), binding("membership-m1", "sandbox", "alice@co.com", "m1")}, CheckFail, "sandbox/membership-m1"},
 		{"expired with access given by hand", "restricted-access-expires", []client.Object{member(&lastYear), binding("mine", "myproduct-payments", "alice@co.com", "")}, CheckFail, "myproduct-payments/mine"},
 		{"expired and renewed", "restricted-access-expires", []client.Object{member(&lastYear), renewed, binding("membership-m2-prod", "myproduct-payments", "alice@co.com", "m2")}, CheckPass, "0 of 2"},
+		{"membership that ends when nobody is left", "restricted-access-expires", []client.Object{member(&never)}, CheckFail, "ends more than a year from now: alice@co.com as viewer on " + farAway},
+		{"everybody with a login", "restricted-access-expires", []client.Object{bySubject(rbacv1.GroupKind, "", "system:authenticated")}, CheckFail, "everybody in system:authenticated through RoleBinding myproduct-payments/ops"},
+		{"everybody without a login", "restricted-access-expires", []client.Object{bySubject(rbacv1.GroupKind, "", "system:unauthenticated")}, CheckFail, "everybody in system:unauthenticated"},
+		{"every account", "restricted-access-expires", []client.Object{bySubject(rbacv1.GroupKind, "", "system:serviceaccounts")}, CheckFail, "everybody in system:serviceaccounts"},
+		{"a person in the whole cluster", "restricted-access-expires", everywhere(rbacv1.UserKind, "eve", reader), CheckFail, "access to every domain without an end: eve through ClusterRoleBinding all-reader (reader)"},
+		{"a member in the whole cluster", "restricted-access-expires", everywhere(rbacv1.UserKind, "alice@co.com", reader, member(&nextYear)), CheckFail, "alice@co.com through ClusterRoleBinding"},
+		{"everybody in the whole cluster", "restricted-access-expires", everywhere(rbacv1.GroupKind, "system:authenticated", reader), CheckFail, "everybody in system:authenticated through ClusterRoleBinding"},
+		{"everybody is administrator", "restricted-access-expires", everywhere(rbacv1.GroupKind, "system:authenticated", master), CheckFail, "everybody in system:authenticated through ClusterRoleBinding"},
+		{"a person who only sees nodes", "restricted-access-expires", everywhere(rbacv1.UserKind, "eve", can("nodes", "", "nodes/status", "get"), member(&nextYear)), CheckPass, "0 of 1"},
+		{"an administrator", "restricted-access-expires", everywhere(rbacv1.UserKind, "root", master, everywhere(rbacv1.UserKind, "root", reader)...), CheckPass,
+			"Administrators, whose access has no end and doesn't count here: user root through ClusterRoleBinding all-master (master), user root through ClusterRoleBinding all-reader (reader)"},
+		{"a group in the whole cluster", "restricted-access-expires", everywhere(rbacv1.GroupKind, "sre", reader), CheckPass, "doesn't judge: group sre through ClusterRoleBinding all-reader (reader)"},
+		{"an operator", "restricted-access-expires", everywhere(rbacv1.ServiceAccountKind, "operator", reader, member(&nextYear)), CheckPass, "0 of 1"},
 		{"membership never expires", "restricted-access-expires", []client.Object{member(nil)}, CheckFail, "alice@co.com as viewer"},
 	}
 	for _, tt := range tests {
@@ -851,6 +880,28 @@ func TestComplianceReport_WhoGetsRoundTheRules(t *testing.T) {
 		}})
 	if got := findCheck(t, c, testReportApp("myproduct", "essential", nil), "only-admins-bypass-rules"); got.Status != CheckUnknown {
 		t.Errorf("not readable: got %s %q", got.Status, got.Evidence)
+	}
+}
+
+// Every cluster has these, so naming them each time would hide the ones that matter.
+func TestComplianceReport_AccessThatGoesWithoutSaying(t *testing.T) {
+	never := metav1.NewTime(time.Now().AddDate(1000, 0, 0))
+	objects := make([]client.Object, 0, 7)
+	for name, s := range map[string]rbacv1.Subject{
+		"system:kube-scheduler": {Kind: rbacv1.UserKind, Name: "system:kube-scheduler"},
+		"operator":              {Kind: rbacv1.ServiceAccountKind, Namespace: "ops", Name: "operator"},
+		"operator-2":            {Kind: rbacv1.UserKind, Name: "system:serviceaccount:ops:operator"},
+	} {
+		objects = append(objects, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"}}}},
+			&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name}, RoleRef: rbacv1.RoleRef{Kind: "ClusterRole", Name: name}, Subjects: []rbacv1.Subject{s}})
+	}
+	if got := complianceCheck(t, testCluster(objects...).Build(), "restricted-access-expires"); got.Status != CheckPass || strings.Contains(got.Evidence, "ClusterRoleBinding ") {
+		t.Errorf("got %s %q", got.Status, got.Evidence)
+	}
+	objects = append(objects, &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: "m", Namespace: query.ControlPlaneNamespace},
+		Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "myproduct", Domain: "payments", Identity: "eve", Role: "viewer", ExpiresAt: &never}})
+	if got := complianceCheck(t, testCluster(objects...).Build(), "restricted-access-expires"); got.Status != CheckFail || strings.Contains(got.Evidence, labelPassed) {
+		t.Errorf("a domain with a failure is also ok: %q", got.Evidence)
 	}
 }
 

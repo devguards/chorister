@@ -443,8 +443,10 @@ Status fields only claim what the controller verified:
 - The compliance report reads the cluster: Pod Security level and
   network policies of every domain namespace, every volume and the StorageClass
   it was made from, the memberships of restricted domains and every person with a
-  RoleBinding there that no current membership gives them, and the condition
-  `AuditReady`. Groups and service accounts with access are named, not judged.
+  RoleBinding there that no current membership gives them, every person with a
+  ClusterRoleBinding that reaches into the domains, and the condition `AuditReady`. An end more
+  than a year away doesn't count as one. Groups that everybody is in fail; other groups, service
+  accounts with access and administrators are named, not judged.
   The evidence says what was looked at. What can't be checked (kube-bench
   results, loaded Tetragon policies, a StorageClass that doesn't mention
   encryption, a volume made by hand, a network rule for an address range or for namespaces chosen by labels

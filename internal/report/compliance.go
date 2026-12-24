@@ -859,6 +859,10 @@ func checkRuntimeMonitoring(cluster *choristerv1alpha1.ChoCluster, clusterErr er
 	return check
 }
 
+// maxAccessTime is how far away the end of an access may be. A year that was counted from
+// the start of a day, or a leap year, is still a year.
+const maxAccessTime = 367 * 24 * time.Hour
+
 // checkTimeLimitedAccess reads the memberships of every restricted domain, and
 // who has access without one.
 func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
@@ -868,10 +872,12 @@ func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choriste
 	}
 	var f findings
 	var unjudged []string
+	latest, restricted := time.Now().Add(maxAccessTime), false
 	for _, d := range app.Spec.Domains {
 		if d.Sensitivity != sensitivityRestricted {
 			continue
 		}
+		restricted = true
 		members, err := q.ListMemberships(ctx, query.MemberFilter{App: app.Name, Domain: d.Name, IncludeExpired: true})
 		if err != nil {
 			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", d.Name, err))
@@ -879,7 +885,7 @@ func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choriste
 		}
 		// Those in another namespace are for another application of the same name.
 		members = slices.DeleteFunc(members, func(m query.MemberInfo) bool { return m.Namespace != app.Namespace })
-		var open []string
+		var open, far []string
 		expired := 0
 		live := map[string]query.MemberInfo{}
 		for _, m := range members {
@@ -892,6 +898,8 @@ func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choriste
 			}
 			if m.ExpiresAt == nil {
 				open = append(open, fmt.Sprintf("%s as %s", m.Identity, m.Role))
+			} else if m.ExpiresAt.After(latest) {
+				far = append(far, fmt.Sprintf("%s as %s on %s", m.Identity, m.Role, m.ExpiresAt.UTC().Format(time.DateOnly)))
 			}
 		}
 		// Without a namespace nobody has access in it. One of somebody else says nothing.
@@ -907,15 +915,32 @@ func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choriste
 		if len(open) > 0 {
 			f.failed = append(f.failed, fmt.Sprintf("%s (no expiry: %s)", d.Name, strings.Join(open, ", ")))
 		}
+		if len(far) > 0 {
+			f.failed = append(f.failed, fmt.Sprintf("%s (ends more than a year from now: %s)", d.Name, strings.Join(far, ", ")))
+		}
 		if len(people) > 0 {
 			f.failed = append(f.failed, fmt.Sprintf("%s (access that no current membership gives: %s)", d.Name, strings.Join(people, ", ")))
 		}
-		if err == nil && len(open) == 0 && len(people) == 0 {
+		if err == nil && len(open) == 0 && len(far) == 0 && len(people) == 0 {
 			f.passed = append(f.passed, fmt.Sprintf("%s (memberships without expiry: 0 of %d, expired: %d)", d.Name, len(members), expired))
 		}
 	}
-	looked := "Read the memberships of each restricted domain, the RoleBindings in its namespace in this cluster, and those made for its " +
-		"memberships elsewhere; other access to sandboxes, and access through ClusterRoleBindings, was not looked at"
+	looked := "Read the memberships of each restricted domain, the RoleBindings in its namespace in this cluster, those made for its " +
+		"memberships elsewhere, and the ClusterRoleBindings of people and groups; other access to sandboxes, and which service accounts have rights " +
+		"in the whole cluster, was not looked at"
+	if restricted {
+		people, administrators, others, err := clusterWideAccess(ctx, q.Client())
+		if err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("who has access in the whole cluster (%v)", err))
+		}
+		if len(people) > 0 {
+			f.failed = append(f.failed, "access to every domain without an end: "+strings.Join(people, ", "))
+		}
+		unjudged = append(unjudged, others...)
+		if len(administrators) > 0 {
+			looked += ". Administrators, whose access has no end and doesn't count here: " + strings.Join(administrators, ", ")
+		}
+	}
 	if len(unjudged) > 0 {
 		looked += ". Groups and service accounts that have access, which this check doesn't judge: " + strings.Join(unjudged, ", ")
 	}
@@ -954,6 +979,8 @@ func unexplainedAccess(ctx context.Context, c client.Client, app *choristerv1alp
 		for _, s := range rb.Subjects {
 			through := fmt.Sprintf("%s through RoleBinding %s/%s (%s)", s.Name, rb.Namespace, rb.Name, rb.RoleRef.Name)
 			switch {
+			case slices.Contains(everybody, s.Name):
+				people = append(people, "everybody in "+through)
 			case s.Kind == rbacv1.UserKind && !strings.HasPrefix(s.Name, "system:"):
 				if !current || s.Name != member.Identity {
 					people = append(people, through)
@@ -967,6 +994,66 @@ func unexplainedAccess(ctx context.Context, c client.Client, app *choristerv1alp
 		}
 	}
 	return people, others, nil
+}
+
+// notInDomains are the resources that no namespace of a domain has, because they have no
+// namespace or are next to the application. Any other counts as one that domains have.
+var notInDomains = []string{
+	"namespaces", "nodes", "persistentvolumes", "componentstatuses", "storageclasses", "csidrivers", "csinodes", "volumeattachments", "volumeattributesclasses",
+	"clusterroles", "clusterrolebindings", "selfsubjectreviews", "selfsubjectaccessreviews", "selfsubjectrulesreviews", "subjectaccessreviews", "tokenreviews",
+	"customresourcedefinitions", "apiservices", "certificatesigningrequests", "signers", "priorityclasses", "runtimeclasses", "ingressclasses", "gatewayclasses",
+	"validatingadmissionpolicies", "validatingadmissionpolicybindings", "validatingwebhookconfigurations", "mutatingwebhookconfigurations",
+	"flowschemas", "prioritylevelconfigurations", "ciliumnodes", "ciliumidentities", "ciliumclusterwidenetworkpolicies",
+	"choclusters", "choapplications", "chodomainmemberships", "chopromotionrequests", "chosandboxes", "chovulnerabilityreports",
+}
+
+// clusterWideAccess returns the people with rights to what is in the domains through a
+// ClusterRoleBinding, which gives them in every namespace and never ends. Those who are
+// administrators, and the groups, are returned apart.
+func clusterWideAccess(ctx context.Context, c client.Client) (people, administrators, others []string, err error) {
+	roles, bindings := &rbacv1.ClusterRoleList{}, &rbacv1.ClusterRoleBindingList{}
+	if err := cmp.Or(c.List(ctx, roles), c.List(ctx, bindings)); err != nil {
+		return nil, nil, nil, err
+	}
+	reaches, administers := map[string]bool{}, map[string]bool{}
+	for _, role := range roles.Items {
+		reaches[role.Name] = slices.ContainsFunc(role.Rules, func(rule rbacv1.PolicyRule) bool {
+			return slices.ContainsFunc(rule.Resources, func(resource string) bool {
+				kind, _, _ := strings.Cut(resource, "/")
+				return !slices.Contains(notInDomains, kind)
+			})
+		})
+		administers[role.Name] = slices.Contains(waysOf(role.Rules, wholeCluster), switchOff)
+	}
+	isAdministrator := map[string]bool{}
+	for _, b := range bindings.Items {
+		for _, s := range b.Subjects {
+			if administers[b.RoleRef.Name] {
+				isAdministrator[s.Kind+" "+s.Name] = true
+			}
+		}
+	}
+	for i := range bindings.Items {
+		b := &bindings.Items[i]
+		if !reaches[b.RoleRef.Name] {
+			continue
+		}
+		for _, s := range b.Subjects {
+			through := fmt.Sprintf("%s through ClusterRoleBinding %s (%s)", s.Name, b.Name, b.RoleRef.Name)
+			switch {
+			case slices.Contains(everybody, s.Name):
+				people = append(people, "everybody in "+through)
+			case s.Kind == rbacv1.ServiceAccountKind, strings.HasPrefix(s.Name, "system:serviceaccount:"), madeByKubernetes(b, s):
+			case isAdministrator[s.Kind+" "+s.Name]:
+				administrators = append(administrators, strings.ToLower(s.Kind)+" "+through)
+			case s.Kind == rbacv1.UserKind && !strings.HasPrefix(s.Name, "system:"):
+				people = append(people, through)
+			default:
+				others = append(others, strings.ToLower(s.Kind)+" "+through)
+			}
+		}
+	}
+	return people, administrators, others, nil
 }
 
 // ComplianceCheckTableReport produces a table from compliance check results.
