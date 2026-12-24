@@ -221,13 +221,24 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(cluster.Status.OperatorStatus).To(BeEmpty())
 			Expect(cluster.Status.ObservabilityReady).To(BeFalse(), "it must say that Loki isn't running")
 			Expect(meta.FindStatusCondition(cluster.Status.Conditions, "AuditReady").Reason).To(Equal("AuditWriteFailed"))
+			reconciler.AuditLogger = audit.NewNoopLogger()
+			_, err = reconciler.Reconcile(ctx, request)
+			Expect(err).NotTo(HaveOccurred())
+			reconciler.AuditLogger = audit.NewFailingLogger(fmt.Errorf("loki unavailable"))
+			image := func(name string) string {
+				d := &appsv1.Deployment{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: "audit-repair-mon"}, d)).To(Succeed())
+				return d.Spec.Template.Spec.Containers[0].Image
+			}
+			grafana := image("grafana")
+			Expect(k8sClient.Get(ctx, request.NamespacedName, cluster)).To(Succeed())
 			cluster.Spec.Observability.Versions.Loki = "3.0.1"
+			cluster.Spec.Observability.Versions.Grafana = "0.0.1"
 			Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
 			_, err = reconciler.Reconcile(ctx, request)
 			Expect(err).To(MatchError(ContainSubstring("audit write failed")))
-			loki := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loki", Namespace: "audit-repair-mon"}, loki)).To(Succeed())
-			Expect(loki.Spec.Template.Spec.Containers[0].Image).To(Equal("grafana/loki:3.0.1"))
+			Expect(image("loki")).To(Equal("grafana/loki:3.0.1"))
+			Expect(image("grafana")).To(Equal(grafana), "the others are not needed for the log, so they wait for it")
 		})
 
 		It("should run Loki on a volume, also where Pod Security is restricted", func() {
@@ -245,7 +256,7 @@ var _ = Describe("ChoCluster Controller", func() {
 			cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "loki-restricted-cluster"}}
 			cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{MonitoringNamespace: namespace}
 			reconciler := &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
-			Expect(reconciler.reconcileObservability(ctx, cluster)).To(Succeed())
+			Expect(reconciler.reconcileObservability(ctx, cluster, false)).To(Succeed())
 
 			loki := &appsv1.Deployment{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loki", Namespace: namespace}, loki)).To(Succeed())

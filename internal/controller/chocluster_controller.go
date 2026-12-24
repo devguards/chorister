@@ -129,13 +129,14 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	// Nothing is acted on before it is on record, with one exception: this
 	// controller is what deploys and repairs Loki, so that has to go on without an
-	// audit log.
+	// audit log. It follows a spec that isn't on record, because what breaks Loki can be in
+	// the one that is, such as a version that doesn't exist.
 	if err := record(); err != nil {
 		// Read again: the failure is already reported in the stored status.
 		if getErr := r.Get(ctx, req.NamespacedName, cluster); getErr != nil {
 			return ctrl.Result{}, fmt.Errorf("%w; Loki could not be repaired either: %w", err, getErr)
 		}
-		if obsErr := r.reconcileObservability(ctx, cluster); obsErr != nil {
+		if obsErr := r.reconcileObservability(ctx, cluster, true); obsErr != nil {
 			err = fmt.Errorf("%w; Loki could not be repaired either: %w", err, obsErr)
 		}
 		if statusErr := r.Status().Update(ctx, cluster); statusErr != nil {
@@ -186,7 +187,7 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	// Phase 11.1: Reconcile observability stack
-	if err := r.reconcileObservability(ctx, cluster); err != nil {
+	if err := r.reconcileObservability(ctx, cluster, false); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -576,7 +577,9 @@ func defaultVersions() resolvedVersions {
 	}
 }
 
-func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
+// reconcileObservability deploys the monitoring stack, or with onlyLoki what the audit log
+// needs of it. Then it still looks whether the rest runs.
+func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, onlyLoki bool) error {
 	monNs := audit.MonitoringNamespace(cluster)
 	if monNs == "" { // switched off
 		cluster.Status.ObservabilityReady = false
@@ -669,11 +672,13 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 
 	allAvailable := true
 	for _, comp := range components {
-		if err := r.ensureComponentDeployment(ctx, monNs, comp); err != nil {
-			return err
-		}
-		if err := r.ensureComponentService(ctx, monNs, comp.name, comp.port); err != nil {
-			return err
+		if !onlyLoki || comp.name == "loki" {
+			if err := r.ensureComponentDeployment(ctx, monNs, comp); err != nil {
+				return err
+			}
+			if err := r.ensureComponentService(ctx, monNs, comp.name, comp.port); err != nil {
+				return err
+			}
 		}
 
 		d := &appsv1.Deployment{}

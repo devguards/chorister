@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"context"
+	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -27,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 )
 
 // nolint:unused
@@ -48,9 +50,46 @@ func (v *ChoClusterCustomValidator) ValidateCreate(_ context.Context, obj *chori
 	return nil, validateChoCluster(obj)
 }
 
-func (v *ChoClusterCustomValidator) ValidateUpdate(_ context.Context, _, newObj *choristerv1alpha1.ChoCluster) (admission.Warnings, error) {
+func (v *ChoClusterCustomValidator) ValidateUpdate(_ context.Context, oldObj, newObj *choristerv1alpha1.ChoCluster) (admission.Warnings, error) {
 	choclusterlog.Info("Validation for ChoCluster upon update", "name", newObj.GetName())
+	if err := validateLogStays(oldObj, newObj); err != nil {
+		return nil, err
+	}
 	return nil, validateChoCluster(newObj)
+}
+
+// validateLogStays refuses to run Loki where it wouldn't find the audit log. Loki doesn't move
+// its data: the next events, also the one about this change, would go to an empty log, and
+// nothing in the old one would say why it ends.
+func validateLogStays(old, cluster *choristerv1alpha1.ChoCluster) error {
+	if old.Status.Audited == nil {
+		return nil // nothing is on record yet
+	}
+	const why = "the audit log is there and doesn't move along. To start another one, delete this ChoCluster, which the old one records, and create it anew"
+	var allErrs field.ErrorList
+	if before, after := monitoringNamespace(old), monitoringNamespace(cluster); before != after {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "observability", "monitoringNamespace"),
+			fmt.Sprintf("can't change from %s to %s: %s", before, after, why)))
+	}
+	// One that comes later is fine: a Loki that began on its disk stays there.
+	if cp := old.Spec.CloudProvider; cp != nil && cp.Provider != "azure" && (cluster.Spec.CloudProvider == nil || cluster.Spec.CloudProvider.Provider != cp.Provider) {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "cloudProvider", "provider"),
+			fmt.Sprintf("can't change from %s: Loki may keep its data in a bucket there, %s", cp.Provider, why)))
+	}
+	if len(allErrs) == 0 {
+		return nil
+	}
+	return apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: "ChoCluster"}, cluster.Name, allErrs)
+}
+
+// monitoringNamespace returns where the monitoring stack of a cluster is, also if it is
+// switched off.
+func monitoringNamespace(cluster *choristerv1alpha1.ChoCluster) string {
+	cluster = cluster.DeepCopy()
+	if cluster.Spec.Observability != nil {
+		cluster.Spec.Observability.Enabled = nil
+	}
+	return audit.MonitoringNamespace(cluster)
 }
 
 func (v *ChoClusterCustomValidator) ValidateDelete(_ context.Context, obj *choristerv1alpha1.ChoCluster) (admission.Warnings, error) {

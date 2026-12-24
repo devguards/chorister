@@ -282,6 +282,8 @@ With a bucket Loki still uses the claim, because events stay on the disk for up 
 
 A Loki that began on its disk stays there when a `cloudProvider` is added later. Loki doesn't move its data, so the audit log would seem empty. To switch anyway, delete ConfigMap `loki-config`, which also forgets the period above.
 
+For the same reason `monitoringNamespace` can't change, nor a `cloudProvider` that is `aws` or `gcp`. To start with an empty log elsewhere, delete the ChoCluster, which is the last event in the old log, and create it anew.
+
 ### Detecting changes
 
 Every event has a number, a hash over its content and the hash of the event before it. The cluster keeps the number and hash of the last one in ConfigMap `cho-system/chorister-audit-head`. `chorister admin audit verify` reads the log back and fails if an event was changed, removed, swapped or added by hand. An event also counts as added by hand if the cluster doesn't know its number yet, if it carries the ID of another cluster, or if it has no hash although it is newer than the chain. Give each cluster a Loki of its own, since events of a second one fail the check.

@@ -79,7 +79,7 @@ type lokiSettings struct {
 func reconcileLoki(t *testing.T, r *ChoClusterReconciler, cluster *choristerv1alpha1.ChoCluster) (lokiSettings, string) {
 	t.Helper()
 	ctx := context.Background()
-	if err := r.reconcileObservability(ctx, cluster); err != nil {
+	if err := r.reconcileObservability(ctx, cluster, false); err != nil {
 		t.Fatal(err)
 	}
 	cm := &corev1.ConfigMap{}
@@ -159,7 +159,7 @@ func TestLokiRefusesRetentionItCannotStartWith(t *testing.T) {
 	for _, logs := range []string{"two weeks", "0", "12h", "-3d"} {
 		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}
 		cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{Retention: &choristerv1alpha1.RetentionSpec{Logs: logs}}
-		if err := newLokiReconciler(t).reconcileObservability(context.Background(), cluster); err == nil {
+		if err := newLokiReconciler(t).reconcileObservability(context.Background(), cluster, false); err == nil {
 			t.Errorf("retention.logs %q was accepted", logs)
 		}
 	}

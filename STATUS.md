@@ -295,7 +295,8 @@ means:
   is down shows as two events, and nothing gets lost if the controller stops in
   between. If the write fails, the change waits and `Ready` is False. Three
   things don't wait: people's access is taken away, network paths nobody
-  declares any more are closed, and Loki itself is deployed and repaired. A promotion
+  declares any more are closed, and Loki itself is deployed and repaired, also with a changed spec, as
+  that may be the repair (the rest of the monitoring stack waits). A promotion
   request that is deleted before the controller has seen it leaves none either.
   A ChoDatabase, ChoCompute, ChoQueue, ChoCache or ChoStorage that somebody makes, edits
   or deletes leaves no event; what a promotion copies is in the event of the promotion.
@@ -327,6 +328,8 @@ means:
   image (`go test -tags docker -run Image ./internal/controller`), not in CI.
   With a bucket, tested against a stand-in for S3 only: real credentials, GCS
   and a real cluster are untested.
+- **The log stays where it is**: `monitoringNamespace` can't change, nor a `cloudProvider` with a
+  bucket. Loki doesn't move its data, so the next events would go to an empty log.
 - **Who reaches the audit log**: only the controller and Grafana, by NetworkPolicy;
   the other parts of the monitoring stack are open to their own namespace only.
   Tried with real requests in scenario 15. Whoever controls the monitoring

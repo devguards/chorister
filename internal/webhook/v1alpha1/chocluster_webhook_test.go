@@ -136,6 +136,46 @@ var _ = Describe("ChoCluster Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("provider"))
 		})
 
+		It("Should keep Loki where the audit log is", func() {
+			cluster := func(namespace, provider string) *choristerv1alpha1.ChoCluster {
+				c := &choristerv1alpha1.ChoCluster{}
+				c.Status.Audited = &choristerv1alpha1.AuditedState{}
+				if namespace != "" {
+					c.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{MonitoringNamespace: namespace}
+				}
+				if provider != "" {
+					c.Spec.CloudProvider = &choristerv1alpha1.CloudProviderSpec{Provider: provider}
+				}
+				return c
+			}
+			off := cluster("elsewhere", "")
+			off.Spec.Observability.Enabled = new(bool)
+			for name, tc := range map[string]struct {
+				old, updated *choristerv1alpha1.ChoCluster
+				refused      string
+			}{
+				"another namespace":            {cluster("", ""), cluster("elsewhere", ""), "from cho-monitoring to elsewhere"},
+				"back to the default one":      {cluster("elsewhere", ""), cluster("", ""), "from elsewhere to cho-monitoring"},
+				"another one, switched off":    {cluster("", ""), off, "from cho-monitoring to elsewhere"},
+				"another bucket":               {cluster("", "aws"), cluster("", "gcp"), "can't change from aws"},
+				"no bucket":                    {cluster("", "gcp"), cluster("", ""), "can't change from gcp"},
+				"the default, said explicitly": {cluster("", "aws"), cluster("cho-monitoring", "aws"), ""},
+				"switched off":                 {cluster("elsewhere", ""), off, ""},
+				"a bucket later":               {cluster("", ""), cluster("", "aws"), ""},
+				"away from a disk":             {cluster("", "azure"), cluster("", "aws"), ""},
+			} {
+				_, err := validator.ValidateUpdate(ctx, tc.old, tc.updated)
+				if tc.refused == "" {
+					Expect(err).NotTo(HaveOccurred(), name)
+					continue
+				}
+				Expect(err).To(MatchError(ContainSubstring(tc.refused)), name)
+				tc.old.Status.Audited = nil
+				_, err = validator.ValidateUpdate(ctx, tc.old, tc.updated)
+				Expect(err).NotTo(HaveOccurred(), name+", before anything is on record")
+			}
+		})
+
 		It("Should allow delete", func() {
 			obj := &choristerv1alpha1.ChoCluster{}
 			_, err := validator.ValidateDelete(ctx, obj)

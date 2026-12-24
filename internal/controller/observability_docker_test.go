@@ -194,7 +194,7 @@ func deployStack(t *testing.T, spec choristerv1alpha1.ChoClusterSpec) *ChoCluste
 	t.Helper()
 	r := newLokiReconciler(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "test"}})
 	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}, Spec: spec}
-	if err := r.reconcileObservability(context.Background(), cluster); err != nil {
+	if err := r.reconcileObservability(context.Background(), cluster, false); err != nil {
 		t.Fatal(err)
 	}
 	return r
