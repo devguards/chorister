@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -380,6 +381,11 @@ func cachePersists(cache *choristerv1alpha1.ChoCache) bool {
 	return cache.Spec.Persistence != nil && cache.Spec.Persistence.Enabled
 }
 
+// cacheVolumeSize returns the size of the volume of a cache that keeps its data on one.
+func cacheVolumeSize(cache *choristerv1alpha1.ChoCache) string {
+	return cmp.Or(cache.Spec.Persistence.Size, "1Gi")
+}
+
 // cachePersistenceVolumes returns emptyDir-based volumes/mounts when persistence
 // is requested but we are using a Deployment (non-HA, persistence without PVC templates).
 func cachePersistenceVolumes(cache *choristerv1alpha1.ChoCache) ([]corev1.Volume, []corev1.VolumeMount) {
@@ -407,11 +413,6 @@ func cachePVCTemplates(cache *choristerv1alpha1.ChoCache) []corev1.PersistentVol
 		return nil
 	}
 
-	storageSize := cache.Spec.Persistence.Size
-	if storageSize == "" {
-		storageSize = "1Gi"
-	}
-
 	pvc := corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "data",
@@ -420,7 +421,7 @@ func cachePVCTemplates(cache *choristerv1alpha1.ChoCache) []corev1.PersistentVol
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 			Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{
-					corev1.ResourceStorage: resource.MustParse(storageSize),
+					corev1.ResourceStorage: resource.MustParse(cacheVolumeSize(cache)),
 				},
 			},
 		},

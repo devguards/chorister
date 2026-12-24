@@ -75,8 +75,6 @@ Nothing left here.
       it and makes its own. An application that uses the Secret can't log in.
 - [ ] **Databases refer to objects that nobody creates**: the backup storage `default-backup-storage` and the pooling
       configuration `sgpoolingconfig1`. So no backup is made, not even the final one before a deletion.
-- [ ] **The cost of a sandbox is too low.** A database, queue or cache with a `size` instead of `resources` counts as
-      nothing, so a budget doesn't stop it. The volumes of a ChoStorage and of a cache aren't counted at all.
 - [ ] **Two lists of sizes.** `sizingTemplates` of the ChoCluster is filled in with values that differ from those used,
       and changing it does nothing. Read it, or remove it.
 - [ ] **People removed from an OIDC group keep access.** The group check is never configured.

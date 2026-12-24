@@ -20,17 +20,19 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -169,30 +171,37 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	// Phase 20.3: Budget enforcement — check before creating namespace
-	if app != nil && app.Spec.Policy.Sandbox != nil && app.Spec.Policy.Sandbox.DefaultBudgetPerDomain != nil {
-		exceeded, totalCost, budget, err := r.checkDomainBudget(ctx, sandbox, app)
-		if err != nil {
-			log.Error(err, "Could not check domain budget")
-		} else if exceeded {
-			sandbox.Status.Phase = "BudgetExceeded"
-			setCondition(&sandbox.Status.Conditions, metav1.Condition{
-				Type:               "BudgetExceeded",
-				Status:             metav1.ConditionTrue,
-				Reason:             "DomainBudgetExceeded",
-				Message:            fmt.Sprintf("Domain sandbox budget exceeded: total $%.2f exceeds budget $%.2f", totalCost, budget),
-				ObservedGeneration: sandbox.Generation,
-			})
-			if err := r.Status().Update(ctx, sandbox); err != nil {
-				return ctrl.Result{}, err
-			}
-			// One that is there already can still change, and its new owner waits for the log.
-			if exists {
-				return ctrl.Result{RequeueAfter: sandboxRequeueInterval}, auditSandbox(ctx, r.Client, r.AuditLogger, sandbox, nil)
-			}
-			return ctrl.Result{RequeueAfter: sandboxRequeueInterval}, deliverAudit(ctx, r.Client, r.AuditLogger, sandbox)
-		}
+	cost, costErr := r.estimateSandboxCost(ctx, targetClient, nsName)
+	if costErr != nil {
+		log.Error(costErr, "Could not estimate the cost of the sandbox", "name", sandbox.Name)
 	}
+	sandbox.Status.EstimatedMonthlyCost = cost
+
+	// Checked before the namespace is created. If the check fails, nobody knows whether
+	// there is money left, so the sandbox stops too.
+	over, checkErr := r.checkDomainBudget(ctx, targetClient, sandbox, app)
+	if over != nil {
+		if checkErr == nil {
+			sandbox.Status.Phase = "BudgetExceeded"
+		}
+		setCondition(&sandbox.Status.Conditions, *over)
+		if !exists {
+			ready := *over
+			ready.Type, ready.Status = "Ready", metav1.ConditionFalse
+			setCondition(&sandbox.Status.Conditions, ready)
+		}
+		if err := r.Status().Update(ctx, sandbox); err != nil {
+			return ctrl.Result{}, err
+		}
+		// One that is there already can still change, and its new owner waits for the log.
+		if exists {
+			err = auditSandbox(ctx, r.Client, r.AuditLogger, sandbox, nil)
+		} else {
+			err = deliverAudit(ctx, r.Client, r.AuditLogger, sandbox)
+		}
+		return ctrl.Result{RequeueAfter: sandboxRequeueInterval}, goerrors.Join(checkErr, err)
+	}
+	meta.RemoveStatusCondition(&sandbox.Status.Conditions, conditionBudgetExceeded)
 
 	if err := auditSandbox(ctx, r.Client, r.AuditLogger, sandbox, nil); err != nil {
 		return ctrl.Result{}, err
@@ -214,16 +223,10 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		sandbox.Status.LastApplyTime = &now
 	}
 
-	// Phase 20.2: Estimate sandbox cost
-	estimatedCost := r.estimateSandboxCost(ctx, sandbox, nsName)
-	sandbox.Status.EstimatedMonthlyCost = fmt.Sprintf("%.2f", estimatedCost)
-
 	// Update status
 	sandbox.Status.Namespace = nsName
 	sandbox.Status.Cluster = targetClusterName
-	if sandbox.Status.Phase != "BudgetExceeded" && sandbox.Status.Phase != "Destroying" {
-		sandbox.Status.Phase = "Active"
-	}
+	sandbox.Status.Phase = "Active"
 	ready, err := r.readyCondition(ctx, sandbox, nsName, targetClient)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -417,146 +420,165 @@ func (r *ChoSandboxReconciler) lookupApplication(ctx context.Context, sandbox *c
 	return app
 }
 
-// estimateSandboxCost calculates the estimated monthly cost of sandbox resources
-// using cost rates from the ChoCluster.
-func (r *ChoSandboxReconciler) estimateSandboxCost(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, nsName string) float64 {
-	rates := r.lookupCostRates(ctx)
-	if rates == nil {
-		return 0
-	}
+// conditionBudgetExceeded is there while a sandbox is stopped because of the budget of its
+// domain: True if that is used up, Unknown if the cost can't be calculated.
+const conditionBudgetExceeded = "BudgetExceeded"
 
-	var totalCPUCores, totalMemoryGB, totalStorageGB float64
-
-	// Sum ChoCompute resources
-	computeList := &choristerv1alpha1.ChoComputeList{}
-	if err := r.List(ctx, computeList, client.InNamespace(nsName)); err == nil {
-		for _, c := range computeList.Items {
-			cpu, mem := extractResourceRequests(c.Spec.Resources)
-			replicas := float64(1)
-			if c.Spec.Replicas != nil {
-				replicas = float64(*c.Spec.Replicas)
-			}
-			totalCPUCores += cpu * replicas
-			totalMemoryGB += mem * replicas
-		}
+// checkDomainBudget returns nil if the sandboxes of the domain stay within its budget. If
+// not, or if it can't tell because of err, it returns the condition that says so.
+func (r *ChoSandboxReconciler) checkDomainBudget(ctx context.Context, target client.Reader, sandbox *choristerv1alpha1.ChoSandbox, app *choristerv1alpha1.ChoApplication) (over *metav1.Condition, err error) {
+	if app == nil || app.Spec.Policy.Sandbox == nil || ptr.Deref(app.Spec.Policy.Sandbox.DefaultBudgetPerDomain, 0) <= 0 {
+		return nil, nil
 	}
-
-	// Sum ChoDatabase resources
-	dbList := &choristerv1alpha1.ChoDatabaseList{}
-	if err := r.List(ctx, dbList, client.InNamespace(nsName)); err == nil {
-		for _, d := range dbList.Items {
-			cpu, mem := extractResourceRequests(d.Spec.Resources)
-			instances := 1.0
-			if d.Spec.HA {
-				instances = 2.0
-			}
-			totalCPUCores += cpu * instances
-			totalMemoryGB += mem * instances
-			totalStorageGB += extractStorageGB(d.Spec.Resources)
-		}
-	}
-
-	// Sum ChoQueue resources
-	queueList := &choristerv1alpha1.ChoQueueList{}
-	if err := r.List(ctx, queueList, client.InNamespace(nsName)); err == nil {
-		for _, q := range queueList.Items {
-			cpu, mem := extractResourceRequests(q.Spec.Resources)
-			totalCPUCores += cpu
-			totalMemoryGB += mem
-			totalStorageGB += extractStorageGB(q.Spec.Resources)
-		}
-	}
-
-	// Sum ChoCache resources
-	cacheList := &choristerv1alpha1.ChoCacheList{}
-	if err := r.List(ctx, cacheList, client.InNamespace(nsName)); err == nil {
-		for _, c := range cacheList.Items {
-			cpu, mem := extractResourceRequests(c.Spec.Resources)
-			totalCPUCores += cpu
-			totalMemoryGB += mem
-		}
-	}
-
-	// Calculate monthly cost
-	var cost float64
-	if rates.CPUPerHour != nil {
-		cost += totalCPUCores * rates.CPUPerHour.AsApproximateFloat64() * hoursPerMonth
-	}
-	if rates.MemoryPerGBHour != nil {
-		cost += totalMemoryGB * rates.MemoryPerGBHour.AsApproximateFloat64() * hoursPerMonth
-	}
-	if rates.StoragePerGBMonth != nil {
-		cost += totalStorageGB * rates.StoragePerGBMonth.AsApproximateFloat64()
-	}
-
-	return math.Round(cost*100) / 100
-}
-
-// lookupCostRates finds cost rates from the first ChoCluster in the cluster.
-func (r *ChoSandboxReconciler) lookupCostRates(ctx context.Context) *choristerv1alpha1.CostRates {
-	clusterList := &choristerv1alpha1.ChoClusterList{}
-	if err := r.List(ctx, clusterList); err != nil || len(clusterList.Items) == 0 {
-		return nil
-	}
-	cluster := &clusterList.Items[0]
-	if cluster.Spec.FinOps == nil || cluster.Spec.FinOps.Rates == nil {
-		return nil
-	}
-	return cluster.Spec.FinOps.Rates
-}
-
-// checkDomainBudget checks if creating/maintaining this sandbox would exceed
-// the domain's sandbox budget. Returns (exceeded, totalCost, budget, error).
-func (r *ChoSandboxReconciler) checkDomainBudget(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, app *choristerv1alpha1.ChoApplication) (bool, float64, float64, error) {
 	budget := float64(*app.Spec.Policy.Sandbox.DefaultBudgetPerDomain)
-	if budget <= 0 {
-		return false, 0, 0, nil
+	total, err := r.domainCost(ctx, target, sandbox)
+	if err != nil {
+		return &metav1.Condition{
+			Type:               conditionBudgetExceeded,
+			Status:             metav1.ConditionUnknown,
+			Reason:             "BudgetCheckFailed",
+			Message:            fmt.Sprintf("Could not calculate what the sandboxes of domain %s cost: %v", sandbox.Spec.Domain, err),
+			ObservedGeneration: sandbox.Generation,
+		}, err
 	}
-
-	// List all sandboxes for the same application and domain
-	sandboxList := &choristerv1alpha1.ChoSandboxList{}
-	if err := r.List(ctx, sandboxList, client.InNamespace(sandbox.Namespace)); err != nil {
-		return false, 0, budget, err
+	if total <= budget {
+		return nil, nil
 	}
-
-	var totalCost float64
-	for i := range sandboxList.Items {
-		s := &sandboxList.Items[i]
-		if s.Spec.Application == sandbox.Spec.Application && s.Spec.Domain == sandbox.Spec.Domain {
-			nsName := SandboxNamespace(s.Spec.Application, s.Spec.Domain, s.Spec.Name)
-			cost := r.estimateSandboxCost(ctx, s, nsName)
-			totalCost += cost
-		}
-	}
-
-	return totalCost > budget, totalCost, budget, nil
+	return &metav1.Condition{
+		Type:               conditionBudgetExceeded,
+		Status:             metav1.ConditionTrue,
+		Reason:             "DomainBudgetExceeded",
+		Message:            fmt.Sprintf("Domain sandbox budget exceeded: total $%.2f exceeds budget $%.2f", total, budget),
+		ObservedGeneration: sandbox.Generation,
+	}, nil
 }
 
-// extractResourceRequests extracts CPU (in cores) and memory (in GB) from resource requirements.
-func extractResourceRequests(resources *corev1.ResourceRequirements) (cpuCores, memoryGB float64) {
-	if resources == nil {
-		return 0, 0
+// domainCost is what all sandboxes of the domain of sandbox cost in a month.
+func (r *ChoSandboxReconciler) domainCost(ctx context.Context, target client.Reader, sandbox *choristerv1alpha1.ChoSandbox) (float64, error) {
+	rates, err := r.costRates(ctx)
+	if err != nil {
+		return 0, err
 	}
-	if resources.Requests != nil {
-		if cpu, ok := resources.Requests[corev1.ResourceCPU]; ok {
-			cpuCores = cpu.AsApproximateFloat64()
-		}
-		if mem, ok := resources.Requests[corev1.ResourceMemory]; ok {
-			memoryGB = mem.AsApproximateFloat64() / (1024 * 1024 * 1024)
-		}
+	sandboxes := &choristerv1alpha1.ChoSandboxList{}
+	if err := r.List(ctx, sandboxes, client.InNamespace(sandbox.Namespace)); err != nil {
+		return 0, fmt.Errorf("listing ChoSandboxes: %w", err)
 	}
-	return cpuCores, memoryGB
+	var total float64
+	for _, s := range sandboxes.Items {
+		if s.Spec.Application != sandbox.Spec.Application || s.Spec.Domain != sandbox.Spec.Domain {
+			continue
+		}
+		cost, err := monthlyCost(ctx, target, SandboxNamespace(s.Spec.Application, s.Spec.Domain, s.Spec.Name), rates)
+		if err != nil {
+			return 0, err
+		}
+		total += cost
+	}
+	return total, nil
 }
 
-// extractStorageGB extracts storage (in GB) from resource requirements.
-func extractStorageGB(resources *corev1.ResourceRequirements) float64 {
-	if resources == nil || resources.Requests == nil {
-		return 0
+// estimateSandboxCost returns what the status shows, nothing if that can't be calculated.
+func (r *ChoSandboxReconciler) estimateSandboxCost(ctx context.Context, target client.Reader, namespace string) (string, error) {
+	rates, err := r.costRates(ctx)
+	if err != nil {
+		return "", err
 	}
-	if storage, ok := resources.Requests[corev1.ResourceStorage]; ok {
-		return storage.AsApproximateFloat64() / (1024 * 1024 * 1024)
+	cost, err := monthlyCost(ctx, target, namespace, rates)
+	if err != nil {
+		return "", err
 	}
-	return 0
+	return fmt.Sprintf("%.2f", cost), nil
+}
+
+// costRates returns the rates in the ChoCluster. What has no rate costs nothing.
+func (r *ChoSandboxReconciler) costRates(ctx context.Context) (choristerv1alpha1.CostRates, error) {
+	clusters := &choristerv1alpha1.ChoClusterList{}
+	if err := r.List(ctx, clusters); err != nil {
+		return choristerv1alpha1.CostRates{}, fmt.Errorf("listing ChoClusters: %w", err)
+	}
+	if len(clusters.Items) == 0 || clusters.Items[0].Spec.FinOps == nil || clusters.Items[0].Spec.FinOps.Rates == nil {
+		return choristerv1alpha1.CostRates{}, nil
+	}
+	return *clusters.Items[0].Spec.FinOps.Rates, nil
+}
+
+// monthlyCost adds up what the components in namespace ask for, at rates.
+func monthlyCost(ctx context.Context, c client.Reader, namespace string, rates choristerv1alpha1.CostRates) (float64, error) {
+	content, err := readPromotionContent(ctx, c, namespace)
+	if err != nil {
+		return 0, err
+	}
+	const gb = 1 << 30
+	var cost float64
+	for _, r := range content {
+		one, count, err := requestedBy(r.object)
+		if err != nil {
+			return 0, fmt.Errorf("%s %s in %s: %w", r.kind, r.object.GetName(), namespace, err)
+		}
+		at := func(rate *resource.Quantity, name corev1.ResourceName) float64 {
+			quantity := one[name]
+			if rate == nil {
+				return 0
+			}
+			return rate.AsApproximateFloat64() * max(0, quantity.AsApproximateFloat64())
+		}
+		// Kubernetes refuses a size below zero, and here it mustn't make room for others.
+		cost += max(0, float64(count)) * (at(rates.CPUPerHour, corev1.ResourceCPU)*hoursPerMonth +
+			at(rates.MemoryPerGBHour, corev1.ResourceMemory)/gb*hoursPerMonth +
+			at(rates.StoragePerGBMonth, corev1.ResourceStorage)/gb)
+	}
+	return cost, nil
+}
+
+// requestedBy returns what one instance of a component asks of the cluster, with its
+// volume as storage, and how many instances there are.
+func requestedBy(obj client.Object) (one corev1.ResourceList, count int32, err error) {
+	var resources corev1.ResourceRequirements
+	var volume string
+	count = 1
+	switch o := obj.(type) {
+	case *choristerv1alpha1.ChoCompute:
+		resources = computeResources(o)
+		count = ptr.Deref(o.Spec.Replicas, 1)
+		if o.Spec.Autoscaling != nil {
+			count = max(count, o.Spec.Autoscaling.MinReplicas)
+		}
+	case *choristerv1alpha1.ChoDatabase:
+		cpu, memory := dbProfileResources(o.Spec.Size)
+		resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
+		volume = dbVolumeSize(o.Spec.Size)
+		if o.Spec.HA {
+			count = 2
+		}
+	case *choristerv1alpha1.ChoQueue:
+		if o.Spec.Type == "streaming" {
+			return nil, 0, nil // chorister can't make one yet
+		}
+		resources, volume = queueResources(o), queueVolumeSize(o)
+	case *choristerv1alpha1.ChoCache:
+		resources, count = cacheResources(o), cacheReplicas(o)
+		if cachePersists(o) {
+			volume = cacheVolumeSize(o)
+		}
+	case *choristerv1alpha1.ChoStorage:
+		if o.Spec.Size != nil && lifecycleOf(o).isVolume != nil { // the same for buckets
+			volume = o.Spec.Size.String()
+		}
+	}
+	one = corev1.ResourceList{}
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		quantity, ok := resources.Requests[name]
+		if !ok {
+			quantity = resources.Limits[name] // as Kubernetes does
+		}
+		one[name] = quantity
+	}
+	if volume != "" {
+		if one[corev1.ResourceStorage], err = resource.ParseQuantity(volume); err != nil {
+			return nil, 0, fmt.Errorf("size of the volume %q: %w", volume, err)
+		}
+	}
+	return one, count, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.

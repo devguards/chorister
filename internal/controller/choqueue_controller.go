@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -280,12 +281,7 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *ch
 		}
 	}
 
-	// Calculate PVC storage size — default 1Gi.
-	storageSize := "1Gi"
-	if queue.Spec.StorageSize != "" {
-		storageSize = queue.Spec.StorageSize
-	}
-	storageParsed := resource.MustParse(storageSize)
+	storageParsed := resource.MustParse(queueVolumeSize(queue))
 
 	volumeMounts := []corev1.VolumeMount{
 		{Name: "data", MountPath: "/data"},
@@ -549,6 +545,11 @@ func queueLabels(queue *choristerv1alpha1.ChoQueue) map[string]string {
 		labelDomain:      queue.Spec.Domain,
 		"app":            queue.Name,
 	}
+}
+
+// queueVolumeSize returns the size of the volume of a queue.
+func queueVolumeSize(queue *choristerv1alpha1.ChoQueue) string {
+	return cmp.Or(queue.Spec.StorageSize, "1Gi")
 }
 
 func queueResources(queue *choristerv1alpha1.ChoQueue) corev1.ResourceRequirements {

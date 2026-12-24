@@ -25,8 +25,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -572,5 +574,122 @@ var _ = Describe("ChoSandbox Controller", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox1), sandbox1)).To(Succeed())
 			Expect(sandbox1.DeletionTimestamp).NotTo(BeNil())
 		})
+	})
+})
+
+var _ = Describe("What a sandbox costs", func() {
+	ctx := context.Background()
+	one := resource.MustParse("1")
+	size := func(s string) *resource.Quantity { return ptr.To(resource.MustParse(s)) }
+	asks := func(cpu, memory string) corev1.ResourceList {
+		return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
+	}
+
+	DescribeTable("counts what each component asks for", func(obj client.Object, cpu, memory, storage string, instances int) {
+		got, count, err := requestedBy(obj)
+		Expect(err).NotTo(HaveOccurred())
+		for name, want := range map[corev1.ResourceName]string{corev1.ResourceCPU: cpu, corev1.ResourceMemory: memory, corev1.ResourceStorage: storage} {
+			quantity := got[name]
+			Expect(quantity.Cmp(resource.MustParse(want))).To(BeZero(), "%s: %s", name, &quantity)
+		}
+		Expect(count).To(BeEquivalentTo(instances))
+	},
+		Entry("compute", &choristerv1alpha1.ChoCompute{Spec: choristerv1alpha1.ChoComputeSpec{Replicas: ptr.To(int32(3)),
+			Resources: &corev1.ResourceRequirements{Requests: asks("500m", "1Gi")}}}, "500m", "1Gi", "0", 3),
+		Entry("compute with limits only", &choristerv1alpha1.ChoCompute{Spec: choristerv1alpha1.ChoComputeSpec{
+			Resources: &corev1.ResourceRequirements{Limits: asks("2", "4Gi")}}}, "2", "4Gi", "0", 1),
+		Entry("compute that grows", &choristerv1alpha1.ChoCompute{Spec: choristerv1alpha1.ChoComputeSpec{
+			Autoscaling: &choristerv1alpha1.AutoscalingSpec{MinReplicas: 4, MaxReplicas: 9}}}, "0", "0", "0", 4),
+		Entry("database", &choristerv1alpha1.ChoDatabase{Spec: choristerv1alpha1.ChoDatabaseSpec{Size: "medium", HA: true}}, "2", "4Gi", "50Gi", 2),
+		Entry("queue", &choristerv1alpha1.ChoQueue{Spec: choristerv1alpha1.ChoQueueSpec{Type: "nats", Size: "large", StorageSize: "20Gi"}}, "500m", "1Gi", "20Gi", 1),
+		Entry("queue without a size", &choristerv1alpha1.ChoQueue{Spec: choristerv1alpha1.ChoQueueSpec{Type: "nats"}}, "100m", "128Mi", "1Gi", 1),
+		Entry("queue that isn't made", &choristerv1alpha1.ChoQueue{Spec: choristerv1alpha1.ChoQueueSpec{Type: "streaming", Size: "large"}}, "0", "0", "0", 0),
+		Entry("cache", &choristerv1alpha1.ChoCache{Spec: choristerv1alpha1.ChoCacheSpec{Size: "medium", Replicas: ptr.To(int32(3))}}, "250m", "512Mi", "0", 3),
+		Entry("cache with a volume", &choristerv1alpha1.ChoCache{Spec: choristerv1alpha1.ChoCacheSpec{Size: "small", HA: true,
+			Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true, Size: "8Gi"}}}, "100m", "128Mi", "8Gi", 2),
+		Entry("storage", &choristerv1alpha1.ChoStorage{Spec: choristerv1alpha1.ChoStorageSpec{Variant: "file", Size: size("30Gi")}}, "0", "0", "30Gi", 1),
+		Entry("bucket that isn't made", &choristerv1alpha1.ChoStorage{Spec: choristerv1alpha1.ChoStorageSpec{Variant: "object", Size: size("30Gi")}}, "0", "0", "0", 1),
+	)
+
+	It("adds them up and compares them with the budget, and stops a sandbox if it can't", func() {
+		const ns = "default"
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "cost-of-sandboxes"}, Spec: choristerv1alpha1.ChoClusterSpec{
+			FinOps: &choristerv1alpha1.FinOpsSpec{Rates: &choristerv1alpha1.CostRates{CPUPerHour: &one, MemoryPerGBHour: &one, StoragePerGBMonth: &one}}}}
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "costs", Namespace: ns}, Spec: choristerv1alpha1.ChoApplicationSpec{
+			Owners: []string{"owner@example.com"},
+			Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential",
+				Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}},
+				Sandbox:   &choristerv1alpha1.SandboxPolicy{DefaultBudgetPerDomain: ptr.To(int64(3000))}},
+			Domains: []choristerv1alpha1.DomainSpec{{Name: "pay"}}}}
+		sandbox := func(name string) *choristerv1alpha1.ChoSandbox {
+			return &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "costs-" + name, Namespace: ns},
+				Spec: choristerv1alpha1.ChoSandboxSpec{Application: "costs", Domain: "pay", Name: name, Owner: "dana@example.com"}}
+		}
+		first, second := sandbox("first"), sandbox("second")
+		namespace := SandboxNamespace("costs", "pay", "first")
+		for _, obj := range []client.Object{cluster, app, first} {
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(func() { _ = k8sClient.Delete(ctx, obj) })
+		}
+		r := &ChoSandboxReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
+		reconcileIt := func(s *choristerv1alpha1.ChoSandbox) error {
+			GinkgoHelper()
+			var err error
+			for range 3 {
+				_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(s)})
+			}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(s), s)).To(Succeed())
+			return err
+		}
+		Expect(reconcileIt(first)).To(Succeed())
+		Expect(first.Status.EstimatedMonthlyCost).To(Equal("0.00"))
+
+		By("counting a database by its size: (1 CPU + 2 GB) * 730 hours + 10 GB")
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "ledger", Namespace: namespace},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "costs", Domain: "pay", Engine: "postgres", Size: "small"}}
+		// What Kubernetes would refuse doesn't make room for others.
+		less := &choristerv1alpha1.ChoStorage{ObjectMeta: metav1.ObjectMeta{Name: "less", Namespace: namespace},
+			Spec: choristerv1alpha1.ChoStorageSpec{Application: "costs", Domain: "pay", Variant: "block", Size: size("-9000Gi")}}
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+		Expect(k8sClient.Create(ctx, less)).To(Succeed())
+		Expect(reconcileIt(first)).To(Succeed())
+		Expect(first.Status.EstimatedMonthlyCost).To(Equal("2200.00"))
+		Expect(first.Status.Phase).To(Equal("Active"))
+
+		By("stopping it over budget")
+		storage := &choristerv1alpha1.ChoStorage{ObjectMeta: metav1.ObjectMeta{Name: "files", Namespace: namespace},
+			Spec: choristerv1alpha1.ChoStorageSpec{Application: "costs", Domain: "pay", Variant: "block", Size: size("900Gi")}}
+		Expect(k8sClient.Create(ctx, storage)).To(Succeed())
+		Expect(reconcileIt(first)).To(Succeed())
+		Expect(first.Status.Phase).To(Equal("BudgetExceeded"))
+		Expect(first.Status.EstimatedMonthlyCost).To(Equal("3100.00"))
+
+		By("letting it go on once there is money again")
+		Expect(k8sClient.Delete(ctx, storage)).To(Succeed())
+		Expect(reconcileIt(first)).To(Succeed())
+		Expect(first.Status.Phase).To(Equal("Active"))
+		Expect(meta.FindStatusCondition(first.Status.Conditions, "BudgetExceeded")).To(BeNil())
+
+		By("not making another one while nobody knows the cost")
+		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "events", Namespace: namespace},
+			Spec: choristerv1alpha1.ChoQueueSpec{Application: "costs", Domain: "pay", Type: "nats", StorageSize: "ten"}}
+		Expect(k8sClient.Create(ctx, queue)).To(Succeed())
+		Expect(k8sClient.Create(ctx, second)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, second) })
+		Expect(reconcileIt(second)).To(MatchError(ContainSubstring("ChoQueue events")))
+		Expect(second.Status.Conditions).To(ConsistOf(
+			And(HaveField("Type", "BudgetExceeded"), HaveField("Status", metav1.ConditionUnknown), HaveField("Reason", "BudgetCheckFailed"),
+				HaveField("Message", ContainSubstring(`ChoQueue events in `+namespace+`: size of the volume "ten"`))),
+			And(HaveField("Type", "Ready"), HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "BudgetCheckFailed"))))
+		there := &corev1.Namespace{}
+		Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Name: SandboxNamespace("costs", "pay", "second")}, there))).To(BeTrue())
+		Expect(reconcileIt(first)).NotTo(Succeed())
+		Expect(first.Status.EstimatedMonthlyCost).To(BeEmpty(), "0.00 would be a guess")
+
+		By("making it when the cost is known")
+		Expect(k8sClient.Delete(ctx, queue)).To(Succeed())
+		Expect(reconcileIt(second)).To(Succeed())
+		Expect(second.Status.Phase).To(Equal("Active"))
+		Expect(meta.IsStatusConditionTrue(second.Status.Conditions, "Ready")).To(BeTrue())
 	})
 })
