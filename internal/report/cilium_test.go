@@ -221,6 +221,8 @@ func TestComplianceReport_CiliumDeclaredNetwork(t *testing.T) {
 		{"another domain", func(n *choristerv1alpha1.ChoNetwork) { n.Spec.Domain = "shop" }, CheckUnknown, "public-ingress allows some ingress"},
 	} {
 		app, objects := ciliumFixture(t)
+		approved := []choristerv1alpha1.EgressTarget{{Host: "api.stripe.com", Port: 443}}
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: approved}}
 		network := &choristerv1alpha1.ChoNetwork{
 			ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "myproduct-payments"},
 			Spec: choristerv1alpha1.ChoNetworkSpec{Application: "myproduct", Domain: "payments",
@@ -228,7 +230,7 @@ func TestComplianceReport_CiliumDeclaredNetwork(t *testing.T) {
 					JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}}},
 				Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"api.stripe.com"}}},
 		}
-		objects = append(objects, network.DeepCopy(), compiler.CompileIngressCiliumPolicy(network), compiler.CompileEgressCiliumPolicy(network))
+		objects = append(objects, network.DeepCopy(), compiler.CompileIngressCiliumPolicy(network), compiler.CompileEgressCiliumPolicy(network, approved))
 		tt.change(objects[len(objects)-3].(*choristerv1alpha1.ChoNetwork))
 		fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(objects...).Build()
 		if got := findCheck(t, fc, app, "CC-2"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {

@@ -418,6 +418,17 @@ func TestValidateEgressUnapprovedDestination(t *testing.T) {
 	if !contains(errs[0], "api.stripe.com") {
 		t.Fatalf("expected approved host list in error, got: %v", errs)
 	}
+
+	// An application that approves nothing doesn't approve everything.
+	for _, empty := range []*choristerv1alpha1.AppNetworkPolicy{nil, {}, {Egress: &choristerv1alpha1.EgressPolicy{}}} {
+		appPolicy.Network = empty
+		if errs := ValidateEgressAllowedDestinations(network, appPolicy); len(errs) != 2 {
+			t.Errorf("without an allowlist (%v) want both hosts refused, got: %v", empty, errs)
+		}
+	}
+	if objects, problems := CompileNetwork(network, nil); len(objects) != 0 || len(problems) != 2 {
+		t.Errorf("without an application want nothing open and two problems, got %v and %v", objects, problems)
+	}
 }
 
 // --- Compliance ---

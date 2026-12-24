@@ -516,7 +516,7 @@ Day 1 provider: `k8s`. Runs inside the controller. Adding a resource type = impl
 
 ### Egress: application ceiling, domain selection
 
-Application sets the approved external APIs. Domains select a subset. If a domain references an unapproved API → compile error (even in sandbox).
+Application sets the approved external APIs. Domains select a subset by name; the port comes from the approval. If a domain references an unapproved API → compile error (even in sandbox). An application without an allowlist approves nothing.
 
 Adding a new external API requires **two independent flows**: (1) platform admin adds to application allowlist, (2) domain promotes with the new egress declaration. Separate CRDs, separate approvals.
 

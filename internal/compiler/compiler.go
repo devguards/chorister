@@ -89,7 +89,14 @@ func CompileIngressHTTPRoute(network *choristerv1alpha1.ChoNetwork) *unstructure
 	return route
 }
 
-func CompileEgressCiliumPolicy(network *choristerv1alpha1.ChoNetwork) *unstructured.Unstructured {
+// CompileEgressCiliumPolicy lets a domain out to the hosts it names, on the ports that the
+// application approved for each. Hosts nobody approved are left out. Without any other it
+// returns nil.
+func CompileEgressCiliumPolicy(network *choristerv1alpha1.ChoNetwork, approved []choristerv1alpha1.EgressTarget) *unstructured.Unstructured {
+	rules := compileEgressRules(network.Spec.Egress.Allowlist, approved)
+	if rules == nil {
+		return nil
+	}
 	policy := newUnstructured(ciliumNetworkPolicyGVK, network.Namespace, network.Name+"-egress")
 	policy.Object["spec"] = map[string]any{
 		"endpointSelector": map[string]any{
@@ -98,7 +105,7 @@ func CompileEgressCiliumPolicy(network *choristerv1alpha1.ChoNetwork) *unstructu
 				"chorister.dev/domain":      network.Spec.Domain,
 			},
 		},
-		"egress": compileEgressRules(network.Spec.Egress),
+		"egress": rules,
 	}
 	return policy
 }
@@ -178,24 +185,29 @@ func CompileCertManagerCertificate(app *choristerv1alpha1.ChoApplication, domain
 
 // compileEgressRules lets a domain look up the hosts and connect to them. Cilium only
 // knows the addresses of a host from the answers it has seen pass by.
-func compileEgressRules(spec *choristerv1alpha1.NetworkEgressSpec) []any {
-	names := make([]any, len(spec.Allowlist))
-	rules := make([]any, 1, len(names)+1)
-	for i, host := range spec.Allowlist {
-		names[i] = map[string]any{"matchName": host}
-		rules = append(rules, map[string]any{
-			"toFQDNs": []any{map[string]any{"matchName": host}},
-			"toPorts": []any{
-				map[string]any{
-					"ports": []any{
-						map[string]any{"port": "443", "protocol": "TCP"},
-					},
-				},
-			},
+func compileEgressRules(hosts []string, approved []choristerv1alpha1.EgressTarget) []any {
+	var names, connect []any
+	for _, host := range hosts {
+		var ports []any
+		for _, target := range approved {
+			if target.Host == host {
+				ports = append(ports, map[string]any{"port": strconv.Itoa(target.Port), "protocol": "TCP"})
+			}
+		}
+		if ports == nil {
+			continue
+		}
+		name := map[string]any{"matchName": host}
+		names = append(names, name)
+		connect = append(connect, map[string]any{
+			"toFQDNs": []any{name},
+			"toPorts": []any{map[string]any{"ports": ports}},
 		})
 	}
-	rules[0] = dnsRule(names)
-	return rules
+	if names == nil {
+		return nil
+	}
+	return append([]any{dnsRule(names)}, connect...)
 }
 
 // CompileObjectStorageRGD generates a kro ResourceGraphDefinition that provisions

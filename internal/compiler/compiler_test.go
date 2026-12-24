@@ -73,31 +73,32 @@ func TestCompileNetwork_IngressHTTPRoute(t *testing.T) {
 	}
 }
 
+// The ports come from the approval, not from a guess, and nobody gets out to a host that
+// isn't approved, not even with a question about its name.
 func TestCompileNetwork_EgressCiliumPolicy(t *testing.T) {
 	network := &choristerv1alpha1.ChoNetwork{
 		ObjectMeta: metav1.ObjectMeta{Name: "external", Namespace: "myapp-payments"},
 		Spec: choristerv1alpha1.ChoNetworkSpec{
 			Application: "myapp",
 			Domain:      "payments",
-			Egress: &choristerv1alpha1.NetworkEgressSpec{
-				Allowlist: []string{"api.stripe.com"},
-			},
+			Egress:      &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"api.stripe.com", "evil.example.com"}},
 		},
 	}
-
-	policy := CompileEgressCiliumPolicy(network)
-	if policy.GetKind() != "CiliumNetworkPolicy" {
-		t.Fatalf("expected CiliumNetworkPolicy, got %s", policy.GetKind())
+	policy := CompileEgressCiliumPolicy(network, []choristerv1alpha1.EgressTarget{
+		{Host: "api.stripe.com", Port: 8443}, {Host: "unused.example.com", Port: 443}, {Host: "api.stripe.com", Port: 443},
+	})
+	name := map[string]any{"matchName": "api.stripe.com"}
+	want := []any{dnsRule([]any{name}), map[string]any{
+		"toFQDNs": []any{name},
+		"toPorts": []any{map[string]any{"ports": []any{
+			map[string]any{"port": "8443", "protocol": "TCP"}, map[string]any{"port": "443", "protocol": "TCP"},
+		}}},
+	}}
+	if got := getSpec(t, policy)["egress"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
-	spec := getSpec(t, policy)
-	egress := spec["egress"].([]any)
-	if len(egress) < 2 {
-		t.Fatalf("expected DNS plus allowlist rules, got %d", len(egress))
-	}
-	allowRule := egress[1].(map[string]any)
-	toFQDNs := allowRule["toFQDNs"].([]any)
-	if toFQDNs[0].(map[string]any)["matchName"] != "api.stripe.com" {
-		t.Fatalf("expected api.stripe.com allowlist, got %v", toFQDNs)
+	if policy := CompileEgressCiliumPolicy(network, nil); policy != nil {
+		t.Fatalf("nothing is approved, got %v", policy)
 	}
 }
 

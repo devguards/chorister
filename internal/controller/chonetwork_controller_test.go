@@ -481,6 +481,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			{"ingress from another service", func() { network.Spec.Ingress.From = "billing" }, egress},
 			{"ingress without login", func() { network.Spec.Ingress.Auth = nil }, egress},
 			{"egress nobody approved", func() { network.Spec.Egress.Allowlist = []string{"evil.example"} }, ingress},
+			{"egress with one host nobody approved", func() { network.Spec.Egress.Allowlist = []string{"api.stripe.com", "evil.example"} }, both},
 		} {
 			By(tt.name)
 			declare(func() {})
@@ -490,6 +491,28 @@ var _ = Describe("ChoNetwork Controller", func() {
 		}
 		Expect(k8sClient.Get(ctx, key, network)).To(Succeed())
 		Expect(network.Status.Ready).To(BeFalse())
+
+		By("taking the host off the application's allowlist")
+		declare(func() {})
+		Expect(made()).To(ConsistOf(both))
+		app.Spec.Policy.Network = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(made()).To(ConsistOf(ingress))
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
+			Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.stripe.com", Port: 443}},
+		}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+
+		By("refusing port 0, which Cilium reads as every port, and a host that isn't a name")
+		for _, target := range []choristerv1alpha1.EgressTarget{{Host: "a.example"}, {Host: "*.example", Port: 443}, {Host: "10.0.0.1", Port: 443}} {
+			bad := app.DeepCopy()
+			bad.Spec.Policy.Network.Egress.Allowlist[0] = target
+			Expect(k8sClient.Update(ctx, bad)).To(MatchError(ContainSubstring("Invalid value")), target.Host)
+		}
+		Expect(k8sClient.Get(ctx, key, network)).To(Succeed())
+		noPort := network.DeepCopy()
+		noPort.Spec.Ingress.Port = 0
+		Expect(k8sClient.Update(ctx, noPort)).To(MatchError(ContainSubstring("Invalid value")))
 
 		By("deleting the ChoNetwork, without touching what somebody else made")
 		declare(func() {})

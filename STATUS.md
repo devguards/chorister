@@ -58,6 +58,11 @@ means:
   the pods of the service with the name of the ChoNetwork, for Cilium's gateway and nobody
   else. chorister doesn't create the gateway: the route expects one named
   `chorister-internet-gateway` in the namespace of the domain.
+  Egress opens the approved hosts on the ports the application's allowlist gives them, TCP
+  only, for pods with the labels of the domain, as every ChoCompute has. A host nobody
+  approved stays closed and sets `Ready` to False; the approved ones next to it stay open.
+  Cilium opens the addresses it saw in the DNS answer, so another site at the same address
+  and port is reachable too. A name that leads to a pod in the cluster opens nothing.
 - **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicyNamespaced,
   cert-manager Certificates. Traffic between domains is not encrypted by chorister:
   `TrafficEncrypted` is Unknown for apps with confidential or restricted domains.

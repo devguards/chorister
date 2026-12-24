@@ -151,8 +151,14 @@ type EgressPolicy struct {
 
 // EgressTarget is an approved external destination.
 type EgressTarget struct {
+	// host is one full name, like "api.example.com". It can't be an address or have a wildcard.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)*[a-z]([-a-z0-9]*[a-z0-9])?$`
 	Host string `json:"host"`
-	Port int    `json:"port"`
+	// port is the only TCP port that is opened. A host with several ports has several entries.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int `json:"port"`
 	// +optional
 	Criticality string `json:"criticality,omitempty"`
 	// +optional

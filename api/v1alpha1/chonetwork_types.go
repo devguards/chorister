@@ -44,6 +44,8 @@ type NetworkIngressSpec struct {
 	From string `json:"from"`
 
 	// port is the listening port.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
 	Port int `json:"port"`
 
 	// auth defines authentication requirements.
@@ -89,7 +91,7 @@ type NetworkRouteSpec struct {
 
 // NetworkEgressSpec defines outbound traffic rules.
 type NetworkEgressSpec struct {
-	// allowlist selects from the application's egress allowlist.
+	// allowlist names hosts of the application's egress allowlist, which has their ports too.
 	// +optional
 	Allowlist []string `json:"allowlist,omitempty"`
 }

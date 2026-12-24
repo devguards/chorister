@@ -281,8 +281,16 @@ spec:
                                 expectedLatency:
                                   type: string
                                 host:
+                                  description: host is one full name, like "api.example.com".
+                                    It can't be an address or have a wildcard.
+                                  maxLength: 253
+                                  pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?\.)*[a-z]([-a-z0-9]*[a-z0-9])?$
                                   type: string
                                 port:
+                                  description: port is the only TCP port that is opened.
+                                    A host with several ports has several entries.
+                                  maximum: 65535
+                                  minimum: 1
                                   type: integer
                               required:
                               - host

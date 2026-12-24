@@ -142,7 +142,10 @@ func ValidateCycleDetection(app *choristerv1alpha1.ChoApplication) error {
 func ValidateNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoApplication) (ingress, egress []string) {
 	ingress = slices.Concat(ValidateIngressSource(network), ValidateIngressAuth(network), ValidateIngressAuthNoneAllRoutes(network))
 	egress = ValidateEgressWildcard(network)
-	if app != nil {
+	if app == nil {
+		// Without an application there is nobody who approves anything.
+		egress = append(egress, ValidateEgressAllowedDestinations(network, choristerv1alpha1.ApplicationPolicy{})...)
+	} else {
 		ingress = slices.Concat(ingress, ValidateIngressAllowedIdP(network, app.Spec.Policy), ValidateIngressRestricted(network, app))
 		egress = append(egress, ValidateEgressAllowedDestinations(network, app.Spec.Policy)...)
 	}
@@ -156,8 +159,11 @@ func CompileNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha
 	if network.Spec.Ingress != nil && len(ingress) == 0 {
 		objects = append(objects, compiler.CompileIngressCiliumPolicy(network), compiler.CompileIngressHTTPRoute(network))
 	}
-	if network.Spec.Egress != nil && len(network.Spec.Egress.Allowlist) > 0 && len(egress) == 0 {
-		objects = append(objects, compiler.CompileEgressCiliumPolicy(network))
+	// The approved hosts stay open when another one isn't approved.
+	if network.Spec.Egress != nil && app != nil && app.Spec.Policy.Network != nil && app.Spec.Policy.Network.Egress != nil {
+		if policy := compiler.CompileEgressCiliumPolicy(network, app.Spec.Policy.Network.Egress.Allowlist); policy != nil {
+			objects = append(objects, policy)
+		}
 	}
 	return objects, append(ingress, egress...)
 }
@@ -265,15 +271,16 @@ func ValidateEgressAllowedDestinations(network *choristerv1alpha1.ChoNetwork, ap
 	if network.Spec.Egress == nil || len(network.Spec.Egress.Allowlist) == 0 {
 		return nil
 	}
-	if appPolicy.Network == nil || appPolicy.Network.Egress == nil || len(appPolicy.Network.Egress.Allowlist) == 0 {
-		return nil
+	approved := make(map[string]struct{})
+	var allowedHosts []string
+	if appPolicy.Network != nil && appPolicy.Network.Egress != nil {
+		for _, target := range appPolicy.Network.Egress.Allowlist {
+			approved[target.Host] = struct{}{}
+			allowedHosts = append(allowedHosts, target.Host)
+		}
 	}
-
-	approved := make(map[string]struct{}, len(appPolicy.Network.Egress.Allowlist))
-	allowedHosts := make([]string, 0, len(appPolicy.Network.Egress.Allowlist))
-	for _, target := range appPolicy.Network.Egress.Allowlist {
-		approved[target.Host] = struct{}{}
-		allowedHosts = append(allowedHosts, target.Host)
+	if len(allowedHosts) == 0 {
+		allowedHosts = []string{"none"}
 	}
 
 	var errs []string

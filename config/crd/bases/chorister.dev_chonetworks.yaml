@@ -56,7 +56,8 @@ spec:
                 description: egress defines outbound traffic rules.
                 properties:
                   allowlist:
-                    description: allowlist selects from the application's egress allowlist.
+                    description: allowlist names hosts of the application's egress
+                      allowlist, which has their ports too.
                     items:
                       type: string
                     type: array
@@ -90,6 +91,8 @@ spec:
                     type: string
                   port:
                     description: port is the listening port.
+                    maximum: 65535
+                    minimum: 1
                     type: integer
                   routes:
                     description: routes defines per-path routing rules.
