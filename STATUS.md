@@ -242,7 +242,8 @@ means:
   of the same name in another namespace isn't touched. New access waits until the audit log
   has the change it comes from, also one of the application (a role that counts, a domain that
   is no longer restricted: `Ready` is False, `WaitingForAuditLog`) or of a sandbox (its owner:
-  the message of `Ready` names the sandbox).
+  the message of `Ready` names the sandbox). A later end counts once the log has it: until then the
+  access goes at the one on record, and comes back after.
 - **Validation**: 15 validators + 13 fail-closed validating webhooks
   (wildcard egress rejected, unauthenticated internet routes rejected,
   compliance escalation rules, dependency cycles, retention floor).

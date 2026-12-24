@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"slices"
@@ -118,13 +119,18 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	// Check membership expiry
-	if membership.Spec.ExpiresAt != nil && !membership.Spec.ExpiresAt.Time.IsZero() {
-		if time.Now().After(membership.Spec.ExpiresAt.Time) {
-			return ctrl.Result{}, r.revokeMembership(ctx, membership, "Expired", "Expired",
-				"Membership has expired, RoleBindings removed")
-		}
+	now := time.Now()
+	if end := membership.Spec.ExpiresAt; end != nil && !end.IsZero() && now.After(end.Time) {
+		return ctrl.Result{}, r.revokeMembership(ctx, membership, "Expired", "Expired",
+			"Membership has expired, RoleBindings removed")
+	}
+	end, err := r.keepRecordedEnd(ctx, membership, now)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if end != nil {
 		// Whatever fails below, access ends on time.
-		defer func() { result, err = beforeEnd(ctx, membership.Spec.ExpiresAt.Time, result, err) }()
+		defer func() { result, err = beforeEnd(ctx, end.Time, result, err) }()
 	}
 
 	// OIDC group sync: verify identity still belongs to the group
@@ -191,7 +197,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 			Message:            fmt.Sprintf("New access waits until the audit log has the latest change of application %s", app.Name),
 			ObservedGeneration: membership.Generation,
 		})
-		return ctrl.Result{RequeueAfter: nextCheck(membership)}, r.Status().Update(ctx, membership)
+		return ctrl.Result{RequeueAfter: nextCheck(membership, end)}, r.Status().Update(ctx, membership)
 	}
 
 	// Update status
@@ -218,7 +224,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	log.Info("Reconciled ChoDomainMembership", "identity", membership.Spec.Identity, "role", membership.Spec.Role, "namespace", domainNs)
 
-	return ctrl.Result{RequeueAfter: nextCheck(membership)}, nil
+	return ctrl.Result{RequeueAfter: nextCheck(membership, end)}, nil
 }
 
 // retryAtMost is how long a controller that takes something away waits before it tries again.
@@ -242,14 +248,56 @@ func beforeEnd(ctx context.Context, end time.Time, result ctrl.Result, err error
 	return ctrl.Result{RequeueAfter: max(left, time.Millisecond)}, nil
 }
 
+// keepRecordedEnd takes the access away at the end that the audit log has, if the one in the
+// spec is later and the log doesn't know it. If the log takes the change after that, the access
+// comes back. It returns which end is the next.
+func (r *ChoDomainMembershipReconciler) keepRecordedEnd(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, now time.Time) (*metav1.Time, error) {
+	end, recorded := membership.Spec.ExpiresAt, recordedEnd(membership)
+	switch {
+	case recorded.IsZero():
+		return end, nil
+	case now.After(recorded):
+		return end, r.deleteMembershipBindings(ctx, membership, nil)
+	case end == nil || recorded.Before(end.Time):
+		return &metav1.Time{Time: recorded}, nil
+	}
+	return end, nil
+}
+
+// recordedEnd returns when a membership ends according to the audit log, if the log doesn't
+// have its latest change. It is zero for never.
+func recordedEnd(membership *choristerv1alpha1.ChoDomainMembership) time.Time {
+	if onRecord(membership) {
+		return time.Time{}
+	}
+	var end string
+	for _, fact := range auditedFacts(membership.Status.Audited) {
+		if value, ok := strings.CutPrefix(fact, "expiresAt="); ok {
+			end = value
+		}
+	}
+	// An event that the log may not have yet: the facts are already those after it.
+	if audited := membership.Status.Audited; audited != nil {
+		for _, data := range audited.Pending {
+			var event audit.Event
+			if json.Unmarshal([]byte(data), &event) == nil && event.Details["previous.expiresAt"] != "" {
+				end = event.Details["previous.expiresAt"]
+				break
+			}
+		}
+	}
+	at, _ := time.Parse(time.RFC3339, end) // zero without an end
+	return at
+}
+
 // nextCheck returns after what time a membership has to be looked at again, when it ends or
 // when its group is asked again, or 0 for never.
-func nextCheck(membership *choristerv1alpha1.ChoDomainMembership) time.Duration {
+func nextCheck(membership *choristerv1alpha1.ChoDomainMembership, end *metav1.Time) time.Duration {
 	var after time.Duration
 	if membership.Spec.Source == "oidc-group" {
 		after = oidcSyncRequeueInterval
 	}
-	if end := membership.Spec.ExpiresAt; end != nil {
+	if end != nil {
 		if left := max(time.Until(end.Time), time.Millisecond); after == 0 || left < after {
 			after = left
 		}

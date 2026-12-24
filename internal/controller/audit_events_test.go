@@ -368,6 +368,50 @@ var _ = Describe("Audit events", func() {
 			}
 		})
 
+		It("gives a longer time once the log has it", func() {
+			for _, later := range []*metav1.Time{{Time: time.Now().Add(time.Hour)}, nil} {
+				soon := &metav1.Time{Time: time.Now().Add(3 * time.Second).Truncate(time.Second)}
+				m.Spec.ExpiresAt = soon
+				Expect(k8sClient.Update(ctx, m)).To(Succeed())
+				settle(r, m)
+				Expect(bindings()).To(Equal(2))
+
+				m.Spec.ExpiresAt = later
+				Expect(k8sClient.Update(ctx, m)).To(Succeed())
+				log.broken = true
+				for range 2 { // before and after the event is saved for later
+					result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(m)})
+					Expect(err).NotTo(HaveOccurred())
+					Expect(result.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", 3*time.Second)))
+				}
+				Expect(bindings()).To(Equal(2), "it hasn't ended yet")
+				time.Sleep(time.Until(soon.Time) + 10*time.Millisecond)
+				refused(r, m)
+				Expect(bindings()).To(Equal(0), "the end that the log has")
+				settle(r, m)
+				Expect(bindings()).To(Equal(2))
+			}
+
+			By("while an application that isn't on record holds up the change of the membership")
+			soon := &metav1.Time{Time: time.Now().Add(3 * time.Second).Truncate(time.Second)}
+			m.Spec.ExpiresAt = soon
+			Expect(k8sClient.Update(ctx, m)).To(Succeed())
+			settle(r, m)
+			app.Spec.Policy.Promotion.AllowedRoles = []string{"viewer"}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			m.Spec.Role = "viewer"
+			m.Spec.ExpiresAt = nil
+			Expect(k8sClient.Update(ctx, m)).To(Succeed())
+			Expect(k8sClient.DeleteAllOf(ctx, &rbacv1.RoleBinding{}, client.InNamespace(ns), client.MatchingLabels{labelMembership: name})).To(Succeed())
+			result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(m)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(bindings()).To(Equal(1), "production")
+			Expect(result.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", 3*time.Second)))
+			time.Sleep(time.Until(soon.Time) + 10*time.Millisecond)
+			settle(r, m)
+			Expect(bindings()).To(Equal(0))
+		})
+
 		It("ends access with the domain and the application, also while the log is down", func() {
 			settle(r, m)
 			Expect(bindings()).To(Equal(2))
