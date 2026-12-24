@@ -1090,82 +1090,14 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 		})
 	})
 
-	// -----------------------------------------------------------------------
-	// Gap 3 — getArchiveRetention clamps to 30-day minimum
-	// -----------------------------------------------------------------------
-	Context("Gap 3 — Archive retention clamp", func() {
-		It("should clamp archive retention below 30 days to default 30 days", func() {
-			ctx := context.Background()
-
-			app := &choristerv1alpha1.ChoApplication{
-				ObjectMeta: metav1.ObjectMeta{Name: "promo-clamp-app", Namespace: "default"},
-				Spec: choristerv1alpha1.ChoApplicationSpec{
-					Owners: []string{"admin@example.com"},
-					Policy: choristerv1alpha1.ApplicationPolicy{
-						Compliance:       "essential",
-						ArchiveRetention: "7d",
-						Promotion:        choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}},
-					},
-					Domains: []choristerv1alpha1.DomainSpec{{Name: "api"}},
-				},
-			}
-			Expect(k8sClient.Create(ctx, app)).To(Succeed())
-			putOnRecord(app)
-			defer func() { _ = k8sClient.Delete(ctx, app) }()
-
-			pr := &choristerv1alpha1.ChoPromotionRequest{
-				ObjectMeta: metav1.ObjectMeta{Name: "promo-clamp-test", Namespace: "default"},
-				Spec: choristerv1alpha1.ChoPromotionRequestSpec{
-					Application: "promo-clamp-app",
-					Domain:      "api",
-					Sandbox:     "dev",
-					RequestedBy: "dev@example.com",
-				},
-			}
-			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, pr) }()
-
-			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
-			retention := reconciler.getArchiveRetention(ctx, pr)
-			Expect(retention).To(Equal(30 * 24 * time.Hour))
-		})
-
-		It("should accept archive retention at or above 30 days", func() {
-			ctx := context.Background()
-
-			app := &choristerv1alpha1.ChoApplication{
-				ObjectMeta: metav1.ObjectMeta{Name: "promo-above-app", Namespace: "default"},
-				Spec: choristerv1alpha1.ChoApplicationSpec{
-					Owners: []string{"admin@example.com"},
-					Policy: choristerv1alpha1.ApplicationPolicy{
-						Compliance:       "essential",
-						ArchiveRetention: "90d",
-						Promotion:        choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}},
-					},
-					Domains: []choristerv1alpha1.DomainSpec{{Name: "api"}},
-				},
-			}
-			Expect(k8sClient.Create(ctx, app)).To(Succeed())
-			putOnRecord(app)
-			defer func() { _ = k8sClient.Delete(ctx, app) }()
-
-			pr := &choristerv1alpha1.ChoPromotionRequest{
-				ObjectMeta: metav1.ObjectMeta{Name: "promo-above-test", Namespace: "default"},
-				Spec: choristerv1alpha1.ChoPromotionRequestSpec{
-					Application: "promo-above-app",
-					Domain:      "api",
-					Sandbox:     "dev",
-					RequestedBy: "dev@example.com",
-				},
-			}
-			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, pr) }()
-
-			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
-			retention := reconciler.getArchiveRetention(ctx, pr)
-			Expect(retention).To(Equal(90 * 24 * time.Hour))
-		})
-	})
+	DescribeTable("keeps what it archives as long as the policy says, and at least 30 days", func(policy string, days int) {
+		app := &choristerv1alpha1.ChoApplication{Spec: choristerv1alpha1.ChoApplicationSpec{Policy: choristerv1alpha1.ApplicationPolicy{ArchiveRetention: policy}}}
+		Expect(archiveRetention(app)).To(Equal(time.Duration(days) * 24 * time.Hour))
+	},
+		Entry("not set", "", 30),
+		Entry("too short", "7d", 30),
+		Entry("longer", "90d", 90),
+	)
 })
 
 func int32Ptr(i int32) *int32 { return &i }

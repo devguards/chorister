@@ -59,6 +59,9 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 		"another checksum": {func(_ *Manifest, _ *content, p *request) { p.Status.Content.Hash = "x" }, `the checksum "x", and event 16 has`, nothing},
 		"another image": {func(_ *Manifest, _ *content, p *request) { p.Status.Content.Resources[0].Image = "evil:1" },
 			`the images and components "ChoCompute/api evil:1", and event 16 has`, nothing},
+		"something archived that nobody saw": {func(_ *Manifest, _ *content, p *request) {
+			p.Status.Content.Archives = []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "ledger"}}
+		}, `as what it archives "ChoDatabase/ledger", and event 16 has ""`, nothing},
 		"an approval that nobody gave": {func(m *Manifest, _ *content, p *request) { mallory(p, p.CreationTimestamp.Time) },
 			"says that mallory (org-admin) approved it at 2026-12-24 13:52:35, but there is no event", nothing},
 		"with a time before the log, though the request is newer": {func(_ *Manifest, _ *content, p *request) { mallory(p, time.Unix(0, 0)) },

@@ -491,16 +491,19 @@ func TestCLI_AdminMemberAudit_FlagsStale(t *testing.T) {
 	}
 }
 
-func TestPrintPromotionContent_ShowsWhatIsArchived(t *testing.T) {
+func TestPrintPromotionContent_ShowsArchives(t *testing.T) {
 	until := metav1.Date(2027, 1, 23, 12, 0, 0, 0, time.UTC)
 	pr := &choristerv1alpha1.ChoPromotionRequest{}
 	pr.Status.Content = &choristerv1alpha1.PromotionContent{
-		Archived: []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "ledger", DeletableAfter: &until}}}
+		Archives:  []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "orders", DeletableAfter: &until}},
+		Resources: []choristerv1alpha1.PromotedResource{{Kind: "ChoCompute", Name: "web"}},
+		Archived:  []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "ledger", DeletableAfter: &until}}}
 	var out bytes.Buffer
 	if err := printPromotionContent(&out, pr); err != nil {
 		t.Fatal(err)
 	}
-	want := "  archived in production: ChoDatabase/ledger, kept at least until 2027-01-23\n"
+	want := ":\n  archives in production: ChoDatabase/orders, kept at least until 2027-01-23\n  ChoCompute/web\n" +
+		"  archived in production before: ChoDatabase/ledger, kept at least until 2027-01-23\n"
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("expected %q in:\n%s", want, out.String())
 	}

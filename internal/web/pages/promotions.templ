@@ -94,6 +94,9 @@ templ promotionRow(pr query.PromotionInfo) {
 		<td class="px-4 py-3 text-gray-600 text-xs">
 			{ pr.Sandbox }
 			if pr.Content != nil {
+				for _, r := range pr.Content.Archives {
+					<div class="text-xs text-red-600">Archives { r.String() }</div>
+				}
 				for _, r := range pr.Content.Resources {
 					<div class="text-xs text-gray-500">{ r.String() }</div>
 				}
@@ -101,7 +104,7 @@ templ promotionRow(pr query.PromotionInfo) {
 					<div class="text-xs text-red-600">Removes { r.String() }</div>
 				}
 				for _, r := range pr.Content.Archived {
-					<div class="text-xs text-gray-400">Archived in production: { r.String() }</div>
+					<div class="text-xs text-gray-400">Archived in production before: { r.String() }</div>
 				}
 				<div class="text-xs text-gray-400" title={ pr.Content.Hash }>Hash: { shortName(pr.Content.Hash, 12) }</div>
 			}

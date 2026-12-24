@@ -38,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -130,6 +131,52 @@ func (content promotionContent) leftovers(production promotionContent) promotion
 		}
 	}
 	return left
+}
+
+// orphans returns what holds data in production, isn't archived yet and isn't in content.
+func (content promotionContent) orphans(production promotionContent) promotionContent {
+	var orphans promotionContent
+	for _, r := range production {
+		if l := lifecycleOf(r.object); l != nil && !l.archived() && !content.names(r.kind)[r.object.GetName()] {
+			orphans = append(orphans, r)
+		}
+	}
+	return orphans
+}
+
+// archiveOrphans archives in production what the approvers saw that the promotion archives,
+// and keeps it at least as long as they saw.
+func (content promotionContent) archiveOrphans(ctx context.Context, target client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest, retention time.Duration) error {
+	production, err := readPromotionContent(ctx, target, namespace)
+	if err != nil {
+		return err
+	}
+	for _, r := range content.orphans(production) {
+		i := slices.IndexFunc(pr.Status.Content.Archives, func(a choristerv1alpha1.ArchivedResource) bool {
+			return a.Kind == r.kind && a.Name == r.object.GetName()
+		})
+		if i < 0 {
+			continue
+		}
+		now := metav1.Now()
+		until := metav1.NewTime(now.Add(retention))
+		if shown := pr.Status.Content.Archives[i].DeletableAfter; shown != nil && until.Before(shown) {
+			until = *shown
+		}
+		l := lifecycleOf(r.object)
+		*l.state, *l.archivedAt, *l.deletableAfter, *l.ready = lifecycleArchived, &now, &until, false
+		setCondition(l.conditions, metav1.Condition{
+			Type:    "Ready",
+			Status:  metav1.ConditionFalse,
+			Reason:  lifecycleArchived,
+			Message: "Resource archived during promotion (removed from sandbox DSL)",
+		})
+		if err := target.Status().Update(ctx, r.object); err != nil {
+			return fmt.Errorf("%s %s: %w", r.kind, r.object.GetName(), err)
+		}
+		logf.FromContext(ctx).Info("Archived resource", "kind", r.kind, "name", r.object.GetName(), "namespace", namespace)
+	}
+	return nil
 }
 
 // archived returns what is archived in production.
@@ -382,6 +429,13 @@ func contentDetails(pr *choristerv1alpha1.ChoPromotionRequest, details map[strin
 	resources := make([]string, 0, len(content.Resources))
 	for _, r := range content.Resources {
 		resources = append(resources, r.String())
+	}
+	if len(content.Archives) > 0 {
+		archives := make([]string, 0, len(content.Archives))
+		for _, r := range content.Archives {
+			archives = append(archives, r.String())
+		}
+		details["archives"] = strings.Join(archives, "; ")
 	}
 	details["contentHash"] = content.Hash
 	details["resources"] = strings.Join(resources, ", ")

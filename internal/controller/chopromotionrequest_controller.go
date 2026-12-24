@@ -24,7 +24,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -251,7 +250,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 
 		// Archive stateful resources that exist in production but not in sandbox
-		if err := r.archiveOrphanedStatefulResources(ctx, content, prodNs, pr); err != nil {
+		if err := content.archiveOrphans(ctx, prodClient, prodNs, pr, archiveRetention(app)); err != nil {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchiveFailed",
 				fmt.Sprintf("Failed to archive orphaned resources: %v", err))
 		}
@@ -394,6 +393,14 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 		return nil, err
 	}
 	summary.Removes, summary.Archived = removes.Resources, production.archived()
+	app := &choristerv1alpha1.ChoApplication{} // Without one, the promotion fails later on.
+	if err := r.Get(ctx, types.NamespacedName{Name: pr.Spec.Application, Namespace: pr.Namespace}, app); client.IgnoreNotFound(err) != nil {
+		return nil, err
+	}
+	until := metav1.NewTime(time.Now().Add(archiveRetention(app)))
+	for _, orphan := range content.orphans(production) {
+		summary.Archives = append(summary.Archives, choristerv1alpha1.ArchivedResource{Kind: orphan.kind, Name: orphan.object.GetName(), DeletableAfter: &until})
+	}
 	pr.Status.Content = summary
 	return content, r.Status().Update(ctx, pr)
 }
@@ -642,192 +649,17 @@ func (r *ChoPromotionRequestReconciler) recordPromotionScan(ctx context.Context,
 	return false, r.Status().Update(ctx, report)
 }
 
-// archiveOrphanedStatefulResources transitions stateful resources to Archived
-// when they exist in production but not in sandbox.
-func (r *ChoPromotionRequestReconciler) archiveOrphanedStatefulResources(
-	ctx context.Context, content promotionContent, prodNs string, pr *choristerv1alpha1.ChoPromotionRequest,
-) error {
-	log := logf.FromContext(ctx)
-	retention := r.getArchiveRetention(ctx, pr)
-
-	// Archive orphaned ChoDatabase resources
-	if err := r.archiveOrphanedDatabases(ctx, content.names("ChoDatabase"), prodNs, retention, log); err != nil {
-		return err
-	}
-
-	// Archive orphaned ChoQueue resources
-	if err := r.archiveOrphanedQueues(ctx, content.names("ChoQueue"), prodNs, retention, log); err != nil {
-		return err
-	}
-
-	// Archive orphaned ChoStorage resources
-	if err := r.archiveOrphanedStorages(ctx, content.names("ChoStorage"), prodNs, retention, log); err != nil {
-		return err
-	}
-
-	// Archive orphaned ChoCache resources
-	if err := r.archiveOrphanedCaches(ctx, content.names("ChoCache"), prodNs, retention, log); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func (r *ChoPromotionRequestReconciler) archiveOrphanedDatabases(
-	ctx context.Context, sandboxNames map[string]bool, prodNs string, retention time.Duration, log logr.Logger,
-) error {
-	prodDBs := &choristerv1alpha1.ChoDatabaseList{}
-	if err := r.List(ctx, prodDBs, client.InNamespace(prodNs)); err != nil {
-		return fmt.Errorf("listing production ChoDatabases: %w", err)
-	}
-
-	for i := range prodDBs.Items {
-		db := &prodDBs.Items[i]
-		if sandboxNames[db.Name] || db.Status.Lifecycle == "Archived" || db.Status.Lifecycle == "Deletable" {
-			continue
-		}
-		now := metav1.Now()
-		deletableAfter := metav1.NewTime(now.Add(retention))
-		db.Status.Lifecycle = "Archived"
-		db.Status.ArchivedAt = &now
-		db.Status.DeletableAfter = &deletableAfter
-		db.Status.Ready = false
-		setCondition(&db.Status.Conditions, metav1.Condition{
-			Type:    "Ready",
-			Status:  metav1.ConditionFalse,
-			Reason:  "Archived",
-			Message: "Resource archived during promotion (removed from sandbox DSL)",
-		})
-		if err := r.Status().Update(ctx, db); err != nil {
-			return fmt.Errorf("archiving ChoDatabase %s: %w", db.Name, err)
-		}
-		log.Info("Archived orphaned ChoDatabase", "name", db.Name, "namespace", prodNs)
-	}
-	return nil
-}
-
-func (r *ChoPromotionRequestReconciler) archiveOrphanedQueues(
-	ctx context.Context, sandboxNames map[string]bool, prodNs string, retention time.Duration, log logr.Logger,
-) error {
-	prodQueues := &choristerv1alpha1.ChoQueueList{}
-	if err := r.List(ctx, prodQueues, client.InNamespace(prodNs)); err != nil {
-		return fmt.Errorf("listing production ChoQueues: %w", err)
-	}
-
-	for i := range prodQueues.Items {
-		q := &prodQueues.Items[i]
-		if sandboxNames[q.Name] || q.Status.Lifecycle == "Archived" || q.Status.Lifecycle == "Deletable" {
-			continue
-		}
-		now := metav1.Now()
-		deletableAfter := metav1.NewTime(now.Add(retention))
-		q.Status.Lifecycle = "Archived"
-		q.Status.ArchivedAt = &now
-		q.Status.DeletableAfter = &deletableAfter
-		q.Status.Ready = false
-		setCondition(&q.Status.Conditions, metav1.Condition{
-			Type:    "Ready",
-			Status:  metav1.ConditionFalse,
-			Reason:  "Archived",
-			Message: "Resource archived during promotion (removed from sandbox DSL)",
-		})
-		if err := r.Status().Update(ctx, q); err != nil {
-			return fmt.Errorf("archiving ChoQueue %s: %w", q.Name, err)
-		}
-		log.Info("Archived orphaned ChoQueue", "name", q.Name, "namespace", prodNs)
-	}
-	return nil
-}
-
-func (r *ChoPromotionRequestReconciler) archiveOrphanedStorages(
-	ctx context.Context, sandboxNames map[string]bool, prodNs string, retention time.Duration, log logr.Logger,
-) error {
-	prodStorages := &choristerv1alpha1.ChoStorageList{}
-	if err := r.List(ctx, prodStorages, client.InNamespace(prodNs)); err != nil {
-		return fmt.Errorf("listing production ChoStorages: %w", err)
-	}
-
-	for i := range prodStorages.Items {
-		s := &prodStorages.Items[i]
-		if sandboxNames[s.Name] || s.Status.Lifecycle == "Archived" || s.Status.Lifecycle == "Deletable" {
-			continue
-		}
-		now := metav1.Now()
-		deletableAfter := metav1.NewTime(now.Add(retention))
-		s.Status.Lifecycle = "Archived"
-		s.Status.ArchivedAt = &now
-		s.Status.DeletableAfter = &deletableAfter
-		s.Status.Ready = false
-		setCondition(&s.Status.Conditions, metav1.Condition{
-			Type:    "Ready",
-			Status:  metav1.ConditionFalse,
-			Reason:  "Archived",
-			Message: "Resource archived during promotion (removed from sandbox DSL)",
-		})
-		if err := r.Status().Update(ctx, s); err != nil {
-			return fmt.Errorf("archiving ChoStorage %s: %w", s.Name, err)
-		}
-		log.Info("Archived orphaned ChoStorage", "name", s.Name, "namespace", prodNs)
-	}
-	return nil
-}
-
-func (r *ChoPromotionRequestReconciler) archiveOrphanedCaches(
-	ctx context.Context, sandboxNames map[string]bool, prodNs string, retention time.Duration, log logr.Logger,
-) error {
-	prodCaches := &choristerv1alpha1.ChoCacheList{}
-	if err := r.List(ctx, prodCaches, client.InNamespace(prodNs)); err != nil {
-		return fmt.Errorf("listing production ChoCaches: %w", err)
-	}
-
-	for i := range prodCaches.Items {
-		c := &prodCaches.Items[i]
-		if sandboxNames[c.Name] || c.Status.Lifecycle == "Archived" || c.Status.Lifecycle == "Deletable" {
-			continue
-		}
-		now := metav1.Now()
-		deletableAfter := metav1.NewTime(now.Add(retention))
-		c.Status.Lifecycle = "Archived"
-		c.Status.ArchivedAt = &now
-		c.Status.DeletableAfter = &deletableAfter
-		c.Status.Ready = false
-		setCondition(&c.Status.Conditions, metav1.Condition{
-			Type:    "Ready",
-			Status:  metav1.ConditionFalse,
-			Reason:  "Archived",
-			Message: "Resource archived during promotion (removed from sandbox DSL)",
-		})
-		if err := r.Status().Update(ctx, c); err != nil {
-			return fmt.Errorf("archiving ChoCache %s: %w", c.Name, err)
-		}
-		log.Info("Archived orphaned ChoCache", "name", c.Name, "namespace", prodNs)
-	}
-	return nil
-}
-
-// getArchiveRetention returns the archive retention duration from the application policy.
-func (r *ChoPromotionRequestReconciler) getArchiveRetention(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) time.Duration {
-	defaultRetention := 30 * 24 * time.Hour
-
-	app := &choristerv1alpha1.ChoApplication{}
-	if err := r.Get(ctx, types.NamespacedName{Name: pr.Spec.Application, Namespace: pr.Namespace}, app); err != nil {
-		return defaultRetention
-	}
-
+// archiveRetention returns how long the policy of an application keeps what a promotion archives.
+func archiveRetention(app *choristerv1alpha1.ChoApplication) time.Duration {
+	const atLeast = 30 * 24 * time.Hour
 	if app.Spec.Policy.ArchiveRetention == "" {
-		return defaultRetention
+		return atLeast
 	}
-
 	duration, err := validation.ParseRetentionDuration(app.Spec.Policy.ArchiveRetention)
 	if err != nil {
-		return defaultRetention
+		return atLeast
 	}
-	if duration < defaultRetention {
-		logf.FromContext(ctx).Info("ArchiveRetention below 30-day minimum; clamping to default",
-			"configured", app.Spec.Policy.ArchiveRetention, "applied", defaultRetention)
-		return defaultRetention
-	}
-	return duration
+	return max(duration, atLeast)
 }
 
 // resolveProductionClient returns the client for production workloads and the cluster name.

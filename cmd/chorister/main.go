@@ -1149,6 +1149,9 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 	var b strings.Builder
 	fmt.Fprintf(&b, "Promotion of sandbox %q to production, application %q domain %q, requested by %s:\n",
 		pr.Spec.Sandbox, pr.Spec.Application, pr.Spec.Domain, pr.Spec.RequestedBy)
+	for _, r := range pr.Status.Content.Archives {
+		fmt.Fprintf(&b, "  archives in production: %s\n", r)
+	}
 	for _, r := range pr.Status.Content.Resources {
 		fmt.Fprintf(&b, "  %s\n", r)
 	}
@@ -1159,7 +1162,7 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 		fmt.Fprintf(&b, "  removes from production: %s\n", r)
 	}
 	for _, r := range pr.Status.Content.Archived {
-		fmt.Fprintf(&b, "  archived in production: %s\n", r)
+		fmt.Fprintf(&b, "  archived in production before: %s\n", r)
 	}
 	if problem := approval.ImagesProblem(pr); problem != "" {
 		fmt.Fprintf(&b, "Warning: %s\n", problem)

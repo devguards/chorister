@@ -260,7 +260,33 @@ spec:
                       request. It only stops a promotion with a compute that still uses one of them.
                     items:
                       description: ArchivedResource is a resource in production that
-                        an earlier promotion archived.
+                        a promotion archives, or that an earlier one archived.
+                      properties:
+                        deletableAfter:
+                          description: deletableAfter is when somebody may delete
+                            it, with its data.
+                          format: date-time
+                          type: string
+                        kind:
+                          description: kind is the kind of the resource.
+                          type: string
+                        name:
+                          description: name is the name of the resource.
+                          type: string
+                      required:
+                      - kind
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  archives:
+                    description: |-
+                      archives lists the databases, queues, caches and storage in production that the sandbox
+                      doesn't have. The promotion archives them: they keep their data, at least until the
+                      time given here. Nothing else gets archived.
+                    items:
+                      description: ArchivedResource is a resource in production that
+                        a promotion archives, or that an earlier one archived.
                       properties:
                         deletableAfter:
                           description: deletableAfter is when somebody may delete
@@ -286,7 +312,7 @@ spec:
                   removes:
                     description: |-
                       removes lists the computes and networks in production that the sandbox doesn't have.
-                      The promotion deletes them. Databases, queues, caches and storage are archived instead.
+                      The promotion deletes them. What holds data is under archives.
                     items:
                       description: PromotedResource is one resource that a promotion
                         copies.

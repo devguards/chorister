@@ -119,13 +119,20 @@ type PromotionContent struct {
 	// hash is the SHA-256 over kind, name, labels and spec of all resources.
 	Hash string `json:"hash"`
 
+	// archives lists the databases, queues, caches and storage in production that the sandbox
+	// doesn't have. The promotion archives them: they keep their data, at least until the
+	// time given here. Nothing else gets archived.
+	// +listType=atomic
+	// +optional
+	Archives []ArchivedResource `json:"archives,omitempty"`
+
 	// resources lists what the promotion copies.
 	// +listType=atomic
 	// +optional
 	Resources []PromotedResource `json:"resources,omitempty"`
 
 	// removes lists the computes and networks in production that the sandbox doesn't have.
-	// The promotion deletes them. Databases, queues, caches and storage are archived instead.
+	// The promotion deletes them. What holds data is under archives.
 	// +listType=atomic
 	// +optional
 	Removes []PromotedResource `json:"removes,omitempty"`
@@ -137,7 +144,7 @@ type PromotionContent struct {
 	Archived []ArchivedResource `json:"archived,omitempty"`
 }
 
-// ArchivedResource is a resource in production that an earlier promotion archived.
+// ArchivedResource is a resource in production that a promotion archives, or that an earlier one archived.
 type ArchivedResource struct {
 	// kind is the kind of the resource.
 	Kind string `json:"kind"`

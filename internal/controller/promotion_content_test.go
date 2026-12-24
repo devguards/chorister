@@ -253,7 +253,7 @@ var _ = Describe("What was approved is what runs", func() {
 			"PromotionApproved", "PromotionExecuting", "PromotionCompleted"}))
 	})
 
-	It("removes from production what the approvers saw it would remove, and nothing else", func() {
+	It("removes and archives in production what the approvers saw, and nothing else", func() {
 		put := func(obj client.Object, name string) client.Object {
 			obj.SetName(name)
 			obj.SetNamespace(app.Name + "-api")
@@ -268,9 +268,31 @@ var _ = Describe("What was approved is what runs", func() {
 		spec := choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "api", Image: "old:1"}
 		old := put(&choristerv1alpha1.ChoCompute{Spec: spec}, "old")
 		way := put(&choristerv1alpha1.ChoNetwork{Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api"}}, "way")
-		queue := put(&choristerv1alpha1.ChoQueue{Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats", Size: "small"}}, "events")
+		queue := func() client.Object {
+			return &choristerv1alpha1.ChoQueue{Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats", Size: "small"}}
+		}
+		ten := resource.MustParse("10Gi")
+		data := []client.Object{
+			put(&choristerv1alpha1.ChoDatabase{Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres"}}, "ledger"),
+			put(queue(), "events"),
+			put(&choristerv1alpha1.ChoCache{Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api"}}, "sessions"),
+			put(&choristerv1alpha1.ChoStorage{Spec: choristerv1alpha1.ChoStorageSpec{Application: app.Name, Domain: "api", Variant: "block", Size: &ten}}, "files"),
+		}
+		app.Spec.Policy.ArchiveRetention = "90d"
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
 		settle()
 		Expect(pr.Status.Content.Removes).To(HaveLen(2))
+		shown := make([]string, 0, len(data))
+		for _, a := range pr.Status.Content.Archives {
+			shown = append(shown, a.String())
+		}
+		until := ", kept at least until " + time.Now().Add(90*24*time.Hour).UTC().Format(time.DateOnly)
+		Expect(shown).To(Equal([]string{"ChoDatabase/ledger" + until, "ChoQueue/events" + until, "ChoCache/sessions" + until, "ChoStorage/files" + until}))
+		unseen := put(queue(), "unseen")
+		app.Spec.Policy.ArchiveRetention = "30d" // Less than what the approvers saw.
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
 		later := put(&choristerv1alpha1.ChoCompute{Spec: spec}, "later")
 		approve("bob@example.com")
 		approve("carol@example.com")
@@ -279,7 +301,15 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(log.GetEvents()[0].Details).To(HaveKeyWithValue("removes", "ChoCompute/old old:1, ChoNetwork/way"))
 		Expect(there(old)).To(BeFalse())
 		Expect(there(way)).To(BeFalse())
-		Expect(there(queue)).To(BeTrue(), "it holds data, so it is archived")
+		Expect(log.GetEvents()[0].Details).To(HaveKeyWithValue("archives", strings.Join(shown, "; ")))
+		for i, obj := range data {
+			Expect(there(obj)).To(BeTrue(), "it holds data")
+			l := lifecycleOf(obj)
+			Expect(*l.state).To(Equal("Archived"), l.kind)
+			Expect((*l.deletableAfter).Equal(pr.Status.Content.Archives[i].DeletableAfter)).To(BeTrue(), l.kind)
+		}
+		Expect(there(unseen)).To(BeTrue())
+		Expect(*lifecycleOf(unseen).state).NotTo(Equal("Archived"), "nobody approved that")
 		Expect(there(later)).To(BeTrue(), "nobody approved its removal")
 
 		By("naming what no promotion put there like this")
@@ -292,12 +322,12 @@ var _ = Describe("What was approved is what runs", func() {
 			}
 			return names
 		}
-		Expect(names()).To(ConsistOf("ChoCompute " + app.Name + "-api/later"))
+		Expect(names()).To(ConsistOf("ChoCompute "+app.Name+"-api/later", "ChoQueue "+app.Name+"-api/unseen"))
 		web := &choristerv1alpha1.ChoCompute{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: app.Name + "-api", Name: "web"}, web)).To(Succeed())
 		web.Spec.Image = "evil:1"
 		Expect(k8sClient.Update(ctx, web)).To(Succeed())
-		Expect(names()).To(ConsistOf("ChoCompute "+app.Name+"-api/later", "ChoCompute "+app.Name+"-api/web"))
+		Expect(names()).To(ConsistOf("ChoCompute "+app.Name+"-api/later", "ChoQueue "+app.Name+"-api/unseen", "ChoCompute "+app.Name+"-api/web"))
 	})
 
 	It("names its people in the events of a ChoNetwork that it makes, changes and deletes", func() {
@@ -513,6 +543,7 @@ var _ = Describe("What was approved is what runs", func() {
 			for _, a := range pr.Status.Content.Archived {
 				shown = append(shown, a.String())
 			}
+			Expect(pr.Status.Content.Archives).To(BeEmpty(), "they are archived already")
 			until := ", kept at least until " + time.Now().UTC().Format(time.DateOnly)
 			Expect(shown).To(ConsistOf("ChoDatabase/my-database"+until, "ChoQueue/my-queue"+until, "ChoCache/my-cache"+until, "ChoStorage/my-storage"+until))
 			promote()
