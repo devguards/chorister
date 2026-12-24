@@ -150,8 +150,8 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// A sandbox that is on record is closed again first, if somebody opened it: that
 	// doesn't wait for the audit log, and it goes for one over budget too, because that
 	// stays running. Creating one waits.
-	onRecord := sandbox.Status.Namespace == nsName
-	if onRecord {
+	exists := sandbox.Status.Namespace == nsName
+	if exists {
 		if err := r.ensureSandboxIsolation(ctx, sandbox, app, nsName, targetClient); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -174,6 +174,10 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			if err := r.Status().Update(ctx, sandbox); err != nil {
 				return ctrl.Result{}, err
 			}
+			// One that is there already can still change, and its new owner waits for the log.
+			if exists {
+				return ctrl.Result{RequeueAfter: sandboxRequeueInterval}, auditSandbox(ctx, r.Client, r.AuditLogger, sandbox, nil)
+			}
 			return ctrl.Result{RequeueAfter: sandboxRequeueInterval}, deliverAudit(ctx, r.Client, r.AuditLogger, sandbox)
 		}
 	}
@@ -183,7 +187,7 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	// Ensure the sandbox namespace and its policies on the target cluster.
-	if !onRecord {
+	if !exists {
 		if err := r.ensureSandboxIsolation(ctx, sandbox, app, nsName, targetClient); err != nil {
 			return ctrl.Result{}, err
 		}

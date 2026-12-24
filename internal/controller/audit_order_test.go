@@ -135,6 +135,7 @@ var _ = Describe("No change is missing from the audit log", func() {
 	}
 	newMembership := func() client.Object {
 		app := newApp()
+		putOnRecord(app)
 		newNamespace(app.Name + "-api")
 		m := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: ns},
 			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name, Domain: "api", Identity: "carol", Role: "developer"}}

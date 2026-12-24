@@ -231,8 +231,9 @@ var _ = Describe("Audit events", func() {
 
 	Describe("memberships", func() {
 		var (
-			r *ChoDomainMembershipReconciler
-			m *choristerv1alpha1.ChoDomainMembership
+			r   *ChoDomainMembershipReconciler
+			m   *choristerv1alpha1.ChoDomainMembership
+			app *choristerv1alpha1.ChoApplication
 		)
 		bindings := func() int {
 			list := &rbacv1.RoleBindingList{}
@@ -240,7 +241,8 @@ var _ = Describe("Audit events", func() {
 			return len(list.Items)
 		}
 		BeforeEach(func() {
-			newApp("api")
+			app = newApp("api")
+			putOnRecord(app)
 			newNamespace(name + "-api")
 			r = &ChoDomainMembershipReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
 			m = &choristerv1alpha1.ChoDomainMembership{
@@ -331,6 +333,30 @@ var _ = Describe("Audit events", func() {
 			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m))).To(BeTrue())
 		})
 
+		It("takes away what a smaller role may no longer do about promotions, also without a record", func() {
+			app.Spec.Policy.Promotion.AllowedRoles = []string{"developer", "viewer"}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			putOnRecord(app)
+			mayDo := func() []string {
+				role := &rbacv1.Role{}
+				Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: "membership-" + name + "-promotions"}, role)).To(Succeed())
+				Expect(role.Rules).To(HaveLen(3))
+				return role.Rules[0].Verbs
+			}
+			settle(r, m)
+			Expect(mayDo()).To(Equal([]string{"get", "list", "create"}))
+			m.Spec.Role = "viewer"
+			Expect(k8sClient.Update(ctx, m)).To(Succeed())
+			refused(r, m)
+			Expect(mayDo()).To(Equal([]string{"get", "list"}))
+			settle(r, m)
+			m.Spec.Role = "developer"
+			Expect(k8sClient.Update(ctx, m)).To(Succeed())
+			refused(r, m)
+			Expect(mayDo()).To(Equal([]string{"get", "list"}), "more waits")
+			settle(r, m)
+			Expect(mayDo()).To(Equal([]string{"get", "list", "create"}))
+		})
 	})
 
 	// edit changes obj as user, with the note that the webhook would add.
@@ -455,7 +481,7 @@ var _ = Describe("Audit events", func() {
 		Expect(events()).To(Equal([]string{"ClusterChanged by alice", "ClusterDeleted by bob"}))
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))).To(BeTrue())
 
-		newApp("api")
+		putOnRecord(newApp("api"))
 		newNamespace(name + "-api")
 		m := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: name, Domain: "api", Identity: "x", Role: "viewer"}}

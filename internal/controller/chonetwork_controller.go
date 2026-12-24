@@ -36,7 +36,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -168,7 +167,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "JWTNotEnforced", jwt.Message+". "+ready.Message
 	}
 	if len(waiting) > 0 {
-		ready.Status, ready.Reason = metav1.ConditionFalse, "WaitingForAuditLog"
+		ready.Status, ready.Reason = metav1.ConditionFalse, reasonWaitingForAuditLog
 		ready.Message = fmt.Sprintf("Closed until the audit log has the latest change of application %s: %s", app.Name, strings.Join(waiting, ", "))
 	}
 	if len(validationErrors) > 0 {
@@ -352,13 +351,7 @@ func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.networksOfApplication),
 			// Isolating a domain is an annotation. What waits for the audit log goes on when
 			// the application is on record.
-			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, predicate.Funcs{
-				UpdateFunc: func(e event.UpdateEvent) bool {
-					before, ok := e.ObjectOld.(*choristerv1alpha1.ChoApplication)
-					after, ok2 := e.ObjectNew.(*choristerv1alpha1.ChoApplication)
-					return ok && ok2 && !onRecord(before) && onRecord(after)
-				},
-			}))).
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, getsOnRecord))).
 		Named("chonetwork").
 		Build(r)
 	if err != nil {

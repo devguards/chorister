@@ -305,7 +305,7 @@ func (r *ChoPromotionRequestReconciler) checkPolicy(ctx context.Context, pr *cho
 		setCondition(&pr.Status.Conditions, metav1.Condition{
 			Type:               conditionApplicationRecorded,
 			Status:             metav1.ConditionFalse,
-			Reason:             "WaitingForAuditLog",
+			Reason:             reasonWaitingForAuditLog,
 			Message:            fmt.Sprintf("The promotion waits until the audit log has the latest change of application %s", app.Name),
 			ObservedGeneration: pr.Generation,
 		})

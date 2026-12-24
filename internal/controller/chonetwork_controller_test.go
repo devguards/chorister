@@ -825,12 +825,16 @@ var _ = Describe("ChoNetwork Controller", func() {
 	})
 })
 
-// putOnRecord does what the controller of the application does when the audit log has taken
-// the latest change.
-func putOnRecord(app *choristerv1alpha1.ChoApplication) {
+// putOnRecord does what the controller of an application or sandbox does when the audit
+// log has taken the latest change.
+func putOnRecord(obj client.Object) {
 	GinkgoHelper()
-	app.Status.Audited = &choristerv1alpha1.AuditedState{Generation: app.Generation, Facts: isolatedDomains(app), Edits: edits.Last(edits.Of(app))}
-	Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+	audited := &choristerv1alpha1.AuditedState{Generation: obj.GetGeneration(), Edits: edits.Last(edits.Of(obj))}
+	if app, ok := obj.(*choristerv1alpha1.ChoApplication); ok {
+		audited.Facts = isolatedDomains(app)
+	}
+	*auditSubjectOf(obj).audited = audited
+	Expect(k8sClient.Status().Update(ctx, obj)).To(Succeed())
 }
 
 // newDomainNamespace makes a namespace as the controller of the application does.

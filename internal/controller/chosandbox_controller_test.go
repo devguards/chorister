@@ -548,6 +548,17 @@ var _ = Describe("ChoSandbox Controller", func() {
 			}
 			Expect(budgetCondition).NotTo(BeNil(), "expected BudgetExceeded condition")
 			Expect(budgetCondition.Status).To(Equal(metav1.ConditionTrue))
+
+			// It is there, so whoever gets it is on record. The access of the new owner waits for that.
+			sandbox1.Spec.Owner = "other@example.com"
+			Expect(k8sClient.Update(ctx, sandbox1)).To(Succeed())
+			log := audit.NewMemoryLogger()
+			reconciler.AuditLogger = log
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(sandbox1)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(log.GetEvents()).To(ConsistOf(HaveField("Details", HaveKeyWithValue("owner", "other@example.com"))))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox1), sandbox1)).To(Succeed())
+			Expect(onRecord(sandbox1)).To(BeTrue())
 		})
 	})
 })

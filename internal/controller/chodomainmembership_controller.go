@@ -21,6 +21,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -165,9 +166,9 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	// Another application of the same name may have this namespace.
 	err := ownership.RequireOwner(ctx, r.Client, domainNs, ownership.ApplicationOwner(app))
-	var prodRbName string
+	var bindings membershipBindings
 	if err == nil {
-		prodRbName, err = r.reconcileMembershipBindings(ctx, membership, domainNs, app.Spec.Policy.Promotion.AllowedRoles)
+		bindings, err = r.reconcileMembershipBindings(ctx, membership, domainNs, app)
 	}
 	if ownership.IsRefused(err) {
 		return ctrl.Result{RequeueAfter: time.Minute}, r.revokeMembership(ctx, membership, "", reasonNamespaceRefused, err.Error())
@@ -176,17 +177,32 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{}, err
 	}
 
+	if bindings.application {
+		setCondition(&membership.Status.Conditions, metav1.Condition{
+			Type:               "Ready",
+			Status:             metav1.ConditionFalse,
+			Reason:             reasonWaitingForAuditLog,
+			Message:            fmt.Sprintf("New access waits until the audit log has the latest change of application %s", app.Name),
+			ObservedGeneration: membership.Generation,
+		})
+		return ctrl.Result{RequeueAfter: nextCheck(membership)}, r.Status().Update(ctx, membership)
+	}
+
 	// Update status
 	membership.Status.Phase = membershipActive
-	membership.Status.RoleBindingRef = prodRbName
+	membership.Status.RoleBindingRef = bindings.production
 	if r.OIDCGroupChecker == nil {
 		reportNotEnforced(membership, &membership.Status.Conditions)
+	}
+	message := fmt.Sprintf("View-only RoleBinding created in production namespace %s; role %q bound in owned sandbox namespaces", domainNs, membership.Spec.Role)
+	if len(bindings.sandboxes) > 0 {
+		message += ", but not yet in those whose latest change the audit log doesn't have: " + strings.Join(bindings.sandboxes, ", ")
 	}
 	setCondition(&membership.Status.Conditions, metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionTrue,
 		Reason:             "Reconciled",
-		Message:            fmt.Sprintf("View-only RoleBinding created in production namespace %s; role %q bound in owned sandbox namespaces", domainNs, membership.Spec.Role),
+		Message:            message,
 		ObservedGeneration: membership.Generation,
 	})
 
@@ -196,24 +212,22 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	log.Info("Reconciled ChoDomainMembership", "identity", membership.Spec.Identity, "role", membership.Spec.Role, "namespace", domainNs)
 
-	// If there's an expiry, requeue before it expires
-	if membership.Spec.ExpiresAt != nil {
-		untilExpiry := time.Until(membership.Spec.ExpiresAt.Time)
-		if untilExpiry > 0 {
-			// For OIDC-sourced memberships, use the shorter of expiry or sync interval
-			if membership.Spec.Source == "oidc-group" && oidcSyncRequeueInterval < untilExpiry {
-				return ctrl.Result{RequeueAfter: oidcSyncRequeueInterval}, nil
-			}
-			return ctrl.Result{RequeueAfter: untilExpiry}, nil
+	return ctrl.Result{RequeueAfter: nextCheck(membership)}, nil
+}
+
+// nextCheck returns after what time a membership has to be looked at again, when it ends or
+// when its group is asked again, or 0 for never.
+func nextCheck(membership *choristerv1alpha1.ChoDomainMembership) time.Duration {
+	var after time.Duration
+	if membership.Spec.Source == "oidc-group" {
+		after = oidcSyncRequeueInterval
+	}
+	if end := membership.Spec.ExpiresAt; end != nil {
+		if left := max(time.Until(end.Time), time.Millisecond); after == 0 || left < after {
+			after = left
 		}
 	}
-
-	// OIDC-sourced memberships need periodic re-reconciliation
-	if membership.Spec.Source == "oidc-group" {
-		return ctrl.Result{RequeueAfter: oidcSyncRequeueInterval}, nil
-	}
-
-	return ctrl.Result{}, nil
+	return after
 }
 
 // reconcileMembershipBindings creates the RoleBindings for a membership.
@@ -222,18 +236,22 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 // RBAC is additive, so the full role must never be bound in production:
 // a single edit/admin binding there would void the read-only guarantee.
 // In the namespace of the membership it gives the rights for promotions, see promotionRules.
-// It returns the name of the production view-only RoleBinding.
-func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, domainNs string, approverRoles []string) (string, error) {
+// Access that isn't there yet may come from a change of the application (another role
+// that counts, a domain that is no longer restricted) or of a sandbox (another owner). It
+// waits until the audit log has that change. Access that is there stays, if it is still due.
+func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, domainNs string, app *choristerv1alpha1.ChoApplication) (membershipBindings, error) {
+	var none membershipBindings
 	clusterRole := roleToClusterRole(membership.Spec.Role)
 	rbName := fmt.Sprintf("membership-%s", membership.Name)
 
 	// For sandbox-specific bindings, list all sandbox namespaces for this domain.
 	sandboxList := &choristerv1alpha1.ChoSandboxList{}
 	if err := r.List(ctx, sandboxList, client.InNamespace(membership.Namespace)); err != nil {
-		return "", err
+		return none, err
 	}
 
 	var desired []*rbacv1.RoleBinding
+	unrecorded := map[string]bool{} // namespaces of sandboxes
 	for _, sb := range sandboxList.Items {
 		if sb.Spec.Application == membership.Spec.Application && sb.Spec.Domain == membership.Spec.Domain {
 			// Only grant access to the sandbox owned by this member (Gap 21)
@@ -244,8 +262,9 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 			if err := ownership.RequireOwner(ctx, r.Client, sbNs, ownership.ForSandbox(&sb).Owner); ownership.IsRefused(err) {
 				continue // Somebody else's sandbox, or not created yet.
 			} else if err != nil {
-				return "", err
+				return none, err
 			}
+			unrecorded[sbNs] = !onRecord(&sb)
 			desired = append(desired, membershipRoleBinding(membership, rbName, sbNs, clusterRole))
 		}
 	}
@@ -254,7 +273,7 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 	prodRbName := fmt.Sprintf("membership-%s-prod", membership.Name)
 	desired = append(desired, membershipRoleBinding(membership, prodRbName, domainNs, "view"))
 
-	promotions := promotionRole(membership, approverRoles)
+	promotions := promotionRole(membership, app.Spec.Policy.Promotion.AllowedRoles)
 	if promotions != nil {
 		rb := membershipRoleBinding(membership, promotions.Name, promotions.Namespace, promotions.Name)
 		rb.RoleRef.Kind = "Role"
@@ -264,31 +283,57 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 	// Take old access away first: a namespace that is missing below must not
 	// keep the previous identity, role or domain in place.
 	if err := r.deleteMembershipBindings(ctx, membership, desired); err != nil {
-		return "", err
+		return none, err
 	}
+	if promotions != nil {
+		if err := r.ensureRole(ctx, promotions, false); err != nil {
+			return none, err
+		}
+	}
+	bindings := membershipBindings{production: prodRbName}
 	var missing []*rbacv1.RoleBinding
 	for _, rb := range desired {
 		if exists, err := r.hasBinding(ctx, rb); err != nil {
-			return "", err
-		} else if !exists {
+			return none, err
+		} else if exists {
+			continue
+		}
+		switch {
+		case !onRecord(app):
+			bindings.application = true
+		case unrecorded[rb.Namespace]:
+			bindings.sandboxes = append(bindings.sandboxes, rb.Namespace)
+		default:
 			missing = append(missing, rb)
 		}
 	}
+	if bindings.application {
+		// Not recorded as granted before the log has the reason.
+		return bindings, deliverAudit(ctx, r.Client, r.AuditLogger, membership)
+	}
 	// New access only once it is on record.
 	if err := auditMembership(ctx, r.Client, r.AuditLogger, membership, membershipActive, ""); err != nil {
-		return "", err
+		return none, err
 	}
 	if promotions != nil {
-		if err := r.ensureRole(ctx, promotions); err != nil {
-			return "", err
+		if err := r.ensureRole(ctx, promotions, true); err != nil {
+			return none, err
 		}
 	}
 	for _, rb := range missing {
 		if err := r.Create(ctx, rb); err != nil {
-			return "", err
+			return none, err
 		}
 	}
-	return prodRbName, nil
+	return bindings, nil
+}
+
+// membershipBindings says what became of the RoleBindings of a membership.
+type membershipBindings struct {
+	production string // name of the view-only one in the namespace of the domain
+	// What new access waits for, until the audit log has its latest change.
+	application bool
+	sandboxes   []string // their namespaces
 }
 
 // promotionRole returns the Role for a member's part in promotions, or nil if there
@@ -320,12 +365,16 @@ func promotionRole(membership *choristerv1alpha1.ChoDomainMembership, approverRo
 	}
 }
 
-// ensureRole creates or corrects the Role of a membership. Like hasBinding, it
-// returns a RefusedError if somebody else's has its name.
-func (r *ChoDomainMembershipReconciler) ensureRole(ctx context.Context, desired *rbacv1.Role) error {
+// ensureRole creates or corrects the Role of a membership. Without give it only takes
+// away, which doesn't wait for the audit log. Like hasBinding, it returns a RefusedError
+// if somebody else's has its name.
+func (r *ChoDomainMembershipReconciler) ensureRole(ctx context.Context, desired *rbacv1.Role, give bool) error {
 	existing := &rbacv1.Role{}
 	err := r.uncached().Get(ctx, client.ObjectKeyFromObject(desired), existing)
 	if errors.IsNotFound(err) {
+		if !give {
+			return nil
+		}
 		return r.Create(ctx, desired)
 	}
 	if err != nil {
@@ -335,11 +384,32 @@ func (r *ChoDomainMembershipReconciler) ensureRole(ctx context.Context, desired 
 		return &ownership.RefusedError{Namespace: desired.Namespace, Reason: fmt.Sprintf(
 			"Role %s exists already and was not made for this membership: remove it or rename the membership", desired.Name)}
 	}
-	if equality.Semantic.DeepEqual(existing.Rules, desired.Rules) {
+	rules := desired.Rules
+	if !give {
+		rules = commonRules(existing.Rules, desired.Rules)
+	}
+	if equality.Semantic.DeepEqual(existing.Rules, rules) {
 		return nil
 	}
-	existing.Rules = desired.Rules
+	existing.Rules = rules
 	return r.Update(ctx, existing)
+}
+
+// commonRules returns what of desired the existing rules allow already.
+func commonRules(existing, desired []rbacv1.PolicyRule) []rbacv1.PolicyRule {
+	var common []rbacv1.PolicyRule
+	for _, rule := range desired {
+		rule.Verbs = slices.DeleteFunc(slices.Clone(rule.Verbs), func(verb string) bool {
+			return !slices.ContainsFunc(existing, func(e rbacv1.PolicyRule) bool {
+				return slices.Contains(e.Verbs, verb) && slices.Equal(e.APIGroups, rule.APIGroups) &&
+					slices.Equal(e.Resources, rule.Resources) && slices.Equal(e.ResourceNames, rule.ResourceNames)
+			})
+		})
+		if len(rule.Verbs) > 0 {
+			common = append(common, rule)
+		}
+	}
+	return common
 }
 
 // finalizeMembership removes the access of a deleted membership and then lets
@@ -532,7 +602,8 @@ func roleToClusterRole(role string) string {
 
 // membershipsFor returns the memberships that a change of an application or a
 // sandbox can touch: a domain that turned restricted, or a new sandbox owner. The
-// namespace of a domain or sandbox counts too, because access waits until it is there.
+// namespace of a domain or sandbox counts too, because access waits until it is there. So
+// does the moment when the audit log has their change, because access waits for that as well.
 func (r *ChoDomainMembershipReconciler) membershipsFor(ctx context.Context, obj client.Object) []reconcile.Request {
 	app := obj.GetName()
 	if sb, ok := obj.(*choristerv1alpha1.ChoSandbox); ok {
@@ -561,11 +632,11 @@ func (r *ChoDomainMembershipReconciler) membershipsFor(ctx context.Context, obj 
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoDomainMembershipReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	onSpecChange := builder.WithPredicates(predicate.GenerationChangedPredicate{})
+	onChange := builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, getsOnRecord))
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoDomainMembership{}).
-		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor), onSpecChange).
-		Watches(&choristerv1alpha1.ChoSandbox{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor), onSpecChange).
+		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor), onChange).
+		Watches(&choristerv1alpha1.ChoSandbox{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor), onChange).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor)).
 		Named("chodomainmembership").
 		Complete(r)

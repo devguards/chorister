@@ -236,7 +236,10 @@ means:
   application is gone), its RoleBindings are deleted in every namespace. A
   finalizer keeps a deleted membership visible until that has happened.
   Each RoleBinding carries the namespace, name and UID of its membership, so one
-  of the same name in another namespace isn't touched.
+  of the same name in another namespace isn't touched. New access waits until the audit log
+  has the change it comes from, also one of the application (a role that counts, a domain that
+  is no longer restricted: `Ready` is False, `WaitingForAuditLog`) or of a sandbox (its owner:
+  the message of `Ready` names the sandbox).
 - **Validation**: 15 validators + 13 fail-closed validating webhooks
   (wildcard egress rejected, unauthenticated internet routes rejected,
   compliance escalation rules, dependency cycles, retention floor).

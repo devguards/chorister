@@ -51,6 +51,11 @@ type AuditedState struct {
 	Pending []string `json:"pending,omitempty"`
 }
 
+// Covers tells whether the audit log has every change of an object up to generation.
+func (a *AuditedState) Covers(generation int64) bool {
+	return a != nil && a.Generation == generation && len(a.Pending) == 0
+}
+
 // NetworkRules is what a controller remembers about the network policies and routes in
 // the namespaces of an object, to notice what others do to them. The keys are
 // kind/namespace/name.

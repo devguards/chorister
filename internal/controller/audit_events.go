@@ -32,7 +32,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
@@ -384,17 +386,34 @@ func unrecordedIsolations(app *choristerv1alpha1.ChoApplication) []edits.Edit {
 	})
 }
 
-// onRecord tells whether the audit log has all that is known about an application. An
-// isolation is an annotation, so the generation doesn't tell of it. One that was lifted
-// before the controller looked is only in the notes.
-func onRecord(app *choristerv1alpha1.ChoApplication) bool {
-	audited := app.Status.Audited
-	if audited == nil || audited.Generation != app.Generation || len(audited.Pending) > 0 {
+// onRecord tells whether the audit log has all that is known about obj. Whatever opens a
+// path, gives rights or starts something in production because of what obj says asks this
+// first. The isolation of a domain is an annotation of the application, so the generation
+// doesn't tell of it. One that was lifted before the controller looked is only in the notes.
+func onRecord(obj client.Object) bool {
+	if !(*auditSubjectOf(obj).audited).Covers(obj.GetGeneration()) {
 		return false
+	}
+	app, ok := obj.(*choristerv1alpha1.ChoApplication)
+	if !ok {
+		return true
 	}
 	recorded, _ := recordedIsolations(app)
 	return slices.Equal(recorded, isolatedDomains(app)) && len(unrecordedIsolations(app)) == 0
 }
+
+// getsOnRecord lets through the moment when the audit log has taken the latest change of an
+// object. It wakes what waits for that.
+var getsOnRecord = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc:  func(e event.UpdateEvent) bool { return !onRecord(e.ObjectOld) && onRecord(e.ObjectNew) },
+}
+
+// reasonWaitingForAuditLog says that something waits until the audit log has the change it
+// comes from.
+const reasonWaitingForAuditLog = "WaitingForAuditLog"
 
 // isolationChanges returns the facts that are true now and an event for each domain
 // that was isolated or restored. Whoever did the opposite of what is true now, or

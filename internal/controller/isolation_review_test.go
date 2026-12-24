@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -28,6 +29,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -444,7 +446,9 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect((&ChoApplicationReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), AuditLogger: audit.NewNoopLogger()}).SetupWithManager(mgr)).To(Succeed())
 		Expect((&ChoNetworkReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), AuditLogger: audit.NewNoopLogger()}).SetupWithManager(mgr)).To(Succeed())
-		Expect((&ChoSandboxReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), AuditLogger: audit.NewNoopLogger()}).SetupWithManager(mgr)).To(Succeed())
+		sandboxLog := &slowLogger{}
+		Expect((&ChoSandboxReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), AuditLogger: sandboxLog}).SetupWithManager(mgr)).To(Succeed())
+		Expect((&ChoDomainMembershipReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(), AuditLogger: audit.NewNoopLogger()}).SetupWithManager(mgr)).To(Succeed())
 		running, stop := context.WithCancel(ctx)
 		stopped := make(chan error, 1)
 		go func() { stopped <- mgr.Start(running) }()
@@ -498,6 +502,26 @@ var _ = Describe("Isolation in unusual states", func() {
 			Eventually(ciliumPolicyNames, soon, often).WithArguments(namespace).Should(ContainElement("allow-dns"))
 		}
 
+		By("letting the new owner into a sandbox when the audit log has that change")
+		member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: "al", Namespace: home},
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "wshop", Domain: "web", Identity: "b@example.com", Role: "developer"}}
+		Expect(k8sClient.Create(ctx, member)).To(Succeed())
+		access := func(namespace string) int {
+			list := &rbacv1.RoleBindingList{}
+			Expect(k8sClient.List(ctx, list, client.InNamespace(namespace))).To(Succeed())
+			return len(list.Items)
+		}
+		Eventually(access, soon, often).WithArguments("wshop-web").Should(Equal(1))
+		settle()
+		sandboxLog.Lock()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox)).To(Succeed())
+		sandbox.Spec.Owner = "b@example.com"
+		Expect(k8sClient.Update(ctx, sandbox)).To(Succeed())
+		settle()
+		Expect(access("wshop-web-sandbox-al")).To(BeZero())
+		sandboxLog.Unlock()
+		Eventually(access, soon, often).WithArguments("wshop-web-sandbox-al").Should(Equal(1))
+
 		By("closing internet ingress when the application restricts the domain")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(bank), bank)).To(Succeed())
 		bank.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}
@@ -535,3 +559,12 @@ var _ = Describe("Isolation in unusual states", func() {
 		}, soon, often).Should(ContainSubstring("which is a ChoDatabase"))
 	})
 })
+
+// slowLogger takes an event when it isn't locked.
+type slowLogger struct{ sync.Mutex }
+
+func (l *slowLogger) Log(context.Context, audit.Event) error {
+	l.Lock()
+	defer l.Unlock()
+	return nil
+}

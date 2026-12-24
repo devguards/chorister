@@ -32,6 +32,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -514,6 +515,8 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, aliceSandbox)).To(Succeed())
 			Expect(k8sClient.Create(ctx, bobSandbox)).To(Succeed())
+			putOnRecord(aliceSandbox)
+			putOnRecord(bobSandbox)
 			defer func() {
 				_ = k8sClient.Delete(ctx, aliceSandbox)
 				_ = k8sClient.Delete(ctx, bobSandbox)
@@ -682,6 +685,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 					},
 				}
 				Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
+				putOnRecord(sandbox)
 				membership = &choristerv1alpha1.ChoDomainMembership{
 					ObjectMeta: metav1.ObjectMeta{Name: "ends-alice", Namespace: "default"},
 					Spec: choristerv1alpha1.ChoDomainMembershipSpec{
@@ -804,6 +808,61 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				Expect(reconciler.membershipsFor(ctx, sandbox)).To(HaveLen(1))
 				Expect(run()).To(Succeed())
 				Expect(access()).To(ConsistOf(prod+" alice@example.com view", promotions, role))
+			})
+
+			// change edits an object without telling the audit log, and looks what comes of it.
+			change := func(obj client.Object, edit func()) *metav1.Condition {
+				GinkgoHelper()
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+				edit()
+				Expect(k8sClient.Update(ctx, obj)).To(Succeed())
+				Expect(run()).To(Succeed())
+				refetch()
+				return meta.FindStatusCondition(membership.Status.Conditions, "Ready")
+			}
+
+			It("gives what a change of the application allows once the log has that change", func() {
+				app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: appName, Namespace: "default"}}
+				waits := And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "WaitingForAuditLog"),
+					HaveField("Message", ContainSubstring("the latest change of application "+appName)))
+
+				By("a role that counts for approvals")
+				change(membership, func() { membership.Spec.Role = "viewer" })
+				viewer := []string{prod + " alice@example.com view", sbNs + " alice@example.com view"}
+				Expect(access()).To(ConsistOf(viewer))
+				Expect(change(app, func() { app.Spec.Policy.Promotion.AllowedRoles = []string{"viewer"} })).To(waits)
+				Expect(access()).To(ConsistOf(viewer), "what was there stays")
+				putOnRecord(app)
+				Expect(run()).To(Succeed())
+				Expect(access()).To(ConsistOf(append(viewer, promotions, role)))
+
+				By("a domain that is no longer restricted")
+				sensitivity := func(value string) func() { return func() { app.Spec.Domains[0].Sensitivity = value } }
+				change(app, sensitivity("restricted"))
+				Expect(access()).To(BeEmpty(), "that doesn't wait")
+				Expect(change(app, sensitivity("internal"))).To(waits)
+				Expect(access()).To(BeEmpty())
+				Expect(membership.Status.Audited.Facts).To(ContainElement("state=Invalid"), "not on record as granted before the reason is")
+				putOnRecord(app)
+				Expect(run()).To(Succeed())
+				Expect(access()).To(HaveLen(4))
+			})
+
+			It("lets a new owner into a sandbox once the log has who that is", func() {
+				owner := func(who string) func() { return func() { sandbox.Spec.Owner = who } }
+				others := []string{prod + " alice@example.com view", promotions, role}
+				change(sandbox, owner("bob@example.com"))
+				Expect(access()).To(ConsistOf(others), "that doesn't wait")
+				Expect(change(sandbox, owner("alice@example.com"))).To(And(HaveField("Status", metav1.ConditionTrue),
+					HaveField("Message", HaveSuffix("the audit log doesn't have: "+sbNs))))
+				Expect(access()).To(ConsistOf(others))
+
+				before := sandbox.DeepCopy()
+				putOnRecord(sandbox)
+				Expect(getsOnRecord.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: sandbox})).To(BeTrue(), "this wakes the membership")
+				Expect(getsOnRecord.Update(event.UpdateEvent{ObjectOld: sandbox, ObjectNew: sandbox})).To(BeFalse())
+				Expect(run()).To(Succeed())
+				Expect(access()).To(ConsistOf(append(others, sbNs+" alice@example.com edit")))
 			})
 		})
 	})

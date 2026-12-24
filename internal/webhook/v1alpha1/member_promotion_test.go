@@ -81,6 +81,8 @@ var _ = Describe("A promotion by members", func() {
 		}
 		app.Status.Audited = &choristerv1alpha1.AuditedState{Generation: app.Generation}
 		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		sb.Status.Audited = &choristerv1alpha1.AuditedState{Generation: sb.Generation}
+		Expect(k8sClient.Status().Update(ctx, sb)).To(Succeed())
 		DeferCleanup(func() {
 			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, sb)).To(Succeed())
