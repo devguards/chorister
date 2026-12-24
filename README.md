@@ -423,7 +423,7 @@ You need the right to read pods, namespaces, nodes and network policies in the w
 
 The controller makes the same comparison for every application about once a minute. The condition `AccessAsDeclared` of the ChoApplication says whether there is a difference, `status.access` has the reasons with some of the paths and since when, and the audit log gets `AccessDifferenceFound` and later `AccessDifferenceGone`, once for each reason. What can't be checked counts as a difference too, as `unknown`.
 
-- A difference counts when two comparisons in a row find it, so it takes one to two minutes. chorister's own changes cause none that way. One that is over sooner isn't recorded as a difference; a network policy that somebody added is in the log as `ForeignNetworkPolicyFound` all the same.
+- A difference counts when two comparisons in a row find it, or two between the same places, so it takes one to two minutes. A policy that gets another name every minute counts too. chorister's own changes cause none that way. One that is over sooner isn't recorded as a difference; a network policy that somebody added is in the log as `ForeignNetworkPolicyFound` all the same.
 - The event is about the reason, for example a policy. When the same policy opens more paths later, `status.access` shows them and the log has the change of the policy, but there is no second `AccessDifferenceFound`.
 - Paths of an isolated domain are closed on purpose and are no difference.
 - `status.access.checkedAt` is saved when something changes, and once an hour otherwise.

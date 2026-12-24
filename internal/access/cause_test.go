@@ -126,6 +126,9 @@ func TestACauseDoesNotDependOnOtherPolicies(t *testing.T) {
 	if len(before) != 1 || len(after) != 1 || before[0].Reason != after[0].Reason {
 		t.Errorf("before %v, after %v", before, after)
 	}
+	if want := []string{"elsewhere -> shop-web"}; !slices.Equal(before[0].Between, want) || !slices.Equal(after[0].Between, want) {
+		t.Errorf("between %q, then %q", before[0].Between, after[0].Between)
+	}
 	if slices.Equal(before[0].Paths, after[0].Paths) {
 		t.Error("the test needs a policy that changes the names")
 	}

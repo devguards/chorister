@@ -36,21 +36,35 @@ type Cause struct {
 	Reason  string
 	// Paths can also be the nodes or pods that couldn't be checked.
 	Paths []string
+	// Between says where the paths are, whatever opens them: the domains or sandboxes, and
+	// "elsewhere" for all that isn't the application's own.
+	Between []string
 }
 
 // Compare compares one application. It returns the number of paths that are open as
 // declared, and the causes of all others, the worst first. That a path to or from an
 // isolated domain is closed isn't among them, because somebody asked for that.
 func (c *Cluster) Compare(app *choristerv1alpha1.ChoApplication) (open int, causes []Cause) {
-	m := Compare(c.Input(app))
+	in := c.Input(app)
+	m := Compare(in)
+	mine, _ := ownNamespaces(in)
+	place := func(end string) string {
+		end, _, _ = strings.Cut(end, " (") // Names of ends begin with the namespace.
+		end, _, _ = strings.Cut(end, "/")
+		if mine[end] == "" {
+			return "elsewhere"
+		}
+		return end
+	}
 	written := c.written()
-	add := func(verdict Verdict, reason string, paths ...string) {
+	add := func(verdict Verdict, reason string, paths ...string) *Cause {
 		i := slices.IndexFunc(causes, func(c Cause) bool { return c.Verdict == verdict && c.Reason == reason })
 		if i < 0 {
 			i = len(causes)
 			causes = append(causes, Cause{Verdict: verdict, Reason: reason})
 		}
 		causes[i].Paths = append(causes[i].Paths, paths...)
+		return &causes[i]
 	}
 	for i := range m.Rows {
 		r := &m.Rows[i]
@@ -62,7 +76,10 @@ func (c *Cluster) Compare(app *choristerv1alpha1.ChoApplication) (open int, caus
 			if r.Verdict == Closed {
 				path += ": " + r.Why
 			}
-			add(r.Verdict, r.Cause(func(policy string) bool { return written[policy] }), path)
+			cause := add(r.Verdict, r.Cause(func(policy string) bool { return written[policy] }), path)
+			if between := place(r.From) + " -> " + place(r.To); !slices.Contains(cause.Between, between) {
+				cause.Between = append(cause.Between, between)
+			}
 		}
 	}
 	for _, reason := range m.Unchecked {

@@ -178,19 +178,20 @@ var _ = Describe("Access monitor", func() {
 		Expect(said()).To(BeEmpty())
 	})
 
-	openPolicy := func() (*unstructured.Unstructured, string) {
+	world := map[string]any{"toEntities": []any{"world"}}
+	openPolicy := func(name string, to ...any) (*unstructured.Unstructured, string) {
 		policy := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{
-			"endpointSelector": map[string]any{}, "egress": []any{map[string]any{"toEntities": []any{"world"}}}}}}
+			"endpointSelector": map[string]any{}, "egress": to}}}
 		policy.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"})
 		policy.SetNamespace(app.Name + "-pay")
-		policy.SetName("mine")
+		policy.SetName(name)
 		ExpectWithOffset(1, k8sClient.Create(ctx, policy)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, policy))).To(Succeed()) })
-		return policy, string(access.NotDeclared) + " CiliumNetworkPolicy " + app.Name + "-pay/mine"
+		return policy, string(access.NotDeclared) + " CiliumNetworkPolicy " + app.Name + "-pay/" + name
 	}
 
 	It("records a difference once when it is there, and once when it is gone", func() {
-		policy, difference := openPolicy()
+		policy, difference := openPolicy("mine", world)
 		round()
 		Expect(condition().Status).To(Equal(metav1.ConditionTrue), "one comparison isn't enough")
 		first := now
@@ -232,6 +233,30 @@ var _ = Describe("Access monitor", func() {
 		Expect(said()).To(BeEmpty())
 	})
 
+	// Whoever gives the policy another name and port each minute, has the way out all the time.
+	It("counts a path that is open twice, whatever opens it", func() {
+		first, _ := openPolicy("first", world)
+		round()
+		Expect(k8sClient.Delete(ctx, first)).To(Succeed())
+		second, difference := openPolicy("second", map[string]any{"toEntities": []any{"world"},
+			"toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": "443", "protocol": "TCP"}}}}})
+		seen := now
+		round()
+		Expect(said()).To(Equal([]string{actionAccessDiffers + " " + difference}))
+		Expect(condition()).To(HaveField("Reason", "OpenButNotDeclared"))
+		Expect(app.Status.Access.Differences[0].Since.Time).To(BeTemporally("==", seen))
+
+		By("telling one more only for another cause")
+		round()
+		Expect(said()).To(BeEmpty())
+		Expect(k8sClient.Delete(ctx, second)).To(Succeed())
+		_, third := openPolicy("third", world)
+		round()
+		Expect(said()).To(Equal([]string{actionAccessDiffers + " " + third}))
+		round()
+		Expect(said()).To(Equal([]string{actionAccessNoDiffers + " " + difference}))
+	})
+
 	It("believes the agents of Cilium, not their ConfigMap", func() {
 		auditMode = annotationTrue
 		round()
@@ -268,7 +293,7 @@ var _ = Describe("Access monitor", func() {
 
 	It("says nothing about what is only there for a moment", func() {
 		for range 2 {
-			policy, _ := openPolicy()
+			policy, _ := openPolicy("mine", world)
 			round()
 			Expect(k8sClient.Delete(ctx, policy)).To(Succeed())
 			round()
@@ -278,7 +303,7 @@ var _ = Describe("Access monitor", func() {
 	})
 
 	It("says when it can't know, and keeps what it knew", func() {
-		_, difference := openPolicy()
+		_, difference := openPolicy("mine", world)
 		round()
 		round()
 		said()

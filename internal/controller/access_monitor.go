@@ -63,7 +63,8 @@ const (
 // audit log. It does so for all applications together, and apart from their controller:
 // what a comparison needs is nearly the whole cluster, and that is read once this way.
 //
-// A difference counts when two comparisons in a row find it. While chorister changes its
+// A difference counts when two comparisons in a row find it, or another one between the same
+// places: a policy that gets a new name every minute opens the same path all the time. While chorister changes its
 // own rules, there is one for a moment, and nobody has to know about that. A policy that
 // somebody else adds for a moment is in the audit log anyway, see drift.go.
 type AccessMonitor struct {
@@ -72,7 +73,8 @@ type AccessMonitor struct {
 
 	now func() time.Time // for tests
 	// waiting are the differences by application that the last comparison was the first to
-	// find, or not to find any more, with the time.
+	// find, or not to find any more, with the time. Also the places between which it found
+	// any, see betweenKey.
 	waiting map[types.UID]map[string]metav1.Time
 }
 
@@ -147,6 +149,15 @@ func lastAccess(app *choristerv1alpha1.ChoApplication) (open int, causes []acces
 
 func accessKey(verdict, cause string) string { return verdict + "\x00" + cause }
 
+// betweenKey is for the places of a cause. What is open and what may be open are the same
+// here, so that nobody gets around the count by changing from one to the other.
+func betweenKey(cause access.Cause, between string) string {
+	if cause.Verdict == access.Closed {
+		return accessKey("closed between", between)
+	}
+	return accessKey("open between", between)
+}
+
 // save puts what a comparison found into the status of app if it isn't there yet, with
 // the events to deliver. It returns what waits for the next comparison.
 func (m *AccessMonitor) save(ctx context.Context, app *choristerv1alpha1.ChoApplication, open int, causes []access.Cause,
@@ -184,6 +195,12 @@ func (m *AccessMonitor) save(ctx context.Context, app *choristerv1alpha1.ChoAppl
 		key := accessKey(d.Verdict, d.Cause)
 		found[key], verdicts[d.Verdict] = true, true
 		seen, twice := before[key]
+		for _, between := range cause.Between {
+			if at, ok := before[betweenKey(cause, between)]; ok && !twice {
+				seen, twice = at, true
+			}
+			waiting[betweenKey(cause, between)] = now
+		}
 		if old, ok := known[key]; ok {
 			d.Since = old.Since
 			if readErr != nil {
