@@ -62,17 +62,19 @@ spec:
                 description: jetStream configures NATS JetStream stream settings.
                 properties:
                   maxAge:
-                    description: maxAge is the maximum age of messages (e.g. "24h",
-                      "7d"). Empty means no limit.
+                    description: |-
+                      maxAge is the maximum age of messages (e.g. "24h", "7d"). Empty means no limit.
+                      Not enforced yet: whoever creates a stream decides.
                     type: string
                   maxBytes:
-                    description: maxBytes is the maximum total bytes for the JetStream
-                      store (e.g. "512Mi", "1Gi").
+                    description: maxBytes limits the streams in memory (e.g. "512Mi",
+                      "1Gi"), not yet those on disk.
                     type: string
                   retention:
                     default: limits
-                    description: 'retention is the JetStream retention policy: limits,
-                      interest, or workqueue.'
+                    description: |-
+                      retention is the JetStream retention policy: limits, interest, or workqueue.
+                      Not enforced yet: whoever creates a stream decides.
                     enum:
                     - limits
                     - interest
@@ -140,7 +142,7 @@ spec:
                     type: object
                 type: object
               size:
-                description: size references a sizing template from ChoCluster.
+                description: size is small, medium or large. Any other is small.
                 type: string
               storageSize:
                 description: |-
@@ -149,7 +151,8 @@ spec:
                 type: string
               type:
                 default: nats
-                description: type is the queue type.
+                description: type is the queue type. chorister can't run "streaming"
+                  yet.
                 enum:
                 - nats
                 - streaming

@@ -31,9 +31,6 @@ Nothing left here.
 - [ ] **`chorister admin evidence collect`.** One command that writes a dated bundle: access matrix, policies,
       promotions with approvers, memberships, scans, compliance checks and audit events, each with a checksum.
 - [ ] **`chorister admin evidence verify`.** Checks a bundle offline, so an auditor needn't trust who sent it.
-- [ ] **Placeholders look finished.** chorister is early and parts of it only write an annotation or an object that
-      nothing acts on. Go through every spec field and status: what isn't built says "NotEnforced" in the status and
-      "Unknown" in the report, never Ready or Pass. `STATUS.md` lists them.
 - [ ] **Map each piece of evidence to its control** (SOC 2, ISO 27001:2022, CIS), and correct
       `SECURITY_COMPLIANCE.md` where it claims what isn't built.
 

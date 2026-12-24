@@ -75,7 +75,9 @@ spec:
                 description: identity is the user identity (e.g. email address).
                 type: string
               oidcGroup:
-                description: oidcGroup is the OIDC group name (when source=oidc-group).
+                description: |-
+                  oidcGroup is the OIDC group name (when source=oidc-group).
+                  Not enforced yet: nobody looks whether the person is still in the group.
                 type: string
               role:
                 description: role is the access level.

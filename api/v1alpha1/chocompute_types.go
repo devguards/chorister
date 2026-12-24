@@ -57,10 +57,12 @@ type ChoComputeSpec struct {
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 
 	// size references a sizing template from ChoCluster.
+	// Not enforced yet: only resources counts.
 	// +optional
 	Size string `json:"size,omitempty"`
 
 	// autoscaling defines HPA configuration.
+	// Not enforced yet: chorister sets the number of pods back to replicas.
 	// +optional
 	Autoscaling *AutoscalingSpec `json:"autoscaling,omitempty"`
 
@@ -117,6 +119,7 @@ type GPUSpec struct {
 	Type string `json:"type,omitempty"`
 
 	// memory is the minimum GPU memory required.
+	// Not enforced yet: any GPU of the type will do.
 	// +optional
 	Memory *resource.Quantity `json:"memory,omitempty"`
 }

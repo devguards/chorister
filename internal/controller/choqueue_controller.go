@@ -197,6 +197,7 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	setCondition(&queue.Status.Conditions, cond)
+	reportNotEnforced(queue, &queue.Status.Conditions)
 	setCondition(&queue.Status.Conditions, where.condition)
 
 	if err := r.Status().Update(ctx, queue); err != nil {
@@ -207,11 +208,8 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	return res, nil
 }
 
-// reconcileStreamingQueue handles the streaming variant (AutoMQ / Strimzi).
-// The streaming variant does NOT deploy NATS resources. It sets a condition
-// indicating that an external streaming operator (AutoMQ / Strimzi) is
-// required and not yet installed. This keeps the controller idempotent
-// while making the unsupported state explicit.
+// reconcileStreamingQueue says that there is no streaming queue. Installing an operator
+// for one (AutoMQ, Strimzi) wouldn't help: chorister has nothing that would ask it.
 func (r *ChoQueueReconciler) reconcileStreamingQueue(ctx context.Context, queue *choristerv1alpha1.ChoQueue) (ctrl.Result, error) {
 	if err := r.Get(ctx, types.NamespacedName{Name: queue.Name, Namespace: queue.Namespace}, queue); err != nil {
 		return ctrl.Result{}, err
@@ -219,17 +217,17 @@ func (r *ChoQueueReconciler) reconcileStreamingQueue(ctx context.Context, queue 
 	setCondition(&queue.Status.Conditions, metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionFalse,
-		Reason:             "StreamingOperatorNotInstalled",
-		Message:            "Streaming queue variant requires AutoMQ or Strimzi operator, which is not yet installed",
+		Reason:             reasonNotEnforced,
+		Message:            "There is no queue: chorister can't run streaming queues yet",
 		ObservedGeneration: queue.Generation,
 	})
 	queue.Status.Ready = false
-	// Lifecycle stays empty until the streaming operator is installed.
-	// Only set it to Active once reconciliation can fully proceed.
+	reportNotEnforced(queue, &queue.Status.Conditions)
+	// Lifecycle stays empty: nothing was created.
 	if err := r.Status().Update(ctx, queue); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, fmt.Errorf("streaming queue variant not supported: AutoMQ/Strimzi operator not installed")
+	return ctrl.Result{}, fmt.Errorf("streaming queue variant not supported")
 }
 
 // handleQueueDeletion processes the finalizer on deletion.

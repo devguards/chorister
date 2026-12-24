@@ -58,7 +58,7 @@ spec:
               ha:
                 description: |-
                   ha enables high availability with multiple replicas.
-                  When true, Dragonfly runs as a StatefulSet with replication.
+                  Not enforced yet: no instance is a copy of another.
                 type: boolean
               persistence:
                 description: persistence configures data persistence for the cache.
@@ -146,7 +146,7 @@ spec:
                     type: object
                 type: object
               size:
-                description: size references a sizing template from ChoCluster.
+                description: size is small, medium or large. Any other is small.
                 type: string
             required:
             - application

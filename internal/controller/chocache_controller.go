@@ -175,6 +175,7 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	cond, res := workloadCondition(cache, problem)
 	cache.Status.Ready = problem == ""
 	setCondition(&cache.Status.Conditions, cond)
+	reportNotEnforced(cache, &cache.Status.Conditions)
 	if where != nil {
 		setCondition(&cache.Status.Conditions, where.condition)
 	} else {

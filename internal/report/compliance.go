@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -41,6 +42,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/encryption"
+	"github.com/chorister-dev/chorister/internal/placeholder"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -142,6 +144,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 		checkEncryptionAtRest(ctx, q.Client(), app),
 		checkCISBenchmark(cluster, clusterErr),
 		checkEncryptionInTransit(ctx, q.Client(), app),
+		checkSpecEnforced(ctx, q.Client(), app),
 	)
 
 	if result.Profile == "standard" || result.Profile == "regulated" {
@@ -160,6 +163,64 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 	}
 
 	return result, nil
+}
+
+// checkSpecEnforced looks for settings that chorister accepts but doesn't act on. It
+// never passes: that no such setting is used says nothing about the others.
+func checkSpecEnforced(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
+	check := ComplianceCheck{
+		Framework:   "chorister",
+		ControlID:   "spec-enforced",
+		Description: "No setting in use that chorister doesn't act on",
+	}
+	var f findings
+	add := func(kind string, obj client.Object) {
+		if fields := placeholder.NotEnforced(obj); len(fields) > 0 {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s %s/%s: %s", kind, obj.GetNamespace(), obj.GetName(), strings.Join(fields, ", ")))
+		}
+	}
+	add("ChoApplication", app)
+
+	members := &choristerv1alpha1.ChoDomainMembershipList{}
+	if err := c.List(ctx, members, client.InNamespace(app.Namespace)); err != nil {
+		f.unknown = append(f.unknown, fmt.Sprintf("memberships (%v)", err))
+	}
+	for i := range members.Items {
+		if members.Items[i].Spec.Application == app.Name {
+			add("ChoDomainMembership", &members.Items[i])
+		}
+	}
+	for _, d := range app.Spec.Domains {
+		ns := domainNamespace(app, d.Name)
+		// An empty list also means "no such namespace", so look for that first.
+		if err := c.Get(ctx, client.ObjectKey{Name: ns}, &corev1.Namespace{}); err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", ns, err))
+			continue
+		}
+		for kind, list := range map[string]client.ObjectList{
+			"ChoCompute":  &choristerv1alpha1.ChoComputeList{},
+			"ChoDatabase": &choristerv1alpha1.ChoDatabaseList{},
+			"ChoQueue":    &choristerv1alpha1.ChoQueueList{},
+			"ChoCache":    &choristerv1alpha1.ChoCacheList{},
+			"ChoStorage":  &choristerv1alpha1.ChoStorageList{},
+			"ChoNetwork":  &choristerv1alpha1.ChoNetworkList{},
+		} {
+			err := c.List(ctx, list, client.InNamespace(ns))
+			if err == nil {
+				err = meta.EachListItem(list, func(obj runtime.Object) error {
+					add(kind, obj.(client.Object))
+					return nil
+				})
+			}
+			if err != nil {
+				f.unknown = append(f.unknown, fmt.Sprintf("%s in %s (%v)", kind, ns, err))
+			}
+		}
+	}
+	slices.Sort(f.unknown)
+	f.apply(&check, "Compared what the application, its memberships and the resources in its domain namespaces set with the list of "+
+		"settings that chorister knows it doesn't act on; whether the others have an effect was not looked at here")
+	return check
 }
 
 // maxScanAge is how old the last scan may be. The controller scans at least every

@@ -52,6 +52,7 @@ type ApplicationPolicy struct {
 	AuditRetention string `json:"auditRetention,omitempty"`
 
 	// ha defines the high-availability strategy.
+	// Not enforced yet: everything runs in one cluster, without failover.
 	// +optional
 	HA *HAPolicy `json:"ha,omitempty"`
 
@@ -110,6 +111,7 @@ type PromotionPolicy struct {
 	RequireSecurityScan bool `json:"requireSecurityScan,omitempty"`
 
 	// requireTicketRef requires an external ticket reference.
+	// Not enforced yet: promotions without one go through.
 	// +optional
 	RequireTicketRef bool `json:"requireTicketRef,omitempty"`
 }
@@ -159,10 +161,13 @@ type EgressTarget struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=65535
 	Port int `json:"port"`
+	// Not enforced yet: nobody measures the host.
 	// +optional
 	Criticality string `json:"criticality,omitempty"`
+	// Not enforced yet: nobody measures the host.
 	// +optional
 	ExpectedLatency string `json:"expectedLatency,omitempty"`
+	// Not enforced yet: nobody measures the host.
 	// +optional
 	AlertOnErrorRate string `json:"alertOnErrorRate,omitempty"`
 }
@@ -170,10 +175,12 @@ type EgressTarget struct {
 // IngressPolicy defines ingress identity requirements.
 type IngressPolicy struct {
 	// allowedIdPs lists approved identity providers.
+	// Not enforced yet: a ChoNetwork can name no other, but nobody checks a login.
 	// +optional
 	AllowedIdPs []IdPReference `json:"allowedIdPs,omitempty"`
 
 	// allowAnonymousRoutes permits routes with auth=none.
+	// Not enforced yet: such routes are published without it.
 	// +optional
 	AllowAnonymousRoutes bool `json:"allowAnonymousRoutes,omitempty"`
 }
@@ -195,6 +202,7 @@ type SandboxPolicy struct {
 	DefaultBudgetPerDomain *int64 `json:"defaultBudgetPerDomain,omitempty"`
 
 	// budgetAlertThreshold is the percentage of budget usage that triggers an alert (e.g. 80).
+	// Not enforced yet: nobody raises an alert.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=100
 	// +optional
@@ -237,10 +245,12 @@ type DomainSpec struct {
 // DomainSandboxPolicy overrides application-level sandbox policy for a domain.
 type DomainSandboxPolicy struct {
 	// budget is the monthly cost budget for this domain's sandboxes (e.g. 1000 = $1000/month).
+	// Not enforced yet: the budget of the application applies.
 	// +optional
 	Budget *int64 `json:"budget,omitempty"`
 
 	// maxIdleDays overrides the max idle days for this domain.
+	// Not enforced yet: the limit of the application applies.
 	// +optional
 	MaxIdleDays *int `json:"maxIdleDays,omitempty"`
 }
@@ -334,11 +344,12 @@ type ChoApplicationStatus struct {
 	// +optional
 	DomainNamespaces map[string]string `json:"domainNamespaces,omitempty"`
 
-	// egressHealth summarizes per-FQDN egress health from Hubble metrics.
+	// egressHealth summarizes per-FQDN egress health. Nobody measures it yet, so all are Unknown.
 	// +optional
 	EgressHealth map[string]EgressHealthStatus `json:"egressHealth,omitempty"`
 
 	// sandboxSummary contains domain-level sandbox budget aggregation.
+	// Nobody fills it in yet.
 	// +optional
 	SandboxSummary map[string]DomainSandboxSummary `json:"sandboxSummary,omitempty"`
 }

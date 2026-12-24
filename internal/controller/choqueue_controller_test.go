@@ -418,16 +418,16 @@ var _ = Describe("ChoQueue Controller", func() {
 			Expect(errors.IsNotFound(svcErr)).To(BeTrue(),
 				"streaming variant should not create a NATS headless Service")
 
-			// Verify condition is set explaining the missing operator
+			// Verify condition is set explaining that chorister can't do it
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: queue.Name, Namespace: queue.Namespace}, queue)).To(Succeed())
 			var found bool
 			for _, c := range queue.Status.Conditions {
-				if c.Reason == "StreamingOperatorNotInstalled" {
+				if c.Reason == reasonNotEnforced {
 					found = true
 					break
 				}
 			}
-			Expect(found).To(BeTrue(), "expected StreamingOperatorNotInstalled condition")
+			Expect(found).To(BeTrue(), "expected a NotEnforced condition")
 		})
 
 		It("should still create NATS StatefulSet for nats variant (regression guard)", func() {

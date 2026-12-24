@@ -29,7 +29,7 @@ type ChoStorageSpec struct {
 	// domain is the domain this storage belongs to.
 	Domain string `json:"domain"`
 
-	// variant is the storage type.
+	// variant is the storage type. chorister can't make a bucket for "object" yet.
 	// +kubebuilder:validation:Enum=object;block;file
 	Variant string `json:"variant"`
 
@@ -61,7 +61,7 @@ type ChoStorageStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
-	// ready indicates whether the storage is provisioned and available.
+	// ready means that Kubernetes was asked for the volume.
 	// +optional
 	Ready bool `json:"ready,omitempty"`
 
@@ -83,14 +83,17 @@ type ChoStorageStatus struct {
 	CompiledWithRevision string `json:"compiledWithRevision,omitempty"`
 
 	// endpoint is the object storage endpoint URL (for object variant).
+	// Nobody fills it in yet.
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
 
 	// bucketName is the provisioned bucket name (for object variant).
+	// Nobody fills it in yet.
 	// +optional
 	BucketName string `json:"bucketName,omitempty"`
 
 	// credentialsSecretRef is the name of the Secret containing access credentials (for object variant).
+	// Nobody fills it in yet.
 	// +optional
 	CredentialsSecretRef string `json:"credentialsSecretRef,omitempty"`
 }

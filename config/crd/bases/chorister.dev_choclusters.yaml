@@ -104,8 +104,9 @@ spec:
                   name.
                 type: string
               externalSecretBackend:
-                description: externalSecretBackend configures the external secret
-                  backend for production environments.
+                description: |-
+                  externalSecretBackend configures the external secret backend for production environments.
+                  Not enforced yet: passwords are kept in Kubernetes Secrets.
                 properties:
                   provider:
                     description: provider is the external secret backend provider.
@@ -147,24 +148,27 @@ spec:
                         anyOf:
                         - type: integer
                         - type: string
-                        description: postgresLarge is the flat monthly rate for a
-                          large PostgreSQL instance.
+                        description: |-
+                          postgresLarge is the flat monthly rate for a large PostgreSQL instance.
+                          Not enforced yet: a database costs what its cpu, memory and storage cost.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       postgresMedium:
                         anyOf:
                         - type: integer
                         - type: string
-                        description: postgresMedium is the flat monthly rate for a
-                          medium PostgreSQL instance.
+                        description: |-
+                          postgresMedium is the flat monthly rate for a medium PostgreSQL instance.
+                          Not enforced yet: a database costs what its cpu, memory and storage cost.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       postgresSmall:
                         anyOf:
                         - type: integer
                         - type: string
-                        description: postgresSmall is the flat monthly rate for a
-                          small PostgreSQL instance.
+                        description: |-
+                          postgresSmall is the flat monthly rate for a small PostgreSQL instance.
+                          Not enforced yet: a database costs what its cpu, memory and storage cost.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       storagePerGBMonth:
@@ -241,8 +245,9 @@ spec:
                     type: string
                 type: object
               revisions:
-                description: revisions defines the blue-green controller revisions
-                  for upgrades.
+                description: |-
+                  revisions defines the blue-green controller revisions for upgrades.
+                  Not enforced yet: nobody starts another controller.
                 items:
                   description: ControllerRevisionEntry defines a named controller
                     revision with a tag.
@@ -302,7 +307,9 @@ spec:
                   required:
                   - templates
                   type: object
-                description: sizingTemplates defines named resource sizing templates.
+                description: |-
+                  sizingTemplates defines named resource sizing templates.
+                  Not enforced yet: the sizes small, medium and large are fixed in chorister, with other values.
                 type: object
             type: object
           status:
@@ -356,14 +363,15 @@ spec:
                 - revision
                 type: object
               cisBenchmark:
-                description: cisBenchmark stores the latest kube-bench results.
+                description: cisBenchmark says when kube-bench runs. Nobody collects
+                  its results yet.
                 type: string
               clusterConnectivity:
                 additionalProperties:
                   type: string
                 description: |-
                   clusterConnectivity tracks the status of each registered remote cluster.
-                  Key is the cluster name, value is the connectivity status (e.g. "Connected", "Unreachable").
+                  Key is the cluster name, value is "Registered" (nobody has called it) or "Unreachable" with the reason.
                 type: object
               conditions:
                 description: conditions represent the current state of the ChoCluster.

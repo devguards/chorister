@@ -301,3 +301,17 @@ func TestEventListReport(t *testing.T) {
 		t.Fatalf("Expected 2 rows, got %d", len(td.Rows))
 	}
 }
+
+func TestHAStrategy(t *testing.T) {
+	for want, ha := range map[string]*choristerv1alpha1.HAPolicy{
+		"single-cluster":               {Strategy: "single-cluster"},
+		"active-active (not enforced)": {Strategy: "active-active"},
+	} {
+		if got := HAStrategy(ha); got != want {
+			t.Errorf("HAStrategy(%+v) = %q, want %q", ha, got, want)
+		}
+	}
+	if got := HAStrategy(nil); got != "single-cluster" {
+		t.Errorf("HAStrategy(nil) = %q", got)
+	}
+}

@@ -243,6 +243,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		ready.Status, ready.Reason, ready.Message = encrypted.Status, encrypted.Reason, encrypted.Message
 	}
 	setCondition(&app.Status.Conditions, ready)
+	reportNotEnforced(app, &app.Status.Conditions)
 	setCondition(&app.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
 
 	if err := r.Status().Update(ctx, app); err != nil {
@@ -509,6 +510,16 @@ func (r *ChoApplicationReconciler) updateDomainHealthStatus(ctx context.Context,
 	}
 
 	healthy := true
+	if len(podList.Items) == 0 {
+		setCondition(&app.Status.Conditions, metav1.Condition{
+			Type:               fmt.Sprintf("DomainHealthy-%s", domain.Name),
+			Status:             metav1.ConditionUnknown,
+			Reason:             "NoPods",
+			Message:            fmt.Sprintf("Domain %s runs no pods", domain.Name),
+			ObservedGeneration: app.Generation,
+		})
+		return
+	}
 	for i := range podList.Items {
 		pod := &podList.Items[i]
 		for _, cond := range pod.Status.Conditions {

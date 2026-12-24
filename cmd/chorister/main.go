@@ -2705,12 +2705,12 @@ func newAdminResourceCmd() *cobra.Command {
 func newAdminUpgradeCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "upgrade",
-		Short: "Manage controller upgrades (blue-green)",
-		Long: `Manage blue-green controller upgrades. Use --revision to deploy a new canary controller,
---promote to make a revision the stable default, or --rollback to remove a canary revision.
+		Short: "Record controller revisions for an upgrade (doesn't deploy one)",
+		Long: `Records which controller revision is the canary and which the stable one. It doesn't deploy a
+controller yet: start the canary yourself, with its revision, before you use --promote.
+From then on only a controller of the stable revision looks after namespaces without a revision label.
 
---revision sets the chorister.dev/canary-revision annotation on ChoCluster; the controller
-deploys a canary instance alongside the stable one.
+--revision sets the chorister.dev/canary-revision annotation on ChoCluster. Nothing acts on it yet.
 --promote updates spec.controllerRevision and clears the canary annotation.
 --rollback removes the canary annotation without changing the stable revision.`,
 		Example: `  chorister admin upgrade --revision v1.3.0
@@ -2747,7 +2747,9 @@ deploys a canary instance alongside the stable one.
 				if err := c.Patch(cmd.Context(), cluster, patch); err != nil {
 					return fmt.Errorf("set canary revision on ChoCluster: %w", err)
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Deployed canary revision %q alongside stable %q.\n", revision, cluster.Spec.ControllerRevision)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Recorded canary revision %q next to stable %q. "+
+					"chorister doesn't deploy it: start that controller yourself.\n",
+					revision, cluster.Spec.ControllerRevision)
 				fmt.Fprintf(cmd.OutOrStdout(), "Use --promote %s to make it the stable default when ready.\n", revision)
 			case promote != "":
 				cluster.Spec.ControllerRevision = promote
@@ -2768,14 +2770,17 @@ deploys a canary instance alongside the stable one.
 				if err := c.Patch(cmd.Context(), cluster, patch); err != nil {
 					return fmt.Errorf("remove canary revision from ChoCluster: %w", err)
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Canary revision %q removed. Stable revision remains %q.\n", rollback, cluster.Spec.ControllerRevision)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Canary revision %q is no longer recorded; "+
+					"its controller, if you started one, still runs. "+
+					"Stable revision remains %q.\n",
+					rollback, cluster.Spec.ControllerRevision)
 			}
 			return nil
 		},
 	}
-	cmd.Flags().String("revision", "", "Deploy a new controller revision as canary")
+	cmd.Flags().String("revision", "", "Record a controller revision as canary")
 	cmd.Flags().String("promote", "", "Promote a canary revision to stable")
-	cmd.Flags().String("rollback", "", "Remove a canary revision")
+	cmd.Flags().String("rollback", "", "Forget the canary revision")
 	return cmd
 }
 

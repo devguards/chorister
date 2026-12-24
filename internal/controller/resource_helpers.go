@@ -20,10 +20,37 @@ import (
 	"context"
 
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/chorister-dev/chorister/internal/placeholder"
 )
+
+const (
+	conditionSpecEnforced = "SpecEnforced"
+	reasonNotEnforced     = "NotEnforced"
+)
+
+// reportNotEnforced names the fields of obj that are set and that nothing acts on. The
+// condition is gone when there are none: it never says that everything works. Ready
+// doesn't depend on it.
+func reportNotEnforced(obj client.Object, conditions *[]metav1.Condition) {
+	fields := placeholder.NotEnforced(obj)
+	if len(fields) == 0 {
+		meta.RemoveStatusCondition(conditions, conditionSpecEnforced)
+		return
+	}
+	setCondition(conditions, metav1.Condition{
+		Type:               conditionSpecEnforced,
+		Status:             metav1.ConditionFalse,
+		Reason:             reasonNotEnforced,
+		Message:            "chorister accepts these, but doesn't act on them yet: " + joinMessages(fields),
+		ObservedGeneration: obj.GetGeneration(),
+	})
+}
 
 func ensureUnstructured(ctx context.Context, c client.Client, desired *unstructured.Unstructured) error {
 	existing := &unstructured.Unstructured{}

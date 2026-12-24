@@ -179,6 +179,9 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	// Update status
 	membership.Status.Phase = membershipActive
 	membership.Status.RoleBindingRef = prodRbName
+	if r.OIDCGroupChecker == nil {
+		reportNotEnforced(membership, &membership.Status.Conditions)
+	}
 	setCondition(&membership.Status.Conditions, metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionTrue,

@@ -91,13 +91,15 @@ spec:
                       description: sandbox defines domain-level sandbox policy overrides.
                       properties:
                         budget:
-                          description: budget is the monthly cost budget for this
-                            domain's sandboxes (e.g. 1000 = $1000/month).
+                          description: |-
+                            budget is the monthly cost budget for this domain's sandboxes (e.g. 1000 = $1000/month).
+                            Not enforced yet: the budget of the application applies.
                           format: int64
                           type: integer
                         maxIdleDays:
-                          description: maxIdleDays overrides the max idle days for
-                            this domain.
+                          description: |-
+                            maxIdleDays overrides the max idle days for this domain.
+                            Not enforced yet: the limit of the application applies.
                           type: integer
                       type: object
                     sensitivity:
@@ -240,7 +242,9 @@ spec:
                     - regulated
                     type: string
                   ha:
-                    description: ha defines the high-availability strategy.
+                    description: |-
+                      ha defines the high-availability strategy.
+                      Not enforced yet: everything runs in one cluster, without failover.
                     properties:
                       clusters:
                         description: clusters defines the primary and failover clusters
@@ -278,10 +282,16 @@ spec:
                               description: EgressTarget is an approved external destination.
                               properties:
                                 alertOnErrorRate:
+                                  description: 'Not enforced yet: nobody measures
+                                    the host.'
                                   type: string
                                 criticality:
+                                  description: 'Not enforced yet: nobody measures
+                                    the host.'
                                   type: string
                                 expectedLatency:
+                                  description: 'Not enforced yet: nobody measures
+                                    the host.'
                                   type: string
                                 host:
                                   description: host is one full name, like "api.example.com".
@@ -306,11 +316,14 @@ spec:
                           policy.
                         properties:
                           allowAnonymousRoutes:
-                            description: allowAnonymousRoutes permits routes with
-                              auth=none.
+                            description: |-
+                              allowAnonymousRoutes permits routes with auth=none.
+                              Not enforced yet: such routes are published without it.
                             type: boolean
                           allowedIdPs:
-                            description: allowedIdPs lists approved identity providers.
+                            description: |-
+                              allowedIdPs lists approved identity providers.
+                              Not enforced yet: a ChoNetwork can name no other, but nobody checks a login.
                             items:
                               description: IdPReference is a reference to an OIDC
                                 identity provider.
@@ -340,8 +353,9 @@ spec:
                           scan results.
                         type: boolean
                       requireTicketRef:
-                        description: requireTicketRef requires an external ticket
-                          reference.
+                        description: |-
+                          requireTicketRef requires an external ticket reference.
+                          Not enforced yet: promotions without one go through.
                         type: boolean
                       requiredApprovers:
                         default: 1
@@ -384,8 +398,9 @@ spec:
                     description: sandbox defines sandbox lifecycle policy.
                     properties:
                       budgetAlertThreshold:
-                        description: budgetAlertThreshold is the percentage of budget
-                          usage that triggers an alert (e.g. 80).
+                        description: |-
+                          budgetAlertThreshold is the percentage of budget usage that triggers an alert (e.g. 80).
+                          Not enforced yet: nobody raises an alert.
                         maximum: 100
                         minimum: 1
                         type: integer
@@ -543,8 +558,8 @@ spec:
                   required:
                   - status
                   type: object
-                description: egressHealth summarizes per-FQDN egress health from Hubble
-                  metrics.
+                description: egressHealth summarizes per-FQDN egress health. Nobody
+                  measures it yet, so all are Unknown.
                 type: object
               phase:
                 description: phase is the high-level phase of the application.
@@ -594,7 +609,9 @@ spec:
                   - budgetUsagePercent
                   - estimatedMonthlyCost
                   type: object
-                description: sandboxSummary contains domain-level sandbox budget aggregation.
+                description: |-
+                  sandboxSummary contains domain-level sandbox budget aggregation.
+                  Nobody fills it in yet.
                 type: object
             type: object
         type: object

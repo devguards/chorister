@@ -3,6 +3,7 @@ package pages
 import (
 	"fmt"
 	v1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/report"
 )
 
 // AppsPage lists all ChoApplications.
@@ -54,11 +55,7 @@ templ appRow(app v1alpha1.ChoApplication) {
 		<td class="px-4 py-3 text-gray-600 tabular-nums">{ fmt.Sprint(len(app.Spec.Domains)) }</td>
 		<td class="px-4 py-3 text-gray-600 tabular-nums">{ fmt.Sprint(app.Spec.Policy.Promotion.RequiredApprovers) }</td>
 		<td class="px-4 py-3 text-gray-600">
-			if app.Spec.Policy.HA != nil {
-				{ app.Spec.Policy.HA.Strategy }
-			} else {
-				single-cluster
-			}
+			{ report.HAStrategy(app.Spec.Policy.HA) }
 		</td>
 		<td class="px-4 py-3">
 			@phaseBadge(app.Status.Phase)

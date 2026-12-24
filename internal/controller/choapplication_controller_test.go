@@ -633,8 +633,8 @@ var _ = Describe("ChoApplication Controller", func() {
 				}
 			}
 			Expect(healthCondition).NotTo(BeNil())
-			Expect(healthCondition.Status).To(Equal(metav1.ConditionTrue))
-			Expect(healthCondition.Reason).To(Equal("Healthy"))
+			Expect(healthCondition.Status).To(Equal(metav1.ConditionUnknown), "it runs no pods that could be healthy")
+			Expect(healthCondition.Reason).To(Equal("NoPods"))
 		})
 
 		It("should detect isolated domains", func() {

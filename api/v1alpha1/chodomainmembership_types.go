@@ -42,6 +42,7 @@ type ChoDomainMembershipSpec struct {
 	Source string `json:"source,omitempty"`
 
 	// oidcGroup is the OIDC group name (when source=oidc-group).
+	// Not enforced yet: nobody looks whether the person is still in the group.
 	// +optional
 	OIDCGroup string `json:"oidcGroup,omitempty"`
 

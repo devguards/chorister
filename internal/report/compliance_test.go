@@ -420,6 +420,15 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		{"no cluster", "CC-4", nil, CheckUnknown, "no cluster resource found"},
 		{"tetragon runs", "A.12.4.1", []client.Object{clusterWith("", "Ready")}, CheckUnknown, "not checked"},
 		{"tetragon not available", "A.12.4.1", []client.Object{clusterWith("", "Deployed")}, CheckFail, "Deployed"},
+		{"nothing unbuilt in use", "spec-enforced", []client.Object{ns}, CheckNotApplicable, "not looked at"},
+		{"a cache without copies", "spec-enforced", []client.Object{ns, &choristerv1alpha1.ChoCache{
+			ObjectMeta: metav1.ObjectMeta{Name: "sessions", Namespace: "myproduct-payments"}, Spec: choristerv1alpha1.ChoCacheSpec{HA: true},
+		}}, CheckUnknown, "ChoCache myproduct-payments/sessions: spec.ha"},
+		{"a membership from a group", "spec-enforced", []client.Object{ns, &choristerv1alpha1.ChoDomainMembership{
+			ObjectMeta: metav1.ObjectMeta{Name: "m1", Namespace: member(nil).Namespace},
+			Spec:       choristerv1alpha1.ChoDomainMembershipSpec{Application: "myproduct", Source: "oidc-group"},
+		}}, CheckUnknown, "/m1: spec.oidcGroup"},
+		{"settings without namespace", "spec-enforced", nil, CheckUnknown, "not found"},
 		{"membership expires", "A.9.4.1", []client.Object{member(&nextYear)}, CheckPass, "0 of 1"},
 		{"access ended with the membership", "A.9.4.1", []client.Object{member(&lastYear), binding("other", "myproduct-orders", "bob@co.com", "")}, CheckPass, "expired: 1"},
 		{"access of a current member", "A.9.4.1", []client.Object{member(&nextYear), prod("alice@co.com"), binding("membership-m1", "sandbox", "alice@co.com", "m1")}, CheckPass, "0 of 1"},
@@ -738,7 +747,7 @@ func TestComplianceReport_ErrorIsUnknown(t *testing.T) {
 			return denied
 		},
 	}).Build()
-	for _, control := range []string{"CC-1", "CC-2", "CC-3", "CC-4", "CC-5", "CC-6.6", "CC-7.1", "A.12.4.1", "A.9.4.1"} {
+	for _, control := range []string{"CC-1", "CC-2", "CC-3", "CC-4", "CC-5", "CC-6.6", "CC-7.1", "A.12.4.1", "A.9.4.1", "spec-enforced"} {
 		got := complianceCheck(t, fc, control)
 		if got.Status != CheckUnknown || !strings.Contains(got.Evidence, "access denied") {
 			t.Errorf("%s: got %s %q, want Unknown with the error", control, got.Status, got.Evidence)
@@ -772,5 +781,14 @@ func TestComplianceStatusSummary_UnknownIsNotCompliant(t *testing.T) {
 	ss := ComplianceStatusSummary(&ComplianceResult{Checks: []ComplianceCheck{{Status: CheckPass}, {Status: CheckUnknown}}})
 	if ss.Phase != "Unverified" || ss.Details["Pass"] != "1" || ss.Details["Unknown"] != "1" || ss.Details["Total Checks"] != "2" {
 		t.Errorf("got phase %q, details %v", ss.Phase, ss.Details)
+	}
+}
+
+func TestComplianceReport_ApplicationSettingNotEnforced(t *testing.T) {
+	app := testReportApp("myproduct", "regulated", nil)
+	app.Spec.Policy.Promotion.RequireTicketRef = true
+	got := findCheck(t, fake.NewClientBuilder().WithScheme(testReportScheme()).Build(), app, "spec-enforced")
+	if got.Status != CheckUnknown || !strings.Contains(got.Evidence, "spec.policy.promotion.requireTicketRef") {
+		t.Errorf("got %s %q, want Unknown with the name of the field", got.Status, got.Evidence)
 	}
 }

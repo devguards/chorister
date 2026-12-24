@@ -1,6 +1,6 @@
 # Implementation Status
 
-> Last updated: **2026-08-14**. This is the single living status document. It
+> Last updated: **2026-12-24**. This is the single living status document. It
 > replaces `GAP_ANALYSIS_REPORT.md` and `ACTION_PLAN.md`, both of which went
 > stale within days of being written. Rule for this file: **every claim below
 > must be verifiable in the code at the commit that last touched this file.**
@@ -101,11 +101,10 @@ means:
   An Ingress or route that somebody made while the admission policies were off isn't
   reported. A sandbox in another cluster is only looked at once an hour. A policy that poses as
   the rule of a ChoNetwork that doesn't exist is deleted without an event.
-- **ChoDatabase** → StackGres `SGCluster` + instance profile, crypto-rand
-  credential Secret, encrypted StorageClass selection, final `SGBackup` on
-  deletion (blocks until complete).
+- **ChoDatabase** → StackGres `SGCluster` + instance profile, encrypted
+  StorageClass selection, final `SGBackup` on deletion (blocks until complete).
 - **ChoCompute / ChoQueue / ChoCache / ChoStorage** → Deployments/Services/
-  HPA/PDB, NATS and Dragonfly StatefulSets, PVC + kro object-storage claims.
+  PDB, NATS and Dragonfly StatefulSets, PVCs. No buckets.
   Their pods meet the "restricted" pod rules that the namespaces enforce. So an
   image that starts as root, or names its user instead of giving a number, needs
   `runAsUser` in the ChoCompute. `Ready` of a ChoCompute, ChoQueue or ChoCache
@@ -252,6 +251,10 @@ Status fields only claim what the controller verified:
 - `ChoCluster.status.operatorStatus` is `"Deployed"` (manifest applied) or
   `"Ready"` (Deployment observed Available) — never `"Installed"` on the
   basis of a created manifest. Same for `observabilityReady`.
+- A setting that nothing acts on is named in the condition `SpecEnforced`, see
+  "What each field does". A bucket and a streaming queue don't exist, so `Ready`
+  is False. A domain without pods is Unknown, not healthy. A registered cluster
+  is `"Registered"`, never `"Connected"`: nobody calls it.
 - Egress health is `"Unknown"` until real flow data (Hubble) is wired —
   no fabricated `Healthy / 0%`.
 - FinOps reports say **"not estimated"** for production cost instead of a
@@ -297,6 +300,38 @@ Status fields only claim what the controller verified:
   created without it (`Ready` False, `DiskNotEncrypted`). Other domains get a warning
   in the condition `DiskEncrypted`. Data that is on a plain disk already stays there and
   is reported. Object storage, backups and the volume of the audit log aren't checked.
+
+## What each field does
+
+Every field of every kind, followed to what acts on it. "Partly" and "not built" are the
+early parts of chorister. `application` and `domain` of a component work in all kinds. A field that is set and marked with * is named in the condition
+`SpecEnforced` (False, reason `NotEnforced`) of its object, and the check `spec-enforced` of
+the compliance report is Unknown for it (not for a ChoCluster, which belongs to no
+application). `Ready` doesn't depend on that condition. The list is
+`internal/placeholder`; who builds a field takes it out there and here.
+
+| Kind | Works | Partly | Not built |
+|---|---|---|---|
+| **ChoApplication** | `domains` (`name`, `sensitivity`, `consumes`, `supplies`), `links` (`name`, `target`, `targetDomain`, `port`, `consumers`), `policy`: `auditRetention`, `archiveRetention`, `quotas`, `promotion` (`requiredApprovers`, `allowedRoles`, `requireSecurityScan`), `network.egress.allowlist` (`host`, `port`), `sandbox.maxIdleDays` | `owners`, `domains[].owners`: shown, give no access. `policy.compliance`: `standard` and `regulated` ask for scans, `regulated` also makes Tetragon policies; the rest is the same in all. `policy.network.ingress.allowedIdPs`*: limits what a ChoNetwork can name, but nobody checks a login. `policy.sandbox.defaultBudgetPerDomain`: only with rates in the ChoCluster, and counts only explicit `resources` | `policy.ha`*, `policy.promotion.requireTicketRef`*, `policy.network.ingress.allowAnonymousRoutes`*, `policy.network.egress.allowlist[]`: `criticality`*, `expectedLatency`*, `alertOnErrorRate`*, `policy.sandbox.budgetAlertThreshold`*, `domains[].sandbox`*, `links[]`: `auth`* (the link stays closed), `rateLimit`*, `circuitBreaker`* |
+| its status | `domainNamespaces`, `audited`, `rules`, conditions `Ready`, `Valid`, `LinksReady`, `TrafficEncrypted`, `NetworkIsolated`, `AuditReady`, `VulnerabilityScanningReady`, `NoCriticalVulnerabilities`, `SpecEnforced` | `phase`: always `Active`. `DomainHealthy-*`: reads the condition of pods; Unknown without pods, but one that waits for a node counts as healthy | `egressHealth`: always Unknown. `sandboxSummary`: always empty |
+| **ChoCluster** | `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `operators`: Deployments without the CRDs and rights they need. `cloudProvider`: the same, but its region and buckets are used for logs, metrics and traces. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `sizingTemplates`* (filled in with values that aren't the ones used), `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
+| its status | `audited`, `observabilityReady`, conditions `AuditReady`, `AdmissionRulesInstalled`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied; the message names what doesn't run. `operatorStatus`: whether the Deployment is available. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
+| **ChoDatabase** | `application`, `domain`, `engine` (only postgres), `size` small, medium or large | `ha`: asks StackGres for two instances. Daily and final backups: they need an `SGObjectStorage` named `default-backup-storage`, and the cluster an `sgpoolingconfig1`; chorister makes neither | `resources`*, any other `size`* |
+| its status | `lifecycle`, `archivedAt`, `deletableAfter`, condition `DiskEncrypted` | `Ready`: StackGres took the request. `instances`: how many were asked for. `finalSnapshotRef`: see backups | `credentialsSecretRef`*: nobody gives StackGres this password |
+| **ChoCompute** | `image`, `variant`, `replicas`, `port`, `schedule`, `resources`, `env`, `command`, `args`, `runAsUser`, `gpu` (`count`, `type`). Status `ready`, `readyReplicas` | `port`, `replicas`: not for jobs | `size`*, `autoscaling`* (an autoscaler is made, but the controller sets the number of pods back to `replicas`), `gpu.memory`*, `gpu` for jobs* |
+| **ChoCache** | `size` small, medium or large, `resources`, `persistence`. Status `ready` | `replicas`: more than one* start, each with its own data. Status `lifecycle`, `archivedAt`, `deletableAfter`: a promotion writes them, but the controller of the cache doesn't read them, so an archived one never becomes `Deletable` | `ha`* (the same), any other `size`* |
+| **ChoQueue** | `type` nats, `size` small, medium or large, `resources`, `storageSize`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `jetStream.maxBytes`*: limits only streams in memory | `type` streaming* (`Ready` is False), `jetStream.retention`* other than limits, `jetStream.maxAge`*, any other `size`* |
+| **ChoStorage** | `variant` block, `size`, `accessMode`, `storageClass`. Status `lifecycle`, `archivedAt`, `deletableAfter` | `variant` file: the same volume as block. An edit of an existing volume does nothing. `Ready`: Kubernetes was asked for the volume | `variant` object* with `objectBackend` (`Ready` is False). Status `endpoint`, `bucketName`, `credentialsSecretRef`: always empty |
+| **ChoNetwork** | `egress.allowlist`, `ingress.from`, `ingress.port`, `ingress.routes[]` with `auth: none`. Status `ready`, `audited`, `rules` | Condition `JWTEnforced`: says that logins aren't checked; `Ready` is False then | `ingress.auth.jwt`*, `ingress.routes[].claims`*, `ingress.routes[].hmac`*: such paths stay closed. Not in `SpecEnforced`, because `JWTEnforced` says it |
+| **ChoSandbox** | All of the spec. Status `phase`, `namespace`, `cluster`, `lastApplyTime`, `audited`, `rules`, conditions | `estimatedMonthlyCost`: 0.00 without rates, and a component with a `size` instead of `resources` counts as nothing | |
+| **ChoDomainMembership** | `application`, `domain`, `identity`, `role`, `expiresAt`, all of the status | `source`: recorded | `oidcGroup`*: nobody looks whether the person is still in the group |
+| **ChoPromotionRequest** | `application`, `domain`, `sandbox`, `requestedBy`, all of the status | `diff`, `externalRef`, `compiledWithRevision`: recorded as the requester wrote them, not checked | |
+| **ChoVulnerabilityReport** | All. Made by the controller | | |
+
+The Secrets that ChoCache and ChoQueue name in `credentialsSecretRef` hold an address and no
+password: neither asks for a login. `compiledWithRevision` is filled in for ChoCompute and
+ChoPromotionRequest only.
+`chorister admin upgrade --revision` only records a name; it doesn't start a controller.
 
 ## Known gaps (deliberate, tracked)
 

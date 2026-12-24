@@ -49,7 +49,7 @@ func AppListReport(apps []choristerv1alpha1.ChoApplication) TableData {
 func AppDetailReport(app *choristerv1alpha1.ChoApplication, domains []query.DomainInfo) StatusSummary {
 	details := map[string]string{
 		"Compliance":         app.Spec.Policy.Compliance,
-		"HA Strategy":        haStrategy(app.Spec.Policy.HA),
+		"HA Strategy":        HAStrategy(app.Spec.Policy.HA),
 		"Required Approvers": strconv.Itoa(app.Spec.Policy.Promotion.RequiredApprovers),
 		"Allowed Roles":      strings.Join(app.Spec.Policy.Promotion.AllowedRoles, ", "),
 		"Domain Count":       strconv.Itoa(len(domains)),
@@ -60,7 +60,7 @@ func AppDetailReport(app *choristerv1alpha1.ChoApplication, domains []query.Doma
 		details["Security Scan Required"] = "true"
 	}
 	if app.Spec.Policy.Promotion.RequireTicketRef {
-		details["Ticket Reference Required"] = "true"
+		details["Ticket Reference Required"] = "true" + notEnforced
 	}
 
 	return StatusSummary{
@@ -182,11 +182,18 @@ func phase(p string) string {
 	return p
 }
 
-func haStrategy(ha *choristerv1alpha1.HAPolicy) string {
-	if ha == nil {
-		return "single-cluster"
+// notEnforced follows a setting that chorister doesn't act on yet.
+const notEnforced = " (not enforced)"
+
+// singleCluster is the only strategy there is.
+const singleCluster = "single-cluster"
+
+// HAStrategy is the strategy an application asks for, and whether it gets it.
+func HAStrategy(ha *choristerv1alpha1.HAPolicy) string {
+	if ha == nil || ha.Strategy == "" || ha.Strategy == singleCluster {
+		return singleCluster
 	}
-	return ha.Strategy
+	return ha.Strategy + notEnforced
 }
 
 // ClusterStatusReport produces a status summary for the ChoCluster.

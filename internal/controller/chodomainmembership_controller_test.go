@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -378,6 +379,15 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			// Verify status is Active
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: membership.Name, Namespace: membership.Namespace}, membership)).To(Succeed())
 			Expect(membership.Status.Phase).To(Equal("Active"))
+
+			// Without a checker, as chorister runs today, the status says that nobody looks.
+			Expect(meta.FindStatusCondition(membership.Status.Conditions, conditionSpecEnforced)).To(BeNil())
+			reconciler.OIDCGroupChecker = nil
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(membership)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(membership), membership)).To(Succeed())
+			Expect(meta.FindStatusCondition(membership.Status.Conditions, conditionSpecEnforced).Message).To(ContainSubstring("spec.oidcGroup"))
+			reconciler.OIDCGroupChecker = mockChecker
 
 			// Phase 2: identity REMOVED from the OIDC group → RoleBindings should be deleted
 			mockChecker.members["team-payments"]["alice@example.com"] = false

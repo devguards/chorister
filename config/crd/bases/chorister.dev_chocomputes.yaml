@@ -64,7 +64,9 @@ spec:
                   type: string
                 type: array
               autoscaling:
-                description: autoscaling defines HPA configuration.
+                description: |-
+                  autoscaling defines HPA configuration.
+                  Not enforced yet: chorister sets the number of pods back to replicas.
                 properties:
                   maxReplicas:
                     description: maxReplicas is the upper bound for autoscaling.
@@ -264,7 +266,9 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
-                    description: memory is the minimum GPU memory required.
+                    description: |-
+                      memory is the minimum GPU memory required.
+                      Not enforced yet: any GPU of the type will do.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   type:
@@ -357,7 +361,9 @@ spec:
                 description: schedule is the cron schedule (required when variant=cronjob).
                 type: string
               size:
-                description: size references a sizing template from ChoCluster.
+                description: |-
+                  size references a sizing template from ChoCluster.
+                  Not enforced yet: only resources counts.
                 type: string
               variant:
                 default: long-running

@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -215,8 +216,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		Type:    "Ready",
 		Status:  metav1.ConditionTrue,
 		Reason:  "Reconciled",
-		Message: "ChoCluster reconciliation completed",
+		Message: clusterReadyMessage(cluster),
 	})
+	reportNotEnforced(cluster, &cluster.Status.Conditions)
 	setCondition(&cluster.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
 	if err := r.Status().Update(ctx, cluster); err != nil {
 		return ctrl.Result{}, err
@@ -305,6 +307,25 @@ func controllerNamespace() string {
 	return query.ControlPlaneNamespace
 }
 
+// clusterReadyMessage says what Ready doesn't cover: chorister applies what it has for
+// an operator, but that lacks what most of them need to start.
+func clusterReadyMessage(cluster *choristerv1alpha1.ChoCluster) string {
+	var down []string
+	for _, name := range slices.Sorted(maps.Keys(cluster.Status.OperatorStatus)) {
+		if cluster.Status.OperatorStatus[name] != operatorState(true) {
+			down = append(down, name)
+		}
+	}
+	if !cluster.Status.ObservabilityReady {
+		down = append(down, "the monitoring stack")
+	}
+	message := "What chorister has for this cluster is applied"
+	if len(down) > 0 {
+		message += ". Not running: " + strings.Join(down, ", ")
+	}
+	return message
+}
+
 func (r *ChoClusterReconciler) reconcileKubeBench(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
 	if err := r.ensureClusterNamespace(ctx, "cho-system", map[string]string{clusterLabelManagedBy: "chocluster", clusterLabelComponent: "security"}); err != nil {
 		return err
@@ -348,7 +369,7 @@ func (r *ChoClusterReconciler) reconcileKubeBench(ctx context.Context, cluster *
 		return err
 	}
 
-	cluster.Status.CISBenchmark = "kube-bench scheduled weekly"
+	cluster.Status.CISBenchmark = "kube-bench scheduled weekly, results not collected"
 	return nil
 }
 
@@ -409,17 +430,20 @@ func (r *ChoClusterReconciler) reconcileOperators(ctx context.Context, cluster *
 			return false, err
 		}
 
-		status := "Deployed"
-		if ready {
-			status = "Ready"
-		} else {
-			allReady = false
-		}
+		status := operatorState(ready)
+		allReady = allReady && ready
 		cluster.Status.OperatorStatus[def.name] = status
 		log.Info("Operator reconciled", "operator", def.name, "status", status)
 	}
 
 	return allReady, nil
+}
+
+func operatorState(ready bool) string {
+	if ready {
+		return "Ready"
+	}
+	return "Deployed"
 }
 
 // defaultCloudProviderImages maps provider to default controller image.
@@ -456,11 +480,12 @@ func (r *ChoClusterReconciler) reconcileCloudProvider(ctx context.Context, clust
 		namespace: nsName,
 		image:     image,
 	}
-	if _, err := r.ensureOperatorDeployment(ctx, def); err != nil {
+	ready, err := r.ensureOperatorDeployment(ctx, def)
+	if err != nil {
 		return err
 	}
 
-	cluster.Status.OperatorStatus["cloud-provider"] = cp.Provider
+	cluster.Status.OperatorStatus["cloud-provider"] = operatorState(ready)
 	log.Info("Cloud provider reconciled", "provider", cp.Provider)
 	return nil
 }
@@ -962,16 +987,11 @@ var certManagerClusterIssuerGVK = schema.GroupVersionKind{
 // Phase 21.1: Default sizing templates
 // ---------------------------------------------------------------------------
 
+// reconcileDefaultSizingTemplates fills in the templates. No other controller reads
+// them yet, and the condition SpecEnforced says so.
 func (r *ChoClusterReconciler) reconcileDefaultSizingTemplates(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
 	if len(cluster.Spec.SizingTemplates) > 0 {
-		// User has already defined templates; set condition and return
-		setCondition(&cluster.Status.Conditions, metav1.Condition{
-			Type:    "SizingTemplatesAvailable",
-			Status:  metav1.ConditionTrue,
-			Reason:  "UserDefined",
-			Message: fmt.Sprintf("%d resource type(s) have sizing templates defined", len(cluster.Spec.SizingTemplates)),
-		})
-		return nil
+		return nil // the user's own
 	}
 
 	// Install default templates
@@ -990,13 +1010,6 @@ func (r *ChoClusterReconciler) reconcileDefaultSizingTemplates(ctx context.Conte
 	if cluster.Status.OperatorStatus == nil {
 		cluster.Status.OperatorStatus = make(map[string]string)
 	}
-
-	setCondition(&cluster.Status.Conditions, metav1.Condition{
-		Type:    "SizingTemplatesAvailable",
-		Status:  metav1.ConditionTrue,
-		Reason:  "DefaultsInstalled",
-		Message: "Default sizing templates installed for compute, database, cache, and queue",
-	})
 
 	return nil
 }
@@ -1022,7 +1035,8 @@ func (r *ChoClusterReconciler) ensureClusterNamespace(ctx context.Context, name 
 
 // reconcileClusterConnectivity refreshes the multi-cluster factory and updates
 // the ClusterConnectivity status map. Each registered cluster gets a status of
-// "Connected" (Refresh succeeded) or "Unreachable" (with reason).
+// "Registered" (its kubeconfig can be read; nobody has called it) or "Unreachable" (with
+// reason).
 func (r *ChoClusterReconciler) reconcileClusterConnectivity(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) {
 	if len(cluster.Spec.Clusters) == 0 {
 		// Single-cluster mode: clear connectivity map.
@@ -1058,20 +1072,19 @@ func (r *ChoClusterReconciler) reconcileClusterConnectivity(ctx context.Context,
 		return
 	}
 
-	// Refresh succeeded — verify each cluster is reachable by checking if we can get a client.
 	for _, entry := range cluster.Spec.Clusters {
 		if _, cErr := r.ClusterClients.ClientFor(ctx, entry.Name); cErr != nil {
 			connectivity[entry.Name] = fmt.Sprintf("Unreachable: %v", cErr)
 		} else {
-			connectivity[entry.Name] = "Connected"
+			connectivity[entry.Name] = "Registered"
 		}
 	}
 	cluster.Status.ClusterConnectivity = connectivity
 	setCondition(&cluster.Status.Conditions, metav1.Condition{
 		Type:    "ClustersReady",
-		Status:  metav1.ConditionTrue,
-		Reason:  "AllClustersConnected",
-		Message: fmt.Sprintf("%d cluster(s) registered and reachable", len(cluster.Spec.Clusters)),
+		Status:  metav1.ConditionUnknown,
+		Reason:  "NotChecked",
+		Message: fmt.Sprintf("%d cluster(s) registered. Whether they answer isn't checked", len(cluster.Spec.Clusters)),
 	})
 }
 

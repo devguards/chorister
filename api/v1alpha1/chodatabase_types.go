@@ -34,7 +34,7 @@ type ChoDatabaseSpec struct {
 	// +kubebuilder:default=postgres
 	Engine string `json:"engine"`
 
-	// size references a sizing template from ChoCluster.
+	// size is small, medium or large. Any other is small.
 	// +optional
 	Size string `json:"size,omitempty"`
 
@@ -43,6 +43,7 @@ type ChoDatabaseSpec struct {
 	HA bool `json:"ha,omitempty"`
 
 	// resources defines explicit CPU/memory/storage (overrides size template).
+	// Not enforced yet: the size decides.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }
@@ -60,10 +61,11 @@ type ChoDatabaseStatus struct {
 	Ready bool `json:"ready,omitempty"`
 
 	// credentialsSecretRef is the name of the Secret containing connection credentials.
+	// Nobody gives StackGres this password yet, so it opens nothing.
 	// +optional
 	CredentialsSecretRef string `json:"credentialsSecretRef,omitempty"`
 
-	// instances is the number of running database instances.
+	// instances is the number of instances StackGres was asked for.
 	// +optional
 	Instances int32 `json:"instances,omitempty"`
 

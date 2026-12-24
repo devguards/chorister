@@ -612,13 +612,14 @@ func TestCLI_AdminUpgradeBlueGreen(t *testing.T) {
 		Spec:       choristerv1alpha1.ChoClusterSpec{ControllerRevision: "v1.0.0"},
 	}
 
-	// --revision deploys a canary
+	// --revision records a canary
 	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(cluster.DeepCopy()).Build()
 	out, err := executeCmdWithClient(fc, "admin", "upgrade", "--revision", "v2.0.0")
 	if err != nil {
 		t.Fatalf("--revision should not error: %v", err)
 	}
-	if !strings.Contains(out, "canary") || !strings.Contains(out, "v2.0.0") {
+	if !strings.Contains(out, "canary") || !strings.Contains(out, "v2.0.0") ||
+		!strings.Contains(out, "doesn't deploy it") {
 		t.Fatalf("output should mention canary and revision, got: %s", out)
 	}
 

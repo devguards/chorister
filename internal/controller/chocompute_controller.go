@@ -523,6 +523,7 @@ func (r *ChoComputeReconciler) updateStatus(ctx context.Context, compute *choris
 	}
 	compute.Status.Ready = problem == ""
 	setCondition(&compute.Status.Conditions, cond)
+	reportNotEnforced(compute, &compute.Status.Conditions)
 	return res, r.Status().Update(ctx, compute)
 }
 

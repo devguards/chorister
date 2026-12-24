@@ -86,7 +86,8 @@ spec:
                   domains need one that is known to encrypt.
                 type: string
               variant:
-                description: variant is the storage type.
+                description: variant is the storage type. chorister can't make a bucket
+                  for "object" yet.
                 enum:
                 - object
                 - block
@@ -105,8 +106,9 @@ spec:
                 format: date-time
                 type: string
               bucketName:
-                description: bucketName is the provisioned bucket name (for object
-                  variant).
+                description: |-
+                  bucketName is the provisioned bucket name (for object variant).
+                  Nobody fills it in yet.
                 type: string
               compiledWithRevision:
                 description: compiledWithRevision is the controller revision that
@@ -174,8 +176,9 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               credentialsSecretRef:
-                description: credentialsSecretRef is the name of the Secret containing
-                  access credentials (for object variant).
+                description: |-
+                  credentialsSecretRef is the name of the Secret containing access credentials (for object variant).
+                  Nobody fills it in yet.
                 type: string
               deletableAfter:
                 description: deletableAfter is when the resource becomes eligible
@@ -183,8 +186,9 @@ spec:
                 format: date-time
                 type: string
               endpoint:
-                description: endpoint is the object storage endpoint URL (for object
-                  variant).
+                description: |-
+                  endpoint is the object storage endpoint URL (for object variant).
+                  Nobody fills it in yet.
                 type: string
               lifecycle:
                 description: lifecycle is the stateful resource lifecycle state.
@@ -194,8 +198,7 @@ spec:
                 - Deletable
                 type: string
               ready:
-                description: ready indicates whether the storage is provisioned and
-                  available.
+                description: ready means that Kubernetes was asked for the volume.
                 type: boolean
             type: object
         type: object

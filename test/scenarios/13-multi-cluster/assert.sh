@@ -40,7 +40,7 @@ setup() {
   echo "[setup] Creating kubeconfig Secrets for registered clusters..."
   # In a real multi-cluster setup, these would contain actual kubeconfigs.
   # For now they're placeholder data — the controller should read them and
-  # report connectivity status (Connected/Unreachable).
+  # report connectivity status (Registered/Unreachable).
   kctl create secret generic sandbox-pool-kubeconfig \
     -n cho-system \
     --from-literal=kubeconfig="placeholder-sandbox-kubeconfig" \

@@ -668,17 +668,9 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(cluster.Spec.SizingTemplates).To(HaveKey("database"))
 			Expect(cluster.Spec.SizingTemplates["database"].Templates).To(HaveKey("medium"))
 
-			// Check condition
-			var sizingCondition *metav1.Condition
-			for i := range cluster.Status.Conditions {
-				if cluster.Status.Conditions[i].Type == "SizingTemplatesAvailable" {
-					sizingCondition = &cluster.Status.Conditions[i]
-					break
-				}
-			}
-			Expect(sizingCondition).NotTo(BeNil())
-			Expect(sizingCondition.Status).To(Equal(metav1.ConditionTrue))
-			Expect(sizingCondition.Reason).To(Equal("UserDefined"))
+			sizing := meta.FindStatusCondition(cluster.Status.Conditions, conditionSpecEnforced)
+			Expect(sizing).NotTo(BeNil())
+			Expect(sizing.Message).To(ContainSubstring("spec.sizingTemplates"))
 		})
 
 		It("should expose FinOps cost rates", func() {
@@ -752,17 +744,9 @@ var _ = Describe("ChoCluster Controller", func() {
 				}
 			}
 
-			// Check condition
-			var sizingCondition *metav1.Condition
-			for i := range cluster.Status.Conditions {
-				if cluster.Status.Conditions[i].Type == "SizingTemplatesAvailable" {
-					sizingCondition = &cluster.Status.Conditions[i]
-					break
-				}
-			}
-			Expect(sizingCondition).NotTo(BeNil())
-			Expect(sizingCondition.Status).To(Equal(metav1.ConditionTrue))
-			Expect(sizingCondition.Reason).To(Equal("DefaultsInstalled"))
+			sizing := meta.FindStatusCondition(cluster.Status.Conditions, conditionSpecEnforced)
+			Expect(sizing).NotTo(BeNil())
+			Expect(sizing.Message).To(ContainSubstring("spec.sizingTemplates"))
 		})
 
 		It("should block reconciliation on audit write failure", func() {

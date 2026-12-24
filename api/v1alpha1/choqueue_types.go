@@ -29,12 +29,12 @@ type ChoQueueSpec struct {
 	// domain is the domain this queue belongs to.
 	Domain string `json:"domain"`
 
-	// type is the queue type.
+	// type is the queue type. chorister can't run "streaming" yet.
 	// +kubebuilder:validation:Enum=nats;streaming
 	// +kubebuilder:default=nats
 	Type string `json:"type"`
 
-	// size references a sizing template from ChoCluster.
+	// size is small, medium or large. Any other is small.
 	// +optional
 	Size string `json:"size,omitempty"`
 
@@ -54,17 +54,19 @@ type ChoQueueSpec struct {
 
 // JetStreamConfig defines NATS JetStream stream configuration.
 type JetStreamConfig struct {
-	// maxBytes is the maximum total bytes for the JetStream store (e.g. "512Mi", "1Gi").
+	// maxBytes limits the streams in memory (e.g. "512Mi", "1Gi"), not yet those on disk.
 	// +optional
 	MaxBytes string `json:"maxBytes,omitempty"`
 
 	// retention is the JetStream retention policy: limits, interest, or workqueue.
+	// Not enforced yet: whoever creates a stream decides.
 	// +kubebuilder:validation:Enum=limits;interest;workqueue
 	// +kubebuilder:default=limits
 	// +optional
 	Retention string `json:"retention,omitempty"`
 
 	// maxAge is the maximum age of messages (e.g. "24h", "7d"). Empty means no limit.
+	// Not enforced yet: whoever creates a stream decides.
 	// +optional
 	MaxAge string `json:"maxAge,omitempty"`
 }

@@ -187,6 +187,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	setCondition(&db.Status.Conditions, ready)
 	setCondition(&db.Status.Conditions, where.condition) // Read again above.
+	reportNotEnforced(db, &db.Status.Conditions)
 
 	if err := r.Status().Update(ctx, db); err != nil {
 		return ctrl.Result{}, err

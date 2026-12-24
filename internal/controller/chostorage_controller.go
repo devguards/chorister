@@ -120,35 +120,35 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	// Reconcile kro Claim for object variant
+	// Reconcile kro Claim for object variant. Without kro this fails, and the status
+	// has to say so.
+	var claimErr error
 	if storage.Spec.Variant == "object" {
-		if err := r.reconcileObjectStorageClaim(ctx, storage); err != nil {
-			return ctrl.Result{}, err
-		}
+		claimErr = r.reconcileObjectStorageClaim(ctx, storage)
 	}
 
 	// Update status
 	if err := r.Get(ctx, req.NamespacedName, storage); err != nil {
 		return ctrl.Result{}, err
 	}
-	storage.Status.Ready = true
 	if storage.Status.Lifecycle == "" {
 		storage.Status.Lifecycle = "Active"
 	}
 
-	// Set object-variant-specific status fields.
-	if storage.Spec.Variant == "object" {
-		storage.Status.BucketName = fmt.Sprintf("%s-%s-%s", storage.Spec.Application, storage.Spec.Domain, storage.Name)
-		storage.Status.CredentialsSecretRef = fmt.Sprintf("%s-%s-%s-credentials", storage.Spec.Application, storage.Spec.Domain, storage.Name)
-	}
-
-	setCondition(&storage.Status.Conditions, metav1.Condition{
+	ready := metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionTrue,
 		Reason:             "Reconciled",
-		Message:            fmt.Sprintf("ChoStorage %s reconciled (variant=%s)", storage.Name, storage.Spec.Variant),
+		Message:            "Kubernetes was asked for the volume. Whether it exists isn't checked",
 		ObservedGeneration: storage.Generation,
-	})
+	}
+	if storage.Spec.Variant == "object" {
+		ready.Status, ready.Reason = metav1.ConditionFalse, reasonNotEnforced
+		ready.Message = "There is no bucket: chorister can't make one yet"
+	}
+	storage.Status.Ready = ready.Status == metav1.ConditionTrue
+	setCondition(&storage.Status.Conditions, ready)
+	reportNotEnforced(storage, &storage.Status.Conditions)
 	if where != nil {
 		setCondition(&storage.Status.Conditions, where.condition)
 	}
@@ -158,7 +158,7 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	log.Info("Reconciled ChoStorage", "name", storage.Name, "variant", storage.Spec.Variant)
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, claimErr
 }
 
 func (r *ChoStorageReconciler) reconcilePVC(ctx context.Context, storage *choristerv1alpha1.ChoStorage, storageClass string) error {
@@ -267,8 +267,9 @@ func (r *ChoStorageReconciler) handleStorageArchived(ctx context.Context, storag
 	return ctrl.Result{RequeueAfter: time.Hour}, nil
 }
 
-// reconcileObjectStorageClaim creates or updates a kro ResourceGraphDefinition Claim
-// for cloud object storage (S3/GCS/Azure Blob).
+// reconcileObjectStorageClaim creates or updates a claim for cloud object storage
+// (S3/GCS/Azure Blob). Nothing in chorister makes the kro definition that would turn
+// it into a bucket.
 func (r *ChoStorageReconciler) reconcileObjectStorageClaim(ctx context.Context, storage *choristerv1alpha1.ChoStorage) error {
 	log := logf.FromContext(ctx)
 	claimName := storage.Name + "-object-claim"

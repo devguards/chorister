@@ -28,6 +28,7 @@ type ChoClusterSpec struct {
 	Operators *OperatorVersions `json:"operators,omitempty"`
 
 	// sizingTemplates defines named resource sizing templates.
+	// Not enforced yet: the sizes small, medium and large are fixed in chorister, with other values.
 	// +optional
 	SizingTemplates map[string]SizingTemplateSet `json:"sizingTemplates,omitempty"`
 
@@ -40,6 +41,7 @@ type ChoClusterSpec struct {
 	ControllerRevision string `json:"controllerRevision,omitempty"`
 
 	// revisions defines the blue-green controller revisions for upgrades.
+	// Not enforced yet: nobody starts another controller.
 	// +optional
 	Revisions []ControllerRevisionEntry `json:"revisions,omitempty"`
 
@@ -48,6 +50,7 @@ type ChoClusterSpec struct {
 	Observability *ObservabilitySpec `json:"observability,omitempty"`
 
 	// externalSecretBackend configures the external secret backend for production environments.
+	// Not enforced yet: passwords are kept in Kubernetes Secrets.
 	// +optional
 	ExternalSecretBackend *ExternalSecretBackendSpec `json:"externalSecretBackend,omitempty"`
 
@@ -169,12 +172,15 @@ type CostRates struct {
 	// +optional
 	StoragePerGBMonth *resource.Quantity `json:"storagePerGBMonth,omitempty"`
 	// postgresSmall is the flat monthly rate for a small PostgreSQL instance.
+	// Not enforced yet: a database costs what its cpu, memory and storage cost.
 	// +optional
 	PostgresSmall *resource.Quantity `json:"postgresSmall,omitempty"`
 	// postgresMedium is the flat monthly rate for a medium PostgreSQL instance.
+	// Not enforced yet: a database costs what its cpu, memory and storage cost.
 	// +optional
 	PostgresMedium *resource.Quantity `json:"postgresMedium,omitempty"`
 	// postgresLarge is the flat monthly rate for a large PostgreSQL instance.
+	// Not enforced yet: a database costs what its cpu, memory and storage cost.
 	// +optional
 	PostgresLarge *resource.Quantity `json:"postgresLarge,omitempty"`
 }
@@ -246,7 +252,7 @@ type ChoClusterStatus struct {
 	// +optional
 	OperatorStatus map[string]string `json:"operatorStatus,omitempty"`
 
-	// cisBenchmark stores the latest kube-bench results.
+	// cisBenchmark says when kube-bench runs. Nobody collects its results yet.
 	// +optional
 	CISBenchmark string `json:"cisBenchmark,omitempty"`
 
@@ -255,7 +261,7 @@ type ChoClusterStatus struct {
 	ObservabilityReady bool `json:"observabilityReady,omitempty"`
 
 	// clusterConnectivity tracks the status of each registered remote cluster.
-	// Key is the cluster name, value is the connectivity status (e.g. "Connected", "Unreachable").
+	// Key is the cluster name, value is "Registered" (nobody has called it) or "Unreachable" with the reason.
 	// +optional
 	ClusterConnectivity map[string]string `json:"clusterConnectivity,omitempty"`
 }

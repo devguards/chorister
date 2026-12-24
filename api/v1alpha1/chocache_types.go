@@ -29,7 +29,7 @@ type ChoCacheSpec struct {
 	// domain is the domain this cache belongs to.
 	Domain string `json:"domain"`
 
-	// size references a sizing template from ChoCluster.
+	// size is small, medium or large. Any other is small.
 	// +optional
 	Size string `json:"size,omitempty"`
 
@@ -38,7 +38,7 @@ type ChoCacheSpec struct {
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 
 	// ha enables high availability with multiple replicas.
-	// When true, Dragonfly runs as a StatefulSet with replication.
+	// Not enforced yet: no instance is a copy of another.
 	// +optional
 	HA bool `json:"ha,omitempty"`
 
