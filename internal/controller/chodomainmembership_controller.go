@@ -18,23 +18,36 @@ package controller
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
+	"slices"
 	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
 
 const (
 	labelMembership = "chorister.dev/membership"
+	// labelMembershipNamespace tells apart memberships of the same name in
+	// different namespaces, so that one never deletes the bindings of the other.
+	labelMembershipNamespace = "chorister.dev/membership-namespace"
+	// membershipFinalizerName keeps a deleted membership until its access is gone.
+	membershipFinalizerName = "chorister.dev/membership-access"
 	// oidcSyncRequeueInterval is how often OIDC-sourced memberships are re-checked.
 	oidcSyncRequeueInterval = 5 * time.Minute
 )
@@ -47,6 +60,10 @@ type OIDCGroupChecker interface {
 // ChoDomainMembershipReconciler reconciles a ChoDomainMembership object
 type ChoDomainMembershipReconciler struct {
 	client.Client
+	// APIReader reads past the cache. A binding created a moment ago may not be
+	// in the cache yet, and one missed when a membership goes is never found
+	// again. Falls back to Client when nil.
+	APIReader        client.Reader
 	Scheme           *runtime.Scheme
 	OIDCGroupChecker OIDCGroupChecker
 }
@@ -69,10 +86,22 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{}, err
 	}
 
+	if !membership.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.finalizeMembership(ctx, membership)
+	}
+
+	// The finalizer has to be there before any access is given out.
+	if controllerutil.AddFinalizer(membership, membershipFinalizerName) {
+		if err := r.Update(ctx, membership); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// Check membership expiry
 	if membership.Spec.ExpiresAt != nil && !membership.Spec.ExpiresAt.Time.IsZero() {
 		if time.Now().After(membership.Spec.ExpiresAt.Time) {
-			return r.handleExpiredMembership(ctx, membership)
+			return ctrl.Result{}, r.revokeMembership(ctx, membership, "Expired", "Expired",
+				"Membership has expired, RoleBindings removed")
 		}
 	}
 
@@ -83,7 +112,9 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, fmt.Errorf("checking OIDC group membership: %w", err)
 		}
 		if !isMember {
-			return r.handleDeprovisionedMembership(ctx, membership)
+			return ctrl.Result{RequeueAfter: oidcSyncRequeueInterval}, r.revokeMembership(ctx, membership,
+				"Deprovisioned", "OIDCGroupRemoved",
+				fmt.Sprintf("Identity %q is no longer a member of OIDC group %q", membership.Spec.Identity, membership.Spec.OIDCGroup))
 		}
 	}
 
@@ -92,14 +123,8 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	appKey := types.NamespacedName{Name: membership.Spec.Application, Namespace: membership.Namespace}
 	if err := r.Get(ctx, appKey, app); err != nil {
 		if errors.IsNotFound(err) {
-			setCondition(&membership.Status.Conditions, metav1.Condition{
-				Type:               "Ready",
-				Status:             metav1.ConditionFalse,
-				Reason:             "ApplicationNotFound",
-				Message:            fmt.Sprintf("Application %q not found", membership.Spec.Application),
-				ObservedGeneration: membership.Generation,
-			})
-			return ctrl.Result{}, r.Status().Update(ctx, membership)
+			return ctrl.Result{}, r.revokeMembership(ctx, membership, "", "ApplicationNotFound",
+				fmt.Sprintf("Application %q not found", membership.Spec.Application))
 		}
 		return ctrl.Result{}, err
 	}
@@ -115,15 +140,8 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	// Restricted domains require expiresAt
 	if domainSensitivity == "restricted" && membership.Spec.ExpiresAt == nil {
-		setCondition(&membership.Status.Conditions, metav1.Condition{
-			Type:               "Ready",
-			Status:             metav1.ConditionFalse,
-			Reason:             "ExpiryRequired",
-			Message:            "Restricted domain membership requires expiresAt to be set",
-			ObservedGeneration: membership.Generation,
-		})
-		membership.Status.Phase = ""
-		return ctrl.Result{}, r.Status().Update(ctx, membership)
+		return ctrl.Result{}, r.revokeMembership(ctx, membership, "", "ExpiryRequired",
+			"Restricted domain membership requires expiresAt to be set")
 	}
 
 	domainNs := fmt.Sprintf("%s-%s", membership.Spec.Application, membership.Spec.Domain)
@@ -193,103 +211,120 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 		return "", err
 	}
 
+	var desired []*rbacv1.RoleBinding
 	for _, sb := range sandboxList.Items {
 		if sb.Spec.Application == membership.Spec.Application && sb.Spec.Domain == membership.Spec.Domain {
 			// Only grant access to the sandbox owned by this member (Gap 21)
-			if sb.Spec.Owner != membership.Spec.Identity {
+			if sb.Spec.Owner != membership.Spec.Identity || !sb.DeletionTimestamp.IsZero() {
 				continue
 			}
 			sbNs := SandboxNamespace(sb.Spec.Application, sb.Spec.Domain, sb.Spec.Name)
-			if err := r.ensureRoleBinding(ctx, membership, rbName, sbNs, clusterRole); err != nil {
-				return "", err
-			}
+			desired = append(desired, membershipRoleBinding(membership, rbName, sbNs, clusterRole))
 		}
 	}
 
 	// Production namespace: view-only for all human roles
 	prodRbName := fmt.Sprintf("membership-%s-prod", membership.Name)
-	if err := r.ensureRoleBinding(ctx, membership, prodRbName, domainNs, "view"); err != nil {
+	desired = append(desired, membershipRoleBinding(membership, prodRbName, domainNs, "view"))
+
+	// Take old access away first: a namespace that is missing below must not
+	// keep the previous identity, role or domain in place.
+	if err := r.deleteMembershipBindings(ctx, membership, desired); err != nil {
 		return "", err
+	}
+	for _, rb := range desired {
+		if err := r.ensureRoleBinding(ctx, rb); err != nil {
+			return "", err
+		}
 	}
 	return prodRbName, nil
 }
 
-// handleDeprovisionedMembership removes RoleBindings when OIDC group membership is lost.
-func (r *ChoDomainMembershipReconciler) handleDeprovisionedMembership(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
-
-	// Delete all RoleBindings owned by this membership
-	rbList := &rbacv1.RoleBindingList{}
-	if err := r.List(ctx, rbList, client.MatchingLabels{labelMembership: membership.Name}); err != nil {
-		return ctrl.Result{}, err
+// finalizeMembership removes the access of a deleted membership and then lets
+// the object go. It needs neither the application nor its namespaces.
+func (r *ChoDomainMembershipReconciler) finalizeMembership(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership) error {
+	if !controllerutil.ContainsFinalizer(membership, membershipFinalizerName) {
+		return nil
 	}
+	if err := r.deleteMembershipBindings(ctx, membership, nil); err != nil {
+		return err
+	}
+	controllerutil.RemoveFinalizer(membership, membershipFinalizerName)
+	if err := r.Update(ctx, membership); err != nil {
+		return err
+	}
+	logf.FromContext(ctx).Info("Removed access of deleted ChoDomainMembership",
+		"identity", membership.Spec.Identity, "role", membership.Spec.Role)
+	return nil
+}
+
+// deleteMembershipBindings deletes every RoleBinding of the membership, in any
+// namespace, that doesn't grant exactly what one in keep grants. One that can't
+// be deleted doesn't stop the others from going.
+func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, keep []*rbacv1.RoleBinding) error {
+	var reader client.Reader = r.Client
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	rbList := &rbacv1.RoleBindingList{}
+	if err := reader.List(ctx, rbList, client.MatchingLabels{labelMembership: membership.Name}); err != nil {
+		return err
+	}
+
+	var errs []error
 	for i := range rbList.Items {
-		if err := r.Delete(ctx, &rbList.Items[i]); err != nil && !errors.IsNotFound(err) {
-			return ctrl.Result{}, err
+		rb := &rbList.Items[i]
+		// Bindings from earlier controller versions don't have this label.
+		if ns, ok := rb.Labels[labelMembershipNamespace]; ok && ns != membership.Namespace {
+			continue
+		}
+		if slices.ContainsFunc(keep, func(k *rbacv1.RoleBinding) bool {
+			return k.Name == rb.Name && k.Namespace == rb.Namespace && k.RoleRef == rb.RoleRef &&
+				equality.Semantic.DeepEqual(k.Subjects, rb.Subjects)
+		}) {
+			continue
+		}
+		if err := r.Delete(ctx, rb); err != nil && !errors.IsNotFound(err) {
+			errs = append(errs, err)
 		}
 	}
+	return stderrors.Join(errs...)
+}
 
-	membership.Status.Phase = "Deprovisioned"
+// revokeMembership removes all access of a membership that no longer counts and
+// says why in its status.
+func (r *ChoDomainMembershipReconciler) revokeMembership(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, phase, reason, message string) error {
+	if err := r.deleteMembershipBindings(ctx, membership, nil); err != nil {
+		return err
+	}
+	membership.Status.Phase = phase
 	membership.Status.RoleBindingRef = ""
 	setCondition(&membership.Status.Conditions, metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionFalse,
-		Reason:             "OIDCGroupRemoved",
-		Message:            fmt.Sprintf("Identity %q is no longer a member of OIDC group %q", membership.Spec.Identity, membership.Spec.OIDCGroup),
+		Reason:             reason,
+		Message:            message,
 		ObservedGeneration: membership.Generation,
 	})
-
 	if err := r.Status().Update(ctx, membership); err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
-
-	log.Info("Deprovisioned membership", "identity", membership.Spec.Identity, "oidcGroup", membership.Spec.OIDCGroup)
-	return ctrl.Result{RequeueAfter: oidcSyncRequeueInterval}, nil
+	logf.FromContext(ctx).Info("Revoked ChoDomainMembership access",
+		"identity", membership.Spec.Identity, "role", membership.Spec.Role, "reason", reason)
+	return nil
 }
 
-// handleExpiredMembership removes RoleBindings and marks membership as expired.
-func (r *ChoDomainMembershipReconciler) handleExpiredMembership(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
-
-	// Delete all RoleBindings owned by this membership
-	rbList := &rbacv1.RoleBindingList{}
-	if err := r.List(ctx, rbList, client.MatchingLabels{labelMembership: membership.Name}); err != nil {
-		return ctrl.Result{}, err
-	}
-	for i := range rbList.Items {
-		if err := r.Delete(ctx, &rbList.Items[i]); err != nil && !errors.IsNotFound(err) {
-			return ctrl.Result{}, err
-		}
-	}
-
-	membership.Status.Phase = "Expired"
-	membership.Status.RoleBindingRef = ""
-	setCondition(&membership.Status.Conditions, metav1.Condition{
-		Type:               "Ready",
-		Status:             metav1.ConditionFalse,
-		Reason:             "Expired",
-		Message:            "Membership has expired, RoleBindings removed",
-		ObservedGeneration: membership.Generation,
-	})
-
-	if err := r.Status().Update(ctx, membership); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	log.Info("Expired membership", "identity", membership.Spec.Identity, "role", membership.Spec.Role)
-	return ctrl.Result{}, nil
-}
-
-// ensureRoleBinding creates or updates a RoleBinding in the given namespace.
-func (r *ChoDomainMembershipReconciler) ensureRoleBinding(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, name, namespace, clusterRole string) error {
-	desired := &rbacv1.RoleBinding{
+// membershipRoleBinding returns the RoleBinding that gives the member clusterRole in namespace.
+func membershipRoleBinding(membership *choristerv1alpha1.ChoDomainMembership, name, namespace, clusterRole string) *rbacv1.RoleBinding {
+	return &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: namespace,
 			Labels: map[string]string{
-				labelApplication: membership.Spec.Application,
-				labelDomain:      membership.Spec.Domain,
-				labelMembership:  membership.Name,
+				labelApplication:         membership.Spec.Application,
+				labelDomain:              membership.Spec.Domain,
+				labelMembership:          membership.Name,
+				labelMembershipNamespace: membership.Namespace,
 			},
 		},
 		Subjects: []rbacv1.Subject{
@@ -305,9 +340,12 @@ func (r *ChoDomainMembershipReconciler) ensureRoleBinding(ctx context.Context, m
 			Name:     clusterRole,
 		},
 	}
+}
 
+// ensureRoleBinding creates or updates a RoleBinding.
+func (r *ChoDomainMembershipReconciler) ensureRoleBinding(ctx context.Context, desired *rbacv1.RoleBinding) error {
 	existing := &rbacv1.RoleBinding{}
-	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, existing)
+	err := r.Get(ctx, client.ObjectKeyFromObject(desired), existing)
 	if errors.IsNotFound(err) {
 		return r.Create(ctx, desired)
 	}
@@ -315,8 +353,12 @@ func (r *ChoDomainMembershipReconciler) ensureRoleBinding(ctx context.Context, m
 		return err
 	}
 
-	// Update if subjects or roleRef changed
+	// Update if labels, subjects or roleRef changed
 	needsUpdate := false
+	if existing.Labels[labelMembershipNamespace] != desired.Labels[labelMembershipNamespace] {
+		existing.Labels = desired.Labels
+		needsUpdate = true
+	}
 	if len(existing.Subjects) != len(desired.Subjects) ||
 		(len(existing.Subjects) > 0 && existing.Subjects[0].Name != desired.Subjects[0].Name) {
 		existing.Subjects = desired.Subjects
@@ -351,10 +393,34 @@ func roleToClusterRole(role string) string {
 	}
 }
 
+// membershipsFor returns the memberships that a change of an application or a
+// sandbox can touch: a domain that turned restricted, or a new sandbox owner.
+func (r *ChoDomainMembershipReconciler) membershipsFor(ctx context.Context, obj client.Object) []reconcile.Request {
+	app := obj.GetName()
+	if sb, ok := obj.(*choristerv1alpha1.ChoSandbox); ok {
+		app = sb.Spec.Application
+	}
+	list := &choristerv1alpha1.ChoDomainMembershipList{}
+	if err := r.List(ctx, list, client.InNamespace(obj.GetNamespace())); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list ChoDomainMemberships", "application", app)
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range list.Items {
+		if list.Items[i].Spec.Application == app {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return requests
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoDomainMembershipReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	onSpecChange := builder.WithPredicates(predicate.GenerationChangedPredicate{})
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoDomainMembership{}).
+		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor), onSpecChange).
+		Watches(&choristerv1alpha1.ChoSandbox{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor), onSpecChange).
 		Named("chodomainmembership").
 		Complete(r)
 }

@@ -39,6 +39,10 @@ means:
   sandbox namespaces they own; the production (domain) namespace gets a
   view-only binding for every role including org-admin. Legacy full-role
   bindings in production are actively removed.
+- **Access that ends**: when a membership is deleted, expires, changes identity,
+  role or domain, or stops being valid (its domain turned restricted, its
+  application is gone), its RoleBindings are deleted in every namespace. A
+  finalizer keeps a deleted membership visible until that has happened.
 - **Validation**: 15 validators + 12 fail-closed validating webhooks
   (wildcard egress rejected, unauthenticated internet routes rejected,
   compliance escalation rules, dependency cycles, retention floor).
