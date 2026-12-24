@@ -43,6 +43,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/encryption"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/placeholder"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/requirements"
@@ -203,8 +204,7 @@ func checkSpecEnforced(ctx context.Context, c client.Client, app *choristerv1alp
 	}
 	for _, d := range app.Spec.Domains {
 		ns := domainNamespace(app, d.Name)
-		// An empty list also means "no such namespace", so look for that first.
-		if err := c.Get(ctx, client.ObjectKey{Name: ns}, &corev1.Namespace{}); err != nil {
+		if _, err := namespaceOf(ctx, c, app, d.Name); err != nil {
 			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", ns, err))
 			continue
 		}
@@ -479,6 +479,17 @@ func domainNamespace(app *choristerv1alpha1.ChoApplication, domain string) strin
 	return app.Name + "-" + domain
 }
 
+// namespaceOf reads the namespace of a domain, before a check judges what is in it: an
+// empty list also means "no such namespace", and a namespace of that name that belongs to
+// somebody else says nothing about this application.
+func namespaceOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, domain string) (*corev1.Namespace, error) {
+	ns := &corev1.Namespace{}
+	if err := c.Get(ctx, client.ObjectKey{Name: domainNamespace(app, domain)}, ns); err != nil {
+		return nil, err
+	}
+	return ns, ownership.ForDomain(app, domain).Check(ns)
+}
+
 // checkNonRoot reads the Pod Security level Kubernetes enforces on each domain
 // namespace: "restricted" refuses pods that may run as root.
 func checkNonRoot(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
@@ -489,22 +500,25 @@ func checkNonRoot(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 	var f findings
 	for _, d := range app.Spec.Domains {
 		name := domainNamespace(app, d.Name)
-		ns := &corev1.Namespace{}
-		if err := c.Get(ctx, client.ObjectKey{Name: name}, ns); err != nil {
+		ns, err := namespaceOf(ctx, c, app, d.Name)
+		if err != nil {
 			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", name, err))
 			continue
 		}
-		switch level := ns.Labels["pod-security.kubernetes.io/enforce"]; level {
-		case "restricted":
-			f.passed = append(f.passed, name)
-		case "":
+		level, version := ns.Labels["pod-security.kubernetes.io/enforce"], ns.Labels["pod-security.kubernetes.io/enforce-version"]
+		switch {
+		case level == "":
 			f.failed = append(f.failed, name+" (no enforced level)")
-		default:
+		case level != "restricted":
 			f.failed = append(f.failed, fmt.Sprintf("%s (level %s)", name, level))
+		case version != "" && version != "latest":
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (the rules of Kubernetes %s are enforced, which may lack newer ones)", name, version))
+		default:
+			f.passed = append(f.passed, name)
 		}
 	}
-	f.apply(&check, "Read the enforced Pod Security level of each domain namespace; "+
-		"pods created before it was set were not looked at")
+	f.apply(&check, "Read the enforced Pod Security level of each domain namespace and which version of its rules; "+
+		"pods created before it was set, and exemptions in the settings of the API server, were not looked at")
 	return check
 }
 
@@ -522,9 +536,8 @@ func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alph
 	}
 	for _, d := range app.Spec.Domains {
 		name := domainNamespace(app, d.Name)
-		// An empty list also means "no such namespace", so look for that first.
-		ns := &corev1.Namespace{}
-		if err := c.Get(ctx, client.ObjectKey{Name: name}, ns); err != nil {
+		ns, err := namespaceOf(ctx, c, app, d.Name)
+		if err != nil {
 			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", name, err))
 			continue
 		}
@@ -640,8 +653,7 @@ func checkEncryptionAtRest(ctx context.Context, c client.Client, app *choristerv
 	var f findings
 	for _, d := range app.Spec.Domains {
 		ns := domainNamespace(app, d.Name)
-		// An empty list also means "no such namespace", so look for that first.
-		if err := c.Get(ctx, client.ObjectKey{Name: ns}, &corev1.Namespace{}); err != nil {
+		if _, err := namespaceOf(ctx, c, app, d.Name); err != nil {
 			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", ns, err))
 			continue
 		}
@@ -805,6 +817,11 @@ func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choriste
 			if m.ExpiresAt == nil {
 				open = append(open, fmt.Sprintf("%s as %s", m.Identity, m.Role))
 			}
+		}
+		// Without a namespace nobody has access in it. One of somebody else says nothing.
+		if err := ownership.ForDomain(app, d.Name).Verify(ctx, q.Client()); err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", d.Name, err))
+			continue
 		}
 		people, others, err := unexplainedAccess(ctx, q.Client(), app, d.Name, live)
 		if err != nil {

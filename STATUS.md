@@ -459,6 +459,9 @@ Status fields only claim what the controller verified:
   Policies that nobody enforces close nothing: like `admin access`, the check asks the Cilium agents
   with which settings they started. It fails if they enforce nothing, and is `Unknown` without
   Cilium, without an agent on every node, or for a pod that Cilium doesn't know.
+  Every check of what is in the domains asks first whether the namespace of that name belongs to the
+  application, and is `Unknown` if not. `pod-security-restricted` is `Unknown` if the namespace pins
+  the rules to a version of Kubernetes other than `latest`.
   `images-scanned` reads the conditions of the daily scans (below) and how old the last
   scans are. It fails for an image with a critical finding or without a scan.
 - **The scanner needs room**: trivy runs in the controller's container, one scan at

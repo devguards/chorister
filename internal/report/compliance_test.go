@@ -236,8 +236,9 @@ func TestMembershipAuditReport_Flags(t *testing.T) {
 
 func testNamespace(podSecurity string) *corev1.Namespace {
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name:   "myproduct-payments",
-		Labels: map[string]string{"pod-security.kubernetes.io/enforce": podSecurity},
+		Name:        "myproduct-payments",
+		Labels:      map[string]string{"pod-security.kubernetes.io/enforce": podSecurity},
+		Annotations: map[string]string{ownership.Annotation: "ChoApplication/" + query.ControlPlaneNamespace + "/myproduct"},
 	}}
 }
 
@@ -251,6 +252,11 @@ func testPolicy(name string, spec networkingv1.NetworkPolicySpec) *networkingv1.
 // control holds, one where it doesn't, and one where nobody can tell.
 func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 	ns := testNamespace("restricted")
+	pinned := func(version string) *corev1.Namespace {
+		ns := testNamespace("restricted")
+		ns.Labels["pod-security.kubernetes.io/enforce-version"] = version
+		return ns
+	}
 	both := []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}
 	deny := testPolicy("default-deny", networkingv1.NetworkPolicySpec{PolicyTypes: both})
 	gp3 := "gp3"
@@ -350,6 +356,9 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 	}{
 		{"non-root not enforced", "pod-security-restricted", []client.Object{testNamespace("baseline")}, CheckFail, "level baseline"},
 		{"non-root without namespace", "pod-security-restricted", nil, CheckUnknown, "not found"},
+		{"non-root", "pod-security-restricted", []client.Object{ns}, CheckPass, "ok: myproduct-payments"},
+		{"the newest rules", "pod-security-restricted", []client.Object{pinned("latest")}, CheckPass, "ok: myproduct-payments"},
+		{"old rules", "pod-security-restricted", []client.Object{pinned("v1.7")}, CheckUnknown, "myproduct-payments (the rules of Kubernetes v1.7"},
 		{"default-deny", "network-default-deny", []client.Object{ns, deny}, CheckPass, "ok: myproduct-payments"},
 		{"no policies", "network-default-deny", []client.Object{ns}, CheckFail, "no policy denies ingress for all pods"},
 		{"deny on some pods", "network-default-deny", []client.Object{ns, testPolicy("some", networkingv1.NetworkPolicySpec{
@@ -903,6 +912,23 @@ func TestComplianceReport_ErrorIsUnknown(t *testing.T) {
 		got := complianceCheck(t, fc, control)
 		if got.Status != CheckUnknown || !strings.Contains(got.Evidence, "access denied") {
 			t.Errorf("%s: got %s %q, want Unknown with the error", control, got.Status, got.Evidence)
+		}
+	}
+}
+
+// TestComplianceReport_NamespaceOfSomebodyElse: application "a-b" with domain "c" and
+// application "a" with domain "b-c" want the same namespace, and one of them has it.
+func TestComplianceReport_NamespaceOfSomebodyElse(t *testing.T) {
+	both := []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}
+	for owner, reason := range map[string]string{"ChoApplication/cho-system/other": "belongs to ChoApplication/cho-system/other", "": "without the annotation"} {
+		ns := testNamespace("restricted")
+		ns.Annotations[ownership.Annotation] = owner
+		c := testCluster(ns, testPolicy("default-deny", networkingv1.NetworkPolicySpec{PolicyTypes: both})).Build()
+		for _, control := range []string{"pod-security-restricted", "network-default-deny", "volumes-encrypted", "spec-enforced", "restricted-access-expires"} {
+			got := complianceCheck(t, c, control)
+			if got.Status != CheckUnknown || !strings.Contains(got.Evidence, reason) {
+				t.Errorf("%s, owner %q: got %s %q, want Unknown with %q", control, owner, got.Status, got.Evidence, reason)
+			}
 		}
 	}
 }
