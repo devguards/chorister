@@ -92,6 +92,7 @@ They should be kept < 10 MB and statically linked.
 | [10](#10-domain-membership-rbac-and-expiry) | Domain Membership & RBAC | ✅ | No | Platform admin + Developer |
 | [11](#11-sandbox-finops-budget-enforcement) | Sandbox FinOps Budget Enforcement | ✅ | No | Platform admin + Developer |
 | [12](#12-incident-response-isolate-and-recover) | Incident Response: Isolate & Recover | ✅ | **Yes** | Platform admin |
+| [14](#14-the-ways-in-and-out-of-the-cluster) | The Ways In and Out of the Cluster | ✅ | **Yes** | Developer + Platform admin |
 
 ---
 
@@ -516,6 +517,31 @@ Not covered: traffic to the internet (the API server and the unknown namespace s
   - Assert domain condition returns to `Ready`.
   - Assert cross-domain traffic resumes.
   - Assert new promotions are accepted.
+
+---
+
+### Scenario 14: The Ways In and Out of the Cluster
+
+**Location:** `test/scenarios/14-internet-edges/`
+
+**Requires:** Cilium with its Gateway API, and python3 on the machine that runs the script.
+
+```bash
+test/scenarios/14-internet-edges/run.sh --context kind-NAME [--image busybox:1.36]
+```
+About a minute. It exits with 0 when everything is as declared and with 1 otherwise, and removes what it made.
+Servers on this machine stand in for a partner on the internet; pods must reach it, at the default route of the node
+or at `SCENARIO_OUTSIDE_IP`. A namespace chorister doesn't know does the same requests and must succeed.
+
+- [x] **14-declared** — One ChoNetwork. In: only its public path, and only through the gateway. Out: only the approved
+  host on the approved port. DNS: names of the cluster and approved hosts; another server on port 53 is closed
+- [x] **14-pairs** — No pod gets in past the gateway, `expected-pairs.txt` (see scenario 04)
+- [x] **14-status** — `JWTEnforced` is False
+- [x] **14-ingress-removed** — The way in closes, the way out stays
+- [x] **14-approval-withdrawn** — The way out closes when the application no longer approves the host, the way in stays
+- [x] **14-deleted** — Deleting the ChoNetwork closes both
+
+Not covered: a real gateway address and TLS, real hosts on the internet, IPv6, connections that are open when a path closes.
 
 ---
 

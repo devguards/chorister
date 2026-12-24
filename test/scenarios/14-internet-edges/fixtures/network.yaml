@@ -1,0 +1,28 @@
+# Leads to the service "api". Only /healthz is public.
+apiVersion: v1
+kind: Service
+metadata: {name: api, namespace: scen14-shop-web}
+spec: {selector: {app: api}, ports: [{port: 8080}]}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: chorister-internet-gateway, namespace: scen14-shop-web}
+spec:
+  gatewayClassName: cilium
+  listeners: [{name: http, port: 80, protocol: HTTP}]
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoNetwork
+metadata: {name: api, namespace: scen14-shop-web}
+spec:
+  application: scen14-shop
+  domain: web
+  ingress:
+    from: internet
+    port: 8080
+    auth: {jwt: {issuer: "https://idp.example.com", jwksUri: "https://idp.example.com/keys"}}
+    routes:
+    - {path: /healthz, auth: none}
+    - {path: /private}
+  egress:
+    allowlist: [partner.scen14-outside.svc.cluster.local, approved.example.com]

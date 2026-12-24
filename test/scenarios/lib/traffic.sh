@@ -41,7 +41,8 @@ traffic_require_cluster() {
   done
 }
 
-# traffic_pods <namespace...>: start the pods and wait until they answer
+# traffic_pods <namespace...>: start the pods and wait until they answer. TRAFFIC_LABELS adds
+# labels, written as ", key: value"
 traffic_pods() {
   local ns pod
   for ns in "$@"; do
@@ -51,7 +52,7 @@ traffic_pods() {
 ---
 apiVersion: v1
 kind: Pod
-metadata: {name: ${pod}, namespace: ${ns}, labels: {app: ${pod}}}
+metadata: {name: ${pod}, namespace: ${ns}, labels: {app: ${pod}${TRAFFIC_LABELS:-}}}
 spec:
   automountServiceAccountToken: false
   terminationGracePeriodSeconds: 0

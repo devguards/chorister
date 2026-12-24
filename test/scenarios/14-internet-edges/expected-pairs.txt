@@ -1,0 +1,9 @@
+# Open paths between pods. Format: see lib/traffic.sh. A ChoNetwork opens none of them:
+# what it lets in comes through the gateway.
+scen14-shop-web/*                scen14-shop-web/*                *
+scen14-shop-calm/*               scen14-shop-calm/*               *
+scen14-shop-web-sandbox-alice/*  scen14-shop-web-sandbox-alice/*  *
+
+# Not managed by chorister
+scen14-outside/*                 scen14-outside/*                 *
+scen14-outside/*                 cluster/apiserver                tcp/443

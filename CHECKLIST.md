@@ -13,7 +13,7 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 
 ## 1. Only declared links are reachable
 
-Nothing left here. Scenarios 04 and 09 in `test/scenarios/` try every path on a real cluster. Section 3 lists the ways around it that are still open.
+Nothing left here. Scenarios 04, 09 and 14 in `test/scenarios/` try every path on a real cluster. Section 3 lists the ways around it that are still open.
 
 ## 2. Evidence that is true
 

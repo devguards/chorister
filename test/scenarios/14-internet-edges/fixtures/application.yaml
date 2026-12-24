@@ -1,0 +1,36 @@
+# "scen14-outside" is a namespace chorister knows nothing about. The service "partner" in it
+# gets the address of this machine, so its name leads out of the cluster.
+apiVersion: v1
+kind: Namespace
+metadata: {name: scen14}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: scen14-outside}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: partner, namespace: scen14-outside}
+spec: {clusterIP: None, ports: [{port: 18443}]}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoApplication
+metadata: {name: scen14-shop, namespace: scen14}
+spec:
+  owners: [platform-admin@example.com]
+  policy:
+    compliance: essential
+    promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}
+    network:
+      egress:
+        allowlist:
+        - {host: partner.scen14-outside.svc.cluster.local, port: 18443}
+        - {host: approved.example.com, port: 443}
+  domains:
+  - {name: web}
+  - {name: calm}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoSandbox
+metadata: {name: alice, namespace: scen14}
+spec: {application: scen14-shop, domain: web, name: alice, owner: alice@example.com}
