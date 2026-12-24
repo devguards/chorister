@@ -39,6 +39,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/config/admission"
+	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/encryption"
@@ -128,8 +129,8 @@ func AuditChainReport(r *audit.ChainReport) TableData {
 
 // ComplianceReport checks an application against its compliance profile. Every
 // check says in its evidence what was looked at; what could not be looked at is
-// CheckUnknown.
-func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alpha1.ChoApplication) (*ComplianceResult, error) {
+// CheckUnknown. logs is where the agents of Cilium say what they enforce.
+func ComplianceReport(ctx context.Context, q *query.Querier, logs *access.AgentLogs, app *choristerv1alpha1.ChoApplication) (*ComplianceResult, error) {
 	result := &ComplianceResult{
 		AppName: app.Name,
 		Profile: app.Spec.Policy.Compliance,
@@ -140,10 +141,11 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 	}
 
 	cluster, clusterErr := q.GetCluster(ctx)
+	network, networkErr := access.ReadCluster(ctx, q.Client(), logs, app.Namespace)
 
 	result.Checks = append(result.Checks,
 		checkNonRoot(ctx, q.Client(), app),
-		checkDefaultDeny(ctx, q.Client(), app),
+		checkDefaultDeny(ctx, q.Client(), app, network, networkErr),
 		checkAdmissionRules(ctx, q.Client()),
 		checkBypass(ctx, q.Client()),
 		checkEncryptionAtRest(ctx, q.Client(), app),
@@ -156,7 +158,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 		result.Checks = append(result.Checks,
 			checkScans(ctx, q.Client(), app),
 			checkAuditLogging(ctx, q.Client(), app),
-			checkAuditLogAccess(ctx, q.Client(), cluster, clusterErr),
+			checkAuditLogAccess(ctx, q.Client(), cluster, clusterErr, network, networkErr),
 		)
 	}
 
@@ -326,13 +328,13 @@ func checkAuditLogging(ctx context.Context, c client.Client, app *choristerv1alp
 
 // checkAuditLogAccess reads the policy that closes Loki, which has no login, and
 // whether other policies let somebody else in: policies only add access.
-func checkAuditLogAccess(ctx context.Context, c client.Client, cluster *choristerv1alpha1.ChoCluster, clusterErr error) ComplianceCheck {
+func checkAuditLogAccess(ctx context.Context, c client.Client, cluster *choristerv1alpha1.ChoCluster, clusterErr error, network *access.Cluster, networkErr error) ComplianceCheck {
 	check := ComplianceCheck{
 		ControlID:   "audit-log-access",
 		Description: "Only the controller and Grafana reach the audit log",
 	}
 	var f findings
-	const looked = "Read the network policies of the Loki that the ChoCluster runs. No traffic was sent. " +
+	const looked = "Read the network policies of the Loki that the ChoCluster runs, and whether the Cilium agents enforce them. No traffic was sent. " +
 		"Whoever may create pods or policies in its namespace, or pods on the network of its node, can still write to it: " +
 		"\"chorister admin audit verify\" finds events added that way, and wasn't run here"
 	if clusterErr != nil {
@@ -348,12 +350,19 @@ func checkAuditLogAccess(ctx context.Context, c client.Client, cluster *choriste
 	}
 	ns := &corev1.Namespace{}
 	policies := &networkingv1.NetworkPolicyList{}
-	if err := cmp.Or(c.Get(ctx, client.ObjectKey{Name: namespace}, ns), c.List(ctx, policies, client.InNamespace(namespace))); err != nil {
+	want := compiler.CompileMonitoringPolicies(namespace, nil)[0].Spec
+	loki, err := metav1.LabelSelectorAsSelector(&want.PodSelector)
+	pods := &corev1.PodList{}
+	if err := cmp.Or(err, c.Get(ctx, client.ObjectKey{Name: namespace}, ns), c.List(ctx, policies, client.InNamespace(namespace)),
+		c.List(ctx, pods, client.InNamespace(namespace), client.MatchingLabelsSelector{Selector: loki})); err != nil {
 		f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", namespace, err))
 		f.apply(&check, looked)
 		return check
 	}
-	want := compiler.CompileMonitoringPolicies(namespace, nil)[0].Spec
+	if len(pods.Items) == 0 {
+		f.unknown = append(f.unknown, "which policies apply to Loki, because no pod of it is in "+namespace)
+	}
+	enforced := f.addEnforcement(network, networkErr, namespace, loki)
 	closed := false
 	for i := range policies.Items {
 		policy := &policies.Items[i]
@@ -362,13 +371,15 @@ func checkAuditLogAccess(ctx context.Context, c client.Client, cluster *choriste
 			continue
 		}
 		selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
-		if err != nil || len(policy.Spec.Ingress) > 0 && selector.Matches(labels.Set{"app": "loki"}) {
+		if err != nil || len(policy.Spec.Ingress) > 0 && slices.ContainsFunc(pods.Items, func(pod corev1.Pod) bool {
+			return selector.Matches(labels.Set(pod.Labels))
+		}) {
 			f.unknown = append(f.unknown, fmt.Sprintf("policy %s/%s isn't chorister's and lets somebody in", namespace, policy.Name))
 		}
 	}
-	if closed {
+	if closed && enforced {
 		f.passed = append(f.passed, namespace+" (policy "+compiler.LokiPolicy+")")
-	} else {
+	} else if !closed {
 		f.failed = append(f.failed, namespace+" (no policy limits who reaches Loki to these two)")
 	}
 	for _, kind := range []string{kindCiliumPolicy, kindCiliumClusterPolicy} {
@@ -390,6 +401,23 @@ func checkAuditLogAccess(ctx context.Context, c client.Client, cluster *choriste
 	}
 	f.apply(&check, looked)
 	return check
+}
+
+// addEnforcement reports whether the network policies for some pods of a namespace are
+// enforced. If not, it says why, or what can't be told.
+func (f *findings) addEnforcement(network *access.Cluster, err error, namespace string, selector labels.Selector) bool {
+	if err != nil {
+		f.unknown = addOnce(f.unknown, fmt.Sprintf("whether the network policies are enforced (%v)", err))
+		return false
+	}
+	not, unchecked := network.Enforced(namespace, selector)
+	for _, why := range not {
+		f.failed = addOnce(f.failed, "not enforced: "+why)
+	}
+	for _, what := range unchecked {
+		f.unknown = addOnce(f.unknown, what)
+	}
+	return len(not) == 0 && len(unchecked) == 0
 }
 
 // findings collects what a check saw, one line per thing it looked at.
@@ -481,11 +509,11 @@ func checkNonRoot(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 }
 
 // checkDefaultDeny reads the NetworkPolicies and the Cilium policies that apply to
-// every domain namespace.
-func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
+// every domain namespace, and whether anything enforces them.
+func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, network *access.Cluster, networkErr error) ComplianceCheck {
 	check := ComplianceCheck{
 		ControlID:   "network-default-deny",
-		Description: "NetworkPolicy default-deny on all domain namespaces",
+		Description: "Network of all domain namespaces closed by default, and the policies enforced",
 	}
 	var f findings
 	clusterWide, hasCilium, err := listCilium(ctx, c, kindCiliumClusterPolicy)
@@ -515,6 +543,7 @@ func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alph
 			f.unknown = append(f.unknown, fmt.Sprintf("%s (which policies are declared: %v)", name, err))
 			continue
 		}
+		enforced := f.addEnforcement(network, networkErr, name, labels.Everything())
 		seen := judgePolicies(policies.Items)
 		seen.addUndeclared(policies.Items, declared)
 		cilium, installed, err := listCilium(ctx, c, kindCiliumPolicy, client.InNamespace(name))
@@ -532,11 +561,11 @@ func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alph
 		if len(seen.declared) > 0 {
 			name += " (" + strings.Join(seen.declared, ", ") + ")"
 		}
-		if len(seen.broken) == 0 && len(seen.unclear) == 0 {
+		if enforced && len(seen.broken) == 0 && len(seen.unclear) == 0 {
 			f.passed = append(f.passed, name)
 		}
 	}
-	looked := "Read the NetworkPolicies and Cilium policies that apply to each domain namespace in this cluster. "
+	looked := "Read the NetworkPolicies and Cilium policies that apply to each domain namespace in this cluster, and whether the Cilium agents enforce them. "
 	if !hasCilium {
 		looked = "Read the NetworkPolicies of each domain namespace in this cluster, which has no Cilium policies installed. "
 	}

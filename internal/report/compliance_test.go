@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/query"
@@ -50,6 +51,16 @@ func testReportScheme() *runtime.Scheme {
 	_ = choristerv1alpha1.AddToScheme(s)
 	_ = clientgoscheme.AddToScheme(s)
 	return s
+}
+
+// testCluster is a cluster of one node, whose Cilium agent runs.
+func testCluster(objects ...client.Object) *fake.ClientBuilder {
+	return fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(objects...).WithObjects(
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a"}}, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "kube-system", Labels: map[string]string{"k8s-app": "cilium"}},
+			Spec:       corev1.PodSpec{NodeName: "a", HostNetwork: true},
+			Status:     corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+		})
 }
 
 func testReportApp(name, compliance string, domains []choristerv1alpha1.DomainSpec) *choristerv1alpha1.ChoApplication {
@@ -82,7 +93,7 @@ func TestComplianceReport_Essential(t *testing.T) {
 	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app, cluster, testNamespace("restricted")).Build()
 	q := query.NewQuerier(fc)
 
-	result, err := ComplianceReport(context.Background(), q, app)
+	result, err := ComplianceReport(context.Background(), q, nil, app)
 	if err != nil {
 		t.Fatalf("ComplianceReport error: %v", err)
 	}
@@ -421,7 +432,7 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(tt.objects...).Build()
+			fc := testCluster(tt.objects...).Build()
 			got := complianceCheck(t, fc, tt.control)
 			if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 				t.Errorf("got %s %q, want %s with %q", got.Status, got.Evidence, tt.status, tt.evidence)
@@ -509,7 +520,7 @@ func TestComplianceReport_DefaultDenyExceptions(t *testing.T) {
 				testNamespace("restricted"), testPolicy("web-ingress", spec),
 				testPolicy("default-deny", networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{in, out}}),
 			}
-			fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(objects...).Build()
+			fc := testCluster(objects...).Build()
 			got := complianceCheck(t, fc, "network-default-deny")
 			if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 				t.Errorf("got %s %q, want %s with %q", got.Status, got.Evidence, tt.status, tt.evidence)
@@ -576,6 +587,9 @@ func TestComplianceReport_AuditLogAccess(t *testing.T) {
 	off := cluster.DeepCopy()
 	off.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{Enabled: new(bool)}
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cho-monitoring"}}
+	loki := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "loki-1", Namespace: ns.Name, Labels: map[string]string{"app": "loki", "pod-template-hash": "6ccd"}}}
+	running := loki.DeepCopy()
+	running.Status.Phase = corev1.PodRunning
 	policy := func(name string, change func(*networkingv1.NetworkPolicySpec)) client.Object {
 		p := compiler.CompileMonitoringPolicies(ns.Name, nil)[0]
 		p.Name = name
@@ -596,24 +610,79 @@ func TestComplianceReport_AuditLogAccess(t *testing.T) {
 		objects          []client.Object
 		status, evidence string
 	}{
-		"closed":                {[]client.Object{cluster, ns, closed}, CheckPass, "admin audit verify"},
-		"no policy":             {[]client.Object{cluster, ns}, CheckFail, "no policy limits"},
-		"changed":               {[]client.Object{cluster, ns, policy("loki", everybody)}, CheckFail, "no policy limits"},
-		"a second one opens it": {[]client.Object{cluster, ns, closed, policy("mine", everybody)}, CheckUnknown, "cho-monitoring/mine"},
-		"a second one for others": {[]client.Object{cluster, ns, closed, policy("mine", func(s *networkingv1.NetworkPolicySpec) {
+		"closed":                {[]client.Object{cluster, ns, loki, closed}, CheckPass, "admin audit verify"},
+		"no policy":             {[]client.Object{cluster, ns, loki}, CheckFail, "no policy limits"},
+		"changed":               {[]client.Object{cluster, ns, loki, policy("loki", everybody)}, CheckFail, "no policy limits"},
+		"a second one opens it": {[]client.Object{cluster, ns, loki, closed, policy("mine", everybody)}, CheckUnknown, "cho-monitoring/mine"},
+		"a second one for others": {[]client.Object{cluster, ns, loki, closed, policy("mine", func(s *networkingv1.NetworkPolicySpec) {
 			everybody(s)
 			s.PodSelector.MatchExpressions[0].Values[0] = "x"
 		})}, CheckPass, "ok"},
-		"a Cilium policy":            {[]client.Object{cluster, ns, closed, cilium(kindCiliumPolicy, ns.Name, map[string]any{})}, CheckUnknown, "CiliumNetworkPolicy other"},
-		"cluster-wide":               {[]client.Object{cluster, ns, closed, cilium(kindCiliumClusterPolicy, "", map[string]any{})}, CheckUnknown, "CiliumClusterwideNetworkPolicy other"},
-		"cluster-wide for elsewhere": {[]client.Object{cluster, ns, closed, cilium(kindCiliumClusterPolicy, "", elsewhere)}, CheckPass, "ok"},
+		"a second one names it by another label": {[]client.Object{cluster, ns, loki, closed, policy("mine", func(s *networkingv1.NetworkPolicySpec) {
+			everybody(s)
+			s.PodSelector = metav1.LabelSelector{MatchLabels: map[string]string{"pod-template-hash": "6ccd"}}
+		})}, CheckUnknown, "cho-monitoring/mine"},
+		"Loki doesn't run":           {[]client.Object{cluster, ns, closed}, CheckUnknown, "no pod of it is in cho-monitoring"},
+		"Cilium doesn't know Loki":   {[]client.Object{cluster, ns, running, closed}, CheckUnknown, "pod cho-monitoring/loki-1, because Cilium doesn't know it"},
+		"a Cilium policy":            {[]client.Object{cluster, ns, loki, closed, cilium(kindCiliumPolicy, ns.Name, map[string]any{})}, CheckUnknown, "CiliumNetworkPolicy other"},
+		"cluster-wide":               {[]client.Object{cluster, ns, loki, closed, cilium(kindCiliumClusterPolicy, "", map[string]any{})}, CheckUnknown, "CiliumClusterwideNetworkPolicy other"},
+		"cluster-wide for elsewhere": {[]client.Object{cluster, ns, loki, closed, cilium(kindCiliumClusterPolicy, "", elsewhere)}, CheckPass, "ok"},
 		"no Loki":                    {[]client.Object{off, ns, closed}, CheckUnknown, "runs no Loki"},
 		"no namespace":               {[]client.Object{cluster}, CheckUnknown, "not found"},
 	} {
 		app := testReportApp("myproduct", "standard", nil)
-		fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(tt.objects...).Build()
+		fc := testCluster(tt.objects...).Build()
 		if got := findCheck(t, fc, app, "audit-log-access"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 			t.Errorf("%s: got %s %q, want %s with %q", name, got.Status, got.Evidence, tt.status, tt.evidence)
+		}
+	}
+}
+
+// Policies that are right close nothing where Cilium doesn't do what they say.
+func TestComplianceReport_NetworkNotEnforced(t *testing.T) {
+	both := []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}
+	objects := []client.Object{testNamespace("restricted"), testPolicy("default-deny", networkingv1.NetworkPolicySpec{PolicyTypes: both}),
+		&choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "main"}}, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cho-monitoring"}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "loki-1", Namespace: "cho-monitoring", Labels: map[string]string{"app": "loki"}}},
+		compiler.CompileMonitoringPolicies("cho-monitoring", nil)[0]}
+	app := testReportApp("myproduct", "standard", []choristerv1alpha1.DomainSpec{{Name: "payments"}})
+	pod := func(change func(*corev1.Pod)) client.Object {
+		p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "myproduct-payments"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+		change(p)
+		return p
+	}
+	for _, control := range []string{"network-default-deny", "audit-log-access"} {
+		for _, tt := range []struct {
+			name             string
+			agent            bool
+			setting, value   string
+			status, evidence string
+		}{
+			{"enforced", true, "enable-policy", "default", CheckPass, "ok"},
+			{"only logged", true, "policy-audit-mode", "true", CheckFail, "policy-audit-mode: true), on the node a"},
+			{"never", true, "enable-policy", "never", CheckFail, "enable-policy: never"},
+			{"no agent", false, "enable-policy", "default", CheckUnknown, "no agent of Cilium is ready there: a"},
+		} {
+			c := testCluster()
+			if !tt.agent {
+				c = fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a"}})
+			}
+			got := findCheckWith(t, c.WithObjects(objects...).Build(), app, control, tt.setting, tt.value)
+			if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
+				t.Errorf("%s, %s: got %s %q, want %s with %q", control, tt.name, got.Status, got.Evidence, tt.status, tt.evidence)
+			}
+		}
+	}
+	for _, tt := range []struct {
+		pod              client.Object
+		status, evidence string
+	}{
+		{pod(func(*corev1.Pod) {}), CheckUnknown, "pod myproduct-payments/api, because Cilium doesn't know it"},
+		{pod(func(p *corev1.Pod) { p.Spec.HostNetwork = true }), CheckFail, "uses the network of its node"},
+	} {
+		got := findCheck(t, testCluster(append(objects, tt.pod)...).Build(), app, "network-default-deny")
+		if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
+			t.Errorf("got %s %q, want %s with %q", got.Status, got.Evidence, tt.status, tt.evidence)
 		}
 	}
 }
@@ -783,7 +852,22 @@ func complianceCheck(t *testing.T, c client.Client, control string) ComplianceCh
 
 func findCheck(t *testing.T, c client.Client, app *choristerv1alpha1.ChoApplication, control string) ComplianceCheck {
 	t.Helper()
-	result, err := ComplianceReport(context.Background(), query.NewQuerier(c), app)
+	return findCheckWith(t, c, app, control, "enable-policy", "default")
+}
+
+// findCheckWith is findCheck where the Cilium agent said that it started with a setting.
+func findCheckWith(t *testing.T, c client.Client, app *choristerv1alpha1.ChoApplication, control, setting, value string) ComplianceCheck {
+	t.Helper()
+	settings := map[string]string{"enable-policy": "default", "kube-proxy-replacement": "true"}
+	settings[setting] = value
+	var log strings.Builder
+	log.WriteString("msg=\"Memory\"\n")
+	for name, value := range settings {
+		fmt.Fprintf(&log, "msg=\"  --%s='%s'\"\n", name, value)
+	}
+	log.WriteString("msg=\"     _ _ _\"\n")
+	logs := &access.AgentLogs{Read: func(context.Context, string, string, string) (string, error) { return log.String(), nil }}
+	result, err := ComplianceReport(context.Background(), query.NewQuerier(c), logs, app)
 	if err != nil {
 		t.Fatalf("ComplianceReport error: %v", err)
 	}

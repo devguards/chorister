@@ -415,7 +415,8 @@ means:
 - **Who reaches the audit log**: only the controller and Grafana, by NetworkPolicy;
   the other parts of the monitoring stack are open to their own namespace only.
   Tried with real requests in scenario 15. Whoever controls the monitoring
-  namespace can still get in. `audit-log-access` in the compliance report reads the policies.
+  namespace can still get in. `audit-log-access` in the compliance report reads the policies
+  and asks the Cilium agents whether they enforce them.
 - **Mimir, Tempo, Alloy, Grafana**: start and answer, in fixed versions tested
   the same way. Not connected to each other yet, see `CHECKLIST.md`.
 
@@ -453,6 +454,9 @@ Status fields only claim what the controller verified:
   It also reads Cilium's policies, those for the whole cluster too. A policy that is
   exactly what the application or a `ChoNetwork` declares now passes, one that is
   open to anybody fails, and any other that allows something is `Unknown`.
+  Policies that nobody enforces close nothing: like `admin access`, the check asks the Cilium agents
+  with which settings they started. It fails if they enforce nothing, and is `Unknown` without
+  Cilium, without an agent on every node, or for a pod that Cilium doesn't know.
   `images-scanned` reads the conditions of the daily scans (below) and how old the last
   scans are. It fails for an image with a critical finding or without a scan.
 - **The scanner needs room**: trivy runs in the controller's container, one scan at

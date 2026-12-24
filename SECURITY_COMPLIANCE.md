@@ -104,7 +104,7 @@ This section follows the code (`internal/report/controls.go`); a test fails when
 | Check | What it looks for | Made for | SOC 2 | ISO 27001 | CIS K8s |
 |---|---|---|---|---|---|
 | `pod-security-restricted` | Pod Security level "restricted" enforced on all domain namespaces | all profiles | CC7.1 | A.8.9 | 5.2.1, 5.2.2, 5.2.3, 5.2.4, 5.2.5, 5.2.6, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12, 5.6.2 |
-| `network-default-deny` | NetworkPolicy default-deny on all domain namespaces | all profiles | CC6.1, CC6.6 | A.8.20, A.8.22 | 5.3.2 |
+| `network-default-deny` | Network of all domain namespaces closed by default, and the policies enforced | all profiles | CC6.1, CC6.6 | A.8.20, A.8.22 | 5.3.2 |
 | `admission-rules-installed` | Rules and webhooks installed that let only chorister change network policies, people's access and production components | all profiles | CC6.1, CC6.3, CC8.1 | A.5.18, A.8.9, A.8.32 | — |
 | `only-admins-bypass-rules` | Only cluster administrators have rights that lead past the admission rules, no other people | all profiles | CC6.1, CC6.3 | A.5.18, A.8.3 | — |
 | `volumes-encrypted` | Encryption at rest for persistent storage | all profiles | CC6.1 | A.8.24 | — |

@@ -30,7 +30,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -153,7 +152,7 @@ func TestComplianceReport_CiliumPolicies(t *testing.T) {
 				}
 				objects = append(objects, extra)
 			}
-			fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(objects...).Build()
+			fc := testCluster(objects...).Build()
 			got := findCheck(t, fc, app, "network-default-deny")
 			if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 				t.Errorf("got %s %q, want %s with %q", got.Status, got.Evidence, tt.status, tt.evidence)
@@ -170,7 +169,7 @@ func TestComplianceReport_CiliumSpecs(t *testing.T) {
 			policy.Object["specs"] = []any{map[string]any{"ingress": []any{map[string]any{"fromEntities": []any{"all"}}}}}
 		}
 	}
-	fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(objects...).Build()
+	fc := testCluster(objects...).Build()
 	if got := findCheck(t, fc, app, "network-default-deny"); got.Status != CheckFail {
 		t.Errorf("got %s %q, want %s", got.Status, got.Evidence, CheckFail)
 	}
@@ -184,11 +183,11 @@ func TestComplianceReport_CiliumNotReadable(t *testing.T) {
 		status     string
 		evidence   string
 	}{
-		{"not installed", "Cilium", &meta.NoKindMatchError{}, CheckPass, "has no Cilium policies installed"},
+		{"not installed", "Cilium", &meta.NoKindMatchError{}, CheckUnknown, "chorister can't tell for other network plugins"},
 		{"no right to read them", kindCiliumPolicy, errors.New("forbidden"), CheckUnknown, "Cilium policies: forbidden"},
 		{"no right to read cluster-wide ones", kindCiliumClusterPolicy, errors.New("forbidden"), CheckUnknown, "cluster-wide Cilium policies (forbidden)"},
 	} {
-		fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(testNamespace("restricted"),
+		fc := testCluster(testNamespace("restricted"),
 			testPolicy("default-deny", networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}}),
 		).WithInterceptorFuncs(interceptor.Funcs{
 			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
@@ -235,7 +234,7 @@ func TestComplianceReport_CiliumDeclaredNetwork(t *testing.T) {
 		}
 		objects = append(objects, network.DeepCopy(), compiler.CompileIngressCiliumPolicy(network), compiler.CompileEgressCiliumPolicy(network, approved, compiler.UsualDNS()))
 		tt.change(objects[len(objects)-3].(*choristerv1alpha1.ChoNetwork))
-		fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(objects...).Build()
+		fc := testCluster(objects...).Build()
 		if got := findCheck(t, fc, app, "network-default-deny"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 			t.Errorf("%s: got %s %q, want %s with %q", tt.name, got.Status, got.Evidence, tt.status, tt.evidence)
 		}

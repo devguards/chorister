@@ -32,7 +32,7 @@ func reportForProfile(t *testing.T, profile string) *ComplianceResult {
 	t.Helper()
 	app := testReportApp("myproduct", profile, []choristerv1alpha1.DomainSpec{{Name: "payments", Sensitivity: "restricted"}})
 	q := query.NewQuerier(fake.NewClientBuilder().WithScheme(testReportScheme()).Build())
-	result, err := ComplianceReport(context.Background(), q, app)
+	result, err := ComplianceReport(context.Background(), q, nil, app)
 	if err != nil {
 		t.Fatalf("ComplianceReport error: %v", err)
 	}

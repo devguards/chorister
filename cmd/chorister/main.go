@@ -2185,7 +2185,11 @@ never Pass.`,
 				return err
 			}
 
-			result, err := report.ComplianceReport(cmd.Context(), q, app)
+			clientset, err := getKubeClientset(cmd)
+			if err != nil {
+				return err
+			}
+			result, err := report.ComplianceReport(cmd.Context(), q, agentLogs(clientset), app)
 			if err != nil {
 				return err
 			}
@@ -2225,7 +2229,11 @@ func newAdminComplianceStatusCmd() *cobra.Command {
 				return err
 			}
 
-			result, err := report.ComplianceReport(cmd.Context(), q, app)
+			clientset, err := getKubeClientset(cmd)
+			if err != nil {
+				return err
+			}
+			result, err := report.ComplianceReport(cmd.Context(), q, agentLogs(clientset), app)
 			if err != nil {
 				return err
 			}

@@ -1920,7 +1920,8 @@ func TestCLI_AdminComplianceReport(t *testing.T) {
 	}
 	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app, cluster).Build()
 
-	out, err := executeCmdWithClient(fc, "admin", "compliance", "report", "--app", "myproduct")
+	out, err := executeCmdWithClientAndKube(fc, kubernetesfake.NewClientset(),
+		"admin", "compliance", "report", "--app", "myproduct")
 	if err != nil {
 		t.Fatalf("admin compliance report error: %v", err)
 	}
@@ -1950,7 +1951,8 @@ func TestCLI_AdminComplianceStatus(t *testing.T) {
 	app := testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments"}}, "Ready", "essential")
 	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app).Build()
 
-	out, err := executeCmdWithClient(fc, "admin", "compliance", "status", "--app", "myproduct")
+	out, err := executeCmdWithClientAndKube(fc, kubernetesfake.NewClientset(),
+		"admin", "compliance", "status", "--app", "myproduct")
 	if err != nil {
 		t.Fatalf("admin compliance status error: %v", err)
 	}

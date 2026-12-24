@@ -116,7 +116,7 @@ func Collect(ctx context.Context, c client.Client, r Request) (*Bundle, error) {
 		return s, s.Spec.Application
 	}), err)
 
-	compliance, err := report.ComplianceReport(ctx, query.NewQuerier(c), r.App)
+	compliance, err := report.ComplianceReport(ctx, query.NewQuerier(c), r.AgentLogs, r.App)
 	add(complianceFile, compliance, err)
 
 	// Last, so that it has what happened while the rest was read.

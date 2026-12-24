@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -144,17 +145,53 @@ func (c *Cluster) Input(app *choristerv1alpha1.ChoApplication) *Input {
 	unchecked := func(format string, args ...any) { in.Unchecked = append(in.Unchecked, fmt.Sprintf(format, args...)) }
 	for i := range c.onNodes {
 		if s := &c.onNodes[i]; mine[s.Namespace] != "" {
-			unchecked("who reaches service %s/%s: it is open on the nodes, and with kube-proxy its traffic can look like that of the node", s.Namespace, s.Name)
+			unchecked(uncheckedService, s.Namespace, s.Name)
 		}
 	}
 	for i := range in.Pods {
-		pod := &in.Pods[i]
-		name := pod.Namespace + "/" + pod.Name
-		if c.checkPods && mine[pod.Namespace] != "" && pod.Status.Phase == corev1.PodRunning && !pod.Spec.HostNetwork && !c.managed[name] {
-			unchecked("pod %s"+uncheckedPod, name)
+		if pod := &in.Pods[i]; mine[pod.Namespace] != "" && c.unmanaged(pod) {
+			unchecked("pod %s/%s"+uncheckedPod, pod.Namespace, pod.Name)
 		}
 	}
 	return &in
+}
+
+// unmanaged reports whether a pod runs that Cilium doesn't know, and so may not look after.
+func (c *Cluster) unmanaged(pod *corev1.Pod) bool {
+	return c.checkPods && pod.Status.Phase == corev1.PodRunning && !pod.Spec.HostNetwork && !c.managed[pod.Namespace+"/"+pod.Name]
+}
+
+// Enforced says whether the policies for some pods of a namespace do anything: why not,
+// where that is known, and what can't be told. A policy that nobody enforces closes
+// nothing, however right it is.
+func (c *Cluster) Enforced(namespace string, selector labels.Selector) (not, unchecked []string) {
+	for i := range c.shared.NotEnforced {
+		n := &c.shared.NotEnforced[i]
+		not = append(not, n.Why+", on "+n.where())
+	}
+	unchecked = slices.Clone(c.shared.Unchecked)
+	var pods []*corev1.Pod
+	for i := range c.shared.Pods {
+		pod := &c.shared.Pods[i]
+		if pod.Namespace != namespace || !selector.Matches(labels.Set(pod.Labels)) {
+			continue
+		}
+		pods = append(pods, pod)
+		if name := pod.Namespace + "/" + pod.Name; c.unmanaged(pod) {
+			unchecked = append(unchecked, "pod "+name+uncheckedPod)
+		} else if pod.Spec.HostNetwork && pod.Status.Phase == corev1.PodRunning {
+			not = append(not, "pod "+name+" uses the network of its node, where no policy applies")
+		}
+	}
+	for i := range c.onNodes {
+		s := &c.onNodes[i]
+		if s.Namespace == namespace && (selector.Empty() || len(s.Spec.Selector) > 0 && slices.ContainsFunc(pods, func(pod *corev1.Pod) bool {
+			return labels.SelectorFromSet(s.Spec.Selector).Matches(labels.Set(pod.Labels))
+		})) {
+			unchecked = append(unchecked, fmt.Sprintf(uncheckedService, s.Namespace, s.Name))
+		}
+	}
+	return not, unchecked
 }
 
 // Policies returns the policies that m is about, for whoever wants to check it: those in
@@ -228,6 +265,7 @@ func CheckEnforcement(ctx context.Context, c client.Reader, logs *AgentLogs, pod
 const (
 	uncheckedNodes    = "whether these nodes enforce the network policies, because no agent of Cilium is ready there: "
 	uncheckedSettings = "whether Cilium enforces the network policies on some nodes, because "
+	uncheckedService  = "who reaches service %s/%s: it is open on the nodes, and with kube-proxy its traffic can look like that of the node"
 	uncheckedPod      = ", because Cilium doesn't know it. It may have started before Cilium: start it again"
 )
 
