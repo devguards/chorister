@@ -13,7 +13,7 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 
 ## 1. Only declared links are reachable
 
-Nothing left here. Scenarios 04, 09, 12 and 14 in `test/scenarios/` try every path on a real cluster. Section 3 lists the ways around it that are still open.
+Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try every path on a real cluster. Section 3 lists the ways around it that are still open.
 
 ## 2. Evidence that is true
 
@@ -65,8 +65,6 @@ Nothing left here. Scenarios 04, 09, 12 and 14 in `test/scenarios/` try every pa
       own pod (127.0.0.1:4317). Alloy runs the example file of its image and sends only its own metrics, to itself.
       Grafana has no data sources and doesn't load chorister's dashboards. Mimir and Tempo without a bucket, and
       Grafana always, lose everything at a restart.
-- [ ] **Every pod can read and write the audit log.** Loki has no login and no network policy. `admin audit verify`
-      notices added events, but nothing stops them or hides the log. Let only the controller and Grafana in.
 - [ ] **A domain can't offer its database to another one.** The pods of a database don't carry the name that the
       policies look for, so a supplied database stays closed. The app's status says so; make it work.
 - [ ] **A promotion to a remote production cluster checks the wrong cluster.** Whether the target namespace belongs to

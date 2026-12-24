@@ -212,6 +212,10 @@ means:
   image (`go test -tags docker -run Image ./internal/controller`), not in CI.
   With a bucket, tested against a stand-in for S3 only: real credentials, GCS
   and a real cluster are untested.
+- **Who reaches the audit log**: only the controller and Grafana, by NetworkPolicy;
+  the other parts of the monitoring stack are open to their own namespace only.
+  Tried with real requests in scenario 15. Whoever controls the monitoring
+  namespace can still get in. `CC-6.6` in the compliance report reads the policies.
 - **Mimir, Tempo, Alloy, Grafana**: start and answer, in fixed versions tested
   the same way. Not connected to each other yet, see `CHECKLIST.md`.
 

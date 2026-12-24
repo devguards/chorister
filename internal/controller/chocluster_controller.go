@@ -26,6 +26,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -77,6 +78,7 @@ type ChoClusterReconciler struct {
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=chorister.dev,resources=choapplications,verbs=get;list;watch
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile moves the cluster state to match the desired ChoCluster spec.
@@ -452,27 +454,27 @@ func defaultVersions() resolvedVersions {
 	}
 }
 
-func monitoringNamespace(cluster *choristerv1alpha1.ChoCluster) string {
-	if cluster.Spec.Observability != nil && cluster.Spec.Observability.MonitoringNamespace != "" {
-		return cluster.Spec.Observability.MonitoringNamespace
-	}
-	return "cho-monitoring"
-}
-
 func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
-	// Skip if explicitly disabled
-	if cluster.Spec.Observability != nil && cluster.Spec.Observability.Enabled != nil && !*cluster.Spec.Observability.Enabled {
+	monNs := audit.MonitoringNamespace(cluster)
+	if monNs == "" { // switched off
 		cluster.Status.ObservabilityReady = false
 		return nil
 	}
-
-	monNs := monitoringNamespace(cluster)
 
 	if err := r.ensureClusterNamespace(ctx, monNs, map[string]string{
 		clusterLabelManagedBy: "chocluster",
 		clusterLabelComponent: "monitoring",
 	}); err != nil {
 		return err
+	}
+
+	// Before the pods, so that they are never open.
+	for _, policy := range compiler.CompileMonitoringPolicies(monNs, map[string]string{
+		clusterLabelManagedBy: "chocluster", clusterLabelComponent: "monitoring",
+	}) {
+		if err := ensureObject(ctx, r.Client, policy); err != nil {
+			return fmt.Errorf("close the monitoring stack: %w", err)
+		}
 	}
 
 	versions := defaultVersions()
@@ -755,11 +757,10 @@ func isEncryptedStorageClass(sc storagev1.StorageClass) bool {
 // ---------------------------------------------------------------------------
 
 func (r *ChoClusterReconciler) reconcileGrafanaDashboards(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
-	if cluster.Spec.Observability != nil && cluster.Spec.Observability.Enabled != nil && !*cluster.Spec.Observability.Enabled {
+	monNs := audit.MonitoringNamespace(cluster)
+	if monNs == "" {
 		return nil
 	}
-
-	monNs := monitoringNamespace(cluster)
 
 	appList := &choristerv1alpha1.ChoApplicationList{}
 	if err := r.List(ctx, appList); err != nil {
@@ -1006,6 +1007,11 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Loki has to keep audit events as long as the applications ask for.
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.allClusters),
 			builder.WithPredicates(auditRetentionChanged)).
+		// Repairs the policies that close the monitoring stack when somebody changes them.
+		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(r.allClusters),
+			builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
+				return o.GetLabels()[clusterLabelManagedBy] == "chocluster"
+			}))).
 		Named("chocluster").
 		Complete(r)
 }

@@ -382,6 +382,43 @@ func CompileIsolated(app *choristerv1alpha1.ChoApplication, domain string) clien
 	return policy
 }
 
+// LokiPolicy is the name of the policy that closes the audit log.
+const LokiPolicy = "loki"
+
+// CompileMonitoringPolicies closes the monitoring stack. None of its parts asks for a
+// login, and Loki holds the audit log: only Grafana, which reads it, and the controller,
+// which writes it, reach that one. The other parts are open to their own namespace.
+//
+// They select chorister's pods by name, because the namespace can hold others. The node
+// a pod runs on always gets in, for health checks. kubectl port-forward isn't affected
+// either: it connects from inside the pod.
+func CompileMonitoringPolicies(namespace string, labels map[string]string) []*networkingv1.NetworkPolicy {
+	ingress := []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}
+	return []*networkingv1.NetworkPolicy{
+		networkPolicy(namespace, LokiPolicy, labels, networkingv1.NetworkPolicySpec{
+			PodSelector: *podsOf([]string{"loki"}),
+			PolicyTypes: ingress,
+			Ingress: []networkingv1.NetworkPolicyIngressRule{{
+				Ports: tcpPort(3100),
+				From: []networkingv1.NetworkPolicyPeer{
+					{PodSelector: podsOf([]string{"grafana"})},
+					{
+						NamespaceSelector: ExactNamespace("cho-system"),
+						PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"control-plane": "controller-manager"}},
+					},
+				},
+			}},
+		}),
+		networkPolicy(namespace, "monitoring", labels, networkingv1.NetworkPolicySpec{
+			PodSelector: *podsOf([]string{"alloy", "grafana", "mimir", "tempo"}),
+			PolicyTypes: ingress,
+			Ingress: []networkingv1.NetworkPolicyIngressRule{{
+				From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}},
+			}},
+		}),
+	}
+}
+
 // CompileAllowDNS lets the pods of a namespace look up the names of the cluster.
 //
 // A NetworkPolicy can only open the port of the DNS server. That is a way out of the

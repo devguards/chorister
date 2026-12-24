@@ -25,6 +25,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -125,6 +126,22 @@ var _ = Describe("ChoCluster Controller", func() {
 					Name: name, Namespace: "cho-monitoring",
 				}, deploy)).To(Succeed(), "expected Deployment %q", name)
 			}
+
+			// Loki has no login: nobody but Grafana and the controller may reach the audit log,
+			// also after somebody has changed that.
+			loki := &networkingv1.NetworkPolicy{}
+			key := types.NamespacedName{Name: "loki", Namespace: "cho-monitoring"}
+			Expect(k8sClient.Get(ctx, key, loki)).To(Succeed())
+			Expect(loki.Spec.PodSelector.String()).To(ContainSubstring("loki"))
+			Expect(loki.Spec.Ingress).To(HaveLen(1))
+			Expect(loki.Spec.Ingress[0].From).To(HaveLen(2))
+			wanted := loki.Spec.DeepCopy()
+			loki.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{}}
+			Expect(k8sClient.Update(ctx, loki)).To(Succeed())
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: cluster.Name}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, key, loki)).To(Succeed())
+			Expect(loki.Spec).To(Equal(*wanted))
 
 			// Assert Services exist
 			for _, name := range []string{"loki", "mimir", "tempo", "alloy", "grafana"} {

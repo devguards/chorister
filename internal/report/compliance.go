@@ -30,12 +30,15 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -141,6 +144,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 		result.Checks = append(result.Checks,
 			checkScans(ctx, q.Client(), app),
 			checkAuditLogging(ctx, q.Client(), app),
+			checkAuditLogAccess(ctx, q.Client(), cluster, clusterErr),
 		)
 	}
 
@@ -245,6 +249,75 @@ func checkAuditLogging(ctx context.Context, c client.Client, app *choristerv1alp
 	}
 	f.apply(&check, "Read the application's condition AuditReady, the time of the controller's last check and the application's policy; "+
 		"how long the log store really keeps events was not checked")
+	return check
+}
+
+// checkAuditLogAccess reads the policy that closes Loki, which has no login, and
+// whether other policies let somebody else in: policies only add access.
+func checkAuditLogAccess(ctx context.Context, c client.Client, cluster *choristerv1alpha1.ChoCluster, clusterErr error) ComplianceCheck {
+	check := ComplianceCheck{
+		Framework:   "SOC 2",
+		ControlID:   "CC-6.6",
+		Description: "Only the controller and Grafana reach the audit log",
+	}
+	var f findings
+	const looked = "Read the network policies of the Loki that the ChoCluster runs. No traffic was sent. " +
+		"Whoever may create pods or policies in its namespace, or pods on the network of its node, can still write to it: " +
+		"\"chorister admin audit verify\" finds events added that way, and wasn't run here"
+	if clusterErr != nil {
+		f.unknown = append(f.unknown, fmt.Sprintf("the ChoCluster (%v)", clusterErr))
+		f.apply(&check, looked)
+		return check
+	}
+	namespace := audit.MonitoringNamespace(cluster)
+	if namespace == "" {
+		f.unknown = append(f.unknown, "ChoCluster "+cluster.Name+" runs no Loki, so the audit log is kept elsewhere or nowhere")
+		f.apply(&check, looked)
+		return check
+	}
+	ns := &corev1.Namespace{}
+	policies := &networkingv1.NetworkPolicyList{}
+	if err := cmp.Or(c.Get(ctx, client.ObjectKey{Name: namespace}, ns), c.List(ctx, policies, client.InNamespace(namespace))); err != nil {
+		f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", namespace, err))
+		f.apply(&check, looked)
+		return check
+	}
+	want := compiler.CompileMonitoringPolicies(namespace, nil)[0].Spec
+	closed := false
+	for i := range policies.Items {
+		policy := &policies.Items[i]
+		if equality.Semantic.DeepEqual(policy.Spec, want) {
+			closed = true
+			continue
+		}
+		selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
+		if err != nil || len(policy.Spec.Ingress) > 0 && selector.Matches(labels.Set{"app": "loki"}) {
+			f.unknown = append(f.unknown, fmt.Sprintf("policy %s/%s isn't chorister's and lets somebody in", namespace, policy.Name))
+		}
+	}
+	if closed {
+		f.passed = append(f.passed, namespace+" (policy "+compiler.LokiPolicy+")")
+	} else {
+		f.failed = append(f.failed, namespace+" (no policy limits who reaches Loki to these two)")
+	}
+	for _, kind := range []string{kindCiliumPolicy, kindCiliumClusterPolicy} {
+		var opts []client.ListOption
+		if kind == kindCiliumPolicy {
+			opts = append(opts, client.InNamespace(namespace))
+		}
+		items, _, err := listCilium(ctx, c, kind, opts...)
+		if err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("Cilium policies (%v)", err))
+		}
+		for _, policy := range items {
+			spec, _ := policy.Object["spec"].(map[string]any)
+			if spec != nil && kind == kindCiliumClusterPolicy && !concernsNamespace(spec, ns) {
+				continue
+			}
+			f.unknown = append(f.unknown, fmt.Sprintf("%s %s isn't chorister's and may let somebody in", kind, policy.GetName()))
+		}
+	}
+	f.apply(&check, looked)
 	return check
 }
 

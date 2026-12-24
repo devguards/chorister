@@ -290,6 +290,12 @@ Upgrading from a version without hashes: events from before the upgrade are coun
 
 What it can't tell: whether someone who can change both Loki and the ConfigMap rewrote everything. Against that, limit who can write to `cho-system` and keep the last event's number and hash, which the command prints, outside the cluster.
 
+### Who reaches it
+
+Loki has no login, so the network decides. chorister writes the NetworkPolicy `loki` in the monitoring namespace: only Grafana and the controller get in. People read the log with `kubectl port-forward`, for which they need rights in that namespace. The policy `monitoring` opens Grafana, Mimir, Tempo and Alloy to their own namespace only. To let somebody else in, for example an ingress to Grafana, add a policy of your own next to them. Changes to these two are undone. A controller that runs elsewhere than in `cho-system`, or without the label `control-plane: controller-manager`, needs a policy of its own too.
+
+This still leaves a way in for whoever may create pods or policies in the monitoring namespace, and for pods on the network of the node Loki runs on. `admin audit verify` finds events they add. Control CC-6.6 in `chorister admin compliance report` reads the policies: it fails when chorister's is missing or changed, and is Unknown when another one might open Loki too.
+
 ### Examples
 
 ```bash

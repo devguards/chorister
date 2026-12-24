@@ -28,6 +28,8 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -35,6 +37,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/query"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -593,6 +596,55 @@ func TestComplianceReport_AuditLogging(t *testing.T) {
 	}
 }
 
+// TestComplianceReport_AuditLogAccess verifies that the audit log only counts as closed
+// when chorister's own policy is there and no other one lets somebody in.
+func TestComplianceReport_AuditLogAccess(t *testing.T) {
+	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "main"}}
+	off := cluster.DeepCopy()
+	off.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{Enabled: new(bool)}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cho-monitoring"}}
+	policy := func(name string, change func(*networkingv1.NetworkPolicySpec)) client.Object {
+		p := compiler.CompileMonitoringPolicies(ns.Name, nil)[0]
+		p.Name = name
+		change(&p.Spec)
+		return p
+	}
+	closed := policy("loki", func(*networkingv1.NetworkPolicySpec) {})
+	everybody := func(s *networkingv1.NetworkPolicySpec) { s.Ingress[0].From = nil }
+	cilium := func(kind, namespace string, selector map[string]any) client.Object {
+		p := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"endpointSelector": selector}}}
+		p.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: kind})
+		p.SetNamespace(namespace)
+		p.SetName("other")
+		return p
+	}
+	elsewhere := map[string]any{"matchLabels": map[string]any{"k8s:io.kubernetes.pod.namespace": "shop"}}
+	for name, tt := range map[string]struct {
+		objects          []client.Object
+		status, evidence string
+	}{
+		"closed":                {[]client.Object{cluster, ns, closed}, CheckPass, "admin audit verify"},
+		"no policy":             {[]client.Object{cluster, ns}, CheckFail, "no policy limits"},
+		"changed":               {[]client.Object{cluster, ns, policy("loki", everybody)}, CheckFail, "no policy limits"},
+		"a second one opens it": {[]client.Object{cluster, ns, closed, policy("mine", everybody)}, CheckUnknown, "cho-monitoring/mine"},
+		"a second one for others": {[]client.Object{cluster, ns, closed, policy("mine", func(s *networkingv1.NetworkPolicySpec) {
+			everybody(s)
+			s.PodSelector.MatchExpressions[0].Values[0] = "x"
+		})}, CheckPass, "ok"},
+		"a Cilium policy":            {[]client.Object{cluster, ns, closed, cilium(kindCiliumPolicy, ns.Name, map[string]any{})}, CheckUnknown, "CiliumNetworkPolicy other"},
+		"cluster-wide":               {[]client.Object{cluster, ns, closed, cilium(kindCiliumClusterPolicy, "", map[string]any{})}, CheckUnknown, "CiliumClusterwideNetworkPolicy other"},
+		"cluster-wide for elsewhere": {[]client.Object{cluster, ns, closed, cilium(kindCiliumClusterPolicy, "", elsewhere)}, CheckPass, "ok"},
+		"no Loki":                    {[]client.Object{off, ns, closed}, CheckUnknown, "runs no Loki"},
+		"no namespace":               {[]client.Object{cluster}, CheckUnknown, "not found"},
+	} {
+		app := testReportApp("myproduct", "standard", nil)
+		fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(tt.objects...).Build()
+		if got := findCheck(t, fc, app, "CC-6.6"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
+			t.Errorf("%s: got %s %q, want %s with %q", name, got.Status, got.Evidence, tt.status, tt.evidence)
+		}
+	}
+}
+
 func TestComplianceReport_Scans(t *testing.T) {
 	scan := func(age time.Duration) client.Object {
 		return &choristerv1alpha1.ChoVulnerabilityReport{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "cho-system"},
@@ -648,7 +700,7 @@ func TestComplianceReport_ErrorIsUnknown(t *testing.T) {
 			return denied
 		},
 	}).Build()
-	for _, control := range []string{"CC-1", "CC-2", "CC-3", "CC-4", "CC-7.1", "A.12.4.1", "A.9.4.1"} {
+	for _, control := range []string{"CC-1", "CC-2", "CC-3", "CC-4", "CC-6.6", "CC-7.1", "A.12.4.1", "A.9.4.1"} {
 		got := complianceCheck(t, fc, control)
 		if got.Status != CheckUnknown || !strings.Contains(got.Evidence, "access denied") {
 			t.Errorf("%s: got %s %q, want Unknown with the error", control, got.Status, got.Evidence)

@@ -124,19 +124,28 @@ func (l *NoopLogger) Log(_ context.Context, _ Event) error {
 
 // --- LokiLogger ---
 
-// ClusterLokiURL returns where the given cluster runs Loki, or "" if its
-// observability stack is switched off.
-func ClusterLokiURL(cluster *choristerv1alpha1.ChoCluster) string {
-	monNs := "cho-monitoring"
+// MonitoringNamespace returns where the given cluster runs its observability stack,
+// or "" if that is switched off.
+func MonitoringNamespace(cluster *choristerv1alpha1.ChoCluster) string {
 	if obs := cluster.Spec.Observability; obs != nil {
 		if obs.Enabled != nil && !*obs.Enabled {
 			return ""
 		}
 		if obs.MonitoringNamespace != "" {
-			monNs = obs.MonitoringNamespace
+			return obs.MonitoringNamespace
 		}
 	}
-	return fmt.Sprintf("http://loki.%s.svc.cluster.local:3100", monNs)
+	return "cho-monitoring"
+}
+
+// ClusterLokiURL returns where the given cluster runs Loki, or "" if its
+// observability stack is switched off.
+func ClusterLokiURL(cluster *choristerv1alpha1.ChoCluster) string {
+	namespace := MonitoringNamespace(cluster)
+	if namespace == "" {
+		return ""
+	}
+	return fmt.Sprintf("http://loki.%s.svc.cluster.local:3100", namespace)
 }
 
 // LokiLogger sends structured audit events to a Loki push API endpoint.

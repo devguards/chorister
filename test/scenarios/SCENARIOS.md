@@ -93,6 +93,7 @@ They should be kept < 10 MB and statically linked.
 | [11](#11-sandbox-finops-budget-enforcement) | Sandbox FinOps Budget Enforcement | ✅ | No | Platform admin + Developer |
 | [12](#12-incident-response-isolate-and-recover) | Incident Response: Isolate & Recover | ✅ | **Yes** | Platform admin |
 | [14](#14-the-ways-in-and-out-of-the-cluster) | The Ways In and Out of the Cluster | ✅ | **Yes** | Developer + Platform admin |
+| [15](#15-who-reaches-the-audit-log) | Who Reaches the Audit Log | ✅ | **Yes** | Auditor |
 
 ---
 
@@ -529,6 +530,22 @@ or at `SCENARIO_OUTSIDE_IP`. A namespace chorister doesn't know does the same re
 - [x] **14-deleted** — Deleting the ChoNetwork closes both
 
 Not covered: a real gateway address and TLS, real hosts on the internet, IPv6, connections that are open when a path closes.
+
+---
+
+### Scenario 15: Who Reaches the Audit Log
+
+**Location:** `test/scenarios/15-audit-log-access/`
+
+```bash
+# Needs the controller running in the cluster and a ChoCluster whose monitoring stack is up
+test/scenarios/15-audit-log-access/run.sh --context kind-NAME [--image busybox:1.36]
+```
+
+- [x] **15-outside** — A pod outside reaches no part of the monitoring stack, and can't read or write the audit log
+- [x] **15-neighbour** — A pod in the monitoring namespace reaches the other parts, not Loki
+- [x] **15-allowed** — Grafana, the controller and `admin audit verify` through `kubectl port-forward` still get in
+- [x] **15-repaired** — A policy that somebody changed is closed again
 
 ---
 
