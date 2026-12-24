@@ -21,11 +21,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/registry"
 )
 
 // ErrScannerUnavailable indicates the scanner backend cannot run at all
@@ -35,7 +38,8 @@ import (
 var ErrScannerUnavailable = errors.New("vulnerability scanner unavailable")
 
 type Scanner interface {
-	ScanImages(ctx context.Context, images []string) (ScanResult, error)
+	// ScanImages fetches the images with those of the credentials that fit, if any does.
+	ScanImages(ctx context.Context, images []string, credentials []registry.Credentials) (ScanResult, error)
 }
 
 type ScanResult struct {
@@ -52,7 +56,7 @@ func NewDefaultScanner() Scanner {
 	return NewTrivyScanner("")
 }
 
-func (SignatureScanner) ScanImages(_ context.Context, images []string) (ScanResult, error) {
+func (SignatureScanner) ScanImages(_ context.Context, images []string, _ []registry.Credentials) (ScanResult, error) {
 	result := ScanResult{Scanner: "signature-scanner"}
 	for _, image := range images {
 		lower := strings.ToLower(image)
@@ -81,7 +85,8 @@ func (SignatureScanner) ScanImages(_ context.Context, images []string) (ScanResu
 
 // CommandRunner abstracts command execution for testing.
 type CommandRunner interface {
-	Run(ctx context.Context, name string, args ...string) ([]byte, error)
+	// Run runs a program that finds the logins of docker in dockerConfig, if it isn't nil.
+	Run(ctx context.Context, dockerConfig []byte, name string, args ...string) ([]byte, error)
 }
 
 type execRunner struct{}
@@ -90,14 +95,24 @@ type execRunner struct{}
 // which it shares with the controller.
 var oneScan = make(chan struct{}, 1)
 
-func (execRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
+func (execRunner) Run(ctx context.Context, dockerConfig []byte, name string, args ...string) ([]byte, error) {
 	select {
 	case oneScan <- struct{}{}:
 		defer func() { <-oneScan }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	out, err := exec.CommandContext(ctx, name, args...).Output()
+	cmd := exec.CommandContext(ctx, name, args...)
+	// Also without a config: an earlier scan may have been killed with the container.
+	dir, err := writeDockerConfig(dockerConfig)
+	defer func() { _ = os.RemoveAll(dir) }()
+	if err != nil {
+		return nil, fmt.Errorf("hand over the login for the registry: %w", err)
+	}
+	if dockerConfig != nil {
+		cmd.Env = append(os.Environ(), "DOCKER_CONFIG="+dir)
+	}
+	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return nil, ctx.Err() // More telling than "signal: killed".
 	}
@@ -106,6 +121,25 @@ func (execRunner) Run(ctx context.Context, name string, args ...string) ([]byte,
 		return nil, fmt.Errorf("%w: %s", err, lastWords(string(exit.Stderr)))
 	}
 	return out, err
+}
+
+// writeDockerConfig writes a password where only this user can read it: a file, because
+// everybody can see the arguments of a program, and in memory, where the system has a
+// place for that. The name is the same for every scan of a process, and in a container
+// after a restart too, so that what was left behind goes.
+func writeDockerConfig(config []byte) (dir string, err error) {
+	parent := "/dev/shm"
+	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
+		parent = os.TempDir()
+	}
+	dir = filepath.Join(parent, fmt.Sprintf("chorister-scan-%d", os.Getpid()))
+	if err := os.RemoveAll(dir); err != nil || config == nil {
+		return dir, err
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return dir, err
+	}
+	return dir, os.WriteFile(filepath.Join(dir, "config.json"), config, 0o600)
 }
 
 // changing matches what differs between two failures with the same cause, such as
@@ -146,10 +180,10 @@ func (t *TrivyScanner) runner() CommandRunner {
 	return execRunner{}
 }
 
-func (t *TrivyScanner) ScanImages(ctx context.Context, images []string) (ScanResult, error) {
+func (t *TrivyScanner) ScanImages(ctx context.Context, images []string, credentials []registry.Credentials) (ScanResult, error) {
 	result := ScanResult{Scanner: "trivy"}
 	for _, image := range images {
-		findings, err := t.scanOneImage(ctx, image)
+		findings, err := t.scanOneImage(ctx, image, credentials)
 		if err != nil {
 			if errors.Is(err, exec.ErrNotFound) {
 				return result, fmt.Errorf("%w: trivy binary not found in PATH", ErrScannerUnavailable)
@@ -167,7 +201,7 @@ func (t *TrivyScanner) ScanImages(ctx context.Context, images []string) (ScanRes
 	return result, nil
 }
 
-func (t *TrivyScanner) scanOneImage(ctx context.Context, image string) ([]choristerv1alpha1.VulnerabilityFinding, error) {
+func (t *TrivyScanner) scanOneImage(ctx context.Context, image string, credentials []registry.Credentials) ([]choristerv1alpha1.VulnerabilityFinding, error) {
 	// A cluster has no docker or containerd that trivy could ask for the image.
 	args := []string{"image", "--image-src", "remote", "--format", "json", "--severity", "CRITICAL,HIGH", "--quiet"}
 	if t.ServerURL != "" {
@@ -175,7 +209,11 @@ func (t *TrivyScanner) scanOneImage(ctx context.Context, image string) ([]choris
 	}
 	args = append(args, image)
 
-	out, err := t.runner().Run(ctx, "trivy", args...)
+	dockerConfig, err := registry.DockerConfig(ctx, image, credentials)
+	if err != nil {
+		return nil, err
+	}
+	out, err := t.runner().Run(ctx, dockerConfig, "trivy", args...)
 	if err != nil {
 		return nil, fmt.Errorf("exec trivy: %w", err)
 	}

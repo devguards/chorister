@@ -53,7 +53,7 @@ func TestResolve(t *testing.T) {
 			w.Header().Set("Docker-Content-Digest", digest)
 		case "/v2/open/app/manifests/latest":
 			_, _ = w.Write([]byte(manifest)) // without the header
-		case "/v2/basic/app/manifests/1":
+		case "/v2/basic/app/manifests/1", "/v2/basic/app/manifests/" + digest:
 			if !login {
 				w.Header().Set("WWW-Authenticate", `Basic realm="x"`)
 				w.WriteHeader(http.StatusUnauthorized)
@@ -121,6 +121,25 @@ func TestResolve(t *testing.T) {
 				t.Errorf("got %q, %v, want error %q", got, err, tc.want)
 			}
 		})
+	}
+
+	for name, tc := range map[string]struct {
+		image       string
+		credentials []Credentials
+		want        string
+	}{
+		"a password":                 {"basic/app:1", bob, `{"auths":{"` + host + `":{"auth":"Ym9iOnB3"}}}`},
+		"by digest":                  {"basic/app:9@" + digest, bob, `{"auths":{"` + host + `":{"auth":"Ym9iOnB3"}}}`},
+		"only the one that is right": {"token/app:1", both, `{"auths":{"` + host + `":{"auth":"Ym9iOnB3"}}}`},
+		"none is needed":             {"open/app:1", nil, ""},
+		"for another registry":       {"basic/app:1", pullSecret(t, "other.example.com", "bob", "pw"), ""},
+	} {
+		if got, err := DockerConfig(context.Background(), host+"/"+tc.image, tc.credentials); err != nil || string(got) != tc.want {
+			t.Errorf("%s: got %s, %v", name, got, err)
+		}
+	}
+	if _, err := DockerConfig(context.Background(), host+"/basic/app:1", pullSecret(t, host, "bob", "old")); err == nil || !strings.Contains(err.Error(), "does not let chorister see") {
+		t.Errorf("got %v", err)
 	}
 
 	server.Close()

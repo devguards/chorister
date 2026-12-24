@@ -44,15 +44,18 @@ import (
 
 type scannerFunc func() error
 
-func (f scannerFunc) ScanImages(context.Context, []string) (scanning.ScanResult, error) {
+func (f scannerFunc) ScanImages(context.Context, []string, []registry.Credentials) (scanning.ScanResult, error) {
 	return scanning.ScanResult{Scanner: "test"}, f()
 }
 
-// imagesScanner finds nothing and remembers the images.
+// imagesScanner finds nothing and remembers the images, and the logins if there are any.
 type imagesScanner struct{ images *[]string }
 
-func (s imagesScanner) ScanImages(_ context.Context, images []string) (scanning.ScanResult, error) {
+func (s imagesScanner) ScanImages(_ context.Context, images []string, credentials []registry.Credentials) (scanning.ScanResult, error) {
 	*s.images = append(*s.images, images...)
+	if len(credentials) > 0 {
+		*s.images = append(*s.images, fmt.Sprint(credentials))
+	}
 	return scanning.ScanResult{Scanner: "test"}, nil
 }
 
@@ -229,6 +232,9 @@ var _ = Describe("What was approved is what runs", func() {
 	})
 
 	It("logs in to the registry with the pull secrets of the sandbox", func() {
+		setCompliance("standard")
+		var scanned []string
+		r.Scanner = imagesScanner{&scanned}
 		useRegistry(func(image string) (string, error) { return image + digestOf(image), nil })
 		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "pull", Namespace: compute.Namespace},
 			Type: corev1.SecretTypeDockerConfigJson,
@@ -238,6 +244,10 @@ var _ = Describe("What was approved is what runs", func() {
 			ImagePullSecrets: []corev1.LocalObjectReference{{Name: "missing"}, {Name: "pull"}}})).To(Succeed())
 		settle()
 		Expect(asked).To(Equal([]string{"good:1[{reg.example.com bob pw}]"}))
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(scanned).To(Equal([]string{"good:1" + digestOf("good:1"), "[{reg.example.com bob pw}]"}))
 	})
 
 	It("can't be approved while the registry doesn't say what a tag stands for", func() {

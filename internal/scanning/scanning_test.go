@@ -20,18 +20,26 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chorister-dev/chorister/internal/registry"
 )
 
 // mockRunner is a test double for CommandRunner.
 type mockRunner struct {
 	output []byte
 	err    error
+	config string
 }
 
-func (m *mockRunner) Run(_ context.Context, _ string, _ ...string) ([]byte, error) {
+func (m *mockRunner) Run(_ context.Context, dockerConfig []byte, _ string, _ ...string) ([]byte, error) {
+	m.config = string(dockerConfig)
 	return m.output, m.err
 }
 
@@ -41,7 +49,7 @@ func TestSignatureScanner_NoVulnerabilities(t *testing.T) {
 		"myapp/api:v1.0.0",
 		"myapp/worker:v2.3.1",
 		"nginx:1.25",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("ScanImages returned error: %v", err)
 	}
@@ -79,7 +87,7 @@ func TestSignatureScanner_DetectsCriticalImages(t *testing.T) {
 	result, err := scanner.ScanImages(context.Background(), []string{
 		"myapp/api:v1.0.0",
 		"vulnerable-critical-image:latest",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("ScanImages returned error: %v", err)
 	}
@@ -101,7 +109,7 @@ func TestSignatureScanner_DetectsHighImages(t *testing.T) {
 	scanner := SignatureScanner{}
 	result, err := scanner.ScanImages(context.Background(), []string{
 		"some-high-risk-image:v1",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("ScanImages returned error: %v", err)
 	}
@@ -120,7 +128,7 @@ func TestSignatureScanner_DetectsCVEInImageName(t *testing.T) {
 	scanner := SignatureScanner{}
 	result, err := scanner.ScanImages(context.Background(), []string{
 		"registry.example.com/app-with-cve-fix:v1",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("ScanImages returned error: %v", err)
 	}
@@ -137,7 +145,7 @@ func TestSignatureScanner_MultipleMixedImages(t *testing.T) {
 		"high-risk-lib:v2",
 		"another-clean:v3",
 		"cve-patched:v1.1",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("ScanImages returned error: %v", err)
 	}
@@ -152,7 +160,7 @@ func TestSignatureScanner_MultipleMixedImages(t *testing.T) {
 
 func TestSignatureScanner_EmptyImageList(t *testing.T) {
 	scanner := SignatureScanner{}
-	result, err := scanner.ScanImages(context.Background(), []string{})
+	result, err := scanner.ScanImages(context.Background(), []string{}, nil)
 	if err != nil {
 		t.Fatalf("ScanImages returned error: %v", err)
 	}
@@ -169,7 +177,7 @@ func TestSignatureScanner_CaseInsensitive(t *testing.T) {
 	result, err := scanner.ScanImages(context.Background(), []string{
 		"app-CRITICAL-issue:v1",
 		"HIGH-severity-lib:v2",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("ScanImages returned error: %v", err)
 	}
@@ -197,7 +205,7 @@ func trivyJSON(results []trivyResult) []byte {
 
 func TestTrivyScanner_NoVulnerabilities(t *testing.T) {
 	scanner := &TrivyScanner{Runner: &mockRunner{output: trivyJSON(nil)}}
-	result, err := scanner.ScanImages(context.Background(), []string{"clean:v1"})
+	result, err := scanner.ScanImages(context.Background(), []string{"clean:v1"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -220,7 +228,7 @@ func TestTrivyScanner_ParsesCriticalAndHigh(t *testing.T) {
 		},
 	}})
 	scanner := &TrivyScanner{Runner: &mockRunner{output: out}}
-	result, err := scanner.ScanImages(context.Background(), []string{"myapp:v1"})
+	result, err := scanner.ScanImages(context.Background(), []string{"myapp:v1"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -251,7 +259,7 @@ func TestTrivyScanner_MultipleImages(t *testing.T) {
 		},
 	}})
 	scanner := &TrivyScanner{Runner: &mockRunner{output: out}}
-	result, err := scanner.ScanImages(context.Background(), []string{"img1:v1", "img2:v2"})
+	result, err := scanner.ScanImages(context.Background(), []string{"img1:v1", "img2:v2"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -272,7 +280,7 @@ func TestTrivyScanner_MultipleImages(t *testing.T) {
 
 func TestTrivyScanner_ExecError(t *testing.T) {
 	scanner := &TrivyScanner{Runner: &mockRunner{err: fmt.Errorf("trivy not found")}}
-	_, err := scanner.ScanImages(context.Background(), []string{"myapp:v1"})
+	_, err := scanner.ScanImages(context.Background(), []string{"myapp:v1"}, nil)
 	if err == nil {
 		t.Fatal("expected error when trivy exec fails")
 	}
@@ -280,7 +288,7 @@ func TestTrivyScanner_ExecError(t *testing.T) {
 
 func TestTrivyScanner_InvalidJSON(t *testing.T) {
 	scanner := &TrivyScanner{Runner: &mockRunner{output: []byte("not json")}}
-	_, err := scanner.ScanImages(context.Background(), []string{"myapp:v1"})
+	_, err := scanner.ScanImages(context.Background(), []string{"myapp:v1"}, nil)
 	if err == nil {
 		t.Fatal("expected error for invalid JSON")
 	}
@@ -292,7 +300,7 @@ func TestTrivyScanner_ServerMode(t *testing.T) {
 	out := trivyJSON(nil)
 	scanner := NewTrivyScanner("http://trivy.internal:4954")
 	scanner.Runner = &mockRunner{output: out}
-	result, err := scanner.ScanImages(context.Background(), []string{"clean:v1"})
+	result, err := scanner.ScanImages(context.Background(), []string{"clean:v1"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -311,7 +319,7 @@ func TestExecRunner_SaysWhatWasWrong(t *testing.T) {
 		`printf '2026-12-24T09:36:24Z\tFATAL\tFatal error\tinit error: mkdir /tmp/trivy4185095696: read-only\n' >&2; exit 1`:                                    "exit status 1: init error: mkdir /tmp/trivyN: read-only",
 		`exit 3`: "exit status 3",
 	} {
-		if _, err := (execRunner{}).Run(context.Background(), "sh", "-c", script); err == nil || err.Error() != want {
+		if _, err := (execRunner{}).Run(context.Background(), nil, "sh", "-c", script); err == nil || err.Error() != want {
 			t.Errorf("got %v, want %s", err, want)
 		}
 	}
@@ -325,7 +333,57 @@ func TestExecRunner_OneAtATime(t *testing.T) {
 	defer func() { <-oneScan }()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := (execRunner{}).Run(ctx, "true"); err != context.DeadlineExceeded {
+	if _, err := (execRunner{}).Run(ctx, nil, "true"); err != context.DeadlineExceeded {
 		t.Errorf("got %v, want to wait for the scan that runs", err)
+	}
+}
+
+func TestTrivyScanner_LogsInToTheRegistry(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, password, _ := r.BasicAuth(); user != "bob" || password != "pw" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="x"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Docker-Content-Digest", "sha256:"+strings.Repeat("a", 64))
+	}))
+	defer server.Close()
+	host := strings.TrimPrefix(server.URL, "http://")
+	credentials, err := registry.ParsePullSecret(map[string][]byte{".dockerconfigjson": []byte(
+		`{"auths":{"` + host + `":{"username":"bob","password":"pw"},"other.example.com":{"username":"eve","password":"no"}}}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &mockRunner{output: trivyJSON(nil)}
+	if _, err := (&TrivyScanner{Runner: runner}).ScanImages(context.Background(), []string{host + "/app:1"}, credentials); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"auths":{"` + host + `":{"auth":"Ym9iOnB3"}}}`; runner.config != want {
+		t.Errorf("got %s, want %s", runner.config, want)
+	}
+}
+
+func TestExecRunner_LeavesNoPassword(t *testing.T) {
+	for _, script := range []string{
+		`echo $DOCKER_CONFIG; stat -c %a $DOCKER_CONFIG $DOCKER_CONFIG/config.json; cat $DOCKER_CONFIG/config.json`,
+		`echo $DOCKER_CONFIG; exit 1`,
+	} {
+		out, err := (execRunner{}).Run(context.Background(), []byte("secret"), "sh", "-c", script)
+		dir, rest, _ := strings.Cut(string(out), "\n")
+		if err == nil && rest != "700\n600\nsecret" {
+			t.Errorf("got %s", rest)
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %v", dir, err)
+		}
+	}
+
+	// A scan was killed with the controller, and now one runs that needs no login.
+	dir, err := writeDockerConfig([]byte("secret"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := (execRunner{}).Run(context.Background(), nil, "ls", filepath.Dir(dir)); err != nil || strings.Contains(string(out), filepath.Base(dir)) {
+		t.Errorf("still there during the next scan: %s, %v", out, err)
 	}
 }

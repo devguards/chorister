@@ -414,13 +414,20 @@ func (r *ChoPromotionRequestReconciler) gatePromotionOnSecurityScan(ctx context.
 		setScan(metav1.ConditionUnknown, "NothingToScan", "No image was scanned: the promotion has no ChoCompute")
 		return true, ctrl.Result{}, nil
 	}
-	result, err := r.getScanner().ScanImages(ctx, images)
+	// The image comes from the sandbox, and so does the login to look at it.
+	sandboxNs := SandboxNamespace(pr.Spec.Application, pr.Spec.Domain, pr.Spec.Sandbox)
+	credentials, problems, err := pullCredentials(ctx, r.secretReader(), sandboxNs)
+	if err != nil {
+		return false, ctrl.Result{}, err
+	}
+	result, err := r.getScanner().ScanImages(ctx, images, credentials)
 	if err != nil {
 		reason := reasonScanFailed
 		if goerrors.Is(err, scanning.ErrScannerUnavailable) {
 			reason = "ScannerUnavailable"
 		}
-		setScan(metav1.ConditionFalse, reason, fmt.Sprintf("Promotion is blocked until its images are scanned: %s", stableText(err)))
+		setScan(metav1.ConditionFalse, reason, fmt.Sprintf("Promotion is blocked until its images are scanned: %s",
+			joinMessages(append([]string{stableText(err)}, problems...))))
 		if err := r.Status().Update(ctx, pr); err != nil {
 			return false, ctrl.Result{}, err
 		}

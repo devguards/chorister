@@ -76,21 +76,38 @@ func Resolve(ctx context.Context, image string, credentials []Credentials) (stri
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	r := parse(image)
-	var errs []error
-	for _, c := range append(matching(credentials, r), nil) { // at last without any
-		digest, err := r.digest(ctx, c)
-		if err == nil {
-			return image + "@" + digest, nil
-		}
-		errs = append(errs, err)
+	digest, _, err := parse(image).login(ctx, credentials)
+	if err != nil {
+		return "", fmt.Errorf("image %s: %w", image, err)
 	}
-	return "", fmt.Errorf("image %s: %w", image, errs[0])
+	return image + "@" + digest, nil
+}
+
+// DockerConfig returns a config.json for a program that is about to fetch image and that
+// reads the logins of docker. It holds nothing but the first login with which the
+// registry shows this image, or is nil if there is none for it.
+func DockerConfig(ctx context.Context, image string, credentials []Credentials) ([]byte, error) {
+	r := parse(image)
+	if len(matching(credentials, r)) == 0 {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	_, c, err := r.login(ctx, credentials)
+	if c == nil || err != nil {
+		return nil, err
+	}
+	host := r.host
+	if host == dockerHub {
+		host = "https://index.docker.io/v1/"
+	}
+	auth := base64.StdEncoding.EncodeToString([]byte(c.username + ":" + c.password))
+	return json.Marshal(map[string]any{"auths": map[string]any{host: map[string]string{"auth": auth}}})
 }
 
 // reference is where the manifest of an image is.
 type reference struct {
-	host, repository, tag string
+	host, repository, tag string // tag can be a digest
 }
 
 const dockerHub = "docker.io"
@@ -101,8 +118,13 @@ func parse(image string) reference {
 	if first, rest, ok := strings.Cut(image, "/"); ok && (strings.ContainsAny(first, ".:") || first == "localhost") {
 		r.host, r.repository = hubName(first), rest
 	}
+	name, digest, hasDigest := strings.Cut(r.repository, "@")
+	r.repository = name
 	if i := strings.LastIndex(r.repository, ":"); i >= 0 {
 		r.repository, r.tag = r.repository[:i], r.repository[i+1:]
+	}
+	if hasDigest {
+		r.tag = digest
 	}
 	if r.host == dockerHub && !strings.Contains(r.repository, "/") {
 		r.repository = "library/" + r.repository
@@ -138,6 +160,20 @@ func isLocal(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return host == "localhost" || ip != nil && ip.IsLoopback()
+}
+
+// login returns the digest of the image and the first of the credentials with which the
+// registry gives it, or nil if only asking without any works.
+func (r reference) login(ctx context.Context, credentials []Credentials) (string, *Credentials, error) {
+	var errs []error
+	for _, c := range append(matching(credentials, r), nil) {
+		digest, err := r.digest(ctx, c)
+		if err == nil {
+			return digest, c, nil
+		}
+		errs = append(errs, err)
+	}
+	return "", nil, errs[0]
 }
 
 // digest asks the registry, and if it wants to know who asks, once more.

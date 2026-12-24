@@ -131,7 +131,14 @@ means:
   the tag, and the condition, `approve` and the event detail
   `imagesWithoutDigest` say so. An HTTP proxy in the environment of the
   controller is used; a registry has to have a certificate the controller
-  trusts. trivy gets no pull secrets, so it can only scan public images.
+  trusts.
+- **Private images** are scanned with the pull secrets of the `default` service
+  account: that of the sandbox for a promotion, that of the production namespace for
+  the daily scan. An administrator puts them there, in both, because a promotion doesn't
+  copy secrets and production needs its own to start the image. trivy gets only the login
+  for the registry of the image, in a file that only the controller can read, in memory
+  (`/dev/shm`), and that is gone after the scan. A new pull secret is used at
+  the next scan: after a failed one, within the hour, or at once with `admin scan`.
 - **Approval integrity** (2026-08 hardening):
   - CLI `approve` derives the approver from the authenticated caller
     (SelfSubjectReview) and the role from the caller's own active

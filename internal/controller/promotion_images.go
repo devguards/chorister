@@ -62,7 +62,7 @@ func (r *ChoPromotionRequestReconciler) resolveImages(ctx context.Context, pr *c
 		return err // Without the application, the request fails later.
 	}
 
-	credentials, problems, err := r.pullCredentials(ctx, sandboxNs)
+	credentials, problems, err := pullCredentials(ctx, r.secretReader(), sandboxNs)
 	if err != nil {
 		return err
 	}
@@ -103,14 +103,17 @@ func (r *ChoPromotionRequestReconciler) resolveImages(ctx context.Context, pr *c
 	return nil
 }
 
+func (r *ChoPromotionRequestReconciler) secretReader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
+}
+
 // pullCredentials returns what a pod in namespace logs in to registries with: the
 // pull secrets of the default service account. A secret that can't be used is no
 // error, just as for a pod, but one of the problems.
-func (r *ChoPromotionRequestReconciler) pullCredentials(ctx context.Context, namespace string) (credentials []registry.Credentials, problems []string, err error) {
-	reader := client.Reader(r.Client)
-	if r.APIReader != nil {
-		reader = r.APIReader
-	}
+func pullCredentials(ctx context.Context, reader client.Reader, namespace string) (credentials []registry.Credentials, problems []string, err error) {
 	account := &corev1.ServiceAccount{}
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "default"}, account); err != nil {
 		return nil, nil, client.IgnoreNotFound(err)

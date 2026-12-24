@@ -17,8 +17,7 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 
 ## 2. Evidence that is true
 
-- [ ] **Private images can't be scanned.** trivy gets no login, so a scan of an image that needs a pull secret fails: a
-      standard or regulated promotion of it can't go on, and the daily scan reports it as not scanned. Hand it the pull secret that finds the digest (`promotion_images.go`).
+Nothing left here.
 
 ## 3. Keeping it closed
 
