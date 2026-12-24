@@ -420,6 +420,8 @@ ChoPromotionRequest only.
    also while the audit log is down, and cuts open connections. The node a pod
    runs on can still reach it, and so can pods on the network of that node.
    Sandboxes of the domain stay as they are.
+   After `admin unisolate` its paths open again when the audit log has that, those of a
+   ChoNetwork too.
 10. **E2E harness cannot pass as configured**: `hack/setup-test-cluster.sh`
     installs Cilium but never installs chorister CRDs, never deploys the
     operator, and never builds the `chorister` binary the tests shell out to;

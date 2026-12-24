@@ -351,35 +351,64 @@ func auditRefusedDomains(ctx context.Context, c client.Client, logger audit.Logg
 	return recordChange(ctx, c, logger, app, choristerv1alpha1.AuditedState{Generation: app.Generation, Facts: facts}, events...)
 }
 
-// isolationChanges returns the facts that are true now and an event for each domain
-// that was isolated or restored. Whoever did the opposite of what is true now, or
-// the same before somebody else, gets an event too.
-func isolationChanges(app *choristerv1alpha1.ChoApplication) (facts []string, events []audit.Event) {
-	var known, isolated, others []string
+// isolatedDomains returns the domains that are isolated now, sorted.
+func isolatedDomains(app *choristerv1alpha1.ChoApplication) []string {
+	var domains []string
+	for key, value := range app.Annotations {
+		if domain, ok := strings.CutPrefix(key, choristerv1alpha1.IsolateAnnotationPrefix); ok && value == "true" {
+			domains = append(domains, domain)
+		}
+	}
+	slices.Sort(domains)
+	return domains
+}
+
+// recordedIsolations returns the domains that are isolated according to the last event,
+// sorted, and the other facts on record.
+func recordedIsolations(app *choristerv1alpha1.ChoApplication) (domains, others []string) {
 	for _, fact := range auditedFacts(app.Status.Audited) {
 		if strings.HasPrefix(fact, refusedFact) {
 			others = append(others, fact)
 		} else {
-			known = append(known, fact)
+			domains = append(domains, fact)
 		}
 	}
-	for key, value := range app.Annotations {
-		if domain, ok := strings.CutPrefix(key, choristerv1alpha1.IsolateAnnotationPrefix); ok && value == "true" {
-			isolated = append(isolated, domain)
-		}
+	return domains, others
+}
+
+// unrecordedIsolations returns the notes about domains that were isolated or restored
+// and that no event tells of yet.
+func unrecordedIsolations(app *choristerv1alpha1.ChoApplication) []edits.Edit {
+	return slices.DeleteFunc(unrecordedEdits(app), func(e edits.Edit) bool {
+		return !strings.HasPrefix(e.What, edits.Isolated) && !strings.HasPrefix(e.What, edits.Restored)
+	})
+}
+
+// onRecord tells whether the audit log has all that is known about an application. An
+// isolation is an annotation, so the generation doesn't tell of it. One that was lifted
+// before the controller looked is only in the notes.
+func onRecord(app *choristerv1alpha1.ChoApplication) bool {
+	audited := app.Status.Audited
+	if audited == nil || audited.Generation != app.Generation || len(audited.Pending) > 0 {
+		return false
 	}
-	slices.Sort(isolated)
+	recorded, _ := recordedIsolations(app)
+	return slices.Equal(recorded, isolatedDomains(app)) && len(unrecordedIsolations(app)) == 0
+}
+
+// isolationChanges returns the facts that are true now and an event for each domain
+// that was isolated or restored. Whoever did the opposite of what is true now, or
+// the same before somebody else, gets an event too.
+func isolationChanges(app *choristerv1alpha1.ChoApplication) (facts []string, events []audit.Event) {
+	known, others := recordedIsolations(app)
+	isolated := isolatedDomains(app)
 
 	noted := map[string]bool{} // by domain: whether the last note says isolated
-	for _, e := range unrecordedEdits(app) {
+	for _, e := range unrecordedIsolations(app) {
 		domain, isolate := strings.CutPrefix(e.What, edits.Isolated)
 		action := "DomainIsolated"
 		if !isolate {
-			var ok bool
-			if domain, ok = strings.CutPrefix(e.What, edits.Restored); !ok {
-				continue
-			}
-			action = "DomainRestored"
+			domain, action = strings.TrimPrefix(e.What, edits.Restored), "DomainRestored"
 		}
 		event := newAuditEvent(app, action, e.User, auditResultSuccess, editDetails(e), domain, strconv.FormatInt(e.Seq, 10))
 		event.Domain = domain

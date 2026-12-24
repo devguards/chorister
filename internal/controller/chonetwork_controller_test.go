@@ -37,6 +37,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 )
 
 var _ = Describe("ChoNetwork Controller", func() {
@@ -828,7 +829,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 // the latest change.
 func putOnRecord(app *choristerv1alpha1.ChoApplication) {
 	GinkgoHelper()
-	app.Status.Audited = &choristerv1alpha1.AuditedState{Generation: app.Generation}
+	app.Status.Audited = &choristerv1alpha1.AuditedState{Generation: app.Generation, Facts: isolatedDomains(app), Edits: edits.Last(edits.Of(app))}
 	Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 }
 

@@ -167,6 +167,9 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		ready.Message = fmt.Sprintf("Closed until the audit log has the latest change of application %s: %s", app.Name, strings.Join(waiting, ", "))
 	}
 	if len(validationErrors) > 0 {
+		if len(waiting) > 0 {
+			validationErrors = append(validationErrors, ready.Message)
+		}
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "ValidationFailed", strings.Join(validationErrors, "; ")
 	}
 	if app != nil && app.IsIsolated(network.Spec.Domain) {
@@ -208,12 +211,6 @@ func jwtCondition(network *choristerv1alpha1.ChoNetwork, opened []*unstructured.
 		Message:            message,
 		ObservedGeneration: network.Generation,
 	}
-}
-
-// onRecord tells whether the audit log has all that is known about an application.
-func onRecord(app *choristerv1alpha1.ChoApplication) bool {
-	audited := app.Status.Audited
-	return audited != nil && audited.Generation == app.Generation && len(audited.Pending) == 0
 }
 
 const managedByNetwork = "chonetwork-controller"

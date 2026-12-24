@@ -671,6 +671,49 @@ var _ = Describe("Audit events", func() {
 			Expect(open()).To(Equal([]string{"443", "8443", "a.example", "b.example"}))
 		})
 
+		It("reopens after an isolation when the log has that it was lifted", func() {
+			all := []string{"/open", "443", "8443", "a.example"}
+			isolate := func(what, value string) {
+				GinkgoHelper()
+				edit(app, "alice", what+"api", func() { metav1.SetMetaDataAnnotation(&app.ObjectMeta, "chorister.dev/isolate-api", value) })
+			}
+			reconciler := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+			settle(reconciler, app)
+			settle(r, network)
+			Expect(open()).To(Equal(all))
+
+			By("isolating it, which doesn't wait")
+			isolate(edits.Isolated, "true")
+			settle(r, network)
+			Expect(open()).To(BeEmpty())
+			settle(reconciler, app)
+
+			By("lifting it before the controller of the application has noticed")
+			isolate(edits.Restored, "false")
+			settle(r, network)
+			Expect(open()).To(BeEmpty())
+			Expect(meta.FindStatusCondition(network.Status.Conditions, "Ready").Message).To(And(
+				ContainSubstring("evil.example"), HaveSuffix(from+"a.example:443, "+from+"a.example:8443, "+to+":8080/open without a login")))
+			refused(reconciler, app)
+			settle(r, network)
+			Expect(open()).To(BeEmpty(), "saved isn't written")
+			settle(reconciler, app)
+			settle(r, network)
+			Expect(open()).To(Equal(all))
+
+			By("isolating and lifting it before that controller looks")
+			isolate(edits.Isolated, "true")
+			settle(r, network)
+			isolate(edits.Restored, "false")
+			settle(r, network)
+			Expect(open()).To(BeEmpty())
+			_ = events()
+			settle(reconciler, app)
+			settle(r, network)
+			Expect(open()).To(Equal(all))
+			Expect(events()).To(Equal([]string{"DomainIsolated by alice", "DomainRestored by alice", "NetworkPathsChanged" + byController}))
+		})
+
 		It("names every path, also if there are too many for one event", func() {
 			hosts := make([]string, 0, 300)
 			for i := range 300 {
