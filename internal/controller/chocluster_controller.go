@@ -88,31 +88,24 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 
-	// Audit: log the reconciliation start (fail-fast if audit sink fails)
 	if r.AuditLogger == nil {
-		log.Error(nil, "AuditLogger not configured, blocking reconciliation")
-		return ctrl.Result{}, fmt.Errorf("audit write failed, blocking reconciliation: AuditLogger not configured")
+		return ctrl.Result{}, errNoAuditLogger
 	}
-	if err := r.AuditLogger.Log(ctx, audit.Event{
-		Timestamp: time.Now(),
-		Action:    "Reconcile",
-		Resource:  "ChoCluster/" + cluster.Name,
-		Result:    "started",
-	}); err != nil {
-		log.Error(err, "Audit write failed, blocking reconciliation")
-		setCondition(&cluster.Status.Conditions, metav1.Condition{
-			Type:    "AuditReady",
-			Status:  metav1.ConditionFalse,
-			Reason:  "AuditWriteFailed",
-			Message: fmt.Sprintf("Audit sink write failed: %v", err),
-		})
-		// This controller is what deploys and repairs Loki, so that has to go on
-		// without an audit log. Nothing else does.
+	// Nothing is acted on before it is on record, with one exception: this
+	// controller is what deploys and repairs Loki, so that has to go on without an
+	// audit log.
+	if err := auditSpec(ctx, r.Client, r.AuditLogger, cluster, cluster.Spec, cluster.Status.Phase != ""); err != nil {
+		// Read again: the failure is already reported in the stored status.
+		if getErr := r.Get(ctx, req.NamespacedName, cluster); getErr != nil {
+			return ctrl.Result{}, fmt.Errorf("%w; Loki could not be repaired either: %w", err, getErr)
+		}
 		if obsErr := r.reconcileObservability(ctx, cluster); obsErr != nil {
 			err = fmt.Errorf("%w; Loki could not be repaired either: %w", err, obsErr)
 		}
-		_ = r.Status().Update(ctx, cluster)
-		return ctrl.Result{}, fmt.Errorf("audit write failed, blocking reconciliation: %w", err)
+		if statusErr := r.Status().Update(ctx, cluster); statusErr != nil {
+			log.Error(statusErr, "Failed to report the state of the observability stack")
+		}
+		return ctrl.Result{}, err
 	}
 
 	// Initialize status maps
@@ -175,7 +168,7 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		Reason:  "Reconciled",
 		Message: "ChoCluster reconciliation completed",
 	})
-	setCondition(&cluster.Status.Conditions, auditCondition(r.AuditLogger))
+	setCondition(&cluster.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
 	if err := r.Status().Update(ctx, cluster); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -187,7 +180,7 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if !operatorsReady || !cluster.Status.ObservabilityReady {
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
-	return ctrl.Result{RequeueAfter: auditRequeue(r.AuditLogger)}, nil
+	return ctrl.Result{}, nil
 }
 
 func (r *ChoClusterReconciler) reconcileKubeBench(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {

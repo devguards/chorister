@@ -34,6 +34,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/multicluster"
 	"github.com/chorister-dev/chorister/internal/scanning"
 	"github.com/chorister-dev/chorister/internal/validation"
@@ -45,6 +46,7 @@ type ChoPromotionRequestReconciler struct {
 	Scheme         *runtime.Scheme
 	Scanner        scanning.Scanner
 	ClusterClients multicluster.ClientFactory
+	AuditLogger    audit.Logger
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=chopromotionrequests,verbs=get;list;watch;create;update;patch;delete
@@ -73,8 +75,15 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{}, err
 	}
 
+	if r.AuditLogger == nil {
+		return ctrl.Result{}, errNoAuditLogger
+	}
+	if err := auditPromotionDecisions(ctx, r.Client, r.AuditLogger, pr); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Terminal states — nothing to do
-	if pr.Status.Phase == "Completed" || pr.Status.Phase == "Failed" || pr.Status.Phase == "Rejected" {
+	if isTerminalPromotion(pr) {
 		return ctrl.Result{}, nil
 	}
 
@@ -101,15 +110,8 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		app := &choristerv1alpha1.ChoApplication{}
 		if err := r.Get(ctx, types.NamespacedName{Name: pr.Spec.Application, Namespace: pr.Namespace}, app); err != nil {
 			if errors.IsNotFound(err) {
-				pr.Status.Phase = "Failed"
-				setCondition(&pr.Status.Conditions, metav1.Condition{
-					Type:               "Failed",
-					Status:             metav1.ConditionTrue,
-					Reason:             "ApplicationNotFound",
-					Message:            fmt.Sprintf("Application %q not found", pr.Spec.Application),
-					ObservedGeneration: pr.Generation,
-				})
-				return ctrl.Result{}, r.Status().Update(ctx, pr)
+				return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ApplicationNotFound",
+					fmt.Sprintf("Application %q not found", pr.Spec.Application))
 			}
 			return ctrl.Result{}, err
 		}
@@ -127,15 +129,8 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 				}
 			}
 
-			pr.Status.Phase = "Approved"
-			setCondition(&pr.Status.Conditions, metav1.Condition{
-				Type:               "Approved",
-				Status:             metav1.ConditionTrue,
-				Reason:             "ApprovalsComplete",
-				Message:            fmt.Sprintf("%d of %d required approvals received", validApprovals, required),
-				ObservedGeneration: pr.Generation,
-			})
-			if err := r.Status().Update(ctx, pr); err != nil {
+			if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionApproved, "ApprovalsComplete",
+				fmt.Sprintf("%d of %d required approvals received", validApprovals, required)); err != nil {
 				return ctrl.Result{}, err
 			}
 			log.Info("Promotion request approved", "name", pr.Name, "approvals", validApprovals)
@@ -156,42 +151,21 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, err
 		}
 		if IsDomainIsolated(app, pr.Spec.Domain) {
-			pr.Status.Phase = "Failed"
-			setCondition(&pr.Status.Conditions, metav1.Condition{
-				Type:               "Failed",
-				Status:             metav1.ConditionTrue,
-				Reason:             "DomainIsolated",
-				Message:            fmt.Sprintf("Domain %q is isolated; promotion blocked", pr.Spec.Domain),
-				ObservedGeneration: pr.Generation,
-			})
 			log.Info("Promotion blocked: domain is isolated", "name", pr.Name, "domain", pr.Spec.Domain)
-			return ctrl.Result{}, r.Status().Update(ctx, pr)
+			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "DomainIsolated",
+				fmt.Sprintf("Domain %q is isolated; promotion blocked", pr.Spec.Domain))
 		}
 
 		// Check for archived dependencies in the production namespace
 		prodNs := fmt.Sprintf("%s-%s", pr.Spec.Application, pr.Spec.Domain)
 		if archivedErrs := r.checkArchivedDependencies(ctx, prodNs); len(archivedErrs) > 0 {
-			pr.Status.Phase = "Failed"
-			setCondition(&pr.Status.Conditions, metav1.Condition{
-				Type:               "Failed",
-				Status:             metav1.ConditionTrue,
-				Reason:             "ArchivedDependency",
-				Message:            fmt.Sprintf("Promotion blocked: %s", archivedErrs[0]),
-				ObservedGeneration: pr.Generation,
-			})
 			log.Info("Promotion blocked: archived dependencies found", "name", pr.Name, "errors", archivedErrs)
-			return ctrl.Result{}, r.Status().Update(ctx, pr)
+			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchivedDependency",
+				fmt.Sprintf("Promotion blocked: %s", archivedErrs[0]))
 		}
 
-		pr.Status.Phase = "Executing"
-		setCondition(&pr.Status.Conditions, metav1.Condition{
-			Type:               "Executing",
-			Status:             metav1.ConditionTrue,
-			Reason:             "CopyingManifests",
-			Message:            "Copying sandbox resources to production namespace",
-			ObservedGeneration: pr.Generation,
-		})
-		if err := r.Status().Update(ctx, pr); err != nil {
+		if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionExecuting, "CopyingManifests",
+			"Copying sandbox resources to production namespace"); err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -210,41 +184,20 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		prodClient, targetClusterName := r.resolveProductionClient(ctx)
 
 		if err := r.copyResources(ctx, sandboxNs, prodNs, pr.Spec.Application, pr.Spec.Domain, prodClient); err != nil {
-			pr.Status.Phase = "Failed"
-			setCondition(&pr.Status.Conditions, metav1.Condition{
-				Type:               "Failed",
-				Status:             metav1.ConditionTrue,
-				Reason:             "ExecutionFailed",
-				Message:            fmt.Sprintf("Failed to copy resources: %v", err),
-				ObservedGeneration: pr.Generation,
-			})
-			return ctrl.Result{}, r.Status().Update(ctx, pr)
+			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ExecutionFailed",
+				fmt.Sprintf("Failed to copy resources: %v", err))
 		}
 
 		// Archive stateful resources that exist in production but not in sandbox
 		if err := r.archiveOrphanedStatefulResources(ctx, sandboxNs, prodNs, pr); err != nil {
-			pr.Status.Phase = "Failed"
-			setCondition(&pr.Status.Conditions, metav1.Condition{
-				Type:               "Failed",
-				Status:             metav1.ConditionTrue,
-				Reason:             "ArchiveFailed",
-				Message:            fmt.Sprintf("Failed to archive orphaned resources: %v", err),
-				ObservedGeneration: pr.Generation,
-			})
-			return ctrl.Result{}, r.Status().Update(ctx, pr)
+			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchiveFailed",
+				fmt.Sprintf("Failed to archive orphaned resources: %v", err))
 		}
 
-		pr.Status.Phase = "Completed"
 		pr.Status.CompiledWithRevision = pr.Spec.CompiledWithRevision
 		pr.Status.TargetCluster = targetClusterName
-		setCondition(&pr.Status.Conditions, metav1.Condition{
-			Type:               "Completed",
-			Status:             metav1.ConditionTrue,
-			Reason:             "PromotionComplete",
-			Message:            "Resources copied to production namespace",
-			ObservedGeneration: pr.Generation,
-		})
-		if err := r.Status().Update(ctx, pr); err != nil {
+		if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionCompleted, "PromotionComplete",
+			"Resources copied to production namespace"); err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -252,6 +205,43 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// moveTo records and then saves the next phase of a promotion request.
+func (r *ChoPromotionRequestReconciler) moveTo(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, phase, reason, message string) error {
+	result := auditResultSuccess
+	details := map[string]string{"sandbox": pr.Spec.Sandbox, "reason": reason, "message": message}
+	switch phase {
+	case choristerv1alpha1.PromotionExecuting:
+		result = auditResultStarted
+	case choristerv1alpha1.PromotionFailed:
+		result = auditResultFailure
+	case choristerv1alpha1.PromotionCompleted:
+		if pr.Status.TargetCluster != "" {
+			details["targetCluster"] = pr.Status.TargetCluster
+		}
+	}
+	if err := writeAudit(ctx, r.Client, r.AuditLogger, pr,
+		newAuditEvent(pr, "Promotion"+phase, auditActorController, result, details, reason)); err != nil {
+		return err
+	}
+	pr.Status.Phase = phase
+	setCondition(&pr.Status.Conditions, metav1.Condition{
+		Type:               phase,
+		Status:             metav1.ConditionTrue,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: pr.Generation,
+	})
+	return r.Status().Update(ctx, pr)
+}
+
+func isTerminalPromotion(pr *choristerv1alpha1.ChoPromotionRequest) bool {
+	switch pr.Status.Phase {
+	case choristerv1alpha1.PromotionCompleted, choristerv1alpha1.PromotionFailed, choristerv1alpha1.PromotionRejected:
+		return true
+	}
+	return false
 }
 
 // copyResources copies chorister CRDs from sandbox namespace to production namespace.
@@ -630,15 +620,8 @@ func (r *ChoPromotionRequestReconciler) runPromotionSecurityScan(ctx context.Con
 			return false, err
 		}
 
-		pr.Status.Phase = "Rejected"
-		setCondition(&pr.Status.Conditions, metav1.Condition{
-			Type:               "Rejected",
-			Status:             metav1.ConditionTrue,
-			Reason:             "ImageScanFailed",
-			Message:            "Promotion blocked by critical image vulnerabilities",
-			ObservedGeneration: pr.Generation,
-		})
-		if err := r.Status().Update(ctx, pr); err != nil {
+		if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionRejected, "ImageScanFailed",
+			"Promotion blocked by critical image vulnerabilities"); err != nil {
 			return false, err
 		}
 		return true, nil

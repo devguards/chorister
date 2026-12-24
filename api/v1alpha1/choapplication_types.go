@@ -286,6 +286,10 @@ type ChoApplicationStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
+	// audited is what the audit log already says about this object.
+	// +optional
+	Audited *AuditedState `json:"audited,omitempty"`
+
 	// phase is the high-level phase of the application.
 	// +optional
 	Phase string `json:"phase,omitempty"`

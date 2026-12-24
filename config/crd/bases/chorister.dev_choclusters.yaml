@@ -308,6 +308,31 @@ spec:
           status:
             description: ChoClusterStatus defines the observed state of ChoCluster.
             properties:
+              audited:
+                description: audited is what the audit log already says about this
+                  object.
+                properties:
+                  facts:
+                    description: facts are the recorded values that later events are
+                      compared with.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  generation:
+                    description: generation is the metadata.generation the last event
+                      was written for.
+                    format: int64
+                    type: integer
+                  revision:
+                    description: |-
+                      revision counts the recorded changes. It keeps the IDs of two events apart
+                      when the same change happens twice, such as isolating a domain again.
+                    format: int64
+                    type: integer
+                required:
+                - revision
+                type: object
               cisBenchmark:
                 description: cisBenchmark stores the latest kube-bench results.
                 type: string

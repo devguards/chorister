@@ -34,6 +34,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 )
 
 var _ = Describe("ChoDomainMembership Controller", func() {
@@ -79,8 +80,9 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 		It("should successfully reconcile the resource", func() {
 			By("Reconciling the created resource")
 			controllerReconciler := &ChoDomainMembershipReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
+				AuditLogger: audit.NewNoopLogger(),
+				Client:      k8sClient,
+				Scheme:      k8sClient.Scheme(),
 			}
 
 			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
@@ -139,7 +141,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 		}
 
 		BeforeEach(func() {
-			reconciler = &ChoDomainMembershipReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler = &ChoDomainMembershipReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 		})
 
 		It("should create edit RoleBinding for developer", func() {

@@ -35,6 +35,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/multicluster"
 )
 
@@ -53,6 +54,7 @@ type ChoSandboxReconciler struct {
 	client.Client
 	Scheme         *runtime.Scheme
 	ClusterClients multicluster.ClientFactory
+	AuditLogger    audit.Logger
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=chosandboxes,verbs=get;list;watch;create;update;patch;delete
@@ -82,11 +84,18 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 
+	if r.AuditLogger == nil {
+		return ctrl.Result{}, errNoAuditLogger
+	}
+
 	nsName := SandboxNamespace(sandbox.Spec.Application, sandbox.Spec.Domain, sandbox.Spec.Name)
 
 	// Handle deletion via finalizer
 	if !sandbox.DeletionTimestamp.IsZero() {
 		if controllerutil.ContainsFinalizer(sandbox, sandboxFinalizerName) {
+			if err := auditSandboxEnd(ctx, r.Client, r.AuditLogger, sandbox); err != nil {
+				return ctrl.Result{}, err
+			}
 			if err := r.deleteSandboxNamespace(ctx, nsName); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -133,6 +142,10 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			}
 			return ctrl.Result{RequeueAfter: sandboxRequeueInterval}, nil
 		}
+	}
+
+	if err := auditSandbox(ctx, r.Client, r.AuditLogger, sandbox); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// Determine the target cluster client for workload resources.

@@ -77,13 +77,15 @@ func (s *Server) Add(at time.Time, text string) {
 	s.lines = append(s.lines, Line{Time: at.UnixNano(), Labels: map[string]string{"job": "chorister-audit"}, Text: text})
 }
 
-// Texts returns the stored lines in the order they came in.
+// Texts returns the lines of the audit stream in the order they came in.
 func (s *Server) Texts() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	texts := make([]string, 0, len(s.lines))
 	for _, l := range s.lines {
-		texts = append(texts, l.Text)
+		if l.Labels["job"] == "chorister-audit" {
+			texts = append(texts, l.Text)
+		}
 	}
 	return texts
 }

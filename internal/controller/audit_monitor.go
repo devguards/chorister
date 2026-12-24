@@ -1,0 +1,118 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+)
+
+// auditCheckInterval is how old the check behind AuditReady can be.
+const auditCheckInterval = time.Minute
+
+// AuditMonitor checks the audit log on a timer. Events are written only when
+// something changes, so without it nobody would notice for hours that Loki came
+// up or broke, and events that wait for Loki would go on waiting.
+//
+// Changing the condition on a ChoCluster also wakes its controller, which then
+// repairs Loki.
+type AuditMonitor struct {
+	client.Client
+	AuditLogger audit.Logger
+}
+
+// Start runs until ctx ends. The manager runs it on the leader only.
+func (m *AuditMonitor) Start(ctx context.Context) error {
+	wait.UntilWithContext(ctx, m.check, auditCheckInterval)
+	return nil
+}
+
+// check updates AuditReady on applications and clusters, where it differs.
+func (m *AuditMonitor) check(ctx context.Context) {
+	log := logf.FromContext(ctx)
+	want := auditCondition(ctx, m.AuditLogger, 0)
+
+	apps, clusters := &choristerv1alpha1.ChoApplicationList{}, &choristerv1alpha1.ChoClusterList{}
+	for _, list := range []client.ObjectList{apps, clusters} {
+		if err := m.List(ctx, list); err != nil {
+			log.Error(err, "Failed to list objects to update AuditReady")
+		}
+	}
+	objs := make([]client.Object, 0, len(apps.Items)+len(clusters.Items))
+	for i := range apps.Items {
+		objs = append(objs, &apps.Items[i])
+	}
+	for i := range clusters.Items {
+		objs = append(objs, &clusters.Items[i])
+	}
+
+	for _, obj := range objs {
+		conditions := auditSubjectOf(obj).conditions
+		have := meta.FindStatusCondition(*conditions, conditionAuditReady)
+		switch {
+		case have == nil: // the first reconciliation sets it
+			continue
+		case have.Reason == want.Reason:
+			continue
+		case have.Reason == reasonAuditWriteFailed && want.Status != metav1.ConditionTrue:
+			continue // says more: a change is waiting
+		}
+		setCondition(conditions, want)
+		if err := m.Status().Update(ctx, obj); client.IgnoreNotFound(err) != nil {
+			log.Info("Could not update AuditReady, trying again at the next check", "object", obj.GetName(), "reason", err.Error())
+		}
+	}
+}
+
+// auditCondition says where audit events go, by a check at most maxAge old.
+func auditCondition(ctx context.Context, logger audit.Logger, maxAge time.Duration) metav1.Condition {
+	state, err := audit.Check(ctx, logger, maxAge)
+	c := metav1.Condition{Type: conditionAuditReady, Status: metav1.ConditionFalse, Reason: string(state)}
+	switch state {
+	case audit.StateLoki:
+		c.Status = metav1.ConditionTrue
+		c.Message = fmt.Sprintf("Loki takes audit events. This is checked every %s while the controller runs", auditCheckInterval)
+	case audit.StateStdout:
+		c.Message = "Audit events only go to the controller's output: no Loki has taken one yet"
+	case audit.StateUnavailable:
+		c.Message = fmt.Sprintf("Audit events can't be stored, so changes wait: %s", stableText(err))
+	default:
+		c.Message = "Audit events are discarded (--audit-sink=none)"
+	}
+	return c
+}
+
+// localAddress is our own end of a connection in an error text. Its port is
+// another one on every try.
+var localAddress = regexp.MustCompile(`\S+:\d+->`)
+
+// stableText is the text of err without what changes while the cause is the
+// same. A condition that changes wakes the controller again at once.
+func stableText(err error) string {
+	return localAddress.ReplaceAllString(err.Error(), "")
+}

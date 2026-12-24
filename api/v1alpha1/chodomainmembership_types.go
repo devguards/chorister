@@ -59,6 +59,10 @@ type ChoDomainMembershipStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
+	// audited is what the audit log already says about this object.
+	// +optional
+	Audited *AuditedState `json:"audited,omitempty"`
+
 	// phase is the membership lifecycle state.
 	// +kubebuilder:validation:Enum=Active;Expired;Deprovisioned
 	// +optional

@@ -27,7 +27,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -55,6 +54,10 @@ const (
 	// retryPause is the time between attempts to find a first Loki, so that a
 	// missing one doesn't slow every reconciliation down to its timeout.
 	retryPause = 30 * time.Second
+
+	// maxRecent is how many event IDs are remembered to recognise a retry. A
+	// retry comes soon after the first try, but other events get in between.
+	maxRecent = 256
 )
 
 // maxPending limits the lines that wait for a first Loki. They are saved with
@@ -77,8 +80,9 @@ type Head struct {
 	Hash  string    `json:"hash"`
 	Time  time.Time `json:"time"` // when the last event was added
 	// Began is when event 1 was added. Events without a hash can only be older.
-	Began  time.Time `json:"began"`
-	LastID string    `json:"lastID,omitempty"`
+	Began time.Time `json:"began"`
+	// RecentIDs are the IDs of the newest events, oldest first.
+	RecentIDs []string `json:"recentIDs,omitempty"`
 	// Pending are the newest lines, the ones Loki has not confirmed yet.
 	Pending []string `json:"pending,omitempty"`
 	// Delivered is true once Loki has taken an event. From then on an event that
@@ -105,7 +109,11 @@ type ChainLogger struct {
 
 	mu      sync.Mutex
 	nextTry time.Time
-	state   atomic.Value // State after the last event
+
+	// The outcome of the last contact with Loki, see Check.
+	state     State
+	stateErr  error
+	checkedAt time.Time
 }
 
 // NewChainLogger creates a ChainLogger that writes to sink. The client must not
@@ -141,35 +149,62 @@ func NewAutoLogger(c client.Client, lokiURL string, stdout io.Writer) *ChainLogg
 	return l
 }
 
-// State says where the last event went.
-func (l *ChainLogger) State() State {
-	state, _ := l.state.Load().(State)
-	return state
+// Check says where an event would end up now. It also delivers events that are
+// still waiting, so it has to be called now and then: there can be hours between
+// two events. The answer of an earlier event or check is good for maxAge.
+func (l *ChainLogger) Check(ctx context.Context, maxAge time.Duration) (State, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.state == "" || time.Since(l.checkedAt) > maxAge {
+		_ = l.run(ctx, nil) // remembered in stateErr
+	}
+	return l.state, l.stateErr
 }
 
 // Log adds the event to the chain and returns when Loki, or stdout as long as
-// that is allowed, has it. An event that has the same ID as the one before is a
-// retry of it, and is not added again.
+// that is allowed, has it. An event with the ID of a recent one is a retry of
+// it, and is not added again.
 func (l *ChainLogger) Log(ctx context.Context, event Event) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error { return l.log(ctx, event) })
+	return l.run(ctx, &event)
 }
 
-func (l *ChainLogger) log(ctx context.Context, event Event) error {
+// run calls log and remembers how it went.
+func (l *ChainLogger) run(ctx context.Context, event *Event) error {
+	// The error is kept here because RetryOnConflict returns nil for a timeout: it
+	// takes any context.DeadlineExceeded for the end of its own waiting.
+	var err error
+	_ = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		err = l.log(ctx, event)
+		return err
+	})
+	if err != nil {
+		l.setState(StateUnavailable, err)
+	}
+	return err
+}
+
+func (l *ChainLogger) setState(state State, reason error) {
+	l.state, l.stateErr, l.checkedAt = state, reason, time.Now()
+}
+
+// log adds the event, if there is a new one, and delivers what is waiting. If
+// nothing is, it sends a test line, to find out whether Loki still takes any.
+func (l *ChainLogger) log(ctx context.Context, event *Event) error {
 	cm, head, err := l.load(ctx)
 	if err != nil {
 		return err
 	}
 	mayWait := l.stdout != nil && !head.Delivered
 	if !mayWait && len(head.Pending) > 0 {
-		if err := l.send(ctx, head.Pending); err != nil {
+		if err := l.send(ctx, LokiJob, head.Pending); err != nil {
 			return err
 		}
 		head.Pending = nil
 	}
-	if event.ID == "" || event.ID != head.LastID {
-		line, err := head.add(event)
+	if event != nil && (event.ID == "" || !slices.Contains(head.RecentIDs, event.ID)) {
+		line, err := head.add(*event)
 		if err != nil {
 			return err
 		}
@@ -185,36 +220,51 @@ func (l *ChainLogger) log(ctx context.Context, event Event) error {
 			}
 		}
 	}
-	if len(head.Pending) > 0 {
-		if mayWait && time.Now().Before(l.nextTry) {
-			return nil
-		}
-		err := l.send(ctx, head.Pending)
-		if err != nil && mayWait {
-			l.nextTry = time.Now().Add(retryPause)
-			l.state.Store(StateStdout)
-			logf.FromContext(ctx).Info("Wrote audit events to stdout only, no Loki has taken one yet", "reason", err.Error())
-			return nil
-		}
-		if err != nil {
-			return err
-		}
+	if mayWait && time.Now().Before(l.nextTry) {
+		l.state = StateStdout
+		return nil
 	}
-	l.state.Store(StateLoki)
+	if len(head.Pending) > 0 {
+		err = l.send(ctx, LokiJob, head.Pending)
+	} else {
+		err = l.send(ctx, lokiCheckJob, []string{"chorister checks whether Loki takes lines"})
+	}
+	if err != nil && mayWait {
+		l.nextTry = time.Now().Add(retryPause)
+		if l.state != StateStdout {
+			logf.FromContext(ctx).Info("Audit events go to stdout only, no Loki has taken one yet", "reason", err.Error())
+		}
+		l.setState(StateStdout, err)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if cm.ResourceVersion == "" {
+		// Only an event may start a chain. An empty one in place of a chain whose
+		// end was deleted would hide that.
+		l.setState(StateLoki, nil)
+		return nil
+	}
 	head.Pending, head.Delivered = nil, true
-	if err := l.save(ctx, cm, head); err != nil {
+	err = l.save(ctx, cm, head)
+	if err != nil && event == nil {
+		return err // the next event could not be saved either
+	}
+	if err != nil {
 		// Loki has the event. The next one will send it again, which is harmless.
 		logf.FromContext(ctx).Info("Could not mark audit event as delivered", "error", err.Error())
 	}
+	l.setState(StateLoki, nil)
 	return nil
 }
 
-func (l *ChainLogger) send(ctx context.Context, lines []string) error {
+func (l *ChainLogger) send(ctx context.Context, job string, lines []string) error {
 	url, err := l.locate(ctx)
 	if err != nil {
 		return err
 	}
-	return NewLokiLogger(url).send(ctx, lines)
+	return NewLokiLogger(url).send(ctx, job, lines)
 }
 
 // trim drops the oldest pending lines if they take up too much room.
@@ -249,8 +299,12 @@ func (h *Head) add(event Event) (string, error) {
 	if h.Seq == 0 {
 		h.Began = time.Now().UTC()
 	}
-	h.Seq, h.Hash, h.Time, h.LastID = e.Seq, hash, time.Now().UTC(), event.ID
+	h.Seq, h.Hash, h.Time = e.Seq, hash, time.Now().UTC()
 	h.Pending = append(h.Pending, line)
+	if event.ID != "" {
+		h.RecentIDs = append(h.RecentIDs, event.ID)
+		h.RecentIDs = h.RecentIDs[max(0, len(h.RecentIDs)-maxRecent):]
+	}
 	return line, nil
 }
 

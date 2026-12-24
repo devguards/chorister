@@ -94,6 +94,10 @@ type ChoPromotionRequestStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
+	// audited is what the audit log already says about this object.
+	// +optional
+	Audited *AuditedState `json:"audited,omitempty"`
+
 	// phase is the promotion lifecycle state.
 	// +kubebuilder:validation:Enum=Pending;Approved;Executing;Completed;Rejected;Failed
 	// +optional

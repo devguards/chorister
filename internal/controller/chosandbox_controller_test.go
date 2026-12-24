@@ -33,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 )
 
 var _ = Describe("ChoSandbox Controller", func() {
@@ -59,7 +60,7 @@ var _ = Describe("ChoSandbox Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
 
-			reconciler := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoSandboxReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 
 			// Reconcile multiple times (finalizer add, then actual reconcile)
 			for range 3 {
@@ -103,7 +104,7 @@ var _ = Describe("ChoSandbox Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
 
-			reconciler := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoSandboxReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 			for range 3 {
 				_, err := reconciler.Reconcile(ctx, reconcile.Request{
 					NamespacedName: types.NamespacedName{Name: sandbox.Name, Namespace: sandbox.Namespace},
@@ -150,7 +151,7 @@ var _ = Describe("ChoSandbox Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
 
-			reconciler := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoSandboxReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 			for range 3 {
 				_, err := reconciler.Reconcile(ctx, reconcile.Request{
 					NamespacedName: types.NamespacedName{Name: sandbox.Name, Namespace: sandbox.Namespace},
@@ -276,7 +277,7 @@ var _ = Describe("ChoSandbox Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
 
-			reconciler := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoSandboxReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 
 			// Reconcile to set up sandbox and initialize lastApplyTime
 			for range 3 {
@@ -354,7 +355,7 @@ var _ = Describe("ChoSandbox Controller", func() {
 			Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, sandbox) }()
 
-			reconciler := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoSandboxReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 			for range 3 {
 				_, err := reconciler.Reconcile(ctx, reconcile.Request{
 					NamespacedName: types.NamespacedName{Name: sandbox.Name, Namespace: sandbox.Namespace},
@@ -458,7 +459,7 @@ var _ = Describe("ChoSandbox Controller", func() {
 			Expect(k8sClient.Create(ctx, sandbox1)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, sandbox1) }()
 
-			reconciler := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoSandboxReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 			for range 3 {
 				_, err := reconciler.Reconcile(ctx, reconcile.Request{
 					NamespacedName: types.NamespacedName{Name: sandbox1.Name, Namespace: sandbox1.Namespace},

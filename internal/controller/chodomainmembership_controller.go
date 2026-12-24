@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 )
 
 const (
@@ -48,6 +49,8 @@ const (
 	labelMembershipNamespace = "chorister.dev/membership-namespace"
 	// membershipFinalizerName keeps a deleted membership until its access is gone.
 	membershipFinalizerName = "chorister.dev/membership-access"
+
+	membershipActive = "Active"
 	// oidcSyncRequeueInterval is how often OIDC-sourced memberships are re-checked.
 	oidcSyncRequeueInterval = 5 * time.Minute
 )
@@ -66,6 +69,7 @@ type ChoDomainMembershipReconciler struct {
 	APIReader        client.Reader
 	Scheme           *runtime.Scheme
 	OIDCGroupChecker OIDCGroupChecker
+	AuditLogger      audit.Logger
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=chodomainmemberships,verbs=get;list;watch;create;update;patch;delete
@@ -84,6 +88,10 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
+	}
+
+	if r.AuditLogger == nil {
+		return ctrl.Result{}, errNoAuditLogger
 	}
 
 	if !membership.DeletionTimestamp.IsZero() {
@@ -152,7 +160,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	// Update status
-	membership.Status.Phase = "Active"
+	membership.Status.Phase = membershipActive
 	membership.Status.RoleBindingRef = prodRbName
 	setCondition(&membership.Status.Conditions, metav1.Condition{
 		Type:               "Ready",
@@ -232,6 +240,16 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 	if err := r.deleteMembershipBindings(ctx, membership, desired); err != nil {
 		return "", err
 	}
+	// New access only once it is on record.
+	onRecord := membership.Status.Audited
+	if err := auditMembership(ctx, r.Client, r.AuditLogger, membership, membershipActive, ""); err != nil {
+		return "", err
+	}
+	if membership.Status.Audited != onRecord {
+		if err := r.Status().Update(ctx, membership); err != nil {
+			return "", err
+		}
+	}
 	for _, rb := range desired {
 		if err := r.ensureRoleBinding(ctx, rb); err != nil {
 			return "", err
@@ -247,6 +265,11 @@ func (r *ChoDomainMembershipReconciler) finalizeMembership(ctx context.Context, 
 		return nil
 	}
 	if err := r.deleteMembershipBindings(ctx, membership, nil); err != nil {
+		return err
+	}
+	// The object stays until its removal is on record. The access is gone already.
+	if err := writeAudit(ctx, r.Client, r.AuditLogger, membership, newAuditEvent(membership, "MembershipRemoved",
+		auditActorUnknown, auditResultSuccess, factDetails(nil, membershipFacts(membership)))); err != nil {
 		return err
 	}
 	controllerutil.RemoveFinalizer(membership, membershipFinalizerName)
@@ -295,6 +318,13 @@ func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Con
 // says why in its status.
 func (r *ChoDomainMembershipReconciler) revokeMembership(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, phase, reason, message string) error {
 	if err := r.deleteMembershipBindings(ctx, membership, nil); err != nil {
+		return err
+	}
+	state := phase
+	if state == "" {
+		state = membershipStateInvalid
+	}
+	if err := auditMembership(ctx, r.Client, r.AuditLogger, membership, state, message); err != nil {
 		return err
 	}
 	membership.Status.Phase = phase

@@ -192,6 +192,9 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
 
+			cluster.Status.ObservabilityReady = true // from before Loki broke
+			Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
 				Scheme:      k8sClient.Scheme(),
@@ -204,6 +207,8 @@ var _ = Describe("ChoCluster Controller", func() {
 			By("deploying a new version of it, too")
 			Expect(k8sClient.Get(ctx, request.NamespacedName, cluster)).To(Succeed())
 			Expect(cluster.Status.OperatorStatus).To(BeEmpty())
+			Expect(cluster.Status.ObservabilityReady).To(BeFalse(), "it must say that Loki isn't running")
+			Expect(meta.FindStatusCondition(cluster.Status.Conditions, "AuditReady").Reason).To(Equal("AuditWriteFailed"))
 			cluster.Spec.Observability.Versions.Loki = "3.0.1"
 			Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
 			_, err = reconciler.Reconcile(ctx, request)
@@ -263,9 +268,8 @@ var _ = Describe("ChoCluster Controller", func() {
 					AuditLogger: audit.NewAutoLogger(k8sClient, fakeLoki.URL, GinkgoWriter),
 				}
 				key := types.NamespacedName{Name: cluster.Name}
-				result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 				Expect(err).NotTo(HaveOccurred())
-				Expect(result.RequeueAfter).NotTo(BeZero())
 				Expect(k8sClient.Get(ctx, key, cluster)).To(Succeed())
 				c := meta.FindStatusCondition(cluster.Status.Conditions, "AuditReady")
 				Expect(c).NotTo(BeNil())
@@ -275,7 +279,7 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loki", Namespace: "cho-monitoring"}, &appsv1.Deployment{})).To(Succeed())
 			fakeLoki.Refuse(0)
 			Expect(auditReady()).To(Equal("True Loki"))
-			Expect(fakeLoki.Texts()).To(HaveLen(2))
+			Expect(fakeLoki.Texts()).To(HaveLen(2), "created, then changed by its own default sizing templates")
 		})
 
 		It("should create Grafana dashboard ConfigMaps for applications (11.3)", func() {

@@ -44,6 +44,10 @@ type ChoSandboxStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
+	// audited is what the audit log already says about this object.
+	// +optional
+	Audited *AuditedState `json:"audited,omitempty"`
+
 	// phase is the sandbox lifecycle state.
 	// +optional
 	Phase string `json:"phase,omitempty"`

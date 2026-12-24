@@ -33,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/scanning"
 )
 
@@ -116,7 +117,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 
-			reconciler := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 
 			// Initial reconcile → Pending
 			_, err = reconciler.Reconcile(ctx, reconcile.Request{
@@ -199,7 +200,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 
-			reconciler := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 
 			// Initial → Pending
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{
@@ -270,7 +271,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 
-			reconciler := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 
 			// Initial → Pending
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{
@@ -368,7 +369,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 
-			reconciler := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 
 			// Reconcile → Pending
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{
@@ -454,7 +455,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 
-			reconciler := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 
 			// Reconcile → Pending
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{
@@ -527,7 +528,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, pr) }()
 
-			reconciler := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 
 			// Reconcile → Pending
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{
@@ -617,7 +618,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, pr) }()
 
-			reconciler := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), Scanner: scanning.SignatureScanner{}}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme(), Scanner: scanning.SignatureScanner{}}
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: pr.Name, Namespace: pr.Namespace}})
 			Expect(err).NotTo(HaveOccurred())
 
@@ -689,7 +690,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, pr) }()
 
-			reconciler := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 
 			// Reconcile → Pending
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: pr.Name, Namespace: pr.Namespace}})
@@ -764,7 +765,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, pr) }()
 
-			reconciler := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: pr.Name, Namespace: pr.Namespace}})
 			Expect(err).NotTo(HaveOccurred())
@@ -864,7 +865,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, pr) }()
 
-			reconciler := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 
 			// Reconcile → Pending
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{
@@ -966,7 +967,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, pr) }()
 
-			reconciler := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: pr.Name, Namespace: pr.Namespace}})
 			Expect(err).NotTo(HaveOccurred())
@@ -1028,7 +1029,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, pr) }()
 
-			reconciler := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 			retention := reconciler.getArchiveRetention(ctx, pr)
 			Expect(retention).To(Equal(30 * 24 * time.Hour))
 		})
@@ -1063,7 +1064,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, pr) }()
 
-			reconciler := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
 			retention := reconciler.getArchiveRetention(ctx, pr)
 			Expect(retention).To(Equal(90 * 24 * time.Hour))
 		})

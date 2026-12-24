@@ -25,8 +25,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,7 +82,7 @@ func verifySince(t *testing.T, c client.Client, loki *lokitest.Server, start tim
 	var lines []audit.Line
 	loki.Edit(func(stored []lokitest.Line) []lokitest.Line {
 		for _, l := range stored {
-			if l.Time >= start.UnixNano() {
+			if l.Labels["job"] != "chorister-audit-check" && l.Time >= start.UnixNano() {
 				lines = append(lines, audit.Line{Time: time.Unix(0, l.Time), Text: l.Text})
 			}
 		}
@@ -251,6 +253,10 @@ func TestVerifyChain_LostHead(t *testing.T) {
 	if r := verify(t, cluster, loki); kinds(r) != missing {
 		t.Errorf("a log without a head must not pass, got %+v", r)
 	}
+	stateOf(logger, 0)
+	if r := verify(t, cluster, loki); kinds(r) != missing {
+		t.Errorf("a check must not put an empty head in its place, got %+v", r)
+	}
 	mustLog(t, logger, audit.Event{Action: "c"})
 	if r := verify(t, cluster, loki); !strings.Contains(kinds(r), "conflict") {
 		t.Errorf("a second event 1 must show, got %+v", r)
@@ -417,6 +423,107 @@ func TestChainLogger_SurvivesFailures(t *testing.T) {
 	}
 }
 
+// Loki takes the connection and never answers. client-go's retry on conflict
+// reports a timeout as success, which used to lose the event.
+func TestChainLogger_HangingLoki(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	audit.SetLokiTimeout(t, 50*time.Millisecond)
+	var hangs atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hangs.Load() {
+			_, _ = io.Copy(io.Discard, r.Body) // only then does the server notice that the client is gone
+			<-r.Context().Done()
+			return
+		}
+		loki.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(server.URL))
+	mustLog(t, logger, audit.Event{ID: "a", Action: "a"})
+
+	hangs.Store(true)
+	for _, id := range []string{"b", "c"} {
+		if err := logger.Log(context.Background(), audit.Event{ID: id, Action: id}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("event %s: want a timeout, got %v", id, err)
+		}
+	}
+	if got := stateOf(logger, time.Hour); got != audit.StateUnavailable {
+		t.Errorf("want state Unavailable, got %s", got)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := logger.Log(ended, audit.Event{ID: "c", Action: "c"}); err == nil {
+		t.Error("an event nobody waited for must be an error")
+	}
+
+	hangs.Store(false)
+	mustLog(t, logger, audit.Event{ID: "b", Action: "b"}, audit.Event{ID: "c", Action: "c"})
+	if r := verify(t, cluster, loki); len(r.Problems) != 0 || r.Verified != 3 {
+		t.Errorf("want 3 events after the retry, got %+v", r)
+	}
+}
+
+func stateOf(l audit.Logger, maxAge time.Duration) audit.State {
+	state, _ := audit.Check(context.Background(), l, maxAge)
+	return state
+}
+
+// A controller writes several events and then marks them all as recorded. If
+// that fails, it writes all of them again.
+func TestChainLogger_RetriedBatch(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	batch := []audit.Event{{ID: "requested"}, {ID: "approved by a"}, {ID: "approved by b"}}
+	mustLog(t, audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL)), batch...)
+	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL)) // after a restart
+	mustLog(t, logger, audit.Event{ID: "something else"})
+	mustLog(t, logger, batch...)
+	if r := verify(t, cluster, loki); len(r.Problems) != 0 || r.Verified != 4 || len(loki.Texts()) != 4 {
+		t.Errorf("want 4 events, each once, got %d lines and %+v", len(loki.Texts()), r)
+	}
+
+	for i := range 1000 {
+		mustLog(t, logger, audit.Event{ID: fmt.Sprint(i)})
+	}
+	if head, err := audit.ReadHead(context.Background(), cluster); err != nil || len(head.RecentIDs) != 256 || head.RecentIDs[255] != "999" {
+		t.Errorf("the list of IDs must keep the newest and stay short: %v", err)
+	}
+}
+
+// Nothing happens in the cluster, but Loki breaks and comes back.
+func TestChainLogger_CheckWithoutEvents(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	mustLog(t, logger, audit.Event{ID: "a", Action: "a"})
+
+	loki.Refuse(http.StatusServiceUnavailable)
+	if got := stateOf(logger, time.Hour); got != audit.StateLoki {
+		t.Errorf("the event a moment ago answers this, got %s", got)
+	}
+	if got := stateOf(logger, 0); got != audit.StateUnavailable {
+		t.Errorf("want state Unavailable, got %s", got)
+	}
+	if err := logger.Log(context.Background(), audit.Event{ID: "a", Action: "a"}); err == nil {
+		t.Error("a repeated event says nothing about a Loki that is down")
+	}
+	loki.Refuse(0)
+	if got := stateOf(logger, 0); got != audit.StateLoki {
+		t.Errorf("want state Loki, got %s", got)
+	}
+	if n := len(loki.Texts()); n != 1 {
+		t.Errorf("a check must not add to the audit log, got %d events", n)
+	}
+
+	// The head can't be saved: Loki is fine, but the next event would fail.
+	readOnly := interceptor.NewClient(cluster, interceptor.Funcs{
+		Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error {
+			return errors.New("forbidden")
+		},
+	})
+	if got := stateOf(audit.NewChainLogger(readOnly, audit.NewLokiLogger(loki.URL)), 0); got != audit.StateUnavailable {
+		t.Errorf("want state Unavailable when the end of the chain can't be saved, got %s", got)
+	}
+}
+
 // Two controllers run at once while one takes over from the other.
 func TestChainLogger_ConcurrentWriters(t *testing.T) {
 	loki, cluster := lokitest.New(t), newCluster("prod")
@@ -497,16 +604,19 @@ func TestAutoLogger_Bootstrap(t *testing.T) {
 
 	logger := start()
 	mustLog(t, logger, audit.Event{Action: "a"}, audit.Event{ID: "b", Action: "b"}, audit.Event{ID: "b", Action: "b"})
-	if got := strings.Count(stdout.String(), "\n"); got != 2 || audit.StateOf(logger) != audit.StateStdout {
-		t.Fatalf("want 2 events on stdout and state StdoutOnly, got %d and %s", got, audit.StateOf(logger))
+	if got := strings.Count(stdout.String(), "\n"); got != 2 || stateOf(logger, time.Hour) != audit.StateStdout {
+		t.Fatalf("want 2 events on stdout and state StdoutOnly, got %d and %s", got, stateOf(logger, time.Hour))
 	}
 
 	loki.Refuse(0)
 	logger = start() // also skips the pause before the next attempt
-	mustLog(t, logger, audit.Event{Action: "c"})
-	if audit.StateOf(logger) != audit.StateLoki {
-		t.Errorf("want state Loki, got %s", audit.StateOf(logger))
+	if got := stateOf(logger, time.Hour); got != audit.StateLoki {
+		t.Errorf("want state Loki without a new event, got %s", got)
 	}
+	if n := len(loki.Texts()); n != 2 {
+		t.Errorf("a check must deliver the 2 events that waited, got %d", n)
+	}
+	mustLog(t, logger, audit.Event{Action: "c"})
 	if r := verify(t, cluster, loki); len(r.Problems) != 0 || r.Verified != 3 {
 		t.Errorf("the events from before Loki must arrive too, got %+v", r)
 	}
@@ -596,9 +706,8 @@ func TestNewLogger_TrailingSlash(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		mustLog(t, logger, audit.Event{Action: "a"})
-		if state := audit.StateOf(logger); state != audit.StateLoki {
-			t.Errorf("--audit-sink=%s: got state %s", sink, state)
+		if state, err := audit.Check(context.Background(), logger, 0); state != audit.StateLoki {
+			t.Errorf("--audit-sink=%s: got state %s, %v", sink, state, err)
 		}
 	}
 }

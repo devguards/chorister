@@ -57,10 +57,22 @@ means:
   `serve`, which hosts the local web dashboard (`internal/web`).
 - **Audit**: events go to Loki synchronously, fail-closed once Loki has taken
   a first one; until then to stdout, delivered later (`--audit-sink=auto`).
-  `AuditReady` says which.
   Events are chained by hash; `admin audit verify` finds changes, a missing
   start and events the cluster never wrote. It can't tell Loki's retention from
   somebody who removes the oldest events, so that fails until it is accepted.
+  A write that is repeated within the next 256 events is stored once.
+- **What is recorded**: one event per real change, not per reconcile: promotions
+  (requested, each approval, rejected, approved, executing, completed, failed),
+  memberships (granted, changed, expired, deprovisioned, invalid, removed),
+  sandboxes (created, changed, destroyed, auto-destroyed), application and
+  cluster specs, domains isolated or restored, domain namespaces deleted. An
+  event is written before its status is saved. If the write fails, the change
+  waits, except that people's access is taken away first and Loki itself is
+  still deployed and repaired. What existed before this was recorded gets one
+  `...Baseline` event.
+- **`AuditReady`** on applications and clusters rests on a check every minute: a
+  test line that Loki has to take, in a stream of its own. The same check
+  delivers events that are still waiting.
 - **Loki**: runs 3.5.5 with a generated configuration. Audit events are kept as
   long as the longest `auditRetention`, at least 2 years. Tested with the real
   image (`go test -tags docker -run Image ./internal/controller`), not in CI.
@@ -120,9 +132,12 @@ Status fields only claim what the controller verified:
    namespace + NetworkPolicy. Treat multi-cluster as experimental.
 6. **OIDC group sync is inactive** — `OIDCGroupChecker` is nil in
    `cmd/main.go`; expiry-based deprovisioning works, group-removal does not.
-7. **Audit coverage is thin**: only two reconcile-start events are emitted.
-   Promotions, approvals, membership changes, isolation, and deletions do not
-   yet emit audit events despite CLI help text implying they do.
+7. **The audit log often can't say who.** Requesters, approvers and rejecters
+   are verified by the webhook. For edits of applications, clusters,
+   memberships and sandboxes, isolation and deletions, the actor is "unknown":
+   Kubernetes doesn't tell a controller who made a change. The API server's own
+   audit log does. Two edits in quick succession can end up as one event, which
+   shows as a jump in `generation`.
 8. **`chorister setup` requires the repo checkout** (`--crd-dir` defaults to
    `config/crd/bases`; CRDs are not embedded in the binary) and installs no
    RBAC/ServiceAccount for the controller it deploys.

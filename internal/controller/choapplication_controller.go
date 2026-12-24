@@ -21,7 +21,6 @@ import (
 	goerrors "errors"
 	"fmt"
 	"strings"
-	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -87,28 +86,8 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	// Audit: log the reconciliation start (fail-fast if audit sink fails)
 	if r.AuditLogger == nil {
-		log.Error(nil, "AuditLogger not configured, blocking reconciliation")
-		return ctrl.Result{}, fmt.Errorf("audit write failed, blocking reconciliation: AuditLogger not configured")
-	}
-	if err := r.AuditLogger.Log(ctx, audit.Event{
-		Timestamp:   time.Now(),
-		Action:      "Reconcile",
-		Resource:    "ChoApplication/" + app.Name,
-		Namespace:   app.Namespace,
-		Application: app.Name,
-		Result:      "started",
-	}); err != nil {
-		log.Error(err, "Audit write failed, blocking reconciliation")
-		setCondition(&app.Status.Conditions, metav1.Condition{
-			Type:    "AuditReady",
-			Status:  metav1.ConditionFalse,
-			Reason:  "AuditWriteFailed",
-			Message: fmt.Sprintf("Audit sink write failed: %v", err),
-		})
-		_ = r.Status().Update(ctx, app)
-		return ctrl.Result{}, fmt.Errorf("audit write failed, blocking reconciliation: %w", err)
+		return ctrl.Result{}, errNoAuditLogger
 	}
 
 	// Handle deletion via finalizer
@@ -153,6 +132,19 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// Validate compliance escalation (domain sensitivity vs app compliance)
 	validationErrors = append(validationErrors, validation.ValidateComplianceEscalation(app)...)
+
+	// Closing network paths belongs here, before the audit write: it must not wait
+	// for a broken audit log. For now, removed links are pruned further down, in
+	// ensureConsumesNetworkPolicies, and do wait.
+
+	// Below, paths are opened and things are created. That is not done before it is
+	// on record.
+	if err := auditSpec(ctx, r.Client, r.AuditLogger, app, app.Spec, app.Status.DomainNamespaces != nil); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := auditIsolation(ctx, r.Client, r.AuditLogger, app); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	// Reconcile namespaces and their resources
 	for _, domain := range app.Spec.Domains {
@@ -222,7 +214,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if app.Status.DomainNamespaces != nil {
 		for domainName, nsName := range app.Status.DomainNamespaces {
 			if _, exists := desiredDomains[domainName]; !exists {
-				if err := r.deleteNamespace(ctx, nsName); err != nil {
+				if err := r.deleteNamespace(ctx, app, domainName, nsName); err != nil {
 					return ctrl.Result{}, err
 				}
 				log.Info("Deleted removed domain namespace", "namespace", nsName, "domain", domainName)
@@ -262,37 +254,13 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		Message:            "All domain namespaces reconciled",
 		ObservedGeneration: app.Generation,
 	})
-	setCondition(&app.Status.Conditions, auditCondition(r.AuditLogger))
+	setCondition(&app.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
 
 	if err := r.Status().Update(ctx, app); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	return ctrl.Result{RequeueAfter: auditRequeue(r.AuditLogger)}, nil
-}
-
-// auditCondition says where the audit events of this reconciliation went.
-func auditCondition(logger audit.Logger) metav1.Condition {
-	c := metav1.Condition{Type: "AuditReady", Status: metav1.ConditionFalse, Reason: string(audit.StateOf(logger))}
-	switch audit.StateOf(logger) {
-	case audit.StateLoki:
-		c.Status = metav1.ConditionTrue
-		c.Message = "Audit events are stored in Loki"
-	case audit.StateStdout:
-		c.Message = "Audit events only go to the controller's output: no Loki has taken one yet"
-	default:
-		c.Message = "Audit events are discarded (--audit-sink=none)"
-	}
-	return c
-}
-
-// auditRequeue returns when to look again whether Loki is up, or 0 if there is
-// nothing to wait for.
-func auditRequeue(logger audit.Logger) time.Duration {
-	if audit.StateOf(logger) == audit.StateStdout {
-		return 5 * time.Minute
-	}
-	return 0
+	return ctrl.Result{}, nil
 }
 
 func (r *ChoApplicationReconciler) ensurePeriodicVulnerabilityScanning(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, nsName string) error {
@@ -711,7 +679,7 @@ func (r *ChoApplicationReconciler) ensureLimitRange(ctx context.Context, app *ch
 func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
 	log := logf.FromContext(ctx)
 	for domainName, nsName := range app.Status.DomainNamespaces {
-		if err := r.deleteNamespace(ctx, nsName); err != nil {
+		if err := r.deleteNamespace(ctx, app, domainName, nsName); err != nil {
 			return err
 		}
 		log.Info("Cleaned up domain namespace", "namespace", nsName, "domain", domainName)
@@ -719,14 +687,27 @@ func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, 
 	return nil
 }
 
-// deleteNamespace deletes a namespace if it exists.
-func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, nsName string) error {
+// deleteNamespace records and deletes the namespace of a domain if it exists.
+func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *choristerv1alpha1.ChoApplication, domainName, nsName string) error {
 	ns := &corev1.Namespace{}
 	err := r.Get(ctx, types.NamespacedName{Name: nsName}, ns)
 	if errors.IsNotFound(err) {
 		return nil
 	}
 	if err != nil {
+		return err
+	}
+	if !ns.DeletionTimestamp.IsZero() {
+		return nil // already recorded
+	}
+	reason := "domain removed from the application"
+	if !app.DeletionTimestamp.IsZero() {
+		reason = "application deleted"
+	}
+	event := newAuditEvent(app, "DomainNamespaceDeleted", auditActorUnknown, auditResultStarted,
+		map[string]string{"namespace": nsName, "reason": reason}, string(ns.UID))
+	event.Domain = domainName
+	if err := writeAudit(ctx, r.Client, r.AuditLogger, app, event); err != nil {
 		return err
 	}
 	return r.Delete(ctx, ns)
@@ -1113,7 +1094,7 @@ func IsDomainIsolated(app *choristerv1alpha1.ChoApplication, domainName string) 
 	if app.Annotations == nil {
 		return false
 	}
-	return app.Annotations[fmt.Sprintf("chorister.dev/isolate-%s", domainName)] == "true"
+	return app.Annotations[isolationAnnotationPrefix+domainName] == "true"
 }
 
 // updateEgressHealthStatus initialises the per-FQDN egress health map so

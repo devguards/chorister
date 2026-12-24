@@ -203,6 +203,10 @@ func main() {
 		setupLog.Error(err, "Failed to set up the audit log")
 		os.Exit(1)
 	}
+	if err := mgr.Add(&controller.AuditMonitor{Client: mgr.GetClient(), AuditLogger: auditLogger}); err != nil {
+		setupLog.Error(err, "Failed to set up the check of the audit log")
+		os.Exit(1)
+	}
 	setupLog.Info("Audit logging configured", "sink", auditSink)
 
 	// Initialize multi-cluster client factory.
@@ -268,9 +272,10 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.ChoDomainMembershipReconciler{
-		Client:    mgr.GetClient(),
-		APIReader: mgr.GetAPIReader(),
-		Scheme:    mgr.GetScheme(),
+		Client:      mgr.GetClient(),
+		APIReader:   mgr.GetAPIReader(),
+		Scheme:      mgr.GetScheme(),
+		AuditLogger: auditLogger,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoDomainMembership")
 		os.Exit(1)
@@ -278,6 +283,7 @@ func main() {
 	if err := (&controller.ChoPromotionRequestReconciler{
 		Client:         mgr.GetClient(),
 		Scheme:         mgr.GetScheme(),
+		AuditLogger:    auditLogger,
 		ClusterClients: clusterClients,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoPromotionRequest")
@@ -295,6 +301,7 @@ func main() {
 	if err := (&controller.ChoSandboxReconciler{
 		Client:         mgr.GetClient(),
 		Scheme:         mgr.GetScheme(),
+		AuditLogger:    auditLogger,
 		ClusterClients: clusterClients,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoSandbox")

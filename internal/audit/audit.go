@@ -37,8 +37,17 @@ import (
 // LokiJob is the stream label that marks chorister's audit events in Loki.
 const LokiJob = "chorister-audit"
 
+// lokiCheckJob marks the lines that only test whether Loki takes any. They are
+// kept apart so that the log holds nothing but events.
+const lokiCheckJob = "chorister-audit-check"
+
+// lokiTimeout limits one push. A variable for the tests.
+var lokiTimeout = 5 * time.Second
+
 // Event represents a structured audit event.
 type Event struct {
+	// ID is the same when a write is repeated, so that a retry isn't recorded as
+	// a second event.
 	ID          string            `json:"id,omitempty"`
 	Timestamp   time.Time         `json:"timestamp"`
 	Actor       string            `json:"actor,omitempty"`
@@ -60,18 +69,24 @@ type Logger interface {
 type State string
 
 const (
-	StateLoki     State = "Loki"
-	StateStdout   State = "StdoutOnly"
-	StateDisabled State = "Disabled"
+	StateLoki   State = "Loki"
+	StateStdout State = "StdoutOnly"
+	// StateUnavailable means that events are refused: Loki took them before and
+	// no longer does, or the end of the chain can't be saved.
+	StateUnavailable State = "Unavailable"
+	StateDisabled    State = "Disabled"
 )
 
-// StateOf returns where the events go that the logger took. A logger that
-// can't tell is taken to be disabled: nothing may claim more than is known.
-func StateOf(l Logger) State {
-	if s, ok := l.(interface{ State() State }); ok && s.State() != "" {
-		return s.State()
+// Check returns where an event would end up now, and why if that is not Loki.
+// The answer is at most maxAge old. A logger that can't tell is taken to be
+// disabled: nothing may claim more than is known.
+func Check(ctx context.Context, l Logger, maxAge time.Duration) (State, error) {
+	if c, ok := l.(interface {
+		Check(context.Context, time.Duration) (State, error)
+	}); ok {
+		return c.Check(ctx, maxAge)
 	}
-	return StateDisabled
+	return StateDisabled, nil
 }
 
 // NewLogger creates the logger for the --audit-sink flag. The client must not
@@ -134,7 +149,7 @@ type LokiLogger struct {
 func NewLokiLogger(endpoint string) *LokiLogger {
 	return &LokiLogger{
 		endpoint: strings.TrimRight(endpoint, "/"),
-		client:   &http.Client{Timeout: 5 * time.Second},
+		client:   &http.Client{Timeout: lokiTimeout},
 	}
 }
 
@@ -159,12 +174,12 @@ func (l *LokiLogger) Log(ctx context.Context, event Event) error {
 		return fmt.Errorf("marshal audit event: %w", err)
 	}
 
-	return l.send(ctx, []string{string(eventJSON)})
+	return l.send(ctx, LokiJob, []string{string(eventJSON)})
 }
 
 // send delivers the lines in one request, stamped with the current time: Loki
 // refuses old timestamps, and the event carries its own.
-func (l *LokiLogger) send(ctx context.Context, lines []string) error {
+func (l *LokiLogger) send(ctx context.Context, job string, lines []string) error {
 	now := time.Now().UnixNano()
 	values := make([][]string, 0, len(lines))
 	for i, line := range lines {
@@ -173,7 +188,7 @@ func (l *LokiLogger) send(ctx context.Context, lines []string) error {
 	// One label only: Loki limits the number of streams, so a label per
 	// resource would end in refused events.
 	payload := lokiPushRequest{
-		Streams: []lokiStream{{Stream: map[string]string{"job": LokiJob}, Values: values}},
+		Streams: []lokiStream{{Stream: map[string]string{"job": job}, Values: values}},
 	}
 
 	body, err := json.Marshal(payload)

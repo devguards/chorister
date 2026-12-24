@@ -1,0 +1,88 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+)
+
+// Loki cuts every connection. The error then names a local port, another one on
+// each try, and a message that changes wakes the controller again.
+func TestAuditCondition_SameCauseSameMessage(t *testing.T) {
+	ctx := context.Background()
+	ports := map[string]bool{}
+	loki := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, port, _ := net.SplitHostPort(r.RemoteAddr)
+		ports[port] = true
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.(*net.TCPConn).SetLinger(0) // a reset instead of an orderly end
+		_ = conn.Close()
+	}))
+	defer loki.Close()
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(choristerv1alpha1.AddToScheme(scheme))
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(app).WithObjects(app,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
+	logger := audit.NewChainLogger(c, audit.NewLokiLogger(loki.URL))
+
+	messages := map[string]bool{}
+	for range 3 {
+		messages[auditCondition(ctx, logger, 0).Message] = true
+	}
+	if len(ports) != 3 || len(messages) != 1 {
+		t.Errorf("want one message for %d connections, got %v", len(ports), messages)
+	}
+	host := strings.TrimPrefix(loki.URL, "http://")
+	for m := range messages {
+		if !strings.Contains(m, "connection reset") || !strings.Contains(m, host) {
+			t.Errorf("the message must still name Loki and what is wrong, got %q", m)
+		}
+	}
+
+	if err := writeAudit(ctx, c, logger, app, audit.Event{Action: "a"}); err == nil {
+		t.Fatal("want an error")
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(app), app); err != nil {
+		t.Fatal(err)
+	}
+	cond := meta.FindStatusCondition(app.Status.Conditions, conditionAuditReady)
+	if cond == nil || strings.Contains(cond.Message, "->") {
+		t.Errorf("want a failure without the local port, got %+v", cond)
+	}
+}

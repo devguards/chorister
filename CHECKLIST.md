@@ -33,9 +33,6 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 
 ## 2. Evidence that is true
 
-- [ ] **Decisions leave no audit event.** Promotions, approvals, rejections, membership changes, expiry,
-      isolation, policy changes and deletions are not recorded, although the CLI help says they are.
-
 ## 3. Keeping it closed
 
 - [ ] **Anyone with `edit` in a namespace can add a policy that widens access (seen).** Kubernetes policies only

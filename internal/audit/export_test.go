@@ -16,7 +16,17 @@ limitations under the License.
 
 package audit
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
+
+// SetLokiTimeout changes how long a push may take, for one test.
+func SetLokiTimeout(t *testing.T, d time.Duration) {
+	old := lokiTimeout
+	lokiTimeout = d
+	t.Cleanup(func() { lokiTimeout = old })
+}
 
 // SetMaxPending changes how many bytes of events may wait for a first Loki, for one test.
 func SetMaxPending(t *testing.T, n int) {
