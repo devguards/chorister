@@ -742,11 +742,13 @@ var _ = Describe("ChoCluster Controller", func() {
 		})
 
 		It("should detect encrypted StorageClass via parameters (Gap 11 C)", func() {
-			// Create an encrypted StorageClass via CSI secret parameter
+			// The secret alone proves nothing: CSI drivers also use it to mount
+			// unencrypted volumes. The "encrypted" parameter does.
 			sc := &storagev1.StorageClass{
 				ObjectMeta:  metav1.ObjectMeta{Name: "enc-csi-cluster-test"},
 				Provisioner: "csi.example.com",
 				Parameters: map[string]string{
+					"encrypted": "true",
 					"csi.storage.k8s.io/node-stage-secret-name": "enc-secret",
 				},
 			}

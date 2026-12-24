@@ -58,8 +58,21 @@ Status fields only claim what the controller verified:
   no fabricated `Healthy / 0%`.
 - FinOps reports say **"not estimated"** for production cost instead of a
   fabricated flat rate; totals are labeled "(sandboxes only)".
-- Compliance report evidence states what was checked (operator availability)
-  and does not pass on unverified deployments.
+- The compliance report reads the cluster: Pod Security level and
+  NetworkPolicies of every domain namespace, every volume and the StorageClass
+  it was made from, the memberships of restricted domains and the RoleBindings
+  of expired ones. The evidence says what was looked at. What can't be checked (kube-bench results, loaded Tetragon
+  policies, a StorageClass that doesn't mention encryption, a volume made by
+  hand, a network rule for an address range or for namespaces chosen by labels
+  other than their name, an API error) is `Unknown`, and an application with
+  unknowns is `Unverified`, not `Compliant`.
+  Default-deny (CC-2) fails if a rule is open to anybody, also on one port. Two
+  exceptions pass: outgoing DNS, and an internet ingress declared by a
+  `ChoNetwork`, which the evidence names.
+  It does not read Cilium policies, and CC-7.1 and CC-6.1 only read settings.
+- A StorageClass counts as encrypted only when `encrypted: "true"` or the
+  `is-encrypted` annotation says so; a node-stage secret or
+  `encrypted: "false"` no longer does.
 
 ## Known gaps (deliberate, tracked)
 
@@ -75,8 +88,8 @@ Status fields only claim what the controller verified:
    (or Helm/OLM delegation). Status now reports this honestly ("Deployed",
    not "Ready").
 3. **No OPA constraints.** Gatekeeper is deployed (inert) but no
-   ConstraintTemplates/Constraints are created. The compliance report no
-   longer passes CC-1 on this basis.
+   ConstraintTemplates/Constraints are created. The compliance report checks
+   CC-1 against the Pod Security level of the namespaces instead.
 4. **Rollback does not exist.** `promote --rollback` was removed from the
    CLI. Re-add only together with a real controller implementation.
 5. **Multi-cluster degrades silently.** `ClientForRole` falls back to the

@@ -20,10 +20,18 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/query"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 // ComplianceCheck represents a single compliance control evaluation.
@@ -31,9 +39,24 @@ type ComplianceCheck struct {
 	Framework   string // "CIS Controls", "SOC 2", "ISO 27001"
 	ControlID   string
 	Description string
-	Status      string // "Pass", "Fail", "NotApplicable"
+	Status      string // CheckPass, CheckFail, CheckUnknown or CheckNotApplicable
 	Evidence    string
 }
+
+// Results of a compliance check. CheckUnknown means nobody could tell: it is
+// never the same as passing.
+const (
+	CheckPass          = "Pass"
+	CheckFail          = "Fail"
+	CheckUnknown       = "Unknown"
+	CheckNotApplicable = "NotApplicable"
+)
+
+const (
+	sensitivityRestricted = "restricted"
+	// annotationProvisionedBy is set by the provisioner on volumes it made.
+	annotationProvisionedBy = "pv.kubernetes.io/provisioned-by"
+)
 
 // ComplianceResult aggregates compliance checks for an application.
 type ComplianceResult struct {
@@ -66,8 +89,9 @@ func AuditReport(entries []query.AuditEntry) TableData {
 	return td
 }
 
-// ComplianceReport aggregates compliance posture for an application by querying
-// the ChoCluster for operator statuses and the application policy for gating rules.
+// ComplianceReport checks an application against its compliance profile. Every
+// check says in its evidence what was looked at; what could not be looked at is
+// CheckUnknown.
 func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alpha1.ChoApplication) (*ComplianceResult, error) {
 	result := &ComplianceResult{
 		AppName: app.Name,
@@ -77,86 +101,15 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 		result.Profile = "essential"
 	}
 
-	// Get cluster for operator statuses and kube-bench
 	cluster, clusterErr := q.GetCluster(ctx)
 
-	// --- Essential profile checks ---
+	result.Checks = append(result.Checks,
+		checkNonRoot(ctx, q.Client(), app),
+		checkDefaultDeny(ctx, q.Client(), app),
+		checkEncryptionAtRest(ctx, q.Client(), app),
+		checkCISBenchmark(cluster, clusterErr),
+	)
 
-	// CIS Controls / CC-1: Non-root enforcement (Gatekeeper)
-	gatekeeperStatus := "Unknown"
-	if clusterErr == nil && cluster.Status.OperatorStatus != nil {
-		if s, ok := cluster.Status.OperatorStatus["gatekeeper"]; ok {
-			gatekeeperStatus = s
-		}
-	}
-	check1 := ComplianceCheck{
-		Framework:   "CIS Controls",
-		ControlID:   "CC-1",
-		Description: "Non-root container enforcement via Gatekeeper constraints",
-		// Evidence states exactly what was verified: operator availability.
-		// "Deployed" (manifest applied, not observed available) does not pass.
-		Evidence: "Gatekeeper operator status: " + gatekeeperStatus + " (constraint templates not independently verified)",
-	}
-	if gatekeeperStatus == "Ready" {
-		check1.Status = "Pass"
-	} else {
-		check1.Status = "Fail"
-	}
-	result.Checks = append(result.Checks, check1)
-
-	// CIS Controls / CC-2: NetworkPolicy default-deny
-	isolatedDomains := 0
-	totalDomains := len(app.Spec.Domains)
-	for _, d := range app.Spec.Domains {
-		if d.Sensitivity == "confidential" || d.Sensitivity == "restricted" {
-			isolatedDomains++
-		}
-	}
-	check2 := ComplianceCheck{
-		Framework:   "CIS Controls",
-		ControlID:   "CC-2",
-		Description: "NetworkPolicy default-deny on all domain namespaces",
-		Status:      "Pass",
-		Evidence:    fmt.Sprintf("%d/%d domains with elevated sensitivity configured", isolatedDomains, totalDomains),
-	}
-	result.Checks = append(result.Checks, check2)
-
-	// CIS Controls / CC-3: Encrypted storage at rest
-	check3 := ComplianceCheck{
-		Framework:   "CIS Controls",
-		ControlID:   "CC-3",
-		Description: "Encryption at rest for persistent storage",
-		Status:      "Pass",
-		Evidence:    "Storage encryption enforced via cluster storage class policy",
-	}
-	if clusterErr != nil {
-		check3.Status = "Fail"
-		check3.Evidence = "Cannot verify: ChoCluster unavailable"
-	}
-	result.Checks = append(result.Checks, check3)
-
-	// CIS Controls / CC-4: CIS benchmark
-	if clusterErr == nil {
-		cisBenchmark := cluster.Status.CISBenchmark
-		check4 := ComplianceCheck{
-			Framework:   "CIS Controls",
-			ControlID:   "CC-4",
-			Description: "CIS Kubernetes Benchmark (kube-bench)",
-			Evidence:    "Result: " + cisBenchmark,
-		}
-		switch cisBenchmark {
-		case "":
-			check4.Status = "Fail"
-			check4.Evidence = "kube-bench has not run; schedule via ChoCluster.spec.operators"
-		case "Pass", "pass":
-			check4.Status = "Pass"
-		default:
-			check4.Status = "Fail"
-		}
-		result.Checks = append(result.Checks, check4)
-	}
-
-	// --- Standard profile checks ---
 	if result.Profile == "standard" || result.Profile == "regulated" {
 		// SOC 2 / CC-7.1: Vulnerability scanning gate
 		scanGate := app.Spec.Policy.Promotion.RequireSecurityScan
@@ -164,12 +117,12 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 			Framework:   "SOC 2",
 			ControlID:   "CC-7.1",
 			Description: "Vulnerability scan gate on promotion",
-			Evidence:    fmt.Sprintf("RequireSecurityScan=%v", scanGate),
+			Evidence:    fmt.Sprintf("Read from the application policy: requireSecurityScan=%v", scanGate),
 		}
 		if scanGate {
-			check5.Status = "Pass"
+			check5.Status = CheckPass
 		} else {
-			check5.Status = "Fail"
+			check5.Status = CheckFail
 		}
 		result.Checks = append(result.Checks, check5)
 
@@ -179,64 +132,357 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 			Framework:   "SOC 2",
 			ControlID:   "CC-6.1",
 			Description: "Audit log retention configured",
-			Evidence:    "Retention: " + auditRetention,
+			Evidence: fmt.Sprintf("Read from the application policy: auditRetention=%s; "+
+				"how long the log store really keeps events was not checked", auditRetention),
 		}
 		if auditRetention != "" {
-			check6.Status = "Pass"
+			check6.Status = CheckPass
 		} else {
-			check6.Status = "Fail"
+			check6.Status = CheckFail
 			check6.Evidence = "AuditRetention not set in application policy"
 		}
 		result.Checks = append(result.Checks, check6)
 	}
 
-	// --- Regulated profile checks ---
 	if result.Profile == "regulated" {
-		// ISO 27001 / A.12.4.1: Runtime security (Tetragon)
-		tetragonStatus := "Unknown"
-		if clusterErr == nil && cluster.Status.OperatorStatus != nil {
-			if s, ok := cluster.Status.OperatorStatus["tetragon"]; ok {
-				tetragonStatus = s
-			}
-		}
-		check7 := ComplianceCheck{
-			Framework:   "ISO 27001",
-			ControlID:   "A.12.4.1",
-			Description: "Runtime security monitoring via Tetragon",
-			// "Deployed" (manifest applied, availability unobserved) is not
-			// evidence that runtime monitoring is functioning.
-			Evidence: "Tetragon operator status: " + tetragonStatus + " (tracing policies not independently verified)",
-		}
-		if tetragonStatus == "Ready" {
-			check7.Status = "Pass"
-		} else {
-			check7.Status = "Fail"
-		}
-		result.Checks = append(result.Checks, check7)
-
-		// ISO 27001 / A.9.4.1: Time-limited access for restricted domains
-		restrictedDomains := 0
-		for _, d := range app.Spec.Domains {
-			if d.Sensitivity == "restricted" {
-				restrictedDomains++
-			}
-		}
-		check8 := ComplianceCheck{
-			Framework:   "ISO 27001",
-			ControlID:   "A.9.4.1",
-			Description: "Time-limited membership for restricted domains",
-			Evidence:    strconv.Itoa(restrictedDomains) + " restricted domain(s) require expiry-at on memberships",
-		}
-		if restrictedDomains > 0 {
-			check8.Status = "Pass"
-		} else {
-			check8.Status = "NotApplicable"
-			check8.Evidence = "No restricted domains in application"
-		}
-		result.Checks = append(result.Checks, check8)
+		result.Checks = append(result.Checks,
+			checkRuntimeMonitoring(cluster, clusterErr),
+			checkTimeLimitedAccess(ctx, q, app),
+		)
 	}
 
 	return result, nil
+}
+
+// findings collects what a check saw, one line per thing it looked at.
+type findings struct {
+	passed, failed, unknown []string
+}
+
+// apply sets the status and evidence of a check. One failure fails it, and one
+// thing that could not be checked is enough to keep it from passing.
+func (f *findings) apply(check *ComplianceCheck, looked string) {
+	switch {
+	case len(f.failed) > 0:
+		check.Status = CheckFail
+	case len(f.unknown) > 0:
+		check.Status = CheckUnknown
+	case len(f.passed) > 0:
+		check.Status = CheckPass
+	default:
+		check.Status = CheckNotApplicable
+	}
+	parts := []string{looked}
+	for _, group := range []struct {
+		label string
+		items []string
+	}{{"failed", f.failed}, {"could not check", f.unknown}, {"ok", f.passed}} {
+		if len(group.items) > 0 {
+			parts = append(parts, group.label+": "+strings.Join(group.items, "; "))
+		}
+	}
+	check.Evidence = strings.Join(parts, ". ")
+}
+
+func domainNamespace(app *choristerv1alpha1.ChoApplication, domain string) string {
+	return app.Name + "-" + domain
+}
+
+// checkNonRoot reads the Pod Security level Kubernetes enforces on each domain
+// namespace: "restricted" refuses pods that may run as root.
+func checkNonRoot(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
+	check := ComplianceCheck{
+		Framework:   "CIS Controls",
+		ControlID:   "CC-1",
+		Description: "Non-root containers enforced by Pod Security admission",
+	}
+	var f findings
+	for _, d := range app.Spec.Domains {
+		name := domainNamespace(app, d.Name)
+		ns := &corev1.Namespace{}
+		if err := c.Get(ctx, client.ObjectKey{Name: name}, ns); err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", name, err))
+			continue
+		}
+		switch level := ns.Labels["pod-security.kubernetes.io/enforce"]; level {
+		case "restricted":
+			f.passed = append(f.passed, name)
+		case "":
+			f.failed = append(f.failed, name+" (no enforced level)")
+		default:
+			f.failed = append(f.failed, fmt.Sprintf("%s (level %s)", name, level))
+		}
+	}
+	f.apply(&check, "Read the enforced Pod Security level of each domain namespace; "+
+		"pods created before it was set were not looked at")
+	return check
+}
+
+// checkDefaultDeny reads the NetworkPolicies in every domain namespace.
+func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
+	check := ComplianceCheck{
+		Framework:   "CIS Controls",
+		ControlID:   "CC-2",
+		Description: "NetworkPolicy default-deny on all domain namespaces",
+	}
+	var f findings
+	for _, d := range app.Spec.Domains {
+		name := domainNamespace(app, d.Name)
+		// An empty list also means "no such namespace", so look for that first.
+		if err := c.Get(ctx, client.ObjectKey{Name: name}, &corev1.Namespace{}); err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", name, err))
+			continue
+		}
+		policies := &networkingv1.NetworkPolicyList{}
+		if err := c.List(ctx, policies, client.InNamespace(name)); err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", name, err))
+			continue
+		}
+		networks := &choristerv1alpha1.ChoNetworkList{}
+		if err := c.List(ctx, networks, client.InNamespace(name)); err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", name, err))
+			continue
+		}
+		seen := judgePolicies(policies.Items, networks.Items)
+		if len(seen.broken) > 0 {
+			f.failed = append(f.failed, fmt.Sprintf("%s (%s)", name, strings.Join(seen.broken, ", ")))
+		}
+		if len(seen.unclear) > 0 {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (%s)", name, strings.Join(seen.unclear, ", ")))
+		}
+		if len(seen.declared) > 0 {
+			name += " (" + strings.Join(seen.declared, ", ") + ")"
+		}
+		if len(seen.broken) == 0 && len(seen.unclear) == 0 {
+			f.passed = append(f.passed, name)
+		}
+	}
+	f.apply(&check, "Read the NetworkPolicies of each domain namespace in this cluster. "+
+		"Rules for DNS only (port 53, outgoing) were not counted. Cilium policies were not read and no traffic was sent")
+	return check
+}
+
+// checkEncryptionAtRest follows every volume of the application to the
+// StorageClass it was made from.
+func checkEncryptionAtRest(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
+	check := ComplianceCheck{
+		Framework:   "CIS Controls",
+		ControlID:   "CC-3",
+		Description: "Encryption at rest for persistent storage",
+	}
+	var f findings
+	for _, d := range app.Spec.Domains {
+		ns := domainNamespace(app, d.Name)
+		// An empty list also means "no such namespace", so look for that first.
+		if err := c.Get(ctx, client.ObjectKey{Name: ns}, &corev1.Namespace{}); err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", ns, err))
+			continue
+		}
+		claims := &corev1.PersistentVolumeClaimList{}
+		if err := c.List(ctx, claims, client.InNamespace(ns)); err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("volumes in %s (%v)", ns, err))
+			continue
+		}
+		databases := &choristerv1alpha1.ChoDatabaseList{}
+		if err := c.List(ctx, databases, client.InNamespace(ns)); err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("databases in %s (%v)", ns, err))
+			continue
+		}
+		hasVolume := map[string]bool{}
+		for i := range claims.Items {
+			claim := &claims.Items[i]
+			hasVolume[claim.Labels["stackgres.io/cluster-name"]] = true
+			f.addVolume(ctx, c, claim)
+		}
+		for _, db := range databases.Items {
+			// The name the ChoDatabase controller gives its StackGres cluster.
+			if !hasVolume[db.Spec.Domain+"-"+db.Name] {
+				f.unknown = append(f.unknown, fmt.Sprintf("database %s/%s (no volume found)", ns, db.Name))
+			}
+		}
+	}
+	f.apply(&check, "Read the volume claims in each domain namespace, the volume bound to each and the StorageClass it was made from; "+
+		"object storage and the disks themselves were not looked at")
+	return check
+}
+
+// addVolume judges the volume a claim is bound to. A StorageClass only speaks
+// for the volumes its driver made from it: a volume made by hand can carry the
+// name of any class.
+func (f *findings) addVolume(ctx context.Context, c client.Client, claim *corev1.PersistentVolumeClaim) {
+	name := claim.Namespace + "/" + claim.Name
+	unknown := func(format string, args ...any) {
+		f.unknown = append(f.unknown, name+" ("+fmt.Sprintf(format, args...)+")")
+	}
+	if claim.Spec.VolumeName == "" {
+		unknown("not bound to a volume")
+		return
+	}
+	pv := &corev1.PersistentVolume{}
+	if err := c.Get(ctx, client.ObjectKey{Name: claim.Spec.VolumeName}, pv); err != nil {
+		unknown("%v", err)
+		return
+	}
+	if ref := pv.Spec.ClaimRef; ref == nil || ref.Namespace != claim.Namespace || ref.Name != claim.Name || ref.UID != claim.UID {
+		unknown("volume %s is not bound to this claim", pv.Name)
+		return
+	}
+	if pv.Spec.StorageClassName == "" {
+		unknown("volume %s has no StorageClass", pv.Name)
+		return
+	}
+	sc := &storagev1.StorageClass{}
+	if err := c.Get(ctx, client.ObjectKey{Name: pv.Spec.StorageClassName}, sc); err != nil {
+		unknown("%v", err)
+		return
+	}
+	if pv.Spec.CSI == nil || pv.Spec.CSI.Driver != sc.Provisioner || pv.Annotations[annotationProvisionedBy] != sc.Provisioner {
+		unknown("volume %s was not made by the driver of StorageClass %s", pv.Name, sc.Name)
+		return
+	}
+	// The parameters of a class can't be edited, only replaced with the class.
+	if sc.CreationTimestamp.After(pv.CreationTimestamp.Time) {
+		unknown("StorageClass %s is newer than volume %s", sc.Name, pv.Name)
+		return
+	}
+	switch validation.StorageClassEncryption(sc) {
+	case validation.EncryptionOn:
+		f.passed = append(f.passed, fmt.Sprintf("%s (StorageClass %s)", name, sc.Name))
+	case validation.EncryptionOff:
+		f.failed = append(f.failed, fmt.Sprintf("%s (StorageClass %s turns encryption off)", name, sc.Name))
+	default:
+		unknown("StorageClass %s doesn't say", sc.Name)
+	}
+}
+
+func checkCISBenchmark(cluster *choristerv1alpha1.ChoCluster, clusterErr error) ComplianceCheck {
+	check := ComplianceCheck{
+		Framework:   "CIS Controls",
+		ControlID:   "CC-4",
+		Description: "CIS Kubernetes Benchmark (kube-bench)",
+		Status:      CheckUnknown,
+	}
+	if clusterErr != nil {
+		check.Evidence = "Could not read the ChoCluster: " + clusterErr.Error()
+		return check
+	}
+	check.Evidence = fmt.Sprintf("Read ChoCluster status.cisBenchmark: %q", cluster.Status.CISBenchmark)
+	switch strings.ToLower(cluster.Status.CISBenchmark) {
+	case "pass":
+		check.Status = CheckPass
+	case "fail":
+		check.Status = CheckFail
+	default:
+		// The controller writes "scheduled": a plan, not a result.
+		check.Evidence += "; no benchmark result was collected"
+	}
+	return check
+}
+
+func checkRuntimeMonitoring(cluster *choristerv1alpha1.ChoCluster, clusterErr error) ComplianceCheck {
+	check := ComplianceCheck{
+		Framework:   "ISO 27001",
+		ControlID:   "A.12.4.1",
+		Description: "Runtime security monitoring via Tetragon",
+		Status:      CheckUnknown,
+	}
+	if clusterErr != nil {
+		check.Evidence = "Could not read the ChoCluster: " + clusterErr.Error()
+		return check
+	}
+	switch status := cluster.Status.OperatorStatus["tetragon"]; status {
+	case "":
+		check.Evidence = "Read ChoCluster status.operatorStatus: it says nothing about Tetragon"
+	case "Ready":
+		check.Evidence = "Read ChoCluster status.operatorStatus: Tetragon is running; " +
+			"whether its tracing policies are loaded was not checked"
+	default:
+		check.Status = CheckFail
+		check.Evidence = "Read ChoCluster status.operatorStatus: Tetragon is " + status + ", not Ready"
+	}
+	return check
+}
+
+// checkTimeLimitedAccess reads the memberships of every restricted domain.
+func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
+	check := ComplianceCheck{
+		Framework:   "ISO 27001",
+		ControlID:   "A.9.4.1",
+		Description: "Time-limited membership for restricted domains",
+	}
+	var f findings
+	for _, d := range app.Spec.Domains {
+		if d.Sensitivity != sensitivityRestricted {
+			continue
+		}
+		members, err := q.ListMemberships(ctx, query.MemberFilter{App: app.Name, Domain: d.Name, IncludeExpired: true})
+		if err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", d.Name, err))
+			continue
+		}
+		var open []string
+		var expired []query.MemberInfo
+		live := map[string]bool{}
+		for _, m := range members {
+			if m.ExpiresAt != nil && !m.ExpiresAt.After(time.Now()) {
+				expired = append(expired, m)
+				continue
+			}
+			live[m.Name] = true
+			if m.ExpiresAt == nil {
+				open = append(open, fmt.Sprintf("%s as %s", m.Identity, m.Role))
+			}
+		}
+		left, err := remainingAccess(ctx, q.Client(), domainNamespace(app, d.Name), expired, live)
+		if err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (access of expired memberships: %v)", d.Name, err))
+		}
+		if len(open) > 0 {
+			f.failed = append(f.failed, fmt.Sprintf("%s (no expiry: %s)", d.Name, strings.Join(open, ", ")))
+		}
+		if len(left) > 0 {
+			f.failed = append(f.failed, fmt.Sprintf("%s (expired but still has access: %s)", d.Name, strings.Join(left, ", ")))
+		}
+		if err == nil && len(open) == 0 && len(left) == 0 {
+			f.passed = append(f.passed, fmt.Sprintf("%s (memberships without expiry: 0 of %d, expired: %d)", d.Name, len(members), len(expired)))
+		}
+	}
+	f.apply(&check, "Read the memberships of each restricted domain and the RoleBindings of those that expired; "+
+		"access through groups or ClusterRoleBindings was not looked at")
+	if check.Status == CheckNotApplicable {
+		check.Evidence = "No restricted domains in application"
+	}
+	return check
+}
+
+// remainingAccess returns the RoleBindings that outlived the expired memberships:
+// those made for one of them, in any namespace, and those in the domain namespace
+// that name the person and don't belong to another membership that still counts.
+func remainingAccess(ctx context.Context, c client.Client, namespace string, expired []query.MemberInfo, live map[string]bool) ([]string, error) {
+	if len(expired) == 0 {
+		return nil, nil
+	}
+	bindings := &rbacv1.RoleBindingList{}
+	if err := c.List(ctx, bindings); err != nil {
+		return nil, err
+	}
+	var left []string
+	for i := range bindings.Items {
+		rb := &bindings.Items[i]
+		owner := rb.Labels["chorister.dev/membership"]
+		for _, m := range expired {
+			made := owner == m.Name && rb.Labels["chorister.dev/application"] == m.Application && rb.Labels["chorister.dev/domain"] == m.Domain
+			named := false
+			for _, s := range rb.Subjects {
+				named = named || rb.Namespace == namespace && !live[owner] && s.Kind == rbacv1.UserKind && s.Name == m.Identity
+			}
+			if made || named {
+				left = append(left, fmt.Sprintf("%s through RoleBinding %s/%s", m.Identity, rb.Namespace, rb.Name))
+				break
+			}
+		}
+	}
+	return left, nil
 }
 
 // ComplianceCheckTableReport produces a table from compliance check results.
@@ -260,33 +506,41 @@ func ComplianceCheckTableReport(result *ComplianceResult) TableData {
 
 // ComplianceStatusSummary produces a quick summary status from a ComplianceResult.
 func ComplianceStatusSummary(result *ComplianceResult) StatusSummary {
-	pass, fail, na := 0, 0, 0
+	pass, fail, unknown, na := 0, 0, 0, 0
 	worstFinding := ""
 	for _, c := range result.Checks {
 		switch c.Status {
-		case "Pass":
+		case CheckPass:
 			pass++
-		case "Fail":
+		case CheckFail:
 			fail++
 			if worstFinding == "" {
 				worstFinding = fmt.Sprintf("[%s/%s] %s", c.Framework, c.ControlID, c.Description)
 			}
-		case "NotApplicable":
+		case CheckNotApplicable:
 			na++
+		default:
+			unknown++
 		}
 	}
 
+	// Without failures but with open questions the answer is "Unverified":
+	// only checks that were made and passed count as compliant.
 	phase := "Compliant"
-	if fail > 0 {
+	switch {
+	case fail > 0:
 		phase = "NonCompliant"
+	case unknown > 0 || pass == 0:
+		phase = "Unverified"
 	}
 
 	details := map[string]string{
 		"Profile":        result.Profile,
 		"Pass":           strconv.Itoa(pass),
 		"Fail":           strconv.Itoa(fail),
+		"Unknown":        strconv.Itoa(unknown),
 		"Not Applicable": strconv.Itoa(na),
-		"Total Checks":   strconv.Itoa(pass + fail + na),
+		"Total Checks":   strconv.Itoa(len(result.Checks)),
 	}
 	if worstFinding != "" {
 		details["Worst Finding"] = worstFinding
@@ -324,7 +578,7 @@ func MembershipAuditReport(ctx context.Context, q *query.Querier, appName string
 	}
 	restrictedDomains := map[string]bool{}
 	for _, d := range app.Spec.Domains {
-		if d.Sensitivity == "restricted" {
+		if d.Sensitivity == sensitivityRestricted {
 			restrictedDomains[d.Name] = true
 		}
 	}

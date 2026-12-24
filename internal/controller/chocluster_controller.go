@@ -42,6 +42,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/multicluster"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 const (
@@ -723,18 +724,7 @@ func (r *ChoClusterReconciler) validateStorageClass(ctx context.Context, cluster
 }
 
 func isEncryptedStorageClass(sc storagev1.StorageClass) bool {
-	if v, ok := sc.Annotations["storageclass.kubernetes.io/is-encrypted"]; ok && v == "true" {
-		return true
-	}
-	if sc.Parameters != nil {
-		if _, ok := sc.Parameters["encrypted"]; ok {
-			return true
-		}
-		if _, ok := sc.Parameters["csi.storage.k8s.io/node-stage-secret-name"]; ok {
-			return true
-		}
-	}
-	return false
+	return validation.StorageClassEncryption(&sc) == validation.EncryptionOn
 }
 
 // ---------------------------------------------------------------------------

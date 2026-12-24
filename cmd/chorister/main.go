@@ -2348,7 +2348,12 @@ func newAdminComplianceReportCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "report",
 		Short: "Full compliance report for an application",
-		Long:  `Aggregates Gatekeeper constraints, kube-bench results, Tetragon status, TLS enforcement, and encryption-at-rest validation into a per-control report mapped to compliance frameworks.`,
+		Long: `Checks the cluster control by control: Pod Security level and default-deny
+policies of every domain namespace, encryption of the volumes in use, kube-bench
+result, Tetragon status and expiry of memberships.
+
+The evidence says what was looked at. What could not be checked is Unknown,
+never Pass.`,
 		Example: `  chorister admin compliance report --app myproduct
   chorister admin compliance report --app myproduct --output json`,
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -18,8 +18,19 @@ package report
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/query"
@@ -31,6 +42,7 @@ import (
 func testReportScheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	_ = choristerv1alpha1.AddToScheme(s)
+	_ = clientgoscheme.AddToScheme(s)
 	return s
 }
 
@@ -62,7 +74,7 @@ func TestComplianceReport_Essential(t *testing.T) {
 			OperatorStatus: map[string]string{"gatekeeper": "Ready"},
 		},
 	}
-	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app, cluster).Build()
+	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app, cluster, testNamespace("restricted")).Build()
 	q := query.NewQuerier(fc)
 
 	result, err := ComplianceReport(context.Background(), q, app)
@@ -76,13 +88,14 @@ func TestComplianceReport_Essential(t *testing.T) {
 		t.Fatal("expected at least one compliance check")
 	}
 
-	// CC-1 should pass (gatekeeper installed)
+	// CC-1 passes because the namespace enforces it, not because Gatekeeper
+	// runs: chorister gives Gatekeeper no constraints to enforce.
 	foundCC1 := false
 	for _, c := range result.Checks {
 		if c.ControlID == "CC-1" {
 			foundCC1 = true
 			if c.Status != "Pass" {
-				t.Errorf("CC-1 should Pass when gatekeeper=Ready, got %q", c.Status)
+				t.Errorf("CC-1 should Pass when the namespace enforces restricted, got %q", c.Status)
 			}
 		}
 	}
@@ -238,5 +251,313 @@ func TestMembershipAuditReport_Flags(t *testing.T) {
 	}
 	if !identities["bob@co.com"] {
 		t.Error("bob should be flagged (expired)")
+	}
+}
+
+func testNamespace(podSecurity string) *corev1.Namespace {
+	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name:   "myproduct-payments",
+		Labels: map[string]string{"pod-security.kubernetes.io/enforce": podSecurity},
+	}}
+}
+
+func testPolicy(name string, spec networkingv1.NetworkPolicySpec) *networkingv1.NetworkPolicy {
+	return &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "myproduct-payments"}, Spec: spec,
+	}
+}
+
+// TestComplianceReport_LooksAtTheCluster gives each check a cluster where the
+// control holds, one where it doesn't, and one where nobody can tell.
+func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
+	ns := testNamespace("restricted")
+	both := []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}
+	deny := testPolicy("default-deny", networkingv1.NetworkPolicySpec{PolicyTypes: both})
+	gp3 := "gp3"
+	made := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
+	claim := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: ns.Name, UID: "1"},
+		Spec:       corev1.PersistentVolumeClaimSpec{StorageClassName: &gp3, VolumeName: "pv1"},
+	}
+	unbound := claim.DeepCopy()
+	unbound.Spec.VolumeName = ""
+	// volume is what the driver of gp3 makes for the claim, with changes.
+	volume := func(changes ...func(*corev1.PersistentVolume)) *corev1.PersistentVolume {
+		pv := &corev1.PersistentVolume{
+			ObjectMeta: metav1.ObjectMeta{Name: "pv1", CreationTimestamp: made,
+				Annotations: map[string]string{"pv.kubernetes.io/provisioned-by": "ebs.csi.aws.com"}},
+			Spec: corev1.PersistentVolumeSpec{
+				StorageClassName: gp3,
+				ClaimRef:         &corev1.ObjectReference{Namespace: ns.Name, Name: "data", UID: "1"},
+				PersistentVolumeSource: corev1.PersistentVolumeSource{
+					CSI: &corev1.CSIPersistentVolumeSource{Driver: "ebs.csi.aws.com", VolumeHandle: "vol-1"},
+				},
+			},
+		}
+		for _, change := range changes {
+			change(pv)
+		}
+		return pv
+	}
+	class := func(params map[string]string) *storagev1.StorageClass {
+		return &storagev1.StorageClass{
+			ObjectMeta:  metav1.ObjectMeta{Name: gp3, CreationTimestamp: metav1.NewTime(made.Add(-time.Hour))},
+			Provisioner: "ebs.csi.aws.com", Parameters: params,
+		}
+	}
+	encrypted := class(map[string]string{"encrypted": "true"})
+	replaced := encrypted.DeepCopy()
+	replaced.CreationTimestamp = metav1.NewTime(made.Add(time.Minute))
+	member := func(expires *metav1.Time) *choristerv1alpha1.ChoDomainMembership {
+		return &choristerv1alpha1.ChoDomainMembership{
+			ObjectMeta: metav1.ObjectMeta{Name: "m1", Namespace: query.ControlPlaneNamespace},
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{
+				Application: "myproduct", Domain: "payments", Identity: "alice@co.com", Role: "viewer", ExpiresAt: expires,
+			},
+		}
+	}
+	nextYear := metav1.NewTime(time.Now().AddDate(1, 0, 0))
+	lastYear, anHourAgo := metav1.NewTime(time.Now().AddDate(-1, 0, 0)), metav1.NewTime(time.Now().Add(-time.Hour))
+	renewed := member(&nextYear)
+	renewed.Name = "m2"
+	binding := func(name, namespace, user, membership string) *rbacv1.RoleBinding {
+		rb := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, Name: user}},
+		}
+		if membership != "" {
+			rb.Labels = map[string]string{"chorister.dev/membership": membership,
+				"chorister.dev/application": "myproduct", "chorister.dev/domain": "payments"}
+		}
+		return rb
+	}
+	clusterWith := func(bench, tetragon string) *choristerv1alpha1.ChoCluster {
+		return &choristerv1alpha1.ChoCluster{
+			ObjectMeta: metav1.ObjectMeta{Name: "main"},
+			Status: choristerv1alpha1.ChoClusterStatus{
+				CISBenchmark: bench, OperatorStatus: map[string]string{"tetragon": tetragon},
+			},
+		}
+	}
+
+	tests := []struct {
+		name     string
+		control  string
+		objects  []client.Object
+		status   string
+		evidence string
+	}{
+		{"non-root not enforced", "CC-1", []client.Object{testNamespace("baseline")}, CheckFail, "level baseline"},
+		{"non-root without namespace", "CC-1", nil, CheckUnknown, "not found"},
+		{"default-deny", "CC-2", []client.Object{ns, deny}, CheckPass, "ok: myproduct-payments"},
+		{"no policies", "CC-2", []client.Object{ns}, CheckFail, "no policy denies ingress for all pods"},
+		{"deny on some pods", "CC-2", []client.Object{ns, testPolicy("some", networkingv1.NetworkPolicySpec{
+			PolicyTypes: both, PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}},
+		})}, CheckFail, "no policy denies egress for all pods"},
+		{"deny undone", "CC-2", []client.Object{ns, deny, testPolicy("open", networkingv1.NetworkPolicySpec{
+			PolicyTypes: both[:1], Ingress: []networkingv1.NetworkPolicyIngressRule{{}},
+		})}, CheckFail, "policy open allows all ingress"},
+		{"deny undone to the internet", "CC-2", []client.Object{ns, deny, testPolicy("out", networkingv1.NetworkPolicySpec{
+			PolicyTypes: both[1:], Egress: []networkingv1.NetworkPolicyEgressRule{{
+				To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0"}}},
+			}},
+		})}, CheckFail, "policy out allows egress with 1 address range(s), the widest 0.0.0.0/0"},
+		{"no namespace", "CC-2", nil, CheckUnknown, "not found"},
+		{"encrypted volume", "CC-3", []client.Object{ns, claim, volume(), encrypted}, CheckPass, "myproduct-payments/data"},
+		{"encryption off", "CC-3", []client.Object{ns, claim, volume(), class(map[string]string{"encrypted": "false"})}, CheckFail, "turns encryption off"},
+		{"class doesn't say", "CC-3", []client.Object{ns, claim, volume(), class(nil)}, CheckUnknown, "doesn't say"},
+		{"mount secret proves nothing", "CC-3", []client.Object{ns, claim, volume(), class(map[string]string{
+			"csi.storage.k8s.io/node-stage-secret-name": "ceph",
+		})}, CheckUnknown, "doesn't say"},
+		{"claim not bound", "CC-3", []client.Object{ns, unbound, encrypted}, CheckUnknown, "not bound"},
+		{"volume gone", "CC-3", []client.Object{ns, claim, encrypted}, CheckUnknown, "not found"},
+		{"volume of another claim", "CC-3", []client.Object{ns, claim, encrypted, volume(func(pv *corev1.PersistentVolume) {
+			pv.Spec.ClaimRef.UID = "2"
+		})}, CheckUnknown, "not bound to this claim"},
+		{"volume without class", "CC-3", []client.Object{ns, claim, encrypted, volume(func(pv *corev1.PersistentVolume) {
+			pv.Spec.StorageClassName = ""
+		})}, CheckUnknown, "no StorageClass"},
+		{"directory on a node under an encrypted class", "CC-3", []client.Object{ns, claim, encrypted, volume(func(pv *corev1.PersistentVolume) {
+			pv.Spec.CSI, pv.Spec.HostPath = nil, &corev1.HostPathVolumeSource{Path: "/data"}
+		})}, CheckUnknown, "not made by the driver"},
+		{"disk registered by hand", "CC-3", []client.Object{ns, claim, encrypted, volume(func(pv *corev1.PersistentVolume) {
+			pv.Annotations = nil
+		})}, CheckUnknown, "not made by the driver"},
+		{"class replaced after the volume was made", "CC-3", []client.Object{ns, claim, volume(), replaced}, CheckUnknown, "newer than volume"},
+		{"database without volume", "CC-3", []client.Object{ns, &choristerv1alpha1.ChoDatabase{
+			ObjectMeta: metav1.ObjectMeta{Name: "ledger", Namespace: ns.Name},
+			Spec:       choristerv1alpha1.ChoDatabaseSpec{Domain: "payments"},
+		}}, CheckUnknown, "ledger (no volume found)"},
+		{"no storage", "CC-3", []client.Object{ns}, CheckNotApplicable, ""},
+		{"storage without namespace", "CC-3", nil, CheckUnknown, "not found"},
+		{"benchmark only scheduled", "CC-4", []client.Object{clusterWith("kube-bench scheduled weekly", "")}, CheckUnknown, "no benchmark result"},
+		{"no cluster", "CC-4", nil, CheckUnknown, "no cluster resource found"},
+		{"tetragon runs", "A.12.4.1", []client.Object{clusterWith("", "Ready")}, CheckUnknown, "not checked"},
+		{"tetragon not available", "A.12.4.1", []client.Object{clusterWith("", "Deployed")}, CheckFail, "Deployed"},
+		{"membership expires", "A.9.4.1", []client.Object{member(&nextYear)}, CheckPass, "0 of 1"},
+		{"access ended with the membership", "A.9.4.1", []client.Object{member(&lastYear), binding("other", "myproduct-payments", "bob@co.com", "m2")}, CheckPass, "expired: 1"},
+		{"expired an hour ago", "A.9.4.1", []client.Object{member(&anHourAgo), binding("membership-m1-prod", "myproduct-payments", "alice@co.com", "m1")},
+			CheckFail, "alice@co.com through RoleBinding myproduct-payments/membership-m1-prod"},
+		{"expired with access to a sandbox", "A.9.4.1", []client.Object{member(&lastYear), binding("membership-m1", "sandbox", "alice@co.com", "m1")}, CheckFail, "sandbox/membership-m1"},
+		{"expired with access given by hand", "A.9.4.1", []client.Object{member(&lastYear), binding("mine", "myproduct-payments", "alice@co.com", "")}, CheckFail, "myproduct-payments/mine"},
+		{"expired and renewed", "A.9.4.1", []client.Object{member(&lastYear), renewed, binding("membership-m2-prod", "myproduct-payments", "alice@co.com", "m2")}, CheckPass, "0 of 2"},
+		{"membership never expires", "A.9.4.1", []client.Object{member(nil)}, CheckFail, "alice@co.com as viewer"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(tt.objects...).Build()
+			got := complianceCheck(t, fc, tt.control)
+			if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
+				t.Errorf("got %s %q, want %s with %q", got.Status, got.Evidence, tt.status, tt.evidence)
+			}
+		})
+	}
+}
+
+// TestComplianceReport_DefaultDenyExceptions adds one policy to a namespace that
+// denies by default. Who may get in has to be said, whichever way it is written.
+func TestComplianceReport_DefaultDenyExceptions(t *testing.T) {
+	const in, out = networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress
+	tcp, udp := corev1.ProtocolTCP, corev1.ProtocolUDP
+	port := func(protocol *corev1.Protocol, first int32, last ...int32) networkingv1.NetworkPolicyPort {
+		number := intstr.FromInt32(first)
+		p := networkingv1.NetworkPolicyPort{Protocol: protocol, Port: &number}
+		if len(last) > 0 {
+			p.EndPort = &last[0]
+		}
+		return p
+	}
+	dns := []networkingv1.NetworkPolicyPort{port(&udp, 53), port(&tcp, 53)}
+	web := []networkingv1.NetworkPolicyPort{port(&tcp, 8080)}
+	cidrs := func(list ...string) (peers []networkingv1.NetworkPolicyPeer) {
+		for _, cidr := range list {
+			peers = append(peers, networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: cidr}})
+		}
+		return peers
+	}
+	from := func(namespaces, pods *metav1.LabelSelector) []networkingv1.NetworkPolicyPeer {
+		return []networkingv1.NetworkPolicyPeer{{NamespaceSelector: namespaces, PodSelector: pods}}
+	}
+	where := func(key string, op metav1.LabelSelectorOperator, values ...string) *metav1.LabelSelector {
+		return &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{Key: key, Operator: op, Values: values}}}
+	}
+	all, api := &metav1.LabelSelector{}, where("app", metav1.LabelSelectorOpIn, "api")
+	named := &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: "myproduct-auth"}}
+	allBut := cidrs("0.0.0.0/0")
+	allBut[0].IPBlock.Except = []string{"10.0.0.1/32"}
+	network := func(name, from string, number int, ready bool) *choristerv1alpha1.ChoNetwork {
+		return &choristerv1alpha1.ChoNetwork{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "myproduct-payments"},
+			Spec:       choristerv1alpha1.ChoNetworkSpec{Ingress: &choristerv1alpha1.NetworkIngressSpec{From: from, Port: number}},
+			Status:     choristerv1alpha1.ChoNetworkStatus{Ready: ready},
+		}
+	}
+
+	for _, tt := range []struct {
+		name      string
+		direction networkingv1.PolicyType
+		peers     []networkingv1.NetworkPolicyPeer
+		ports     []networkingv1.NetworkPolicyPort
+		network   *choristerv1alpha1.ChoNetwork
+		status    string
+		evidence  string
+	}{
+		{"all TCP and UDP ports", in, nil, []networkingv1.NetworkPolicyPort{{Protocol: &tcp}, {Protocol: &udp}}, nil, CheckFail, "policy web-ingress allows ingress with anybody"},
+		{"ports 1 to 65535", in, nil, []networkingv1.NetworkPolicyPort{port(&tcp, 1, 65535)}, nil, CheckFail, "with anybody"},
+		{"one port", in, nil, web, nil, CheckFail, "with anybody"},
+		{"one port out", out, nil, web, nil, CheckFail, "allows egress with anybody"},
+		{"every namespace", in, from(all, nil), nil, nil, CheckFail, "allows all ingress"},
+		{"every namespace that has a name", in, from(where(corev1.LabelMetadataName, metav1.LabelSelectorOpExists), nil), nil, nil, CheckFail, "allows all ingress"},
+		{"every namespace but one", in, from(where(corev1.LabelMetadataName, metav1.LabelSelectorOpNotIn, "x"), nil), nil, nil, CheckFail, "allows all ingress"},
+		{"every pod without a label", in, from(all, where("x", metav1.LabelSelectorOpDoesNotExist)), nil, nil, CheckFail, "allows all ingress"},
+		{"labelled pods of every namespace", in, from(all, api), web, nil, CheckUnknown, "pods of any namespace"},
+		{"namespaces by label", in, from(where("team", metav1.LabelSelectorOpExists), nil), web, nil, CheckUnknown, "namespaces chosen by labels"},
+		{"selector that can't be read", in, from(where("team", "Like", "a"), nil), web, nil, CheckUnknown, "can't be told"},
+		{"empty peer", in, from(nil, nil), web, nil, CheckUnknown, "doesn't describe"},
+		{"two halves of the internet", in, cidrs("0.0.0.0/1", "128.0.0.0/1"), nil, nil, CheckFail, "2 address range(s), the widest 0.0.0.0/1"},
+		{"all addresses but one", out, allBut, web, nil, CheckFail, "0.0.0.0/0"},
+		{"all of IPv6", out, cidrs("2000::/3"), web, nil, CheckFail, "2000::/3"},
+		{"two /8 networks", in, cidrs("10.0.0.0/8", "11.0.0.0/8"), web, nil, CheckFail, "2 address range(s)"},
+		{"range that may hold every pod", in, cidrs("10.0.0.0/8", "10.1.0.0/16"), web, nil, CheckUnknown, "1 address range(s), the widest 10.0.0.0/8"},
+		{"range that can't be read", in, cidrs("everywhere"), web, nil, CheckUnknown, "can't be read"},
+		{"DNS in", in, nil, dns, nil, CheckFail, "with anybody"},
+		{"DNS and more", out, nil, append([]networkingv1.NetworkPolicyPort{port(&tcp, 443)}, dns...), nil, CheckFail, "with anybody"},
+		{"DNS and up", out, nil, []networkingv1.NetworkPolicyPort{port(&udp, 53, 65535)}, nil, CheckFail, "with anybody"},
+
+		{"one address", out, cidrs("203.0.113.7/32"), web, nil, CheckPass, ""},
+		// What chorister writes itself.
+		{"DNS", out, nil, dns, nil, CheckPass, "Rules for DNS only"},
+		{"same namespace", in, from(nil, all), nil, nil, CheckPass, ""},
+		{"declared path out", out, from(named, api), web, nil, CheckPass, ""},
+		{"declared path in", in, from(named, nil), web, nil, CheckPass, ""},
+		{"declared internet ingress", in, nil, web, network("web", "internet", 8080, true), CheckPass, "open to the internet on TCP port 8080, declared by ChoNetwork web"},
+		{"declared on another port", in, nil, web, network("web", "internet", 443, true), CheckFail, "with anybody"},
+		{"declared for somebody else", in, nil, web, network("web", "billing", 8080, true), CheckFail, "with anybody"},
+		{"declared under another name", in, nil, web, network("shop", "internet", 8080, true), CheckFail, "with anybody"},
+		{"declared but refused by chorister", in, nil, web, network("web", "internet", 8080, false), CheckFail, "with anybody"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{tt.direction}}
+			if tt.direction == in {
+				spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{From: tt.peers, Ports: tt.ports}}
+			} else {
+				spec.Egress = []networkingv1.NetworkPolicyEgressRule{{To: tt.peers, Ports: tt.ports}}
+			}
+			objects := []client.Object{
+				testNamespace("restricted"), testPolicy("web-ingress", spec),
+				testPolicy("default-deny", networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{in, out}}),
+			}
+			if tt.network != nil {
+				objects = append(objects, tt.network)
+			}
+			fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(objects...).Build()
+			got := complianceCheck(t, fc, "CC-2")
+			if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
+				t.Errorf("got %s %q, want %s with %q", got.Status, got.Evidence, tt.status, tt.evidence)
+			}
+		})
+	}
+}
+
+// TestComplianceReport_ErrorIsUnknown verifies that a check that couldn't read
+// the cluster says so, with the error, for every check that reads it.
+func TestComplianceReport_ErrorIsUnknown(t *testing.T) {
+	denied := fmt.Errorf("access denied")
+	fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return denied
+		},
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return denied
+		},
+	}).Build()
+	for _, control := range []string{"CC-1", "CC-2", "CC-3", "CC-4", "A.12.4.1", "A.9.4.1"} {
+		got := complianceCheck(t, fc, control)
+		if got.Status != CheckUnknown || !strings.Contains(got.Evidence, "access denied") {
+			t.Errorf("%s: got %s %q, want Unknown with the error", control, got.Status, got.Evidence)
+		}
+	}
+}
+
+func complianceCheck(t *testing.T, c client.Client, control string) ComplianceCheck {
+	t.Helper()
+	app := testReportApp("myproduct", "regulated", []choristerv1alpha1.DomainSpec{{Name: "payments", Sensitivity: "restricted"}})
+	result, err := ComplianceReport(context.Background(), query.NewQuerier(c), app)
+	if err != nil {
+		t.Fatalf("ComplianceReport error: %v", err)
+	}
+	for _, check := range result.Checks {
+		if check.ControlID == control {
+			return check
+		}
+	}
+	t.Fatalf("no check %s in the report", control)
+	return ComplianceCheck{}
+}
+
+func TestComplianceStatusSummary_UnknownIsNotCompliant(t *testing.T) {
+	ss := ComplianceStatusSummary(&ComplianceResult{Checks: []ComplianceCheck{{Status: CheckPass}, {Status: CheckUnknown}}})
+	if ss.Phase != "Unverified" || ss.Details["Pass"] != "1" || ss.Details["Unknown"] != "1" || ss.Details["Total Checks"] != "2" {
+		t.Errorf("got phase %q, details %v", ss.Phase, ss.Details)
 	}
 }

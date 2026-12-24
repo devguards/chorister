@@ -33,8 +33,6 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 
 ## 2. Evidence that is true
 
-- [ ] **The compliance report passes controls nobody checked.** "Default-deny on all namespaces" and
-      "encryption at rest" are hard-coded to Pass. Check the cluster; say "Unknown" when that isn't possible.
 - [ ] **Decisions leave no audit event.** Promotions, approvals, rejections, membership changes, expiry,
       isolation, policy changes and deletions are not recorded, although the CLI help says they are.
 - [ ] **Audit events are thrown away without a word.** If Loki isn't found at startup, the controller uses a
