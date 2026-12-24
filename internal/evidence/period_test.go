@@ -1,0 +1,237 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package evidence
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/access"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/report"
+)
+
+// periodLog is a log that was read for a period, with what the bundle has from before it.
+func periodLog(from, to time.Time, all []audit.Event) *audit.Excerpt {
+	log := events(from.Add(-240*time.Hour), all...)
+	log.From, log.Read = from, to
+	first := slices.IndexFunc(log.Lines, func(line audit.Line) bool { return !line.Time.Before(from) })
+	if first < 0 {
+		first = len(log.Lines)
+	}
+	log.Earlier, log.Lines = log.Lines[:first:first], log.Lines[first:]
+	log.Earlier = stillOpen(log, shop)
+	return log
+}
+
+// linesAbout are the lines of part 1 with a text in them.
+func linesAbout(title string, found []finding) (lines []string) {
+	for i := range found {
+		if line := found[i].markdown(); strings.Contains(line, title) && !strings.Contains(line, "udit log") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// Part 1 has what is wrong when the bundle is collected, however long ago it began, and
+// what was wrong at any time in the period. That holds for every kind of finding.
+func TestFindingsOverThePeriod(t *testing.T) {
+	const (
+		policy  = "NetworkPolicy shop-web/emergency"
+		binding = "RoleBinding shop-web/evil"
+		compute = "ChoCompute shop-web/api"
+		cause   = "policy-audit-mode is on"
+		unclear = "Not checked: a node"
+	)
+	var (
+		start     = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+		collected = start.Add(24 * time.Hour)
+	)
+	foreign := func(key string) func(*content) {
+		return func(c *content) { c.declared.Application.Status.Rules.Foreign = map[string]string{key: "x"} }
+	}
+	type kind struct {
+		name, title string
+		found, gone audit.Event
+		// holds puts it into the cluster as it is when the bundle is collected.
+		holds func(*content)
+		// doubt says that it is among what couldn't be checked.
+		doubt bool
+	}
+	event := func(action string, details ...string) audit.Event {
+		e := audit.Event{Action: action, Application: shop, Resource: "ChoApplication/shop", Details: map[string]string{}}
+		for i := 0; i < len(details); i += 2 {
+			e.Details[details[i]] = details[i+1]
+		}
+		return e
+	}
+	differs := func(action string, verdict access.Verdict, cause string) audit.Event {
+		return event(action, "difference", string(verdict), "cause", cause, "paths", "a -> b, everything")
+	}
+	kinds := []kind{
+		{name: "policy", title: "Somebody added a network policy past chorister**: " + policy,
+			found: event("ForeignNetworkPolicyFound", "policy", policy), gone: event("ForeignNetworkPolicyGone", "policy", policy),
+			holds: func(c *content) {
+				foreign("NetworkPolicy/shop-web/emergency")(c)
+				p := unstructured.Unstructured{}
+				p.SetKind("NetworkPolicy")
+				p.SetNamespace("shop-web")
+				p.SetName("emergency")
+				c.policies = append(c.policies, p)
+			}},
+		{name: "rights", title: "Rights that no membership gives**: " + binding,
+			found: event("ForeignRoleBindingFound", "binding", binding), gone: event("ForeignRoleBindingGone", "binding", binding),
+			holds: foreign("RoleBinding/shop-web/evil")},
+		{name: "component", title: "Something in production that no promotion put there like this**: " + compute,
+			found: event("UnpromotedComponentFound", "component", compute), gone: event("UnpromotedComponentGone", "component", compute),
+			holds: foreign("ChoCompute/shop-web/api")},
+		{name: "admission rules", title: "The rules that let only chorister change the network, access and production",
+			found: audit.Event{Action: "AdmissionRulesMissing", Resource: "ChoCluster/cluster", Details: map[string]string{"problems": "ValidatingAdmissionPolicy chorister-rights is missing"}},
+			gone:  audit.Event{Action: "AdmissionRulesRestored", Resource: "ChoCluster/cluster", Details: map[string]string{"previous.problems": "ValidatingAdmissionPolicy chorister-rights is missing"}},
+			holds: func(c *content) { c.compliance.Checks[0].Status = report.CheckFail }},
+		{name: "open path", title: notDeclaredTitle,
+			found: differs("AccessDifferenceFound", access.NotDeclared, cause), gone: differs("AccessDifferenceGone", access.NotDeclared, cause),
+			holds: func(c *content) {
+				c.access.Rows = []access.Row{{From: "a", To: "b", Ports: "everything", Verdict: access.NotDeclared, Why: cause}}
+			}},
+		{name: "unclear path", title: "", doubt: true,
+			found: differs("AccessDifferenceFound", access.Unknown, unclear), gone: differs("AccessDifferenceGone", access.Unknown, unclear),
+			holds: func(c *content) { c.access.Unchecked = []string{"a node"} }},
+	}
+	type moment string
+	const (
+		before   moment = "before the period"
+		forgot   moment = "before the period, and the log doesn't know when"
+		within   moment = "in the period"
+		justNow  moment = "just now, without an event"
+		notEnded moment = "not"
+	)
+	for _, k := range kinds {
+		for _, c := range []struct {
+			began, ended moment
+			holds        bool
+			want         string // what the line begins or ends with
+		}{
+			{before, before, false, ""},
+			{before, within, false, "From 2026-01-01 12:00:00 to 2026-01-02 02:00:00: "},
+			{before, justNow, false, "From 2026-01-01 12:00:00 to 2026-01-03 00:00:00: "},
+			{before, notEnded, true, "Since 2026-01-01 12:00:00"},
+			{forgot, within, false, "Until 2026-01-02 02:00:00: "},
+			{forgot, notEnded, true, ""},
+			{within, within, false, "From 2026-01-02 01:00:00 to 02:00:00: "},
+			{within, justNow, false, "From 2026-01-02 01:00:00 to 2026-01-03 00:00:00: "},
+			{within, notEnded, true, "Since 2026-01-02 01:00:00"},
+		} {
+			t.Run(fmt.Sprintf("%s, began %s, ended %s", k.name, c.began, c.ended), func(t *testing.T) {
+				var all []audit.Event
+				add := func(e audit.Event, at time.Time) {
+					e.Timestamp = at
+					all = append(all, e)
+				}
+				switch c.began {
+				case before:
+					add(k.found, start.Add(-12*time.Hour))
+				case within:
+					add(k.found, start.Add(time.Hour))
+				}
+				switch c.ended {
+				case before:
+					add(k.gone, start.Add(-11*time.Hour))
+				case within:
+					add(k.gone, start.Add(2*time.Hour))
+				}
+				log := periodLog(start, collected, all)
+				state := &content{access: &access.Matrix{}, policies: []unstructured.Unstructured{}, log: log,
+					compliance: &report.ComplianceResult{Checks: []report.ComplianceCheck{{ControlID: "admission-rules-installed", Status: report.CheckPass}}},
+					declared:   &declared{Application: choristerv1alpha1.ChoApplication{Status: choristerv1alpha1.ChoApplicationStatus{Rules: &choristerv1alpha1.NetworkRules{}, Access: &choristerv1alpha1.AccessStatus{CheckedAt: metav1.Time{Time: collected}}}}}}
+				if c.ended == notEnded {
+					k.holds(state)
+				}
+				s := newSummary(&Manifest{Application: shop, CollectedAt: collected, Period: Period{From: start, To: collected}}, state)
+
+				holds, ended := s.f.holds, s.f.ended
+				if k.doubt {
+					holds = slices.DeleteFunc(slices.Clone(s.f.unknown), func(f finding) bool { return !f.until.IsZero() })
+					ended = slices.DeleteFunc(slices.Clone(s.f.unknown), func(f finding) bool { return f.until.IsZero() })
+				}
+				got, other := linesAbout(k.title, ended), linesAbout(k.title, holds)
+				if c.holds {
+					got, other = other, got
+				}
+				if c.began == before && c.ended == before {
+					if len(got)+len(other) > 0 {
+						t.Errorf("it isn't about the period, but there is %q %q", got, other)
+					}
+					return
+				}
+				if k.name == "admission rules" && c.holds && c.began == forgot {
+					if !slices.ContainsFunc(s.f.holds, func(f finding) bool { return strings.HasPrefix(f.title, "Check failed") }) {
+						t.Error("the check that failed isn't there")
+					}
+					return
+				}
+				if k.doubt && c.holds && c.want != "" {
+					c.want = "" // It is a line of the comparison, which has no time.
+				}
+				if len(got) != 1 || len(other) != 0 || !strings.Contains(got[0], c.want) {
+					t.Errorf("want one line with %q, got %q and %q", c.want, got, other)
+				}
+				if c.ended == justNow && len(got) == 1 && !strings.Contains(got[0], "no event says when") {
+					t.Errorf("it doesn't say how it knows: %q", got[0])
+				}
+			})
+		}
+	}
+}
+
+// What only the controller can notice is not "nothing" when it couldn't look.
+func TestFindingsWithoutTheController(t *testing.T) {
+	collected := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	checked := func(ago time.Duration) *choristerv1alpha1.AccessStatus {
+		return &choristerv1alpha1.AccessStatus{CheckedAt: metav1.Time{Time: collected.Add(-ago)}}
+	}
+	rules := &choristerv1alpha1.NetworkRules{}
+	for name, c := range map[string]struct {
+		status choristerv1alpha1.ChoApplicationStatus
+		want   string
+	}{
+		"it runs":           {choristerv1alpha1.ChoApplicationStatus{Rules: rules, Access: checked(time.Hour)}, ""},
+		"it doesn't run":    {choristerv1alpha1.ChoApplicationStatus{Rules: rules, Access: checked(3 * time.Hour)}, "its last sign of life is from 2026-01-01 21:00:00"},
+		"it hasn't started": {choristerv1alpha1.ChoApplicationStatus{}, "it has not compared anything yet"},
+		"it couldn't look": {choristerv1alpha1.ChoApplicationStatus{Rules: rules, Access: checked(0),
+			Conditions: []metav1.Condition{{Type: "RightsFromMemberships", Status: metav1.ConditionUnknown, Message: "no answer"}}}, "no answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSummary(&Manifest{CollectedAt: collected}, &content{declared: &declared{Application: choristerv1alpha1.ChoApplication{Status: c.status}}})
+			got := ""
+			for _, f := range s.f.unknown {
+				got += f.markdown()
+			}
+			if (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}

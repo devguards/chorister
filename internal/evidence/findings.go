@@ -20,10 +20,12 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -110,11 +112,16 @@ func (f *finding) markdown() string {
 	switch {
 	case !f.until.IsZero():
 		until := at(f.until)
-		if day := at(f.from)[:10]; strings.HasPrefix(until, day) {
-			until = until[11:]
-		}
-		if until = "From " + at(f.from) + " to " + until; f.from.Equal(f.until) {
-			until = "At " + at(f.from)
+		switch {
+		case f.from.IsZero():
+			until = "Until " + until
+		case f.from.Equal(f.until):
+			until = "At " + until
+		default:
+			if day := at(f.from)[:10]; strings.HasPrefix(until, day) {
+				until = until[11:]
+			}
+			until = "From " + at(f.from) + " to " + until
 		}
 		line = until + ": " + line
 	case !f.from.IsZero():
@@ -162,13 +169,13 @@ func (s *summary) find() *findings {
 	for _, missing := range s.m.Missing {
 		f.doubt(missing.File+" is missing", missing.Reason)
 	}
-	var strays []stray
 	if s.c.log != nil {
 		for _, p := range s.c.log.Verify().Problems {
 			f.add(finding{rank: logBroken, title: "The audit log is not intact", detail: p.Detail, look: []string{"part 7"}})
 		}
-		strays = s.findInLog(f)
 	}
+	strays := s.findForeign(f)
+	s.findUnsure(f)
 	for _, r := range s.d.wrong {
 		f.add(finding{rank: notApproved, title: r.title, detail: r.detail, look: []string{"part 3"}})
 	}
@@ -184,6 +191,7 @@ func (s *summary) find() *findings {
 			f.doubt(r.title, r.detail, "part 7")
 		}
 	}
+	f.ended = slices.DeleteFunc(f.ended, func(f finding) bool { return f.until.Before(s.m.Period.From) })
 	bad := func(a, b finding) int { return cmp.Or(cmp.Compare(a.rank, b.rank), a.from.Compare(b.from)) }
 	slices.SortStableFunc(f.holds, bad)
 	slices.SortStableFunc(f.ended, bad)
@@ -253,27 +261,70 @@ func (s *summary) findingsSection() {
 	}
 }
 
-// episode is a state that events say began, and perhaps ended.
+// episode is a state that began, and perhaps ended.
 type episode struct {
-	first, last *audit.Record // of the events that say that it is there
+	// name is what the state is about, as the events and the cluster call it.
+	name string
+	// first and last are the events that say that it is there. They are nil if there is only
+	// one that says that it is gone, or none at all.
+	first, last *audit.Record
 	end         *audit.Record
-	events      []uint64
-	problems    []string
+	// over is when the cluster showed that it had ended, if no event says so.
+	over     time.Time
+	events   []uint64
+	problems []string
 }
 
 func (e *episode) finding(rank rank, title, detail string) finding {
-	f := finding{rank: rank, title: title, detail: detail, from: e.first.Timestamp, events: e.events}
-	if e.end != nil {
+	f := finding{rank: rank, title: title, detail: detail, events: e.events}
+	if e.first != nil {
+		f.from = e.first.Timestamp
+	}
+	switch {
+	case e.end != nil:
 		f.until = e.end.Timestamp
+	case !e.over.IsZero():
+		f.until = e.over
+		f.detail += ". It was over when this was collected, and no event says when it ended"
+	case e.first == nil:
+		f.detail += ". No event in the bundle says since when"
 	}
 	return f
 }
+
+func (e *episode) ended() bool { return e.end != nil || !e.over.IsZero() }
+
+// detail returns what the events say about one detail, the newest first.
+func (e *episode) detail(name string) string {
+	for _, r := range []*audit.Record{e.last, e.end} {
+		if r != nil && r.Details[name] != "" {
+			return r.Details[name]
+		}
+	}
+	return ""
+}
+
+// notThere ends an episode that has no event about its end, because the cluster shows that
+// what it is about is gone. What began while this was collected may still be there.
+func (s *summary) notThere(e *episode) {
+	if e.end == nil && (e.last == nil || e.last.Timestamp.Before(s.m.CollectedAt.Add(-10*time.Second))) {
+		e.over = s.m.CollectedAt
+	}
+}
+
+const (
+	actionDiffers   = "AccessDifferenceFound"
+	actionNoDiffers = "AccessDifferenceGone"
+
+	// ofPolicy is the detail that names a policy.
+	ofPolicy = "policy"
+)
 
 // remarkable are the events that say that something is there that chorister didn't make,
 // by the detail that names it, and the events that say that it is gone.
 var remarkable = []struct{ found, gone, detail string }{
 	{"AdmissionRulesMissing", "AdmissionRulesRestored", ""},
-	{"ForeignNetworkPolicyFound", "ForeignNetworkPolicyGone", "policy"},
+	{"ForeignNetworkPolicyFound", "ForeignNetworkPolicyGone", ofPolicy},
 	{"ForeignRoleBindingFound", "ForeignRoleBindingGone", "binding"},
 	{"UnpromotedComponentFound", "UnpromotedComponentGone", "component"},
 }
@@ -299,23 +350,36 @@ func (d *difference) explains(r *access.Row) bool {
 }
 
 func differences(events []audit.Record) (all []*difference) {
-	for _, e := range episodes(events, "AccessDifferenceFound", "AccessDifferenceGone", "cause") {
-		all = append(all, &difference{episode: e, cause: e.first.Details["cause"], verdict: access.Verdict(e.first.Details["difference"])})
+	for _, e := range episodes(events, actionDiffers, actionNoDiffers, "cause") {
+		all = append(all, &difference{episode: e, cause: e.name, verdict: access.Verdict(e.detail("difference"))})
 	}
 	return all
+}
+
+// missed says whether the comparison in the bundle couldn't judge everything, so that it
+// may have missed what the controller found.
+func missed(m *access.Matrix) bool {
+	return len(m.Unchecked) > 0 || slices.ContainsFunc(m.Rows, func(r access.Row) bool { return r.Verdict == access.Unknown })
 }
 
 // findDifferences adds what was open or unclear for a while and is over. A path that was
 // closed for a while gave nobody more access; the event is in part 7.
 func (s *summary) findDifferences(f *findings) {
 	for _, d := range s.differences {
-		// While it lasts, findPaths has it, unless the bundle has no comparison.
-		if d.told || d.end == nil && s.c.access != nil {
+		if d.told {
 			continue
+		}
+		if m := s.c.access; m != nil && d.end == nil {
+			if slices.ContainsFunc(m.Rows, func(r access.Row) bool { return d.explains(&r) }) || d.verdict == access.Unknown && missed(m) {
+				continue // findPaths has it.
+			}
+			if !missed(m) {
+				s.notThere(d.episode)
+			}
 		}
 		switch d.verdict {
 		case access.NotDeclared:
-			paths := strings.ReplaceAll(d.last.Details["paths"], " -> ", " to ")
+			paths := strings.ReplaceAll(d.detail("paths"), " -> ", " to ")
 			f.add(d.finding(pathOpen, notDeclaredTitle, some(strings.Split(paths, "; "), 2)+". Because of "+d.cause))
 		case access.Unknown:
 			f.unknown = append(f.unknown, d.finding(pathOpen, "Open or not", strings.TrimPrefix(d.cause, "Not checked: ")))
@@ -328,27 +392,75 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 	open := map[string]*episode{}
 	for i := range events {
 		e := &events[i]
-		key := e.Resource + "\x00" + e.Details[detail]
+		name := e.Details[detail]
+		key := e.Resource + "\x00" + name
 		now := open[key]
+		if now == nil && (e.Action == found || e.Action == gone) {
+			// The end alone means that no event here says when it began.
+			now = &episode{name: name}
+			all = append(all, now)
+		}
 		switch {
 		case e.Action == found:
-			if now == nil {
-				now = &episode{first: e}
-				open[key], all = now, append(all, now)
+			if now.first == nil {
+				now.first, open[key] = e, now
 			}
 			now.last = e
-			for problem := range strings.SplitSeq(e.Details["problems"], "; ") {
-				if !slices.Contains(now.problems, problem) {
-					now.problems = append(now.problems, problem)
-				}
-			}
+			now.addProblems(e.Details["problems"])
 			now.events = append(now.events, e.Seq)
-		case e.Action == gone && now != nil:
+		case e.Action == gone:
 			now.end, now.events = e, append(now.events, e.Seq)
+			if now.first == nil {
+				now.addProblems(e.Details["previous.problems"])
+			}
 			delete(open, key)
 		}
 	}
 	return all
+}
+
+func (e *episode) addProblems(problems string) {
+	for problem := range strings.SplitSeq(problems, "; ") {
+		if !slices.Contains(e.problems, problem) {
+			e.problems = append(e.problems, problem)
+		}
+	}
+}
+
+// Beginnings are the events that say that something is wrong until another says that it
+// is over, and those that say that. The ones from before the period are needed to know
+// what was wrong when it began.
+func Beginnings() []string {
+	actions := make([]string, 0, 2+2*len(remarkable))
+	actions = append(actions, actionDiffers, actionNoDiffers)
+	for _, kind := range remarkable {
+		actions = append(actions, kind.found, kind.gone)
+	}
+	return actions
+}
+
+// stillOpen returns the lines in log.Earlier that say what was wrong in an application when
+// the period began: of each thing the first and the last.
+func stillOpen(log *audit.Excerpt, application string) (lines []audit.Line) {
+	events := ofApplication(log.EarlierRecords(), application)
+	all := episodes(events, actionDiffers, actionNoDiffers, "cause")
+	for _, kind := range remarkable {
+		all = append(all, episodes(events, kind.found, kind.gone, kind.detail)...)
+	}
+	needed := map[uint64]bool{}
+	for _, e := range all {
+		if e.end == nil {
+			needed[e.first.Seq], needed[e.last.Seq] = true, true
+		}
+	}
+	for _, line := range log.Earlier {
+		for _, r := range (&audit.Excerpt{Lines: []audit.Line{line}}).Records() {
+			if needed[r.Seq] {
+				lines = append(lines, line)
+			}
+		}
+	}
+	return lines
 }
 
 // stray is a network policy of somebody else that is still there.
@@ -357,39 +469,114 @@ type stray struct {
 	policy, opens string
 }
 
-// findInLog finds what somebody did past chorister. It returns the policies that are
+// foreignNow returns what is there now that chorister didn't make, by the detail that names
+// it in events. It is nil if nobody knows. The controller saves this together with the
+// events, so what isn't there is gone, also if its event isn't in the log yet.
+func (s *summary) foreignNow() map[string][]string {
+	if s.c.declared == nil || s.c.declared.Application.Status.Rules == nil {
+		return nil
+	}
+	all := []*choristerv1alpha1.NetworkRules{s.c.declared.Application.Status.Rules}
+	for i := range s.c.declared.Sandboxes {
+		all = append(all, s.c.declared.Sandboxes[i].Status.Rules)
+	}
+	for i := range s.c.declared.Networks {
+		all = append(all, s.c.declared.Networks[i].Status.Rules)
+	}
+	now := map[string][]string{}
+	for _, rules := range all {
+		if rules == nil {
+			continue
+		}
+		for _, key := range slices.Sorted(maps.Keys(rules.Foreign)) {
+			kind, name, _ := strings.Cut(key, "/")
+			detail := ofPolicy
+			if strings.HasPrefix(kind, "Cho") {
+				detail = "component"
+			} else if kind == "RoleBinding" {
+				detail = "binding"
+			}
+			if name = kind + " " + strings.TrimPrefix(name, "/"); !slices.Contains(now[detail], name) {
+				now[detail] = append(now[detail], name)
+			}
+		}
+	}
+	return now
+}
+
+// policyGone says whether a policy isn't among those that were read for the bundle.
+func (s *summary) policyGone(name string) bool {
+	return s.c.policies != nil && !slices.ContainsFunc(s.c.policies, func(p unstructured.Unstructured) bool {
+		return name == p.GetKind()+" "+strings.TrimPrefix(p.GetNamespace()+"/"+p.GetName(), "/")
+	})
+}
+
+// rulesInForce says whether the check that reads the admission rules found them in order.
+func (s *summary) rulesInForce() bool {
+	return s.c.compliance != nil && slices.ContainsFunc(s.c.compliance.Checks, func(c report.ComplianceCheck) bool {
+		return c.ControlID == report.AdmissionRulesControl && c.Status == report.CheckPass
+	})
+}
+
+// episodesOf returns what the log and the cluster together say about one kind of
+// remarkable things: the log can lack how something began, or that it is over.
+func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, now map[string][]string) []*episode {
+	all := episodes(events, found, gone, detail)
+	isGone := func(name string) bool {
+		switch detail {
+		case "":
+			return s.rulesInForce()
+		case ofPolicy:
+			return s.policyGone(name)
+		}
+		return now != nil && !slices.Contains(now[detail], name)
+	}
+	for _, name := range now[detail] {
+		if !slices.ContainsFunc(all, func(e *episode) bool { return e.name == name && e.end == nil }) {
+			all = append(all, &episode{name: name})
+		}
+	}
+	for _, e := range all {
+		if isGone(e.name) {
+			s.notThere(e)
+		}
+	}
+	return all
+}
+
+// findForeign finds what somebody did past chorister. It returns the policies that are
 // still there: findPaths knows what they open together with the others.
-func (s *summary) findInLog(f *findings) (strays []stray) {
-	events := s.events()
+func (s *summary) findForeign(f *findings) (strays []stray) {
+	events := s.history()
 	s.differences = differences(events)
 	defer s.findDifferences(f)
+	now := s.foreignNow()
 	for _, kind := range remarkable {
-		for _, e := range episodes(events, kind.found, kind.gone, kind.detail) {
-			name, where := e.first.Details[kind.detail], ""
-			if e.first.Domain != "" {
-				where = " in domain " + e.first.Domain
+		for _, e := range s.episodesOf(events, kind.found, kind.gone, kind.detail, now) {
+			name, where := e.name, ""
+			for _, r := range []*audit.Record{e.first, e.end} {
+				if r != nil && r.Domain != "" {
+					where = " in domain " + r.Domain
+				}
 			}
 			switch kind.detail {
 			case "":
 				s.findRulesOff(f, e)
-			case "policy":
+			case ofPolicy:
 				for _, d := range s.differences {
-					if d.opened(name) && (e.end == nil || !d.first.Timestamp.After(e.end.Timestamp)) && (d.end == nil || !d.end.Timestamp.Before(e.first.Timestamp)) {
+					if d.opened(name) && d.beganBefore(e.end) && e.beganBefore(d.end) {
 						d.told, e.events = true, append(e.events, d.events...)
 					}
 				}
-				found := e.finding(pathOpen, "Somebody added a network policy past chorister", name)
-				opened := opens(e.last)
-				if opened != "" {
-					found.detail += " " + opened
-				}
-				if e.end != nil {
+				opened := opens(name, e.detail("found"))
+				found := e.finding(pathOpen, "Somebody added a network policy past chorister", strings.TrimSuffix(name+" "+opened, " "))
+				if e.ended() {
 					f.add(found)
 				} else {
 					strays = append(strays, stray{found, name, opened})
 				}
 			case "binding":
-				f.add(e.finding(otherRights, "Rights that no membership gives", name+where+rights(e.last)))
+				f.add(e.finding(otherRights, "Rights that no membership gives", name+where+rights(e.detail("found"))))
 			case "component":
 				f.add(e.finding(notPromoted, "Something in production that no promotion put there like this", name+where))
 			}
@@ -424,6 +611,40 @@ func findForged(f *findings, events []audit.Record) {
 	}
 }
 
+func (e *episode) beganBefore(end *audit.Record) bool {
+	return end == nil || e.first == nil || !e.first.Timestamp.After(end.Timestamp)
+}
+
+// maxSilence is how old the last sign of the controller may be. It saves one an hour.
+const maxSilence = 2 * time.Hour
+
+// findUnsure adds what the controller couldn't find out, or may not have looked at lately.
+// Access and the checks were compared for the bundle, the rest is only known from it.
+func (s *summary) findUnsure(f *findings) {
+	if s.c.declared == nil {
+		return // This is a finding already.
+	}
+	status := &s.c.declared.Application.Status
+	conditions := slices.Clone(status.Conditions)
+	for i := range s.c.declared.Sandboxes {
+		conditions = append(conditions, s.c.declared.Sandboxes[i].Status.Conditions...)
+	}
+	for _, c := range conditions {
+		if c.Status == metav1.ConditionUnknown && slices.Contains([]string{"RightsFromMemberships", "OnlyPromoted", "NetworkIsolated"}, c.Type) {
+			f.doubt("Whether somebody went past chorister", c.Message)
+		}
+	}
+	const title = "Whether chorister still looks after the application"
+	const about = "Without it, nobody notices rights that no membership gives and components that nobody promoted"
+	if status.Rules == nil {
+		f.doubt(title, "it has not compared anything yet. "+about)
+	} else if status.Access == nil { // The first comparison takes a minute or two.
+		return
+	} else if last := status.Access.CheckedAt.Time; last.Before(s.m.CollectedAt.Add(-maxSilence)) {
+		f.doubt(title, "its last sign of life is from "+at(last)+", and there should be one every hour. "+about)
+	}
+}
+
 // findRulesOff tells the rules that somebody took away from those that weren't there yet.
 func (s *summary) findRulesOff(f *findings, e *episode) {
 	const rules = "The rules that let only chorister change the network, access and production"
@@ -440,7 +661,7 @@ func (s *summary) findRulesOff(f *findings, e *episode) {
 		}
 	}
 	title := rules + " are not all in force"
-	if e.end != nil {
+	if e.ended() {
 		title = rules + " were not all in force"
 	}
 	f.add(e.finding(rulesOff, title, some(names, 3)))
@@ -518,12 +739,12 @@ func (s *summary) findChanges(f *findings, events []audit.Record) {
 }
 
 // opens says in words what the policy in an event opened.
-func opens(e *audit.Record) string {
+func opens(policy, found string) string {
 	o := &unstructured.Unstructured{}
-	if json.Unmarshal([]byte(e.Details["found"]), &o.Object) != nil || o.Object == nil {
+	if json.Unmarshal([]byte(found), &o.Object) != nil || o.Object == nil {
 		return "" // The text was too long for the event.
 	}
-	kind, name, _ := strings.Cut(e.Details["policy"], " ")
+	kind, name, _ := strings.Cut(policy, " ")
 	namespace, name, namespaced := strings.Cut(name, "/")
 	if !namespaced {
 		namespace, name = "", namespace
@@ -535,14 +756,14 @@ func opens(e *audit.Record) string {
 }
 
 // rights says in words whom the RoleBinding in an event gives which role.
-func rights(e *audit.Record) string {
+func rights(text string) string {
 	var found struct {
 		Spec struct {
 			RoleRef  struct{ Name string }
 			Subjects []struct{ Name string }
 		}
 	}
-	if json.Unmarshal([]byte(e.Details["found"]), &found) != nil || len(found.Spec.Subjects) == 0 {
+	if json.Unmarshal([]byte(text), &found) != nil || len(found.Spec.Subjects) == 0 {
 		return ""
 	}
 	names := []string{}
@@ -658,7 +879,10 @@ func (s *summary) findPaths(f *findings, strays []stray) {
 			}
 			strays = slices.Delete(slices.Clone(strays), i, i+1)
 		} else if g.since != nil {
-			found.from, found.events = g.since.first.Timestamp, g.since.events
+			found.events = g.since.events
+			if g.since.first != nil {
+				found.from = g.since.first.Timestamp
+			}
 		}
 		f.add(found)
 	}

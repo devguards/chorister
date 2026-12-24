@@ -130,7 +130,7 @@ func (q *Querier) VerifyAuditLog(ctx context.Context, lokiURL string, since time
 
 // ReadAuditLog returns the lines of the audit log as they are, with what is needed
 // to check them. Zero means the whole log, from event 1.
-func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.Duration) (*audit.Excerpt, error) {
+func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.Duration, earlier ...string) (*audit.Excerpt, error) {
 	head, err := audit.ReadHead(ctx, q.client) // before and after the lines, see VerifyChain
 	if err != nil {
 		return nil, err
@@ -156,7 +156,19 @@ func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.D
 	for _, line := range found {
 		lines = append(lines, audit.Line{Time: time.Unix(0, line.time).UTC(), Text: line.text})
 	}
-	return &audit.Excerpt{From: from.UTC(), Whole: since == 0, Read: now.UTC(), Head: head, After: after, Lines: lines}, nil
+	log := &audit.Excerpt{From: from.UTC(), Whole: since == 0, Read: now.UTC(), Head: head, After: after, Lines: lines}
+	if since == 0 || head == nil || len(earlier) == 0 {
+		return log, nil
+	}
+	found, _, err = fetchAuditLines(ctx, lokiURL, fmt.Sprintf("{job=%q} |~ `\"action\":\"(%s)\"`", audit.LokiJob, strings.Join(earlier, "|")),
+		head.Began.Add(-beforeChain), from, 0)
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range found {
+		log.Earlier = append(log.Earlier, audit.Line{Time: time.Unix(0, line.time).UTC(), Text: line.text})
+	}
+	return log, nil
 }
 
 // fetchAuditLines reads the lines filed in [start, end), newest first, up to

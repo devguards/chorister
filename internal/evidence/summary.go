@@ -359,9 +359,24 @@ func (s *summary) complianceSection() {
 
 // events are those about the application and about the whole cluster.
 func (s *summary) events() []audit.Record {
-	return slices.DeleteFunc(s.c.log.Records(), func(r audit.Record) bool {
-		return r.Application != "" && r.Application != s.m.Application
-	})
+	return ofApplication(s.c.log.Records(), s.m.Application)
+}
+
+// earlier are the events that say what was wrong already when the period began.
+func (s *summary) earlier() []audit.Record {
+	return ofApplication(s.c.log.EarlierRecords(), s.m.Application)
+}
+
+// history is both, or nothing without a log.
+func (s *summary) history() []audit.Record {
+	if s.c.log == nil {
+		return nil
+	}
+	return append(s.earlier(), s.events()...)
+}
+
+func ofApplication(events []audit.Record, application string) []audit.Record {
+	return slices.DeleteFunc(events, func(r audit.Record) bool { return r.Application != "" && r.Application != application })
 }
 
 func (s *summary) logSection() {
@@ -387,6 +402,10 @@ func (s *summary) logSection() {
 	if len(shown) > maxEvents {
 		shown = shown[len(shown)-maxEvents:]
 		s.line("The table has the newest %d of %d events.\n", maxEvents, len(events))
+	}
+	if earlier := s.earlier(); len(earlier) > 0 {
+		s.line("The first %s from before the period, and about what was still wrong when it began.\n", number(len(earlier), "event is", "events are"))
+		shown = append(earlier, shown...)
 	}
 	if len(shown) == 0 {
 		s.line("Nothing happened that chorister records.\n")
@@ -483,6 +502,10 @@ func (s *summary) about() {
 		"Secrets were not read. From all other texts chorister takes out what looks like a password or a token. It can't recognise every one: "+
 		"a password that somebody used as a name or in a path is in here. In the audit log this happened before each event was written. "+
 		"Lines that somebody else put there are as they wrote them, and the check of the log reports them.\n", redact.Hidden)
-	s.line("What this bundle can't show: that the cluster told the truth, what administrators did past chorister unless an event says so, " +
-		"and anything from before the period.")
+	before := "anything from before the period"
+	if s.c.log != nil && len(s.c.log.Earlier) > 0 {
+		before += ", except what was still wrong when it began"
+	}
+	s.line("What this bundle can't show: that the cluster told the truth, what administrators did past chorister unless an event says so, "+
+		"and %s.", before)
 }

@@ -155,6 +155,7 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 var (
 	selector = regexp.MustCompile(`^\{([^}]*)\}`)
 	matcher  = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*")`)
+	line     = regexp.MustCompile("[|]~ `([^`]*)`")
 )
 
 func (s *Server) query(w http.ResponseWriter, r *http.Request) {
@@ -171,13 +172,17 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 
 	logql := q.Get("query")
 	labels := matcher.FindAllStringSubmatch(selector.FindString(logql), -1)
+	text := regexp.MustCompile("")
+	if m := line.FindStringSubmatch(logql); m != nil {
+		text = regexp.MustCompile(m[1])
+	}
 	fields := matcher.FindAllStringSubmatch(selector.ReplaceAllString(logql, ""), -1)
 
 	var hits []Line
 	for _, l := range s.lines {
 		var event map[string]any
 		_ = json.Unmarshal([]byte(l.Text), &event)
-		ok := l.Time >= start && l.Time < end
+		ok := l.Time >= start && l.Time < end && text.MatchString(l.Text)
 		for _, m := range labels {
 			ok = ok && strconv.Quote(l.Labels[m[1]]) == m[2]
 		}

@@ -357,7 +357,8 @@ func TestFindingsFromEvents(t *testing.T) {
 			"From 2026-01-01 01:00:00 to 02:00:00: **Somebody added a network policy past chorister**: " + policy + " lets in namespace outside, any port (see events 1 and 2)"}},
 		"another policy is gone": {rows: []access.Row{path}, events: []audit.Event{stray, event("ForeignNetworkPolicyGone", "policy", "NetworkPolicy shop-web/other")}, holds: []string{
 			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. Because of " + policy +
-				", which lets in namespace outside, any port. Since 2026-01-01 01:00:00 (see part 2, event 1)"}},
+				", which lets in namespace outside, any port. Since 2026-01-01 01:00:00 (see part 2, event 1)"}, ended: []string{
+			"Until 2026-01-01 02:00:00: **Somebody added a network policy past chorister**: NetworkPolicy shop-web/other (see event 2)"}},
 		"a policy and what it opened": {events: []audit.Event{stray, differs, event("AccessDifferenceGone", "difference", string(access.NotDeclared), "cause", policy),
 			event("ForeignNetworkPolicyGone", "policy", policy)}, ended: []string{
 			"From 2026-01-01 01:00:00 to 04:00:00: **Somebody added a network policy past chorister**: " + policy + " lets in namespace outside, any port (see 4 events from 1 to 4)"}},

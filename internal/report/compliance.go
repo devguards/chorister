@@ -576,11 +576,14 @@ func checkEncryptionInTransit(ctx context.Context, c client.Client, app *chorist
 	return check
 }
 
+// AdmissionRulesControl is the check of the admission rules.
+const AdmissionRulesControl = "admission-rules-installed"
+
 // checkAdmissionRules reads the rules that keep everybody but chorister from changing
 // the network policies, who has access, and what runs in production as a component.
 func checkAdmissionRules(ctx context.Context, c client.Client) ComplianceCheck {
 	check := ComplianceCheck{
-		ControlID:   "admission-rules-installed",
+		ControlID:   AdmissionRulesControl,
 		Description: "Rules installed that let only chorister change network policies, people's access and production components",
 	}
 	var f findings

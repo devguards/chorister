@@ -18,6 +18,7 @@ package query
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,5 +69,45 @@ func TestVerifyAuditLog_WhileEventsComeIn(t *testing.T) {
 	r, err = NewQuerier(busy).VerifyAuditLog(ctx, loki.URL, time.Hour)
 	if err != nil || len(r.Problems) != 0 || r.Verified != 2 || len(r.Notes) != 0 {
 		t.Errorf("want both events checked and nothing older, got %+v, %v", r, err)
+	}
+}
+
+// What was wrong before the period may still be. Its events come with the period, and
+// each is checked.
+func TestReadAuditLog_Earlier(t *testing.T) {
+	ctx := context.Background()
+	loki := lokitest.New(t)
+	cluster := fake.NewClientBuilder().WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
+	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	for _, action := range []string{"Found", "Other", "Gone"} {
+		if err := logger.Log(ctx, audit.Event{Action: action}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	log, err := NewQuerier(cluster).ReadAuditLog(ctx, loki.URL, 10*time.Millisecond, "Found", "Gone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := log.EarlierRecords()
+	got := make([]string, 0, len(earlier))
+	for _, r := range earlier {
+		got = append(got, r.Action)
+	}
+	if !slices.Equal(got, []string{"Found", "Gone"}) || len(log.Lines) != 0 {
+		t.Errorf("got %q from before, and %d lines", got, len(log.Lines))
+	}
+	if r := log.Verify(); len(r.Problems) != 0 || !strings.Contains(strings.Join(r.Notes, "\n"), "2 event(s) from before the period") {
+		t.Errorf("got %+v", r)
+	}
+	for i := range log.Earlier {
+		log.Earlier[i].Text = strings.Replace(log.Earlier[i].Text, `"action":"`, `"action":"No`, 1)
+	}
+	if r := log.Verify(); len(r.Problems) != 2 {
+		t.Errorf("two events were changed, got %+v", r.Problems)
+	}
+	if log, err = NewQuerier(cluster).ReadAuditLog(ctx, loki.URL, 0, "Found"); err != nil || len(log.Earlier) != 0 || len(log.Lines) != 3 {
+		t.Errorf("nothing is earlier than the whole log: %+v, %v", log, err)
 	}
 }

@@ -113,7 +113,7 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 					if err != nil {
 						return nil, err
 					}
-					return q.ReadAuditLog(ctx, lokiURL, since)
+					return q.ReadAuditLog(ctx, lokiURL, since, evidence.Beginnings()...)
 				},
 			})
 			if err != nil {

@@ -45,13 +45,30 @@ type Excerpt struct {
 	Head  *Head  `json:"head"`
 	After *Head  `json:"after"`
 	Lines []Line `json:"lines"`
+	// Earlier are events from before the period that say what was wrong when it began. They
+	// are picked out, so nothing shows whether others are missing between them.
+	Earlier []Line `json:"earlier,omitempty"`
 }
 
 // Verify is VerifyChain with the clock at the time the log was read, so that the
 // result is the same whenever it is called.
 func (e *Excerpt) Verify() *ChainReport {
-	return VerifyChain(e.Lines, e.Head, e.After, e.From, e.Read, e.Whole)
+	r := VerifyChain(e.Lines, e.Head, e.After, e.From, e.Read, e.Whole)
+	for _, line := range e.Earlier {
+		var c chained
+		if _, intact := unseal(line.Text); json.Unmarshal([]byte(line.Text), &c) != nil || !intact || e.Head != nil && c.Chain != e.Head.Chain {
+			r.problem("changed", "an event from before the period, filed at %s, does not match its hash or is from another cluster", stamp(line.Time))
+		}
+	}
+	if n := len(e.Earlier); n > 0 {
+		r.note("%d event(s) from before the period say what was wrong when it began. Each matches its hash or is named as a problem, "+
+			"but nothing shows whether others are missing there. A longer period does", n)
+	}
+	return r
 }
+
+// EarlierRecords returns the events from before the period, oldest first.
+func (e *Excerpt) EarlierRecords() []Record { return (&Excerpt{Lines: e.Earlier}).Records() }
 
 // Record is an event with its number, which is 0 if it has none.
 type Record struct {

@@ -47,7 +47,7 @@ type Request struct {
 	Tool      string
 	Now       time.Time
 	AgentLogs *access.AgentLogs
-	// AuditLog reads the log of the period.
+	// AuditLog reads the log of the period, and the Beginnings before it.
 	AuditLog func(context.Context) (*audit.Excerpt, error)
 	Since    time.Duration
 }
@@ -122,6 +122,7 @@ func Collect(ctx context.Context, c client.Client, r Request) (*Bundle, error) {
 	log, err := r.AuditLog(ctx)
 	if err == nil {
 		b.Manifest.Period = Period{From: log.From, To: log.Read}
+		log.Earlier = stillOpen(log, r.App.Name)
 	}
 	add(auditLogFile, log, err)
 
@@ -184,7 +185,12 @@ func collectDeclared(ctx context.Context, c client.Client, app *choristerv1alpha
 	if err := c.List(ctx, networks); err != nil {
 		return nil, fmt.Errorf("read the ChoNetworks: %w", err)
 	}
-	app = app.DeepCopy()
+	// Read again, so that it is as new as the rest.
+	name := client.ObjectKeyFromObject(app)
+	app = &choristerv1alpha1.ChoApplication{}
+	if err := c.Get(ctx, name, app); err != nil {
+		return nil, fmt.Errorf("read the application: %w", err)
+	}
 	clean(app)
 	// Checksums that also cover what is left out below.
 	noChecksums := func(audited *choristerv1alpha1.AuditedState) {
