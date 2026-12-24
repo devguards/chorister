@@ -587,6 +587,12 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(person.Status().Update(ctx, queue)).To(refusedComponent)
 		Expect(controller.Status().Update(ctx, queue)).To(Succeed())
 		Expect(person.Delete(ctx, queue)).To(Succeed())
+		cache := &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "old"},
+			Spec: choristerv1alpha1.ChoCacheSpec{Application: "guard", Domain: "pay", Size: "small"}}
+		Expect(controller.Create(ctx, cache)).To(Succeed())
+		cache.Status.Lifecycle = "Archived"
+		Expect(controller.Status().Update(ctx, cache)).To(Succeed())
+		Expect(person.Delete(ctx, cache)).To(refusedComponent)
 	})
 
 	It("keep people out of the pods in production", func() {

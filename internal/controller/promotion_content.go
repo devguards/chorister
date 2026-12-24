@@ -233,6 +233,16 @@ func newPromoted(src client.Object) (obj client.Object, setSpec func()) {
 
 // copyTo creates or updates every resource in namespace of the target cluster.
 func (content promotionContent) copyTo(ctx context.Context, target client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest) error {
+	for _, r := range content { // Before anything is copied.
+		obj, _ := newPromoted(r.object)
+		err := target.Get(ctx, client.ObjectKey{Namespace: namespace, Name: r.object.GetName()}, obj)
+		if err == nil {
+			err = cantComeBack(ctx, target, obj)
+		}
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
 	for _, r := range content {
 		obj, setSpec := newPromoted(r.object)
 		err := target.Get(ctx, client.ObjectKey{Namespace: namespace, Name: r.object.GetName()}, obj)
@@ -259,6 +269,14 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 		}
 		if err != nil {
 			return fmt.Errorf("%s %s: %w", r.kind, r.object.GetName(), err)
+		}
+		// Last, so that its controller starts with the new spec. If it was deleted since the
+		// check, this is a conflict, and copying starts over with the check.
+		if l := lifecycleOf(obj); l != nil && l.archived() {
+			l.bringBack()
+			if err := target.Status().Update(ctx, obj); err != nil {
+				return fmt.Errorf("bring back %s %s: %w", r.kind, r.object.GetName(), err)
+			}
 		}
 	}
 	return nil
@@ -373,7 +391,7 @@ func findUnpromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1
 			o := &unstructured.Unstructured{Object: object}
 			o.SetGroupVersionKind(choristerv1alpha1.GroupVersion.WithKind(r.Kind))
 			lifecycle, _, _ := unstructured.NestedString(object, "status", "lifecycle")
-			if lifecycle == "Archived" || lifecycle == "Deletable" || o.GetDeletionTimestamp() != nil || slices.Contains(approved, r) {
+			if lifecycle == lifecycleArchived || lifecycle == lifecycleDeletable || o.GetDeletionTimestamp() != nil || slices.Contains(approved, r) {
 				continue
 			}
 			found = append(found, o)

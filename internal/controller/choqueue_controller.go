@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -134,12 +133,8 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
-	// Handle archived/deletable lifecycle states
-	if queue.Status.Lifecycle == "Archived" {
-		return r.handleQueueArchived(ctx, queue)
-	}
-	if queue.Status.Lifecycle == "Deletable" {
-		return ctrl.Result{}, nil
+	if lifecycleOf(queue).archived() {
+		return reconcileArchived(ctx, r.Client, queue)
 	}
 
 	// ---- Normal Active reconciliation ----
@@ -251,48 +246,6 @@ func (r *ChoQueueReconciler) handleQueueDeletion(ctx context.Context, queue *cho
 	// Production: remove finalizer to allow deletion
 	controllerutil.RemoveFinalizer(queue, queueFinalizerName)
 	return ctrl.Result{}, r.Update(ctx, queue)
-}
-
-// handleQueueArchived checks retention and transitions Archived → Deletable.
-func (r *ChoQueueReconciler) handleQueueArchived(ctx context.Context, queue *choristerv1alpha1.ChoQueue) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
-
-	queue.Status.Ready = false
-	setCondition(&queue.Status.Conditions, metav1.Condition{
-		Type:               "Ready",
-		Status:             metav1.ConditionFalse,
-		Reason:             "Archived",
-		Message:            "ChoQueue is archived; data preserved but not actively managed",
-		ObservedGeneration: queue.Generation,
-	})
-
-	if queue.Status.DeletableAfter != nil && time.Now().After(queue.Status.DeletableAfter.Time) {
-		queue.Status.Lifecycle = "Deletable"
-		setCondition(&queue.Status.Conditions, metav1.Condition{
-			Type:               "Deletable",
-			Status:             metav1.ConditionTrue,
-			Reason:             "RetentionExpired",
-			Message:            "Archive retention period expired; resource eligible for explicit deletion",
-			ObservedGeneration: queue.Generation,
-		})
-		if err := r.Status().Update(ctx, queue); err != nil {
-			return ctrl.Result{}, err
-		}
-		log.Info("ChoQueue transitioned to Deletable", "name", queue.Name)
-		return ctrl.Result{}, nil
-	}
-
-	if err := r.Status().Update(ctx, queue); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if queue.Status.DeletableAfter != nil {
-		requeueAfter := time.Until(queue.Status.DeletableAfter.Time)
-		if requeueAfter > 0 {
-			return ctrl.Result{RequeueAfter: requeueAfter}, nil
-		}
-	}
-	return ctrl.Result{RequeueAfter: time.Hour}, nil
 }
 
 func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *choristerv1alpha1.ChoQueue, storageClass string) error {

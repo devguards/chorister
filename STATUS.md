@@ -111,7 +111,8 @@ means:
   that label, and they can't take it off one. No person changes a Service, Endpoints, EndpointSlice,
   CiliumEnvoyConfig or CiliumLocalRedirectPolicy there, because these say where a name leads. No person gets into a pod there with `kubectl exec`, `attach`, `port-forward` or the
   proxy of the API server; service accounts do, for the backups of StackGres. What a promotion
-  archived can be deleted by hand once its time is over. The
+  archived can be deleted by hand once its time is over, and a promotion that has it again
+  brings it back with its data. The
   labels and annotations `chorister.dev/...` of a namespace, which decide which rules apply,
   belong to chorister, except `chorister.dev/rev`; so does the Pod Security level of its namespaces.
   Not covered: in the own sandbox a member can read the token of a database with `kubectl exec`. It
@@ -468,7 +469,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | **ChoDatabase** | `application`, `domain`, `engine` (only postgres), `size` small, medium or large | `ha`: asks StackGres for two instances. Daily and final backups: they need an `SGObjectStorage` named `default-backup-storage`, and the cluster an `sgpoolingconfig1`; chorister makes neither | `resources`*, any other `size`* |
 | its status | `lifecycle`, `archivedAt`, `deletableAfter`, condition `DiskEncrypted` | `Ready`: StackGres took the request. `instances`: how many were asked for. `finalSnapshotRef`: see backups | `credentialsSecretRef`*: nobody gives StackGres this password |
 | **ChoCompute** | `image`, `variant`, `replicas`, `port`, `schedule`, `resources`, `env`, `command`, `args`, `runAsUser`, `gpu` (`count`, `type`). Status `ready`, `readyReplicas` | `port`, `replicas`: not for jobs. `autoscaling`: an autoscaler that decides how many pods run; it needs the metrics server and `resources`, which nobody checks, and wasn't tried on a real cluster | `size`*, `gpu.memory`*, `gpu` for jobs* |
-| **ChoCache** | `size` small, medium or large, `resources`, `persistence`. Status `ready` | `replicas`: more than one* start, each with its own data. Status `lifecycle`, `archivedAt`, `deletableAfter`: a promotion writes them, but the controller of the cache doesn't read them, so an archived one never becomes `Deletable` | `ha`* (the same), any other `size`* |
+| **ChoCache** | `size` small, medium or large, `resources`, `persistence`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `replicas`: more than one* start, each with its own data | `ha`* (the same), any other `size`* |
 | **ChoQueue** | `type` nats, `size` small, medium or large, `resources`, `storageSize`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `jetStream.maxBytes`*: limits only streams in memory | `type` streaming* (`Ready` is False), `jetStream.retention`* other than limits, `jetStream.maxAge`*, any other `size`* |
 | **ChoStorage** | `variant` block, `size`, `accessMode`, `storageClass`. Status `lifecycle`, `archivedAt`, `deletableAfter` | `variant` file: the same volume as block. An edit of an existing volume does nothing. `Ready`: Kubernetes was asked for the volume | `variant` object* with `objectBackend` (`Ready` is False). Status `endpoint`, `bucketName`, `credentialsSecretRef`: always empty |
 | **ChoNetwork** | `egress.allowlist`, `ingress.from`, `ingress.port`, `ingress.routes[]` with `auth: none`. Status `ready`, `audited`, `rules` | Condition `JWTEnforced`: says that logins aren't checked; `Ready` is False then | `ingress.auth.jwt`*, `ingress.routes[].claims`*, `ingress.routes[].hmac`*: such paths stay closed. Not in `SpecEnforced`, because `JWTEnforced` says it |

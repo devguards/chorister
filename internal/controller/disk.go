@@ -236,6 +236,16 @@ func claimOfStatefulSet(name string) func(*corev1.PersistentVolumeClaim) bool {
 	}
 }
 
+func claimOfDatabase(db *choristerv1alpha1.ChoDatabase) func(*corev1.PersistentVolumeClaim) bool {
+	return func(claim *corev1.PersistentVolumeClaim) bool {
+		return claim.Labels["stackgres.io/cluster-name"] == db.Spec.Domain+"-"+db.Name
+	}
+}
+
+func claimOfStorage(storage *choristerv1alpha1.ChoStorage) func(*corev1.PersistentVolumeClaim) bool {
+	return func(claim *corev1.PersistentVolumeClaim) bool { return claim.Name == storage.Name }
+}
+
 // enqueueAll reconciles everything of one kind. It is for changes that can make any
 // disk right or wrong: to a StorageClass, or to the sensitivity of a domain.
 func enqueueAll(c client.Client, kind client.ObjectList) handler.EventHandler {

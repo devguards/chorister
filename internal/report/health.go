@@ -496,7 +496,11 @@ func ResourceListReport(resources *query.DomainResources, archivedOnly bool) Tab
 		if c.Status.Ready {
 			status = "Ready"
 		}
-		addRow("Cache", c.Name, status, "Active", string(c.Spec.Size))
+		lifecycle := c.Status.Lifecycle
+		if lifecycle == "" {
+			lifecycle = "Active"
+		}
+		addRow("Cache", c.Name, status, lifecycle, c.Spec.Size)
 	}
 	for _, s := range resources.Storages {
 		status := "Not Ready"

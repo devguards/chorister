@@ -18,13 +18,16 @@ package controller
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -530,6 +533,37 @@ var _ = Describe("ChoCache Controller", func() {
 	// -----------------------------------------------------------------------
 	// Not-found handling
 	// -----------------------------------------------------------------------
+	It("makes an archived cache Deletable once its time is over, and leaves it alone until then", func() {
+		ctx := context.Background()
+		cache := &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "archived-cache", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoCacheSpec{Application: "myapp", Domain: "payments", Size: "small"}}
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, cache) })
+		r := &ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		look := func() (reconcile.Result, string) {
+			GinkgoHelper()
+			res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cache)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cache), cache)).To(Succeed())
+			return res, cache.Status.Lifecycle
+		}
+		_, state := look()
+		Expect(state).To(Equal("Active"))
+		archive := func(until time.Duration) {
+			cache.Status.Lifecycle, cache.Status.DeletableAfter = "Archived", ptr.To(metav1.NewTime(time.Now().Add(until)))
+			Expect(k8sClient.Status().Update(ctx, cache)).To(Succeed())
+		}
+		archive(29 * 24 * time.Hour)
+		res, state := look()
+		Expect(state).To(Equal("Archived"))
+		Expect(res.RequeueAfter).To(BeNumerically("~", 29*24*time.Hour, time.Minute))
+		Expect(meta.FindStatusCondition(cache.Status.Conditions, "Ready").Reason).To(Equal("Archived"))
+		archive(-time.Minute)
+		_, state = look()
+		Expect(state).To(Equal("Deletable"))
+		Expect(cache.Status.Ready).To(BeFalse())
+	})
+
 	Context("Not-found handling", func() {
 		It("should return nil when resource is not found", func() {
 			reconciler := &ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}

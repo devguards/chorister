@@ -2460,7 +2460,8 @@ func newAdminResourceCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			archived, _ := cmd.Flags().GetString("archived")
 			if archived == "" {
-				return fmt.Errorf("--archived <resource> is required. Usage: chorister admin resource delete --archived <resource-name> --type <database|queue|storage> --namespace <ns>")
+				return fmt.Errorf("--archived <resource> is required. Usage: chorister admin resource delete --archived " +
+					"<resource-name> --type <database|queue|cache|storage> --namespace <ns>")
 			}
 
 			resourceType, _ := cmd.Flags().GetString("type")
@@ -2493,7 +2494,7 @@ func newAdminResourceCmd() *cobra.Command {
 		},
 	}
 	deleteCmd.Flags().String("archived", "", "Name of the archived resource to delete")
-	deleteCmd.Flags().String("type", "database", "Resource type: database, queue, or storage")
+	deleteCmd.Flags().String("type", "database", "Resource type: database, queue, cache or storage")
 	deleteCmd.Flags().String("namespace", "", "Namespace containing the resource")
 	cmd.AddCommand(deleteCmd)
 

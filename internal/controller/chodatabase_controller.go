@@ -110,13 +110,8 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 	}
 
-	// Handle archived/deletable lifecycle states
-	if db.Status.Lifecycle == "Archived" {
-		return r.handleArchived(ctx, db)
-	}
-	if db.Status.Lifecycle == "Deletable" {
-		// Deletable resources are idle, waiting for explicit admin deletion
-		return ctrl.Result{}, nil
+	if lifecycleOf(db).archived() {
+		return reconcileArchived(ctx, r.Client, db)
 	}
 
 	// ---- Normal Active reconciliation ----
@@ -127,9 +122,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		instances = 2
 	}
 
-	where, err := chooseDisk(ctx, r.Client, db, "", true, func(claim *corev1.PersistentVolumeClaim) bool {
-		return claim.Labels["stackgres.io/cluster-name"] == db.Spec.Domain+"-"+db.Name
-	})
+	where, err := chooseDisk(ctx, r.Client, db, "", true, claimOfDatabase(db))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -260,50 +253,6 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 
 	controllerutil.RemoveFinalizer(db, dbFinalizerName)
 	return ctrl.Result{}, r.Update(ctx, db)
-}
-
-// handleArchived checks retention and transitions Archived → Deletable.
-func (r *ChoDatabaseReconciler) handleArchived(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
-
-	db.Status.Ready = false
-	setCondition(&db.Status.Conditions, metav1.Condition{
-		Type:               "Ready",
-		Status:             metav1.ConditionFalse,
-		Reason:             "Archived",
-		Message:            "ChoDatabase is archived; data preserved but not actively managed",
-		ObservedGeneration: db.Generation,
-	})
-
-	// Check if retention period has passed
-	if db.Status.DeletableAfter != nil && time.Now().After(db.Status.DeletableAfter.Time) {
-		db.Status.Lifecycle = "Deletable"
-		setCondition(&db.Status.Conditions, metav1.Condition{
-			Type:               "Deletable",
-			Status:             metav1.ConditionTrue,
-			Reason:             "RetentionExpired",
-			Message:            "Archive retention period expired; resource eligible for explicit deletion",
-			ObservedGeneration: db.Generation,
-		})
-		if err := r.Status().Update(ctx, db); err != nil {
-			return ctrl.Result{}, err
-		}
-		log.Info("ChoDatabase transitioned to Deletable", "name", db.Name)
-		return ctrl.Result{}, nil
-	}
-
-	if err := r.Status().Update(ctx, db); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	// Requeue to check retention again
-	if db.Status.DeletableAfter != nil {
-		requeueAfter := time.Until(db.Status.DeletableAfter.Time)
-		if requeueAfter > 0 {
-			return ctrl.Result{RequeueAfter: requeueAfter}, nil
-		}
-	}
-	return ctrl.Result{RequeueAfter: time.Hour}, nil
 }
 
 // isNoMatchError returns true if the error indicates no matching CRD was found.

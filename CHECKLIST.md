@@ -75,8 +75,9 @@ Nothing left here.
       it and makes its own. An application that uses the Secret can't log in.
 - [ ] **Databases refer to objects that nobody creates**: the backup storage `default-backup-storage` and the pooling
       configuration `sgpoolingconfig1`. So no backup is made, not even the final one before a deletion.
-- [ ] **An archived cache never becomes Deletable.** A promotion marks it as archived, but its controller doesn't read
-      that and keeps it running. Databases, queues and storage do it right.
+- [ ] **An archived database, queue or storage stops every promotion of its domain** until its time is over, 30 days at
+      least, also those that have nothing to do with it. Only a promotion that has it again goes through. chorister doesn't
+      know what uses it. Decide: let the others through, or say to the approvers what is archived.
 - [ ] **`DomainHealthy` misjudges two kinds of pods.** One that waits for a node counts as healthy, because it has no
       condition `Ready` yet. That of a finished job counts as unhealthy.
 - [ ] **The cost of a sandbox is too low.** A database, queue or cache with a `size` instead of `resources` counts as

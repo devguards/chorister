@@ -207,7 +207,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	if pr.Status.Phase == "Approved" {
 		// Check for archived dependencies in the production namespace
 		prodNs := fmt.Sprintf("%s-%s", pr.Spec.Application, pr.Spec.Domain)
-		if archivedErrs := r.checkArchivedDependencies(ctx, prodNs); len(archivedErrs) > 0 {
+		if archivedErrs := r.checkArchivedDependencies(ctx, prodNs, content); len(archivedErrs) > 0 {
 			log.Info("Promotion blocked: archived dependencies found", "name", pr.Name, "errors", archivedErrs)
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchivedDependency",
 				fmt.Sprintf("Promotion blocked: %s", archivedErrs[0]))
@@ -804,8 +804,9 @@ func (r *ChoPromotionRequestReconciler) archiveOrphanedCaches(
 }
 
 // checkArchivedDependencies lists stateful resources in the production namespace
-// and returns validation errors if any are in the Archived lifecycle state.
-func (r *ChoPromotionRequestReconciler) checkArchivedDependencies(ctx context.Context, prodNs string) []string {
+// and returns validation errors if any are in the Archived lifecycle state, except those
+// that the promotion brings back.
+func (r *ChoPromotionRequestReconciler) checkArchivedDependencies(ctx context.Context, prodNs string, content promotionContent) []string {
 	databases := &choristerv1alpha1.ChoDatabaseList{}
 	if err := r.List(ctx, databases, client.InNamespace(prodNs)); err != nil {
 		return []string{fmt.Sprintf("listing production ChoDatabases: %v", err)}
@@ -821,6 +822,12 @@ func (r *ChoPromotionRequestReconciler) checkArchivedDependencies(ctx context.Co
 		return []string{fmt.Sprintf("listing production ChoStorages: %v", err)}
 	}
 
+	back := content.names("ChoDatabase")
+	databases.Items = slices.DeleteFunc(databases.Items, func(o choristerv1alpha1.ChoDatabase) bool { return back[o.Name] })
+	back = content.names("ChoQueue")
+	queues.Items = slices.DeleteFunc(queues.Items, func(o choristerv1alpha1.ChoQueue) bool { return back[o.Name] })
+	back = content.names("ChoStorage")
+	storages.Items = slices.DeleteFunc(storages.Items, func(o choristerv1alpha1.ChoStorage) bool { return back[o.Name] })
 	return validation.ValidateArchivedResourceDependencies(databases.Items, queues.Items, storages.Items)
 }
 

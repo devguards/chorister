@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,9 +31,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -426,6 +429,107 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(failure()).To(And(ContainSubstring("are in production"), ContainSubstring("no such image")))
 		events := log.GetEvents()
 		Expect(events[len(events)-1].Details).To(HaveKeyWithValue("reason", "RolloutFailed"))
+	})
+
+	Context("with things in production that an earlier promotion archived", func() {
+		var kinds map[string]client.Object
+		// archive puts one of each kind into the sandbox, and an archived one into production.
+		archive := func(state string, claims ...string) {
+			GinkgoHelper()
+			ten := resource.MustParse("10Gi")
+			kinds = map[string]client.Object{
+				"ChoDatabase": &choristerv1alpha1.ChoDatabase{Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres"}},
+				"ChoQueue":    &choristerv1alpha1.ChoQueue{Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats"}},
+				"ChoCache": &choristerv1alpha1.ChoCache{Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api",
+					Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true}}},
+				"ChoStorage": &choristerv1alpha1.ChoStorage{Spec: choristerv1alpha1.ChoStorageSpec{Application: app.Name, Domain: "api", Variant: "block", Size: &ten}},
+			}
+			for kind, obj := range kinds {
+				for _, namespace := range []string{compute.Namespace, app.Name + "-api"} {
+					obj.SetResourceVersion("")
+					obj.SetNamespace(namespace)
+					obj.SetName("my-" + strings.ToLower(strings.TrimPrefix(kind, "Cho")))
+					Expect(k8sClient.Create(ctx, obj)).To(Succeed(), kind)
+				}
+				l := lifecycleOf(obj)
+				*l.state, *l.archivedAt, *l.deletableAfter = state, ptr.To(metav1.Now()), ptr.To(metav1.Now())
+				setCondition(l.conditions, metav1.Condition{Type: "Deletable", Status: metav1.ConditionTrue, Reason: "Test"})
+				Expect(k8sClient.Status().Update(ctx, obj)).To(Succeed(), kind)
+			}
+			for _, name := range claims {
+				claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Name + "-api"},
+					Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+						Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: ten}}}}
+				if name == "pg" {
+					claim.Labels = map[string]string{"stackgres.io/cluster-name": "api-my-database"}
+				}
+				Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+			}
+		}
+		promote := func() {
+			settle()
+			approve("bob@example.com")
+			approve("carol@example.com")
+			settle()
+		}
+		states := func() map[string]string {
+			GinkgoHelper()
+			states := map[string]string{}
+			for kind, obj := range kinds {
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed(), kind)
+				l := lifecycleOf(obj)
+				states[kind] = *l.state
+				if *l.state == "Active" {
+					Expect(*l.archivedAt).To(BeNil(), kind)
+					Expect(*l.deletableAfter).To(BeNil(), kind)
+					Expect(meta.FindStatusCondition(*l.conditions, "Deletable")).To(BeNil(), kind)
+				}
+			}
+			return states
+		}
+		all := func(state string) map[string]string {
+			return map[string]string{"ChoDatabase": state, "ChoQueue": state, "ChoCache": state, "ChoStorage": state}
+		}
+
+		for _, state := range []string{"Archived", "Deletable"} {
+			It("makes them active again if it has them, while they are "+state, func() {
+				archive(state, "pg", "data-my-queue-0", "data-my-cache-0", "my-storage")
+				promote()
+				Expect(pr.Status.Phase).To(Equal("Completed"), "%v", pr.Status.Conditions)
+				Expect(states()).To(Equal(all("Active")))
+			})
+		}
+
+		DescribeTable("fails before it copies anything, if the data of one is gone", func(kind, claim string, deleting bool) {
+			claims := slices.DeleteFunc([]string{"pg", "data-my-queue-0", "data-my-cache-0", "my-storage"}, func(c string) bool { return c == claim && !deleting })
+			archive("Archived", claims...)
+			if deleting { // Kubernetes keeps it as long as a pod uses it.
+				Expect(k8sClient.Delete(ctx, &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: claim, Namespace: app.Name + "-api"}})).To(Succeed())
+			}
+			promote()
+			Expect(failure()).To(ContainSubstring(kind + " " + kinds[kind].GetName() + " in production is archived, and it has no volume"))
+			Expect(states()).To(Equal(all("Archived")))
+			Expect(inProduction()).To(BeEmpty())
+		},
+			Entry("of a database", "ChoDatabase", "pg", false),
+			Entry("of a queue", "ChoQueue", "data-my-queue-0", false),
+			Entry("of a cache", "ChoCache", "data-my-cache-0", false),
+			Entry("of a storage", "ChoStorage", "my-storage", false),
+			Entry("of a storage, or about to go", "ChoStorage", "my-storage", true))
+
+		It("fails if one of them is being deleted", func() {
+			archive("Deletable", "pg", "data-my-queue-0", "data-my-cache-0", "my-storage")
+			db := kinds["ChoDatabase"]
+			db.SetFinalizers([]string{dbFinalizerName})
+			Expect(k8sClient.Update(ctx, db)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, db)).To(Succeed())
+			promote()
+			Expect(failure()).To(ContainSubstring("ChoDatabase my-database in production is being deleted"))
+			Expect(states()).To(Equal(all("Deletable")))
+			Expect(inProduction()).To(BeEmpty())
+			db.SetFinalizers(nil)
+			Expect(k8sClient.Update(ctx, db)).To(Succeed())
+		})
 	})
 
 	It("tries again when somebody writes to the resource at the same moment", func() {

@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -87,12 +86,8 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	// Handle archived/deletable lifecycle states
-	if storage.Status.Lifecycle == "Archived" {
-		return r.handleStorageArchived(ctx, storage)
-	}
-	if storage.Status.Lifecycle == "Deletable" {
-		return ctrl.Result{}, nil
+	if lifecycleOf(storage).archived() {
+		return reconcileArchived(ctx, r.Client, storage)
 	}
 
 	// ---- Normal Active reconciliation ----
@@ -100,8 +95,7 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Reconcile PVC for block/file variants
 	var where *disk
 	if storage.Spec.Variant == "block" || storage.Spec.Variant == "file" {
-		chosen, err := chooseDisk(ctx, r.Client, storage, storage.Spec.StorageClass, false,
-			func(claim *corev1.PersistentVolumeClaim) bool { return claim.Name == storage.Name })
+		chosen, err := chooseDisk(ctx, r.Client, storage, storage.Spec.StorageClass, false, claimOfStorage(storage))
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -213,48 +207,6 @@ func (r *ChoStorageReconciler) handleStorageDeletion(ctx context.Context, storag
 
 	controllerutil.RemoveFinalizer(storage, storageFinalizerName)
 	return ctrl.Result{}, r.Update(ctx, storage)
-}
-
-// handleStorageArchived checks retention and transitions Archived → Deletable.
-func (r *ChoStorageReconciler) handleStorageArchived(ctx context.Context, storage *choristerv1alpha1.ChoStorage) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
-
-	storage.Status.Ready = false
-	setCondition(&storage.Status.Conditions, metav1.Condition{
-		Type:               "Ready",
-		Status:             metav1.ConditionFalse,
-		Reason:             "Archived",
-		Message:            "ChoStorage is archived; data preserved but not actively managed",
-		ObservedGeneration: storage.Generation,
-	})
-
-	if storage.Status.DeletableAfter != nil && time.Now().After(storage.Status.DeletableAfter.Time) {
-		storage.Status.Lifecycle = "Deletable"
-		setCondition(&storage.Status.Conditions, metav1.Condition{
-			Type:               "Deletable",
-			Status:             metav1.ConditionTrue,
-			Reason:             "RetentionExpired",
-			Message:            "Archive retention period expired; resource eligible for explicit deletion",
-			ObservedGeneration: storage.Generation,
-		})
-		if err := r.Status().Update(ctx, storage); err != nil {
-			return ctrl.Result{}, err
-		}
-		log.Info("ChoStorage transitioned to Deletable", "name", storage.Name)
-		return ctrl.Result{}, nil
-	}
-
-	if err := r.Status().Update(ctx, storage); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if storage.Status.DeletableAfter != nil {
-		requeueAfter := time.Until(storage.Status.DeletableAfter.Time)
-		if requeueAfter > 0 {
-			return ctrl.Result{RequeueAfter: requeueAfter}, nil
-		}
-	}
-	return ctrl.Result{RequeueAfter: time.Hour}, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.

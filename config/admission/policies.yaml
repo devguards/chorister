@@ -235,8 +235,7 @@ spec:
       "system:kube-controller-manager"]
   - name: expired # What a promotion dropped is kept for a time. After that, somebody has to delete it by hand.
     expression: >-
-      request.operation == "DELETE" && (oldObject.?status.?lifecycle.orValue("") == "Deletable" ||
-      request.kind.kind == "ChoCache" && oldObject.?status.?lifecycle.orValue("") == "Archived")
+      request.operation == "DELETE" && oldObject.?status.?lifecycle.orValue("") == "Deletable"
   validations:
   - expression: variables.chorister || variables.cleanup || variables.expired
     reason: Forbidden

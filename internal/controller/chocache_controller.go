@@ -120,6 +120,10 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
+	if lifecycleOf(cache).archived() {
+		return reconcileArchived(ctx, r.Client, cache)
+	}
+
 	var where *disk
 	if cachePersists(cache) {
 		chosen, err := chooseDisk(ctx, r.Client, cache, cache.Spec.Persistence.StorageClass, false, claimOfStatefulSet(cache.Name))
@@ -174,6 +178,9 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	cond, res := workloadCondition(cache, problem)
 	cache.Status.Ready = problem == ""
+	if cache.Status.Lifecycle == "" {
+		cache.Status.Lifecycle = lifecycleActive
+	}
 	setCondition(&cache.Status.Conditions, cond)
 	reportNotEnforced(cache, &cache.Status.Conditions)
 	if where != nil {
