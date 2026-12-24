@@ -181,6 +181,22 @@ func TestLinkProblem(t *testing.T) {
 }
 
 // Kubernetes restarts pods whose health it can't check, and it checks them from the node.
+// A path to the internet that was open before, or that somebody opens by hand, ends too.
+func TestCompileIsolatedRefusesTheInternet(t *testing.T) {
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop"}}
+	spec := getSpec(t, CompileIsolated(app, "pay").(*unstructured.Unstructured))
+	for direction, peers := range map[string]string{"ingressDeny": "fromEntities", "egressDeny": "toEntities"} {
+		for _, entity := range []any{"world", "ingress"} { // Cilium's gateway stands between the internet and the pods.
+			if !slices.ContainsFunc(spec[direction].([]any), func(rule any) bool {
+				entities, _ := rule.(map[string]any)[peers].([]any)
+				return slices.Contains(entities, entity)
+			}) {
+				t.Errorf("%s doesn't refuse %q: %v", direction, entity, spec[direction])
+			}
+		}
+	}
+}
+
 func TestCompileIsolatedLetsTheNodeIn(t *testing.T) {
 	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop"}}
 	spec := getSpec(t, CompileIsolated(app, "pay").(*unstructured.Unstructured))
