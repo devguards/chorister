@@ -1,0 +1,265 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/scanning"
+)
+
+type scannerFunc func() error
+
+func (f scannerFunc) ScanImages(context.Context, []string) (scanning.ScanResult, error) {
+	return scanning.ScanResult{Scanner: "test"}, f()
+}
+
+var _ = Describe("What was approved is what runs", func() {
+	const ns = "default"
+	var (
+		log     *switchLogger
+		r       *ChoPromotionRequestReconciler
+		app     *choristerv1alpha1.ChoApplication
+		pr      *choristerv1alpha1.ChoPromotionRequest
+		compute *choristerv1alpha1.ChoCompute
+		run     int
+	)
+	ctx := context.Background()
+
+	BeforeEach(func() {
+		run++
+		name := fmt.Sprintf("content-%d", run)
+		log = &switchLogger{}
+		r = &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		app = &choristerv1alpha1.ChoApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: choristerv1alpha1.ChoApplicationSpec{
+				Owners: []string{"owner@example.com"},
+				Policy: choristerv1alpha1.ApplicationPolicy{
+					Compliance: "essential",
+					Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 2, AllowedRoles: []string{"developer"}},
+				},
+				Domains: []choristerv1alpha1.DomainSpec{{Name: "api"}},
+			},
+		}
+		compute = &choristerv1alpha1.ChoCompute{
+			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: SandboxNamespace(name, "api", "alice")},
+			Spec:       choristerv1alpha1.ChoComputeSpec{Application: name, Domain: "api", Image: "good:1"},
+		}
+		pr = &choristerv1alpha1.ChoPromotionRequest{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: choristerv1alpha1.ChoPromotionRequestSpec{
+				Application: name, Domain: "api", Sandbox: "alice", RequestedBy: "alice@example.com",
+			},
+		}
+		for _, obj := range []client.Object{
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name + "-api"}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: compute.Namespace}},
+			app, compute, pr,
+		} {
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+		}
+	})
+
+	settle := func() {
+		for range 4 {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		}
+		ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+	}
+	approve := func(who string) {
+		pr.Status.Approvals = append(pr.Status.Approvals,
+			choristerv1alpha1.PromotionApproval{Approver: who, Role: "developer", ApprovedAt: metav1.Now()})
+		ExpectWithOffset(1, k8sClient.Status().Update(ctx, pr)).To(Succeed())
+	}
+	setImage := func(image string) {
+		compute.Spec.Image = image
+		ExpectWithOffset(1, k8sClient.Update(ctx, compute)).To(Succeed())
+	}
+	inProduction := func() string {
+		c := &choristerv1alpha1.ChoCompute{}
+		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: app.Name + "-api", Name: "web"}, c)
+		if apierrors.IsNotFound(err) {
+			return ""
+		}
+		ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		return c.Spec.Image
+	}
+	failure := func() string {
+		ExpectWithOffset(1, pr.Status.Phase).To(Equal("Failed"))
+		return meta.FindStatusCondition(pr.Status.Conditions, "Failed").Message
+	}
+
+	It("names the content in every event and copies it", func() {
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+		Expect(inProduction()).To(Equal("good:1"))
+		Expect(pr.Status.Content.Hash).To(HaveLen(64))
+		events := log.GetEvents()
+		actions := make([]string, 0, len(events))
+		for _, e := range events {
+			actions = append(actions, e.Action)
+			Expect(e.Details).To(And(HaveKeyWithValue("contentHash", pr.Status.Content.Hash),
+				HaveKeyWithValue("resources", "ChoCompute/web good:1")), e.Action)
+		}
+		Expect(actions).To(Equal([]string{"PromotionRequested", "PromotionApprovalGiven", "PromotionApprovalGiven",
+			"PromotionApproved", "PromotionExecuting", "PromotionCompleted"}))
+	})
+
+	It("refuses a sandbox that was changed between two approvals", func() {
+		settle()
+		approve("bob@example.com")
+		setImage("evil:1")
+		approve("carol@example.com")
+		settle()
+		Expect(inProduction()).To(BeEmpty())
+		Expect(failure()).To(Equal("The sandbox changed after the request, ask again"))
+	})
+
+	It("copies what was approved if the sandbox changes during the scan", func() {
+		app.Spec.Policy.Promotion.RequireSecurityScan = true
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		r.Scanner = scannerFunc(func() error { setImage("evil:1"); return nil })
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+		Expect(inProduction()).To(Equal("good:1"))
+	})
+
+	It("refuses a sandbox that changes while the scanner is away", func() {
+		app.Spec.Policy.Promotion.RequireSecurityScan = true
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		r.Scanner = scannerFunc(func() error { return fmt.Errorf("%w: gone", scanning.ErrScannerUnavailable) })
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Pending"))
+		setImage("evil:1")
+		r.Scanner = scannerFunc(func() error { return nil })
+		settle()
+		Expect(inProduction()).To(BeEmpty())
+		Expect(failure()).To(ContainSubstring("ask again"))
+	})
+
+	It("does not finish an interrupted copy with other content", func() {
+		settle()
+		pr.Status.Phase = "Executing"
+		Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+		setImage("evil:1")
+		settle()
+		Expect(inProduction()).To(BeEmpty())
+		Expect(failure()).To(ContainSubstring("may have copied some"))
+	})
+
+	It("brings the labels of existing resources along", func() {
+		old := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: app.Name + "-api",
+			Labels: map[string]string{"old": "yes"}, Annotations: map[string]string{"keep": "me"}}, Spec: compute.Spec}
+		Expect(k8sClient.Create(ctx, old)).To(Succeed())
+		compute.Labels = map[string]string{"tier": "front"}
+		setImage("good:2")
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(old), old)).To(Succeed())
+		Expect(old.Spec.Image).To(Equal("good:2"))
+		Expect(old.Labels).To(Equal(map[string]string{"tier": "front"}))
+		Expect(old.Annotations).To(HaveKey("keep"))
+	})
+})
+
+// Everything a promotion writes has to be in the hash, or it could be swapped
+// after the approval.
+func TestPromotionContentHash(t *testing.T) {
+	object := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name} }
+	all := func() promotionContent {
+		return promotionContent{
+			{"ChoCompute", &choristerv1alpha1.ChoCompute{ObjectMeta: object("a")}},
+			{"ChoDatabase", &choristerv1alpha1.ChoDatabase{ObjectMeta: object("a")}},
+			{"ChoQueue", &choristerv1alpha1.ChoQueue{ObjectMeta: object("a")}},
+			{"ChoCache", &choristerv1alpha1.ChoCache{ObjectMeta: object("a")}},
+			{"ChoNetwork", &choristerv1alpha1.ChoNetwork{ObjectMeta: object("a")}},
+			{"ChoStorage", &choristerv1alpha1.ChoStorage{ObjectMeta: object("a")}},
+		}
+	}
+	hash := func(content promotionContent) string {
+		s, err := content.summary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Hash
+	}
+	if len(all()) != len(promotedKinds) {
+		t.Fatal("this test doesn't cover all kinds")
+	}
+
+	want := hash(all())
+	moved := all()
+	moved[0], moved[5] = moved[5], moved[0]
+	moved[1].object.SetResourceVersion("7")
+	if hash(moved) != want {
+		t.Error("the order of the resources or their version changes the hash")
+	}
+
+	seen := map[string]string{want: "nothing"}
+	differs := func(what string, content promotionContent) {
+		h := hash(content)
+		if other, ok := seen[h]; ok {
+			t.Errorf("same hash for %s and %s", what, other)
+		}
+		seen[h] = what
+	}
+	differs("one removed", all()[1:])
+	differs("none", nil)
+	for i, change := range []func(promotionContent){
+		func(c promotionContent) { c[0].object.(*choristerv1alpha1.ChoCompute).Spec.Domain = "x" },
+		func(c promotionContent) { c[1].object.(*choristerv1alpha1.ChoDatabase).Spec.Domain = "x" },
+		func(c promotionContent) { c[2].object.(*choristerv1alpha1.ChoQueue).Spec.Domain = "x" },
+		func(c promotionContent) { c[3].object.(*choristerv1alpha1.ChoCache).Spec.Domain = "x" },
+		func(c promotionContent) { c[4].object.(*choristerv1alpha1.ChoNetwork).Spec.Domain = "x" },
+		func(c promotionContent) { c[5].object.(*choristerv1alpha1.ChoStorage).Spec.Domain = "x" },
+	} {
+		content := all()
+		change(content)
+		differs("spec of "+content[i].kind, content)
+		content = all()
+		content[i].object.SetName("b")
+		differs("name of "+content[i].kind, content)
+		content = all()
+		content[i].object.SetLabels(map[string]string{"x": "y"})
+		differs("labels of "+content[i].kind, content)
+	}
+}

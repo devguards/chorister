@@ -91,7 +91,15 @@ templ promotionRow(pr query.PromotionInfo) {
 			<div class="font-medium text-gray-900">{ pr.Application }</div>
 			<div class="text-xs text-gray-500">{ pr.Domain }</div>
 		</td>
-		<td class="px-4 py-3 text-gray-600 text-xs">{ pr.Sandbox }</td>
+		<td class="px-4 py-3 text-gray-600 text-xs">
+			{ pr.Sandbox }
+			if pr.Content != nil {
+				for _, r := range pr.Content.Resources {
+					<div class="text-xs text-gray-500">{ r.String() }</div>
+				}
+				<div class="text-xs text-gray-400" title={ pr.Content.Hash }>Hash: { shortName(pr.Content.Hash, 12) }</div>
+			}
+		</td>
 		<td class="px-4 py-3 text-gray-600 text-xs">{ pr.RequestedBy }</td>
 		<td class="px-4 py-3 text-gray-600 tabular-nums text-xs">
 			{ fmt.Sprint(pr.ApprovalCount) }
@@ -103,7 +111,9 @@ templ promotionRow(pr query.PromotionInfo) {
 			@phaseBadge(pr.Phase)
 		</td>
 		<td class="px-4 py-3">
-			if pr.Phase == "Pending" {
+			if pr.Phase == "Pending" && pr.Content == nil {
+				<span class="text-xs text-gray-400">Waiting for the controller</span>
+			} else if pr.Phase == "Pending" {
 				<div class="flex items-center gap-2">
 					<!-- Approve form -->
 					<form method="POST" action={ templ.URL("/promotions/" + pr.Name + "/approve") } class="inline">

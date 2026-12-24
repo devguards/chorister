@@ -174,7 +174,7 @@ func TestE2E_ArchivedResourceBlocksPromotion(t *testing.T) {
 			}
 			reqID := extractPromotionID(string(out))
 			if reqID != "" {
-				cmd = exec.CommandContext(ctx, "chorister", "approve", reqID)
+				cmd = exec.CommandContext(ctx, "chorister", "approve", reqID, "--confirm")
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("approve: %v: %s", err, out)
 				}
@@ -226,7 +226,7 @@ func TestE2E_ArchivedResourceBlocksPromotion(t *testing.T) {
 			}
 			reqID := extractPromotionID(string(out))
 			if reqID != "" {
-				cmd = exec.CommandContext(ctx, "chorister", "approve", reqID)
+				cmd = exec.CommandContext(ctx, "chorister", "approve", reqID, "--confirm")
 				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("approve second: %v: %s", err, out)
 				}
@@ -281,7 +281,7 @@ func TestE2E_ArchivedResourceBlocksPromotion(t *testing.T) {
 			}
 			reqID = extractPromotionID(string(out))
 			if reqID != "" {
-				cmd = exec.CommandContext(ctx, "chorister", "approve", reqID)
+				cmd = exec.CommandContext(ctx, "chorister", "approve", reqID, "--confirm")
 				if cOut, cErr := cmd.CombinedOutput(); cErr != nil {
 					t.Logf("approve dep promotion: %v: %s", cErr, cOut)
 				}

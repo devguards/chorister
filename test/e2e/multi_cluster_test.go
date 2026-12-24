@@ -342,7 +342,7 @@ func TestE2E_MultiCluster_PromotionToProductionCluster(t *testing.T) {
 				t.Fatalf("no promotion request found in: %s", out)
 			}
 
-			cmd = exec.CommandContext(ctx, "chorister", "approve", reqID)
+			cmd = exec.CommandContext(ctx, "chorister", "approve", reqID, "--confirm")
 			if out, err = cmd.CombinedOutput(); err != nil {
 				t.Fatalf("approve: %v: %s", err, out)
 			}

@@ -134,7 +134,7 @@ func TestCanApprove(t *testing.T) {
 		p := &choristerv1alpha1.ChoPromotionRequest{
 			ObjectMeta: metav1.ObjectMeta{Name: "pr", Namespace: ns},
 			Spec:       choristerv1alpha1.ChoPromotionRequestSpec{RequestedBy: requestedBy},
-			Status:     choristerv1alpha1.ChoPromotionRequestStatus{Phase: phase},
+			Status:     choristerv1alpha1.ChoPromotionRequestStatus{Phase: phase, Content: &choristerv1alpha1.PromotionContent{}},
 		}
 		for _, a := range approvers {
 			p.Status.Approvals = append(p.Status.Approvals, choristerv1alpha1.PromotionApproval{Approver: a})

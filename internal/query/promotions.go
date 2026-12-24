@@ -44,6 +44,8 @@ type PromotionInfo struct {
 	RequiredApprovals int
 	Diff              string
 	ExternalRef       string
+	// Content is what the request covers, nil until the controller has recorded it.
+	Content *choristerv1alpha1.PromotionContent
 }
 
 // ListPromotionRequests returns promotion requests matching the given filters.
@@ -80,6 +82,7 @@ func (q *Querier) ListPromotionRequests(ctx context.Context, filters PromotionFi
 			ApprovalCount: len(pr.Status.Approvals),
 			Diff:          pr.Spec.Diff,
 			ExternalRef:   pr.Spec.ExternalRef,
+			Content:       pr.Status.Content,
 		})
 	}
 	return result, nil

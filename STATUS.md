@@ -47,6 +47,13 @@ means:
 - **Sandbox → promotion flow** → `apply` targets sandboxes only (no prod
   path exists in the CLI), `ChoPromotionRequest` approval state machine,
   resource copy to production, orphan archival with a 30-day retention floor.
+- **What was approved is what runs**: when the controller first sees a request,
+  it records what the sandbox holds in `status.content`: kind, name and image
+  of every resource, and a hash over their names, labels and specs. Approvals
+  are refused until that is there. `approve` shows it and asks for `--confirm`,
+  the web UI lists it, and every promotion event names it. If the sandbox has
+  changed since, the request fails and has to be made again. The hash covers
+  an image as it is written: a tag can still be pushed again.
 - **Approval integrity** (2026-08 hardening):
   - CLI `approve` derives the approver from the authenticated caller
     (SelfSubjectReview) and the role from the caller's own active

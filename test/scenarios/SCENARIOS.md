@@ -623,7 +623,7 @@ chorister diff --domain <d> --sandbox <s> [--app <a>] [--output ...]
 chorister status [<domain>] [--app <a>] [--output ...]
 chorister promote --domain <d> --sandbox <s> [--app <a>]
 chorister promote --domain <d> --rollback [--app <a>]
-chorister approve <promotion-id>
+chorister approve <promotion-id> [--confirm]
 chorister reject <promotion-id>
 chorister requests [--domain <d>] [--app <a>] [--status pending|approved|rejected|all] [--output ...]
 

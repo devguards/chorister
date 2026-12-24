@@ -450,11 +450,11 @@ func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.
 		}
 	}
 
-	requested := map[string]string{
+	requested := contentDetails(pr, map[string]string{
 		"sandbox":     pr.Spec.Sandbox,
 		"requestedBy": pr.Spec.RequestedBy,
 		"requestedAt": pr.CreationTimestamp.UTC().Format(time.RFC3339),
-	}
+	})
 	if pr.Spec.ExternalRef != "" {
 		requested["externalRef"] = pr.Spec.ExternalRef
 	}
@@ -466,7 +466,7 @@ func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.
 
 	for _, a := range pr.Status.Approvals {
 		record("approval="+a.Approver, newAuditEvent(pr, "PromotionApprovalGiven", a.Approver, auditResultSuccess,
-			map[string]string{"role": a.Role, "approvedAt": a.ApprovedAt.UTC().Format(time.RFC3339)}, a.Approver))
+			contentDetails(pr, map[string]string{"role": a.Role, "approvedAt": a.ApprovedAt.UTC().Format(time.RFC3339)}), a.Approver))
 	}
 	if rej := pr.Status.Rejection; rej != nil {
 		record("rejected", newAuditEvent(pr, "PromotionRejected", rej.RejectedBy, auditResultSuccess,

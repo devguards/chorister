@@ -108,7 +108,7 @@ cho_as() {
 SCENARIO_APPROVER="${SCENARIO_APPROVER:-approver@scenario.test}"
 
 cho_approve() {
-  cho_as "$SCENARIO_APPROVER" approve "$1"
+  cho_as "$SCENARIO_APPROVER" approve "$1" --confirm
 }
 
 # cho_grant_approver <app> <domain>

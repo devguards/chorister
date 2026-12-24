@@ -1412,7 +1412,12 @@ func testPendingPR(name, requestedBy string) *choristerv1alpha1.ChoPromotionRequ
 			Sandbox:     "alice",
 			RequestedBy: requestedBy,
 		},
-		Status: choristerv1alpha1.ChoPromotionRequestStatus{Phase: "Pending"},
+		Status: choristerv1alpha1.ChoPromotionRequestStatus{Phase: "Pending", Content: &choristerv1alpha1.PromotionContent{
+			Hash: "abc123",
+			Resources: []choristerv1alpha1.PromotedResource{
+				{Kind: "ChoCompute", Name: "api", Image: "good:1"}, {Kind: "ChoDatabase", Name: "main"},
+			},
+		}},
 	}
 }
 
@@ -1482,7 +1487,7 @@ func TestCLI_Approve_UsesAuthenticatedIdentityAndMembershipRole(t *testing.T) {
 	fc := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(pr).
 		WithObjects(pr, m, testApprovalApp("domain-admin")).Build()
 
-	out, err := executeCmdWithClient(fc, "approve", "pr-1")
+	out, err := executeCmdWithClient(fc, "approve", "pr-1", "--confirm")
 	if err != nil {
 		t.Fatalf("approve error: %v", err)
 	}
@@ -1499,12 +1504,32 @@ func TestCLI_Approve_UsesAuthenticatedIdentityAndMembershipRole(t *testing.T) {
 	}
 }
 
+func TestCLI_Approve_ShowsWhatIsApprovedFirst(t *testing.T) {
+	pr := testPendingPR("pr-1", "someone-else@chorister.dev")
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(pr).
+		WithObjects(pr, testApproverMembership(testUsername, "domain-admin"), testApprovalApp("domain-admin")).Build()
+
+	out, err := executeCmdWithClient(fc, "approve", "pr-1")
+	if err == nil || !strings.Contains(err.Error(), "--confirm") {
+		t.Fatalf("want a refusal that names --confirm, got %v", err)
+	}
+	for _, want := range []string{"ChoCompute/api good:1", "ChoDatabase/main", "abc123", "someone-else@chorister.dev"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	err = fc.Get(context.Background(), client.ObjectKeyFromObject(pr), pr)
+	if err != nil || len(pr.Status.Approvals) != 0 {
+		t.Fatalf("approved without --confirm: %+v, %v", pr.Status.Approvals, err)
+	}
+}
+
 func TestCLI_Approve_RejectsWithoutMembership(t *testing.T) {
 	s := testScheme()
 	pr := testPendingPR("pr-1", "someone-else@chorister.dev")
 	fc := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(pr).WithObjects(pr).Build()
 
-	_, err := executeCmdWithClient(fc, "approve", "pr-1")
+	_, err := executeCmdWithClient(fc, "approve", "pr-1", "--confirm")
 	if err == nil {
 		t.Fatal("expected error when approver has no membership")
 	}
@@ -1519,7 +1544,7 @@ func TestCLI_Approve_RejectsSelfApproval(t *testing.T) {
 	m := testApproverMembership(testUsername, "org-admin")
 	fc := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(pr).WithObjects(pr, m).Build()
 
-	_, err := executeCmdWithClient(fc, "approve", "pr-1")
+	_, err := executeCmdWithClient(fc, "approve", "pr-1", "--confirm")
 	if err == nil {
 		t.Fatal("expected error for self-approval")
 	}
@@ -1537,7 +1562,7 @@ func TestCLI_Approve_RejectsDuplicateApproval(t *testing.T) {
 	m := testApproverMembership(testUsername, "domain-admin")
 	fc := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(pr).WithObjects(pr, m).Build()
 
-	_, err := executeCmdWithClient(fc, "approve", "pr-1")
+	_, err := executeCmdWithClient(fc, "approve", "pr-1", "--confirm")
 	if err == nil {
 		t.Fatal("expected error for duplicate approval")
 	}
@@ -1563,7 +1588,7 @@ func TestCLI_Approve_OnlyRolesThatCount(t *testing.T) {
 			fc := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(pr).
 				WithObjects(pr, testApprovalApp(tc.allowed...), second.DeepCopy(),
 					testApproverMembership(testUsername, "domain-admin")).Build()
-			_, err := executeCmdWithClient(fc, "approve", "pr-1")
+			_, err := executeCmdWithClient(fc, "approve", "pr-1", "--confirm")
 			if tc.wantRole == "" {
 				page := httptest.NewRecorder()
 				post := httptest.NewRequest(http.MethodPost, "/promotions/pr-1/approve", nil)
@@ -1592,7 +1617,7 @@ func TestCLI_Approve_OnlyRolesThatCount(t *testing.T) {
 // has to judge the role, and they have to see what it says.
 func TestApprove_WithoutReadAccessToApplication(t *testing.T) {
 	approveCLI := func(c client.Client) error {
-		_, err := executeCmdWithClient(c, "approve", "pr-1")
+		_, err := executeCmdWithClient(c, "approve", "pr-1", "--confirm")
 		return err
 	}
 	approveWeb := func(c client.Client) error {

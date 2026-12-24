@@ -26,7 +26,6 @@ import (
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -78,6 +77,10 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	if r.AuditLogger == nil {
 		return ctrl.Result{}, errNoAuditLogger
 	}
+	content, err := r.promotionContent(ctx, pr)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := auditPromotionDecisions(ctx, r.Client, r.AuditLogger, pr); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -85,6 +88,17 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	// Terminal states — nothing to do
 	if isTerminalPromotion(pr) {
 		return ctrl.Result{}, nil
+	}
+
+	// Approvals are for what the sandbox held at the time of the request.
+	if current, err := content.summary(); err != nil {
+		return ctrl.Result{}, err
+	} else if current.Hash != pr.Status.Content.Hash {
+		message := "The sandbox changed after the request, ask again"
+		if pr.Status.Phase == choristerv1alpha1.PromotionExecuting {
+			message += ". An interrupted attempt may have copied some of the approved resources already"
+		}
+		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "SandboxChanged", message)
 	}
 
 	// Initial state: set to Pending
@@ -123,7 +137,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 
 		if validApprovals >= required {
 			if securityScanRequired(app) {
-				proceed, res, err := r.gatePromotionOnSecurityScan(ctx, pr)
+				proceed, res, err := r.gatePromotionOnSecurityScan(ctx, pr, content)
 				if err != nil || !proceed {
 					return res, err
 				}
@@ -183,13 +197,13 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		// Resolve the production cluster client.
 		prodClient, targetClusterName := r.resolveProductionClient(ctx)
 
-		if err := r.copyResources(ctx, sandboxNs, prodNs, pr.Spec.Application, pr.Spec.Domain, prodClient); err != nil {
+		if err := content.copyTo(ctx, prodClient, prodNs); err != nil {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ExecutionFailed",
 				fmt.Sprintf("Failed to copy resources: %v", err))
 		}
 
 		// Archive stateful resources that exist in production but not in sandbox
-		if err := r.archiveOrphanedStatefulResources(ctx, sandboxNs, prodNs, pr); err != nil {
+		if err := r.archiveOrphanedStatefulResources(ctx, content, prodNs, pr); err != nil {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchiveFailed",
 				fmt.Sprintf("Failed to archive orphaned resources: %v", err))
 		}
@@ -207,10 +221,26 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	return ctrl.Result{}, nil
 }
 
+// promotionContent reads what the promotion copies. The first time, it saves the
+// summary in the status, which the approvals then stand for.
+func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (promotionContent, error) {
+	if isTerminalPromotion(pr) {
+		return nil, nil
+	}
+	content, err := readPromotionContent(ctx, r.Client, SandboxNamespace(pr.Spec.Application, pr.Spec.Domain, pr.Spec.Sandbox))
+	if err != nil || pr.Status.Content != nil {
+		return content, err
+	}
+	if pr.Status.Content, err = content.summary(); err != nil {
+		return nil, err
+	}
+	return content, r.Status().Update(ctx, pr)
+}
+
 // moveTo records and then saves the next phase of a promotion request.
 func (r *ChoPromotionRequestReconciler) moveTo(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, phase, reason, message string) error {
 	result := auditResultSuccess
-	details := map[string]string{"sandbox": pr.Spec.Sandbox, "reason": reason, "message": message}
+	details := contentDetails(pr, map[string]string{"sandbox": pr.Spec.Sandbox, "reason": reason, "message": message})
 	switch phase {
 	case choristerv1alpha1.PromotionExecuting:
 		result = auditResultStarted
@@ -242,258 +272,6 @@ func isTerminalPromotion(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 		return true
 	}
 	return false
-}
-
-// copyResources copies chorister CRDs from sandbox namespace to production namespace.
-// The prodClient is used to write to the production cluster (may be remote or local).
-func (r *ChoPromotionRequestReconciler) copyResources(ctx context.Context, sandboxNs, prodNs, app, domain string, prodClient client.Client) error {
-	// Copy ChoCompute resources
-	computeList := &choristerv1alpha1.ChoComputeList{}
-	if err := r.List(ctx, computeList, client.InNamespace(sandboxNs)); err != nil {
-		return fmt.Errorf("listing sandbox ChoComputes: %w", err)
-	}
-	for i := range computeList.Items {
-		src := &computeList.Items[i]
-		if err := r.ensureResourceInNamespace(ctx, prodNs, src.Name, "ChoCompute", prodClient,
-			func() client.Object {
-				return &choristerv1alpha1.ChoCompute{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      src.Name,
-						Namespace: prodNs,
-						Labels:    src.Labels,
-					},
-					Spec: src.Spec,
-				}
-			},
-			func(existing client.Object) {
-				e := existing.(*choristerv1alpha1.ChoCompute)
-				e.Spec = src.Spec
-			},
-		); err != nil {
-			return err
-		}
-	}
-
-	// Copy ChoDatabase resources
-	dbList := &choristerv1alpha1.ChoDatabaseList{}
-	if err := r.List(ctx, dbList, client.InNamespace(sandboxNs)); err != nil {
-		return fmt.Errorf("listing sandbox ChoDatabases: %w", err)
-	}
-	for i := range dbList.Items {
-		src := &dbList.Items[i]
-		if err := r.ensureResourceInNamespace(ctx, prodNs, src.Name, "ChoDatabase", prodClient,
-			func() client.Object {
-				return &choristerv1alpha1.ChoDatabase{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      src.Name,
-						Namespace: prodNs,
-						Labels:    src.Labels,
-					},
-					Spec: src.Spec,
-				}
-			},
-			func(existing client.Object) {
-				e := existing.(*choristerv1alpha1.ChoDatabase)
-				e.Spec = src.Spec
-			},
-		); err != nil {
-			return err
-		}
-	}
-
-	// Copy ChoQueue resources
-	queueList := &choristerv1alpha1.ChoQueueList{}
-	if err := r.List(ctx, queueList, client.InNamespace(sandboxNs)); err != nil {
-		return fmt.Errorf("listing sandbox ChoQueues: %w", err)
-	}
-	for i := range queueList.Items {
-		src := &queueList.Items[i]
-		if err := r.ensureResourceInNamespace(ctx, prodNs, src.Name, "ChoQueue", prodClient,
-			func() client.Object {
-				return &choristerv1alpha1.ChoQueue{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      src.Name,
-						Namespace: prodNs,
-						Labels:    src.Labels,
-					},
-					Spec: src.Spec,
-				}
-			},
-			func(existing client.Object) {
-				e := existing.(*choristerv1alpha1.ChoQueue)
-				e.Spec = src.Spec
-			},
-		); err != nil {
-			return err
-		}
-	}
-
-	// Copy ChoCache resources
-	cacheList := &choristerv1alpha1.ChoCacheList{}
-	if err := r.List(ctx, cacheList, client.InNamespace(sandboxNs)); err != nil {
-		return fmt.Errorf("listing sandbox ChoCaches: %w", err)
-	}
-	for i := range cacheList.Items {
-		src := &cacheList.Items[i]
-		if err := r.ensureResourceInNamespace(ctx, prodNs, src.Name, "ChoCache", prodClient,
-			func() client.Object {
-				return &choristerv1alpha1.ChoCache{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      src.Name,
-						Namespace: prodNs,
-						Labels:    src.Labels,
-					},
-					Spec: src.Spec,
-				}
-			},
-			func(existing client.Object) {
-				e := existing.(*choristerv1alpha1.ChoCache)
-				e.Spec = src.Spec
-			},
-		); err != nil {
-			return err
-		}
-	}
-
-	// Copy ChoNetwork resources
-	networkList := &choristerv1alpha1.ChoNetworkList{}
-	if err := r.List(ctx, networkList, client.InNamespace(sandboxNs)); err != nil {
-		return fmt.Errorf("listing sandbox ChoNetworks: %w", err)
-	}
-	for i := range networkList.Items {
-		src := &networkList.Items[i]
-		if err := r.ensureResourceInNamespace(ctx, prodNs, src.Name, "ChoNetwork", prodClient,
-			func() client.Object {
-				return &choristerv1alpha1.ChoNetwork{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      src.Name,
-						Namespace: prodNs,
-						Labels:    src.Labels,
-					},
-					Spec: src.Spec,
-				}
-			},
-			func(existing client.Object) {
-				e := existing.(*choristerv1alpha1.ChoNetwork)
-				e.Spec = src.Spec
-			},
-		); err != nil {
-			return err
-		}
-	}
-
-	// Copy ChoStorage resources
-	storageList := &choristerv1alpha1.ChoStorageList{}
-	if err := r.List(ctx, storageList, client.InNamespace(sandboxNs)); err != nil {
-		return fmt.Errorf("listing sandbox ChoStorages: %w", err)
-	}
-	for i := range storageList.Items {
-		src := &storageList.Items[i]
-		if err := r.ensureResourceInNamespace(ctx, prodNs, src.Name, "ChoStorage", prodClient,
-			func() client.Object {
-				return &choristerv1alpha1.ChoStorage{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      src.Name,
-						Namespace: prodNs,
-						Labels:    src.Labels,
-					},
-					Spec: src.Spec,
-				}
-			},
-			func(existing client.Object) {
-				e := existing.(*choristerv1alpha1.ChoStorage)
-				e.Spec = src.Spec
-			},
-		); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// ensureResourceInNamespace creates or updates a resource in the target namespace.
-func (r *ChoPromotionRequestReconciler) ensureResourceInNamespace(
-	ctx context.Context,
-	ns, name, kind string,
-	targetClient client.Client,
-	newFn func() client.Object,
-	updateFn func(client.Object),
-) error {
-	// Use unstructured to check existence first
-	existing := &unstructured.Unstructured{}
-	existing.SetGroupVersionKind(newFn().GetObjectKind().GroupVersionKind())
-
-	switch kind {
-	case "ChoCompute":
-		obj := &choristerv1alpha1.ChoCompute{}
-		err := targetClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, obj)
-		if errors.IsNotFound(err) {
-			return targetClient.Create(ctx, newFn())
-		}
-		if err != nil {
-			return err
-		}
-		updateFn(obj)
-		return targetClient.Update(ctx, obj)
-	case "ChoDatabase":
-		obj := &choristerv1alpha1.ChoDatabase{}
-		err := targetClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, obj)
-		if errors.IsNotFound(err) {
-			return targetClient.Create(ctx, newFn())
-		}
-		if err != nil {
-			return err
-		}
-		updateFn(obj)
-		return targetClient.Update(ctx, obj)
-	case "ChoQueue":
-		obj := &choristerv1alpha1.ChoQueue{}
-		err := targetClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, obj)
-		if errors.IsNotFound(err) {
-			return targetClient.Create(ctx, newFn())
-		}
-		if err != nil {
-			return err
-		}
-		updateFn(obj)
-		return targetClient.Update(ctx, obj)
-	case "ChoCache":
-		obj := &choristerv1alpha1.ChoCache{}
-		err := targetClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, obj)
-		if errors.IsNotFound(err) {
-			return targetClient.Create(ctx, newFn())
-		}
-		if err != nil {
-			return err
-		}
-		updateFn(obj)
-		return targetClient.Update(ctx, obj)
-	case "ChoNetwork":
-		obj := &choristerv1alpha1.ChoNetwork{}
-		err := targetClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, obj)
-		if errors.IsNotFound(err) {
-			return targetClient.Create(ctx, newFn())
-		}
-		if err != nil {
-			return err
-		}
-		updateFn(obj)
-		return targetClient.Update(ctx, obj)
-	case "ChoStorage":
-		obj := &choristerv1alpha1.ChoStorage{}
-		err := targetClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, obj)
-		if errors.IsNotFound(err) {
-			return targetClient.Create(ctx, newFn())
-		}
-		if err != nil {
-			return err
-		}
-		updateFn(obj)
-		return targetClient.Update(ctx, obj)
-	}
-
-	return fmt.Errorf("unsupported resource kind: %s", kind)
 }
 
 func isRoleAllowed(role string, allowed []string) bool {
@@ -538,10 +316,10 @@ func securityScanRequired(app *choristerv1alpha1.ChoApplication) bool {
 // missing scanner backend fails closed — the promotion stays Pending with an
 // explicit SecurityScanReady=False condition and retries — instead of
 // surfacing an opaque reconcile error.
-func (r *ChoPromotionRequestReconciler) gatePromotionOnSecurityScan(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (bool, ctrl.Result, error) {
+func (r *ChoPromotionRequestReconciler) gatePromotionOnSecurityScan(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, content promotionContent) (bool, ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	blocked, err := r.runPromotionSecurityScan(ctx, pr)
+	blocked, err := r.runPromotionSecurityScan(ctx, pr, content)
 	if err != nil {
 		if goerrors.Is(err, scanning.ErrScannerUnavailable) {
 			setCondition(&pr.Status.Conditions, metav1.Condition{
@@ -562,14 +340,8 @@ func (r *ChoPromotionRequestReconciler) gatePromotionOnSecurityScan(ctx context.
 	return !blocked, ctrl.Result{}, nil
 }
 
-func (r *ChoPromotionRequestReconciler) runPromotionSecurityScan(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (bool, error) {
-	sandboxNs := SandboxNamespace(pr.Spec.Application, pr.Spec.Domain, pr.Spec.Sandbox)
-	computeList := &choristerv1alpha1.ChoComputeList{}
-	if err := r.List(ctx, computeList, client.InNamespace(sandboxNs)); err != nil {
-		return false, fmt.Errorf("list sandbox images for scan: %w", err)
-	}
-
-	images := uniqueImagesFromComputes(computeList.Items)
+func (r *ChoPromotionRequestReconciler) runPromotionSecurityScan(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, content promotionContent) (bool, error) {
+	images := uniqueImagesFromComputes(content.computes())
 	result, err := r.getScanner().ScanImages(ctx, images)
 	if err != nil {
 		return false, fmt.Errorf("scan images: %w", err)
@@ -635,28 +407,28 @@ func (r *ChoPromotionRequestReconciler) runPromotionSecurityScan(ctx context.Con
 // archiveOrphanedStatefulResources transitions stateful resources to Archived
 // when they exist in production but not in sandbox.
 func (r *ChoPromotionRequestReconciler) archiveOrphanedStatefulResources(
-	ctx context.Context, sandboxNs, prodNs string, pr *choristerv1alpha1.ChoPromotionRequest,
+	ctx context.Context, content promotionContent, prodNs string, pr *choristerv1alpha1.ChoPromotionRequest,
 ) error {
 	log := logf.FromContext(ctx)
 	retention := r.getArchiveRetention(ctx, pr)
 
 	// Archive orphaned ChoDatabase resources
-	if err := r.archiveOrphanedDatabases(ctx, sandboxNs, prodNs, retention, log); err != nil {
+	if err := r.archiveOrphanedDatabases(ctx, content.names("ChoDatabase"), prodNs, retention, log); err != nil {
 		return err
 	}
 
 	// Archive orphaned ChoQueue resources
-	if err := r.archiveOrphanedQueues(ctx, sandboxNs, prodNs, retention, log); err != nil {
+	if err := r.archiveOrphanedQueues(ctx, content.names("ChoQueue"), prodNs, retention, log); err != nil {
 		return err
 	}
 
 	// Archive orphaned ChoStorage resources
-	if err := r.archiveOrphanedStorages(ctx, sandboxNs, prodNs, retention, log); err != nil {
+	if err := r.archiveOrphanedStorages(ctx, content.names("ChoStorage"), prodNs, retention, log); err != nil {
 		return err
 	}
 
 	// Archive orphaned ChoCache resources
-	if err := r.archiveOrphanedCaches(ctx, sandboxNs, prodNs, retention, log); err != nil {
+	if err := r.archiveOrphanedCaches(ctx, content.names("ChoCache"), prodNs, retention, log); err != nil {
 		return err
 	}
 
@@ -664,17 +436,8 @@ func (r *ChoPromotionRequestReconciler) archiveOrphanedStatefulResources(
 }
 
 func (r *ChoPromotionRequestReconciler) archiveOrphanedDatabases(
-	ctx context.Context, sandboxNs, prodNs string, retention time.Duration, log logr.Logger,
+	ctx context.Context, sandboxNames map[string]bool, prodNs string, retention time.Duration, log logr.Logger,
 ) error {
-	sandboxDBs := &choristerv1alpha1.ChoDatabaseList{}
-	if err := r.List(ctx, sandboxDBs, client.InNamespace(sandboxNs)); err != nil {
-		return fmt.Errorf("listing sandbox ChoDatabases: %w", err)
-	}
-	sandboxNames := make(map[string]bool, len(sandboxDBs.Items))
-	for _, db := range sandboxDBs.Items {
-		sandboxNames[db.Name] = true
-	}
-
 	prodDBs := &choristerv1alpha1.ChoDatabaseList{}
 	if err := r.List(ctx, prodDBs, client.InNamespace(prodNs)); err != nil {
 		return fmt.Errorf("listing production ChoDatabases: %w", err)
@@ -706,17 +469,8 @@ func (r *ChoPromotionRequestReconciler) archiveOrphanedDatabases(
 }
 
 func (r *ChoPromotionRequestReconciler) archiveOrphanedQueues(
-	ctx context.Context, sandboxNs, prodNs string, retention time.Duration, log logr.Logger,
+	ctx context.Context, sandboxNames map[string]bool, prodNs string, retention time.Duration, log logr.Logger,
 ) error {
-	sandboxQueues := &choristerv1alpha1.ChoQueueList{}
-	if err := r.List(ctx, sandboxQueues, client.InNamespace(sandboxNs)); err != nil {
-		return fmt.Errorf("listing sandbox ChoQueues: %w", err)
-	}
-	sandboxNames := make(map[string]bool, len(sandboxQueues.Items))
-	for _, q := range sandboxQueues.Items {
-		sandboxNames[q.Name] = true
-	}
-
 	prodQueues := &choristerv1alpha1.ChoQueueList{}
 	if err := r.List(ctx, prodQueues, client.InNamespace(prodNs)); err != nil {
 		return fmt.Errorf("listing production ChoQueues: %w", err)
@@ -748,17 +502,8 @@ func (r *ChoPromotionRequestReconciler) archiveOrphanedQueues(
 }
 
 func (r *ChoPromotionRequestReconciler) archiveOrphanedStorages(
-	ctx context.Context, sandboxNs, prodNs string, retention time.Duration, log logr.Logger,
+	ctx context.Context, sandboxNames map[string]bool, prodNs string, retention time.Duration, log logr.Logger,
 ) error {
-	sandboxStorages := &choristerv1alpha1.ChoStorageList{}
-	if err := r.List(ctx, sandboxStorages, client.InNamespace(sandboxNs)); err != nil {
-		return fmt.Errorf("listing sandbox ChoStorages: %w", err)
-	}
-	sandboxNames := make(map[string]bool, len(sandboxStorages.Items))
-	for _, s := range sandboxStorages.Items {
-		sandboxNames[s.Name] = true
-	}
-
 	prodStorages := &choristerv1alpha1.ChoStorageList{}
 	if err := r.List(ctx, prodStorages, client.InNamespace(prodNs)); err != nil {
 		return fmt.Errorf("listing production ChoStorages: %w", err)
@@ -790,17 +535,8 @@ func (r *ChoPromotionRequestReconciler) archiveOrphanedStorages(
 }
 
 func (r *ChoPromotionRequestReconciler) archiveOrphanedCaches(
-	ctx context.Context, sandboxNs, prodNs string, retention time.Duration, log logr.Logger,
+	ctx context.Context, sandboxNames map[string]bool, prodNs string, retention time.Duration, log logr.Logger,
 ) error {
-	sandboxCaches := &choristerv1alpha1.ChoCacheList{}
-	if err := r.List(ctx, sandboxCaches, client.InNamespace(sandboxNs)); err != nil {
-		return fmt.Errorf("listing sandbox ChoCaches: %w", err)
-	}
-	sandboxNames := make(map[string]bool, len(sandboxCaches.Items))
-	for _, c := range sandboxCaches.Items {
-		sandboxNames[c.Name] = true
-	}
-
 	prodCaches := &choristerv1alpha1.ChoCacheList{}
 	if err := r.List(ctx, prodCaches, client.InNamespace(prodNs)); err != nil {
 		return fmt.Errorf("listing production ChoCaches: %w", err)

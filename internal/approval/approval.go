@@ -97,8 +97,8 @@ func HasRole(roles []string, role string) bool {
 }
 
 // CanApprove checks the identity-independent approval rules: the request must
-// be pending, the approver must not be the requester (separation of duties),
-// and each identity may approve at most once.
+// be pending and say what it covers, the approver must not be the requester
+// (separation of duties), and each identity may approve at most once.
 func CanApprove(pr *choristerv1alpha1.ChoPromotionRequest, approver string) error {
 	if err := checkPending(pr); err != nil {
 		return err
@@ -110,6 +110,9 @@ func CanApprove(pr *choristerv1alpha1.ChoPromotionRequest, approver string) erro
 		if a.Approver == approver {
 			return fmt.Errorf("%q has already approved this promotion request", approver)
 		}
+	}
+	if pr.Status.Content == nil {
+		return fmt.Errorf("the controller has not recorded yet what promotion request %q covers, try again in a moment", pr.Name)
 	}
 	return nil
 }

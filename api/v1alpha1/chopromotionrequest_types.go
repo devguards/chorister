@@ -86,6 +86,38 @@ type PromotionRejection struct {
 	RejectedAt metav1.Time `json:"rejectedAt"`
 }
 
+// PromotionContent says what a promotion request covers.
+type PromotionContent struct {
+	// hash is the SHA-256 over kind, name, labels and spec of all resources.
+	Hash string `json:"hash"`
+
+	// resources lists what the promotion copies.
+	// +listType=atomic
+	// +optional
+	Resources []PromotedResource `json:"resources,omitempty"`
+}
+
+// PromotedResource is one resource that a promotion copies.
+type PromotedResource struct {
+	// kind is the kind of the resource.
+	Kind string `json:"kind"`
+
+	// name is the name of the resource.
+	Name string `json:"name"`
+
+	// image is the container image, if the resource names one.
+	// +optional
+	Image string `json:"image,omitempty"`
+}
+
+// String returns the resource as "Kind/name image".
+func (r PromotedResource) String() string {
+	if r.Image == "" {
+		return r.Kind + "/" + r.Name
+	}
+	return r.Kind + "/" + r.Name + " " + r.Image
+}
+
 // ChoPromotionRequestStatus defines the observed state of ChoPromotionRequest.
 type ChoPromotionRequestStatus struct {
 	// conditions represent the current state of the promotion request.
@@ -102,6 +134,11 @@ type ChoPromotionRequestStatus struct {
 	// +kubebuilder:validation:Enum=Pending;Approved;Executing;Completed;Rejected;Failed
 	// +optional
 	Phase string `json:"phase,omitempty"`
+
+	// content is what the sandbox held when the controller first saw the request.
+	// Approvals are for this, and nothing else gets copied.
+	// +optional
+	Content *PromotionContent `json:"content,omitempty"`
 
 	// approvals lists the approvals received.
 	// +optional

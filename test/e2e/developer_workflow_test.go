@@ -161,7 +161,7 @@ func TestE2E_DeveloperWorkflow(t *testing.T) {
 				t.Fatalf("could not extract promotion request ID from: %s", out)
 			}
 			// Approve it
-			cmd = exec.CommandContext(ctx, "chorister", "approve", reqID)
+			cmd = exec.CommandContext(ctx, "chorister", "approve", reqID, "--confirm")
 			out, err = cmd.CombinedOutput()
 			if err != nil {
 				t.Fatalf("approve failed: %v: %s", err, out)

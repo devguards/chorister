@@ -71,6 +71,7 @@ func approvalPR(approvals ...choristerv1alpha1.PromotionApproval) *choristerv1al
 		},
 		Status: choristerv1alpha1.ChoPromotionRequestStatus{
 			Phase:     "Pending",
+			Content:   &choristerv1alpha1.PromotionContent{Hash: "abc"},
 			Approvals: approvals,
 		},
 	}
@@ -97,6 +98,28 @@ func TestApprovalWebhook_AcceptsSelfRecordedApprovalWithMembership(t *testing.T)
 
 	if _, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), oldPR, newPR); err != nil {
 		t.Fatalf("expected approval to be accepted, got: %v", err)
+	}
+}
+
+// An approval stands for what the sandbox held at the time of the request. Until
+// the controller has recorded that, there is nothing to approve.
+func TestApprovalWebhook_RejectsApprovalOfUnknownContent(t *testing.T) {
+	const bob = "bob@chorister.dev"
+	v := approvalValidator(t, approverMembership(bob, "domain-admin"))
+	mine := choristerv1alpha1.PromotionApproval{Approver: bob, Role: "domain-admin", ApprovedAt: metav1.Now()}
+
+	unknown, approved := approvalPR(), approvalPR(mine)
+	unknown.Status.Content, approved.Status.Content = nil, nil
+	if _, err := v.ValidateUpdate(approvalCtx(bob), unknown, approved); err == nil {
+		t.Error("approved a request that doesn't say what it covers")
+	}
+	if _, err := v.ValidateUpdate(approvalCtx(bob), unknown, approvalPR(mine)); err == nil {
+		t.Error("an approver said what the request covers")
+	}
+	swapped := approvalPR(mine)
+	swapped.Status.Content.Hash = "def"
+	if _, err := v.ValidateUpdate(approvalCtx(bob), approvalPR(), swapped); err == nil {
+		t.Error("an approver changed what the request covers")
 	}
 }
 

@@ -1355,9 +1355,13 @@ func newApproveCmd() *cobra.Command {
 		Long: `Records your approval on a pending ChoPromotionRequest. When the required number of
 approvals is reached, the controller begins executing the promotion.
 
+Without --confirm it only shows what you would approve: the resources and images that the sandbox held when the
+promotion was requested. If the sandbox changes after that, the promotion fails and has to be requested again.
+
 You need an active membership in the domain with one of the roles that the application's promotion policy counts.`,
-		Example: "  chorister approve myproduct-payments-abc123",
-		Args:    cobra.ExactArgs(1),
+		Example: `  chorister approve myproduct-payments-abc123
+  chorister approve myproduct-payments-abc123 --confirm`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			namespace, _ := cmd.Flags().GetString("namespace")
@@ -1384,6 +1388,12 @@ You need an active membership in the domain with one of the roles that the appli
 			if err != nil {
 				return err
 			}
+			if err := printPromotionContent(cmd.OutOrStdout(), pr); err != nil {
+				return err
+			}
+			if confirm, _ := cmd.Flags().GetBool("confirm"); !confirm {
+				return fmt.Errorf("approval requires --confirm flag. Review the resources above and re-run with --confirm")
+			}
 			if err := c.Status().Update(cmd.Context(), pr); err != nil {
 				return fmt.Errorf("update ChoPromotionRequest status: %w", err)
 			}
@@ -1393,7 +1403,24 @@ You need an active membership in the domain with one of the roles that the appli
 		},
 	}
 	cmd.Flags().String("namespace", "", "Namespace of the promotion request (defaults to cho-system)")
+	cmd.Flags().Bool("confirm", false, "Confirm the approval")
 	return cmd
+}
+
+// printPromotionContent shows what a promotion request covers.
+func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionRequest) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Promotion of sandbox %q to production, application %q domain %q, requested by %s:\n",
+		pr.Spec.Sandbox, pr.Spec.Application, pr.Spec.Domain, pr.Spec.RequestedBy)
+	for _, r := range pr.Status.Content.Resources {
+		fmt.Fprintf(&b, "  %s\n", r)
+	}
+	if len(pr.Status.Content.Resources) == 0 {
+		b.WriteString("  nothing: the sandbox is empty\n")
+	}
+	fmt.Fprintf(&b, "Content hash: %s\n", pr.Status.Content.Hash)
+	_, err := io.WriteString(w, b.String())
+	return err
 }
 
 // --- reject ---

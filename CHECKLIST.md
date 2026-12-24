@@ -23,6 +23,8 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 
 - [ ] **The log can't say who edited an application.** Spec edits, membership grants, isolation and deletions are
       recorded with actor "unknown". Record the editor at admission.
+- [ ] **An approved image tag can be pushed again.** Approvals and events name the image as the sandbox writes it. If that
+      is a tag, the registry can serve something else later. Resolve tags to digests when the promotion is requested.
 
 ## 3. Keeping it closed
 
