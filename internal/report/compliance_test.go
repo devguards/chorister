@@ -645,6 +645,15 @@ func TestComplianceReport_AuditLogAccess(t *testing.T) {
 	}
 }
 
+// That rules which are all there pass is tested against a real API server, which adds
+// defaults to them: see internal/webhook/v1alpha1/admission_policy_test.go.
+func TestComplianceReport_AdmissionRulesMissing(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(testReportScheme()).Build()
+	if got := findCheck(t, c, testReportApp("myproduct", "essential", nil), "CC-2.1"); got.Status != CheckFail || !strings.Contains(got.Evidence, "chorister-network-policies is missing") {
+		t.Errorf("got %s %q", got.Status, got.Evidence)
+	}
+}
+
 func TestComplianceReport_EncryptionInTransit(t *testing.T) {
 	node := func(key int64) []client.Object {
 		cilium := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"encryption": map[string]any{"key": key}}}}
