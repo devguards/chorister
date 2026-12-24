@@ -21,9 +21,14 @@ import (
 	"fmt"
 	"time"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -38,27 +43,55 @@ var chopromotionrequestlog = logf.Log.WithName("chopromotionrequest-resource")
 
 // SetupChoPromotionRequestWebhookWithManager registers the webhook for ChoPromotionRequest in the manager.
 func SetupChoPromotionRequestWebhookWithManager(mgr ctrl.Manager) error {
+	// Only the controller may move a request to Approved and beyond, so the
+	// webhook has to know what the controller is called.
+	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+	if err != nil {
+		return err
+	}
+	self, err := clientset.AuthenticationV1().SelfSubjectReviews().Create(
+		context.Background(), &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+	if err != nil {
+		return fmt.Errorf("resolve the controller's own identity: %w", err)
+	}
 	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoPromotionRequest{}).
-		WithValidator(&ChoPromotionRequestCustomValidator{Client: mgr.GetClient()}).
+		WithValidator(&ChoPromotionRequestCustomValidator{
+			Client:         mgr.GetClient(),
+			ControllerUser: self.Status.UserInfo.Username,
+		}).
 		Complete()
 }
 
 // +kubebuilder:webhook:path=/validate-chorister-dev-v1alpha1-chopromotionrequest,mutating=false,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=chopromotionrequests;chopromotionrequests/status,verbs=create;update,versions=v1alpha1,name=vchopromotionrequest-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // ChoPromotionRequestCustomValidator validates ChoPromotionRequest resources.
-// Approval writes on the status subresource are validated against the
-// authenticated admission user: an approval can only be recorded by the
-// identity it names, and only when that identity holds an active
-// ChoDomainMembership granting the claimed role.
+// A request names the user who creates it. Writes on the status subresource
+// are validated against the authenticated admission user: an approval or a
+// rejection can only be recorded by the identity it names, and only when that
+// identity holds an active ChoDomainMembership granting the claimed role (or
+// withdraws its own request). Everything else in the status is the controller's.
 // +kubebuilder:object:generate=false
 type ChoPromotionRequestCustomValidator struct {
 	Client client.Client
+	// ControllerUser is the username the controller itself acts as.
+	ControllerUser string
 }
 
 // ValidateCreate implements webhook.CustomValidator.
-func (v *ChoPromotionRequestCustomValidator) ValidateCreate(_ context.Context, obj *choristerv1alpha1.ChoPromotionRequest) (admission.Warnings, error) {
+func (v *ChoPromotionRequestCustomValidator) ValidateCreate(ctx context.Context, obj *choristerv1alpha1.ChoPromotionRequest) (admission.Warnings, error) {
 	chopromotionrequestlog.Info("Validation for ChoPromotionRequest upon creation", "name", obj.GetName())
-	return nil, validateChoPromotionRequest(obj)
+	if err := validateChoPromotionRequest(obj); err != nil {
+		return nil, err
+	}
+	req, err := admission.RequestFromContext(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("creating a promotion request requires admission context: %w", err)
+	}
+	if obj.Spec.RequestedBy != req.UserInfo.Username {
+		return nil, forbidPromotion(obj, "requestedBy is %q but the authenticated user is %q — a promotion can only be requested in your own name",
+			obj.Spec.RequestedBy, req.UserInfo.Username)
+	}
+	return nil, nil
 }
 
 // ValidateUpdate implements webhook.CustomValidator.
@@ -67,7 +100,58 @@ func (v *ChoPromotionRequestCustomValidator) ValidateUpdate(ctx context.Context,
 	if err := validateChoPromotionRequest(newObj); err != nil {
 		return nil, err
 	}
-	return nil, v.validateApprovalChanges(ctx, oldObj, newObj)
+	if err := v.validateApprovalChanges(ctx, oldObj, newObj); err != nil {
+		return nil, err
+	}
+	return nil, v.validateStatusOwnership(ctx, oldObj, newObj)
+}
+
+// validateStatusOwnership allows anyone but the controller only to add an
+// approval (checked by validateApprovalChanges) or to reject a pending request
+// in their own name. Without it an approver, who needs write access to the
+// status, could set phase to Approved and skip the other approvals and the scan.
+func (v *ChoPromotionRequestCustomValidator) validateStatusOwnership(ctx context.Context, oldPR, newPR *choristerv1alpha1.ChoPromotionRequest) error {
+	if equality.Semantic.DeepEqual(oldPR.Status, newPR.Status) {
+		return nil
+	}
+	req, err := admission.RequestFromContext(ctx)
+	if err != nil {
+		return fmt.Errorf("status writes require admission context: %w", err)
+	}
+	username := req.UserInfo.Username
+	if v.ControllerUser != "" && username == v.ControllerUser {
+		return nil
+	}
+
+	allowed := oldPR.Status.DeepCopy()
+	allowed.Approvals = newPR.Status.Approvals
+	if rejection := newPR.Status.Rejection; oldPR.Status.Phase != choristerv1alpha1.PromotionRejected && newPR.Status.Phase == choristerv1alpha1.PromotionRejected {
+		if rejection == nil || rejection.RejectedBy != username {
+			return forbidPromotion(newPR, "a rejection must name the authenticated user %q in status.rejection", username)
+		}
+		roles, err := approval.MembershipRoles(ctx, v.Client, newPR.Namespace, newPR.Spec.Application, newPR.Spec.Domain, username, time.Now())
+		if err != nil {
+			return err
+		}
+		if err := approval.CheckRejection(oldPR, rejection, roles); err != nil {
+			return forbidPromotion(newPR, "%w", err)
+		}
+		allowed.Phase = choristerv1alpha1.PromotionRejected
+		allowed.Rejection = rejection
+		if c := meta.FindStatusCondition(newPR.Status.Conditions, choristerv1alpha1.PromotionRejected); c != nil {
+			meta.SetStatusCondition(&allowed.Conditions, *c)
+		}
+	}
+	if !equality.Semantic.DeepEqual(*allowed, newPR.Status) {
+		return forbidPromotion(newPR, "%q may only add their own approval or reject the request; the rest of the status belongs to the controller", username)
+	}
+	return nil
+}
+
+func forbidPromotion(pr *choristerv1alpha1.ChoPromotionRequest, format string, args ...any) error {
+	return apierrors.NewForbidden(
+		schema.GroupResource{Group: "chorister.dev", Resource: "chopromotionrequests"},
+		pr.Name, fmt.Errorf(format, args...))
 }
 
 // validateApprovalChanges enforces the integrity of status.approvals:

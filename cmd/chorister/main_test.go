@@ -1419,6 +1419,45 @@ func testApproverMembership(identity, role string) *choristerv1alpha1.ChoDomainM
 	}
 }
 
+func TestCLI_Reject_RecordsWhoRejected(t *testing.T) {
+	cases := map[string]struct {
+		requestedBy string
+		membership  string // identity that holds one
+		wantRole    string
+		wantErr     bool
+	}{
+		"member":                     {"someone-else@chorister.dev", testUsername, "developer", false},
+		"requester withdraws":        {testUsername, "someone-else@chorister.dev", "", false},
+		"stranger may not reject it": {"someone-else@chorister.dev", "someone-else@chorister.dev", "", true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			pr := testPendingPR("pr-1", tc.requestedBy)
+			fc := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(pr).
+				WithObjects(pr, testApproverMembership(tc.membership, "developer")).Build()
+
+			_, err := executeCmdWithClient(fc, "reject", "pr-1")
+			got := &choristerv1alpha1.ChoPromotionRequest{}
+			if getErr := fc.Get(context.Background(), client.ObjectKeyFromObject(pr), got); getErr != nil {
+				t.Fatal(getErr)
+			}
+			if tc.wantErr {
+				if err == nil || got.Status.Phase != "Pending" {
+					t.Fatalf("expected a refusal, got err=%v phase=%q", err, got.Status.Phase)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := got.Status.Rejection
+			if got.Status.Phase != "Rejected" || r == nil || r.RejectedBy != testUsername || r.Role != tc.wantRole {
+				t.Fatalf("phase=%q rejection=%+v", got.Status.Phase, r)
+			}
+		})
+	}
+}
+
 func TestCLI_Approve_UsesAuthenticatedIdentityAndMembershipRole(t *testing.T) {
 	s := testScheme()
 	pr := testPendingPR("pr-1", "someone-else@chorister.dev")

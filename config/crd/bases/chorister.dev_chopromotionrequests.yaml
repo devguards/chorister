@@ -54,7 +54,9 @@ spec:
           metadata:
             type: object
           spec:
-            description: ChoPromotionRequestSpec defines the desired state of ChoPromotionRequest.
+            description: |-
+              ChoPromotionRequestSpec defines the desired state of ChoPromotionRequest.
+              It can't change once created: approvers approve exactly what they read.
             properties:
               application:
                 description: application is the parent application name.
@@ -73,7 +75,9 @@ spec:
                 description: externalRef is an optional external ticket reference.
                 type: string
               requestedBy:
-                description: requestedBy is the identity of the requester.
+                description: |-
+                  requestedBy is the identity of the requester. It has to be the user who
+                  creates the request.
                 type: string
               sandbox:
                 description: sandbox is the source sandbox name.
@@ -84,6 +88,9 @@ spec:
             - requestedBy
             - sandbox
             type: object
+            x-kubernetes-validations:
+            - message: a promotion request cannot be changed, create a new one
+              rule: self == oldSelf
           status:
             description: ChoPromotionRequestStatus defines the observed state of ChoPromotionRequest.
             properties:
@@ -184,6 +191,28 @@ spec:
                 - Rejected
                 - Failed
                 type: string
+              rejection:
+                description: |-
+                  rejection says who rejected the request. Empty when the controller did,
+                  because of the security scan.
+                properties:
+                  rejectedAt:
+                    description: rejectedAt is when the request was rejected.
+                    format: date-time
+                    type: string
+                  rejectedBy:
+                    description: rejectedBy is the identity of the person who rejected
+                      the request.
+                    type: string
+                  role:
+                    description: |-
+                      role is the membership role that allowed the rejection. Empty when
+                      requesters withdraw their own request.
+                    type: string
+                required:
+                - rejectedAt
+                - rejectedBy
+                type: object
               targetCluster:
                 description: |-
                   targetCluster is the name of the registered cluster where promoted resources were applied.

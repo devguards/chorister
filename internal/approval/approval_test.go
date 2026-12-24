@@ -78,6 +78,12 @@ func TestMembershipRoles(t *testing.T) {
 		membership("m7", "app", "payments", "erin", "domain-admin", func(m *choristerv1alpha1.ChoDomainMembership) {
 			m.Spec.ExpiresAt = &future
 		}),
+		membership("m8", "app", "payments", "frank", "domain-admin", func(m *choristerv1alpha1.ChoDomainMembership) {
+			m.DeletionTimestamp, m.Finalizers = &expired, []string{"chorister.dev/membership-access"}
+		}),
+		membership("m9", "app", "payments", "grace", "domain-admin", func(m *choristerv1alpha1.ChoDomainMembership) {
+			m.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: "ExpiryRequired"}}
+		}),
 	).Build()
 
 	cases := []struct {
@@ -90,6 +96,8 @@ func TestMembershipRoles(t *testing.T) {
 		{"carol", nil}, // expired by timestamp
 		{"dave", nil},  // deprovisioned by status
 		{"erin", []string{"domain-admin"}},
+		{"frank", nil},   // being removed
+		{"grace", nil},   // invalid since the domain turned restricted
 		{"mallory", nil}, // no membership at all
 	}
 	for _, tc := range cases {

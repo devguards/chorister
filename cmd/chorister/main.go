@@ -66,20 +66,6 @@ var (
 	date    = "unknown"
 )
 
-// setConditionOnStatus upserts a metav1.Condition in the slice.
-func setConditionOnStatus(conditions *[]metav1.Condition, condition metav1.Condition) {
-	if condition.LastTransitionTime.IsZero() {
-		condition.LastTransitionTime = metav1.Now()
-	}
-	for i, c := range *conditions {
-		if c.Type == condition.Type {
-			(*conditions)[i] = condition
-			return
-		}
-	}
-	*conditions = append(*conditions, condition)
-}
-
 func main() {
 	root := newRootCmd()
 	// An error can quote what a server answered, so it is printed here and not by cobra.
@@ -1426,9 +1412,12 @@ func newApproveCmd() *cobra.Command {
 
 func newRejectCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:     "reject [promotion-id]",
-		Short:   "Reject a ChoPromotionRequest",
-		Long:    `Permanently rejects a pending ChoPromotionRequest. The sandbox remains intact; a new promotion request must be created to try again.`,
+		Use:   "reject [promotion-id]",
+		Short: "Reject a ChoPromotionRequest",
+		Long: `Permanently rejects a pending ChoPromotionRequest and records who did it.
+You need an active membership in the domain, as for an approval, or be the
+requester withdrawing your own request. The sandbox remains intact; a new
+promotion request must be created to try again.`,
 		Example: "  chorister reject myproduct-payments-abc123",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -1448,24 +1437,19 @@ func newRejectCmd() *cobra.Command {
 				return fmt.Errorf("get ChoPromotionRequest %q: %w", name, err)
 			}
 
-			if pr.Status.Phase != "" && pr.Status.Phase != "Pending" {
-				return fmt.Errorf("promotion request %q is in phase %q, not Pending — cannot reject", name, pr.Status.Phase)
+			user, err := currentUsername(cmd)
+			if err != nil {
+				return fmt.Errorf("resolving caller identity: %w", err)
 			}
-
-			pr.Status.Phase = "Rejected"
-			setConditionOnStatus(&pr.Status.Conditions, metav1.Condition{
-				Type:               "Rejected",
-				Status:             metav1.ConditionTrue,
-				Reason:             "ManuallyRejected",
-				Message:            "Promotion request was rejected via CLI",
-				ObservedGeneration: pr.Generation,
-			})
+			if err := approval.Reject(cmd.Context(), c, pr, user, "CLI", time.Now()); err != nil {
+				return err
+			}
 
 			if err := c.Status().Update(cmd.Context(), pr); err != nil {
 				return fmt.Errorf("update ChoPromotionRequest status: %w", err)
 			}
 
-			fmt.Fprintf(cmd.OutOrStdout(), "Promotion request %q rejected\n", name)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Promotion request %q rejected by %s\n", name, user)
 			return nil
 		},
 	}

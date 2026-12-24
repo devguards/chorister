@@ -191,19 +191,12 @@ func (s *Server) handlePromotionReject(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("promotion request not found: %v", err), http.StatusNotFound)
 		return
 	}
-	if pr.Status.Phase != "" && pr.Status.Phase != "Pending" {
-		http.Error(w, fmt.Sprintf("promotion request is in phase %q (must be Pending)", pr.Status.Phase), http.StatusConflict)
+
+	// Like an approver, a rejecter is the user the server was started as.
+	if err := approval.Reject(r.Context(), s.client, pr, s.defaultUser, "web UI", time.Now()); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-
-	pr.Status.Phase = "Rejected"
-	upsertCondition(&pr.Status.Conditions, metav1.Condition{
-		Type:               "Rejected",
-		Status:             metav1.ConditionTrue,
-		Reason:             "ManuallyRejected",
-		Message:            "Rejected via Chorister web UI",
-		ObservedGeneration: pr.Generation,
-	})
 	if err := s.client.Status().Update(r.Context(), pr); err != nil {
 		http.Error(w, fmt.Sprintf("update promotion request: %v", err), http.StatusInternalServerError)
 		return
@@ -250,18 +243,4 @@ func (s *Server) handleEventsPage(w http.ResponseWriter, r *http.Request) {
 // html sets the Content-Type header for HTML responses.
 func html(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-}
-
-// upsertCondition upserts a metav1.Condition in the given slice.
-func upsertCondition(conditions *[]metav1.Condition, c metav1.Condition) {
-	if c.LastTransitionTime.IsZero() {
-		c.LastTransitionTime = metav1.Now()
-	}
-	for i, existing := range *conditions {
-		if existing.Type == c.Type {
-			(*conditions)[i] = c
-			return
-		}
-	}
-	*conditions = append(*conditions, c)
 }

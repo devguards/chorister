@@ -155,15 +155,65 @@ func TestApprovalWebhook_RejectsDuplicateApprover(t *testing.T) {
 	}
 }
 
-func TestApprovalWebhook_AllowsStatusUpdatesWithoutApprovalChanges(t *testing.T) {
-	// The controller updates phase and conditions without touching approvals;
-	// those writes must pass without admission-user checks.
-	v := approvalValidator(t)
-	oldPR := approvalPR()
-	newPR := approvalPR()
-	newPR.Status.Phase = "Approved"
+func TestApprovalWebhook_OnlyTheControllerMovesThePhase(t *testing.T) {
+	const controller = "system:serviceaccount:cho-system:chorister"
+	v := approvalValidator(t, approverMembership("bob@chorister.dev", "org-admin"))
+	v.ControllerUser = controller
+	approved := approvalPR()
+	approved.Status.Phase = choristerv1alpha1.PromotionApproved
 
-	if _, err := v.ValidateUpdate(context.Background(), oldPR, newPR); err != nil {
-		t.Fatalf("status update without approval changes must be allowed, got: %v", err)
+	if _, err := v.ValidateUpdate(approvalCtx(controller), approvalPR(), approved); err != nil {
+		t.Fatalf("the controller must be able to approve, got: %v", err)
+	}
+	if _, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), approvalPR(), approved); err == nil {
+		t.Fatal("an approver setting the phase skips the other approvals and the scan")
+	}
+}
+
+func TestRejectionWebhook(t *testing.T) {
+	const bob, requester = "bob@chorister.dev", "requester@chorister.dev"
+	rejected := func(by, role string, change func(*choristerv1alpha1.ChoPromotionRequest)) *choristerv1alpha1.ChoPromotionRequest {
+		pr := approvalPR()
+		pr.Status.Phase = choristerv1alpha1.PromotionRejected
+		pr.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: by, Role: role, RejectedAt: metav1.Now()}
+		pr.Status.Conditions = []metav1.Condition{{
+			Type: choristerv1alpha1.PromotionRejected, Status: metav1.ConditionTrue, Reason: "ManuallyRejected", LastTransitionTime: metav1.Now(),
+		}}
+		if change != nil {
+			change(pr)
+		}
+		return pr
+	}
+	cases := []struct {
+		name, user string
+		pr         *choristerv1alpha1.ChoPromotionRequest
+		ok         bool
+	}{
+		{"member", bob, rejected(bob, "domain-admin", nil), true},
+		{"requester withdraws", requester, rejected(requester, "", nil), true},
+		{"someone else's name", "mallory@chorister.dev", rejected(bob, "domain-admin", nil), false},
+		{"no membership", "mallory@chorister.dev", rejected("mallory@chorister.dev", "", nil), false},
+		{"role not held", bob, rejected(bob, "org-admin", nil), false},
+		{"nobody named", bob, rejected(bob, "", func(pr *choristerv1alpha1.ChoPromotionRequest) { pr.Status.Rejection = nil }), false},
+		{"phase set to Approved", bob, rejected(bob, "domain-admin", func(pr *choristerv1alpha1.ChoPromotionRequest) {
+			pr.Status.Phase = choristerv1alpha1.PromotionApproved
+		}), false},
+		{"other status fields", bob, rejected(bob, "domain-admin", func(pr *choristerv1alpha1.ChoPromotionRequest) {
+			pr.Status.TargetCluster = "elsewhere"
+		}), false},
+	}
+	v := approvalValidator(t, approverMembership(bob, "domain-admin"))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := v.ValidateUpdate(approvalCtx(tc.user), approvalPR(), tc.pr); (err == nil) != tc.ok {
+				t.Fatalf("accepted=%v, want %v: %v", err == nil, tc.ok, err)
+			}
+		})
+	}
+
+	// A decision that was made stays as it is.
+	old := rejected(bob, "domain-admin", nil)
+	if _, err := v.ValidateUpdate(approvalCtx(bob), old, approvalPR()); err == nil {
+		t.Fatal("a rejection must not be undone")
 	}
 }

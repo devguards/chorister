@@ -21,6 +21,8 @@ import (
 )
 
 // ChoPromotionRequestSpec defines the desired state of ChoPromotionRequest.
+// It can't change once created: approvers approve exactly what they read.
+// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="a promotion request cannot be changed, create a new one"
 type ChoPromotionRequestSpec struct {
 	// application is the parent application name.
 	Application string `json:"application"`
@@ -31,7 +33,8 @@ type ChoPromotionRequestSpec struct {
 	// sandbox is the source sandbox name.
 	Sandbox string `json:"sandbox"`
 
-	// requestedBy is the identity of the requester.
+	// requestedBy is the identity of the requester. It has to be the user who
+	// creates the request.
 	RequestedBy string `json:"requestedBy"`
 
 	// diff is a human-readable summary of the changes.
@@ -47,6 +50,16 @@ type ChoPromotionRequestSpec struct {
 	CompiledWithRevision string `json:"compiledWithRevision,omitempty"`
 }
 
+// Phases of a promotion request.
+const (
+	PromotionPending   = "Pending"
+	PromotionApproved  = "Approved"
+	PromotionExecuting = "Executing"
+	PromotionCompleted = "Completed"
+	PromotionRejected  = "Rejected"
+	PromotionFailed    = "Failed"
+)
+
 // PromotionApproval represents a single approval for a promotion request.
 type PromotionApproval struct {
 	// approver is the identity of the approver.
@@ -57,6 +70,20 @@ type PromotionApproval struct {
 
 	// approvedAt is when the approval was granted.
 	ApprovedAt metav1.Time `json:"approvedAt"`
+}
+
+// PromotionRejection records who turned a promotion request down.
+type PromotionRejection struct {
+	// rejectedBy is the identity of the person who rejected the request.
+	RejectedBy string `json:"rejectedBy"`
+
+	// role is the membership role that allowed the rejection. Empty when
+	// requesters withdraw their own request.
+	// +optional
+	Role string `json:"role,omitempty"`
+
+	// rejectedAt is when the request was rejected.
+	RejectedAt metav1.Time `json:"rejectedAt"`
 }
 
 // ChoPromotionRequestStatus defines the observed state of ChoPromotionRequest.
@@ -75,6 +102,11 @@ type ChoPromotionRequestStatus struct {
 	// approvals lists the approvals received.
 	// +optional
 	Approvals []PromotionApproval `json:"approvals,omitempty"`
+
+	// rejection says who rejected the request. Empty when the controller did,
+	// because of the security scan.
+	// +optional
+	Rejection *PromotionRejection `json:"rejection,omitempty"`
 
 	// compiledWithRevision is the controller revision used during execution.
 	// +optional

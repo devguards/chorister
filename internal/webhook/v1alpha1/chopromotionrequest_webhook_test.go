@@ -21,7 +21,10 @@ import (
 	. "github.com/onsi/gomega"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 var _ = Describe("ChoPromotionRequest Webhook", func() {
@@ -86,20 +89,40 @@ var _ = Describe("ChoPromotionRequest Webhook", func() {
 			Expect(k8sClient.Create(ctx, pr)).Error().To(HaveOccurred())
 		})
 
-		It("Should accept when all required fields are present", func() {
-			pr := &choristerv1alpha1.ChoPromotionRequest{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "test-pr-valid",
-					Namespace: "default",
-				},
-				Spec: choristerv1alpha1.ChoPromotionRequestSpec{
-					Application: "myapp",
-					Domain:      "payments",
-					Sandbox:     "alice",
-					RequestedBy: "dev@example.com",
-				},
+		// The suite's own user is also the manager's, so people are impersonated.
+		as := func(username string) client.Client {
+			c := rest.CopyConfig(cfg)
+			c.Impersonate = rest.ImpersonationConfig{UserName: username, Groups: []string{"system:masters"}}
+			cl, err := client.New(c, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			return cl
+		}
+
+		It("Should take requests only in one's own name and leave the outcome to the controller", func() {
+			newPR := func() *choristerv1alpha1.ChoPromotionRequest {
+				return &choristerv1alpha1.ChoPromotionRequest{
+					ObjectMeta: metav1.ObjectMeta{Name: "test-pr-valid", Namespace: "default"},
+					Spec: choristerv1alpha1.ChoPromotionRequestSpec{
+						Application: "myapp", Domain: "payments", Sandbox: "alice", RequestedBy: "dev@example.com",
+					},
+				}
 			}
-			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+			By("refusing a colleague's name")
+			Expect(apierrors.IsForbidden(as("mallory@example.com").Create(ctx, newPR()))).To(BeTrue())
+
+			dev := as("dev@example.com")
+			pr := newPR()
+			Expect(dev.Create(ctx, pr)).To(Succeed())
+
+			By("refusing to change what was requested")
+			changed := pr.DeepCopy()
+			changed.Spec.RequestedBy = "colleague@example.com"
+			Expect(k8sClient.Update(ctx, changed)).To(MatchError(ContainSubstring("cannot be changed")))
+
+			By("refusing a self-made approval, but accepting it from the controller")
+			pr.Status.Phase = "Approved"
+			Expect(apierrors.IsForbidden(dev.Status().Update(ctx, pr.DeepCopy()))).To(BeTrue())
+			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
 		})
 	})
 })

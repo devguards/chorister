@@ -35,6 +35,13 @@ means:
     subresource writes: appended approvals must name the authenticated
     admission user, must be backed by a live membership holding the claimed
     role, and existing approvals are append-only.
+  - `spec.requestedBy` must be the user who creates the request, and the spec
+    can't change afterwards. A rejection names the authenticated user in
+    `status.rejection` and needs a live membership, as an approval does;
+    requesters may withdraw their own request. Nobody but the controller can
+    set any other phase or status field.
+  - A membership that is being removed or isn't valid no longer allows
+    approving.
 - **Production RBAC lockdown**: memberships bind the member's role only in
   sandbox namespaces they own; the production (domain) namespace gets a
   view-only binding for every role including org-admin. Legacy full-role
