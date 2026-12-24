@@ -95,7 +95,7 @@ func (r *ChoPromotionRequestReconciler) consumers(ctx context.Context, pr *chori
 				continue
 			}
 			for _, domain := range link.Consumers {
-				if !slices.Contains(supplies.Consumers, choristerv1alpha1.SupplyConsumer{Application: other.Name, Domain: domain}) {
+				if !agreed(app, pr.Spec.Domain, other.Name, domain) {
 					continue
 				}
 				if err := add(other.Name, domain, consumer{who: fmt.Sprintf("domain %s of application %s", domain, other.Name),
@@ -106,4 +106,69 @@ func (r *ChoPromotionRequestReconciler) consumers(ctx context.Context, pr *chori
 		}
 	}
 	return consumers, nil
+}
+
+// agreed says whether app supplies its domain to a domain of another application.
+func agreed(app *choristerv1alpha1.ChoApplication, domain, consumer, consumingDomain string) bool {
+	return slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool {
+		return d.Name == domain && d.Supplies != nil &&
+			slices.Contains(d.Supplies.Consumers, choristerv1alpha1.SupplyConsumer{Application: consumer, Domain: consumingDomain})
+	})
+}
+
+// startsToUse says which of the computes in content use something archived in another domain
+// that both sides declare a path to. Those in there, which is production now, that use it
+// already don't count: that would stop every later promotion of this domain.
+func (r *ChoPromotionRequestReconciler) startsToUse(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, target client.Client, content, there promotionContent) ([]string, error) {
+	list := &choristerv1alpha1.ChoApplicationList{}
+	if err := r.List(ctx, list, client.InNamespace(pr.Namespace)); err != nil {
+		return nil, err
+	}
+	find := func(name string) *choristerv1alpha1.ChoApplication {
+		if at := slices.IndexFunc(list.Items, func(a choristerv1alpha1.ChoApplication) bool { return a.Name == name }); at >= 0 {
+			return &list.Items[at]
+		}
+		return nil
+	}
+	app := find(pr.Spec.Application)
+	if app == nil {
+		return nil, nil // The promotion fails for that later on.
+	}
+	type place struct{ application, domain, words string }
+	var suppliers []place
+	paths, _ := compiler.ResolvePaths(app)
+	for _, path := range paths {
+		if path.Consumer == pr.Spec.Domain && path.Supplier != pr.Spec.Domain {
+			suppliers = append(suppliers, place{app.Name, path.Supplier, "domain " + path.Supplier})
+		}
+	}
+	for _, link := range app.Spec.Links {
+		if other := find(link.Target); other != nil && slices.Contains(link.Consumers, pr.Spec.Domain) && agreed(other, link.TargetDomain, app.Name, pr.Spec.Domain) {
+			suppliers = append(suppliers, place{other.Name, link.TargetDomain, fmt.Sprintf("domain %s of application %s", link.TargetDomain, other.Name)})
+		}
+	}
+	var uses []string
+	for _, supplier := range suppliers {
+		production, err := productionOf(ctx, target, pr.Namespace, supplier.application, supplier.domain)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range production {
+			if l := lifecycleOf(r.object); l == nil || !l.archived() {
+				continue
+			}
+			for _, compute := range content.computes() {
+				where := refersFromOutside(&compute, r)
+				if where == "" || slices.ContainsFunc(there.computes(), func(c choristerv1alpha1.ChoCompute) bool {
+					return c.Name == compute.Name && refersFromOutside(&c, r) != ""
+				}) {
+					continue
+				}
+				uses = append(uses, fmt.Sprintf("ChoCompute %s uses %s %s of %s in its %s, and that is archived until a promotion of that domain brings it back",
+					compute.Name, r.kind, r.object.GetName(), supplier.words, where))
+			}
+		}
+	}
+	slices.Sort(uses)
+	return slices.Compact(uses), nil
 }

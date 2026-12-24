@@ -107,6 +107,9 @@ Nothing left here.
 
 ## Needs a decision
 
+- What becomes of the volume claims that a cache leaves behind when a promotion gives it fewer instances, or takes
+  its persistence away. They keep their data, nobody can delete them while the cache is in use, and the
+  promotion doesn't list them under what it archives or removes. They could be archived for 30 days like a component.
 - How links carry traffic. Today they go directly between the two apps, and a link that asks for `auth` stays
   closed. A gateway would allow JWT and rate limits per link, but none is deployed.
 - License: `LICENSE` says MIT, the file headers say Apache-2.0.

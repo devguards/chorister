@@ -210,6 +210,7 @@ means:
   variables, command or arguments. Nothing in a compute can name a ChoStorage yet.
   So does one that archives what another domain uses: one whose `consumes` names it, one of another application
   with a link to it that this one agreed to, or one of those whose compute in production names its address.
+  The other way round too: a compute that newly names the address of something that such a domain has archived.
   A promotion is `Completed` when the copied resources run in production. Until
   then it stays `Executing`, and the condition `RolledOut` says what it waits for.
   After 10 minutes it is `Failed`; the copied resources stay in production. So is a
