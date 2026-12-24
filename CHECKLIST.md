@@ -37,6 +37,14 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
       chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
 
+- [ ] **An administrator can still delete the data of production without a record (seen for volumes).** The rules protect the namespace
+      and chorister's own kinds, not what these are made of: PersistentVolumeClaims, Secrets, ConfigMaps and the SGCluster of a
+      database. Deleting one directly works, and so does giving it an owner that never was, for which Kubernetes then deletes it.
+      A rule like `components` could refuse both to people, and leave them to chorister, operators and Kubernetes.
+
+- [ ] **Whoever acts as an account of `kube-system` or an operator can run a pod in production unseen** (found by reading). The rules
+      can't tell them from the real one, and chorister doesn't look for pods that no component explains. It could.
+
 - [ ] **A policy that chorister fails to put back at the first try can stay open until the audit log is back** (found by
       reading, not tried). `repair` in `drift.go` then empties its entry, and only `keeper.write` writes it again, which comes
       after the log for an application. `closePaths` could do it, as it does with the policy of an isolated domain.
@@ -46,7 +54,8 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       `promotions` lets only a pod of chorister in that cluster change production, and the chorister at home comes with a
       token that belongs to no pod: its copy is refused, and the promotion fails. Without the rules the copy lands, but
       nothing protects production there, and the chorister over there says that no promotion made it (`AsPromoted`),
-      because the record of what was promoted is in the application at home.
+      because the record of what was promoted is in the application at home. For the same reason the rule `namespaces` refuses
+      the chorister at home when it makes or deletes the namespace of a sandbox there.
 
 - [ ] **Nobody looks whether production in a second cluster is as promoted.** What somebody changes or deletes there leaves no
       event, and `AsPromoted` is Unknown. The chorister at home has a connection, but would have to look every few

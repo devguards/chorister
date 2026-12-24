@@ -68,7 +68,7 @@ The binding takes a few seconds to start and to stop working. While it is gone, 
 
 The other rules work the same way. To change production without a promotion, for instance, delete the binding `chorister-promotions` (chorister's own kinds) or `chorister-components` (pods, Deployments, their scale). Components that were made or changed in the meantime show in the condition `AsPromoted=False` of the application and as `UnpromotedComponentFound` in the audit log, until a promotion replaces or removes them. Components that somebody deleted show there too, as `PromotedComponentMissing`, until a promotion makes new ones or leaves them out, and a deleted namespace of a domain is `DomainNamespaceGone`. Part 1 of the evidence names both. RoleBindings that somebody made while `chorister-rights` was off show in `RightsFromMemberships=False` and as `ForeignRoleBindingFound`, until somebody deletes them.
 
-Only chorister deletes the namespace of a domain or a sandbox, when somebody deletes the sandbox or the application or takes the domain out of the application; the audit log names that person. If one is left over and nothing is there any more that chorister could delete it for, delete the binding `chorister-namespaces` first. Everything in the namespace goes with it, databases too.
+Only chorister deletes the namespace of a domain or a sandbox, when somebody deletes the sandbox or the application or takes the domain out of the application; the audit log names that person. If one is left over and nothing is there any more that chorister could delete it for, delete the binding `chorister-namespaces` first. Everything in the namespace goes with it, databases too. The audit log then has `AdmissionRulesMissing`, and `DomainNamespaceGone` if it was the namespace of a domain that is still declared; that of a sandbox gets no event.
 
 To lead a name somewhere else in production, delete the binding `chorister-services`. chorister sees that the binding was gone. It puts back the ports and the selector of its own Services, but looks neither at the rest of them nor for Services that somebody added.
 
@@ -85,9 +85,11 @@ To get a shell in a production pod, or a port of it, delete the binding `chorist
 | another account of `kube-system`, or `system:kube-controller-manager` | make and change pods, Deployments and the like, also with the name of a component; and what the next line says | nothing for a pod; chorister puts back its own Deployments and Services |
 | any service account that isn't the domain's own, as operators have | make pods without the name of a component, get into pods, take tokens, make roles for accounts of the same namespace, change Services | `ForeignRoleBindingFound` for a RoleBinding, nothing for the rest |
 | a node (`system:nodes`) | take tokens of the service accounts in the namespace, change the status of pods | nothing |
-| chorister, with the name of a pod added | everything that chorister may do, deleting a namespace included | not who it was |
+| chorister, with the name of a pod added | everything that chorister may do, deleting a namespace included | `DomainNamespaceGone` and `PromotedComponentMissing` for what is gone, not who it was |
 
 `system:kube-controller-manager` counts as the first two as well, because some clusters run them under that name. Only the audit log of the Kubernetes API server says who really sent such a request (`user` beside `impersonatedUser`).
+
+**Not refused yet:** an administrator can delete a volume (PersistentVolumeClaim), a Secret, a ConfigMap or the SGCluster behind a ChoDatabase in production, or give it an owner that doesn't exist, and then Kubernetes deletes it. That can cost the data, and chorister's audit log says nothing about it. A Deployment can be deleted too, but chorister makes it again.
 
 The webhooks are different: chorister puts their configurations back within a second. If they are in the way in an emergency, for instance because chorister doesn't answer, stop chorister first, and start it again afterwards:
 
