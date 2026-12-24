@@ -31,9 +31,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
@@ -90,7 +93,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Handle deletion via finalizer
 	if !app.DeletionTimestamp.IsZero() {
 		if controllerutil.ContainsFinalizer(app, applicationFinalizerName) {
-			closeErr := r.closePaths(ctx, app)
+			closeErr := r.closePaths(ctx, app, nil)
 			if err := r.cleanupDomainNamespaces(ctx, app); err != nil {
 				return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 			}
@@ -125,7 +128,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// Validate consumes/supplies declarations
-	validationErrors := validation.ValidateConsumesSupplies(app)
+	validationErrors := append(validation.ValidateConsumesSupplies(app), validation.ValidateLinks(app)...)
 	cycleErr := validation.ValidateCycleDetection(app)
 	if cycleErr != nil {
 		validationErrors = append(validationErrors, cycleErr.Error())
@@ -134,10 +137,15 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Validate compliance escalation (domain sensitivity vs app compliance)
 	validationErrors = append(validationErrors, validation.ValidateComplianceEscalation(app)...)
 
+	neighbours, err := r.neighbours(ctx, app)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Below, paths are opened and things are created. That is not done before it is
 	// on record. Closing doesn't wait: a path nobody declares any more would stay
 	// open for as long as the audit log is down.
-	closeErr := r.closePaths(ctx, app)
+	closeErr := r.closePaths(ctx, app, neighbours)
 	if err := auditSpec(ctx, r.Client, r.AuditLogger, app, app.Spec, app.Status.DomainNamespaces != nil); err != nil {
 		return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 	}
@@ -146,7 +154,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// The network first: a problem further down must not keep a path open.
-	if err := r.reconcileNetworkIsolation(ctx, app, desiredDomains); err != nil {
+	if err := r.reconcileNetworkIsolation(ctx, app, desiredDomains, neighbours); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -197,7 +205,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		})
 	}
 
-	setLinksCondition(app)
+	setLinksCondition(app, neighbours)
 	ready := metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionTrue,
@@ -636,6 +644,8 @@ func (r *ChoApplicationReconciler) updateEgressHealthStatus(app *choristerv1alph
 func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoApplication{}).
+		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.linkedApplications),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("choapplication").
 		Complete(r)
 }

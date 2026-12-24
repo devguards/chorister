@@ -112,6 +112,30 @@ spec:
                     supplies:
                       description: supplies declares what this domain exposes to others.
                       properties:
+                        consumers:
+                          description: |-
+                            consumers lists the domains of other applications that may use these
+                            services. Without an entry here, a link from another application stays
+                            closed. Domains of the same application don't need one.
+                          items:
+                            description: SupplyConsumer names a domain of another
+                              application.
+                            properties:
+                              application:
+                                description: application is the name of a ChoApplication
+                                  in the same namespace.
+                                minLength: 1
+                                type: string
+                              domain:
+                                description: domain is the domain of that application
+                                  the traffic comes from.
+                                minLength: 1
+                                type: string
+                            required:
+                            - application
+                            - domain
+                            type: object
+                          type: array
                         port:
                           type: integer
                         services:
@@ -128,15 +152,17 @@ spec:
                 minItems: 1
                 type: array
               links:
-                description: links defines cross-application connections via Gateway
-                  API.
+                description: |-
+                  links defines connections to other applications. A link opens only when the
+                  target application names this one in supplies.consumers.
                 items:
-                  description: LinkSpec defines a cross-application link via Gateway
-                    API.
+                  description: |-
+                    LinkSpec asks for access to the services another application supplies. The
+                    target is looked up in the namespace of this application.
                   properties:
                     auth:
-                      description: LinkAuth defines authentication for cross-application
-                        links.
+                      description: auth is not enforced yet. A link that declares
+                        it stays closed.
                       properties:
                         type:
                           type: string
@@ -144,8 +170,8 @@ spec:
                       - type
                       type: object
                     circuitBreaker:
-                      description: LinkCircuitBreaker defines circuit breaker for
-                        a link.
+                      description: circuitBreaker is not enforced yet. The condition
+                        LinksReady says so.
                       properties:
                         consecutiveErrors:
                           type: integer
@@ -162,7 +188,8 @@ spec:
                     port:
                       type: integer
                     rateLimit:
-                      description: LinkRateLimit defines rate limiting for a link.
+                      description: rateLimit is not enforced yet. The condition LinksReady
+                        says so.
                       properties:
                         requestsPerMinute:
                           type: integer

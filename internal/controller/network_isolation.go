@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
@@ -79,10 +80,10 @@ var pathKinds = isolationKinds[:2]
 // closePaths closes what the spec no longer declares and opens nothing, so it can go
 // ahead of the audit log. A domain that left the spec keeps its namespace for now,
 // because deleting that destroys data; only the paths in and out of it go.
-func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
+func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication) error {
 	if !app.DeletionTimestamp.IsZero() {
 		app = app.DeepCopy()
-		app.Spec.Domains, app.Spec.Links = nil, nil
+		app.Spec.Domains, app.Spec.Links, neighbours = nil, nil, nil
 	}
 	domains := slices.Clone(app.Spec.Domains)
 	for name := range app.Status.DomainNamespaces {
@@ -92,7 +93,7 @@ func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choriste
 	}
 	var errs []error
 	for _, domain := range domains {
-		errs = append(errs, r.pruneDomain(ctx, app, domain, pathKinds))
+		errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, pathKinds))
 	}
 	return goerrors.Join(errs...)
 }
@@ -147,11 +148,12 @@ func serviceSelector(node any) map[string]any {
 }
 
 // reconcileNetworkIsolation makes the paths in the cluster equal to the paths in
-// the spec. It writes only in the application's own namespaces.
+// the spec. It writes only in the application's own namespaces. neighbours are the
+// applications it may have links with.
 //
 // It closes before it opens, and a problem in one domain doesn't stop the work on
 // the others: a path needs both sides, so closing either one is enough.
-func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context, app *choristerv1alpha1.ChoApplication, namespaces map[string]string) error {
+func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context, app *choristerv1alpha1.ChoApplication, namespaces map[string]string, neighbours map[string]*choristerv1alpha1.ChoApplication) error {
 	if err := r.recordNamespaces(ctx, app, namespaces); err != nil {
 		return err
 	}
@@ -163,7 +165,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 		}
 	}
 	for _, domain := range app.Spec.Domains {
-		errs = append(errs, r.pruneDomain(ctx, app, domain, isolationKinds))
+		errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, isolationKinds))
 	}
 	for _, domain := range app.Spec.Domains {
 		if err := ensureIsolatedNamespace(ctx, r.Client, namespaces[domain.Name], domainIdentity(app, domain.Name),
@@ -171,7 +173,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 			errs = append(errs, err)
 			continue
 		}
-		for _, object := range domainObjects(app, domain) {
+		for _, object := range domainObjects(app, domain, neighbours) {
 			if err := ensureUnstructured(ctx, r.Client, object); err != nil {
 				errs = append(errs, fmt.Errorf("%s %s/%s: %w", object.GetKind(), object.GetNamespace(), object.GetName(), err))
 			}
@@ -197,9 +199,10 @@ func (r *ChoApplicationReconciler) recordNamespaces(ctx context.Context, app *ch
 }
 
 // domainObjects returns everything the application wants in the namespace of a domain.
-func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec) []*unstructured.Unstructured {
+func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication) []*unstructured.Unstructured {
 	var objects []*unstructured.Unstructured
-	for _, policy := range compiler.CompileDomainPolicies(app, domain.Name) {
+	policies := append(compiler.CompileDomainPolicies(app, domain.Name), compiler.CompileLinkPolicies(app, domain.Name, neighbours)...)
+	for _, policy := range policies {
 		objects = append(objects, toUnstructured(policy))
 	}
 
@@ -232,7 +235,7 @@ func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alph
 
 // pruneDomain deletes what the application made in the namespace of a domain and
 // no longer wants there, and takes out of its policies what they open too much.
-func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, kinds []schema.GroupVersionKind) error {
+func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, kinds []schema.GroupVersionKind) error {
 	namespace := app.Name + "-" + domain.Name
 	ns := &corev1.Namespace{}
 	if err := r.Get(ctx, types.NamespacedName{Name: namespace}, ns); err != nil {
@@ -243,7 +246,7 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 	}
 
 	wanted := map[string]*unstructured.Unstructured{}
-	for _, object := range domainObjects(app, domain) {
+	for _, object := range domainObjects(app, domain, neighbours) {
 		wanted[object.GetKind()+"/"+object.GetName()] = object
 	}
 	var errs []error
@@ -327,19 +330,78 @@ func madeForDomain(object *unstructured.Unstructured, app, domain string) bool {
 	return false
 }
 
-// setLinksCondition says what happens to the links of an application.
-func setLinksCondition(app *choristerv1alpha1.ChoApplication) {
+// neighbours returns the other applications in the namespace of an application, by
+// name. Links are looked up here only: otherwise anybody who may create an
+// application called "bank" in some other namespace could speak for bank.
+func (r *ChoApplicationReconciler) neighbours(ctx context.Context, app *choristerv1alpha1.ChoApplication) (map[string]*choristerv1alpha1.ChoApplication, error) {
+	list := &choristerv1alpha1.ChoApplicationList{}
+	if err := r.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
+		return nil, err
+	}
+	others := make(map[string]*choristerv1alpha1.ChoApplication, len(list.Items))
+	for i := range list.Items {
+		if list.Items[i].Name != app.Name {
+			others[list.Items[i].Name] = &list.Items[i]
+		}
+	}
+	return others, nil
+}
+
+// linkedApplications maps an application to those at the other end of its links,
+// in both directions: each side writes the policy in its own namespace. On an
+// update it is called for the old and the new object, so the target of a link
+// that was just removed hears of it too.
+func (r *ChoApplicationReconciler) linkedApplications(ctx context.Context, object client.Object) []reconcile.Request {
+	app, ok := object.(*choristerv1alpha1.ChoApplication)
+	if !ok {
+		return nil
+	}
+	others, err := r.neighbours(ctx, app)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list applications for links")
+		return nil
+	}
+	targets := func(from *choristerv1alpha1.ChoApplication, to string) bool {
+		return slices.ContainsFunc(from.Spec.Links, func(l choristerv1alpha1.LinkSpec) bool { return l.Target == to })
+	}
+	var requests []reconcile.Request
+	for name, other := range others {
+		if targets(app, name) || targets(other, app.Name) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(other)})
+		}
+	}
+	return requests
+}
+
+// setLinksCondition says for each link whether it is open, and if not, what to do.
+func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication) {
 	if len(app.Spec.Links) == 0 {
 		meta.RemoveStatusCondition(&app.Status.Conditions, "LinksReady")
 		return
 	}
-	setCondition(&app.Status.Conditions, metav1.Condition{
+	condition := metav1.Condition{
 		Type:               "LinksReady",
-		Status:             metav1.ConditionFalse,
-		Reason:             "NotImplemented",
-		Message:            "Links to other applications are closed: this version doesn't open them",
+		Status:             metav1.ConditionTrue,
+		Reason:             "Open",
 		ObservedGeneration: app.Generation,
-	})
+	}
+	var messages []string
+	for _, link := range app.Spec.Links {
+		for _, consumer := range link.Consumers {
+			path := fmt.Sprintf("link %q from %s to %s/%s:%d", link.Name, consumer, link.Target, link.TargetDomain, link.Port)
+			switch problem := compiler.LinkProblem(app, link, consumer, neighbours[link.Target]); {
+			case problem != "":
+				condition.Status, condition.Reason = metav1.ConditionFalse, "Closed"
+				messages = append(messages, path+" is closed: "+problem)
+			case link.RateLimit != nil || link.CircuitBreaker != nil:
+				messages = append(messages, path+" is open, but its rateLimit and circuitBreaker are not enforced")
+			default:
+				messages = append(messages, path+" is open")
+			}
+		}
+	}
+	condition.Message = strings.Join(messages, "; ")
+	setCondition(&app.Status.Conditions, condition)
 }
 
 // notRecorded reports what couldn't be closed when the audit log is down too. The

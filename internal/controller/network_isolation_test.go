@@ -290,6 +290,71 @@ var _ = Describe("Application isolation", func() {
 		Expect(policyNames("joint-a-b")).To(BeEmpty())
 	})
 
+	It("opens a link while both applications agree, and only between the two domains", func() {
+		app := newApp("lshop", choristerv1alpha1.DomainSpec{Name: "web"}, choristerv1alpha1.DomainSpec{Name: "pay"})
+		app.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "p", Target: "lbank", TargetDomain: "pricing", Port: 8080, Consumers: []string{"web"}}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		target := newApp("lbank", choristerv1alpha1.DomainSpec{Name: "pricing", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}})
+		reconcileBoth := func() *metav1.Condition {
+			Expect(reconcileApp(target)).To(Succeed())
+			Expect(reconcileApp(app)).To(Succeed())
+			links := meta.FindStatusCondition(app.Status.Conditions, "LinksReady")
+			Expect(links).NotTo(BeNil())
+			return links
+		}
+		closed := func() {
+			GinkgoHelper()
+			for _, namespace := range []string{"lshop-web", "lshop-pay", "lbank-pricing"} {
+				Expect(policyNames(namespace)).To(ConsistOf("default-deny", "allow-same-namespace"), namespace)
+			}
+		}
+
+		By("staying closed until the target agrees")
+		links := reconcileBoth()
+		closed()
+		Expect(links.Status).To(Equal(metav1.ConditionFalse))
+		Expect(links.Message).To(ContainSubstring("add {application: lshop, domain: web} to supplies.consumers"))
+		Expect(meta.IsStatusConditionTrue(app.Status.Conditions, "Ready")).To(BeTrue())
+
+		By("opening when it does")
+		target.Spec.Domains[0].Supplies.Consumers = []choristerv1alpha1.SupplyConsumer{{Application: "lshop", Domain: "web"}}
+		Expect(k8sClient.Update(ctx, target)).To(Succeed())
+		Expect(reconcileBoth().Status).To(Equal(metav1.ConditionTrue))
+		Expect(policyNames("lshop-pay")).To(ConsistOf("default-deny", "allow-same-namespace"))
+
+		service := metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+			{Key: "app", Operator: metav1.LabelSelectorOpIn, Values: []string{"api"}},
+		}}
+		out, in := &networkingv1.NetworkPolicy{}, &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, keyOf("lshop-web", "link-egress-to-lbank-pricing-8080"), out)).To(Succeed())
+		Expect(out.Spec.Egress).To(HaveLen(1))
+		Expect(out.Spec.Egress[0].To).To(Equal([]networkingv1.NetworkPolicyPeer{{NamespaceSelector: compiler.ExactNamespace("lbank-pricing"), PodSelector: &service}}))
+		Expect(k8sClient.Get(ctx, keyOf("lbank-pricing", "link-ingress-from-lshop-web-8080"), in)).To(Succeed())
+		Expect(in.Spec.PodSelector).To(Equal(service))
+		Expect(in.Spec.Ingress).To(HaveLen(1))
+		Expect(in.Spec.Ingress[0].From).To(Equal([]networkingv1.NetworkPolicyPeer{{NamespaceSelector: compiler.ExactNamespace("lshop-web")}}))
+
+		By("waking up the application at the other end")
+		r := &ChoApplicationReconciler{Client: k8sClient}
+		Expect(r.linkedApplications(ctx, app)).To(ConsistOf(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(target)}))
+		Expect(r.linkedApplications(ctx, target)).To(ConsistOf(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)}))
+
+		By("closing when the target withdraws, even while the audit log is down")
+		consent := target.Spec.Domains[0].Supplies.Consumers
+		target.Spec.Domains[0].Supplies.Consumers = nil
+		Expect(k8sClient.Update(ctx, target)).To(Succeed())
+		Expect(reconcileWith(audit.NewFailingLogger(errors.New("loki is down")), target)).NotTo(Succeed())
+		Expect(policyNames("lbank-pricing")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		target.Spec.Domains[0].Supplies.Consumers = consent
+		Expect(k8sClient.Update(ctx, target)).To(Succeed())
+		Expect(reconcileBoth().Status).To(Equal(metav1.ConditionTrue))
+
+		By("closing the target's side while the consumer is being deleted")
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		Expect(reconcileApp(target)).To(Succeed())
+		Expect(policyNames("lbank-pricing")).To(ConsistOf("default-deny", "allow-same-namespace"))
+	})
+
 	It("closes the path of an undeclared service and keeps the others open", func() {
 		// An earlier version opened every pod of the supplier with this policy.
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "svc-auth"}})).To(Succeed())

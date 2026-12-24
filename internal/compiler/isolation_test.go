@@ -21,6 +21,8 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
 
@@ -64,5 +66,65 @@ func TestResolvePaths(t *testing.T) {
 				t.Errorf("problems = %q, want %q", got, tt.problem)
 			}
 		})
+	}
+}
+
+func TestLinkProblem(t *testing.T) {
+	type (
+		application = choristerv1alpha1.ChoApplication
+		link        = choristerv1alpha1.LinkSpec
+	)
+	pricing := func(target *application) *choristerv1alpha1.SupplySpec { return target.Spec.Domains[0].Supplies }
+	now := metav1.Now()
+	tests := []struct {
+		name   string
+		change func(app, target *application, link *link)
+		want   string // "" when the link is open
+	}{
+		{"both agree", func(_, _ *application, _ *link) {}, ""},
+		{"limits don't close it", func(_, _ *application, l *link) { l.RateLimit = &choristerv1alpha1.LinkRateLimit{} }, ""},
+		{"no consent", func(_, target *application, _ *link) { pricing(target).Consumers = nil }, "add {application: shop, domain: web}"},
+		{"consent for another domain", func(_, target *application, _ *link) { pricing(target).Consumers[0].Domain = "pay" }, "has not agreed"},
+		{"consent for another application", func(_, target *application, _ *link) { pricing(target).Consumers[0].Application = "shop2" }, "has not agreed"},
+		{"auth", func(_, _ *application, l *link) { l.Auth = &choristerv1alpha1.LinkAuth{Type: "jwt"} }, "can't enforce"},
+		{"other port", func(_, _ *application, l *link) { l.Port = 9090 }, "supplies on port 8080"},
+		{"bad port", func(_, target *application, l *link) { l.Port, pricing(target).Port = 0, 0 }, "not between"},
+		{"no such domain", func(_, _ *application, l *link) { l.TargetDomain = "risk" }, `has no domain "risk"`},
+		{"supplies nothing", func(_, target *application, _ *link) { target.Spec.Domains[0].Supplies = nil }, "does not declare supplies"},
+		{"no usable service", func(_, target *application, _ *link) { pricing(target).Services = []string{""} }, "no service with a valid name"},
+		{"consumer isn't a domain", func(app, _ *application, _ *link) { app.Spec.Domains[0].Name = "www" }, "is not a domain of"},
+		{"consumer goes away", func(app, _ *application, _ *link) { app.DeletionTimestamp = &now }, "being deleted"},
+		{"target goes away", func(_, target *application, _ *link) { target.DeletionTimestamp = &now }, "being deleted"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := &application{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "ns"}}
+			app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "web"}}
+			app.Spec.Links = []link{{Name: "p", Target: "bank", TargetDomain: "pricing", Port: 8080, Consumers: []string{"web"}}}
+			target := &application{ObjectMeta: metav1.ObjectMeta{Name: "bank", Namespace: "ns"}}
+			target.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "pricing", Supplies: &choristerv1alpha1.SupplySpec{
+				Services: []string{"api"}, Port: 8080, Consumers: []choristerv1alpha1.SupplyConsumer{{Application: "shop", Domain: "web"}},
+			}}}
+			tt.change(app, target, &app.Spec.Links[0])
+
+			got := LinkProblem(app, app.Spec.Links[0], "web", target)
+			if (got == "") != (tt.want == "") || !strings.Contains(got, tt.want) {
+				t.Errorf("problem = %q, want %q", got, tt.want)
+			}
+			// Both sides must come to the same conclusion.
+			out := CompileLinkPolicies(app, "web", map[string]*application{"bank": target})
+			in := CompileLinkPolicies(target, app.Spec.Links[0].TargetDomain, map[string]*application{"shop": app})
+			if open := tt.want == ""; (len(out) == 1) != open || (len(in) == 1) != open {
+				t.Errorf("got %d policies out and %d in, link open: %v", len(out), len(in), open)
+			}
+		})
+	}
+
+	app := &application{ObjectMeta: metav1.ObjectMeta{Name: "shop"}, Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{{Name: "web"}}}}
+	if got := LinkProblem(app, link{Target: "shop"}, "web", nil); !strings.Contains(got, "use consumes") {
+		t.Errorf("link to itself: %q", got)
+	}
+	if got := LinkProblem(app, link{Target: "bank"}, "web", nil); !strings.Contains(got, "there is no application") {
+		t.Errorf("link to nothing: %q", got)
 	}
 }

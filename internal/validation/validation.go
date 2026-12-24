@@ -38,6 +38,28 @@ func ValidateConsumesSupplies(app *choristerv1alpha1.ChoApplication) []string {
 	return problems
 }
 
+// ValidateLinks checks the part of a link that this application decides alone.
+// What depends on the other application is no error here: that one may be created
+// later, and the condition LinksReady says what is missing.
+func ValidateLinks(app *choristerv1alpha1.ChoApplication) []string {
+	domains := make(map[string]bool, len(app.Spec.Domains))
+	for _, domain := range app.Spec.Domains {
+		domains[domain.Name] = true
+	}
+	var errs []string
+	for _, link := range app.Spec.Links {
+		if link.Target == app.Name {
+			errs = append(errs, fmt.Sprintf("link %q targets its own application: use consumes between domains of one application", link.Name))
+		}
+		for _, consumer := range link.Consumers {
+			if !domains[consumer] {
+				errs = append(errs, fmt.Sprintf("link %q names consumer %q, which is not a domain of this application", link.Name, consumer))
+			}
+		}
+	}
+	return errs
+}
+
 // ValidateCycleDetection checks for circular dependencies in the consumes graph.
 // Returns an error with the cycle path if a cycle is detected.
 func ValidateCycleDetection(app *choristerv1alpha1.ChoApplication) error {

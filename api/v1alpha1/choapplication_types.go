@@ -34,7 +34,8 @@ type ChoApplicationSpec struct {
 	// +kubebuilder:validation:MinItems=1
 	Domains []DomainSpec `json:"domains"`
 
-	// links defines cross-application connections via Gateway API.
+	// links defines connections to other applications. A link opens only when the
+	// target application names this one in supplies.consumers.
 	// +optional
 	Links []LinkSpec `json:"links,omitempty"`
 }
@@ -245,9 +246,27 @@ type ConsumeRef struct {
 type SupplySpec struct {
 	Services []string `json:"services"`
 	Port     int      `json:"port"`
+
+	// consumers lists the domains of other applications that may use these
+	// services. Without an entry here, a link from another application stays
+	// closed. Domains of the same application don't need one.
+	// +optional
+	Consumers []SupplyConsumer `json:"consumers,omitempty"`
 }
 
-// LinkSpec defines a cross-application link via Gateway API.
+// SupplyConsumer names a domain of another application.
+type SupplyConsumer struct {
+	// application is the name of a ChoApplication in the same namespace.
+	// +kubebuilder:validation:MinLength=1
+	Application string `json:"application"`
+
+	// domain is the domain of that application the traffic comes from.
+	// +kubebuilder:validation:MinLength=1
+	Domain string `json:"domain"`
+}
+
+// LinkSpec asks for access to the services another application supplies. The
+// target is looked up in the namespace of this application.
 type LinkSpec struct {
 	Name         string `json:"name"`
 	Target       string `json:"target"`
@@ -255,10 +274,13 @@ type LinkSpec struct {
 	Port         int    `json:"port"`
 	// +kubebuilder:validation:MinItems=1
 	Consumers []string `json:"consumers"`
+	// auth is not enforced yet. A link that declares it stays closed.
 	// +optional
 	Auth *LinkAuth `json:"auth,omitempty"`
+	// rateLimit is not enforced yet. The condition LinksReady says so.
 	// +optional
 	RateLimit *LinkRateLimit `json:"rateLimit,omitempty"`
+	// circuitBreaker is not enforced yet. The condition LinksReady says so.
 	// +optional
 	CircuitBreaker *LinkCircuitBreaker `json:"circuitBreaker,omitempty"`
 }

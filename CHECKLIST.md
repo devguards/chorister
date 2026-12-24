@@ -13,9 +13,9 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 
 ## 1. Only declared links are reachable
 
-- [ ] **Links open more than they declare, and don't work (seen).** The policy named `-deny-direct` is an
-      allow rule to *every* destination on the link's port. On real Cilium the generated CiliumEnvoyConfig is
-      rejected, so any app with a link fails to reconcile forever. The target app is never asked for consent.
+- [ ] **Two applications with the same name share their namespaces (seen).** A ChoApplication `bank` in another
+      namespace can declare a new domain that consumes from `bank`'s real one, and the path opens. Record which
+      ChoApplication owns a namespace, and refuse the second.
 - [ ] **The policies for confidential and restricted domains don't do what they say.** The L7 policy only
       selects the domain's own namespace, so callers from other domains are never filtered.
 - [ ] **No test would notice.** Scenario 04 calls `kubectl exec -l`, which doesn't exist, so every "is blocked"
@@ -81,8 +81,8 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 
 ## Needs a decision
 
-- How links carry traffic: directly between the two apps, or through a gateway (which would allow JWT and rate
-  limits per link, but no gateway is deployed today).
+- How links carry traffic. Today they go directly between the two apps, and a link that asks for `auth` stays
+  closed. A gateway would allow JWT and rate limits per link, but none is deployed.
 - License: `LICENSE` says MIT, the file headers say Apache-2.0.
 - Input format: CRD YAML as today, a DSL, or the web UI.
 

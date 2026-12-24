@@ -247,7 +247,7 @@ Where frameworks overlap, chorister satisfies multiple requirements with a singl
 ### Strengths
 
 1. **Asset inventory & access control** (CIS 1, 2, 5, 6) — CRD-based, OIDC + RBAC + RoleBindings, MFA via IdP
-2. **Network security** (CIS 12, 13) — deny-all default, consumes/supplies, egress allowlist, gateway cross-app, L7 filtering
+2. **Network security** (CIS 12, 13) — deny-all default, consumes/supplies, egress allowlist, cross-app links agreed by both sides, L7 filtering
 3. **Audit logging** (CIS 8) — tamper-evident chorister log (`admin audit verify`) plus K8s audit, centralized in Loki, object storage retention
 4. **Change management** (CIS 16.8, SOC 2 CC8, ISO A.12/A.14) — sandbox → diff → promote → approve
 5. **Secure configuration** (CIS 4) — OPA constraints, controller-managed stack

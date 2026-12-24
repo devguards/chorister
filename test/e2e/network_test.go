@@ -247,14 +247,10 @@ func TestE2E_CrossApplicationLink(t *testing.T) {
 
 	feature := features.New("cross-application link").
 		Setup(func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			// Verify Cilium and Gateway API are available
+			// Verify Cilium is available
 			cmd := exec.CommandContext(ctx, "kubectl", "get", "daemonset", "-n", "kube-system", "cilium")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Skipf("Cilium not installed: %v: %s", err, out)
-			}
-			cmd = exec.CommandContext(ctx, "kubectl", "get", "crd", "gateways.gateway.networking.k8s.io")
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Skipf("Gateway API CRDs not installed: %v: %s", err, out)
 			}
 
 			// Create two applications
@@ -317,26 +313,41 @@ func TestE2E_CrossApplicationLink(t *testing.T) {
 			}
 			return ctx
 		}).
-		Assess("HTTPRoute and ReferenceGrant are present", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			// Check for HTTPRoute in retail-payments
-			cmd := exec.CommandContext(ctx, "kubectl", "get", "httproutes", "-n", retailPaymentsNS, "--no-headers")
-			out, err := cmd.CombinedOutput()
-			if err != nil || len(strings.TrimSpace(string(out))) == 0 {
-				t.Fatalf("no HTTPRoute found in %s: %v: %s", retailPaymentsNS, err, out)
+		Assess("a link opens when both applications declare it and closes when one side withdraws", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
+			patch := func(app, patch string) {
+				t.Helper()
+				out, err := exec.CommandContext(ctx, "kubectl", "patch", "choapplication", app, "-n", "cho-system",
+					"--type", "json", "-p", patch).CombinedOutput()
+				if err != nil {
+					t.Fatalf("patch %s: %v: %s", app, err, out)
+				}
 			}
-			// Check for ReferenceGrant in capital-pricing
-			cmd = exec.CommandContext(ctx, "kubectl", "get", "referencegrants", "-n", capitalPricingNS, "--no-headers")
-			out, err = cmd.CombinedOutput()
-			if err != nil || len(strings.TrimSpace(string(out))) == 0 {
-				t.Fatalf("no ReferenceGrant found in %s: %v: %s", capitalPricingNS, err, out)
+			out, err := exec.CommandContext(ctx, "kubectl", "get", "pod", "echo-api", "-n", capitalPricingNS,
+				"-o", "jsonpath={.status.podIP}").CombinedOutput()
+			if err != nil {
+				t.Fatalf("get pricing pod IP: %v: %s", err, out)
 			}
-			return ctx
-		}).
-		Assess("CiliumEnvoyConfig exists in consumer namespace", func(ctx context.Context, t *testing.T, cfg *envconf.Config) context.Context {
-			cmd := exec.CommandContext(ctx, "kubectl", "get", "ciliumenvoyconfigs", "-n", retailPaymentsNS, "--no-headers")
-			out, err := cmd.CombinedOutput()
-			if err != nil || len(strings.TrimSpace(string(out))) == 0 {
-				t.Fatalf("no CiliumEnvoyConfig found in %s: %v: %s", retailPaymentsNS, err, out)
+			// The marker tells a blocked path from a command that could not run.
+			reachable := func() (bool, error) {
+				out, err := exec.CommandContext(ctx, "kubectl", "exec", "echo-api", "-n", retailPaymentsNS, "--", "sh", "-c",
+					"wget -q -T 3 -O /dev/null http://"+strings.TrimSpace(string(out))+":8080/ && echo open || echo closed").Output()
+				if err != nil {
+					return false, err
+				}
+				return strings.TrimSpace(string(out)) == "open", nil
+			}
+
+			patch(retailApp, `[{"op":"add","path":"/spec/links","value":[{"name":"pricing","target":"`+capitalApp+`","targetDomain":"pricing","port":8080,"consumers":["payments"]}]}]`)
+			patch(capitalApp, `[{"op":"add","path":"/spec/domains/0/supplies","value":{"services":["echo-api"],"port":8080,"consumers":[{"application":"`+retailApp+`","domain":"payments"}]}}]`)
+			if err := waitForCondition(ctx, 30*time.Second, time.Second, reachable); err != nil {
+				t.Fatalf("link did not open: %v", err)
+			}
+			patch(capitalApp, `[{"op":"remove","path":"/spec/domains/0/supplies/consumers"}]`)
+			if err := waitForCondition(ctx, 30*time.Second, time.Second, func() (bool, error) {
+				open, err := reachable()
+				return !open && err == nil, err
+			}); err != nil {
+				t.Fatalf("link did not close: %v", err)
 			}
 			return ctx
 		}).

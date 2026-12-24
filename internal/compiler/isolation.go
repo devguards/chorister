@@ -18,6 +18,7 @@ package compiler
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -80,7 +81,7 @@ func ResolvePaths(app *choristerv1alpha1.ChoApplication) (paths []Path, problems
 			var services []string
 			for _, service := range consume.Services {
 				switch {
-				case service == "" || len(validation.IsValidLabelValue(service)) > 0:
+				case !validService(service):
 					problems = append(problems, fmt.Sprintf("%s service %q, which is not a valid service name", prefix, service))
 				case !slices.Contains(supplier.Supplies.Services, service):
 					problems = append(problems, fmt.Sprintf("%s service %q but %q supplies only [%s]: add %q to the supplies of %q or remove it from the consumes of %q",
@@ -132,6 +133,101 @@ func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string)
 		}
 	}
 	return policies
+}
+
+// LinkProblem tells why a link is closed for one of its consumers, or returns ""
+// when both applications declare the same path. Both sides ask this function, each
+// for the policy in its own namespace. target is nil when there is no such
+// application.
+func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.LinkSpec, consumer string, target *choristerv1alpha1.ChoApplication) string {
+	if !slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == consumer }) {
+		return fmt.Sprintf("%q is not a domain of application %q", consumer, app.Name)
+	}
+	if link.Target == app.Name {
+		return "the target is the application itself: use consumes for its own domains"
+	}
+	if link.Auth != nil {
+		return "it declares auth, which chorister can't enforce yet: remove auth to open the link without it"
+	}
+	if target == nil {
+		return fmt.Sprintf("there is no application %q in namespace %q", link.Target, app.Namespace)
+	}
+	if !app.DeletionTimestamp.IsZero() || !target.DeletionTimestamp.IsZero() {
+		return "one of the applications is being deleted"
+	}
+	i := slices.IndexFunc(target.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == link.TargetDomain })
+	if i < 0 {
+		return fmt.Sprintf("application %q has no domain %q", target.Name, link.TargetDomain)
+	}
+	supplies := target.Spec.Domains[i].Supplies
+	switch {
+	case supplies == nil:
+		return fmt.Sprintf("domain %q of application %q does not declare supplies", link.TargetDomain, target.Name)
+	case !slices.Contains(supplies.Consumers, choristerv1alpha1.SupplyConsumer{Application: app.Name, Domain: consumer}):
+		return fmt.Sprintf("application %q has not agreed: add {application: %s, domain: %s} to supplies.consumers of its domain %q",
+			target.Name, app.Name, consumer, link.TargetDomain)
+	case supplies.Port != link.Port:
+		return fmt.Sprintf("it uses port %d but %q supplies on port %d", link.Port, link.TargetDomain, supplies.Port)
+	case len(validation.IsValidPortNum(link.Port)) > 0:
+		return fmt.Sprintf("port %d is not between 1 and 65535", link.Port)
+	case len(suppliedServices(supplies)) == 0:
+		return fmt.Sprintf("domain %q of application %q supplies no service with a valid name", link.TargetDomain, target.Name)
+	}
+	return ""
+}
+
+// CompileLinkPolicies returns the policies for links in the namespace of one
+// domain: out to the applications it links to, in from those that link to it.
+// others holds the other applications in the same namespace as app.
+func CompileLinkPolicies(app *choristerv1alpha1.ChoApplication, domain string, others map[string]*choristerv1alpha1.ChoApplication) []*networkingv1.NetworkPolicy {
+	namespace := app.Name + "-" + domain
+	labels := map[string]string{LabelNetpolType: "link"}
+	var policies []*networkingv1.NetworkPolicy
+	for _, link := range app.Spec.Links {
+		target := others[link.Target]
+		if !slices.Contains(link.Consumers, domain) || LinkProblem(app, link, domain, target) != "" {
+			continue
+		}
+		targetNamespace := target.Name + "-" + link.TargetDomain
+		policies = append(policies, egressPolicy(namespace, fmt.Sprintf("link-egress-to-%s-%d", targetNamespace, link.Port),
+			maps.Clone(labels), targetNamespace, servicesOf(target, link.TargetDomain), link.Port))
+	}
+	for _, other := range others {
+		for _, link := range other.Spec.Links {
+			if link.Target != app.Name || link.TargetDomain != domain {
+				continue
+			}
+			for _, consumer := range link.Consumers {
+				if LinkProblem(other, link, consumer, app) != "" {
+					continue
+				}
+				source := other.Name + "-" + consumer
+				policies = append(policies, ingressPolicy(namespace, fmt.Sprintf("link-ingress-from-%s-%d", source, link.Port),
+					maps.Clone(labels), source, servicesOf(app, domain), link.Port))
+			}
+		}
+	}
+	return policies
+}
+
+// servicesOf returns the services of a domain that is known to supply some.
+func servicesOf(app *choristerv1alpha1.ChoApplication, domain string) []string {
+	for i := range app.Spec.Domains {
+		if app.Spec.Domains[i].Name == domain {
+			return suppliedServices(app.Spec.Domains[i].Supplies)
+		}
+	}
+	return nil
+}
+
+func suppliedServices(supplies *choristerv1alpha1.SupplySpec) []string {
+	return slices.DeleteFunc(slices.Clone(supplies.Services), func(name string) bool { return !validService(name) })
+}
+
+// validService tells whether a name can be the value of a pod's "app" label. An
+// empty value is allowed there, but it names nothing.
+func validService(name string) bool {
+	return name != "" && len(validation.IsValidLabelValue(name)) == 0
 }
 
 // egressPolicy lets every pod in a namespace reach the named services in another.

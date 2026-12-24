@@ -231,6 +231,15 @@ Application compliance profile sets the org baseline. Domain `sensitivity` can o
 
 ### Cross-application links via Gateway API
 
+**Current behaviour.** A link goes straight from the pods of the consumer domain to the pods of the services the target supplies, on that one port. It opens only when both applications declare it:
+
+- the consumer has a `links` entry with the target, its domain and port, and
+- the target lists the application and domain in `supplies.consumers` of that domain.
+
+Both applications live in the same namespace. If either side removes its half, the link closes. The condition `LinksReady` on the consumer says for each link whether it is open and, if not, what to change. A link that declares `auth` stays closed, because nothing enforces it yet. `rateLimit` and `circuitBreaker` don't close a link, but `LinksReady` says that they are not enforced.
+
+**Open question.** The rest of this section is the original design, with the internal gateway in between. No gateway is deployed today, and whether links should go through one is not decided (see `CHECKLIST.md`).
+
 Cross-app traffic always routes through the internal gateway, never direct pod-to-pod.
 
 | | `consumes` (intra-app) | `link` (cross-app) |
@@ -300,11 +309,11 @@ spec:
       supplies: { services: ["api"], port: 8080 }
   links:
     - name: capital-markets-data
-      target: application/capital-markets
-      target_domain: pricing
+      target: capital-markets     # its domain "pricing" must list {application: myproduct, domain: payments} in supplies.consumers
+      targetDomain: pricing
       port: 8080
       consumers: ["payments"]
-      auth: { type: jwt }
+      auth: { type: jwt }         # keeps the link closed until chorister can enforce it
       rateLimit: { requestsPerMinute: 1000 }
       circuitBreaker: { consecutiveErrors: 5 }
 ```
@@ -496,7 +505,7 @@ Day 1 provider: `k8s`. Runs inside the controller. Adding a resource type = impl
 | Cross-domain (intra-app) | ❌ Deny | `consumes`/`supplies` → NetworkPolicy |
 | Internet ingress | ❌ Deny | JWT required (infra-enforced) |
 | Internet egress | ❌ Deny | Application-level allowlist |
-| Cross-application | ❌ Deny | Bilateral `link` → Gateway API |
+| Cross-application | ❌ Deny | Bilateral `link` + `supplies.consumers` → NetworkPolicy (gateway undecided) |
 
 ### Egress: application ceiling, domain selection
 
@@ -1211,7 +1220,7 @@ chorister ships sensible defaults in the CRD (matching the `small` tier above). 
 | 5 | Resource types | 6: compute, database, queue, storage, cache, network. K8s manifests only. |
 | 6 | DSL format | Not finalized yet. CUE or YAML for initial implementation; examples are illustrative only. |
 | 7 | Blueprint | K8s manifests (direct reconciler output) + kro RGDs for cloud resources only. Exportable for GitOps. |
-| 8 | Network | 3-zone trust. Intra-domain=free. Cross-domain=consumes/supplies. Internet=JWT. Cross-app=Gateway API. |
+| 8 | Network | 3-zone trust. Intra-domain=free. Cross-domain=consumes/supplies. Internet=JWT. Cross-app=link agreed by both sides. |
 | 9 | Identity | OIDC + ChoDomainMembership → K8s RoleBindings. No user database. |
 | 10 | Audit | Controller writes to Loki (synchronous) + K8s audit log. Tamper-proof. |
 | 11 | Approval | ChoPromotionRequest CRD. Production always requires approval. |

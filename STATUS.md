@@ -18,7 +18,13 @@ means:
   declared port on the pods of the declared services only; a `consumes` the
   supplier doesn't match stays closed and sets `Valid` to False. Removing a
   declaration removes its policies, certificate and namespace. `Ready` is False
-  when a reconcile fails or the spec has problems. ResourceQuota/LimitRange, Cilium L7
+  when a reconcile fails or the spec has problems.
+- **Links between applications** → direct traffic from one domain to the supplied
+  services of another application in the same namespace, open only while the
+  target names the consumer in `supplies.consumers`. `LinksReady` says what is
+  open or missing. A link with `auth` stays closed; rate limits and circuit
+  breakers are not enforced.
+- **Also per domain** → ResourceQuota/LimitRange, Cilium L7
   policy, Tetragon TracingPolicy, cert-manager Certificates, WireGuard
   encryption policy.
 - **ChoSandbox** → own namespace, closed except for traffic within it, and the Pod Security level of

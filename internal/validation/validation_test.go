@@ -113,6 +113,21 @@ func TestValidateConsumesSupplies_OK(t *testing.T) {
 	}
 }
 
+func TestValidateLinks(t *testing.T) {
+	app := &choristerv1alpha1.ChoApplication{}
+	app.Name = "shop"
+	app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "web"}}
+	app.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "ok", Target: "not-there-yet", Consumers: []string{"web"}}}
+	if errs := ValidateLinks(app); len(errs) != 0 {
+		t.Fatalf("expected no errors, got: %v", errs)
+	}
+	app.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "self", Target: "shop", Consumers: []string{"web"}}, {Name: "typo", Target: "bank", Consumers: []string{"wbe"}}}
+	errs := ValidateLinks(app)
+	if len(errs) != 2 || !contains(errs[0], "use consumes") || !contains(errs[1], `"wbe"`) {
+		t.Fatalf("expected one error per link, got: %v", errs)
+	}
+}
+
 // --- Cycle detection ---
 
 func TestValidateCycleDetection(t *testing.T) {

@@ -90,6 +90,11 @@ func validateChoApplication(app *choristerv1alpha1.ChoApplication) error {
 		}
 	}
 
+	// Links to other applications
+	for _, e := range validation.ValidateLinks(app) {
+		allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "links"), nil, e))
+	}
+
 	// Cycle detection
 	if err := validation.ValidateCycleDetection(app); err != nil {
 		allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "domains"), nil, err.Error()))
