@@ -69,15 +69,16 @@ func editDetails(e edits.Edit) map[string]string {
 func editEvents(obj client.Object, list []edits.Edit) []audit.Event {
 	action := strings.TrimPrefix(strings.TrimPrefix(auditSubjectOf(obj).kind, "Cho"), "Domain") + "Edited"
 	events := make([]audit.Event, 0, len(list))
-	note := "the controller did not see the object as this person left it"
-	if audited := *auditSubjectOf(obj).audited; audited != nil && audited.Generation == recordRefused {
-		note = "the record of the controller could not be relied on, so this may be in the log already"
-	}
+	audited := *auditSubjectOf(obj).audited
 	for _, e := range list {
 		details := editDetails(e)
 		details["change"] = e.What
 		details["generation"] = strconv.FormatInt(e.Generation, 10)
-		details["note"] = note
+		if audited != nil && audited.Generation == recordRefused {
+			details["note"] = "the record of the controller could not be relied on, so this may be in the log already"
+		} else if e.What != edits.Spec || e.Generation != obj.GetGeneration() {
+			details["note"] = "the controller did not see the object as this person left it"
+		}
 		events = append(events, newAuditEvent(obj, action, e.User, auditResultSuccess, details, strconv.FormatInt(e.Seq, 10)))
 	}
 	return events

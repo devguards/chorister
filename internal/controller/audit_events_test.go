@@ -687,9 +687,12 @@ var _ = Describe("Audit events", func() {
 		edit(m, "alice", edits.Spec, role("developer"))
 		settle(mr, m)
 		Expect(log.Events[1].Details).To(HaveKey("undone"))
+		const unseen = "the controller did not see the object as this person left it"
+		Expect(log.Events[0].Details).To(HaveKeyWithValue("note", unseen))
 		Expect(events()).To(Equal([]string{"MembershipEdited by bob", "MembershipChanged by alice"}))
 		edit(m, "carol", edits.Spec, func() { m.Spec.ExpiresAt = &metav1.Time{Time: time.Now().Add(-time.Hour)} })
 		settle(mr, m)
+		Expect(log.Events[0].Details).NotTo(HaveKey("note"), "it is as carol left it")
 		Expect(events()).To(Equal([]string{"MembershipEdited by carol", "MembershipExpired" + byController}))
 		edit(m, "dave", edits.Deletion, func() {})
 		settle(mr, m)
