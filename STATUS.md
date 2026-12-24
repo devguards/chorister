@@ -463,7 +463,10 @@ Status fields only claim what the controller verified:
   application, and is `Unknown` if not. `pod-security-restricted` is `Unknown` if the namespace pins
   the rules to a version of Kubernetes other than `latest`.
   `images-scanned` reads the conditions of the daily scans (below) and how old the last
-  scans are. It fails for an image with a critical finding or without a scan.
+  scans are, and compares their reports with the images of all pods and `ChoCompute`s in the domains. It
+  fails for a critical finding or a scan that failed, and is `Unknown` with the address of each image
+  that runs and is in no report. That includes the images of databases, queues and caches, which
+  chorister doesn't scan.
 - **The scanner needs room**: trivy runs in the controller's container, one scan at
   a time, with up to 2 GiB of memory for both and an `emptyDir` for its database.
   It fetches images and its database over the internet.

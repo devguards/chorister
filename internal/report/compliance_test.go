@@ -854,41 +854,70 @@ func TestComplianceReport_EncryptionInTransit(t *testing.T) {
 }
 
 func TestComplianceReport_Scans(t *testing.T) {
-	scan := func(age time.Duration) client.Object {
-		return &choristerv1alpha1.ChoVulnerabilityReport{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "cho-system"},
-			Spec:   choristerv1alpha1.ChoVulnerabilityReportSpec{Application: "myproduct", Domain: "payments", Trigger: "periodic"},
-			Status: choristerv1alpha1.ChoVulnerabilityReportStatus{ScannedAt: &metav1.Time{Time: time.Now().Add(-age)}}}
+	scan := func(age time.Duration, criticals ...string) client.Object {
+		r := &choristerv1alpha1.ChoVulnerabilityReport{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "cho-system"},
+			Spec:   choristerv1alpha1.ChoVulnerabilityReportSpec{Application: "myproduct", Domain: "payments", Trigger: "periodic", Images: []string{"good:1"}},
+			Status: choristerv1alpha1.ChoVulnerabilityReportStatus{ScannedAt: &metav1.Time{Time: time.Now().Add(-age)}, Findings: []choristerv1alpha1.VulnerabilityFinding{{ID: "CVE-0", Severity: "HIGH", Image: "good:1"}}}}
+		for _, id := range criticals {
+			r.Status.Findings = append(r.Status.Findings, choristerv1alpha1.VulnerabilityFinding{ID: id, Severity: "Critical", Image: "good:1"})
+		}
+		return r
 	}
+	changed := func(change func(*choristerv1alpha1.ChoVulnerabilityReportSpec)) client.Object {
+		r := scan(time.Hour).(*choristerv1alpha1.ChoVulnerabilityReport)
+		change(&r.Spec)
+		return r
+	}
+	compute := func(image string) client.Object {
+		return &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "myproduct-payments"}, Spec: choristerv1alpha1.ChoComputeSpec{Image: image}}
+	}
+	pod := func(phase corev1.PodPhase, change func(*corev1.PodSpec)) client.Object {
+		p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "api-1", Namespace: "myproduct-payments"}, Status: corev1.PodStatus{Phase: phase},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Image: "good:1"}}}}
+		change(&p.Spec)
+		return p
+	}
+	ns, api := testNamespace("restricted"), compute("good:1")
+	const done, clean = "True/ScanCompleted/Scanned 1 images", "True/NoneFound/x"
 	for _, tt := range []struct {
 		name      string
 		scanning  string // status/reason/message of the condition
 		criticals string
-		report    client.Object
+		objects   []client.Object
 		status    string
 		evidence  string
 	}{
-		{"scanned and clean", "True/ScanCompleted/Scanned 1 images", "True/NoneFound/x", scan(time.Hour), CheckPass, "Scanned 1 images"},
-		{"a hole", "True/ScanCompleted/x", "False/CriticalFindings/CVE-1 in good:1", scan(time.Hour), CheckFail, "CVE-1 in good:1"},
-		{"a hole and an image that can't be scanned", "False/ScanFailed/UNAUTHORIZED", "False/CriticalFindings/CVE-1", scan(time.Hour), CheckFail, "UNAUTHORIZED"},
-		{"no scanner", "False/ScannerUnavailable/no trivy", "Unknown/NotScanned/x", nil, CheckFail, "no trivy"},
-		{"a new image", "Unknown/ScanPending/Not scanned yet: good:2", "Unknown/NotScanned/x", nil, CheckUnknown, "good:2"},
-		{"nothing to scan", "Unknown/NothingToScan/x", "Unknown/NotScanned/x", nil, CheckNotApplicable, ""},
-		{"the controller is gone", "True/ScanCompleted/x", "True/NoneFound/x", scan(48 * time.Hour), CheckUnknown, "domain payments: no scan in the last 26h"},
-		{"no condition", "", "", nil, CheckUnknown, "hasn't said"},
+		{"scanned and clean", done, clean, []client.Object{ns, api, scan(time.Hour), pod(corev1.PodRunning, func(*corev1.PodSpec) {})}, CheckPass, "Scanned 1 images"},
+		{"a hole", done, "False/CriticalFindings/CVE-1 in good:1", []client.Object{ns, api, scan(time.Hour)}, CheckFail, "CVE-1 in good:1"},
+		{"a hole that only the report knows", done, clean, []client.Object{ns, api, scan(time.Hour, "CVE-2")}, CheckFail, "domain payments: CVE-2 in good:1"},
+		{"a hole and an image that can't be scanned", "False/ScanFailed/UNAUTHORIZED", "False/CriticalFindings/CVE-1", []client.Object{ns, scan(time.Hour)}, CheckFail, "UNAUTHORIZED"},
+		{"no scanner", "False/ScannerUnavailable/no trivy", "Unknown/NotScanned/x", []client.Object{ns}, CheckFail, "no trivy"},
+		{"a new image", "Unknown/ScanPending/Not scanned yet: good:2", "Unknown/NotScanned/x", []client.Object{ns}, CheckUnknown, "good:2"},
+		{"nothing to scan", "Unknown/NothingToScan/x", "Unknown/NotScanned/x", []client.Object{ns}, CheckNotApplicable, ""},
+		{"no namespace", "Unknown/NothingToScan/x", "Unknown/NotScanned/x", nil, CheckUnknown, "which images run"},
+		{"the controller is gone", done, clean, []client.Object{ns, api, scan(48 * time.Hour)}, CheckUnknown, "domain payments: no scan in the last 26h"},
+		{"a scan in the future", done, clean, []client.Object{ns, api, scan(-48 * time.Hour)}, CheckUnknown, "domain payments: no scan in the last 26h"},
+		{"no condition", "", "", []client.Object{ns}, CheckUnknown, "hasn't said"},
+		{"nothing about critical ones", done, "", []client.Object{ns, api, scan(time.Hour)}, CheckUnknown, "found something critical"},
+		{"no report", done, clean, []client.Object{ns}, CheckUnknown, "there is no report of a scan"},
+		{"the report of a promotion", done, clean, []client.Object{ns, api, changed(func(s *choristerv1alpha1.ChoVulnerabilityReportSpec) { s.Trigger = "promotion" })}, CheckUnknown, "no report is about: good:1"},
+		{"the report of another domain", done, clean, []client.Object{ns, api, changed(func(s *choristerv1alpha1.ChoVulnerabilityReportSpec) { s.Domain = "auth" })}, CheckUnknown, "domain payments: runs images that no report is about: good:1"},
+		{"an image that isn't in the report", done, clean, []client.Object{ns, compute("evil:9"), scan(time.Hour)}, CheckUnknown, "no report is about: evil:9"},
+		{"a pod that no ChoCompute asked for", done, clean, []client.Object{ns, api, scan(time.Hour), pod(corev1.PodRunning, func(p *corev1.PodSpec) { p.Containers[0].Image = "nats:2" })}, CheckUnknown, "no report is about: nats:2"},
+		{"a container added to a pod", done, clean, []client.Object{ns, api, scan(time.Hour), pod(corev1.PodPending, func(p *corev1.PodSpec) {
+			p.InitContainers = []corev1.Container{{Image: "init:1"}}
+			p.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Image: "debug:1"}}}
+		})}, CheckUnknown, "no report is about: debug:1, init:1"},
+		{"a pod that has ended", done, clean, []client.Object{ns, api, scan(time.Hour), pod(corev1.PodSucceeded, func(p *corev1.PodSpec) { p.Containers[0].Image = "old:1" })}, CheckPass, "Scanned 1 images"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			app := testReportApp("myproduct", "standard", []choristerv1alpha1.DomainSpec{{Name: "payments"}})
-			app.Namespace = "cho-system"
 			for kind, text := range map[string]string{"VulnerabilityScanningReady": tt.scanning, "NoCriticalVulnerabilities": tt.criticals} {
 				if c := strings.SplitN(text, "/", 3); text != "" {
 					app.Status.Conditions = append(app.Status.Conditions, metav1.Condition{Type: kind, Status: metav1.ConditionStatus(c[0]), Reason: c[1], Message: c[2]})
 				}
 			}
-			b := fake.NewClientBuilder().WithScheme(testReportScheme())
-			if tt.report != nil {
-				b = b.WithObjects(tt.report)
-			}
-			got := findCheck(t, b.Build(), app, "images-scanned")
+			got := findCheck(t, fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(tt.objects...).Build(), app, "images-scanned")
 			if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 				t.Errorf("got %s %q, want %s with %q", got.Status, got.Evidence, tt.status, tt.evidence)
 			}
@@ -924,7 +953,7 @@ func TestComplianceReport_NamespaceOfSomebodyElse(t *testing.T) {
 		ns := testNamespace("restricted")
 		ns.Annotations[ownership.Annotation] = owner
 		c := testCluster(ns, testPolicy("default-deny", networkingv1.NetworkPolicySpec{PolicyTypes: both})).Build()
-		for _, control := range []string{"pod-security-restricted", "network-default-deny", "volumes-encrypted", "spec-enforced", "restricted-access-expires"} {
+		for _, control := range []string{"pod-security-restricted", "network-default-deny", "volumes-encrypted", "spec-enforced", "restricted-access-expires", "images-scanned"} {
 			got := complianceCheck(t, c, control)
 			if got.Status != CheckUnknown || !strings.Contains(got.Evidence, reason) {
 				t.Errorf("%s, owner %q: got %s %q, want Unknown with %q", control, owner, got.Status, got.Evidence, reason)

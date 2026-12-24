@@ -238,10 +238,9 @@ func checkSpecEnforced(ctx context.Context, c client.Client, app *choristerv1alp
 // 24 hours, and one domain after the other.
 const maxScanAge = 26 * time.Hour
 
-// checkScans reads what the controller says about its scans of the images that run,
-// and when it made them: a condition stays True if the controller is gone. That no
-// image gets there without a scan isn't a setting for the applications that this
-// control is reported for.
+// checkScans reads what the controller says about its scans of the images that run, and
+// compares it with the reports of those scans and with what runs: a condition stays True
+// if the controller is gone, and the controller only scans the images of ChoComputes.
 func checkScans(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
 		ControlID:   "images-scanned",
@@ -253,6 +252,7 @@ func checkScans(ctx context.Context, c client.Client, app *choristerv1alpha1.Cho
 	if criticals != nil && criticals.Status == metav1.ConditionFalse {
 		f.failed = append(f.failed, criticals.Message)
 	}
+	scanned := false
 	switch {
 	case scanning == nil:
 		f.unknown = append(f.unknown, "the controller hasn't said whether it scans images (no condition VulnerabilityScanningReady)")
@@ -262,24 +262,81 @@ func checkScans(ctx context.Context, c client.Client, app *choristerv1alpha1.Cho
 	case scanning.Status != metav1.ConditionTrue:
 		f.unknown = append(f.unknown, scanning.Message)
 	default:
+		scanned = true
 		f.passed = append(f.passed, scanning.Message)
+		if criticals == nil || criticals.Status == metav1.ConditionUnknown {
+			f.unknown = append(f.unknown, "the controller hasn't said whether it found something critical (condition NoCriticalVulnerabilities)")
+		}
 	}
 
 	reports := &choristerv1alpha1.ChoVulnerabilityReportList{}
 	if err := c.List(ctx, reports, client.InNamespace(app.Namespace)); err != nil {
 		f.unknown = append(f.unknown, fmt.Sprintf("when the images were scanned (%v)", err))
+		scanned = false
 	}
-	for _, r := range reports.Items {
-		if r.Spec.Application != app.Name || r.Spec.Trigger != "periodic" {
-			continue
+	reports.Items = slices.DeleteFunc(reports.Items, func(r choristerv1alpha1.ChoVulnerabilityReport) bool {
+		return r.Spec.Application != app.Name || r.Spec.Trigger != "periodic"
+	})
+	if scanned && len(reports.Items) == 0 {
+		f.unknown = append(f.unknown, "the controller says that it scanned images, but there is no report of a scan")
+	}
+	for _, d := range app.Spec.Domains {
+		running, err := runningImages(ctx, c, app, d.Name)
+		if err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("domain %s: which images run (%v)", d.Name, err))
 		}
-		if at := r.Status.ScannedAt; at == nil || time.Since(at.Time) > maxScanAge {
-			f.unknown = append(f.unknown, fmt.Sprintf("domain %s: no scan in the last %s", r.Spec.Domain, maxScanAge))
+		for _, r := range reports.Items {
+			if r.Spec.Domain != d.Name {
+				continue
+			}
+			if at := r.Status.ScannedAt; at == nil || time.Since(at.Time).Abs() > maxScanAge {
+				f.unknown = append(f.unknown, fmt.Sprintf("domain %s: no scan in the last %s", d.Name, maxScanAge))
+			}
+			for _, hole := range r.Status.Findings {
+				if strings.EqualFold(hole.Severity, "critical") {
+					f.failed = append(f.failed, fmt.Sprintf("domain %s: %s in %s", d.Name, hole.ID, hole.Image))
+				}
+			}
+			running = slices.DeleteFunc(running, func(image string) bool { return slices.Contains(r.Spec.Images, image) })
+		}
+		if len(running) > 0 {
+			f.unknown = append(f.unknown, fmt.Sprintf("domain %s: runs images that no report is about: %s", d.Name, strings.Join(running, ", ")))
 		}
 	}
-	f.apply(&check, "Read from the conditions VulnerabilityScanningReady and NoCriticalVulnerabilities and the time of the last scans. "+
+	f.apply(&check, "Read the conditions VulnerabilityScanningReady and NoCriticalVulnerabilities, the report of the last scan of each domain, and the images of the pods and "+
+		"ChoComputes in its namespace in this cluster. Images are compared by address: what a tag means can have changed since the scan. chorister only scans the images of ChoComputes. "+
 		"Compliance "+app.Spec.Policy.Compliance+" also asks for a scan before every promotion")
 	return check
+}
+
+// runningImages returns the images of the pods in the namespace of a domain that haven't
+// ended, whoever started them, and those that a ChoCompute is going to start.
+func runningImages(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, domain string) ([]string, error) {
+	pods, computes := &corev1.PodList{}, &choristerv1alpha1.ChoComputeList{}
+	ns, err := namespaceOf(ctx, c, app, domain)
+	if err != nil {
+		return nil, err
+	}
+	if err := cmp.Or(c.List(ctx, pods, client.InNamespace(ns.Name)), c.List(ctx, computes, client.InNamespace(ns.Name))); err != nil {
+		return nil, err
+	}
+	var images []string
+	for _, compute := range computes.Items {
+		images = append(images, compute.Spec.Image)
+	}
+	for _, pod := range pods.Items {
+		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		for _, container := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
+			images = append(images, container.Image)
+		}
+		for _, container := range pod.Spec.EphemeralContainers {
+			images = append(images, container.Image)
+		}
+	}
+	slices.Sort(images)
+	return slices.Compact(images), nil
 }
 
 // maxAuditCheckAge is how old the controller's last check of Loki may be. It makes
