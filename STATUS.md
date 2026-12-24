@@ -133,7 +133,7 @@ means:
   administrators (whoever may delete a `ValidatingAdmissionPolicyBinding`) and Kubernetes itself
   change pods, Deployments, Services, Secrets, ConfigMaps and service accounts, take tokens or get
   into a pod. chorister's own kinds (applications, memberships, promotion requests) aren't affected. The report names everybody
-  whose rights lead past the rules and fails for people who aren't administrators
+  whose rights lead past the rules and fails for people who aren't administrators and for accounts of domains
   (`only-admins-bypass-rules`).
   To run the controller outside the cluster with the rules on, start a pod with its
   account as an administrator and give the controller a token that belongs to that pod:

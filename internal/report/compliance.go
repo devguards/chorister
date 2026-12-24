@@ -147,7 +147,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, logs *access.AgentL
 		checkNonRoot(ctx, q.Client(), app),
 		checkDefaultDeny(ctx, q.Client(), app, network, networkErr),
 		checkAdmissionRules(ctx, q.Client()),
-		checkBypass(ctx, q.Client()),
+		checkBypass(ctx, q.Client(), app),
 		checkEncryptionAtRest(ctx, q.Client(), app),
 		checkCISBenchmark(cluster, clusterErr),
 		checkEncryptionInTransit(ctx, q.Client(), app),

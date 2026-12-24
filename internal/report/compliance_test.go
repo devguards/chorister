@@ -40,6 +40,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/query"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -710,9 +711,29 @@ func TestComplianceReport_WhoGetsRoundTheRules(t *testing.T) {
 		return &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{group}, Resources: []string{resource}, Verbs: []string{verb}}}}
 	}
 	view := role("view", "", "pods", "get")
+	// Kubernetes makes these two when it starts.
+	manager, controller := binding("system:kube-controller-manager", "User", "", "system:kube-controller-manager"), binding("system:controller:job-controller", "ServiceAccount", "kube-system", "job-controller")
+	manager.Name, controller.Name = manager.RoleRef.Name, controller.RoleRef.Name
 	base := []client.Object{role("cluster-admin", "*", "*", "*"), view, binding("cluster-admin", "Group", "", "system:masters"),
-		binding("cluster-admin", "ServiceAccount", "cho-system", "chorister"), binding("cluster-admin", "User", "", "system:kube-controller-manager"),
-		binding("view", "User", "", "reader")}
+		binding("cluster-admin", "ServiceAccount", "cho-system", "chorister"), role(manager.RoleRef.Name, "", "secrets", "get"), manager,
+		role(controller.RoleRef.Name, "batch", "jobs", "update"), controller, binding("view", "User", "", "reader")}
+	of := func(object client.Object, namespace, name string) client.Object {
+		s := []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: namespace, Name: name}}
+		switch b := object.(type) {
+		case *rbacv1.RoleBinding:
+			b.Subjects = s
+		case *rbacv1.ClusterRoleBinding:
+			b.Subjects = s
+		}
+		return object
+	}
+	named := func(name string, r *rbacv1.ClusterRole) *rbacv1.ClusterRole {
+		r.Rules[0].ResourceNames = []string{name}
+		return r
+	}
+	madeAnew := binding("r", "User", "", "system:kube-scheduler")
+	madeAnew.Name = "system:kube-scheduler"
+	sandbox := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-web-sandbox-ada", Annotations: map[string]string{ownership.Annotation: "shop"}}}
 	for name, tt := range map[string]struct {
 		objects  []client.Object
 		status   string
@@ -730,13 +751,56 @@ func TestComplianceReport_WhoGetsRoundTheRules(t *testing.T) {
 		"in kube-system":       {[]client.Object{role("r", "", "pods", "create"), inNamespace("kube-system", "r", "eddie")}, CheckFail, "RoleBinding kube-system/b-eddie"},
 		"beside an operator": {[]client.Object{role("r", "", "pods", "create"), binding("r", "ServiceAccount", "cert-manager", "cm"), inNamespace("cert-manager", "r", "eddie")},
 			CheckFail, "RoleBinding cert-manager/b-eddie"},
-		"in a namespace of no account": {[]client.Object{role("r", "", "pods", "create"), inNamespace("elsewhere", "r", "eddie")}, CheckPass, "nobody else"},
-		"in chorister's own":           {[]client.Object{role("r", "", "pods", "create"), inNamespace("cho-system", "r", "eddie")}, CheckPass, "nobody else"},
+		"in a namespace of no account":        {[]client.Object{role("r", "", "pods", "create"), inNamespace("elsewhere", "r", "eddie")}, CheckPass, "nobody else"},
+		"in chorister's own":                  {[]client.Object{role("r", "", "pods", "create"), inNamespace("cho-system", "r", "eddie")}, CheckPass, "nobody else"},
+		"secrets in chorister's own":          {[]client.Object{role("r", "", "secrets", "get"), inNamespace("cho-system", "r", "eddie")}, CheckFail, "RoleBinding cho-system/b-eddie (r) may read secrets"},
+		"an account of a domain":              {[]client.Object{binding("cluster-admin", "ServiceAccount", "myproduct-payments", "default")}, CheckFail, "account myproduct-payments/default of a domain through"},
+		"an account of a sandbox":             {[]client.Object{sandbox, role("r", "", "pods", "create"), binding("r", "ServiceAccount", sandbox.Name, "default")}, CheckFail, "account shop-web-sandbox-ada/default of a domain"},
+		"an account written as a user":        {[]client.Object{role("r", "", "pods", "create"), binding("r", "User", "", "system:serviceaccount:myproduct-payments:default")}, CheckFail, "account myproduct-payments/default of a domain"},
+		"a person with a system name":         {[]client.Object{role("r", "", "pods", "create"), binding("r", "User", "", "system:eve")}, CheckUnknown, "a part of the cluster or a person: user system:eve"},
+		"more than Kubernetes gives":          {[]client.Object{role("r", "", "pods", "create"), binding("r", "User", "", "system:kube-scheduler")}, CheckUnknown, "user system:kube-scheduler through"},
+		"the binding of Kubernetes made anew": {[]client.Object{role("r", "", "pods", "create"), madeAnew}, CheckUnknown, "user system:kube-scheduler through ClusterRoleBinding system:kube-scheduler (r)"},
+		"everybody is administrator":          {[]client.Object{binding("cluster-admin", "Group", "", "system:authenticated")}, CheckFail, "group system:authenticated through"},
+		"a component in kube-system":          {[]client.Object{role("r", "", "pods", "create"), binding("r", "ServiceAccount", "kube-system", "cilium")}, CheckPass, "for you to judge: kube-system/cilium through"},
+		"beside an account with rights in kube-system": {[]client.Object{role("r", "", "pods", "create"), of(inNamespace("kube-system", "r", "x"), "tools", "x"), inNamespace("tools", "r", "eddie")},
+			CheckFail, "RoleBinding tools/b-eddie"},
+		"certificates of one's own signer": {[]client.Object{named("example.com/mine", role("r", "certificates.k8s.io", "signers", "approve")), binding("r", "User", "", "eddie")}, CheckPass, "nobody else"},
+		"certificates of people":           {[]client.Object{named("kubernetes.io/kube-apiserver-client", role("r", "certificates.k8s.io", "signers", "approve")), binding("r", "User", "", "eddie")}, CheckFail, "may approve certificates"},
 	} {
 		c := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(append(tt.objects, base...)...).Build()
-		got := findCheck(t, c, testReportApp("myproduct", "essential", nil), "only-admins-bypass-rules")
+		got := findCheck(t, c, testReportApp("myproduct", "essential", []choristerv1alpha1.DomainSpec{{Name: "payments"}}), "only-admins-bypass-rules")
 		if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) || strings.Contains(got.Evidence, "reader") {
 			t.Errorf("%s: got %s %q", name, got.Status, got.Evidence)
+		}
+	}
+	// Each right by itself, for the whole cluster and in kube-system only. A RoleBinding can't
+	// give rights to what has no namespace.
+	const rbac, certificates = rbacv1.GroupName, "certificates.k8s.io"
+	for _, tt := range []struct{ group, resource, verb, way, inKubeSystem string }{
+		{"", "secrets", "get", "may read secrets", CheckFail},
+		{"", "secrets", "create", "may make secrets", CheckFail},
+		{certificates, "signers", "approve", "may approve certificates", CheckPass},
+		{"", "persistentvolumes", "create", "may make volumes on the disk of a node", CheckPass},
+		{"", "services", "update", "may lead the traffic of services elsewhere", CheckFail},
+		{"", "endpoints", "update", "may lead the traffic of services elsewhere", CheckFail},
+		{"", "pods/portforward", "create", "may reach pods past the network policies", CheckFail},
+		{"", "services/proxy", "get", "may reach pods past the network policies", CheckFail},
+		{rbac, "clusterroles", "bind", "may give out any right", CheckFail},
+		{rbac, "roles", "escalate", "may give out any right", CheckFail},
+		{"", "nodes", "patch", "may change nodes", CheckPass},
+		{"", "nodes/status", "update", "may change nodes", CheckPass},
+		{"apiextensions.k8s.io", "customresourcedefinitions", "delete", "may change what the cluster knows", CheckPass},
+		{"apiregistration.k8s.io", "apiservices", "create", "may change what the cluster knows", CheckPass},
+	} {
+		for _, where := range []struct {
+			binding client.Object
+			status  string
+		}{{binding("r", "User", "", "eddie"), CheckFail}, {inNamespace("kube-system", "r", "eddie"), tt.inKubeSystem}} {
+			c := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(append(base, role("r", tt.group, tt.resource, tt.verb), where.binding)...).Build()
+			got := findCheck(t, c, testReportApp("myproduct", "essential", nil), "only-admins-bypass-rules")
+			if got.Status != where.status || (got.Status == CheckFail) != strings.Contains(got.Evidence, "(r) "+tt.way) {
+				t.Errorf("%s %s, %T: got %s %q, want %s", tt.verb, tt.resource, where.binding, got.Status, got.Evidence, where.status)
+			}
 		}
 	}
 	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(testReportScheme()).Build(), interceptor.Funcs{
