@@ -46,7 +46,7 @@ var _ = Describe("Changes by others", func() {
 	var (
 		log    *switchLogger
 		writes []string // of network rules, by chorister
-		c      client.Client
+		c      client.WithWatch
 		run    int
 		// databases are those of StackGres, whose CRDs the other tests go without.
 		databases []*unstructured.Unstructured
@@ -658,6 +658,39 @@ var _ = Describe("Changes by others", func() {
 		settle(app)
 		Expect(only()).To(Equal(metav1.ConditionTrue))
 		Expect(said()).To(Equal([]string{"auth: UnpromotedComponentGone ChoCompute " + app.Name + "-auth/api"}))
+	})
+
+	It("call a binding chorister's own from the moment chorister makes it", func() {
+		app := newApp()
+		member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-early", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name, Domain: "pay", Identity: "a@example.com", Role: "developer"}}
+		Expect(k8sClient.Create(ctx, member)).To(Succeed())
+		looks := 0
+		between := interceptor.NewClient(c, interceptor.Funcs{Create: func(ctx context.Context, inner client.WithWatch, o client.Object, options ...client.CreateOption) error {
+			err := inner.Create(ctx, o, options...)
+			if _, ok := o.(*rbacv1.RoleBinding); ok && err == nil {
+				looks++
+				settle(app)
+			}
+			return err
+		}})
+		memberships := &ChoDomainMembershipReconciler{Client: between, Scheme: c.Scheme(), AuditLogger: log}
+		reconcileMember := func() {
+			_, err := memberships.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(member)})
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+			ExpectWithOffset(1, client.IgnoreNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(member), member))).To(Succeed())
+		}
+		DeferCleanup(func() {
+			Expect(k8sClient.Delete(ctx, member)).To(Succeed())
+			reconcileMember()
+		})
+		reconcileMember()
+		Expect(meta.FindStatusCondition(member.Status.Conditions, "Ready").Reason).To(Equal(reasonNamespaceRefused), "the domain has no namespace yet")
+		settle(app)
+		reconcileMember()
+		Expect(looks).NotTo(BeZero())
+		Expect(member.Status.Phase).To(Equal(membershipActive))
+		Expect(said()).To(BeEmpty())
 	})
 
 	It("show when somebody has rights that no membership gives", func() {

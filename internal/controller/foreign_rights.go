@@ -123,8 +123,10 @@ func (k *ruleKeeper) fromMembership(ctx context.Context, binding *rbacv1.RoleBin
 	if !m.DeletionTimestamp.IsZero() || ready == nil || ready.ObservedGeneration != m.Generation {
 		return true, nil // It is being given or taken away. That wakes the controller again.
 	}
+	// The bindings are made when the log has the access, and the phase is saved after them.
+	given := m.Status.Phase == membershipActive || slices.Contains(auditedFacts(m.Status.Audited), "state="+membershipActive)
 	role := roleOf(m, binding.Namespace)
-	return m.Status.Phase == membershipActive && role != "" &&
+	return given && role != "" &&
 		sameBinding(binding, membershipRoleBinding(m, binding.Name, binding.Namespace, role)), nil
 }
 
