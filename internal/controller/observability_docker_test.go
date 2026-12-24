@@ -232,10 +232,18 @@ func checkEvents(t *testing.T, r *ChoClusterReconciler, url string, want int) {
 
 func TestLokiImage(t *testing.T) {
 	r := deployStack(t, choristerv1alpha1.ChoClusterSpec{})
-	url := startPod(t, r, lokiDeployment(t, r), 13210, podVolumes{}, nil, nil)
+	volumes := podVolumes{}
+	url := startPod(t, r, lokiDeployment(t, r), 13210, volumes, nil, nil)
 	eventually(t, time.Minute, "Loki ready", answers(url+"/ready"))
 	writeEvents(t, r, url, "First", "Second")
 	checkEvents(t, r, url, 2)
+
+	// A new pod gets the volume and nothing else of the old one.
+	removePod(containerPrefix + "loki")
+	startPod(t, r, lokiDeployment(t, r), 13210, volumes, nil, nil)
+	eventually(t, time.Minute, "the new Loki ready", answers(url+"/ready"))
+	writeEvents(t, r, url, "Third")
+	checkEvents(t, r, url, 3)
 
 	resp, err := http.Post(url+`/loki/api/v1/delete?start=1&query=%7Bjob%3D%22chorister-audit%22%7D`, "", nil)
 	if err != nil {
@@ -267,17 +275,9 @@ func TestLokiImageRetention(t *testing.T) {
 		Retention: &choristerv1alpha1.RetentionSpec{Logs: "1d"},
 	}})
 	volumes := podVolumes{}
-	data := sharedDir(t, 0o777, 0)
-	extra := []string(nil)
-	if len(lokiDeployment(t, r).Spec.Template.Spec.Volumes) == 1 {
-		extra = []string{"-v", data + ":" + lokiDataDir}
-	}
 	// Only the waiting times differ from the real thing (10 minutes and 2 hours).
 	hurry := []string{"-compactor.compaction-interval=15s", "-compactor.retention-delete-delay=1s"}
-	url := startPod(t, r, lokiDeployment(t, r), 13211, volumes, extra, hurry)
-	for _, dir := range volumes {
-		data = dir
-	}
+	url := startPod(t, r, lokiDeployment(t, r), 13211, volumes, nil, hurry)
 	eventually(t, time.Minute, "Loki ready", answers(url+"/ready"))
 
 	old := time.Now().Add(-3 * day).UnixNano()
@@ -291,7 +291,7 @@ func TestLokiImageRetention(t *testing.T) {
 		t.Fatalf("flush: %v %v", resp, err)
 	}
 	stored := func() (files int) {
-		_ = filepath.WalkDir(filepath.Join(data, "chunks"), func(path string, d fs.DirEntry, _ error) error {
+		_ = filepath.WalkDir(filepath.Join(volumes[lokiClaim], "chunks"), func(path string, d fs.DirEntry, _ error) error {
 			if d != nil && !d.IsDir() && !strings.Contains(path, "/index/") {
 				files++
 			}

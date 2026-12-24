@@ -507,8 +507,14 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		return err
 	}
 
+	if err := r.ensureLokiVolume(ctx, monNs); err != nil {
+		return err
+	}
+
 	components := []observabilityComponent{
-		{name: "loki", port: 3100, config: lokiConf, pod: lokiPod("grafana/loki:" + versions.Loki)},
+		// Stop the old pod first: two can't use the volume at the same time.
+		{name: "loki", port: 3100, config: lokiConf, pod: lokiPod("grafana/loki:" + versions.Loki),
+			strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}},
 		{name: "mimir", port: 9009, pod: componentPod("mimir", "grafana/mimir:"+versions.Mimir,
 			mimirArgs(storageBucket, retention.Metrics), mimirEnv(storageBucket))},
 		{name: "tempo", port: 3200, pod: componentPod("tempo", "grafana/tempo:"+versions.Tempo,
@@ -591,6 +597,8 @@ type observabilityComponent struct {
 	pod  corev1.PodSpec
 	// config is the content of the files the pod reads. A change restarts it.
 	config string
+	// strategy is how a changed pod replaces the old one. Empty is the default.
+	strategy appsv1.DeploymentStrategy
 }
 
 func componentPod(name, image string, args []string, env []corev1.EnvVar) corev1.PodSpec {
@@ -633,6 +641,7 @@ func (r *ChoClusterReconciler) ensureComponentDeployment(ctx context.Context, na
 			Spec: appsv1.DeploymentSpec{
 				Replicas: &replicas,
 				Selector: &metav1.LabelSelector{MatchLabels: labels},
+				Strategy: comp.strategy,
 				Template: template,
 			},
 		}
@@ -647,6 +656,7 @@ func (r *ChoClusterReconciler) ensureComponentDeployment(ctx context.Context, na
 		len(current.Spec.Containers) > 0 && current.Spec.Containers[0].Image == comp.pod.Containers[0].Image {
 		return nil
 	}
+	deploy.Spec.Strategy = comp.strategy
 	deploy.Spec.Template = template
 	return r.Update(ctx, deploy)
 }

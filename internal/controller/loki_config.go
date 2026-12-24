@@ -24,9 +24,11 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/yaml"
 
@@ -40,6 +42,14 @@ const (
 	lokiConfigFile = "loki.yaml"
 	lokiConfigDir  = "/etc/loki"
 	lokiDataDir    = "/loki"
+
+	// lokiClaim is the volume Loki writes to. With a bucket it still needs one:
+	// events stay on the disk for up to two hours before they go there.
+	lokiClaim     = "loki-data"
+	lokiClaimSize = "10Gi"
+
+	// lokiUser is the user and group of Loki's image.
+	lokiUser = int64(10001)
 
 	// auditRetentionAnnotation, on Loki's ConfigMap, remembers how long audit
 	// events are kept. It never goes down by itself: deleting an application
@@ -198,9 +208,39 @@ func (r *ChoClusterReconciler) reconcileLokiConfig(ctx context.Context, namespac
 	return config, r.Update(ctx, cm)
 }
 
-// lokiPod returns the pod that runs Loki with the file from its ConfigMap.
+// ensureLokiVolume creates the volume for Loki's data. It is never changed or
+// deleted here: it holds the audit log.
+func (r *ChoClusterReconciler) ensureLokiVolume(ctx context.Context, namespace string) error {
+	err := r.Get(ctx, types.NamespacedName{Name: lokiClaim, Namespace: namespace}, &corev1.PersistentVolumeClaim{})
+	if !errors.IsNotFound(err) {
+		return err
+	}
+	return r.Create(ctx, &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      lokiClaim,
+			Namespace: namespace,
+			Labels:    map[string]string{clusterLabelManagedBy: "chocluster", clusterLabelComponent: "loki"},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(lokiClaimSize)},
+			},
+		},
+	})
+}
+
+// lokiPod returns the pod that runs Loki with the file from its ConfigMap. It
+// meets the Pod Security level "restricted".
 func lokiPod(image string) corev1.PodSpec {
 	return corev1.PodSpec{
+		SecurityContext: &corev1.PodSecurityContext{
+			RunAsNonRoot:   ptr.To(true),
+			RunAsUser:      ptr.To(lokiUser),
+			RunAsGroup:     ptr.To(lokiUser),
+			FSGroup:        ptr.To(lokiUser), // or Loki can't write to its volume
+			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+		},
 		Containers: []corev1.Container{{
 			Name:  "loki",
 			Image: image,
@@ -213,12 +253,24 @@ func lokiPod(image string) corev1.PodSpec {
 			},
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: "config", MountPath: lokiConfigDir, ReadOnly: true},
+				{Name: "data", MountPath: lokiDataDir},
+				// Without it Loki deletes nothing, and only a warning says so.
+				{Name: "tmp", MountPath: "/tmp"},
+			},
+			SecurityContext: &corev1.SecurityContext{
+				AllowPrivilegeEscalation: ptr.To(false),
+				ReadOnlyRootFilesystem:   ptr.To(true),
+				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 			},
 		}},
 		Volumes: []corev1.Volume{
 			{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 				LocalObjectReference: corev1.LocalObjectReference{Name: lokiConfigMap},
 			}}},
+			{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+				ClaimName: lokiClaim,
+			}}},
+			{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		},
 	}
 }

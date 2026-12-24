@@ -213,6 +213,40 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(loki.Spec.Template.Spec.Containers[0].Image).To(Equal("grafana/loki:3.0.1"))
 		})
 
+		It("should run Loki on a volume, also where Pod Security is restricted", func() {
+			const namespace = "loki-restricted-mon"
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+				Name: namespace, Labels: map[string]string{"pod-security.kubernetes.io/enforce": "restricted"},
+			}})).To(Succeed())
+			// What an older version of chorister left there
+			old := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "loki", Namespace: namespace}}
+			old.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "loki"}}
+			old.Spec.Template.Labels = map[string]string{"app": "loki"}
+			old.Spec.Template.Spec.Containers = []corev1.Container{{Name: "loki", Image: "grafana/loki:latest"}}
+			Expect(k8sClient.Create(ctx, old)).To(Succeed())
+
+			cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "loki-restricted-cluster"}}
+			cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{MonitoringNamespace: namespace}
+			reconciler := &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
+			Expect(reconciler.reconcileObservability(ctx, cluster)).To(Succeed())
+
+			loki := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loki", Namespace: namespace}, loki)).To(Succeed())
+			Expect(loki.Spec.Strategy.Type).To(Equal(appsv1.RecreateDeploymentStrategyType))
+			claims := []string{}
+			for _, v := range loki.Spec.Template.Spec.Volumes {
+				if v.PersistentVolumeClaim != nil {
+					claims = append(claims, v.PersistentVolumeClaim.ClaimName)
+				}
+			}
+			Expect(claims).To(HaveLen(1))
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: claims[0], Namespace: namespace}, &corev1.PersistentVolumeClaim{})).To(Succeed())
+
+			By("asking the API server, which checks the level when a pod is created")
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "loki", Namespace: namespace}, Spec: loki.Spec.Template.Spec}
+			Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		})
+
 		It("should deploy Loki first and say where the audit events go", func() {
 			fakeLoki := lokitest.New(GinkgoTB())
 			fakeLoki.Refuse(503)
