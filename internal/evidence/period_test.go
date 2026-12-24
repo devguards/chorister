@@ -154,6 +154,7 @@ func TestFindingsOverThePeriod(t *testing.T) {
 		within   moment = "in the period"
 		justNow  moment = "just now, without an event"
 		notEnded moment = "not"
+		deleted  moment = "with the application"
 	)
 	for _, k := range kinds {
 		for _, c := range []struct {
@@ -170,6 +171,8 @@ func TestFindingsOverThePeriod(t *testing.T) {
 			{within, within, false, "From 2026-01-02 01:00:00 to 02:00:00: "},
 			{within, justNow, false, "From 2026-01-02 01:00:00 to 2026-01-03 00:00:00: "},
 			{within, notEnded, true, "Since 2026-01-02 01:00:00"},
+			{before, deleted, false, "From 2026-01-01 12:00:00 to 2026-01-02 02:00:00: "},
+			{within, deleted, false, "From 2026-01-02 01:00:00 to 02:00:00: "},
 		} {
 			t.Run(fmt.Sprintf("%s, began %s, ended %s", k.name, c.began, c.ended), func(t *testing.T) {
 				var all []audit.Event
@@ -188,6 +191,11 @@ func TestFindingsOverThePeriod(t *testing.T) {
 					add(k.gone, start.Add(-11*time.Hour))
 				case within:
 					add(k.gone, start.Add(2*time.Hour))
+				case deleted:
+					if k.found.Application == "" {
+						t.Skip("this is about the cluster")
+					}
+					add(event("ApplicationDeleted"), start.Add(2*time.Hour))
 				}
 				log := periodLog(start, collected, all)
 				state := &content{access: &access.Matrix{}, policies: []unstructured.Unstructured{}, log: log,
@@ -225,11 +233,26 @@ func TestFindingsOverThePeriod(t *testing.T) {
 				if len(got) != 1 || len(other) != 0 || !strings.Contains(got[0], c.want) {
 					t.Errorf("want one line with %q, got %q and %q", c.want, got, other)
 				}
+				if c.ended == deleted && len(got) == 1 && !strings.Contains(got[0], "when the application was deleted") {
+					t.Errorf("it doesn't say why it ended: %q", got[0])
+				}
 				if c.ended == justNow && len(got) == 1 && !strings.Contains(got[0], "no event says when") {
 					t.Errorf("it doesn't say how it knows: %q", got[0])
 				}
 			})
 		}
+	}
+}
+
+// An application can be deleted with something still wrong, and another one can get its name.
+func TestAnotherApplicationWithTheSameNameBeginsAnew(t *testing.T) {
+	event := func(action string) audit.Event {
+		return audit.Event{Action: action, Application: shop, Resource: "ChoApplication/shop", Details: map[string]string{"component": "ChoQueue shop-web/jobs"}}
+	}
+	all := episodes(events(time.Now(), event("PromotedComponentMissing"), event("ApplicationDeleted"), event("PromotedComponentMissing")).Records(),
+		"PromotedComponentMissing", "PromotedComponentSettled", ofMissing)
+	if len(all) != 2 || all[0].end == nil || all[1].end != nil {
+		t.Errorf("want one that ended and one that didn't, got %+v", all)
 	}
 }
 

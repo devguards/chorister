@@ -288,6 +288,9 @@ func (e *episode) finding(rank rank, title, detail string) finding {
 	switch {
 	case e.end != nil:
 		f.until = e.end.Timestamp
+		if e.end.Action == actionApplicationDeleted {
+			f.detail += ". It ended when the application was deleted"
+		}
 	case !e.over.IsZero():
 		f.until = e.over
 		f.detail += ". It was over when this was collected, and no event says when it ended"
@@ -320,6 +323,8 @@ func (s *summary) notThere(e *episode) {
 const (
 	actionDiffers   = "AccessDifferenceFound"
 	actionNoDiffers = "AccessDifferenceGone"
+
+	actionApplicationDeleted = "ApplicationDeleted"
 
 	// ofPolicy is the detail that names a policy.
 	ofPolicy = "policy"
@@ -413,6 +418,16 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 		}
 		key := e.Resource + "\x00" + name
 		now := open[key]
+		if e.Action == actionApplicationDeleted {
+			// Another application with its name begins anew.
+			for key, now := range open {
+				if now.first.Application != "" {
+					now.end, now.events = e, append(now.events, e.Seq)
+					delete(open, key)
+				}
+			}
+			continue
+		}
 		if now == nil && (e.Action == found || e.Action == gone) {
 			// The end alone means that no event here says when it began.
 			now = &episode{name: name}
@@ -449,7 +464,7 @@ func (e *episode) addProblems(problems string) {
 // is over, and those that say that, and the events about access. The ones from before the
 // period are needed to know what was wrong when it began, and who had access.
 func Beginnings() []string {
-	actions := append([]string{actionDiffers, actionNoDiffers}, membershipEvents...)
+	actions := append([]string{actionDiffers, actionNoDiffers, actionApplicationDeleted}, membershipEvents...)
 	for _, kind := range remarkable {
 		actions = append(actions, kind.found, kind.gone)
 	}
