@@ -22,6 +22,13 @@ Nothing left here. Scenarios 04 and 09 in `test/scenarios/` try every path on a 
 - [ ] **An approved image tag can be pushed again.** Approvals and events name the image as the sandbox writes it. If that
       is a tag, the registry can serve something else later. Resolve tags to digests when the promotion is requested.
 
+- [ ] **The nightly vulnerability scan does nothing (seen).** It calls trivy without an image, and its pod breaks the
+      pod rules of its own namespace. Images are only scanned when an application changes or is promoted, so a hole
+      found later goes unnoticed. Remove the job and let the controller scan again on a schedule.
+- [ ] **The scan status can lag or be too strict.** CC-7.1 fails when `requireSecurityScan` is off, although standard and
+      regulated applications are always scanned before a promotion. A promotion keeps saying "ScannerUnavailable"
+      after a later scan worked.
+
 ## 3. Keeping it closed
 
 - [ ] **Anyone with `edit` in a namespace can add a policy that widens access (seen).** Kubernetes policies only
