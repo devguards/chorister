@@ -72,7 +72,8 @@ func (i *installer) checkDNS(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		i.say("DNS: the ChoCluster %s says something else: %s. Setup doesn't change it. If domains can't look up names:", cluster.Name, describeDNS(now))
+		i.say("DNS: the ChoCluster %s says something else: %s. Setup doesn't change it. If domains can't look up names:",
+			cluster.Name, describeDNS(now))
 		i.say("    kubectl patch chocluster %s --type merge -p '%s'", cluster.Name, setting)
 	default:
 		i.dns = &found
@@ -83,14 +84,17 @@ func (i *installer) checkDNS(ctx context.Context) error {
 func describeDNS(dns choristerv1alpha1.DNSSpec) string {
 	servers := make([]string, 0, len(dns.Servers))
 	for _, s := range dns.Servers {
-		servers = append(servers, fmt.Sprintf("port %d of the pods %s in %s", s.Port, labels.FormatLabels(s.PodLabels), s.Namespace))
+		servers = append(servers, fmt.Sprintf("port %d of the pods %s in %s", s.Port, labels.FormatLabels(s.PodLabels),
+			s.Namespace))
 	}
 	return fmt.Sprintf("names of the cluster end in %s, and %s answers", dns.ClusterDomain, strings.Join(servers, " or "))
 }
 
 // findDNS asks a node where it sends the pods with their questions, and looks for the pods
 // behind that address. What it can't find out stays as in now, and problems says so.
-func (i *installer) findDNS(ctx context.Context, now choristerv1alpha1.DNSSpec) (found choristerv1alpha1.DNSSpec, problems []string, err error) {
+func (i *installer) findDNS(ctx context.Context, now choristerv1alpha1.DNSSpec) (
+	found choristerv1alpha1.DNSSpec, problems []string, err error,
+) {
 	found = now
 	nodes := &corev1.NodeList{}
 	if err := i.List(ctx, nodes); err != nil {
@@ -121,7 +125,8 @@ func (i *installer) findDNS(ctx context.Context, now choristerv1alpha1.DNSSpec) 
 	if why == "" {
 		found.ClusterDomain = strings.TrimSuffix(kubelet.Config.ClusterDomain, ".")
 	} else {
-		problems = append(problems, fmt.Sprintf("setup couldn't find out what names of the cluster end in, because %s. It assumes %s", why, now.ClusterDomain))
+		problems = append(problems, fmt.Sprintf("setup couldn't find out what names of the cluster end in, because %s. It "+
+			"assumes %s", why, now.ClusterDomain))
 	}
 
 	services := &corev1.ServiceList{}
@@ -135,15 +140,19 @@ func (i *installer) findDNS(ctx context.Context, now choristerv1alpha1.DNSSpec) 
 		return nil
 	}
 	asked := service(func(s *corev1.Service) bool {
-		return slices.ContainsFunc(s.Spec.ClusterIPs, func(ip string) bool { return slices.Contains(kubelet.Config.ClusterDNS, ip) })
+		return slices.ContainsFunc(s.Spec.ClusterIPs, func(ip string) bool {
+			return slices.Contains(kubelet.Config.ClusterDNS, ip)
+		})
 	})
 	if asked == nil { // A cache on the node, or nobody told.
 		asked = service(func(s *corev1.Service) bool {
-			return s.Namespace == "kube-system" && s.Name == "kube-dns" || s.Namespace == "openshift-dns" && s.Name == "dns-default"
+			return s.Namespace == "kube-system" && s.Name == "kube-dns" ||
+				s.Namespace == "openshift-dns" && s.Name == "dns-default"
 		})
 	}
 	if asked == nil || len(asked.Spec.Selector) == 0 {
-		return found, append(problems, "setup couldn't find the pods that answer. If the above is wrong, domains can't look up names. Then set spec.dns of the ChoCluster"), nil
+		return found, append(problems, "setup couldn't find the pods that answer. If the above is wrong, domains can't look "+
+			"up names. Then set spec.dns of the ChoCluster"), nil
 	}
 	port, err := i.dnsPort(ctx, asked)
 	if err != nil {
@@ -152,8 +161,10 @@ func (i *installer) findDNS(ctx context.Context, now choristerv1alpha1.DNSSpec) 
 	found.Servers = []choristerv1alpha1.DNSServer{{Namespace: asked.Namespace, PodLabels: asked.Spec.Selector, Port: port}}
 
 	caches := &corev1.PodList{}
-	cache := choristerv1alpha1.DNSServer{Namespace: "kube-system", PodLabels: map[string]string{"k8s-app": "node-local-dns"}, Port: 53}
-	if err := i.List(ctx, caches, client.InNamespace(cache.Namespace), client.MatchingLabels(cache.PodLabels)); err != nil {
+	cache := choristerv1alpha1.DNSServer{Namespace: "kube-system",
+		PodLabels: map[string]string{"k8s-app": "node-local-dns"}, Port: 53}
+	if err := i.List(ctx, caches, client.InNamespace(cache.Namespace),
+		client.MatchingLabels(cache.PodLabels)); err != nil {
 		return found, nil, err
 	}
 	if slices.ContainsFunc(caches.Items, func(p corev1.Pod) bool { return !p.Spec.HostNetwork }) {
@@ -165,7 +176,8 @@ func (i *installer) findDNS(ctx context.Context, now choristerv1alpha1.DNSSpec) 
 	}
 	// Such a cache can also answer at the address of the DNS service. The node doesn't say so.
 	if at != "" || slices.ContainsFunc(caches.Items, func(p corev1.Pod) bool { return p.Spec.HostNetwork }) {
-		problems = append(problems, "there is a cache on the network of the nodes"+at+". Domains can't ask it: for a network policy it is the node itself, with everything that runs there, "+
+		problems = append(problems, "there is a cache on the network of the nodes"+at+". Domains can't ask it: for a "+
+			"network policy it is the node itself, with everything that runs there, "+
 			"so chorister doesn't open it. Run the cache as pods with a network of their own, as in "+
 			"https://docs.cilium.io/en/stable/network/kubernetes/local-redirect-policy/#node-local-dns-cache")
 	}
@@ -181,7 +193,9 @@ func onNode(address string) bool {
 // dnsPort returns the port on which the pods of a DNS service listen. Policies see that one,
 // and not the one of the service.
 func (i *installer) dnsPort(ctx context.Context, service *corev1.Service) (int32, error) {
-	n := slices.IndexFunc(service.Spec.Ports, func(p corev1.ServicePort) bool { return p.Port == 53 && p.Protocol == corev1.ProtocolUDP })
+	n := slices.IndexFunc(service.Spec.Ports, func(p corev1.ServicePort) bool {
+		return p.Port == 53 && p.Protocol == corev1.ProtocolUDP
+	})
 	if n < 0 {
 		return 53, nil
 	}
@@ -190,7 +204,8 @@ func (i *installer) dnsPort(ctx context.Context, service *corev1.Service) (int32
 		return port.TargetPort.IntVal, nil
 	}
 	endpoints := &discoveryv1.EndpointSliceList{}
-	if err := i.List(ctx, endpoints, client.InNamespace(service.Namespace), client.MatchingLabels{discoveryv1.LabelServiceName: service.Name}); err != nil {
+	if err := i.List(ctx, endpoints, client.InNamespace(service.Namespace),
+		client.MatchingLabels{discoveryv1.LabelServiceName: service.Name}); err != nil {
 		return 0, err
 	}
 	for _, slice := range endpoints.Items {

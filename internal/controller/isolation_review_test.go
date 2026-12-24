@@ -559,13 +559,13 @@ var _ = Describe("Isolation in unusual states", func() {
 					continue
 				}
 				text := fmt.Sprint(found.Object["spec"])
-				one := policy.Name
+				one := []string{policy.Name}
 				for _, word := range []string{"*.cluster.local", "*.corp.example", "kube-dns", "k8s:dns:default", "openshift-dns", "port:53 ", "port:5353 "} {
 					if strings.Contains(text, word) {
-						one += " " + strings.TrimSpace(word)
+						one = append(one, strings.TrimSpace(word))
 					}
 				}
-				all = append(all, one)
+				all = append(all, strings.Join(one, " "))
 			}
 			return strings.Join(all, ", ")
 		}
