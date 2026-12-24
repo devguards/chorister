@@ -1,0 +1,286 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package requirements knows what chorister uses and doesn't install itself. Setup asks it
+// before it changes a cluster, and the controller writes the same into the ChoCluster.
+package requirements
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/access"
+)
+
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gatewayclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=nodes;pods,verbs=get;list;watch
+
+// Names of the requirements.
+const (
+	Cilium       = "cilium"
+	StorageClass = "default-storage-class"
+	Gateway      = "gateway-class"
+	StackGres    = "stackgres"
+	Tetragon     = "tetragon"
+)
+
+// DefaultGatewayClass is the one Cilium makes.
+const DefaultGatewayClass = "cilium"
+
+const ciliumGatewayController = "io.cilium/gateway-controller"
+
+// requirement is what doesn't depend on the cluster.
+type requirement struct {
+	name     string
+	required bool
+	without  string   // what doesn't work without it
+	install  []string // for one that is missing
+	repair   []string // for one that doesn't work
+	// check returns what is wrong, or "" and RequirementWorks.
+	check func(ctx context.Context, cluster *cluster) (state, problem string, err error)
+}
+
+var requirements = []requirement{{
+	name: Cilium, required: true,
+	without: "nothing would close the paths between applications",
+	install: []string{
+		"# If the cluster has another network plugin, first read https://docs.cilium.io/en/v1.18/installation/k8s-install-migration/",
+		"helm repo add cilium https://helm.cilium.io",
+		"helm upgrade --install cilium cilium/cilium --version 1.18.4 --namespace kube-system",
+		"kubectl -n kube-system rollout status ds/cilium",
+	},
+	repair: []string{
+		"kubectl get pods --all-namespaces --selector k8s-app=cilium",
+		"helm upgrade cilium cilium/cilium --version <the installed one> --namespace kube-system --reuse-values --set policyEnforcementMode=default --set policyAuditMode=false --set l7Proxy=true",
+		"kubectl -n kube-system rollout restart ds/cilium",
+	},
+	check: checkCilium,
+}, {
+	name:    StorageClass,
+	without: "Loki gets no disk, so the audit log is only in the output of the controller. Storage, queues and databases without a class of their own don't start either",
+	install: []string{"kubectl annotate storageclass <name> storageclass.kubernetes.io/is-default-class=true"},
+	check:   checkStorageClass,
+}, {
+	name:    Gateway,
+	without: "nothing can be published to the internet",
+	install: []string{
+		"kubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.3.0/standard-install.yaml",
+		"helm repo add cilium https://helm.cilium.io",
+		"helm upgrade cilium cilium/cilium --version <the installed one, for example 1.18.4> --namespace kube-system --reuse-values --set gatewayAPI.enabled=true --set kubeProxyReplacement=true --set k8sServiceHost=<address of the API server> --set k8sServicePort=<its port>",
+		"kubectl -n kube-system rollout restart deployment/cilium-operator ds/cilium",
+	},
+	repair: []string{"kubectl describe gatewayclass"},
+	check:  checkGateway,
+}, {
+	name:    StackGres,
+	without: "a ChoDatabase gets no database",
+	install: []string{
+		"helm upgrade --install stackgres-operator --create-namespace --namespace stackgres https://stackgres.io/downloads/stackgres-k8s/stackgres/1.19.8/helm/stackgres-operator.tgz",
+		"kubectl -n stackgres rollout status deployment/stackgres-operator",
+	},
+	repair: []string{"kubectl describe pods --all-namespaces --selector app=stackgres-operator"},
+	check:  checkOperator("StackGres", schema.GroupKind{Group: "stackgres.io", Kind: "SGCluster"}, "v1", "app", "stackgres-operator", false),
+}, {
+	name:    Tetragon,
+	without: "nobody logs which programs run in restricted domains and regulated applications",
+	install: []string{
+		"helm repo add cilium https://helm.cilium.io",
+		"helm upgrade --install tetragon cilium/tetragon --version 1.8.0 --namespace kube-system",
+		"kubectl -n kube-system rollout status ds/tetragon",
+	},
+	repair: []string{"kubectl describe pods --all-namespaces --selector app.kubernetes.io/name=tetragon"},
+	check:  checkOperator("Tetragon", schema.GroupKind{Group: "cilium.io", Kind: "TracingPolicyNamespaced"}, "v1alpha1", "app.kubernetes.io/name", "tetragon", true),
+}}
+
+// cluster is what the checks look at.
+type cluster struct {
+	client.Client
+	pods         []corev1.Pod
+	nodes        []corev1.Node
+	gatewayClass string
+}
+
+// Check looks for everything chorister uses. An error means that the cluster can't be
+// read at all; what can't be told about one of them is its state Unknown.
+func Check(ctx context.Context, c client.Client, gatewayClass string) ([]choristerv1alpha1.RequirementStatus, error) {
+	if gatewayClass == "" {
+		gatewayClass = DefaultGatewayClass
+	}
+	pods, nodes := &corev1.PodList{}, &corev1.NodeList{}
+	if err := c.List(ctx, pods); err != nil {
+		return nil, fmt.Errorf("read the pods: %w", err)
+	}
+	if err := c.List(ctx, nodes); err != nil {
+		return nil, fmt.Errorf("read the nodes: %w", err)
+	}
+	now := &cluster{c, pods.Items, nodes.Items, gatewayClass}
+	found := make([]choristerv1alpha1.RequirementStatus, 0, len(requirements))
+	for _, r := range requirements {
+		state, problem, err := r.check(ctx, now)
+		if err != nil {
+			state, problem = choristerv1alpha1.RequirementUnknown, "It can't be checked: "+text(err)
+		}
+		status := choristerv1alpha1.RequirementStatus{Name: r.name, Required: r.required, State: state}
+		if state != choristerv1alpha1.RequirementWorks {
+			status.Message = problem + ". Without it " + r.without
+		}
+		switch state {
+		case choristerv1alpha1.RequirementMissing:
+			status.Commands = r.install
+		case choristerv1alpha1.RequirementNotWorking:
+			status.Commands = r.repair
+		}
+		found = append(found, status)
+	}
+	return found, nil
+}
+
+// Find returns the one with the name, or nil if nobody has looked for it.
+func Find(found []choristerv1alpha1.RequirementStatus, name string) *choristerv1alpha1.RequirementStatus {
+	i := slices.IndexFunc(found, func(r choristerv1alpha1.RequirementStatus) bool { return r.Name == name })
+	if i < 0 {
+		return nil
+	}
+	return &found[i]
+}
+
+// text leaves out what differs each time, so that a status with it doesn't either.
+func text(err error) string {
+	if reason := errors.ReasonForError(err); reason != "" {
+		return string(reason)
+	}
+	return err.Error()
+}
+
+func checkCilium(ctx context.Context, c *cluster) (state, problem string, err error) {
+	const missing, broken = choristerv1alpha1.RequirementMissing, choristerv1alpha1.RequirementNotWorking
+	served, err := c.serves(schema.GroupKind{Group: "cilium.io", Kind: "CiliumNetworkPolicy"}, "v2")
+	if err != nil {
+		return "", "", err
+	}
+	if !served {
+		return missing, "Cilium isn't installed: the cluster doesn't know CiliumNetworkPolicies", nil
+	}
+	enforcement, err := access.CheckEnforcement(ctx, c, c.pods)
+	switch {
+	case err != nil:
+		return "", "", err
+	case !enforcement.Running:
+		return broken, "Cilium isn't ready on any node", nil
+	case enforcement.Not != "":
+		return broken, enforcement.Not, nil
+	case enforcement.Settings["enable-l7-proxy"] == "false":
+		return broken, "Cilium is set up without its proxy (enable-l7-proxy: false), which looks at DNS and HTTP. chorister's policies need it, so nobody could look up a name", nil
+	case len(enforcement.Unchecked) > 0:
+		return choristerv1alpha1.RequirementUnknown, "It can't be told " + strings.Join(enforcement.Unchecked, ", or "), nil
+	}
+	return choristerv1alpha1.RequirementWorks, "", nil
+}
+
+func checkStorageClass(ctx context.Context, c *cluster) (state, problem string, err error) {
+	classes := &storagev1.StorageClassList{}
+	if err := c.List(ctx, classes); err != nil {
+		return "", "", err
+	}
+	for i := range classes.Items {
+		if classes.Items[i].Annotations["storageclass.kubernetes.io/is-default-class"] == "true" {
+			return choristerv1alpha1.RequirementWorks, "", nil
+		}
+	}
+	return choristerv1alpha1.RequirementMissing, "No StorageClass is the default one", nil
+}
+
+func checkGateway(ctx context.Context, c *cluster) (state, problem string, err error) {
+	const missing, broken = choristerv1alpha1.RequirementMissing, choristerv1alpha1.RequirementNotWorking
+	for _, kind := range []string{"GatewayClass", "Gateway", "HTTPRoute"} {
+		served, err := c.serves(schema.GroupKind{Group: "gateway.networking.k8s.io", Kind: kind}, "v1")
+		if err != nil {
+			return "", "", err
+		}
+		if !served {
+			return missing, "The Gateway API isn't installed: the cluster doesn't know the kind " + kind, nil
+		}
+	}
+	class := &unstructured.Unstructured{}
+	class.SetGroupVersionKind(schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "GatewayClass"})
+	err = c.Get(ctx, client.ObjectKey{Name: c.gatewayClass}, class)
+	if errors.IsNotFound(err) {
+		return missing, fmt.Sprintf("There is no GatewayClass %q. Cilium makes %q when its Gateway API is on", c.gatewayClass, DefaultGatewayClass), nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if by, _, _ := unstructured.NestedString(class.Object, "spec", "controllerName"); by != ciliumGatewayController {
+		return broken, fmt.Sprintf("The GatewayClass %q belongs to %s, not to Cilium, and the network policies let nobody else in", c.gatewayClass, by), nil
+	}
+	conditions, _, _ := unstructured.NestedSlice(class.Object, "status", "conditions")
+	for _, item := range conditions {
+		if condition, _ := item.(map[string]any); condition["type"] == "Accepted" && condition["status"] == "True" {
+			return choristerv1alpha1.RequirementWorks, "", nil
+		}
+	}
+	return broken, fmt.Sprintf("Cilium hasn't accepted the GatewayClass %q", c.gatewayClass), nil
+}
+
+// checkOperator looks for a kind that an operator brings, and for its pods: one of them,
+// or one on every node.
+func checkOperator(title string, kind schema.GroupKind, version, label, value string, everyNode bool) func(context.Context, *cluster) (string, string, error) {
+	return func(_ context.Context, c *cluster) (state, problem string, err error) {
+		served, err := c.serves(kind, version)
+		if err != nil {
+			return "", "", err
+		}
+		if !served {
+			return choristerv1alpha1.RequirementMissing, title + " isn't installed: the cluster doesn't know the kind " + kind.Kind, nil
+		}
+		ready := map[string]bool{}
+		for i := range c.pods {
+			pod := &c.pods[i]
+			if pod.Labels[label] == value && slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+				return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+			}) {
+				ready[pod.Spec.NodeName] = true
+			}
+		}
+		if len(ready) == 0 {
+			return choristerv1alpha1.RequirementNotWorking, title + " has no pod that is ready", nil
+		}
+		if everyNode && len(ready) < len(c.nodes) {
+			return choristerv1alpha1.RequirementNotWorking, fmt.Sprintf("%s is ready on %d of %d nodes", title, len(ready), len(c.nodes)), nil
+		}
+		return choristerv1alpha1.RequirementWorks, "", nil
+	}
+}
+
+func (c *cluster) serves(kind schema.GroupKind, version string) (bool, error) {
+	_, err := c.RESTMapper().RESTMapping(kind, version)
+	if meta.IsNoMatchError(err) || errors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
+}

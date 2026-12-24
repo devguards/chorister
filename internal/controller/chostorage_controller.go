@@ -18,16 +18,13 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -120,13 +117,6 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	// Reconcile kro Claim for object variant. Without kro this fails, and the status
-	// has to say so.
-	var claimErr error
-	if storage.Spec.Variant == "object" {
-		claimErr = r.reconcileObjectStorageClaim(ctx, storage)
-	}
-
 	// Update status
 	if err := r.Get(ctx, req.NamespacedName, storage); err != nil {
 		return ctrl.Result{}, err
@@ -158,7 +148,7 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	log.Info("Reconciled ChoStorage", "name", storage.Name, "variant", storage.Spec.Variant)
-	return ctrl.Result{}, claimErr
+	return ctrl.Result{}, nil
 }
 
 func (r *ChoStorageReconciler) reconcilePVC(ctx context.Context, storage *choristerv1alpha1.ChoStorage, storageClass string) error {
@@ -265,80 +255,6 @@ func (r *ChoStorageReconciler) handleStorageArchived(ctx context.Context, storag
 		}
 	}
 	return ctrl.Result{RequeueAfter: time.Hour}, nil
-}
-
-// reconcileObjectStorageClaim creates or updates a claim for cloud object storage
-// (S3/GCS/Azure Blob). Nothing in chorister makes the kro definition that would turn
-// it into a bucket.
-func (r *ChoStorageReconciler) reconcileObjectStorageClaim(ctx context.Context, storage *choristerv1alpha1.ChoStorage) error {
-	log := logf.FromContext(ctx)
-	claimName := storage.Name + "-object-claim"
-	bucketName := fmt.Sprintf("%s-%s-%s", storage.Spec.Application, storage.Spec.Domain, storage.Name)
-
-	claimGVK := schema.GroupVersionKind{
-		Group:   "kro.run",
-		Version: "v1alpha1",
-		Kind:    "ObjectStorageClaim",
-	}
-
-	backend := storage.Spec.ObjectBackend
-	if backend == "" {
-		backend = "s3"
-	}
-
-	// Resolve region from ChoCluster cloud provider config
-	region := r.resolveCloudProviderRegion(ctx)
-
-	desired := &unstructured.Unstructured{}
-	desired.SetGroupVersionKind(claimGVK)
-	desired.SetName(claimName)
-	desired.SetNamespace(storage.Namespace)
-	desired.SetLabels(map[string]string{
-		labelApplication: storage.Spec.Application,
-		labelDomain:      storage.Spec.Domain,
-	})
-
-	spec := map[string]any{
-		"bucketName": bucketName,
-		"backend":    backend,
-		"region":     region,
-	}
-	if storage.Spec.Size != nil {
-		spec["maxSize"] = storage.Spec.Size.String()
-	}
-	desired.Object["spec"] = spec
-
-	existing := &unstructured.Unstructured{}
-	existing.SetGroupVersionKind(claimGVK)
-	err := r.Get(ctx, types.NamespacedName{Name: claimName, Namespace: storage.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		log.Info("Creating kro ObjectStorageClaim", "name", claimName, "backend", backend)
-		if err := controllerutil.SetControllerReference(storage, desired, r.Scheme); err != nil {
-			return err
-		}
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	// Update existing claim spec if changed.
-	existing.Object["spec"] = spec
-	return r.Update(ctx, existing)
-}
-
-// resolveCloudProviderRegion looks up the ChoCluster to find the cloud provider region.
-func (r *ChoStorageReconciler) resolveCloudProviderRegion(ctx context.Context) string {
-	clusterList := &choristerv1alpha1.ChoClusterList{}
-	if err := r.List(ctx, clusterList); err != nil {
-		return "us-east-1"
-	}
-	for _, cluster := range clusterList.Items {
-		if cluster.Spec.CloudProvider != nil && cluster.Spec.CloudProvider.Region != "" {
-			return cluster.Spec.CloudProvider.Region
-		}
-	}
-	return "us-east-1"
 }
 
 // SetupWithManager sets up the controller with the Manager.

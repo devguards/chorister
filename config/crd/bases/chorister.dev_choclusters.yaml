@@ -26,7 +26,7 @@ spec:
       openAPIV3Schema:
         description: |-
           ChoCluster is the Schema for the choclusters API.
-          It bootstraps the full operator stack and defines cluster-wide configuration.
+          It runs the monitoring stack and has the settings for the whole cluster.
         properties:
           apiVersion:
             description: |-
@@ -49,13 +49,10 @@ spec:
             description: ChoClusterSpec defines the desired state of ChoCluster.
             properties:
               cloudProvider:
-                description: cloudProvider configures the cloud provider plugin for
-                  object storage via kro.
+                description: |-
+                  cloudProvider says where the monitoring stack finds its buckets for logs, metrics and
+                  traces. chorister doesn't make them. Without it the data is on disks of the cluster.
                 properties:
-                  image:
-                    description: image overrides the default cloud provider controller
-                      image.
-                    type: string
                   provider:
                     description: provider is the cloud provider.
                     enum:
@@ -64,7 +61,7 @@ spec:
                     - azure
                     type: string
                   region:
-                    description: region is the default region for cloud resources.
+                    description: region is the one of the buckets.
                     type: string
                 required:
                 - provider
@@ -230,25 +227,6 @@ spec:
                       tempo:
                         type: string
                     type: object
-                type: object
-              operators:
-                description: operators defines the operators to install and their
-                  versions.
-                properties:
-                  certManager:
-                    type: string
-                  dragonfly:
-                    type: string
-                  gatekeeper:
-                    type: string
-                  kro:
-                    type: string
-                  nats:
-                    type: string
-                  stackgres:
-                    type: string
-                  tetragon:
-                    type: string
                 type: object
               revisions:
                 description: |-
@@ -443,14 +421,51 @@ spec:
                 description: observabilityReady indicates whether the monitoring stack
                   is operational.
                 type: boolean
-              operatorStatus:
-                additionalProperties:
-                  type: string
-                description: operatorStatus tracks the status of each managed operator.
-                type: object
               phase:
                 description: phase is the cluster lifecycle state.
                 type: string
+              requirements:
+                description: |-
+                  requirements is what chorister uses and doesn't install itself, and whether it is
+                  there and works.
+                items:
+                  description: RequirementStatus is about one thing that chorister
+                    uses and doesn't install itself.
+                  properties:
+                    commands:
+                      description: commands help to install or repair it, in a version
+                        that chorister was built against.
+                      items:
+                        type: string
+                      type: array
+                    message:
+                      description: message says what is wrong, and what doesn't work
+                        because of it.
+                      type: string
+                    name:
+                      description: name says what it is, for example "stackgres".
+                      type: string
+                    required:
+                      description: |-
+                        required says that chorister can't do its work without it. Otherwise only the part
+                        doesn't work that the message names.
+                      type: boolean
+                    state:
+                      description: state is what a look at the cluster showed.
+                      enum:
+                      - Works
+                      - Missing
+                      - NotWorking
+                      - Unknown
+                      type: string
+                  required:
+                  - name
+                  - state
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
             type: object
         type: object
     served: true

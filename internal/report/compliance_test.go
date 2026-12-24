@@ -76,8 +76,7 @@ func TestComplianceReport_Essential(t *testing.T) {
 	cluster := &choristerv1alpha1.ChoCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "chorister-cluster"},
 		Status: choristerv1alpha1.ChoClusterStatus{
-			CISBenchmark:   "Pass",
-			OperatorStatus: map[string]string{"gatekeeper": "Ready"},
+			CISBenchmark: "Pass",
 		},
 	}
 	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app, cluster, testNamespace("restricted")).Build()
@@ -94,8 +93,7 @@ func TestComplianceReport_Essential(t *testing.T) {
 		t.Fatal("expected at least one compliance check")
 	}
 
-	// pod-security-restricted passes because the namespace enforces it, not because Gatekeeper
-	// runs: chorister gives Gatekeeper no constraints to enforce.
+	// pod-security-restricted passes because the namespace enforces it.
 	found := false
 	for _, c := range result.Checks {
 		if c.ControlID == "pod-security-restricted" {
@@ -326,7 +324,7 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		return &choristerv1alpha1.ChoCluster{
 			ObjectMeta: metav1.ObjectMeta{Name: "main"},
 			Status: choristerv1alpha1.ChoClusterStatus{
-				CISBenchmark: bench, OperatorStatus: map[string]string{"tetragon": tetragon},
+				CISBenchmark: bench, Requirements: []choristerv1alpha1.RequirementStatus{{Name: "tetragon", State: tetragon, Message: "Tetragon: " + tetragon}},
 			},
 		}
 	}
@@ -383,8 +381,9 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		{"storage without namespace", "volumes-encrypted", nil, CheckUnknown, "not found"},
 		{"benchmark only scheduled", "kube-bench-result", []client.Object{clusterWith("kube-bench scheduled weekly", "")}, CheckUnknown, "no benchmark result"},
 		{"no cluster", "kube-bench-result", nil, CheckUnknown, "no cluster resource found"},
-		{"tetragon runs", "runtime-monitoring", []client.Object{clusterWith("", "Ready")}, CheckUnknown, "not checked"},
-		{"tetragon not available", "runtime-monitoring", []client.Object{clusterWith("", "Deployed")}, CheckFail, "Deployed"},
+		{"tetragon runs", "runtime-monitoring", []client.Object{clusterWith("", choristerv1alpha1.RequirementWorks)}, CheckUnknown, "not checked"},
+		{"tetragon not there", "runtime-monitoring", []client.Object{clusterWith("", choristerv1alpha1.RequirementMissing)}, CheckFail, "Missing"},
+		{"tetragon can't be judged", "runtime-monitoring", []client.Object{clusterWith("", choristerv1alpha1.RequirementUnknown)}, CheckUnknown, "Unknown"},
 		{"nothing unbuilt in use", "spec-enforced", []client.Object{ns}, CheckNotApplicable, "not looked at"},
 		{"a cache without copies", "spec-enforced", []client.Object{ns, &choristerv1alpha1.ChoCache{
 			ObjectMeta: metav1.ObjectMeta{Name: "sessions", Namespace: "myproduct-payments"}, Spec: choristerv1alpha1.ChoCacheSpec{HA: true},

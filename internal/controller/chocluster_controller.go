@@ -21,7 +21,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -35,7 +34,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -56,6 +54,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/multicluster"
 	"github.com/chorister-dev/chorister/internal/query"
+	"github.com/chorister-dev/chorister/internal/requirements"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -157,31 +156,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	// Initialize status maps
-	if cluster.Status.OperatorStatus == nil {
-		cluster.Status.OperatorStatus = make(map[string]string)
-	}
-
 	// Phase 21.1: Ensure default sizing templates are installed (before status accumulates)
 	if err := r.reconcileDefaultSizingTemplates(ctx, cluster); err != nil {
 		return ctrl.Result{}, err
-	}
-
-	// Phase 12.1: Reconcile operators
-	operatorsReady := true
-	if cluster.Spec.Operators != nil {
-		var err error
-		operatorsReady, err = r.reconcileOperators(ctx, cluster)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-
-	// Phase P3.4: Reconcile cloud provider plugin for object storage
-	if cluster.Spec.CloudProvider != nil {
-		if err := r.reconcileCloudProvider(ctx, cluster); err != nil {
-			return ctrl.Result{}, err
-		}
 	}
 
 	// Phase 11.1: Reconcile observability stack
@@ -204,14 +181,17 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Phase 18: Reconcile multi-cluster connectivity (non-fatal, updates status only)
 	r.reconcileClusterConnectivity(ctx, cluster)
 
+	if err := r.checkRequirements(ctx, cluster); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Update status
+	ready := clusterReady(cluster)
+	setCondition(&cluster.Status.Conditions, ready)
 	cluster.Status.Phase = "Ready"
-	setCondition(&cluster.Status.Conditions, metav1.Condition{
-		Type:    "Ready",
-		Status:  metav1.ConditionTrue,
-		Reason:  "Reconciled",
-		Message: clusterReadyMessage(cluster),
-	})
+	if ready.Status != metav1.ConditionTrue {
+		cluster.Status.Phase = "NotReady"
+	}
 	reportNotEnforced(cluster, &cluster.Status.Conditions)
 	setCondition(&cluster.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
 	if err := r.Status().Update(ctx, cluster); err != nil {
@@ -222,10 +202,56 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	// Components whose availability has not been observed yet keep the
 	// cluster requeueing until statuses converge to their real state.
-	if !operatorsReady || !cluster.Status.ObservabilityReady || meta.IsStatusConditionPresentAndEqual(cluster.Status.Conditions, conditionAdmissionRules, metav1.ConditionUnknown) {
+	if ready.Status != metav1.ConditionTrue || !cluster.Status.ObservabilityReady || meta.IsStatusConditionPresentAndEqual(cluster.Status.Conditions, conditionAdmissionRules, metav1.ConditionUnknown) {
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
-	return ctrl.Result{}, nil
+	// Nothing tells the controller when somebody removes Cilium, or installs StackGres.
+	return ctrl.Result{RequeueAfter: requirementsInterval}, nil
+}
+
+const (
+	conditionRequirements = "RequirementsMet"
+	requirementsInterval  = 5 * time.Minute
+)
+
+// checkRequirements says in the status whether what chorister uses and doesn't install is
+// there and works.
+func (r *ChoClusterReconciler) checkRequirements(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
+	found, err := requirements.Check(ctx, r.Client, cluster.Spec.GatewayClassName)
+	if err != nil {
+		return fmt.Errorf("check what chorister needs: %w", err)
+	}
+	cluster.Status.Requirements = found
+	setCondition(&cluster.Status.Conditions, requirementsCondition(found))
+	return nil
+}
+
+func requirementsCondition(found []choristerv1alpha1.RequirementStatus) metav1.Condition {
+	condition := metav1.Condition{Type: conditionRequirements, Status: metav1.ConditionTrue, Reason: "Met",
+		Message: "Everything chorister uses is there"}
+	var needed, optional []string
+	for _, r := range found {
+		switch {
+		case r.State == choristerv1alpha1.RequirementWorks:
+		case !r.Required:
+			optional = append(optional, r.Message)
+		default:
+			needed = append(needed, r.Message)
+			if r.State != choristerv1alpha1.RequirementUnknown {
+				condition.Status, condition.Reason = metav1.ConditionFalse, "Missing"
+			} else if condition.Status == metav1.ConditionTrue {
+				condition.Status, condition.Reason = metav1.ConditionUnknown, "Unclear"
+			}
+		}
+	}
+	switch {
+	case len(needed) > 0:
+		condition.Message = joinMessages(needed)
+	case len(optional) > 0:
+		condition.Reason = "OptionalMissing"
+		condition.Message = "What chorister needs is there. Not everything it can use: " + joinMessages(optional)
+	}
+	return condition
 }
 
 const (
@@ -301,23 +327,18 @@ func Namespace() string {
 	return query.ControlPlaneNamespace
 }
 
-// clusterReadyMessage says what Ready doesn't cover: chorister applies what it has for
-// an operator, but that lacks what most of them need to start.
-func clusterReadyMessage(cluster *choristerv1alpha1.ChoCluster) string {
-	var down []string
-	for _, name := range slices.Sorted(maps.Keys(cluster.Status.OperatorStatus)) {
-		if cluster.Status.OperatorStatus[name] != operatorState(true) {
-			down = append(down, name)
-		}
-	}
+// clusterReady sums up. What is optional and missing doesn't count, but the message of
+// RequirementsMet names it.
+func clusterReady(cluster *choristerv1alpha1.ChoCluster) metav1.Condition {
+	ready := metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Reconciled",
+		Message: "What chorister has for this cluster is applied"}
 	if !cluster.Status.ObservabilityReady {
-		down = append(down, "the monitoring stack")
+		ready.Message += ". Not running: the monitoring stack"
 	}
-	message := "What chorister has for this cluster is applied"
-	if len(down) > 0 {
-		message += ". Not running: " + strings.Join(down, ", ")
+	if met := meta.FindStatusCondition(cluster.Status.Conditions, conditionRequirements); met.Status != metav1.ConditionTrue {
+		ready.Status, ready.Reason, ready.Message = met.Status, "Requirement"+met.Reason, met.Message
 	}
-	return message
+	return ready
 }
 
 func (r *ChoClusterReconciler) reconcileKubeBench(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
@@ -367,123 +388,6 @@ func (r *ChoClusterReconciler) reconcileKubeBench(ctx context.Context, cluster *
 	return nil
 }
 
-// ---------------------------------------------------------------------------
-// Phase 12.1: Operator lifecycle
-// ---------------------------------------------------------------------------
-
-type operatorDef struct {
-	name      string
-	namespace string
-	image     string
-}
-
-func operatorDefs(ops *choristerv1alpha1.OperatorVersions) []operatorDef {
-	var defs []operatorDef
-	if ops.Kro != "" {
-		defs = append(defs, operatorDef{"kro", "cho-kro-system", "ghcr.io/awslabs/kro:" + ops.Kro})
-	}
-	if ops.StackGres != "" {
-		defs = append(defs, operatorDef{"stackgres", "cho-stackgres-system", "stackgres/operator:" + ops.StackGres})
-	}
-	if ops.NATS != "" {
-		defs = append(defs, operatorDef{"nats", "cho-nats-system", "natsio/nats-server:" + ops.NATS})
-	}
-	if ops.Dragonfly != "" {
-		defs = append(defs, operatorDef{"dragonfly", "cho-dragonfly-system", "docker.dragonflydb.io/dragonflydb/operator:" + ops.Dragonfly})
-	}
-	if ops.CertManager != "" {
-		defs = append(defs, operatorDef{"cert-manager", "cho-cert-manager-system", "quay.io/jetstack/cert-manager-controller:" + ops.CertManager})
-	}
-	if ops.Gatekeeper != "" {
-		defs = append(defs, operatorDef{"gatekeeper", "cho-gatekeeper-system", "openpolicyagent/gatekeeper:" + ops.Gatekeeper})
-	}
-	if ops.Tetragon != "" {
-		defs = append(defs, operatorDef{"tetragon", "cho-tetragon-system", "quay.io/cilium/tetragon:" + ops.Tetragon})
-	}
-	return defs
-}
-
-// reconcileOperators ensures operator Deployments exist and reports per-operator
-// status honestly: "Deployed" means the manifest was applied, "Ready" means the
-// Deployment's Available condition was actually observed true. It returns
-// whether every operator is Ready so the caller can requeue until convergence.
-func (r *ChoClusterReconciler) reconcileOperators(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) (bool, error) {
-	log := logf.FromContext(ctx)
-
-	allReady := true
-	for _, def := range operatorDefs(cluster.Spec.Operators) {
-		if err := r.ensureClusterNamespace(ctx, def.namespace, map[string]string{
-			clusterLabelManagedBy: "chocluster",
-			clusterLabelComponent: "operator-" + def.name,
-		}); err != nil {
-			return false, err
-		}
-
-		ready, err := r.ensureOperatorDeployment(ctx, def)
-		if err != nil {
-			return false, err
-		}
-
-		status := operatorState(ready)
-		allReady = allReady && ready
-		cluster.Status.OperatorStatus[def.name] = status
-		log.Info("Operator reconciled", "operator", def.name, "status", status)
-	}
-
-	return allReady, nil
-}
-
-func operatorState(ready bool) string {
-	if ready {
-		return "Ready"
-	}
-	return "Deployed"
-}
-
-// defaultCloudProviderImages maps provider to default controller image.
-var defaultCloudProviderImages = map[string]string{
-	"aws":   "public.ecr.aws/aws-controllers-k8s/s3-controller:v1.0.17",
-	"gcp":   "gcr.io/config-connector/operator:latest",
-	"azure": "mcr.microsoft.com/aks/aso/controller:v2.10.0",
-}
-
-// reconcileCloudProvider deploys the cloud provider controller for object storage.
-func (r *ChoClusterReconciler) reconcileCloudProvider(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
-	log := logf.FromContext(ctx)
-	cp := cluster.Spec.CloudProvider
-
-	image := cp.Image
-	if image == "" {
-		var ok bool
-		image, ok = defaultCloudProviderImages[cp.Provider]
-		if !ok {
-			return fmt.Errorf("unsupported cloud provider: %s", cp.Provider)
-		}
-	}
-
-	nsName := "cho-cloud-provider-system"
-	if err := r.ensureClusterNamespace(ctx, nsName, map[string]string{
-		clusterLabelManagedBy: "chocluster",
-		clusterLabelComponent: "cloud-provider-" + cp.Provider,
-	}); err != nil {
-		return err
-	}
-
-	def := operatorDef{
-		name:      "cloud-provider-" + cp.Provider,
-		namespace: nsName,
-		image:     image,
-	}
-	ready, err := r.ensureOperatorDeployment(ctx, def)
-	if err != nil {
-		return err
-	}
-
-	cluster.Status.OperatorStatus["cloud-provider"] = operatorState(ready)
-	log.Info("Cloud provider reconciled", "provider", cp.Provider)
-	return nil
-}
-
 // deploymentAvailable reports whether the Deployment has an Available
 // condition observed true. Status claims must reflect verified state, never
 // just the fact that a manifest was applied.
@@ -494,60 +398,6 @@ func deploymentAvailable(d *appsv1.Deployment) bool {
 		}
 	}
 	return false
-}
-
-// ensureOperatorDeployment ensures the operator Deployment exists and returns
-// whether it is actually available.
-func (r *ChoClusterReconciler) ensureOperatorDeployment(ctx context.Context, def operatorDef) (bool, error) {
-	deployName := def.name + "-operator"
-	replicas := int32(1)
-
-	deploy := &appsv1.Deployment{}
-	err := r.Get(ctx, types.NamespacedName{Name: deployName, Namespace: def.namespace}, deploy)
-	if err == nil {
-		return deploymentAvailable(deploy), nil
-	}
-	if errors.IsNotFound(err) {
-		deploy = &appsv1.Deployment{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      deployName,
-				Namespace: def.namespace,
-				Labels: map[string]string{
-					clusterLabelManagedBy: "chocluster",
-					clusterLabelComponent: "operator-" + def.name,
-					"app":                 def.name,
-				},
-			},
-			Spec: appsv1.DeploymentSpec{
-				Replicas: &replicas,
-				Selector: &metav1.LabelSelector{
-					MatchLabels: map[string]string{"app": def.name},
-				},
-				Template: corev1.PodTemplateSpec{
-					ObjectMeta: metav1.ObjectMeta{
-						Labels: map[string]string{"app": def.name},
-					},
-					Spec: corev1.PodSpec{
-						Containers: []corev1.Container{
-							{
-								Name:  def.name,
-								Image: def.image,
-								Resources: corev1.ResourceRequirements{
-									Requests: corev1.ResourceList{
-										corev1.ResourceCPU:    resource.MustParse("100m"),
-										corev1.ResourceMemory: resource.MustParse("128Mi"),
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		}
-		// Freshly created — availability has not been observed yet.
-		return false, r.Create(ctx, deploy)
-	}
-	return false, err
 }
 
 // ---------------------------------------------------------------------------
@@ -976,11 +826,6 @@ func (r *ChoClusterReconciler) reconcileDefaultSizingTemplates(ctx context.Conte
 	// not include locally accumulated status changes).
 	if err := r.Get(ctx, types.NamespacedName{Name: cluster.Name}, cluster); err != nil {
 		return fmt.Errorf("re-fetch cluster after sizing template install: %w", err)
-	}
-
-	// Re-initialize status maps after re-fetch
-	if cluster.Status.OperatorStatus == nil {
-		cluster.Status.OperatorStatus = make(map[string]string)
 	}
 
 	return nil

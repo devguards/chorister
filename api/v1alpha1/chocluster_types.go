@@ -23,10 +23,6 @@ import (
 
 // ChoClusterSpec defines the desired state of ChoCluster.
 type ChoClusterSpec struct {
-	// operators defines the operators to install and their versions.
-	// +optional
-	Operators *OperatorVersions `json:"operators,omitempty"`
-
 	// sizingTemplates defines named resource sizing templates.
 	// Not enforced yet: the sizes small, medium and large are fixed in chorister, with other values.
 	// +optional
@@ -60,7 +56,8 @@ type ChoClusterSpec struct {
 	// +optional
 	ExternalSecretBackend *ExternalSecretBackendSpec `json:"externalSecretBackend,omitempty"`
 
-	// cloudProvider configures the cloud provider plugin for object storage via kro.
+	// cloudProvider says where the monitoring stack finds its buckets for logs, metrics and
+	// traces. chorister doesn't make them. Without it the data is on disks of the cluster.
 	// +optional
 	CloudProvider *CloudProviderSpec `json:"cloudProvider,omitempty"`
 
@@ -104,37 +101,15 @@ type ExternalSecretBackendSpec struct {
 	SecretStoreRef string `json:"secretStoreRef"`
 }
 
-// CloudProviderSpec configures the cloud provider plugin for object storage provisioning.
+// CloudProviderSpec says in which cloud the buckets of the monitoring stack are.
 type CloudProviderSpec struct {
 	// provider is the cloud provider.
 	// +kubebuilder:validation:Enum=aws;gcp;azure
 	Provider string `json:"provider"`
 
-	// image overrides the default cloud provider controller image.
-	// +optional
-	Image string `json:"image,omitempty"`
-
-	// region is the default region for cloud resources.
+	// region is the one of the buckets.
 	// +optional
 	Region string `json:"region,omitempty"`
-}
-
-// OperatorVersions defines desired versions for managed operators.
-type OperatorVersions struct {
-	// +optional
-	Kro string `json:"kro,omitempty"`
-	// +optional
-	StackGres string `json:"stackgres,omitempty"`
-	// +optional
-	NATS string `json:"nats,omitempty"`
-	// +optional
-	Dragonfly string `json:"dragonfly,omitempty"`
-	// +optional
-	CertManager string `json:"certManager,omitempty"`
-	// +optional
-	Gatekeeper string `json:"gatekeeper,omitempty"`
-	// +optional
-	Tetragon string `json:"tetragon,omitempty"`
 }
 
 // SizingTemplateSet defines named sizing templates for a resource type.
@@ -254,9 +229,12 @@ type ChoClusterStatus struct {
 	// +optional
 	Phase string `json:"phase,omitempty"`
 
-	// operatorStatus tracks the status of each managed operator.
+	// requirements is what chorister uses and doesn't install itself, and whether it is
+	// there and works.
+	// +listType=map
+	// +listMapKey=name
 	// +optional
-	OperatorStatus map[string]string `json:"operatorStatus,omitempty"`
+	Requirements []RequirementStatus `json:"requirements,omitempty"`
 
 	// cisBenchmark says when kube-bench runs. Nobody collects its results yet.
 	// +optional
@@ -272,6 +250,37 @@ type ChoClusterStatus struct {
 	ClusterConnectivity map[string]string `json:"clusterConnectivity,omitempty"`
 }
 
+// What Requirements can say about something.
+const (
+	RequirementWorks      = "Works"
+	RequirementMissing    = "Missing"
+	RequirementNotWorking = "NotWorking"
+	RequirementUnknown    = "Unknown"
+)
+
+// RequirementStatus is about one thing that chorister uses and doesn't install itself.
+type RequirementStatus struct {
+	// name says what it is, for example "stackgres".
+	Name string `json:"name"`
+
+	// required says that chorister can't do its work without it. Otherwise only the part
+	// doesn't work that the message names.
+	// +optional
+	Required bool `json:"required,omitempty"`
+
+	// state is what a look at the cluster showed.
+	// +kubebuilder:validation:Enum=Works;Missing;NotWorking;Unknown
+	State string `json:"state"`
+
+	// message says what is wrong, and what doesn't work because of it.
+	// +optional
+	Message string `json:"message,omitempty"`
+
+	// commands help to install or repair it, in a version that chorister was built against.
+	// +optional
+	Commands []string `json:"commands,omitempty"`
+}
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster
@@ -279,7 +288,7 @@ type ChoClusterStatus struct {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // ChoCluster is the Schema for the choclusters API.
-// It bootstraps the full operator stack and defines cluster-wide configuration.
+// It runs the monitoring stack and has the settings for the whole cluster.
 type ChoCluster struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

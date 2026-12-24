@@ -167,7 +167,7 @@ Earlier versions of this document claimed these. They don't exist, or do nothing
 
 | Claim | Today |
 |---|---|
-| Rules of OPA Gatekeeper, allowlist of images | Gatekeeper gets no rules. Pod Security and the admission rules above do part of that work |
+| Rules of OPA Gatekeeper, allowlist of images | chorister doesn't use Gatekeeper. Pod Security and the admission rules above do part of that work |
 | Logins and tokens at the internet ingress | Nothing checks them. Such paths stay closed |
 | Network monitoring, anomaly detection, L7 rules between ordinary domains | No Hubble data is read, `egressHealth` is always Unknown. HTTP is checked only in front of restricted domains |
 | Alerts | Nobody is alerted. Grafana has no data sources |

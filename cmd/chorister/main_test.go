@@ -1093,18 +1093,13 @@ func TestCLI_AdminClusterStatus(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "chorister"},
 		Spec: choristerv1alpha1.ChoClusterSpec{
 			ControllerRevision: "v1.0.0",
-			Operators: &choristerv1alpha1.OperatorVersions{
-				Kro:       "v0.2.0",
-				StackGres: "1.12.0",
-			},
 		},
 		Status: choristerv1alpha1.ChoClusterStatus{
 			Phase:              "Ready",
 			ObservabilityReady: true,
 			CISBenchmark:       "Pass",
-			OperatorStatus: map[string]string{
-				"kro":       "Installed",
-				"stackgres": "Degraded",
+			Requirements: []choristerv1alpha1.RequirementStatus{
+				{Name: "stackgres", State: choristerv1alpha1.RequirementMissing},
 			},
 		},
 	}
@@ -1114,7 +1109,7 @@ func TestCLI_AdminClusterStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("admin cluster status error: %v", err)
 	}
-	for _, want := range []string{"chorister", "Ready", "Installed", "Degraded"} {
+	for _, want := range []string{"chorister", "Ready", "stackgres", "Missing"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output should contain %q:\n%s", want, out)
 		}
@@ -1122,40 +1117,26 @@ func TestCLI_AdminClusterStatus(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// CLI-2.2 — admin cluster operators
+// CLI-2.2 — admin cluster requirements
 // ---------------------------------------------------------------------------
 
-func TestCLI_AdminClusterOperators(t *testing.T) {
-	s := testScheme()
+func TestCLI_AdminClusterRequirements(t *testing.T) {
 	cluster := &choristerv1alpha1.ChoCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "chorister"},
-		Spec: choristerv1alpha1.ChoClusterSpec{
-			Operators: &choristerv1alpha1.OperatorVersions{
-				Kro:         "v0.2.0",
-				StackGres:   "1.12.0",
-				CertManager: "v1.14.0",
-			},
-		},
-		Status: choristerv1alpha1.ChoClusterStatus{
-			Phase: "Ready",
-			OperatorStatus: map[string]string{
-				"kro":          "Installed",
-				"stackgres":    "Installed",
-				"cert-manager": "Installed",
-			},
-		},
+		Status: choristerv1alpha1.ChoClusterStatus{Requirements: []choristerv1alpha1.RequirementStatus{
+			{Name: "stackgres", State: choristerv1alpha1.RequirementMissing,
+				Message: "StackGres isn't installed", Commands: []string{"helm upgrade"}},
+		}},
 	}
-
-	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(cluster).Build()
-	out, err := executeCmdWithClient(fc, "admin", "cluster", "operators")
-	if err != nil {
-		t.Fatalf("admin cluster operators error: %v", err)
-	}
-	if !strings.Contains(out, "NAME") || !strings.Contains(out, "VERSION") {
-		t.Errorf("output should contain table headers:\n%s", out)
-	}
-	if !strings.Contains(out, "v0.2.0") {
-		t.Errorf("output should contain kro version:\n%s", out)
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(cluster).Build()
+	for output, want := range map[string]string{"table": "StackGres isn't installed", "yaml": "helm upgrade"} {
+		out, err := executeCmdWithClient(fc, "admin", "cluster", "requirements", "--output", output)
+		if err != nil {
+			t.Fatalf("admin cluster requirements: %v", err)
+		}
+		if !strings.Contains(out, "stackgres") || !strings.Contains(out, want) {
+			t.Errorf("--output %s must say %q:\n%s", output, want, out)
+		}
 	}
 }
 
@@ -1973,9 +1954,8 @@ func TestCLI_AdminComplianceReport(t *testing.T) {
 	cluster := &choristerv1alpha1.ChoCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "chorister-cluster", Namespace: "cho-system"},
 		Status: choristerv1alpha1.ChoClusterStatus{
-			Phase:          "Ready",
-			CISBenchmark:   "Pass",
-			OperatorStatus: map[string]string{"gatekeeper": "installed"},
+			Phase:        "Ready",
+			CISBenchmark: "Pass",
 		},
 	}
 	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app, cluster).Build()

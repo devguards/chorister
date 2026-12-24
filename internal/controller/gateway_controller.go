@@ -36,14 +36,12 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/requirements"
 )
 
 var gatewayKind = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "Gateway"}
 
-const (
-	managedByGateway    = "gateway-controller"
-	defaultGatewayClass = "cilium"
-)
+const managedByGateway = "gateway-controller"
 
 // GatewayReconciler keeps the gateway of each production namespace that publishes something:
 // one for all its ChoNetworks, because they share a host name. A request names the
@@ -150,7 +148,7 @@ func (r *GatewayReconciler) class(ctx context.Context) (string, error) {
 			return class, nil
 		}
 	}
-	return defaultGatewayClass, nil
+	return requirements.DefaultGatewayClass, nil
 }
 
 // gatewayOf returns the gateway in a namespace, or nil.

@@ -344,9 +344,12 @@ means:
 
 Status fields only claim what the controller verified:
 
-- `ChoCluster.status.operatorStatus` is `"Deployed"` (manifest applied) or
-  `"Ready"` (Deployment observed Available) — never `"Installed"` on the
-  basis of a created manifest. Same for `observabilityReady`.
+- `ChoCluster.status.requirements` says what chorister uses and doesn't install itself: Cilium
+  (without it nothing is closed, so `Ready` is False), a default StorageClass, Cilium's
+  GatewayClass, StackGres and Tetragon. For each: `Works`, `Missing`, `NotWorking` or `Unknown`,
+  what doesn't work because of it, and the commands that help. The controller looks again every
+  5 minutes; `chorister admin cluster requirements` prints it. It looks at kinds, settings and
+  pods, and sends no traffic. `observabilityReady` means that the Deployments are Available.
 - A setting that nothing acts on is named in the condition `SpecEnforced`, see
   "What each field does". A bucket and a streaming queue don't exist, so `Ready`
   is False. A domain without pods is Unknown, not healthy. A registered cluster
@@ -413,8 +416,8 @@ application). `Ready` doesn't depend on that condition. The list is
 |---|---|---|---|
 | **ChoApplication** | `domains` (`name`, `sensitivity`, `consumes`, `supplies`), `links` (`name`, `target`, `targetDomain`, `port`, `consumers`), `policy`: `auditRetention`, `archiveRetention`, `quotas`, `promotion` (`requiredApprovers`, `allowedRoles`, `requireSecurityScan`), `network.egress.allowlist` (`host`, `port`), `network.ingress.allowAnonymousRoutes`, `sandbox.maxIdleDays` | `owners`, `domains[].owners`: shown, give no access. `policy.compliance`: `standard` and `regulated` ask for scans, `regulated` also makes Tetragon policies; the rest is the same in all. `policy.network.ingress.allowedIdPs`*: limits what a ChoNetwork can name (none listed, none allowed), but nobody checks a login. `policy.sandbox.defaultBudgetPerDomain`: only with rates in the ChoCluster, and counts only explicit `resources` | `policy.ha`*, `policy.promotion.requireTicketRef`*, `policy.network.egress.allowlist[]`: `criticality`*, `expectedLatency`*, `alertOnErrorRate`*, `policy.sandbox.budgetAlertThreshold`*, `domains[].sandbox`*, `links[]`: `auth`* (the link stays closed), `rateLimit`*, `circuitBreaker`* |
 | its status | `domainNamespaces`, `audited`, `rules`, `access`, conditions `Ready`, `Valid`, `LinksReady`, `TrafficEncrypted`, `NetworkIsolated`, `AccessAsDeclared`, `AuditReady`, `VulnerabilityScanningReady`, `NoCriticalVulnerabilities`, `SpecEnforced` | `phase`: always `Active`. `DomainHealthy-*`: reads the condition of pods; Unknown without pods, but one that waits for a node counts as healthy | `egressHealth`: always Unknown. `sandboxSummary`: always empty |
-| **ChoCluster** | `gatewayClassName`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `operators`: Deployments without the CRDs and rights they need. `cloudProvider`: the same, but its region and buckets are used for logs, metrics and traces. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `sizingTemplates`* (filled in with values that aren't the ones used), `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
-| its status | `audited`, `observabilityReady`, conditions `AuditReady`, `AdmissionRulesInstalled`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied; the message names what doesn't run. `operatorStatus`: whether the Deployment is available. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
+| **ChoCluster** | `gatewayClassName`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `cloudProvider`: says where the buckets for logs, metrics and traces are; chorister doesn't make them. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `sizingTemplates`* (filled in with values that aren't the ones used), `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
+| its status | `audited`, `observabilityReady`, `requirements`, conditions `AuditReady`, `RequirementsMet`, `AdmissionRulesInstalled`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied and what it requires is there; the message says if the monitoring stack doesn't run. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
 | **ChoDatabase** | `application`, `domain`, `engine` (only postgres), `size` small, medium or large | `ha`: asks StackGres for two instances. Daily and final backups: they need an `SGObjectStorage` named `default-backup-storage`, and the cluster an `sgpoolingconfig1`; chorister makes neither | `resources`*, any other `size`* |
 | its status | `lifecycle`, `archivedAt`, `deletableAfter`, condition `DiskEncrypted` | `Ready`: StackGres took the request. `instances`: how many were asked for. `finalSnapshotRef`: see backups | `credentialsSecretRef`*: nobody gives StackGres this password |
 | **ChoCompute** | `image`, `variant`, `replicas`, `port`, `schedule`, `resources`, `env`, `command`, `args`, `runAsUser`, `gpu` (`count`, `type`). Status `ready`, `readyReplicas` | `port`, `replicas`: not for jobs. `autoscaling`: an autoscaler that decides how many pods run; it needs the metrics server and `resources`, which nobody checks, and wasn't tried on a real cluster | `size`*, `gpu.memory`*, `gpu` for jobs* |
@@ -439,14 +442,10 @@ ChoPromotionRequest only.
    kinds; `ChoApplication` is created via `admin app create`). **Open product
    decision:** commit to raw CRD YAML, build the YAML/CUE front-end, or make
    the web UI the authoring surface. Owner decision required.
-2. **Stack bootstrap is not production-grade.** `ChoCluster` deploys operator
-   Deployments without their CRDs, RBAC, or webhooks — they will not become
-   Ready as deployed. Cilium is not installed at all (scenario/e2e scripts
-   install it via Helm). Real bootstrap needs per-operator install manifests
-   (or Helm/OLM delegation). Status now reports this honestly ("Deployed",
-   not "Ready").
-3. **No OPA constraints.** Gatekeeper is deployed (inert) but no
-   ConstraintTemplates/Constraints are created. The compliance report checks
+2. **chorister installs no other operators**, on purpose. It says what is missing, see
+   `requirements` above. The commands it prints for StackGres, Tetragon and the Gateway API
+   come from those projects and weren't run on a test cluster.
+3. **No OPA.** chorister doesn't use Gatekeeper. The compliance report checks
    `pod-security-restricted` against the Pod Security level of the namespaces instead.
 4. **Rollback does not exist.** `promote --rollback` was removed from the
    CLI. Re-add only together with a real controller implementation.
@@ -489,9 +488,8 @@ ChoPromotionRequest only.
 12. **License mismatch (owner decision required)**: `LICENSE` is MIT
     (DevGuards, 2024) while all Go file headers are Apache-2.0 (2026). Pick
     one and align.
-13. **Queue/cache engines bypass their operators**: ChoQueue/ChoCache create
-    raw `nats`/`dragonfly` StatefulSets rather than using the NATS/Dragonfly
-    operators that `ChoCluster` deploys. Converge on one approach.
+13. **Queues and caches run without an operator**: ChoQueue and ChoCache make plain
+    `nats` and `dragonfly` StatefulSets.
 14. **Pre-existing lint debt**: `make lint` reports ~130 issues (goconst,
     lll, errcheck on print calls, two pre-existing gocyclo in
     `choapplication`/`chosandbox` Reconcile). These accumulated while the

@@ -17,6 +17,7 @@ limitations under the License.
 package report
 
 import (
+	"reflect"
 	"testing"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -159,10 +160,7 @@ func TestClusterStatusReport(t *testing.T) {
 			Phase:              "Ready",
 			ObservabilityReady: true,
 			CISBenchmark:       "Pass",
-			OperatorStatus: map[string]string{
-				"kro":       "Installed",
-				"stackgres": "Degraded",
-			},
+			Requirements:       []choristerv1alpha1.RequirementStatus{{Name: "stackgres", State: choristerv1alpha1.RequirementMissing}},
 		},
 	}
 
@@ -176,28 +174,19 @@ func TestClusterStatusReport(t *testing.T) {
 	if ss.Details["Controller Revision"] != "v1.0.0" {
 		t.Errorf("Expected controller revision 'v1.0.0', got %q", ss.Details["Controller Revision"])
 	}
-	if ss.Details["Operator/stackgres"] != "Degraded" {
-		t.Errorf("Expected stackgres Degraded, got %q", ss.Details["Operator/stackgres"])
+	if ss.Details["Requirement/stackgres"] != "Missing" {
+		t.Errorf("Expected stackgres Missing, got %q", ss.Details["Requirement/stackgres"])
 	}
 }
 
-func TestOperatorListReport(t *testing.T) {
-	ops := []query.OperatorInfo{
-		{Name: "kro", Version: "v0.2.0", Status: "Installed"},
-		{Name: "stackgres", Version: "1.12.0", Status: "Degraded"},
-		{Name: "cert-manager", Version: "", Status: "Unknown"},
-	}
-
-	td := OperatorListReport(ops)
-	if len(td.Headers) != 3 {
-		t.Fatalf("Expected 3 headers, got %d", len(td.Headers))
-	}
-	if len(td.Rows) != 3 {
-		t.Fatalf("Expected 3 rows, got %d", len(td.Rows))
-	}
-	// cert-manager with no version should show "-"
-	if td.Rows[2][1] != "-" {
-		t.Errorf("Expected '-' for empty version, got %q", td.Rows[2][1])
+func TestRequirementsReport(t *testing.T) {
+	td := RequirementsReport([]choristerv1alpha1.RequirementStatus{
+		{Name: "cilium", State: choristerv1alpha1.RequirementWorks},
+		{Name: "stackgres", State: choristerv1alpha1.RequirementMissing, Message: "StackGres isn't installed"},
+	})
+	want := [][]string{{"cilium", "Works", "-"}, {"stackgres", "Missing", "StackGres isn't installed"}}
+	if !reflect.DeepEqual(td.Rows, want) {
+		t.Errorf("got %v, want %v", td.Rows, want)
 	}
 }
 

@@ -60,7 +60,9 @@ type Cluster struct {
 	checkPods bool
 	// onNodes are the services that are open on the nodes, if that matters.
 	onNodes []corev1.Service
-	ours    map[string]bool // see written
+	// settings are those of Cilium.
+	settings map[string]string
+	ours     map[string]bool // see written
 }
 
 // ReadCluster reads everything that a comparison needs, for the applications in a
@@ -123,7 +125,8 @@ func ReadCluster(ctx context.Context, c client.Reader, namespace string) (*Clust
 		in.Unchecked = append(in.Unchecked, "whether anything enforces the network policies: this cluster doesn't run Cilium, and chorister can't tell for other network plugins")
 		return cluster, nil
 	}
-	return cluster, cluster.checkEnforcement(ctx, c)
+	_, err = cluster.checkEnforcement(ctx, c)
+	return cluster, err
 }
 
 // Applications returns the applications that were read.
@@ -199,6 +202,21 @@ func list(ctx context.Context, c client.Reader, kind schema.GroupVersionKind) (i
 	return found.Items, true, nil
 }
 
+// Enforcement says whether Cilium does what the policies say.
+type Enforcement struct {
+	Running   bool              // An agent of Cilium is ready on at least one node.
+	Not       string            // Why the policies count for nothing, if that is known.
+	Unchecked []string          // What can't be told.
+	Settings  map[string]string // Those of Cilium, if they can be read.
+}
+
+// CheckEnforcement looks at the cluster as it is, without any application.
+func CheckEnforcement(ctx context.Context, c client.Reader, pods []corev1.Pod) (Enforcement, error) {
+	cluster := &Cluster{shared: Input{Pods: pods}}
+	home, err := cluster.checkEnforcement(ctx, c)
+	return Enforcement{home != "", cluster.shared.NotEnforced, cluster.shared.Unchecked, cluster.settings}, err
+}
+
 const (
 	uncheckedNodes = "whether these nodes enforce the network policies, because no agent of Cilium is ready there: "
 	uncheckedPod   = ", because Cilium doesn't know it. It may have started before Cilium: start it again"
@@ -206,15 +224,15 @@ const (
 
 // checkEnforcement finds out whether Cilium does what the policies say. It is set up in a
 // ConfigMap, its agent has to run on every node, and pods from before it ran are outside
-// its reach.
-func (cluster *Cluster) checkEnforcement(ctx context.Context, c client.Reader) error {
+// its reach. It returns the namespace of the agents that are ready.
+func (cluster *Cluster) checkEnforcement(ctx context.Context, c client.Reader) (home string, err error) {
 	in := &cluster.shared
 	unchecked := func(format string, args ...any) { in.Unchecked = append(in.Unchecked, fmt.Sprintf(format, args...)) }
 	nodes := &corev1.NodeList{}
 	if err := c.List(ctx, nodes); err != nil {
-		return fmt.Errorf("read the nodes: %w", err)
+		return "", fmt.Errorf("read the nodes: %w", err)
 	}
-	ready, home := map[string]bool{}, ""
+	ready := map[string]bool{}
 	for i := range in.Pods {
 		pod := &in.Pods[i]
 		// Anybody can put the label on a pod, few can start one on the network of the node.
@@ -239,22 +257,22 @@ func (cluster *Cluster) checkEnforcement(ctx context.Context, c client.Reader) e
 	}
 	if home != "" {
 		if err := cluster.checkSettings(ctx, c, home, unchecked); err != nil {
-			return err
+			return home, err
 		}
 	}
 
 	endpoints, exists, err := list(ctx, c, ciliumKind("CiliumEndpoint"))
 	if errors.IsForbidden(err) || err == nil && !exists {
 		unchecked("which pods Cilium manages: its list of endpoints can't be read")
-		return nil
+		return home, nil
 	} else if err != nil {
-		return err
+		return home, err
 	}
 	cluster.managed, cluster.checkPods = map[string]bool{}, true
 	for i := range endpoints {
 		cluster.managed[endpoints[i].GetNamespace()+"/"+endpoints[i].GetName()] = true
 	}
-	return nil
+	return home, nil
 }
 
 // checkSettings reads the settings that decide whether policies count.
@@ -270,6 +288,7 @@ func (cluster *Cluster) checkSettings(ctx context.Context, c client.Reader, home
 	}
 	in := &cluster.shared
 	settings, _, _ := unstructured.NestedStringMap(config.Object, "data")
+	cluster.settings = settings
 	switch {
 	case settings["enable-policy"] == "never":
 		in.NotEnforced = "Cilium is set up to enforce no network policies (enable-policy: never)"

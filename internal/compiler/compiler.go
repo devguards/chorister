@@ -35,7 +35,6 @@ var (
 	httpRouteGVK             = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"}
 	ciliumNetworkPolicyGVK   = schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"}
 	tetragonTracingPolicyGVK = schema.GroupVersionKind{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicyNamespaced"}
-	kroRGDGVK                = schema.GroupVersionKind{Group: "kro.run", Version: "v1alpha1", Kind: "ResourceGraphDefinition"}
 )
 
 // CompileIngressCiliumPolicy lets the gateway in, on the port and pods of the service that
@@ -221,87 +220,4 @@ func compileEgressRules(hosts []string, approved []choristerv1alpha1.EgressTarge
 		return nil
 	}
 	return append([]any{dnsRule(names)}, connect...)
-}
-
-// CompileObjectStorageRGD generates a kro ResourceGraphDefinition that provisions
-// an S3-compatible bucket (via Crossplane or ACK) and exposes endpoint/credentials
-// to consuming workloads.
-func CompileObjectStorageRGD(storage *choristerv1alpha1.ChoStorage) *unstructured.Unstructured {
-	rgd := newUnstructured(kroRGDGVK, storage.Namespace, storage.Name+"-object-storage")
-	rgd.SetLabels(map[string]string{
-		"chorister.dev/application": storage.Spec.Application,
-		"chorister.dev/domain":      storage.Spec.Domain,
-		"chorister.dev/variant":     "object",
-	})
-
-	sizeStr := "10Gi"
-	if storage.Spec.Size != nil {
-		sizeStr = storage.Spec.Size.String()
-	}
-
-	backend := storage.Spec.ObjectBackend
-	if backend == "" {
-		backend = "s3"
-	}
-
-	rgd.Object["spec"] = map[string]any{
-		"schema": map[string]any{
-			"apiVersion": "v1alpha1",
-			"kind":       "ObjectStorageClaim",
-			"spec": map[string]any{
-				"backend": backend,
-				"size":    sizeStr,
-				"application": map[string]any{
-					"name":   storage.Spec.Application,
-					"domain": storage.Spec.Domain,
-				},
-			},
-			"status": map[string]any{
-				"endpoint":             "",
-				"bucketName":           "",
-				"credentialsSecretRef": "",
-			},
-		},
-		"resources": []any{
-			map[string]any{
-				"id": "bucket",
-				"template": map[string]any{
-					"apiVersion": crossplaneAPIVersion(backend),
-					"kind":       crossplaneKind(backend),
-					"metadata": map[string]any{
-						"name": fmt.Sprintf("%s-%s-%s", storage.Spec.Application, storage.Spec.Domain, storage.Name),
-					},
-					"spec": map[string]any{
-						"forProvider": map[string]any{
-							"region": "us-east-1",
-						},
-					},
-				},
-			},
-		},
-	}
-
-	return rgd
-}
-
-func crossplaneAPIVersion(backend string) string {
-	switch backend {
-	case "gcs":
-		return "storage.gcp.upbound.io/v1beta1"
-	case "azure":
-		return "storage.azure.upbound.io/v1beta1"
-	default:
-		return "s3.aws.upbound.io/v1beta1"
-	}
-}
-
-func crossplaneKind(backend string) string {
-	switch backend {
-	case "gcs":
-		return "Bucket"
-	case "azure":
-		return "Account"
-	default:
-		return "Bucket"
-	}
 }

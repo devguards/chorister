@@ -98,7 +98,7 @@ var _ = Describe("Settings that nothing acts on", func() {
 				Expect(k8sClient.Update(ctx, tt.obj)).To(Succeed())
 				Expect(k8sClient.Delete(ctx, tt.obj)).To(Succeed())
 			})
-			_ = run(tt.r, tt.obj) // A bucket fails for want of kro, and the status has to say so.
+			Expect(run(tt.r, tt.obj)).To(Succeed(), field)
 			cond := meta.FindStatusCondition(tt.of(), conditionSpecEnforced)
 			Expect(cond).NotTo(BeNil(), field)
 			Expect(cond.Message).To(ContainSubstring(field))

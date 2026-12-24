@@ -151,11 +151,19 @@ compliance = "standard"   // essential | standard | regulated
 
 Each check in `chorister admin compliance report` names the controls of SOC 2, ISO 27001 and the CIS Kubernetes Benchmark that it supports. It doesn't satisfy them: that is for an auditor to decide, and much of it is about people and processes outside the platform. [SECURITY_COMPLIANCE.md](SECURITY_COMPLIANCE.md) has the list, and what isn't built.
 
-### 4. The controller bootstraps everything
+### 4. It says what is missing
 
-`chorister setup` installs the controller and CRDs. The controller reads `ChoCluster` and is meant to install the rest: kro, StackGres, NATS, Dragonfly, Cilium, Grafana LGTM, OPA, cert-manager.
+The controller reads `ChoCluster` and runs Loki, Mimir, Tempo, Alloy and Grafana. It installs no other operators, but looks every few minutes whether what it uses is there and works. `chorister admin cluster requirements` shows it, with `--output yaml` also the commands that install it:
 
-**Today** only Loki, Mimir, Tempo, Alloy and Grafana start that way. The operators get a Deployment without the CRDs and rights they need, so install them yourself, and Cilium too, which the controller doesn't install at all.
+| | Without it |
+|---|---|
+| **Cilium**, required | Nothing closes the paths between applications. The ChoCluster isn't `Ready` |
+| A default StorageClass | Loki gets no disk, so the audit log is only in the output of the controller |
+| Cilium's Gateway API | Nothing can be published to the internet |
+| StackGres | A ChoDatabase gets no database |
+| Tetragon | Nobody logs which programs run in restricted domains and regulated applications |
+
+Queues (NATS), caches (Dragonfly) and image scans (Trivy) need no operator.
 
 ### 5. Server-side compilation, thin CLI
 
@@ -202,8 +210,6 @@ Cloud-native exceptions are limited to object storage (S3/GCS/Azure Blob) and co
 │  Dragonfly   → cache (Redis-compatible)                  │
 │  Cilium      → networking (CNI + Gateway API)            │
 │  Grafana LGTM → observability (Mimir + Loki + Tempo)    │
-│  OPA         → policy enforcement (no rules yet)         │
-│  cert-manager → TLS                                      │
 └──────────────────────────────────────────────────────────┘
 ```
 

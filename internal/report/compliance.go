@@ -44,6 +44,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/encryption"
 	"github.com/chorister-dev/chorister/internal/placeholder"
 	"github.com/chorister-dev/chorister/internal/query"
+	"github.com/chorister-dev/chorister/internal/requirements"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -722,15 +723,18 @@ func checkRuntimeMonitoring(cluster *choristerv1alpha1.ChoCluster, clusterErr er
 		check.Evidence = "Could not read the ChoCluster: " + clusterErr.Error()
 		return check
 	}
-	switch status := cluster.Status.OperatorStatus["tetragon"]; status {
-	case "":
-		check.Evidence = "Read ChoCluster status.operatorStatus: it says nothing about Tetragon"
-	case "Ready":
-		check.Evidence = "Read ChoCluster status.operatorStatus: Tetragon is running; " +
+	tetragon := requirements.Find(cluster.Status.Requirements, requirements.Tetragon)
+	switch {
+	case tetragon == nil:
+		check.Evidence = "Read ChoCluster status.requirements: it says nothing about Tetragon"
+	case tetragon.State == choristerv1alpha1.RequirementWorks:
+		check.Evidence = "Read ChoCluster status.requirements: Tetragon is running; " +
 			"whether its tracing policies are loaded was not checked"
+	case tetragon.State == choristerv1alpha1.RequirementUnknown:
+		check.Evidence = "Read ChoCluster status.requirements: " + tetragon.Message
 	default:
 		check.Status = CheckFail
-		check.Evidence = "Read ChoCluster status.operatorStatus: Tetragon is " + status + ", not Ready"
+		check.Evidence = "Read ChoCluster status.requirements: " + tetragon.Message
 	}
 	return check
 }

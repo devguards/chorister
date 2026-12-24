@@ -6,13 +6,6 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: chocluster-sample
 spec:
-  operators:
-    kro: "latest"
-    stackgres: "latest"
-    nats: "latest"
-    dragonfly: "latest"
-    certManager: "latest"
-    gatekeeper: "latest"
   observability:
     monitoringNamespace: cho-monitoring
     retention:

@@ -211,10 +211,8 @@ func ClusterStatusReport(cluster *choristerv1alpha1.ChoCluster) StatusSummary {
 		details["CIS Benchmark"] = "(not run)"
 	}
 
-	if cluster.Status.OperatorStatus != nil {
-		for name, status := range cluster.Status.OperatorStatus {
-			details["Operator/"+name] = status
-		}
+	for _, r := range cluster.Status.Requirements {
+		details["Requirement/"+r.Name] = r.State
 	}
 
 	return StatusSummary{
@@ -225,19 +223,19 @@ func ClusterStatusReport(cluster *choristerv1alpha1.ChoCluster) StatusSummary {
 	}
 }
 
-// OperatorListReport produces a table for the operator list command.
-// Columns: NAME, VERSION, STATUS
-func OperatorListReport(operators []query.OperatorInfo) TableData {
+// RequirementsReport produces a table of what chorister uses and doesn't install itself.
+// Columns: NAME, STATE, WHAT IS WRONG
+func RequirementsReport(requirements []choristerv1alpha1.RequirementStatus) TableData {
 	td := TableData{
-		Headers: []string{"NAME", "VERSION", "STATUS"},
-		Rows:    make([][]string, 0, len(operators)),
+		Headers: []string{"NAME", "STATE", "WHAT IS WRONG"},
+		Rows:    make([][]string, 0, len(requirements)),
 	}
-	for _, op := range operators {
-		version := op.Version
-		if version == "" {
-			version = "-"
+	for _, r := range requirements {
+		message := r.Message
+		if message == "" {
+			message = "-"
 		}
-		td.Rows = append(td.Rows, []string{op.Name, version, op.Status})
+		td.Rows = append(td.Rows, []string{r.Name, r.State, message})
 	}
 	return td
 }

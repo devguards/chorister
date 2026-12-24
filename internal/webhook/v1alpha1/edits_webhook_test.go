@@ -130,7 +130,7 @@ var _ = Describe("The notes about who changed an object", func() {
 		By("changing the spec itself, as it does with the defaults of a cluster")
 		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{GenerateName: "edits-"}}
 		Expect(alice.Create(ctx, cluster)).To(Succeed())
-		cluster.Spec.Operators = &choristerv1alpha1.OperatorVersions{Kro: "1"}
+		cluster.Spec.GatewayClassName = "other"
 		Expect(controller.Update(ctx, cluster)).To(Succeed())
 		Expect(notes(cluster)).To(Equal([]string{"alice spec x1", "system:chorister-controller spec x1"}))
 		Expect(controller.Delete(ctx, cluster)).To(Succeed())

@@ -42,8 +42,8 @@ Nothing left here.
 
 ## 5. Before the first production cluster
 
-- [ ] **`chorister setup` installs operators that can't start**: no CRDs, RBAC or webhooks for them, and none for
-      chorister's own controller. It also needs a checkout of this repository.
+- [ ] **`chorister setup` installs a controller that can't start**: no rights, service account or webhooks for it.
+      It also needs a checkout of this repository, and doesn't ask for what is missing (`status.requirements`) first.
 - [ ] **The real-cluster tests don't run in CI.** Neither the e2e nor the scenario suite can pass as set up.
       All workflows are manual for now; turn on push and pull request triggers again before the first user.
       On an existing cluster with Cilium (`run.sh --context`) 03, 04, 05, 09, 12, 14, 15 and 16 pass. What's in the way of the rest:
@@ -94,5 +94,5 @@ Nothing left here.
 ## Waiting for a user to ask
 
 - Rollback of a promotion.
-- Using the NATS and Dragonfly operators instead of plain StatefulSets.
+- The NATS and Dragonfly operators instead of plain StatefulSets.
 - Clearing the ~130 style warnings from the linter.

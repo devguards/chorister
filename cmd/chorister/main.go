@@ -3283,7 +3283,7 @@ func newAdminClusterCmd() *cobra.Command {
 	}
 	cmd.AddCommand(
 		newAdminClusterStatusCmd(),
-		newAdminClusterOperatorsCmd(),
+		newAdminClusterRequirementsCmd(),
 	)
 	return cmd
 }
@@ -3318,26 +3318,28 @@ func newAdminClusterStatusCmd() *cobra.Command {
 	return cmd
 }
 
-func newAdminClusterOperatorsCmd() *cobra.Command {
+func newAdminClusterRequirementsCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "operators",
-		Short: "List managed operators with version and health",
-		Example: `  chorister admin cluster operators
-  chorister admin cluster operators --output json`,
+		Use:   "requirements",
+		Short: "Show what chorister uses and doesn't install itself, such as Cilium",
+		Long: `Shows what the controller saw the last time it looked, a few minutes ago at most. With
+--output yaml also the commands that install or repair what is missing.`,
+		Example: `  chorister admin cluster requirements
+  chorister admin cluster requirements --output yaml`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := getClient(cmd)
 			if err != nil {
 				return err
 			}
 			q := query.NewQuerier(c)
-			operators, err := q.GetOperatorDetails(cmd.Context())
+			cluster, err := q.GetCluster(cmd.Context())
 			if err != nil {
 				return err
 			}
 
-			td := report.OperatorListReport(operators)
+			td := report.RequirementsReport(cluster.Status.Requirements)
 			format := getOutputFormat(cmd)
-			return renderOutput(cmd.OutOrStdout(), format, operators, &td)
+			return renderOutput(cmd.OutOrStdout(), format, cluster.Status.Requirements, &td)
 		},
 	}
 	addOutputFlag(cmd)

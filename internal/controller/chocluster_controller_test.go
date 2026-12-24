@@ -87,7 +87,7 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(k8sClient.Get(ctx, typeNamespacedName, chocluster)).To(Succeed())
-			Expect(chocluster.Status.Phase).To(Equal("Ready"))
+			Expect(chocluster.Status.Phase).To(Equal("NotReady"), "no Cilium runs here")
 		})
 	})
 
@@ -192,7 +192,6 @@ var _ = Describe("ChoCluster Controller", func() {
 			cluster := &choristerv1alpha1.ChoCluster{
 				ObjectMeta: metav1.ObjectMeta{Name: "audit-repair-cluster"},
 				Spec: choristerv1alpha1.ChoClusterSpec{
-					Operators: &choristerv1alpha1.OperatorVersions{Kro: "v0.2.0"},
 					Observability: &choristerv1alpha1.ObservabilitySpec{
 						MonitoringNamespace: "audit-repair-mon",
 						Versions:            &choristerv1alpha1.ObservabilityVersions{Loki: "3.0.0"},
@@ -216,7 +215,7 @@ var _ = Describe("ChoCluster Controller", func() {
 
 			By("deploying a new version of it, too")
 			Expect(k8sClient.Get(ctx, request.NamespacedName, cluster)).To(Succeed())
-			Expect(cluster.Status.OperatorStatus).To(BeEmpty())
+			Expect(cluster.Status.Requirements).To(BeEmpty())
 			Expect(cluster.Status.ObservabilityReady).To(BeFalse(), "it must say that Loki isn't running")
 			Expect(meta.FindStatusCondition(cluster.Status.Conditions, "AuditReady").Reason).To(Equal("AuditWriteFailed"))
 			reconciler.AuditLogger = audit.NewNoopLogger()
@@ -539,110 +538,34 @@ var _ = Describe("ChoCluster Controller", func() {
 	// -----------------------------------------------------------------------
 
 	Context("1A.12 — ChoCluster bootstrap", func() {
-		It("should trigger operator installations", func() {
-			cluster := &choristerv1alpha1.ChoCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "bootstrap-cluster"},
-				Spec: choristerv1alpha1.ChoClusterSpec{
-					Operators: &choristerv1alpha1.OperatorVersions{
-						Kro:         "latest",
-						StackGres:   "latest",
-						NATS:        "latest",
-						Dragonfly:   "latest",
-						CertManager: "latest",
-						Gatekeeper:  "latest",
-					},
-				},
-			}
+		It("says what chorister needs and doesn't install any of it", func() {
+			cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "needs-cluster"}}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
 			defer deleteCluster(cluster)
-
-			reconciler := &ChoClusterReconciler{
-				Client:      k8sClient,
-				Scheme:      k8sClient.Scheme(),
-				AuditLogger: audit.NewNoopLogger(),
-			}
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: types.NamespacedName{Name: cluster.Name},
-			})
+			reconciler := &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
+			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: cluster.Name}})
 			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).NotTo(BeZero(), "nothing else tells it that somebody installed Cilium")
 
-			// Assert operator status tracked
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cluster.Name}, cluster)).To(Succeed())
-			Expect(cluster.Status.OperatorStatus).NotTo(BeEmpty())
-			// "Deployed" = manifest applied, availability not yet observed
-			// (envtest has no kubelet, so Deployments never become Available).
-			// "Ready" is only reported when availability is actually seen.
-			for _, name := range []string{"kro", "stackgres", "nats", "dragonfly", "cert-manager", "gatekeeper"} {
-				Expect(cluster.Status.OperatorStatus).To(HaveKeyWithValue(name, "Deployed"))
+			for _, name := range []string{"Ready", conditionRequirements} {
+				condition := meta.FindStatusCondition(cluster.Status.Conditions, name)
+				Expect(condition).NotTo(BeNil(), name)
+				Expect(condition.Status).To(Equal(metav1.ConditionFalse), name)
+				Expect(condition.Message).To(HavePrefix("Cilium isn't ready on any node"), name)
 			}
+			Expect(cluster.Status.Requirements).To(ContainElement(HaveField("Name", "stackgres")))
 
-			// Assert operator Deployments exist
-			for _, def := range []struct{ name, ns string }{
-				{"kro", "cho-kro-system"},
-				{"stackgres", "cho-stackgres-system"},
-				{"nats", "cho-nats-system"},
-				{"dragonfly", "cho-dragonfly-system"},
-				{"cert-manager", "cho-cert-manager-system"},
-				{"gatekeeper", "cho-gatekeeper-system"},
-			} {
-				deploy := &appsv1.Deployment{}
-				Expect(k8sClient.Get(ctx, types.NamespacedName{
-					Name: def.name + "-operator", Namespace: def.ns,
-				}, deploy)).To(Succeed(), "expected operator Deployment %q in %q", def.name, def.ns)
+			By("what is optional not standing in the way")
+			found := []choristerv1alpha1.RequirementStatus{
+				{Name: "cilium", Required: true, State: choristerv1alpha1.RequirementWorks},
+				{Name: "stackgres", State: choristerv1alpha1.RequirementMissing, Message: "StackGres isn't installed"},
 			}
-		})
-
-		It("should reinstall deleted operator", func() {
-			cluster := &choristerv1alpha1.ChoCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "reinstall-cluster"},
-				Spec: choristerv1alpha1.ChoClusterSpec{
-					Operators: &choristerv1alpha1.OperatorVersions{
-						Kro: "latest",
-					},
-				},
-			}
-			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer deleteCluster(cluster)
-
-			reconciler := &ChoClusterReconciler{
-				Client:      k8sClient,
-				Scheme:      k8sClient.Scheme(),
-				AuditLogger: audit.NewNoopLogger(),
-			}
-
-			// First reconcile → operator installed
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: types.NamespacedName{Name: cluster.Name},
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			deploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name: "kro-operator", Namespace: "cho-kro-system",
-			}, deploy)).To(Succeed())
-
-			// Delete the operator Deployment
-			Expect(k8sClient.Delete(ctx, deploy)).To(Succeed())
-
-			// Verify it's gone
-			err = k8sClient.Get(ctx, types.NamespacedName{
-				Name: "kro-operator", Namespace: "cho-kro-system",
-			}, &appsv1.Deployment{})
-			Expect(errors.IsNotFound(err)).To(BeTrue())
-
-			// Re-fetch cluster to avoid resource version conflicts
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cluster.Name}, cluster)).To(Succeed())
-
-			// Second reconcile → operator reinstalled
-			_, err = reconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: types.NamespacedName{Name: cluster.Name},
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			// Verify reinstalled
-			Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name: "kro-operator", Namespace: "cho-kro-system",
-			}, &appsv1.Deployment{})).To(Succeed())
+			met := requirementsCondition(found)
+			Expect(met.Status).To(Equal(metav1.ConditionTrue))
+			Expect(met.Message).To(ContainSubstring("StackGres isn't installed"))
+			found[0].State = choristerv1alpha1.RequirementUnknown
+			Expect(requirementsCondition(found).Status).To(Equal(metav1.ConditionUnknown))
 		})
 
 		It("should make sizing templates available for resource compilation", func() {
@@ -714,7 +637,7 @@ var _ = Describe("ChoCluster Controller", func() {
 
 			// Verify the cluster reconciled successfully with FinOps rates
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cluster.Name}, cluster)).To(Succeed())
-			Expect(cluster.Status.Phase).To(Equal("Ready"))
+			Expect(cluster.Status.Phase).To(Equal("NotReady"), "no Cilium runs here")
 
 			// Verify cost rates are accessible
 			Expect(cluster.Spec.FinOps).NotTo(BeNil())
@@ -913,29 +836,13 @@ var _ = Describe("ChoCluster Controller", func() {
 		})
 	})
 
-	Context("Phase 15.2 — Tetragon operator", func() {
-		It("should include Tetragon in operator defs when version is set", func() {
-			ops := &choristerv1alpha1.OperatorVersions{Tetragon: "v1.3.0"}
-			defs := operatorDefs(ops)
-			Expect(defs).To(HaveLen(1))
-			Expect(defs[0].name).To(Equal("tetragon"))
-			Expect(defs[0].namespace).To(Equal("cho-tetragon-system"))
-		})
-	})
-
 	// -----------------------------------------------------------------------
 	// Idempotency tests
 	// -----------------------------------------------------------------------
 	Context("Idempotency", func() {
-		It("should produce same result when reconciled twice with operators and observability", func() {
+		It("should produce same result when reconciled twice with observability", func() {
 			cluster := &choristerv1alpha1.ChoCluster{
 				ObjectMeta: metav1.ObjectMeta{Name: "idemp-cluster"},
-				Spec: choristerv1alpha1.ChoClusterSpec{
-					Operators: &choristerv1alpha1.OperatorVersions{
-						Kro:       "latest",
-						Dragonfly: "latest",
-					},
-				},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
 			defer deleteCluster(cluster)
@@ -954,16 +861,6 @@ var _ = Describe("ChoCluster Controller", func() {
 			// Capture ResourceVersions of key child resources
 			rvs := map[string]string{}
 
-			// Operator Deployments
-			for _, def := range []struct{ name, ns string }{
-				{"kro-operator", "cho-kro-system"},
-				{"dragonfly-operator", "cho-dragonfly-system"},
-			} {
-				deploy := &appsv1.Deployment{}
-				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: def.name, Namespace: def.ns}, deploy)).To(Succeed())
-				rvs[def.ns+"/"+def.name] = deploy.ResourceVersion
-			}
-
 			// Monitoring Deployments
 			for _, name := range []string{"loki", "grafana"} {
 				deploy := &appsv1.Deployment{}
@@ -980,7 +877,7 @@ var _ = Describe("ChoCluster Controller", func() {
 
 			// Verify first reconcile result
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cluster.Name}, cluster)).To(Succeed())
-			Expect(cluster.Status.Phase).To(Equal("Ready"))
+			Expect(cluster.Status.Phase).To(Equal("NotReady"), "no Cilium runs here")
 
 			// Second reconcile
 			_, err = reconciler.Reconcile(ctx, req)
@@ -988,19 +885,9 @@ var _ = Describe("ChoCluster Controller", func() {
 
 			// Verify status still Ready
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cluster.Name}, cluster)).To(Succeed())
-			Expect(cluster.Status.Phase).To(Equal("Ready"))
+			Expect(cluster.Status.Phase).To(Equal("NotReady"), "no Cilium runs here")
 
 			// Verify ResourceVersions unchanged — no resource churn
-			for _, def := range []struct{ name, ns string }{
-				{"kro-operator", "cho-kro-system"},
-				{"dragonfly-operator", "cho-dragonfly-system"},
-			} {
-				deploy := &appsv1.Deployment{}
-				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: def.name, Namespace: def.ns}, deploy)).To(Succeed())
-				Expect(deploy.ResourceVersion).To(Equal(rvs[def.ns+"/"+def.name]),
-					"operator Deployment %s/%s should not be updated on second reconcile", def.ns, def.name)
-			}
-
 			for _, name := range []string{"loki", "grafana"} {
 				deploy := &appsv1.Deployment{}
 				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: "cho-monitoring"}, deploy)).To(Succeed())
