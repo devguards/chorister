@@ -40,7 +40,7 @@ means:
 - **Restricted domains** → other domains and applications reach the declared
   services with HTTP only (any method and path); Cilium's proxy refuses the rest.
   gRPC through the proxy is untested. Internet ingress on the same port is refused.
-- **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicy,
+- **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicyNamespaced,
   cert-manager Certificates. Traffic between domains is not encrypted by chorister:
   `TrafficEncrypted` is Unknown for apps with confidential or restricted domains.
 - **ChoSandbox** → own namespace, closed except for traffic within it, and the Pod Security level of

@@ -131,8 +131,8 @@ func TestCompileTetragonTracingPolicy(t *testing.T) {
 		t.Fatal("expected non-nil policy")
 	}
 
-	if policy.GetKind() != "TracingPolicy" {
-		t.Errorf("expected TracingPolicy, got %s", policy.GetKind())
+	if policy.GetKind() != "TracingPolicyNamespaced" {
+		t.Errorf("expected TracingPolicyNamespaced, got %s", policy.GetKind())
 	}
 	if policy.GetNamespace() != "secure-app-vault" {
 		t.Errorf("expected namespace secure-app-vault, got %s", policy.GetNamespace())

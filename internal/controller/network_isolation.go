@@ -68,7 +68,7 @@ const (
 var isolationKinds = []schema.GroupVersionKind{
 	networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
 	{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"},
-	{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicy"},
+	{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicyNamespaced"},
 	{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"},
 }
 

@@ -220,7 +220,7 @@ var _ = Describe("Application isolation", func() {
 
 		l7 := unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "prune-auth", "allow-ingress-from-pay-8080", nil)
 		certificate := unstructuredObject("cert-manager.io/v1", "Certificate", "prune-auth", "auth-tls", nil)
-		tracing := unstructuredObject("cilium.io/v1alpha1", "TracingPolicy", "prune-auth", "auth-runtime-tracing", nil)
+		tracing := unstructuredObject("cilium.io/v1alpha1", "TracingPolicyNamespaced", "prune-auth", "auth-runtime-tracing", nil)
 		byHand := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "allow-ingress-from-tools-8080", Namespace: "prune-auth",
 			Labels: map[string]string{labelApplication: "prune", labelDomain: "auth"}}}
 		Expect(k8sClient.Create(ctx, byHand)).To(Succeed())

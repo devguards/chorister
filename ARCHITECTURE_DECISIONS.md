@@ -382,7 +382,7 @@ The controller uses **two reconciliation strategies** based on whether the targe
 | NetworkPolicy, CiliumNetworkPolicy, CiliumEnvoyConfig | Direct reconciler | K8s API reachable |
 | Gateway API HTTPRoute, ReferenceGrant | Direct reconciler | K8s API reachable |
 | cert-manager Certificate | Direct reconciler | K8s API reachable |
-| Tetragon TracingPolicy | Direct reconciler | K8s API reachable |
+| Tetragon TracingPolicyNamespaced | Direct reconciler | K8s API reachable |
 | RBAC RoleBindings | Direct reconciler | K8s API reachable |
 | **Object storage (S3/GCS/Azure Blob)** | **kro / Crossplane** | **Requires cloud provider APIs — controller should not embed cloud SDKs** |
 
@@ -568,7 +568,7 @@ Hubble captures per-FQDN egress metrics → Mimir stores → controller generate
 
 Domains can opt-in explicitly: `runtimeDetection = "full"`.
 
-Why Tetragon over Falco: same eBPF stack as Cilium, TracingPolicy CRDs (policy-as-code), events flow to same Loki pipeline.
+Why Tetragon over Falco: same eBPF stack as Cilium, TracingPolicyNamespaced CRDs (policy-as-code; the kind without a namespace would be shared by all applications), events flow to same Loki pipeline.
 
 ---
 

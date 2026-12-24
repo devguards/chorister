@@ -30,7 +30,7 @@ import (
 var (
 	httpRouteGVK              = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"}
 	ciliumNetworkPolicyGVK    = schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"}
-	tetragonTracingPolicyGVK  = schema.GroupVersionKind{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicy"}
+	tetragonTracingPolicyGVK  = schema.GroupVersionKind{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicyNamespaced"}
 	certManagerCertificateGVK = schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"}
 	kroRGDGVK                 = schema.GroupVersionKind{Group: "kro.run", Version: "v1alpha1", Kind: "ResourceGraphDefinition"}
 )
@@ -93,76 +93,38 @@ func newUnstructured(gvk schema.GroupVersionKind, namespace, name string) *unstr
 	return obj
 }
 
-// CompileTetragonTracingPolicy generates a Tetragon TracingPolicy for monitoring
-// restricted domains or regulated applications.
+// CompileTetragonTracingPolicy generates the policy that makes Tetragon log what the
+// pods of a restricted domain or a regulated application run and which password files
+// they open. It is the kind that lives in a namespace and covers the pods there. The
+// plain TracingPolicy has no namespace, so applications would overwrite each other's.
 func CompileTetragonTracingPolicy(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec) *unstructured.Unstructured {
-	nsName := fmt.Sprintf("%s-%s", app.Name, domain.Name)
-	policyName := fmt.Sprintf("%s-runtime-tracing", domain.Name)
-
-	policy := &unstructured.Unstructured{}
-	policy.SetGroupVersionKind(tetragonTracingPolicyGVK)
-	policy.SetNamespace(nsName)
-	policy.SetName(policyName)
+	policy := newUnstructured(tetragonTracingPolicyGVK, app.Name+"-"+domain.Name, domain.Name+"-runtime-tracing")
 	policy.SetLabels(map[string]string{
 		"chorister.dev/application": app.Name,
 		"chorister.dev/domain":      domain.Name,
 		"chorister.dev/component":   "runtime-security",
 	})
-
 	policy.Object["spec"] = map[string]any{
 		"kprobes": []any{
 			map[string]any{
 				"call":    "sys_execve",
 				"syscall": true,
-				"args": []any{
-					map[string]any{
-						"index": 0,
-						"type":  "string",
-					},
-				},
-				"selectors": []any{
-					map[string]any{
-						"matchNamespaces": []any{
-							map[string]any{
-								"namespace": nsName,
-								"operator":  "In",
-								"values":    []any{nsName},
-							},
-						},
-					},
-				},
+				"args":    []any{map[string]any{"index": int64(0), "type": "string"}},
 			},
 			map[string]any{
 				"call":    "sys_openat",
 				"syscall": true,
-				"args": []any{
-					map[string]any{
-						"index": 1,
-						"type":  "string",
-					},
-				},
-				"selectors": []any{
-					map[string]any{
-						"matchNamespaces": []any{
-							map[string]any{
-								"namespace": nsName,
-								"operator":  "In",
-								"values":    []any{nsName},
-							},
-						},
-						"matchArgs": []any{
-							map[string]any{
-								"index":    1,
-								"operator": "Prefix",
-								"values":   []any{"/etc/shadow", "/etc/passwd"},
-							},
-						},
-					},
-				},
+				"args":    []any{map[string]any{"index": int64(1), "type": "string"}},
+				"selectors": []any{map[string]any{
+					"matchArgs": []any{map[string]any{
+						"index":    int64(1),
+						"operator": "Prefix",
+						"values":   []any{"/etc/shadow", "/etc/passwd"},
+					}},
+				}},
 			},
 		},
 	}
-
 	return policy
 }
 

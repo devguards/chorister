@@ -655,7 +655,7 @@ var _ = Describe("ChoApplication Controller", func() {
 
 			// Verify TracingPolicy was created
 			tp := &unstructured.Unstructured{}
-			tp.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicy"})
+			tp.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicyNamespaced"})
 			err = k8sClient.Get(ctx, types.NamespacedName{Name: "pci-runtime-tracing", Namespace: "tetragon-app-pci"}, tp)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(tp.GetLabels()["chorister.dev/component"]).To(Equal("runtime-security"))
@@ -693,7 +693,7 @@ var _ = Describe("ChoApplication Controller", func() {
 
 			// TracingPolicy should NOT exist
 			tp := &unstructured.Unstructured{}
-			tp.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicy"})
+			tp.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicyNamespaced"})
 			err = k8sClient.Get(ctx, types.NamespacedName{Name: "web-runtime-tracing", Namespace: "no-tetragon-app-web"}, tp)
 			Expect(errors.IsNotFound(err)).To(BeTrue())
 		})

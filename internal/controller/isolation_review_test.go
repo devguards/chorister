@@ -28,6 +28,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -40,6 +41,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -257,6 +259,32 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(policyNames("downshop-web")).To(ConsistOf("default-deny", "allow-same-namespace"))
 		Expect(links.Status).To(Equal(metav1.ConditionFalse))
 		Expect(links.Message).To(ContainSubstring("being deleted"))
+	})
+
+	It("keeps the tracing policies of two applications apart", func() {
+		get := func(namespace string) error {
+			object := &unstructured.Unstructured{}
+			object.SetAPIVersion("cilium.io/v1alpha1")
+			object.SetKind("TracingPolicyNamespaced")
+			return k8sClient.Get(ctx, keyOf(namespace, "auth-runtime-tracing"), object)
+		}
+		a := newApp("tra", nil, domainSpec{Name: "auth", Sensitivity: "restricted"})
+		b := newApp("trb", nil, domainSpec{Name: "auth", Sensitivity: "restricted"})
+		Expect(reconcileApp(a)).To(Succeed())
+		Expect(reconcileApp(b)).To(Succeed())
+		Expect(get("tra-auth")).To(Succeed())
+		Expect(get("trb-auth")).To(Succeed())
+
+		// By default the API drops fields that Tetragon's definition doesn't have.
+		policy := compiler.CompileTetragonTracingPolicy(a, a.Spec.Domains[0])
+		policy.SetName("strict")
+		Expect(client.WithFieldValidation(k8sClient, metav1.FieldValidationStrict).Create(ctx, policy, client.DryRunAll)).To(Succeed())
+
+		a.Spec.Domains[0].Sensitivity = ""
+		Expect(k8sClient.Update(ctx, a)).To(Succeed())
+		Expect(reconcileApp(a)).To(Succeed())
+		Expect(apierrors.IsNotFound(get("tra-auth"))).To(BeTrue())
+		Expect(get("trb-auth")).To(Succeed())
 	})
 
 	It("finishes the other policies when one can't be written", func() {

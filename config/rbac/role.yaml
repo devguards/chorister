@@ -142,7 +142,7 @@ rules:
   - cilium.io
   resources:
   - ciliumnetworkpolicies
-  - tracingpolicies
+  - tracingpoliciesnamespaced
   verbs:
   - create
   - delete
