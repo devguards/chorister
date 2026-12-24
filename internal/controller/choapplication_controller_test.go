@@ -571,47 +571,6 @@ var _ = Describe("ChoApplication Controller", func() {
 		})
 	})
 
-	Context("Phase 15.1 — Restricted domain L7 policy", func() {
-		It("should create CiliumNetworkPolicy for restricted domains", func() {
-			app := &choristerv1alpha1.ChoApplication{
-				ObjectMeta: metav1.ObjectMeta{Name: "restricted-l7-app", Namespace: "default"},
-				Spec: choristerv1alpha1.ChoApplicationSpec{
-					Owners: []string{"sec@example.com"},
-					Policy: choristerv1alpha1.ApplicationPolicy{
-						Compliance: "regulated",
-						Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 2, AllowedRoles: []string{"sre"}},
-					},
-					Domains: []choristerv1alpha1.DomainSpec{
-						{
-							Name:        "vault",
-							Sensitivity: "restricted",
-							Supplies:    &choristerv1alpha1.SupplySpec{Port: 8200, Services: []string{"http"}},
-						},
-					},
-				},
-			}
-			Expect(k8sClient.Create(ctx, app)).To(Succeed())
-			defer func() {
-				_ = k8sClient.Get(ctx, types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, app)
-				controllerutil.RemoveFinalizer(app, applicationFinalizerName)
-				_ = k8sClient.Update(ctx, app)
-				_ = k8sClient.Delete(ctx, app)
-			}()
-
-			reconciler := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
-			_, _ = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
-			Expect(err).NotTo(HaveOccurred())
-
-			// Verify CiliumNetworkPolicy was created
-			cnp := &unstructured.Unstructured{}
-			cnp.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"})
-			err = k8sClient.Get(ctx, types.NamespacedName{Name: "vault-l7-restricted", Namespace: "restricted-l7-app-vault"}, cnp)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(cnp.GetKind()).To(Equal("CiliumNetworkPolicy"))
-		})
-	})
-
 	Context("Phase 15.2 — Tetragon TracingPolicy", func() {
 		It("should create TracingPolicy for regulated applications with restricted domains", func() {
 			app := &choristerv1alpha1.ChoApplication{
@@ -780,85 +739,6 @@ var _ = Describe("ChoApplication Controller", func() {
 			cert.SetGroupVersionKind(schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"})
 			err = k8sClient.Get(ctx, types.NamespacedName{Name: "api-tls", Namespace: "tls-app-api"}, cert)
 			Expect(err).NotTo(HaveOccurred())
-		})
-	})
-
-	Context("Phase 16.2 — Cilium encryption for cross-domain traffic", func() {
-		It("should create encryption policy for restricted domains with supplies", func() {
-			app := &choristerv1alpha1.ChoApplication{
-				ObjectMeta: metav1.ObjectMeta{Name: "mtls-app", Namespace: "default"},
-				Spec: choristerv1alpha1.ChoApplicationSpec{
-					Owners: []string{"sec@example.com"},
-					Policy: choristerv1alpha1.ApplicationPolicy{
-						Compliance: "regulated",
-						Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 2, AllowedRoles: []string{"sre"}},
-					},
-					Domains: []choristerv1alpha1.DomainSpec{
-						{
-							Name:        "api",
-							Sensitivity: "restricted",
-							Supplies:    &choristerv1alpha1.SupplySpec{Port: 8443, Services: []string{"grpc"}},
-						},
-					},
-				},
-			}
-			Expect(k8sClient.Create(ctx, app)).To(Succeed())
-			defer func() {
-				_ = k8sClient.Get(ctx, types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, app)
-				controllerutil.RemoveFinalizer(app, applicationFinalizerName)
-				_ = k8sClient.Update(ctx, app)
-				_ = k8sClient.Delete(ctx, app)
-			}()
-
-			reconciler := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
-			_, _ = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
-			Expect(err).NotTo(HaveOccurred())
-
-			// Verify encryption CiliumNetworkPolicy was created
-			cnp := &unstructured.Unstructured{}
-			cnp.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"})
-			err = k8sClient.Get(ctx, types.NamespacedName{Name: "api-encryption-policy", Namespace: "mtls-app-api"}, cnp)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(cnp.GetLabels()["chorister.dev/tls-enforced"]).To(Equal("true"))
-		})
-
-		It("should NOT create encryption policy for public domains", func() {
-			app := &choristerv1alpha1.ChoApplication{
-				ObjectMeta: metav1.ObjectMeta{Name: "no-mtls-app", Namespace: "default"},
-				Spec: choristerv1alpha1.ChoApplicationSpec{
-					Owners: []string{"dev@example.com"},
-					Policy: choristerv1alpha1.ApplicationPolicy{
-						Compliance: "essential",
-						Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"dev"}},
-					},
-					Domains: []choristerv1alpha1.DomainSpec{
-						{
-							Name:        "web",
-							Sensitivity: "public",
-							Supplies:    &choristerv1alpha1.SupplySpec{Port: 8080, Services: []string{"http"}},
-						},
-					},
-				},
-			}
-			Expect(k8sClient.Create(ctx, app)).To(Succeed())
-			defer func() {
-				_ = k8sClient.Get(ctx, types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, app)
-				controllerutil.RemoveFinalizer(app, applicationFinalizerName)
-				_ = k8sClient.Update(ctx, app)
-				_ = k8sClient.Delete(ctx, app)
-			}()
-
-			reconciler := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
-			_, _ = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
-			Expect(err).NotTo(HaveOccurred())
-
-			// Encryption policy should NOT exist
-			cnp := &unstructured.Unstructured{}
-			cnp.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"})
-			err = k8sClient.Get(ctx, types.NamespacedName{Name: "web-encryption-policy", Namespace: "no-mtls-app-web"}, cnp)
-			Expect(errors.IsNotFound(err)).To(BeTrue())
 		})
 	})
 

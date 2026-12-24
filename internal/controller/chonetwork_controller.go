@@ -32,8 +32,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
@@ -97,6 +101,14 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if appFound {
 		validationErrors = append(validationErrors, validation.ValidateIngressAllowedIdP(network, app.Spec.Policy)...)
 		validationErrors = append(validationErrors, validation.ValidateEgressAllowedDestinations(network, app.Spec.Policy)...)
+		if errs := validation.ValidateIngressRestricted(network, app); len(errs) > 0 {
+			validationErrors = append(validationErrors, errs...)
+			// It may be open since before the domain was restricted.
+			policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: network.Name + "-ingress", Namespace: network.Namespace}}
+			if err := r.Delete(ctx, policy); client.IgnoreNotFound(err) != nil {
+				return ctrl.Result{}, err
+			}
+		}
 	}
 
 	if len(validationErrors) > 0 {
@@ -262,11 +274,30 @@ func getUnstructuredSpec(obj *unstructured.Unstructured) map[string]any {
 	return nil
 }
 
+// networksOfApplication maps an application to every ChoNetwork that names it: its
+// policy and the sensitivity of its domains decide what a ChoNetwork may open.
+func (r *ChoNetworkReconciler) networksOfApplication(ctx context.Context, app client.Object) []reconcile.Request {
+	list := &choristerv1alpha1.ChoNetworkList{}
+	if err := r.List(ctx, list); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list ChoNetworks for an application")
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range list.Items {
+		if list.Items[i].Spec.Application == app.GetName() {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return requests
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoNetwork{}).
 		Owns(&networkingv1.NetworkPolicy{}).
+		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.networksOfApplication),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("chonetwork").
 		Complete(r)
 }

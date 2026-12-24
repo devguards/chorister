@@ -34,9 +34,12 @@ means:
   target names the consumer in `supplies.consumers`. `LinksReady` says what is
   open or missing. A link with `auth` stays closed; rate limits and circuit
   breakers are not enforced.
-- **Also per domain** → ResourceQuota/LimitRange, Cilium L7
-  policy, Tetragon TracingPolicy, cert-manager Certificates, WireGuard
-  encryption policy.
+- **Restricted domains** → other domains and applications reach the declared
+  services with HTTP only (any method and path); Cilium's proxy refuses the rest.
+  gRPC through the proxy is untested. Internet ingress on the same port is refused.
+- **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicy,
+  cert-manager Certificates. Traffic between domains is not encrypted by chorister:
+  `TrafficEncrypted` is Unknown for apps with confidential or restricted domains.
 - **ChoSandbox** → own namespace, closed except for traffic within it, and the Pod Security level of
   the application's production namespaces ("restricted" when the application is
   unknown). Both are put back on every reconcile (hourly, or when the sandbox

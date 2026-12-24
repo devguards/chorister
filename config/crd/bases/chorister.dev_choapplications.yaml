@@ -102,7 +102,9 @@ spec:
                       type: object
                     sensitivity:
                       default: internal
-                      description: sensitivity is the data sensitivity level.
+                      description: |-
+                        sensitivity is the data sensitivity level. Other domains can only speak HTTP to
+                        a restricted domain, with any method and path. No level encrypts traffic.
                       enum:
                       - public
                       - internal

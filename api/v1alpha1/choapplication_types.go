@@ -205,7 +205,8 @@ type DomainSpec struct {
 	// +optional
 	Owners []string `json:"owners,omitempty"`
 
-	// sensitivity is the data sensitivity level.
+	// sensitivity is the data sensitivity level. Other domains can only speak HTTP to
+	// a restricted domain, with any method and path. No level encrypts traffic.
 	// +kubebuilder:validation:Enum=public;internal;confidential;restricted
 	// +kubebuilder:default=internal
 	// +optional

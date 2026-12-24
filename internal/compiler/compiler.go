@@ -93,65 +93,6 @@ func newUnstructured(gvk schema.GroupVersionKind, namespace, name string) *unstr
 	return obj
 }
 
-// CompileRestrictedDomainL7Policy generates a CiliumNetworkPolicy with L7 HTTP path rules
-// for domains with sensitivity=restricted.
-func CompileRestrictedDomainL7Policy(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec) *unstructured.Unstructured {
-	nsName := fmt.Sprintf("%s-%s", app.Name, domain.Name)
-	policyName := fmt.Sprintf("%s-l7-restricted", domain.Name)
-
-	policy := newUnstructured(ciliumNetworkPolicyGVK, nsName, policyName)
-
-	// Build L7 HTTP rules from supplies + consumes
-	var httpRules []any
-	if domain.Supplies != nil {
-		httpRules = append(httpRules, map[string]any{
-			"method": "GET",
-			"path":   "/.*",
-		})
-	}
-
-	ingressRules := []any{
-		map[string]any{
-			"fromEndpoints": []any{
-				map[string]any{
-					"matchLabels": map[string]any{
-						"chorister.dev/application": app.Name,
-					},
-				},
-			},
-			"toPorts": []any{
-				map[string]any{
-					"ports": []any{
-						map[string]any{"port": fmt.Sprintf("%d", suppliesPort(domain)), "protocol": "TCP"},
-					},
-					"rules": map[string]any{
-						"http": httpRules,
-					},
-				},
-			},
-		},
-	}
-
-	policy.Object["spec"] = map[string]any{
-		"endpointSelector": map[string]any{
-			"matchLabels": map[string]any{
-				"chorister.dev/application": app.Name,
-				"chorister.dev/domain":      domain.Name,
-			},
-		},
-		"ingress": ingressRules,
-	}
-
-	return policy
-}
-
-func suppliesPort(domain choristerv1alpha1.DomainSpec) int {
-	if domain.Supplies != nil {
-		return domain.Supplies.Port
-	}
-	return 8080
-}
-
 // CompileTetragonTracingPolicy generates a Tetragon TracingPolicy for monitoring
 // restricted domains or regulated applications.
 func CompileTetragonTracingPolicy(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec) *unstructured.Unstructured {
@@ -253,62 +194,6 @@ func CompileCertManagerCertificate(app *choristerv1alpha1.ChoApplication, domain
 	}
 
 	return cert
-}
-
-// CompileCiliumEncryptionPolicy generates a CiliumNetworkPolicy that enforces
-// WireGuard encryption for cross-domain traffic on confidential/restricted domains.
-func CompileCiliumEncryptionPolicy(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec) *unstructured.Unstructured {
-	nsName := fmt.Sprintf("%s-%s", app.Name, domain.Name)
-	policyName := fmt.Sprintf("%s-encryption-policy", domain.Name)
-
-	policy := newUnstructured(ciliumNetworkPolicyGVK, nsName, policyName)
-	policy.SetLabels(map[string]string{
-		"chorister.dev/application":  app.Name,
-		"chorister.dev/domain":       domain.Name,
-		"chorister.dev/tls-enforced": "true",
-	})
-	policy.SetAnnotations(map[string]string{
-		"chorister.dev/encryption": "wireguard",
-	})
-
-	policy.Object["spec"] = map[string]any{
-		"endpointSelector": map[string]any{
-			"matchLabels": map[string]any{
-				"chorister.dev/application": app.Name,
-				"chorister.dev/domain":      domain.Name,
-			},
-		},
-		"ingress": []any{
-			map[string]any{
-				"fromEndpoints": []any{
-					map[string]any{
-						"matchLabels": map[string]any{
-							"chorister.dev/application": app.Name,
-						},
-					},
-				},
-				"authentication": map[string]any{
-					"mode": "required",
-				},
-			},
-		},
-		"egress": []any{
-			map[string]any{
-				"toEndpoints": []any{
-					map[string]any{
-						"matchLabels": map[string]any{
-							"chorister.dev/application": app.Name,
-						},
-					},
-				},
-				"authentication": map[string]any{
-					"mode": "required",
-				},
-			},
-		},
-	}
-
-	return policy
 }
 
 func compileEgressRules(spec *choristerv1alpha1.NetworkEgressSpec) []any {

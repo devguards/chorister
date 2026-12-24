@@ -60,6 +60,22 @@ func ValidateLinks(app *choristerv1alpha1.ChoApplication) []string {
 	return errs
 }
 
+// ValidateIngressRestricted refuses internet ingress on the port that a restricted
+// domain supplies. It lets anybody in with any protocol, and policies add up, so it
+// would cancel the rule that only declared consumers may come in, with HTTP.
+func ValidateIngressRestricted(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoApplication) []string {
+	if network.Spec.Ingress == nil || !compiler.IsRestricted(app, network.Spec.Domain) {
+		return nil
+	}
+	for _, domain := range app.Spec.Domains {
+		if domain.Name == network.Spec.Domain && domain.Supplies != nil && domain.Supplies.Port == network.Spec.Ingress.Port {
+			return []string{fmt.Sprintf("ingress on port %d would let everybody in where the restricted domain %q supplies its declared consumers: use another port for ingress",
+				network.Spec.Ingress.Port, domain.Name)}
+		}
+	}
+	return nil
+}
+
 // ValidateCycleDetection checks for circular dependencies in the consumes graph.
 // Returns an error with the cycle path if a cycle is detected.
 func ValidateCycleDetection(app *choristerv1alpha1.ChoApplication) error {

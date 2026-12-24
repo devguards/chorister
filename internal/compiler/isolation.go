@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -27,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/ownership"
@@ -109,17 +111,17 @@ func ResolvePaths(app *choristerv1alpha1.ChoApplication) (paths []Path, problems
 	return paths, problems
 }
 
-// CompileDomainPolicies returns every NetworkPolicy the application puts in the
+// CompileDomainPolicies returns every network policy the application puts in the
 // namespace of one of its domains. A path to a namespace that isn't the
 // application's own (yet) stays closed.
-func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string, owners ownership.Owners) []*networkingv1.NetworkPolicy {
+func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string, owners ownership.Owners) []client.Object {
 	namespaceOf := func(domain string) string { return app.Name + "-" + domain }
 	namespace := namespaceOf(domain)
 	labels := func(kind string) map[string]string {
 		return map[string]string{"chorister.dev/application": app.Name, LabelNetpolType: kind}
 	}
 
-	policies := []*networkingv1.NetworkPolicy{
+	policies := []client.Object{
 		CompileDefaultDeny(namespace, map[string]string{"chorister.dev/application": app.Name}),
 		CompileAllowSameNamespace(namespace, map[string]string{"chorister.dev/application": app.Name}),
 	}
@@ -133,7 +135,7 @@ func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string,
 				labels("consumes-egress"), namespaceOf(path.Supplier), path.Services, path.Port))
 		}
 		if path.Supplier == domain {
-			policies = append(policies, ingressPolicy(namespace, fmt.Sprintf("allow-ingress-from-%s-%d", path.Consumer, path.Port),
+			policies = append(policies, ingressPolicy(IsRestricted(app, domain), namespace, fmt.Sprintf("allow-ingress-from-%s-%d", path.Consumer, path.Port),
 				labels("supplies-ingress"), namespaceOf(path.Consumer), path.Services, path.Port))
 		}
 	}
@@ -188,10 +190,10 @@ func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.L
 // CompileLinkPolicies returns the policies for links in the namespace of one
 // domain: out to the applications it links to, in from those that link to it.
 // others holds the other applications in the same namespace as app.
-func CompileLinkPolicies(app *choristerv1alpha1.ChoApplication, domain string, others map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) []*networkingv1.NetworkPolicy {
+func CompileLinkPolicies(app *choristerv1alpha1.ChoApplication, domain string, others map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) []client.Object {
 	namespace := app.Name + "-" + domain
 	labels := map[string]string{LabelNetpolType: "link"}
-	var policies []*networkingv1.NetworkPolicy
+	var policies []client.Object
 	for _, link := range app.Spec.Links {
 		target := others[link.Target]
 		if !slices.Contains(link.Consumers, domain) || LinkProblem(app, link, domain, target, owners) != "" {
@@ -211,7 +213,7 @@ func CompileLinkPolicies(app *choristerv1alpha1.ChoApplication, domain string, o
 					continue
 				}
 				source := other.Name + "-" + consumer
-				policies = append(policies, ingressPolicy(namespace, fmt.Sprintf("link-ingress-from-%s-%d", source, link.Port),
+				policies = append(policies, ingressPolicy(IsRestricted(app, domain), namespace, fmt.Sprintf("link-ingress-from-%s-%d", source, link.Port),
 					maps.Clone(labels), source, servicesOf(app, domain), link.Port))
 			}
 		}
@@ -253,7 +255,11 @@ func egressPolicy(namespace, name string, labels map[string]string, target strin
 }
 
 // ingressPolicy lets every pod in another namespace reach the named services here.
-func ingressPolicy(namespace, name string, labels map[string]string, source string, services []string, port int) *networkingv1.NetworkPolicy {
+// With httpOnly it lets HTTP requests through and nothing else on that port.
+func ingressPolicy(httpOnly bool, namespace, name string, labels map[string]string, source string, services []string, port int) client.Object {
+	if httpOnly {
+		return httpIngressPolicy(namespace, name, labels, source, services, port)
+	}
 	return networkPolicy(namespace, name, labels, networkingv1.NetworkPolicySpec{
 		PodSelector: *podsOf(services),
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
@@ -261,6 +267,43 @@ func ingressPolicy(namespace, name string, labels map[string]string, source stri
 			From:  []networkingv1.NetworkPolicyPeer{{NamespaceSelector: ExactNamespace(source)}},
 			Ports: tcpPort(port),
 		}},
+	})
+}
+
+// httpIngressPolicy is ingressPolicy for a restricted domain: Cilium reads the
+// traffic and drops what isn't HTTP. It must be the only policy for this caller and
+// port. Policies add up, so a plain one next to it lets everything through again.
+//
+// Every method and path is allowed, because the spec has no field to name them.
+// A rule for GET alone would break the login of an auth service.
+func httpIngressPolicy(namespace, name string, labels map[string]string, source string, services []string, port int) client.Object {
+	values := make([]any, len(services))
+	for i, service := range services {
+		values[i] = service
+	}
+	policy := newUnstructured(ciliumNetworkPolicyGVK, namespace, name)
+	policy.SetLabels(labels)
+	policy.Object["spec"] = map[string]any{
+		"endpointSelector": map[string]any{"matchExpressions": []any{
+			map[string]any{"key": "app", "operator": "In", "values": values},
+		}},
+		"ingress": []any{map[string]any{
+			"fromEndpoints": []any{map[string]any{
+				"matchLabels": map[string]any{"k8s:io.kubernetes.pod.namespace": source},
+			}},
+			"toPorts": []any{map[string]any{
+				"ports": []any{map[string]any{"port": strconv.Itoa(port), "protocol": "TCP"}},
+				"rules": map[string]any{"http": []any{map[string]any{}}}, // One rule without conditions: any request.
+			}},
+		}},
+	}
+	return policy
+}
+
+// IsRestricted tells whether other domains may only speak HTTP to a domain.
+func IsRestricted(app *choristerv1alpha1.ChoApplication, domain string) bool {
+	return slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool {
+		return d.Name == domain && d.Sensitivity == "restricted"
 	})
 }
 

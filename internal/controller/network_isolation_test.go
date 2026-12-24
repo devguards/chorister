@@ -204,6 +204,12 @@ var _ = Describe("Application isolation", func() {
 		return err == nil
 	}
 
+	createNamespace := func(name string, labels, annotations map[string]string) *corev1.Namespace {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels, Annotations: annotations}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		return ns
+	}
+
 	It("removes what a declaration made when the declaration goes", func() {
 		app := newApp("prune",
 			choristerv1alpha1.DomainSpec{Name: "pay", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},
@@ -212,11 +218,10 @@ var _ = Describe("Application isolation", func() {
 		)
 		Expect(reconcileApp(app)).To(Succeed())
 
-		l7 := unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "prune-auth", "auth-l7-restricted", nil)
-		encryption := unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "prune-auth", "auth-encryption-policy", nil)
+		l7 := unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "prune-auth", "allow-ingress-from-pay-8080", nil)
 		certificate := unstructuredObject("cert-manager.io/v1", "Certificate", "prune-auth", "auth-tls", nil)
 		tracing := unstructuredObject("cilium.io/v1alpha1", "TracingPolicy", "prune-auth", "auth-runtime-tracing", nil)
-		for _, object := range []client.Object{l7, encryption, certificate, tracing} {
+		for _, object := range []client.Object{l7, certificate, tracing} {
 			Expect(exists(object)).To(BeTrue(), object.GetName())
 		}
 
@@ -226,12 +231,100 @@ var _ = Describe("Application isolation", func() {
 
 		Expect(policyNames("prune-pay")).To(ConsistOf("default-deny", "allow-same-namespace"))
 		Expect(policyNames("prune-auth")).To(ConsistOf("default-deny", "allow-same-namespace"))
-		for _, object := range []client.Object{l7, encryption, certificate, tracing} {
+		for _, object := range []client.Object{l7, certificate, tracing} {
 			Expect(exists(object)).To(BeFalse(), object.GetName())
 		}
 		gone := &corev1.Namespace{}
 		Expect(k8sClient.Get(ctx, keyOf("", "prune-gone"), gone)).To(Succeed())
 		Expect(gone.DeletionTimestamp).NotTo(BeNil())
+	})
+
+	It("lets other domains speak only HTTP to a restricted domain", func() {
+		consumes := []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}
+		app := newApp("l7",
+			choristerv1alpha1.DomainSpec{Name: "pay", Consumes: consumes},
+			choristerv1alpha1.DomainSpec{Name: "auth", Sensitivity: "restricted", Supplies: &choristerv1alpha1.SupplySpec{
+				Services: []string{"api"}, Port: 8080, Consumers: []choristerv1alpha1.SupplyConsumer{{Application: "l7shop", Domain: "web"}},
+			}},
+		)
+		shop := newApp("l7shop", choristerv1alpha1.DomainSpec{Name: "web"})
+		shop.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "a", Target: "l7", TargetDomain: "auth", Port: 8080, Consumers: []string{"web"}}}
+		Expect(k8sClient.Update(ctx, shop)).To(Succeed())
+		Expect(reconcileApp(shop)).To(Succeed())
+		// Earlier versions made these. The first allowed every port, the second did nothing.
+		createNamespace("l7-auth", map[string]string{labelApplication: "l7", labelDomain: "auth"}, nil)
+		old := []client.Object{
+			unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "l7-auth", "auth-encryption-policy", nil),
+			unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "l7-auth", "auth-l7-restricted", nil),
+			&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "allow-ingress-from-pay-8080", Namespace: "l7-auth",
+				Labels: map[string]string{labelApplication: "l7", compiler.LabelNetpolType: "supplies-ingress"}}},
+		}
+		for _, object := range old {
+			Expect(k8sClient.Create(ctx, object)).To(Succeed())
+		}
+
+		Expect(reconcileApp(app)).To(Succeed())
+		for _, object := range old {
+			Expect(exists(object)).To(BeFalse(), "%T %s", object, object.GetName())
+		}
+		// A plain policy for a caller would cancel the HTTP rule for that caller.
+		Expect(policyNames("l7-auth")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		for name, source := range map[string]string{"allow-ingress-from-pay-8080": "l7-pay", "link-ingress-from-l7shop-web-8080": "l7shop-web"} {
+			policy := unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "l7-auth", name, nil)
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed(), name)
+			Expect(policy.Object["spec"]).To(Equal(map[string]any{
+				"endpointSelector": map[string]any{"matchExpressions": []any{map[string]any{"key": "app", "operator": "In", "values": []any{"api"}}}},
+				"ingress": []any{map[string]any{
+					"fromEndpoints": []any{map[string]any{"matchLabels": map[string]any{"k8s:io.kubernetes.pod.namespace": source}}},
+					"toPorts": []any{map[string]any{
+						"ports": []any{map[string]any{"port": "8080", "protocol": "TCP"}},
+						"rules": map[string]any{"http": []any{map[string]any{}}},
+					}},
+				}},
+			}), name)
+		}
+
+		By("neither making it anew each time nor leaving a removed service open while the log is down")
+		fromPay := unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "l7-auth", "allow-ingress-from-pay-8080", nil)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fromPay), fromPay)).To(Succeed())
+		uid := fromPay.GetUID()
+		app.Spec.Domains[0].Consumes[0].Services = []string{"api", "db"}
+		app.Spec.Domains[1].Supplies.Services = []string{"api", "db"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(reconcileApp(app)).To(Succeed())
+		app.Spec.Domains[0].Consumes[0].Services = []string{"db"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(reconcileWith(audit.NewFailingLogger(errors.New("loki is down")), app)).NotTo(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fromPay), fromPay)).To(Succeed())
+		Expect(serviceSelector(fromPay.Object["spec"])["values"]).To(Equal([]any{"db"}))
+		Expect(fromPay.GetUID()).To(Equal(uid))
+		Expect(reconcileApp(app)).To(Succeed())
+
+		encrypted := meta.FindStatusCondition(app.Status.Conditions, "TrafficEncrypted")
+		Expect(encrypted).NotTo(BeNil())
+		Expect(encrypted.Status).To(Equal(metav1.ConditionUnknown))
+		Expect(meta.FindStatusCondition(shop.Status.Conditions, "TrafficEncrypted")).To(BeNil())
+
+		By("closing internet ingress on the same port, which would cancel the rule")
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "l7-auth"}, Spec: choristerv1alpha1.ChoNetworkSpec{
+			Application: "l7", Domain: "auth",
+			Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}}},
+		}}
+		Expect(k8sClient.Create(ctx, network)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "public-ingress", Namespace: "l7-auth"}})).To(Succeed())
+		r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		Expect(r.networksOfApplication(ctx, app)).To(ConsistOf(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)}))
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(policyNames("l7-auth")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
+		Expect(network.Status.Conditions[0].Message).To(ContainSubstring("use another port for ingress"))
+
+		network.Spec.Ingress.Port = 9090
+		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(policyNames("l7-auth")).To(ConsistOf("default-deny", "allow-same-namespace", "public-ingress"))
 	})
 
 	It("removes what earlier versions made for links and nothing else", func() {
@@ -477,11 +570,6 @@ var _ = Describe("Application isolation", func() {
 		Expect(policyNames("sink-auth")).To(ConsistOf("default-deny", "allow-same-namespace"))
 	})
 
-	createNamespace := func(name string, labels, annotations map[string]string) *corev1.Namespace {
-		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels, Annotations: annotations}}
-		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
-		return ns
-	}
 	inNamespace := func(namespace string, app *choristerv1alpha1.ChoApplication) *choristerv1alpha1.ChoApplication {
 		other := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: namespace}, Spec: *app.Spec.DeepCopy()}
 		return other

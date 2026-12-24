@@ -245,17 +245,10 @@ func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alph
 	}
 
 	restricted := domain.Sensitivity == "restricted"
-	sensitive := restricted || domain.Sensitivity == "confidential"
-	if restricted {
-		objects = append(objects, compiler.CompileRestrictedDomainL7Policy(app, domain))
-	}
-	if sensitive && (domain.Consumes != nil || domain.Supplies != nil) {
-		objects = append(objects, compiler.CompileCiliumEncryptionPolicy(app, domain))
-	}
 	if restricted || app.Spec.Policy.Compliance == "regulated" {
 		objects = append(objects, compiler.CompileTetragonTracingPolicy(app, domain))
 	}
-	if sensitive {
+	if isSensitive(domain) {
 		objects = append(objects, compiler.CompileCertManagerCertificate(app, domain))
 	}
 
@@ -269,6 +262,33 @@ func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alph
 		object.SetLabels(labels)
 	}
 	return objects
+}
+
+func isSensitive(domain choristerv1alpha1.DomainSpec) bool {
+	return domain.Sensitivity == "confidential" || domain.Sensitivity == "restricted"
+}
+
+// setEncryptionCondition says that nobody checks whether traffic is encrypted. That
+// is a setting of Cilium for the whole cluster, and chorister doesn't read it.
+func setEncryptionCondition(app *choristerv1alpha1.ChoApplication) {
+	var names []string
+	for _, domain := range app.Spec.Domains {
+		if isSensitive(domain) {
+			names = append(names, domain.Name)
+		}
+	}
+	if len(names) == 0 {
+		meta.RemoveStatusCondition(&app.Status.Conditions, "TrafficEncrypted")
+		return
+	}
+	setCondition(&app.Status.Conditions, metav1.Condition{
+		Type:   "TrafficEncrypted",
+		Status: metav1.ConditionUnknown,
+		Reason: "NotChecked",
+		Message: fmt.Sprintf("chorister neither encrypts nor checks the traffic of the confidential and restricted domains (%s): "+
+			"turn on transparent encryption in Cilium, or use TLS in the services", strings.Join(names, ", ")),
+		ObservedGeneration: app.Generation,
+	})
 }
 
 // pruneDomain deletes what the application made in the namespace of a domain and

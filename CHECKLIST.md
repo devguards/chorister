@@ -13,8 +13,6 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 
 ## 1. Only declared links are reachable
 
-- [ ] **The policies for confidential and restricted domains don't do what they say.** The L7 policy only
-      selects the domain's own namespace, so callers from other domains are never filtered.
 - [ ] **No test would notice.** Scenario 04 calls `kubectl exec -l`, which doesn't exist, so every "is blocked"
       check passes because the command fails. Its fixtures don't match the CRD. Test every pair of
       namespaces, and require the declared path to be open.

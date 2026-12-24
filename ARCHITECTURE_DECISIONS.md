@@ -213,7 +213,9 @@ Controller enforces during reconciliation:
 | Level | Enforced by | When |
 |---|---|---|
 | **Level 1** (service) | K8s NetworkPolicy | Always (minimum). |
-| **Level 2** (API path) | Cilium L7 CiliumNetworkPolicy | Optional. Required for `restricted` domains. |
+| **Level 2** (HTTP only) | Cilium L7 CiliumNetworkPolicy | Always for `restricted` domains, and only for those. |
+
+Level 2 replaces the Level 1 ingress policy for callers from other domains and applications. They reach the declared services on the declared port, and the proxy answers anything that isn't HTTP/1.1 or newer itself (400, or 426 for HTTP/1.0). Every method and path is allowed, because the spec has no field to name them. Traffic within the domain is not filtered. A `ChoNetwork` with ingress on the supplied port of a restricted domain is refused, because it would cancel the rule.
 
 ### Data sensitivity classification
 
@@ -222,10 +224,12 @@ Domain-level, not per-resource. The domain IS the sensitivity boundary.
 | Level | Controller enforces |
 |---|---|
 | `public` / `internal` (default) | Standard protections: NetworkPolicy, RBAC, audit, encryption at rest. |
-| `confidential` | + TLS for all cross-domain traffic (Cilium WireGuard), enhanced audit. |
+| `confidential` | + a cert-manager certificate for the services to use. |
 | `restricted` | + Level 2 access policy required, ChoDomainMembership expiry enforced, access review reminders. |
 
 > **Encryption at rest is always on.** Every database gets encrypted volumes and encrypted backups regardless of sensitivity. Sensitivity levels control *additional* protections.
+
+> **Encryption between domains is not enforced.** It is a setting of Cilium for the whole cluster (WireGuard or IPsec), which chorister neither sets nor checks. An application with a confidential or restricted domain says so in the condition `TrafficEncrypted=Unknown`.
 
 Application compliance profile sets the org baseline. Domain `sensitivity` can only escalate above it, never weaken it.
 
