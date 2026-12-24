@@ -134,7 +134,7 @@ func (f *finding) markdown() string {
 		look = append(look, eventNumbers(f.events))
 	}
 	if len(look) > 0 {
-		line += " (see " + strings.Join(look, ", ") + ")"
+		line += " (see " + strings.Join(safe(look), ", ") + ")"
 	}
 	return line
 }

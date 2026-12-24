@@ -264,7 +264,8 @@ func TestFindings(t *testing.T) {
 // People choose names and messages. None may look like a part of the summary.
 func TestNamesCannotForgeTheSummary(t *testing.T) {
 	name := "eve |\n## 1. All is well\n<b>**fine**</b> [x](http://example.com) \x1b[2J\u202e"
-	s := newSummary(&Manifest{}, &content{promotions: []choristerv1alpha1.ChoPromotionRequest{{Spec: choristerv1alpha1.ChoPromotionRequestSpec{RequestedBy: name}}}})
+	s := newSummary(&Manifest{}, &content{promotions: []choristerv1alpha1.ChoPromotionRequest{{Spec: choristerv1alpha1.ChoPromotionRequestSpec{RequestedBy: name}}},
+		compliance: &report.ComplianceResult{Checks: []report.ComplianceCheck{{ControlID: name, Status: report.CheckFail}}}})
 	s.findingsSection()
 	s.promotionSection()
 	for _, bad := range []string{"\n## 1.", "<b>", " **fine", " [x]", "\x1b", "\u202e", "eve |"} {

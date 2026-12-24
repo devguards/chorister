@@ -210,6 +210,9 @@ func TestVerifyChain_FindsTampering(t *testing.T) {
 			l[2] = forge("prod", 3, 1, hashOf(l[1]))[0]
 			return l
 		}, "order"},
+		"another event under a number that is there, hash fits": {func(l []lokitest.Line) []lokitest.Line {
+			return append(l, forge("prod", 3, 1, hashOf(l[1]))...)
+		}, "conflict"},
 		"first replaced, claims one before": {func(l []lokitest.Line) []lokitest.Line {
 			l[0] = forge("prod", 1, 1, "x")[0]
 			return l
@@ -239,6 +242,28 @@ func TestVerifyChain_FindsTampering(t *testing.T) {
 				t.Errorf("want problems %q, got %+v", tc.want, r)
 			}
 		})
+	}
+}
+
+// What the cluster remembers of the log was emptied, all or in part. Nobody may take that for
+// a log that has just begun.
+func TestReadHead_Incomplete(t *testing.T) {
+	for name, empty := range map[string]func(*audit.Head){
+		"":       func(*audit.Head) {},
+		"chain":  func(h *audit.Head) { h.Chain = "" },
+		"number": func(h *audit.Head) { h.Seq = 0 },
+		"hash":   func(h *audit.Head) { h.Hash = "" },
+		"began":  func(h *audit.Head) { h.Began = time.Time{} },
+		"all":    func(h *audit.Head) { *h = audit.Head{} },
+	} {
+		cluster := newCluster("prod")
+		logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(lokitest.New(t).URL))
+		mustLog(t, logger, audit.Event{Action: "promote", Result: "success"})
+		editHead(t, cluster, empty)
+		head, err := audit.ReadHead(context.Background(), cluster)
+		if damaged := name != ""; damaged != (err != nil) || damaged && (head != nil || !strings.Contains(err.Error(), "damaged")) {
+			t.Errorf("without %q: got %v, %v", name, head, err)
+		}
 	}
 }
 
