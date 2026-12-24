@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"path/filepath"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -85,6 +86,18 @@ var _ = Describe("Admission policies", Ordered, func() {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}})).To(Succeed())
 			Expect(k8sClient.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "default"}})).To(Succeed())
 		}
+		early := map[string]client.Object{
+			"only chorister changes network policies": policy(production, "early"),
+			"may name only service accounts": &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "early"},
+				RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"}, Subjects: []rbacv1.Subject{{Kind: "User", Name: "a"}}},
+			"only chorister runs pods with the label": pod(production, "early", "api"),
+		}
+		DeferCleanup(func() { // Deleted ones still count for a moment, and would refuse what other tests do.
+			for _, object := range early {
+				Eventually(func() error { return person.Create(ctx, object, client.DryRunAll) }, "20s").Should(Succeed())
+			}
+			time.Sleep(time.Second)
+		})
 		guards, err := admission.Objects("controller-home")
 		Expect(err).NotTo(HaveOccurred())
 		for _, guard := range guards {
@@ -97,12 +110,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 		replicaSets = as("system:serviceaccount:kube-system:replicaset-controller", "system:serviceaccounts:kube-system")
 
 		By("waiting until the API server has seen them")
-		for refused, object := range map[string]client.Object{
-			"only chorister changes network policies": policy(production, "early"),
-			"may name only service accounts": &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "early"},
-				RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"}, Subjects: []rbacv1.Subject{{Kind: "User", Name: "a"}}},
-			"only chorister runs pods with the label": pod(production, "early", "api"),
-		} {
+		for refused, object := range early {
 			Eventually(func() error { return person.Create(ctx, object, client.DryRunAll) }, "20s").Should(beRefused(refused))
 		}
 	})
