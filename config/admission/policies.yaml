@@ -31,6 +31,7 @@ spec:
       apiVersions: ["*"]
       operations: [CREATE, UPDATE, DELETE]
       resources: ["*"] # routes, and ReferenceGrants for routes in other namespaces
+      scope: Namespaced # A selector for namespaces lets through what isn't in one, like a GatewayClass.
   variables:
   - name: chorister
     expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
@@ -165,7 +166,7 @@ spec:
       apiVersions: ["*"]
       operations: [CREATE, UPDATE, DELETE]
       resources: ["*/*"] # the status too: it says whether an archived database may go
-      scope: Namespaced # A selector for namespaces lets through what isn't in one, like the ChoCluster.
+      scope: Namespaced # not the ChoCluster
   variables:
   - name: chorister
     expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'

@@ -30,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -100,7 +101,17 @@ var _ = Describe("Admission policies", Ordered, func() {
 	BeforeAll(func() {
 		crds := filepath.Join("..", "..", "controller", "testdata", "crds")
 		_, err := envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{
-			Paths: []string{filepath.Join(crds, "cilium.io_ciliumnetworkpolicies.yaml"), filepath.Join(crds, "gateway.networking.k8s.io_httproutes.yaml")}})
+			Paths: []string{filepath.Join(crds, "cilium.io_ciliumnetworkpolicies.yaml"), filepath.Join(crds, "gateway.networking.k8s.io_httproutes.yaml")},
+			CRDs: []*apiextensionsv1.CustomResourceDefinition{{
+				ObjectMeta: metav1.ObjectMeta{Name: "gatewayclasses.gateway.networking.k8s.io",
+					Annotations: map[string]string{"api-approved.kubernetes.io": "unapproved, a stub"}},
+				Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+					Group: "gateway.networking.k8s.io", Scope: apiextensionsv1.ClusterScoped,
+					Names: apiextensionsv1.CustomResourceDefinitionNames{Kind: "GatewayClass", Plural: "gatewayclasses"},
+					Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{Name: "v1", Served: true, Storage: true,
+						Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object"}}}},
+				}}},
+		})
 		Expect(err).NotTo(HaveOccurred())
 		for name, labels := range map[string]map[string]string{
 			production: {"chorister.dev/application": "guard"},
@@ -185,6 +196,13 @@ var _ = Describe("Admission policies", Ordered, func() {
 		}
 		Expect(person.Create(ctx, policy(outside, "allow"))).To(Succeed())
 		Expect(person.Create(ctx, ingress(outside, "allow"))).To(Succeed())
+	})
+
+	It("leave alone what isn't in a namespace", func() {
+		class := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "gateway.networking.k8s.io/v1", "kind": "GatewayClass", "metadata": map[string]any{"name": "cilium"}}}
+		Expect(person.Create(ctx, class)).To(Succeed())
+		Expect(person.Delete(ctx, class)).To(Succeed())
 	})
 
 	It("let people in only through a membership", func() {
