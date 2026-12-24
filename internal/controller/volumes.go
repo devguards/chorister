@@ -180,10 +180,10 @@ func volumeSettledEvent(app *choristerv1alpha1.ChoApplication, key string, was, 
 			how = "the component keeps nothing on a volume any more"
 		}
 	}
-	event := settledBy(app, key, how)
-	event.Action = actionVolumeSettled
-	event.Details["claim"], event.Details["component"] = ruleName(key), ruleName(was.Component)
-	return event
+	settled := settledBy(app, key, how)
+	settled.Action = actionVolumeSettled
+	settled.Details["claim"], settled.Details["component"] = ruleName(key), ruleName(was.Component)
+	return settled
 }
 
 // markVolumes says on the volume claims of obj whether its time in the archive is over.
