@@ -55,6 +55,11 @@ const (
 	hoursPerMonth = 730.0
 	// sandboxRequeueInterval is how often sandboxes are re-checked for idle detection.
 	sandboxRequeueInterval = 1 * time.Hour
+
+	// conditionIdleWarning is True while the owner of a sandbox has to do something to
+	// keep it, for at least idleWarningTime.
+	conditionIdleWarning = "IdleWarning"
+	idleWarningTime      = 24 * time.Hour
 )
 
 // ChoSandboxReconciler reconciles a ChoSandbox object
@@ -243,29 +248,60 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{RequeueAfter: sandboxRequeueInterval}, nil
 }
 
-// endIdle deletes a sandbox that nobody has applied anything to for longer than the
-// application allows, and warns a day before. The rights in it end with that, while its
-// namespace stays until the audit log has the reason, see auditSandboxEnd.
+// endIdle deletes a sandbox in which nobody has changed a component for longer than the
+// application allows, and says so in the status for a day before. What it can't know
+// doesn't count as idle. The rights in it end with that, while its namespace stays until
+// the audit log has the reason, see auditSandboxEnd.
 func (r *ChoSandboxReconciler) endIdle(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, app *choristerv1alpha1.ChoApplication) (ended bool, err error) {
-	if sandbox.Status.LastApplyTime == nil || app == nil || app.Spec.Policy.Sandbox == nil || app.Spec.Policy.Sandbox.MaxIdleDays == nil {
+	if sandbox.Status.LastApplyTime == nil || app == nil || app.Spec.Policy.Sandbox == nil || app.Spec.Policy.Sandbox.MaxIdleDays == nil ||
+		*app.Spec.Policy.Sandbox.MaxIdleDays <= 0 {
+		meta.RemoveStatusCondition(&sandbox.Status.Conditions, conditionIdleWarning)
 		return false, nil
 	}
-	maxIdleDays := *app.Spec.Policy.Sandbox.MaxIdleDays
-	idle := time.Since(sandbox.Status.LastApplyTime.Time)
-	threshold := time.Duration(maxIdleDays) * 24 * time.Hour
-	switch {
-	case maxIdleDays <= 0 || idle < threshold-24*time.Hour:
-		return false, nil
-	case idle < threshold:
+	since, unknown, err := r.seesActivitySince(ctx, sandbox)
+	if err != nil {
+		return false, err
+	}
+	if unknown != "" {
 		setCondition(&sandbox.Status.Conditions, metav1.Condition{
-			Type:               "IdleWarning",
-			Status:             metav1.ConditionTrue,
-			Reason:             "ApproachingIdleThreshold",
-			Message:            fmt.Sprintf("Sandbox idle for %s, will be auto-destroyed after %d days", idle.Truncate(time.Hour).String(), maxIdleDays),
+			Type:               conditionIdleWarning,
+			Status:             metav1.ConditionUnknown,
+			Reason:             "ActivityNotSeen",
+			Message:            "chorister doesn't remove this sandbox now, however long nobody uses it, because it can't know that: " + unknown,
 			ObservedGeneration: sandbox.Generation,
 		})
 		return false, nil
 	}
+	if sandbox.Status.LastApplyTime.After(since) {
+		since = sandbox.Status.LastApplyTime.Time
+	}
+	maxIdleDays := *app.Spec.Policy.Sandbox.MaxIdleDays
+	end := since.Add(time.Duration(maxIdleDays) * 24 * time.Hour)
+	if time.Until(end) > idleWarningTime {
+		meta.RemoveStatusCondition(&sandbox.Status.Conditions, conditionIdleWarning)
+		return false, nil
+	}
+	// The owner always has a day to see this, also if the application allows fewer days
+	// since a moment ago or no controller was there to say it in time.
+	warned := time.Now()
+	if warning := meta.FindStatusCondition(sandbox.Status.Conditions, conditionIdleWarning); warning != nil && warning.Status == metav1.ConditionTrue {
+		warned = warning.LastTransitionTime.Time
+	}
+	if soonest := warned.Add(idleWarningTime); end.Before(soonest) {
+		end = soonest
+	}
+	if time.Now().Before(end) {
+		setCondition(&sandbox.Status.Conditions, metav1.Condition{
+			Type:   conditionIdleWarning,
+			Status: metav1.ConditionTrue,
+			Reason: "ApproachingIdleThreshold",
+			Message: fmt.Sprintf("chorister removes this sandbox with everything in it after %s, because nobody has changed a component in it since %s "+
+				"and the application allows %d days. Any change of a component in it prevents that", end.UTC().Format(time.RFC3339), since.UTC().Format(time.RFC3339), maxIdleDays),
+			ObservedGeneration: sandbox.Generation,
+		})
+		return false, nil
+	}
+	idle := time.Since(since)
 	logf.FromContext(ctx).Info("Auto-destroying idle sandbox", "name", sandbox.Name, "idle", idle.String())
 	sandbox.Status.Phase = "Destroying"
 	setCondition(&sandbox.Status.Conditions, metav1.Condition{
@@ -279,6 +315,28 @@ func (r *ChoSandboxReconciler) endIdle(ctx context.Context, sandbox *choristerv1
 		return true, err
 	}
 	return true, client.IgnoreNotFound(r.Delete(ctx, sandbox))
+}
+
+// seesActivitySince returns since when nobody can have used the sandbox without chorister
+// noting it in lastApplyTime, or why it can't know that.
+func (r *ChoSandboxReconciler) seesActivitySince(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox) (since time.Time, unknown string, err error) {
+	if target, _ := r.resolveTargetClient(ctx); target != r.Client || sandbox.Status.Cluster != "" {
+		return since, "it is on another cluster, which doesn't tell chorister who changes something", nil
+	}
+	clusters := &choristerv1alpha1.ChoClusterList{}
+	if err := r.List(ctx, clusters); err != nil {
+		return since, "", err
+	}
+	for i := range clusters.Items {
+		if meta.IsStatusConditionTrue(clusters.Items[i].Status.Conditions, conditionWebhooks) {
+			since = webhooksRightSince(&clusters.Items[i])
+			break
+		}
+	}
+	if since.IsZero() {
+		return since, "no ChoCluster says that the webhooks are installed (condition " + conditionWebhooks + "), and they are what notes who changes something", nil
+	}
+	return since, "", nil
 }
 
 // reportRefusal says in the status that the namespace belongs to somebody else.

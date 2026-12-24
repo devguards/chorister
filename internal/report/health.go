@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/meta"
+
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/query"
@@ -241,10 +243,10 @@ func RequirementsReport(requirements []choristerv1alpha1.RequirementStatus) Tabl
 }
 
 // SandboxListReport produces a table for the sandbox list command.
-// Columns: NAME, OWNER, DOMAIN, AGE, LAST-APPLY, COST/MO, IDLE
+// Columns: NAME, OWNER, DOMAIN, AGE, LAST-USED, COST/MO, IDLE
 func SandboxListReport(sandboxes []query.SandboxInfo) TableData {
 	td := TableData{
-		Headers: []string{"NAME", "OWNER", "DOMAIN", "AGE", "LAST-APPLY", "COST/MO", "IDLE"},
+		Headers: []string{"NAME", "OWNER", "DOMAIN", "AGE", "LAST-USED", "COST/MO", "IDLE"},
 		Rows:    make([][]string, 0, len(sandboxes)),
 	}
 	for _, sb := range sandboxes {
@@ -281,10 +283,13 @@ func SandboxDetailReport(detail *query.SandboxDetail) StatusSummary {
 	}
 
 	if detail.LastApplyTime != nil {
-		details["Last Apply"] = FormatAge(detail.LastApplyTime.Time) + " ago"
+		details["Last Used"] = FormatAge(detail.LastApplyTime.Time) + " ago"
 	}
 	if detail.IdleWarning {
-		details["Idle Warning"] = "⚠ sandbox has not been applied to in >7 days"
+		details["Idle Warning"] = "⚠ removed soon"
+		if warning := meta.FindStatusCondition(detail.Conditions, "IdleWarning"); warning != nil {
+			details["Idle Warning"] = "⚠ " + warning.Message
+		}
 	}
 
 	if detail.Resources != nil {

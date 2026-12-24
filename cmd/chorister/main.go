@@ -470,24 +470,6 @@ func newApplyCmd() *cobra.Command {
 				updated += u2
 			}
 
-			// Record activity on the sandbox so idle-based auto-destroy
-			// measures real inactivity, not time since creation. Best-effort:
-			// a failed stamp must not fail the apply.
-			sbList := &choristerv1alpha1.ChoSandboxList{}
-			if listErr := c.List(cmd.Context(), sbList, client.InNamespace(controlPlaneNamespace)); listErr == nil {
-				for i := range sbList.Items {
-					sb := &sbList.Items[i]
-					if sb.Spec.Application == appName && sb.Spec.Domain == domain && sb.Spec.Name == sandbox {
-						now := metav1.Now()
-						sb.Status.LastApplyTime = &now
-						if updErr := c.Status().Update(cmd.Context(), sb); updErr != nil {
-							fmt.Fprintf(cmd.ErrOrStderr(), "warning: failed to record sandbox activity time: %v\n", updErr)
-						}
-						break
-					}
-				}
-			}
-
 			fmt.Fprintf(cmd.OutOrStdout(), "Applied %d resources to sandbox %s (created: %d, updated: %d)\n",
 				res.Total(), ns, created, updated)
 			return nil
@@ -707,7 +689,9 @@ func newSandboxListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List sandboxes",
-		Long:  `Lists all sandboxes with owner, domain, age, last-apply time, estimated cost, and idle warning. Filter by domain or application.`,
+		Long: `Lists all sandboxes with owner, domain, age, when somebody last changed something in them,
+estimated cost, and whether they are removed soon because nobody uses them.
+Filter by domain or application. Members see their own.`,
 		Example: `  chorister sandbox list
   chorister sandbox list --domain payments
   chorister sandbox list --app myproduct --output json`,
@@ -3110,7 +3094,8 @@ func newSandboxStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show detailed sandbox status",
-		Long:  `Shows owner, age, estimated cost, last-apply time, idle warning, resource breakdown, and conditions for a specific sandbox.`,
+		Long: `Shows owner, age, estimated cost, when somebody last changed something in it,
+when it is removed if nobody uses it, resource breakdown, and conditions for a specific sandbox.`,
 		Example: `  chorister sandbox status --domain payments --name alice
   chorister sandbox status --domain payments --name alice --app myproduct --output json`,
 		RunE: func(cmd *cobra.Command, args []string) error {

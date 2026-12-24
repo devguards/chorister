@@ -1089,7 +1089,8 @@ var _ = Describe("Audit events", func() {
 				sb.Spec.Owner = "bob"
 				Expect(k8sClient.Update(ctx, sb)).To(Succeed())
 				refused(r, sb)
-				sb.Status.LastApplyTime = &metav1.Time{Time: time.Now().Add(-48 * time.Hour)}
+				webhooksSeen(48 * time.Hour)
+				longIdle(sb)
 				Expect(k8sClient.Status().Update(ctx, sb)).To(Succeed())
 				log.broken = true
 				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(sb)})

@@ -26,6 +26,8 @@ import (
 	. "github.com/onsi/gomega"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -182,15 +184,63 @@ var _ = Describe("The notes about who changed an object", func() {
 			}
 		}
 
-		By("saying when a sandbox was used, as chorister apply does")
+		By("saying when a sandbox was used")
 		Expect(alice.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox)).To(Succeed())
-		sandbox.Status.Phase = "Active"
-		Expect(controller.Status().Update(ctx, sandbox)).To(Succeed())
-		now := metav1.Now()
-		sandbox.Status.LastApplyTime = &now
-		Expect(alice.Status().Update(ctx, sandbox)).To(Succeed())
-		sandbox.Status.Phase = "Failed"
+		sandbox.Status.LastApplyTime = &metav1.Time{Time: time.Now()}
 		Expect(alice.Status().Update(ctx, sandbox)).To(MatchError(ContainSubstring("belongs to the controller")))
+	})
+
+	It("should note when somebody works in a sandbox, whatever they do there", func() {
+		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{GenerateName: "used-", Namespace: "default"}}
+		sandbox.Spec = choristerv1alpha1.ChoSandboxSpec{Application: "used", Domain: "d", Name: "s", Owner: "alice"}
+		other := sandbox.DeepCopy()
+		other.Spec.Name = "other"
+		long := metav1.NewTime(time.Now().Add(-48 * time.Hour).Truncate(time.Second))
+		idle := func(sb *choristerv1alpha1.ChoSandbox) {
+			Expect(controller.Get(ctx, client.ObjectKeyFromObject(sb), sb)).To(Succeed())
+			sb.Status.LastApplyTime = &long
+			Expect(controller.Status().Update(ctx, sb)).To(Succeed())
+			// The webhook reads from a cache, which hears of this a moment later.
+			time.Sleep(200 * time.Millisecond)
+		}
+		for _, sb := range []*choristerv1alpha1.ChoSandbox{sandbox, other} {
+			Expect(controller.Create(ctx, sb)).To(Succeed())
+			DeferCleanup(func() { Expect(controller.Delete(ctx, sb)).To(Succeed()) })
+			idle(sb)
+		}
+		last := func(sb *choristerv1alpha1.ChoSandbox) time.Duration {
+			ExpectWithOffset(1, controller.Get(ctx, client.ObjectKeyFromObject(sb), sb)).To(Succeed())
+			return time.Since(sb.Status.LastApplyTime.Time)
+		}
+		home := metav1.ObjectMeta{Name: "x", Namespace: "used-d-sandbox-s"}
+		Expect(controller.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: home.Namespace}})).To(Succeed())
+		size := resource.MustParse("1Gi")
+		for _, obj := range []client.Object{
+			&choristerv1alpha1.ChoCompute{ObjectMeta: home, Spec: choristerv1alpha1.ChoComputeSpec{Application: "used", Domain: "d", Image: "x:1"}},
+			&choristerv1alpha1.ChoDatabase{ObjectMeta: home, Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "used", Domain: "d", Engine: "postgres", Size: "small"}},
+			&choristerv1alpha1.ChoQueue{ObjectMeta: home, Spec: choristerv1alpha1.ChoQueueSpec{Application: "used", Domain: "d", Type: "nats", Size: "small"}},
+			&choristerv1alpha1.ChoCache{ObjectMeta: home, Spec: choristerv1alpha1.ChoCacheSpec{Application: "used", Domain: "d", Size: "small"}},
+			&choristerv1alpha1.ChoStorage{ObjectMeta: home, Spec: choristerv1alpha1.ChoStorageSpec{Application: "used", Domain: "d", Variant: "block", Size: &size}},
+			&choristerv1alpha1.ChoNetwork{ObjectMeta: home, Spec: choristerv1alpha1.ChoNetworkSpec{Application: "used", Domain: "d"}},
+		} {
+			Expect(alice.Create(ctx, obj.DeepCopyObject().(client.Object), client.DryRunAll)).To(Succeed())
+			Expect(last(sandbox)).To(BeNumerically(">", 47*time.Hour), "%T: a dry run isn't use", obj)
+			Expect(alice.Create(ctx, obj)).To(Succeed())
+			Expect(last(sandbox)).To(BeNumerically("<", time.Minute), "%T created", obj)
+			label := func(value string) client.Patch {
+				return client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"labels":{"a":"`+value+`"}}}`))
+			}
+			idle(sandbox)
+			Expect(controller.Patch(ctx, obj, label("b"))).To(Succeed())
+			Expect(last(sandbox)).To(BeNumerically(">", 47*time.Hour), "%T: what chorister does isn't use", obj)
+			Expect(alice.Patch(ctx, obj, label("c"))).To(Succeed())
+			Expect(last(sandbox)).To(BeNumerically("<", time.Minute), "%T edited", obj)
+			idle(sandbox)
+			Expect(alice.Delete(ctx, obj)).To(Succeed())
+			Expect(last(sandbox)).To(BeNumerically("<", time.Minute), "%T deleted", obj)
+			idle(sandbox)
+		}
+		Expect(last(other)).To(BeNumerically(">", 47*time.Hour), "nobody touched this one")
 	})
 
 	It("should refuse the change of one more person when no event could be written for a hundred", func() {

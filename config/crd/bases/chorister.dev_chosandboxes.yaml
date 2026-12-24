@@ -219,8 +219,9 @@ spec:
                   sandbox resources.
                 type: string
               lastApplyTime:
-                description: lastApplyTime is when the last `chorister apply` was
-                  run.
+                description: |-
+                  lastApplyTime is when somebody last made, changed or deleted a component in the
+                  sandbox, with whatever tool. chorister's webhook writes it, to the minute.
                 format: date-time
                 type: string
               namespace:

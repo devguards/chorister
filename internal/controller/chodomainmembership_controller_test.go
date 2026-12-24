@@ -654,6 +654,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(membership), membership)).To(Succeed())
 			}
 			const promotions, role = "default alice@example.com membership-ends-alice-promotions", "Role membership-ends-alice-promotions"
+			const reads = "may [get] sandbox [ends-alice-sb]"
 			// access lists "namespace identity role" of every binding of the membership,
 			// and its Role.
 			access := func() []string {
@@ -667,6 +668,11 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				Expect(k8sClient.List(ctx, roles, client.MatchingLabels{labelMembership: "ends-alice"})).To(Succeed())
 				for _, role := range roles.Items {
 					got = append(got, "Role "+role.Name)
+					for _, rule := range role.Rules {
+						if slices.Contains(rule.Resources, "chosandboxes") {
+							got = append(got, fmt.Sprint("may ", rule.Verbs, " sandbox ", rule.ResourceNames))
+						}
+					}
 				}
 				return got
 			}
@@ -695,7 +701,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				Expect(k8sClient.Create(ctx, membership)).To(Succeed())
 				Expect(run()).To(Succeed())
 				refetch()
-				Expect(access()).To(ConsistOf(prod+" alice@example.com view", sbNs+" alice@example.com edit", promotions, role))
+				Expect(access()).To(ConsistOf(prod+" alice@example.com view", sbNs+" alice@example.com edit", promotions, role, reads))
 			})
 			AfterEach(func() {
 				_ = k8sClient.Delete(ctx, membership)
@@ -843,7 +849,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				Expect(access()).To(ConsistOf(viewer), "what was there stays")
 				putOnRecord(app)
 				Expect(run()).To(Succeed())
-				Expect(access()).To(ConsistOf(append(viewer, promotions, role)))
+				Expect(access()).To(ConsistOf(append(viewer, promotions, role, reads)))
 
 				By("a domain that is no longer restricted")
 				sensitivity := func(value string) func() { return func() { app.Spec.Domains[0].Sensitivity = value } }
@@ -854,7 +860,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				Expect(membership.Status.Audited.Facts).To(ContainElement("state=Invalid"), "not on record as granted before the reason is")
 				putOnRecord(app)
 				Expect(run()).To(Succeed())
-				Expect(access()).To(HaveLen(4))
+				Expect(access()).To(HaveLen(5))
 			})
 
 			It("lets a new owner into a sandbox once the log has who that is", func() {
@@ -871,7 +877,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				Expect(getsOnRecord.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: sandbox})).To(BeTrue(), "this wakes the membership")
 				Expect(getsOnRecord.Update(event.UpdateEvent{ObjectOld: sandbox, ObjectNew: sandbox})).To(BeFalse())
 				Expect(run()).To(Succeed())
-				Expect(access()).To(ConsistOf(append(others, sbNs+" alice@example.com edit")))
+				Expect(access()).To(ConsistOf(append(others, sbNs+" alice@example.com edit", reads)))
 			})
 		})
 	})

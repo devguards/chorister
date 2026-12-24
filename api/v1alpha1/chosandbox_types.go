@@ -63,7 +63,8 @@ type ChoSandboxStatus struct {
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
 
-	// lastApplyTime is when the last `chorister apply` was run.
+	// lastApplyTime is when somebody last made, changed or deleted a component in the
+	// sandbox, with whatever tool. chorister's webhook writes it, to the minute.
 	// +optional
 	LastApplyTime *metav1.Time `json:"lastApplyTime,omitempty"`
 

@@ -55,7 +55,7 @@ const (
 )
 
 // SetupEditsWebhookWithManager registers the webhooks that note who changes or
-// deletes an object the audit log tells about. They work on the JSON the API
+// deletes an object the audit log tells about, and when somebody works in a sandbox. They work on the JSON the API
 // server sends and not on our types, as a defaulter would: that writes the whole
 // object back, and with it a spec that nobody edited.
 func SetupEditsWebhookWithManager(mgr ctrl.Manager) error {
@@ -67,6 +67,7 @@ func SetupEditsWebhookWithManager(mgr ctrl.Manager) error {
 	server.Register(mutateEditsPath, &webhook.Admission{Handler: &editRecorder{controllerUser: self}})
 	server.Register(validateDeletionPath, &webhook.Admission{Handler: &deletionRecorder{
 		controllerUser: self, reader: mgr.GetAPIReader(), writer: mgr.GetClient()}})
+	server.Register(validateActivityPath, &webhook.Admission{Handler: &activityRecorder{controllerUser: self, client: mgr.GetClient()}})
 	return nil
 }
 
@@ -126,10 +127,6 @@ func (r *editRecorder) Handle(_ context.Context, req admission.Request) admissio
 	if report := req.Kind.Kind == "ChoVulnerabilityReport"; report || req.SubResource == "status" {
 		// chorister compares the cluster with what it says there: which changes the log has,
 		// which network policies it wrote, what was scanned. Whoever changes it can hide some.
-		if req.Kind.Kind == "ChoSandbox" {
-			delete(before.status, "lastApplyTime") // "chorister apply" writes it.
-			delete(after.status, "lastApplyTime")
-		}
 		if !own && (!equality.Semantic.DeepEqual(before.status, after.status) ||
 			report && !equality.Semantic.DeepEqual(before.content, after.content)) {
 			return admission.Denied(fmt.Sprintf("what chorister notes in the status of a %s belongs to the controller", req.Kind.Kind))

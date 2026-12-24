@@ -18,10 +18,14 @@ package query
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -37,7 +41,7 @@ type SandboxInfo struct {
 	Age                  time.Time
 	LastApplyTime        *metav1.Time
 	EstimatedMonthlyCost string
-	IdleWarning          bool
+	IdleWarning          bool // it is removed soon if nobody uses it
 }
 
 // SandboxDetail extends SandboxInfo with full resource details.
@@ -47,10 +51,32 @@ type SandboxDetail struct {
 	Conditions []metav1.Condition
 }
 
+// listSandboxes lists the sandboxes. A member may only read their own ones, by name.
+func (q *Querier) listSandboxes(ctx context.Context, list *choristerv1alpha1.ChoSandboxList) error {
+	err := q.list(ctx, list)
+	if !apierrors.IsForbidden(err) {
+		return err
+	}
+	names, reviewErr := approval.OwnNames(ctx, q.client, ControlPlaneNamespace, "chosandboxes")
+	if reviewErr != nil || len(names) == 0 {
+		return errors.Join(err, reviewErr)
+	}
+	for _, name := range names {
+		var sandbox choristerv1alpha1.ChoSandbox
+		if err := q.get(ctx, client.ObjectKey{Namespace: ControlPlaneNamespace, Name: name}, &sandbox); apierrors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		list.Items = append(list.Items, sandbox)
+	}
+	return nil
+}
+
 // ListSandboxesByDomain returns sandboxes for a given app + domain.
 func (q *Querier) ListSandboxesByDomain(ctx context.Context, appName, domainName string) ([]SandboxInfo, error) {
 	var list choristerv1alpha1.ChoSandboxList
-	if err := q.list(ctx, &list); err != nil {
+	if err := q.listSandboxes(ctx, &list); err != nil {
 		return nil, wrapError("ChoSandbox", "", "", err)
 	}
 
@@ -67,8 +93,7 @@ func (q *Querier) ListSandboxesByDomain(ctx context.Context, appName, domainName
 // ListAllSandboxes returns all sandboxes, optionally filtered by app.
 func (q *Querier) ListAllSandboxes(ctx context.Context, appFilter string) ([]SandboxInfo, error) {
 	var list choristerv1alpha1.ChoSandboxList
-	opts := []client.ListOption{}
-	if err := q.list(ctx, &list, opts...); err != nil {
+	if err := q.listSandboxes(ctx, &list); err != nil {
 		return nil, wrapError("ChoSandbox", "", "", err)
 	}
 
@@ -85,7 +110,7 @@ func (q *Querier) ListAllSandboxes(ctx context.Context, appFilter string) ([]San
 // GetSandbox returns detailed sandbox info including resources.
 func (q *Querier) GetSandbox(ctx context.Context, appName, domainName, sandboxName string) (*SandboxDetail, error) {
 	var list choristerv1alpha1.ChoSandboxList
-	if err := q.list(ctx, &list); err != nil {
+	if err := q.listSandboxes(ctx, &list); err != nil {
 		return nil, wrapError("ChoSandbox", sandboxName, "", err)
 	}
 
@@ -125,17 +150,11 @@ func sandboxInfoFromCR(sb *choristerv1alpha1.ChoSandbox) SandboxInfo {
 		Age:                  sb.CreationTimestamp.Time,
 		LastApplyTime:        sb.Status.LastApplyTime,
 		EstimatedMonthlyCost: sb.Status.EstimatedMonthlyCost,
+		IdleWarning:          meta.IsStatusConditionTrue(sb.Status.Conditions, "IdleWarning"),
 	}
 
 	if info.Phase == "" {
 		info.Phase = "Pending"
-	}
-
-	// Mark as idle if no apply in 7 days
-	if sb.Status.LastApplyTime != nil {
-		if time.Since(sb.Status.LastApplyTime.Time) > 7*24*time.Hour {
-			info.IdleWarning = true
-		}
 	}
 
 	return info

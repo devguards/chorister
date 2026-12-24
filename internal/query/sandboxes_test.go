@@ -19,11 +19,15 @@ package query
 import (
 	"context"
 	"testing"
-	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func TestListSandboxesByDomain(t *testing.T) {
@@ -58,11 +62,10 @@ func TestListSandboxesByDomain(t *testing.T) {
 
 func TestListSandboxesByDomain_IdleWarning(t *testing.T) {
 	s := newScheme()
-	oldTime := metav1.NewTime(time.Now().Add(-10 * 24 * time.Hour))
 	sb := &choristerv1alpha1.ChoSandbox{
 		ObjectMeta: metav1.ObjectMeta{Name: "myproduct-payments-stale", Namespace: "default", CreationTimestamp: metav1.Now()},
 		Spec:       choristerv1alpha1.ChoSandboxSpec{Application: "myproduct", Domain: "payments", Name: "stale", Owner: "dev@co.com"},
-		Status:     choristerv1alpha1.ChoSandboxStatus{Phase: "Active", LastApplyTime: &oldTime},
+		Status:     choristerv1alpha1.ChoSandboxStatus{Phase: "Active", Conditions: []metav1.Condition{{Type: "IdleWarning", Status: metav1.ConditionTrue}}},
 	}
 
 	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(sb).Build()
@@ -121,5 +124,34 @@ func TestGetSandbox_NotFound(t *testing.T) {
 	_, err := q.GetSandbox(context.Background(), "myproduct", "payments", "nonexistent")
 	if err == nil {
 		t.Fatal("Expected error for nonexistent sandbox")
+	}
+}
+
+// A member may read their own sandboxes one by one, and list none.
+func TestSandboxesOfAMember(t *testing.T) {
+	named := func(name string) *choristerv1alpha1.ChoSandbox {
+		return &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ControlPlaneNamespace},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: "a", Domain: "d", Name: name}}
+	}
+	may := []string{"mine", "gone"}
+	c := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(named("mine"), named("theirs")).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return apierrors.NewForbidden(schema.GroupResource{Resource: "chosandboxes"}, "", nil)
+		},
+		Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+			obj.(*authorizationv1.SelfSubjectRulesReview).Status.ResourceRules = []authorizationv1.ResourceRule{
+				{Verbs: []string{"get"}, Resources: []string{"chodomainmemberships"}, ResourceNames: []string{"theirs"}},
+				{Verbs: []string{"get"}, Resources: []string{"chosandboxes"}, ResourceNames: may},
+			}
+			return nil
+		},
+	}).Build()
+	got, err := NewQuerier(c).ListAllSandboxes(context.Background(), "")
+	if err != nil || len(got) != 1 || got[0].Name != "mine" {
+		t.Errorf("got %v, %v", got, err)
+	}
+	may = nil
+	if _, err := NewQuerier(c).ListAllSandboxes(context.Background(), ""); !apierrors.IsForbidden(err) {
+		t.Errorf("no sandbox to read isn't the same as none: %v", err)
 	}
 }

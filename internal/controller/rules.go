@@ -396,6 +396,24 @@ func (f *rulesFound) lastRight(cluster *choristerv1alpha1.ChoCluster) string {
 	return last
 }
 
+// webhooksRightSince returns when chorister last put on record that the configurations of
+// the webhooks changed or were made, or zero if it never did. What people did before that
+// may have gone past the webhooks.
+func webhooksRightSince(cluster *choristerv1alpha1.ChoCluster) time.Time {
+	var since time.Time
+	for _, fact := range auditedFacts(cluster.Status.Audited) {
+		name, record, ok := readRuleFact(fact)
+		kind, _, _ := strings.Cut(name, " ")
+		if !ok || !slices.Contains(webhookRules.kinds, kind) {
+			continue
+		}
+		if at, err := time.Parse(time.RFC3339, record.at); err == nil && at.After(since) {
+			since = at
+		}
+	}
+	return since
+}
+
 // rulesUnknown tells whether it is worth to look at the rules again soon.
 func rulesUnknown(cluster *choristerv1alpha1.ChoCluster) bool {
 	return meta.IsStatusConditionPresentAndEqual(cluster.Status.Conditions, conditionAdmissionRules, metav1.ConditionUnknown) ||

@@ -69,6 +69,32 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
+      path: /validate-chorister-dev-v1alpha1-activity
+  failurePolicy: Fail
+  name: vactivity-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - chorister.dev
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - chocomputes
+    - chodatabases
+    - choqueues
+    - chocaches
+    - chostorages
+    - chonetworks
+  sideEffects: NoneOnDryRun
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
       path: /validate-chorister-dev-v1alpha1-choapplication
   failurePolicy: Fail
   name: vchoapplication-v1alpha1.kb.io

@@ -327,6 +327,7 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 
 	var desired []*rbacv1.RoleBinding
 	unrecorded := map[string]bool{} // namespaces of sandboxes
+	var own []string                // sandboxes on record
 	for _, sb := range sandboxList.Items {
 		if sb.Spec.Application == membership.Spec.Application && sb.Spec.Domain == membership.Spec.Domain {
 			// Only grant access to the sandbox owned by this member (Gap 21)
@@ -340,6 +341,9 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 				return none, err
 			}
 			unrecorded[sbNs] = !onRecord(&sb)
+			if onRecord(&sb) {
+				own = append(own, sb.Name)
+			}
 			desired = append(desired, membershipRoleBinding(membership, rbName, sbNs, clusterRole))
 		}
 	}
@@ -348,7 +352,7 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 	prodRbName := fmt.Sprintf("membership-%s-prod", membership.Name)
 	desired = append(desired, membershipRoleBinding(membership, prodRbName, domainNs, "view"))
 
-	promotions := promotionRole(membership, app.Spec.Policy.Promotion.AllowedRoles)
+	promotions := promotionRole(membership, app.Spec.Policy.Promotion.AllowedRoles, own)
 	if promotions != nil {
 		rb := membershipRoleBinding(membership, promotions.Name, promotions.Namespace, promotions.Name)
 		rb.RoleRef.Kind = "Role"
@@ -415,8 +419,9 @@ type membershipBindings struct {
 // is none. Everybody but a viewer may ask for one and withdraw it, and those whose role
 // the application counts may approve or reject. All of that is writing the status. Who may
 // write what there, and to which request, is up to the webhook: a Role can't tell one
-// request from another.
-func promotionRole(membership *choristerv1alpha1.ChoDomainMembership, approverRoles []string) *rbacv1.Role {
+// request from another. A member can also read their own sandboxes there, whose status says
+// when an idle one goes.
+func promotionRole(membership *choristerv1alpha1.ChoDomainMembership, approverRoles, sandboxes []string) *rbacv1.Role {
 	requests := rbacv1.PolicyRule{APIGroups: []string{choristerv1alpha1.GroupVersion.Group},
 		Resources: []string{"chopromotionrequests"}, Verbs: []string{"get", "list"}}
 	asks := membership.Spec.Role != roleViewer
@@ -430,6 +435,10 @@ func promotionRole(membership *choristerv1alpha1.ChoDomainMembership, approverRo
 		{APIGroups: requests.APIGroups, Resources: []string{"chopromotionrequests/status"}, Verbs: []string{"update"}},
 		// An approval names the role it is given in, and that is in the membership.
 		{APIGroups: requests.APIGroups, Resources: []string{"chodomainmemberships"}, ResourceNames: []string{membership.Name}, Verbs: []string{"get"}}}
+	if len(sandboxes) > 0 {
+		slices.Sort(sandboxes)
+		rules = append(rules, rbacv1.PolicyRule{APIGroups: requests.APIGroups, Resources: []string{"chosandboxes"}, ResourceNames: sandboxes, Verbs: []string{"get"}})
+	}
 	return &rbacv1.Role{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      fmt.Sprintf("membership-%s-promotions", membership.Name),

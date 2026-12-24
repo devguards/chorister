@@ -164,27 +164,39 @@ func readableMemberships(ctx context.Context, c client.Client, namespace string)
 	if !apierrors.IsForbidden(err) {
 		return list.Items, err
 	}
-	review := &authorizationv1.SelfSubjectRulesReview{Spec: authorizationv1.SelfSubjectRulesReviewSpec{Namespace: namespace}}
-	if reviewErr := c.Create(ctx, review); reviewErr != nil {
+	names, reviewErr := OwnNames(ctx, c, namespace, "chodomainmemberships")
+	if reviewErr != nil {
 		return nil, errors.Join(err, reviewErr)
 	}
 	var own []choristerv1alpha1.ChoDomainMembership
-	for _, rule := range review.Status.ResourceRules {
-		if !slices.Contains(rule.Resources, "chodomainmemberships") || !slices.Contains(rule.Verbs, "get") {
-			continue
-		}
-		for _, name := range rule.ResourceNames {
-			m := choristerv1alpha1.ChoDomainMembership{}
-			if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &m); err != nil {
-				if apierrors.IsNotFound(err) {
-					continue
-				}
-				return nil, err
+	for _, name := range names {
+		m := choristerv1alpha1.ChoDomainMembership{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &m); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
 			}
-			own = append(own, m)
+			return nil, err
 		}
+		own = append(own, m)
 	}
 	return own, nil
+}
+
+// OwnNames returns the names of the objects of a resource in namespace that whoever asks
+// may read one by one.
+func OwnNames(ctx context.Context, c client.Client, namespace, resource string) ([]string, error) {
+	review := &authorizationv1.SelfSubjectRulesReview{Spec: authorizationv1.SelfSubjectRulesReviewSpec{Namespace: namespace}}
+	if err := c.Create(ctx, review); err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, rule := range review.Status.ResourceRules {
+		if slices.Contains(rule.Resources, resource) && slices.Contains(rule.Verbs, "get") {
+			names = append(names, rule.ResourceNames...)
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
 }
 
 // PickRole returns the most privileged role in roles, or "" when roles is empty.

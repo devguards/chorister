@@ -255,12 +255,20 @@ means:
   them unless the holder is a viewer, withdraw their own, and approve or reject others if
   the application's `allowedRoles` count the role. For that they may write the status of
   requests, and the webhook decides what they may write there and in which. Nothing else
-  there, but they can read their own membership. RBAC can't tell applications apart, so members see
+  there, but they can read their own membership and their own sandboxes. RBAC can't tell applications apart, so members see
   the requests of all applications in that namespace.
   Creating sandboxes, applications and memberships stays with platform admins.
 - **Editing in the own sandbox**: chorister's component kinds are part of the
   Kubernetes roles `edit`, `admin` and `view`, so a developer can `chorister apply`
   to their sandbox and read production without a role made by hand.
+- **A sandbox that nobody uses** is removed after `policy.sandbox.maxIdleDays`. A webhook notes in
+  `status.lastApplyTime` when somebody makes, edits or deletes a component there, with any tool,
+  and refuses the change if it can't. For at least a day before the end, the condition `IdleWarning` says
+  when that is; the owner sees it with `chorister sandbox status`. What chorister can't know
+  doesn't count as idle: the days start again when the configurations of the webhooks were changed or
+  taken away, also by a new version of chorister with other webhooks. Without webhooks or a
+  ChoCluster, and on another cluster, no sandbox is removed, and `IdleWarning` is Unknown.
+  Running pods, `kubectl exec` and traffic don't count as use.
 - **Access that ends**: when a membership is deleted, expires, changes identity,
   role or domain, or stops being valid (its domain turned restricted or was
   removed, its application is deleted), its RoleBindings are deleted in every namespace. A
@@ -363,8 +371,7 @@ means:
   Nobody else can write that, nor the status of these objects, where chorister
   notes what the log has, which network rules it wrote and who holds a role: an
   administrator could otherwise change a network policy and then the note about it.
-  The exceptions are `status.lastApplyTime` of a sandbox, for `chorister apply`, and
-  approvals and rejections. A `ChoVulnerabilityReport` is the controller's altogether. The controller makes the notes the
+  The exceptions are approvals and rejections. A `ChoVulnerabilityReport` is the controller's altogether. The controller makes the notes the
   actors of its events, with the time of the edit (`editedAt`, `deletedAt`). When
   several people edit before it looks, the last one is the actor of the change
   and each of the others gets an event of their own, such as `ApplicationEdited`.

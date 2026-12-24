@@ -38,6 +38,33 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 )
 
+// webhooksSeen makes a ChoCluster that says that the webhooks are as they should be for so long.
+func webhooksSeen(since time.Duration) *choristerv1alpha1.ChoCluster {
+	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{GenerateName: "webhooks-"}}
+	ExpectWithOffset(1, k8sClient.Create(ctx, cluster)).To(Succeed())
+	DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cluster)).To(Succeed()) })
+	setWebhooksSeen(cluster, since)
+	return cluster
+}
+
+func setWebhooksSeen(cluster *choristerv1alpha1.ChoCluster, since time.Duration) {
+	record := ruleRecord{uid: "u", generation: 1, version: "v", trusts: "t", at: time.Now().Add(-since).UTC().Format(time.RFC3339)}
+	older := record
+	older.at = time.Now().Add(-100 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	cluster.Status.Audited = &choristerv1alpha1.AuditedState{Facts: []string{
+		older.fact("MutatingWebhookConfiguration a"), record.fact("ValidatingWebhookConfiguration b")}}
+	meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{Type: conditionWebhooks, Status: metav1.ConditionTrue, Reason: "Installed"})
+	ExpectWithOffset(1, k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+}
+
+// longIdle makes a sandbox one that nobody used for two days and whose owner knows since then.
+func longIdle(sandbox *choristerv1alpha1.ChoSandbox) {
+	long := metav1.NewTime(time.Now().Add(-48 * time.Hour))
+	sandbox.Status.LastApplyTime = &long
+	meta.SetStatusCondition(&sandbox.Status.Conditions, metav1.Condition{
+		Type: conditionIdleWarning, Status: metav1.ConditionTrue, Reason: "ApproachingIdleThreshold", LastTransitionTime: long})
+}
+
 var _ = Describe("ChoSandbox Controller", func() {
 
 	// -----------------------------------------------------------------------
@@ -295,24 +322,55 @@ var _ = Describe("ChoSandbox Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: sandbox.Name, Namespace: sandbox.Namespace}, sandbox)).To(Succeed())
 			Expect(sandbox.Status.Phase).To(Equal("Active"))
 
-			// Set lastApplyTime to 3 days ago (well past 1-day threshold)
-			threeDaysAgo := metav1.NewTime(time.Now().Add(-3 * 24 * time.Hour))
-			sandbox.Status.LastApplyTime = &threeDaysAgo
-			Expect(k8sClient.Status().Update(ctx, sandbox)).To(Succeed())
-
-			// Reconcile — should trigger auto-destroy
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: types.NamespacedName{Name: sandbox.Name, Namespace: sandbox.Namespace},
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			// The sandbox should be marked for deletion
-			err = k8sClient.Get(ctx, types.NamespacedName{Name: sandbox.Name, Namespace: sandbox.Namespace}, sandbox)
-			if err == nil {
-				// If still exists, it should have DeletionTimestamp or Destroying phase
-				Expect(sandbox.DeletionTimestamp).NotTo(BeNil(), "expected sandbox to be deleted or in Destroying phase")
+			// after says what the sandbox tells its owner once it was used and warned so long ago.
+			after := func(used, warned time.Duration) string {
+				sandbox.Status.LastApplyTime = &metav1.Time{Time: time.Now().Add(-used)}
+				for i := range sandbox.Status.Conditions {
+					sandbox.Status.Conditions[i].LastTransitionTime = metav1.NewTime(time.Now().Add(-warned))
+				}
+				ExpectWithOffset(1, k8sClient.Status().Update(ctx, sandbox)).To(Succeed())
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(sandbox)})
+				ExpectWithOffset(1, err).NotTo(HaveOccurred())
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox); errors.IsNotFound(err) || err == nil && sandbox.DeletionTimestamp != nil {
+					return "removed"
+				}
+				warning := meta.FindStatusCondition(sandbox.Status.Conditions, conditionIdleWarning)
+				if warning == nil {
+					return "nothing"
+				}
+				return string(warning.Status) + " " + warning.Message
 			}
-			// If NotFound, that's also fine — sandbox was destroyed
+			const day = 24 * time.Hour
+
+			By("not knowing whether anybody uses it")
+			Expect(after(9*day, 9*day)).To(And(HavePrefix("Unknown"), ContainSubstring("no ChoCluster says that the webhooks are installed")))
+			cluster := webhooksSeen(9 * day)
+			sandbox.Status.Cluster = "far"
+			Expect(after(9*day, 9*day)).To(And(HavePrefix("Unknown"), ContainSubstring("on another cluster")))
+
+			By("telling the owner a day before, also if nobody could before")
+			Expect(after(9*day, 0)).To(And(HavePrefix("True chorister removes this sandbox"), ContainSubstring(time.Now().Add(day).UTC().Format("2006-01-02T"))))
+			Expect(after(9*day, 23*time.Hour)).To(HavePrefix("True"))
+
+			By("somebody using it")
+			maxIdleDays = 3
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			app.Spec.Policy.Sandbox.MaxIdleDays = &maxIdleDays
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			Expect(after(time.Minute, 2*day)).To(Equal("nothing"))
+
+			By("the webhooks being away for a while, when nobody noted who uses it")
+			setWebhooksSeen(cluster, time.Hour)
+			Expect(after(9*day, 0)).To(Equal("nothing"))
+			setWebhooksSeen(cluster, 9*day)
+			meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{Type: conditionWebhooks, Status: metav1.ConditionFalse, Reason: "Missing"})
+			Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+			Expect(after(9*day, 0)).To(HavePrefix("Unknown"))
+
+			By("nobody using it, and the owner knowing for a day")
+			setWebhooksSeen(cluster, 9*day)
+			Expect(after(9*day, 0)).To(HavePrefix("True"))
+			Expect(after(9*day, 25*time.Hour)).To(Equal("removed"))
 		})
 	})
 
@@ -567,7 +625,8 @@ var _ = Describe("ChoSandbox Controller", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
 			app.Spec.Policy.Sandbox.MaxIdleDays = &days
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
-			sandbox1.Status.LastApplyTime = &metav1.Time{Time: time.Now().Add(-48 * time.Hour)}
+			webhooksSeen(48 * time.Hour)
+			longIdle(sandbox1)
 			Expect(k8sClient.Status().Update(ctx, sandbox1)).To(Succeed())
 			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(sandbox1)})
 			Expect(err).NotTo(HaveOccurred())
