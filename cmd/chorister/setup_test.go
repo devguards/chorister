@@ -40,6 +40,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -125,6 +126,17 @@ func TestSetup(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// change retries, because pretendController writes the status of the same objects.
+	change := func(o client.Object, do func()) {
+		t.Helper()
+		must(retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+			if err := c.Get(ctx, client.ObjectKeyFromObject(o), o); err != nil {
+				return err
+			}
+			do()
+			return c.Update(ctx, o, client.FieldOwner("kubectl-edit"))
+		}))
+	}
 	controller := func() *appsv1.Deployment {
 		t.Helper()
 		d := &appsv1.Deployment{}
@@ -175,13 +187,13 @@ func TestSetup(t *testing.T) {
 		dns.Servers[0].Port != 5353 {
 		t.Errorf("the ChoCluster has the DNS setting %v", dns)
 	}
-	cluster.Spec.GatewayClassName = "ours"
-	must(c.Update(ctx, cluster))
+	change(cluster, func() { cluster.Spec.GatewayClassName = "ours" })
 	d := controller()
 	replicas := int32(2)
-	d.Spec.Replicas = &replicas
-	d.Spec.Template.Spec.Containers[0].Args = append(d.Spec.Template.Spec.Containers[0].Args, "--loki-url=http://ours")
-	must(c.Update(ctx, d, client.FieldOwner("kubectl-edit")))
+	change(d, func() {
+		d.Spec.Replicas = &replicas
+		d.Spec.Template.Spec.Containers[0].Args = append(d.Spec.Template.Spec.Containers[0].Args, "--loki-url=http://ours")
+	})
 	out := run("setup")
 	says(out, "Somebody set the replicas", "Somebody set the args", "Objects: 0 created, 0 updated")
 	d = controller()
@@ -213,8 +225,7 @@ func TestSetup(t *testing.T) {
 	must(c.Update(ctx, lease))
 
 	// Another change stops setup, and so does nothing before it.
-	d.Spec.Template.Spec.ServiceAccountName = "other"
-	must(c.Update(ctx, d, client.FieldOwner("kubectl-edit")))
+	change(d, func() { d.Spec.Template.Spec.ServiceAccountName = "other" })
 	policy := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
 	policy.Name = "chorister-rights"
 	must(c.Delete(ctx, policy))
@@ -261,16 +272,12 @@ func TestSetup(t *testing.T) {
 	refused(c, "run it again with --confirm", "uninstall")
 	controller()
 
-	must(c.Get(ctx, client.ObjectKey{Name: "default"}, cluster))
-	cluster.Finalizers = []string{"chorister.dev/cluster-audit"}
-	must(c.Update(ctx, cluster))
+	change(cluster, func() { cluster.Finalizers = []string{"chorister.dev/cluster-audit"} })
 	waitForUninstall = time.Second
 	refused(c, "doesn't write the end of the ChoCluster default into the audit log, not after 1s: Loki is gone",
 		"uninstall", "--confirm")
 	controller()
-	must(c.Get(ctx, client.ObjectKey{Name: "default"}, cluster))
-	cluster.Finalizers = nil
-	must(c.Update(ctx, cluster))
+	change(cluster, func() { cluster.Finalizers = nil })
 	waitForUninstall = 20 * time.Second
 	says(run("uninstall", "--confirm"), "deleted ClusterRole chorister-old",
 		"deleted CustomResourceDefinition choapplications.chorister.dev",
