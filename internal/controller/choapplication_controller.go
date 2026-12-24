@@ -191,6 +191,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// Before anything that can fail, so that a failure can't leave behind what was true before it.
 	encrypted := r.checkTrafficEncrypted(ctx, app)
+	setCondition(&app.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
 
 	// The network first: a problem further down must not keep a path open.
 	owners, err = r.reconcileNetworkIsolation(ctx, app, neighbours)
@@ -267,7 +268,6 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	setCondition(&app.Status.Conditions, ready)
 	reportNotEnforced(app, &app.Status.Conditions)
-	setCondition(&app.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
 
 	if err := r.Status().Update(ctx, app); err != nil {
 		return ctrl.Result{}, err

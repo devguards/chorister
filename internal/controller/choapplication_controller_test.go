@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -544,9 +545,24 @@ var _ = Describe("ChoApplication Controller", func() {
 				_ = k8sClient.Delete(ctx, app)
 			}()
 
-			reconciler := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
-			_, _ = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
+			By("saying where audit events go before Tetragon is installed")
+			base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			without := interceptor.NewClient(base, interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if gvk := obj.GetObjectKind().GroupVersionKind(); gvk.Kind == "TracingPolicyNamespaced" {
+						return &meta.NoKindMatchError{GroupKind: gvk.GroupKind(), SearchedVersions: []string{gvk.Version}}
+					}
+					return c.Create(ctx, obj, opts...)
+				}})
+			reconciler := &ChoApplicationReconciler{Client: without, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
+			Expect(err).To(MatchError(ContainSubstring("no matches for kind")))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			Expect(meta.FindStatusCondition(app.Status.Conditions, conditionAuditReady)).To(HaveField("Reason", string(audit.StateDisabled)))
+
+			reconciler.Client = k8sClient
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
 			Expect(err).NotTo(HaveOccurred())
 
 			// Verify TracingPolicy was created
