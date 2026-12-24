@@ -636,15 +636,15 @@ spec:
                 type: string
               promoted:
                 additionalProperties:
-                  description: LastPromotion is what the last promotion of a domain
-                    put into production.
+                  description: LastPromotion is what was promoted in a domain, as
+                    the last promotion left it.
                   properties:
                     request:
                       description: request is the name of the promotion request.
                       type: string
                     resources:
-                      description: resources lists what it copied. If it ended halfway,
-                        what earlier ones left is in here too.
+                      description: resources lists what it copied, and what earlier
+                        ones copied that it left alone.
                       items:
                         description: PromotedResource is one resource that a promotion
                           copies.
@@ -673,8 +673,8 @@ spec:
                   - request
                   type: object
                 description: |-
-                  promoted says for each domain what its last promotion put into production. It stays when
-                  somebody deletes the request.
+                  promoted says for each domain what its promotions put into production and is still there.
+                  It stays when somebody deletes the requests.
                 type: object
               rules:
                 description: rules is what chorister knows about the network rules

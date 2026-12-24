@@ -288,7 +288,11 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 
 		// First, so that no request is Copied without it. If this fails, copying starts over.
-		if err := recordPromoted(ctx, r.Client, app, pr, pr.Status.Content.Resources); err != nil {
+		inProduction, err := readInUse(ctx, production, prodNs)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := recordPromoted(ctx, r.Client, app, pr, pr.Status.Content.Resources, inProduction); err != nil {
 			return ctrl.Result{}, err
 		}
 

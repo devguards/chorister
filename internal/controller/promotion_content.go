@@ -541,7 +541,7 @@ func findUnpromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1
 	return found, nil
 }
 
-// readPromoted returns, by domain, what the last promotion left in production and what those
+// readPromoted returns, by domain, what promotions left in production and what those
 // that are at it now put there. The requests of finished ones don't matter: somebody may
 // have deleted them. A promotion is on record in the application before it is Copied, so
 // the requests are read first.
@@ -572,9 +572,28 @@ func readPromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1.C
 	return promoted, nil
 }
 
-// recordPromoted notes in the application what a promotion has put into production.
-func recordPromoted(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.ChoPromotionRequest, resources []choristerv1alpha1.PromotedResource) error {
-	last := choristerv1alpha1.LastPromotion{Request: pr.Name, Resources: resources}
+// readInUse returns what is in a namespace of production and neither archived nor being deleted.
+// It asks the cluster itself, because a cache may not have the last copy yet.
+func readInUse(ctx context.Context, c client.Client, namespace string) (promotionContent, error) {
+	content, err := readPromotionContent(ctx, liveReader{c}, namespace)
+	return slices.DeleteFunc(content, func(r promotedResource) bool {
+		l := lifecycleOf(r.object)
+		return r.object.GetDeletionTimestamp() != nil || l != nil && l.archived()
+	}), err
+}
+
+// recordPromoted notes in the application what a promotion has copied. What an earlier one put
+// there and this one left alone stays on record while it is in production: another promotion can
+// have completed after the approvers of this one saw what it removes.
+func recordPromoted(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.ChoPromotionRequest, copied []choristerv1alpha1.PromotedResource, production promotionContent) error {
+	last := choristerv1alpha1.LastPromotion{Request: pr.Name, Resources: slices.Clone(copied)}
+	for _, old := range app.Status.Promoted[pr.Spec.Domain].Resources {
+		if production.names(old.Kind)[old.Name] && !slices.ContainsFunc(copied, func(r choristerv1alpha1.PromotedResource) bool {
+			return r.Kind == old.Kind && r.Name == old.Name
+		}) {
+			last.Resources = append(last.Resources, old)
+		}
+	}
 	if equality.Semantic.DeepEqual(app.Status.Promoted[pr.Spec.Domain], last) {
 		return nil
 	}

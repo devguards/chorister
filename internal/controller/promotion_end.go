@@ -23,7 +23,6 @@ import (
 	"slices"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/api/equality"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -105,15 +104,10 @@ func (r *ChoPromotionRequestReconciler) leaveHalfway(ctx context.Context, pr *ch
 	if err != nil {
 		return fmt.Sprintf("What was copied can't be said: %v", err), nil
 	}
-	// Live, because a cache may not have the last copy yet.
-	production, err := readPromotionContent(ctx, liveReader{target}, pr.Spec.Application+"-"+pr.Spec.Domain)
+	production, err := readInUse(ctx, target, pr.Spec.Application+"-"+pr.Spec.Domain)
 	if err != nil {
 		return fmt.Sprintf("What was copied can't be said: %v", err), nil
 	}
-	production = slices.DeleteFunc(production, func(r promotedResource) bool {
-		l := lifecycleOf(r.object)
-		return r.object.GetDeletionTimestamp() != nil || l != nil && l.archived()
-	})
 	there, err := production.summary()
 	if err != nil {
 		return "", err
@@ -172,20 +166,14 @@ func (r *ChoPromotionRequestReconciler) copiedInto(ctx context.Context, pr *chor
 	return c, err
 }
 
-// recordHalfway adds what was copied to what earlier promotions left in production.
+// recordHalfway puts what was copied on record.
 func (r *ChoPromotionRequestReconciler) recordHalfway(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, production promotionContent, copied []choristerv1alpha1.PromotedResource) error {
+	if len(copied) == 0 {
+		return nil
+	}
 	app := &choristerv1alpha1.ChoApplication{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.Application}, app); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	before := app.Status.Promoted[pr.Spec.Domain].Resources
-	after := slices.DeleteFunc(slices.Clone(before), func(old choristerv1alpha1.PromotedResource) bool {
-		return !production.names(old.Kind)[old.Name] || slices.ContainsFunc(copied, func(c choristerv1alpha1.PromotedResource) bool {
-			return c.Kind == old.Kind && c.Name == old.Name
-		})
-	})
-	if after = append(after, copied...); equality.Semantic.DeepEqual(before, after) {
-		return nil
-	}
-	return recordPromoted(ctx, r.Client, app, pr, after)
+	return recordPromoted(ctx, r.Client, app, pr, copied, production)
 }

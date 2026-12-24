@@ -144,6 +144,18 @@ var _ = Describe("What was approved is what runs", func() {
 		return meta.FindStatusCondition(pr.Status.Conditions, "Failed").Message
 	}
 
+	// names lists what is in production and no promotion put there like this.
+	names := func() []string {
+		GinkgoHelper()
+		found, err := unpromoted(ctx, k8sClient, app, []string{app.Name + "-api"})
+		Expect(err).NotTo(HaveOccurred())
+		names := make([]string, 0, len(found))
+		for _, o := range found {
+			names = append(names, o.GetKind()+" "+o.GetName())
+		}
+		return names
+	}
+
 	// Whoever switches the webhooks off can write anything into the status.
 	Describe("counts no approval that the webhook did not admit", func() {
 		forge := func(who string) *choristerv1alpha1.PromotionApproval {
@@ -330,17 +342,63 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(names()).To(ConsistOf("ChoCompute "+app.Name+"-api/later", "ChoQueue "+app.Name+"-api/unseen", "ChoCompute "+app.Name+"-api/web"))
 	})
 
-	It("still knows what it put into production after the requests are deleted", func() {
-		names := func() []string {
+	It("still knows what another promotion put there after the request was made", func() {
+		put := func(namespace string, obj client.Object, name string) {
 			GinkgoHelper()
-			found, err := unpromoted(ctx, k8sClient, app, []string{app.Name + "-api"})
-			Expect(err).NotTo(HaveOccurred())
-			names := make([]string, 0, len(found))
-			for _, o := range found {
-				names = append(names, o.GetKind()+" "+o.GetName())
-			}
-			return names
+			obj.SetNamespace(namespace)
+			obj.SetName(name)
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 		}
+		queue := func() client.Object {
+			return &choristerv1alpha1.ChoQueue{Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats"}}
+		}
+		later := func() client.Object {
+			return &choristerv1alpha1.ChoCompute{Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "api", Image: "later:1"}}
+		}
+		request := func(name, sandbox string) *choristerv1alpha1.ChoPromotionRequest {
+			GinkgoHelper()
+			pr := pr.DeepCopy()
+			pr.ObjectMeta = metav1.ObjectMeta{Name: app.Name + name, Namespace: ns}
+			pr.Spec.Sandbox, pr.Status = sandbox, choristerv1alpha1.ChoPromotionRequestStatus{}
+			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+			return pr
+		}
+		complete := func() {
+			GinkgoHelper()
+			settle()
+			approve("bob@example.com")
+			approve("carol@example.com")
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Completed"))
+		}
+		settle()
+		first := pr
+
+		By("another request adding a queue and an app, and completing before the first")
+		bobs, production := SandboxNamespace(app.Name, "api", "bob"), app.Name+"-api"
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: bobs, Annotations: madeByChorister(bobs)}})).To(Succeed())
+		put(bobs, queue(), "events")
+		put(bobs, queue(), "jobs")
+		put(bobs, later(), "later")
+		pr = request("-second", "bob")
+		complete()
+		pr = first
+		complete()
+		Expect(names()).To(BeEmpty(), "both promotions completed, and nobody took away what they put there")
+
+		By("somebody taking one away before the next promotion, and making it again by hand after it")
+		jobs := queue()
+		jobs.SetNamespace(production)
+		jobs.SetName("jobs")
+		Expect(k8sClient.Delete(ctx, jobs)).To(Succeed())
+		pr = request("-third", "alice")
+		settle()
+		complete()
+		put(production, queue(), "jobs")
+		Expect(names()).To(ConsistOf("ChoQueue jobs"))
+	})
+
+	It("still knows what it put into production after the requests are deleted", func() {
 		promote := func() *choristerv1alpha1.ChoPromotionRequest {
 			GinkgoHelper()
 			settle()

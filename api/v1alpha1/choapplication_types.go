@@ -350,8 +350,8 @@ type ChoApplicationStatus struct {
 	// +optional
 	DomainNamespaces map[string]string `json:"domainNamespaces,omitempty"`
 
-	// promoted says for each domain what its last promotion put into production. It stays when
-	// somebody deletes the request.
+	// promoted says for each domain what its promotions put into production and is still there.
+	// It stays when somebody deletes the requests.
 	// +optional
 	Promoted map[string]LastPromotion `json:"promoted,omitempty"`
 
@@ -365,12 +365,12 @@ type ChoApplicationStatus struct {
 	SandboxSummary map[string]DomainSandboxSummary `json:"sandboxSummary,omitempty"`
 }
 
-// LastPromotion is what the last promotion of a domain put into production.
+// LastPromotion is what was promoted in a domain, as the last promotion left it.
 type LastPromotion struct {
 	// request is the name of the promotion request.
 	Request string `json:"request"`
 
-	// resources lists what it copied. If it ended halfway, what earlier ones left is in here too.
+	// resources lists what it copied, and what earlier ones copied that it left alone.
 	// +listType=atomic
 	// +optional
 	Resources []PromotedResource `json:"resources,omitempty"`
