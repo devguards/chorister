@@ -324,3 +324,91 @@ func TestDeletionElsewhereEndsNothing(t *testing.T) {
 		t.Errorf("got %+v and %+v", s.f.holds, s.f.ended)
 	}
 }
+
+// Whoever has something to hide could say that the application is gone. Each of these makes
+// the summary and the checksums again, so that only the log can give it away.
+func TestVerifyRefusesFalseDeletions(t *testing.T) {
+	bank := logged(ada, actionApplicationDeleted, "ChoApplication/bank")
+	bank.Application = "bank"
+	elsewhere := logged(ada, actionApplicationDeleted, appShop)
+	elsewhere.Namespace = "eve"
+	begin := aLife()[:11]
+	live := founded(begin, []audit.Event{bank, elsewhere}) // bank is event 13, elsewhere is event 14
+	gone := founded(aLife())                               // event 15
+	again := founded(aLife(), begin)
+
+	claim := func(event uint64) *Deletion {
+		return &Deletion{Event: event, At: firstDay.AddDate(0, 0, int(event)-1), By: ada}
+	}
+	editLog := func(b *Bundle, edit func(*audit.Excerpt)) {
+		log := &audit.Excerpt{}
+		if err := json.Unmarshal(b.Files[auditLogFile], log); err != nil {
+			t.Fatal(err)
+		}
+		edit(log)
+		b.Files[auditLogFile], _ = encode(log)
+	}
+	lenient := Trust{AllowPartial: true, AcceptExpired: true}
+	for name, c := range map[string]struct {
+		events []audit.Event
+		claim  *Deletion
+		forge  func(*Bundle)
+		trust  Trust
+		want   string
+	}{
+		"no event says so":                          {live, claim(2), nil, lenient, "event 2 of the audit log doesn't say that an application shop was deleted"},
+		"no event has the number":                   {live, claim(99), nil, lenient, "event 99 of the audit log doesn't say"},
+		"no number at all":                          {live, &Deletion{At: firstDay, By: ada}, nil, lenient, "has no deletion of it either"},
+		"no number, of one that was deleted":        {gone, &Deletion{At: claim(15).At, By: ada}, nil, lenient, "but the audit log says at 2025-03-15 12:00:00 by ada@example.com (event 15)"},
+		"the event of another application":          {live, claim(13), nil, lenient, "event 13 of the audit log doesn't say"},
+		"one with the same name somewhere else":     {live, claim(14), nil, lenient, "event 14 of the audit log doesn't say"},
+		"a live one, with the deletion of an older": {again, claim(15), nil, Trust{AcceptExpired: true}, "there is a newer application shop"},
+		"the same, and the log ends before the new one": {again, claim(15), func(b *Bundle) {
+			editLog(b, func(log *audit.Excerpt) { log.Lines = log.Lines[:15] })
+		}, lenient, "events 16 to 26 are not in the log"},
+		"another person": {gone, &Deletion{Event: 15, At: claim(15).At, By: "bob"}, nil, lenient, "but the audit log says at 2025-03-15 12:00:00 by ada@example.com"},
+		"another time":   {gone, &Deletion{Event: 15, At: firstDay, By: ada}, nil, lenient, "but the audit log says at 2025-03-15"},
+		"a deletion that chorister never wrote": {live, claim(15), func(b *Bundle) {
+			editLog(b, func(log *audit.Excerpt) { log.Lines = append(log.Lines, chainOf(t, 120, gone...).Lines[14]) })
+		}, lenient, "the last one the cluster wrote is event 14"},
+		"a deletion only among the events from before": {live, claim(15), func(b *Bundle) {
+			editLog(b, func(log *audit.Excerpt) { log.Earlier = chainOf(t, 120, gone...).Lines[14:] })
+		}, lenient, "That is before the period"},
+		"without the log": {gone, claim(15), func(b *Bundle) {
+			delete(b.Files, auditLogFile)
+			b.Manifest.Missing = append(b.Manifest.Missing, Missing{auditLogFile, goneReason})
+		}, lenient, "everything but audit-log.json has to be missing"},
+		"a file that is still there": {gone, claim(15), func(b *Bundle) {
+			b.Files[scansFile] = []byte("[]\n")
+			b.Manifest.Missing = slices.DeleteFunc(b.Manifest.Missing, func(m Missing) bool { return m.File == scansFile })
+		}, lenient, "everything but audit-log.json has to be missing"},
+		"a file that is missing for another reason": {gone, claim(15), func(b *Bundle) { b.Manifest.Missing[2].Reason = "forbidden" }, lenient, "everything but audit-log.json has to be missing"},
+		"a file nobody lists":                       {gone, claim(15), func(b *Bundle) { b.Manifest.Missing = b.Manifest.Missing[1:] }, lenient, "has to list application.json either as a file or as missing"},
+		"a bundle that doesn't say it is gone":      {gone, nil, nil, Trust{AcceptExpired: true}, "access.json could not be collected"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, err := encode(chainOf(t, 120, c.events...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			read := firstDay.AddDate(0, 0, 100).Add(time.Hour)
+			b := &Bundle{Files: map[string][]byte{auditLogFile: log}, Manifest: &Manifest{Format: format, Application: shop, Cluster: "cluster-1",
+				CollectedAt: read, Period: Period{read.AddDate(0, 0, -120), read}, Deleted: c.claim, Missing: goneFiles()}}
+			if c.forge != nil {
+				c.forge(b)
+			}
+			reseal(t, b)
+			expectRefused(t, b.Files, c.trust, c.want)
+			if r := Verify(b.Files, c.trust); strings.Contains(strings.Join(r.Shown, "\n"), "the bundle of a deleted application") && c.trust.AllowPartial {
+				t.Errorf("it says that the deletion is shown: %q", r.Shown)
+			}
+		})
+	}
+	t.Run("a summary that doesn't name the newer one", func(t *testing.T) {
+		b := mustCollectDeleted(t, chainOf(t, 120, again...), 15)
+		b.Files[SummaryFile] = []byte(strings.Replace(string(b.Files[SummaryFile]), "This bundle says nothing about it.", "", 1))
+		b.Manifest.Files[0] = b.entry(SummaryFile, b.Manifest.Files[0].About)
+		b.Files[ManifestFile], _ = encode(b.Manifest)
+		expectRefused(t, b.Files, lenient, "doesn't say what the other files say")
+	})
+}
