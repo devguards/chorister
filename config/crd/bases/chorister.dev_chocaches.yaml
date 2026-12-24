@@ -86,8 +86,8 @@ spec:
                 minimum: 1
                 type: integer
               resources:
-                description: resources defines explicit CPU/memory (overrides size
-                  template).
+                description: resources defines explicit CPU/memory (instead of the
+                  size).
                 properties:
                   claims:
                     description: |-

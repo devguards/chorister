@@ -65,13 +65,12 @@ func TestNotEnforced(t *testing.T) {
 			"spec.links[l].auth", "spec.links[l].rateLimit", "spec.links[l].circuitBreaker",
 		}},
 		"cluster": {&v1alpha1.ChoCluster{Spec: v1alpha1.ChoClusterSpec{
-			SizingTemplates:       map[string]v1alpha1.SizingTemplateSet{"database": {}},
 			ExternalSecretBackend: &v1alpha1.ExternalSecretBackendSpec{},
 			Revisions:             []v1alpha1.ControllerRevisionEntry{{}},
 			FinOps: &v1alpha1.FinOpsSpec{Rates: &v1alpha1.CostRates{
 				CPUPerHour: &quantity, PostgresSmall: &quantity, PostgresMedium: &quantity, PostgresLarge: &quantity}},
 		}}, []string{
-			"spec.sizingTemplates", "spec.externalSecretBackend", "spec.revisions",
+			"spec.externalSecretBackend", "spec.revisions",
 			"spec.finops.rates.postgresSmall", "spec.finops.rates.postgresMedium", "spec.finops.rates.postgresLarge",
 		}},
 		"database": {&v1alpha1.ChoDatabase{Spec: v1alpha1.ChoDatabaseSpec{Size: "huge", Resources: &corev1.ResourceRequirements{}}},

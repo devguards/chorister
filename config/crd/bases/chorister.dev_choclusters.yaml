@@ -247,54 +247,6 @@ spec:
                   - tag
                   type: object
                 type: array
-              sizingTemplates:
-                additionalProperties:
-                  description: SizingTemplateSet defines named sizing templates for
-                    a resource type.
-                  properties:
-                    templates:
-                      additionalProperties:
-                        description: SizingTemplate defines resource allocations for
-                          a named size.
-                        properties:
-                          cpu:
-                            anyOf:
-                            - type: integer
-                            - type: string
-                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                            x-kubernetes-int-or-string: true
-                          instances:
-                            description: instances is the number of database instances
-                              (e.g. 1 for single, 2+ for HA).
-                            format: int32
-                            type: integer
-                          memory:
-                            anyOf:
-                            - type: integer
-                            - type: string
-                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                            x-kubernetes-int-or-string: true
-                          replicas:
-                            description: replicas is the number of queue/cache replicas.
-                            format: int32
-                            type: integer
-                          storage:
-                            anyOf:
-                            - type: integer
-                            - type: string
-                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                            x-kubernetes-int-or-string: true
-                        type: object
-                      description: templates maps size names (e.g. "small", "medium",
-                        "large") to resource definitions.
-                      type: object
-                  required:
-                  - templates
-                  type: object
-                description: |-
-                  sizingTemplates defines named resource sizing templates.
-                  Not enforced yet: the sizes small, medium and large are fixed in chorister, with other values.
-                type: object
             type: object
           status:
             description: ChoClusterStatus defines the observed state of ChoCluster.

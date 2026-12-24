@@ -299,7 +299,7 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loki", Namespace: "cho-monitoring"}, &appsv1.Deployment{})).To(Succeed())
 			fakeLoki.Refuse(0)
 			Expect(auditReady()).To(Equal("True Loki"))
-			Expect(fakeLoki.Texts()).To(HaveLen(3), "created, without admission rules in this test, then changed by its own default sizing templates")
+			Expect(fakeLoki.Texts()).To(HaveLen(2), "created, without admission rules in this test")
 		})
 
 		It("should create Grafana dashboard ConfigMaps for applications (11.3)", func() {
@@ -568,43 +568,6 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(requirementsCondition(found).Status).To(Equal(metav1.ConditionUnknown))
 		})
 
-		It("should make sizing templates available for resource compilation", func() {
-			cluster := &choristerv1alpha1.ChoCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "sizing-cluster"},
-				Spec: choristerv1alpha1.ChoClusterSpec{
-					SizingTemplates: map[string]choristerv1alpha1.SizingTemplateSet{
-						"database": {
-							Templates: map[string]choristerv1alpha1.SizingTemplate{
-								"small":  {CPU: resource.MustParse("250m"), Memory: resource.MustParse("512Mi")},
-								"medium": {CPU: resource.MustParse("1"), Memory: resource.MustParse("2Gi")},
-								"large":  {CPU: resource.MustParse("4"), Memory: resource.MustParse("8Gi")},
-							},
-						},
-					},
-				},
-			}
-			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer deleteCluster(cluster)
-
-			reconciler := &ChoClusterReconciler{
-				Client:      k8sClient,
-				Scheme:      k8sClient.Scheme(),
-				AuditLogger: audit.NewNoopLogger(),
-			}
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: types.NamespacedName{Name: cluster.Name},
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cluster.Name}, cluster)).To(Succeed())
-			Expect(cluster.Spec.SizingTemplates).To(HaveKey("database"))
-			Expect(cluster.Spec.SizingTemplates["database"].Templates).To(HaveKey("medium"))
-
-			sizing := meta.FindStatusCondition(cluster.Status.Conditions, conditionSpecEnforced)
-			Expect(sizing).NotTo(BeNil())
-			Expect(sizing.Message).To(ContainSubstring("spec.sizingTemplates"))
-		})
-
 		It("should expose FinOps cost rates", func() {
 			cpuRate := resource.MustParse("0.05")
 			memRate := resource.MustParse("0.01")
@@ -645,40 +608,6 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(cluster.Spec.FinOps.Rates.CPUPerHour.AsApproximateFloat64()).To(BeNumerically("~", 0.05, 0.001))
 			Expect(cluster.Spec.FinOps.Rates.MemoryPerGBHour.AsApproximateFloat64()).To(BeNumerically("~", 0.01, 0.001))
 			Expect(cluster.Spec.FinOps.Rates.StoragePerGBMonth.AsApproximateFloat64()).To(BeNumerically("~", 0.10, 0.001))
-		})
-
-		It("should install default sizing templates on bootstrap", func() {
-			cluster := &choristerv1alpha1.ChoCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "default-sizing-cluster"},
-				Spec:       choristerv1alpha1.ChoClusterSpec{},
-			}
-			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer deleteCluster(cluster)
-
-			reconciler := &ChoClusterReconciler{
-				Client:      k8sClient,
-				Scheme:      k8sClient.Scheme(),
-				AuditLogger: audit.NewNoopLogger(),
-			}
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: types.NamespacedName{Name: cluster.Name},
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			// Re-fetch the cluster to see updated spec
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cluster.Name}, cluster)).To(Succeed())
-			Expect(cluster.Spec.SizingTemplates).NotTo(BeEmpty())
-			for _, resType := range []string{"compute", "database", "cache", "queue"} {
-				Expect(cluster.Spec.SizingTemplates).To(HaveKey(resType), "expected default templates for %s", resType)
-				set := cluster.Spec.SizingTemplates[resType]
-				for _, size := range []string{"small", "medium", "large"} {
-					Expect(set.Templates).To(HaveKey(size), "expected %s size for %s", size, resType)
-				}
-			}
-
-			sizing := meta.FindStatusCondition(cluster.Status.Conditions, conditionSpecEnforced)
-			Expect(sizing).NotTo(BeNil())
-			Expect(sizing.Message).To(ContainSubstring("spec.sizingTemplates"))
 		})
 
 		It("should block reconciliation on audit write failure", func() {

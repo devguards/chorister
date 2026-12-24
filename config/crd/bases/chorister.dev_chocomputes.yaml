@@ -362,7 +362,7 @@ spec:
                 type: string
               size:
                 description: |-
-                  size references a sizing template from ChoCluster.
+                  size has no meaning for a compute yet.
                   Not enforced yet: only resources counts.
                 type: string
               variant:

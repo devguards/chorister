@@ -1158,66 +1158,22 @@ This model lets a team with a $500 budget run one big sandbox or five small ones
 
 ## 23. Resource Sizing Model
 
-Resource sizing uses **named templates** rather than fixed small/medium/large tiers. Platform admins define sizing templates in `ChoCluster`; domain teams reference them by name.
+A component has a `size`: small, medium or large. The sizes are fixed in chorister and the same in every cluster.
 
-### Why templates, not fixed tiers
+| | small | medium | large |
+|---|---|---|---|
+| Database: CPU, memory, volume | 1, 2 GB, 10 GB | 2, 4 GB, 50 GB | 4, 8 GB, 200 GB |
+| Queue and cache: CPU, memory (requested) | 0.1, 128 MB | 0.25, 512 MB | 0.5, 1 GB |
 
-- Fixed tiers assume one mapping fits all clusters. A "medium" Postgres on a 64-core bare-metal node is different from "medium" on a 4-vCPU Kind cluster.
-- Templates let platform admins tune sizing to their actual hardware and cost model.
-- Teams can request new templates without changing the DSL schema.
+- Without a size it is small. A size that doesn't exist is small too, and the condition `SpecEnforced` says so.
+- A queue, a cache and a compute can have `resources` instead, for example `requests: {cpu: "6", memory: 24Gi}`. They replace the size. A compute has no sizes, only `resources`.
+- `resources` of a database do nothing yet.
+- The number of copies (`ha`, `replicas`) and the volumes of a queue (`storageSize`) and a cache (`persistence.size`) don't depend on the size.
+- What a domain may use together is limited by `policy.quotas`, and what its sandboxes may cost by their budget.
 
-### Template definition (platform admin)
+### Why not a list of sizes per cluster
 
-```yaml
-apiVersion: chorister.dev/v1alpha1
-kind: ChoCluster
-metadata:
-  name: cluster-config
-spec:
-  sizingTemplates:
-    database:
-      small:  { cpu: "500m",  memory: "1Gi",  storage: "10Gi",  instances: 1 }
-      medium: { cpu: "2",     memory: "4Gi",  storage: "50Gi",  instances: 2 }
-      large:  { cpu: "4",     memory: "16Gi", storage: "200Gi", instances: 3 }
-      xlarge: { cpu: "8",     memory: "32Gi", storage: "500Gi", instances: 3 }
-    cache:
-      small:  { cpu: "250m",  memory: "512Mi" }
-      medium: { cpu: "1",     memory: "2Gi"   }
-      large:  { cpu: "2",     memory: "8Gi"   }
-    queue:
-      small:  { cpu: "250m",  memory: "512Mi", replicas: 1 }
-      medium: { cpu: "1",     memory: "2Gi",   replicas: 3 }
-      large:  { cpu: "2",     memory: "4Gi",   replicas: 3 }
-```
-
-### Usage in DSL
-
-```
-database "ledger" { engine = "postgres"; size = "medium"; ha = true }
-cache "sessions"  { size = "small" }
-```
-
-`size` references a template name. If the name doesn't exist in `ChoCluster.spec.sizingTemplates` → compile error.
-
-### Explicit override
-
-Teams can bypass templates with explicit resource specs when a template doesn't fit:
-
-```
-database "analytics" {
-  engine   = "postgres"
-  ha       = true
-  cpu      = "6"
-  memory   = "24Gi"
-  storage  = "1Ti"
-}
-```
-
-Explicit values override the template entirely. The controller still validates against namespace ResourceQuota.
-
-### Defaults
-
-chorister ships sensible defaults in the CRD (matching the `small` tier above). `chorister setup` creates default templates. Platform admins customize post-setup.
+Earlier, `ChoCluster.spec.sizingTemplates` was meant to let the platform team define the sizes. chorister filled it in with values that weren't the ones used, and changing it did nothing. Who needs other values can write `resources`, so the list is gone. It can come back when somebody asks for it, but then as the only place where sizes are defined.
 
 ---
 
@@ -1247,4 +1203,4 @@ chorister ships sensible defaults in the CRD (matching the `small` tier above). 
 | 20 | Stateful deletion safety | Archive lifecycle: Archived → 30-day retention → explicit delete. No accidental data loss. |
 | 21 | Controller upgrade | Blue-green with namespace version tags (Istio revision model). CRDs backward-compatible within major. |
 | 22 | Sandbox lifecycle | FinOps-based quotas (estimated cost budget per domain). Auto-destroy idle sandboxes. |
-| 23 | Resource sizing | Named templates in ChoCluster, customizable by platform admin. Explicit overrides allowed. |
+| 23 | Resource sizing | Three fixed sizes, the same in every cluster. `resources` instead where they don't fit. |

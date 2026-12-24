@@ -23,11 +23,6 @@ import (
 
 // ChoClusterSpec defines the desired state of ChoCluster.
 type ChoClusterSpec struct {
-	// sizingTemplates defines named resource sizing templates.
-	// Not enforced yet: the sizes small, medium and large are fixed in chorister, with other values.
-	// +optional
-	SizingTemplates map[string]SizingTemplateSet `json:"sizingTemplates,omitempty"`
-
 	// finops defines cost estimation configuration.
 	// +optional
 	FinOps *FinOpsSpec `json:"finops,omitempty"`
@@ -110,28 +105,6 @@ type CloudProviderSpec struct {
 	// region is the one of the buckets.
 	// +optional
 	Region string `json:"region,omitempty"`
-}
-
-// SizingTemplateSet defines named sizing templates for a resource type.
-type SizingTemplateSet struct {
-	// templates maps size names (e.g. "small", "medium", "large") to resource definitions.
-	Templates map[string]SizingTemplate `json:"templates"`
-}
-
-// SizingTemplate defines resource allocations for a named size.
-type SizingTemplate struct {
-	// +optional
-	CPU resource.Quantity `json:"cpu,omitempty"`
-	// +optional
-	Memory resource.Quantity `json:"memory,omitempty"`
-	// +optional
-	Storage resource.Quantity `json:"storage,omitempty"`
-	// instances is the number of database instances (e.g. 1 for single, 2+ for HA).
-	// +optional
-	Instances *int32 `json:"instances,omitempty"`
-	// replicas is the number of queue/cache replicas.
-	// +optional
-	Replicas *int32 `json:"replicas,omitempty"`
 }
 
 // FinOpsSpec defines cost estimation rates.

@@ -128,8 +128,6 @@ Write the full test suite **before** implementing reconciliation logic. Every im
   - `TestValidateEgressWildcard` — wildcard egress → compile error
   - `TestValidateEgressUnapprovedDestination` — egress destination missing from application allowlist → compile error
   - `TestValidateComplianceEscalation` — domain sensitivity cannot weaken app compliance → error
-  - `TestValidateSizingTemplate_Undefined` — size references unknown template → compile error
-  - `TestValidateSizingTemplate_ErrorMessage` — undefined size error includes template name and available options
   - `TestValidateQuotaExceeded` — explicit resources exceed namespace quota → error
   - `TestValidateExplicitResourcesVsQuota` — explicit override bypasses template but still fails quota validation with quota details
   - `TestValidateArchivedResourceDependencies` — compute/queue/cache referencing archived database or queue → compile error (skip until Phase 18)
@@ -224,9 +222,7 @@ Write the full test suite **before** implementing reconciliation logic. Every im
 - [x] **1A.12 — ChoCluster bootstrap (envtest)**
   - `TestChoCluster_OperatorInstallation` — ChoCluster triggers operator installations (skip operator CRD checks until Phase 12)
   - `TestChoCluster_OperatorReinstallation` — deleted operator → controller reinstalls
-  - `TestChoCluster_SizingTemplates` — ChoCluster sizing templates available for resource compilation
   - `TestChoCluster_FinOpsRates` — cost rates readable from ChoCluster spec (skip until Phase 20.2)
-  - `TestChoCluster_DefaultSizingTemplatesInstalled` — `chorister setup`/ChoCluster bootstrap creates baseline templates for compute, database, cache, and queue
   - `TestChoCluster_AuditWriteFailureBlocksReconciliation` — synchronous audit sink failure marks reconcile as failed and avoids partial apply (skip until Phase 11.2)
   - **Test:** `make test` (envtest)
 
@@ -691,18 +687,14 @@ Write the full test suite **before** implementing reconciliation logic. Every im
 
 ---
 
-## Phase 21: Resource sizing templates
+## Phase 21: Resource sizing
 
-- [x] **21.1 — Sizing template definitions in ChoCluster**
-  - `ChoCluster.spec.sizingTemplates` with per-resource-type named templates (database, cache, queue)
-  - `chorister setup` creates sensible defaults
-  - `size` field in DSL references template name → compile error if template doesn't exist
-  - **Test:** define templates in ChoCluster → create ChoDatabase with `size: "medium"` → assert resource requests match template. Use undefined size → assert compile error.
+- **21.1 — Sizing templates in ChoCluster**: dropped. Nothing read them. The sizes are fixed, see ARCHITECTURE_DECISIONS.md section 23.
 
 - [x] **21.2 — Explicit resource override**
-  - DSL allows explicit `cpu`, `memory`, `storage` fields that bypass templates entirely
+  - DSL allows explicit `cpu`, `memory`, `storage` fields instead of a size
   - Controller validates against namespace ResourceQuota
-  - **Test:** create ChoDatabase with explicit cpu/memory/storage → assert values used instead of template. Exceed quota → assert rejection.
+  - **Test:** create ChoDatabase with explicit cpu/memory/storage → assert values used instead of the size. Exceed quota → assert rejection.
 
 ---
 

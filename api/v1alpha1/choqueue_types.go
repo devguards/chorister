@@ -38,7 +38,7 @@ type ChoQueueSpec struct {
 	// +optional
 	Size string `json:"size,omitempty"`
 
-	// resources defines explicit CPU/memory/storage (overrides size template).
+	// resources defines explicit CPU/memory/storage (instead of the size).
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 

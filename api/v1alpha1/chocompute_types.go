@@ -56,7 +56,7 @@ type ChoComputeSpec struct {
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 
-	// size references a sizing template from ChoCluster.
+	// size has no meaning for a compute yet.
 	// Not enforced yet: only resources counts.
 	// +optional
 	Size string `json:"size,omitempty"`

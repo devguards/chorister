@@ -33,7 +33,7 @@ type ChoCacheSpec struct {
 	// +optional
 	Size string `json:"size,omitempty"`
 
-	// resources defines explicit CPU/memory (overrides size template).
+	// resources defines explicit CPU/memory (instead of the size).
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 

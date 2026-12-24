@@ -175,11 +175,6 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	// Phase 21.1: Ensure default sizing templates are installed (before status accumulates)
-	if err := r.reconcileDefaultSizingTemplates(ctx, cluster); err != nil {
-		return ctrl.Result{}, err
-	}
-
 	// Phase 11.1: Reconcile observability stack
 	if err := r.reconcileObservability(ctx, cluster, false); err != nil {
 		return ctrl.Result{}, err
@@ -760,32 +755,6 @@ func generateDashboardJSON(appName, domainName string) string {
 	}
 	b, _ := json.MarshalIndent(dashboard, "", "  ")
 	return string(b)
-}
-
-// ---------------------------------------------------------------------------
-// Phase 21.1: Default sizing templates
-// ---------------------------------------------------------------------------
-
-// reconcileDefaultSizingTemplates fills in the templates. No other controller reads
-// them yet, and the condition SpecEnforced says so.
-func (r *ChoClusterReconciler) reconcileDefaultSizingTemplates(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
-	if len(cluster.Spec.SizingTemplates) > 0 {
-		return nil // the user's own
-	}
-
-	// Install default templates
-	cluster.Spec.SizingTemplates = compiler.DefaultSizingTemplates()
-	if err := r.Update(ctx, cluster); err != nil {
-		return fmt.Errorf("install default sizing templates: %w", err)
-	}
-
-	// Re-fetch to get the server version (Update returns server state which may
-	// not include locally accumulated status changes).
-	if err := r.Get(ctx, types.NamespacedName{Name: cluster.Name}, cluster); err != nil {
-		return fmt.Errorf("re-fetch cluster after sizing template install: %w", err)
-	}
-
-	return nil
 }
 
 // ---------------------------------------------------------------------------

@@ -48,7 +48,6 @@ func NotEnforced(obj client.Object) []string {
 		ofApplication(o, add)
 
 	case *choristerv1alpha1.ChoCluster:
-		add(len(o.Spec.SizingTemplates) > 0, "spec.sizingTemplates", "the sizes small, medium and large are fixed in chorister, with other values")
 		add(o.Spec.ExternalSecretBackend != nil, "spec.externalSecretBackend", "passwords are kept in Kubernetes Secrets")
 		add(len(o.Spec.Revisions) > 0, "spec.revisions", "nobody starts another controller")
 		if o.Spec.FinOps != nil && o.Spec.FinOps.Rates != nil {

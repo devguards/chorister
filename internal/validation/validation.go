@@ -450,19 +450,6 @@ func ParseRetentionDuration(s string) (time.Duration, error) {
 	return time.ParseDuration(s)
 }
 
-// ValidateSizingTemplate checks that a size reference resolves to a defined template.
-// resourceType is the template category (e.g. "database", "cache", "queue", "compute").
-func ValidateSizingTemplate(sizeName, resourceType string, templates map[string]choristerv1alpha1.SizingTemplateSet) []string {
-	if sizeName == "" {
-		return nil
-	}
-	_, err := compiler.ResolveSizingTemplate(sizeName, resourceType, templates)
-	if err != nil {
-		return []string{err.Error()}
-	}
-	return nil
-}
-
 // ValidateResourcesVsQuota checks that resource requests do not exceed the domain quota.
 // resources is the effective resource requirements (either explicit or resolved from template).
 func ValidateResourcesVsQuota(resources *corev1.ResourceRequirements, quota *choristerv1alpha1.DomainQuota, resourceName string) []string {

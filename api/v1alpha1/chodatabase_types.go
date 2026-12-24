@@ -42,7 +42,7 @@ type ChoDatabaseSpec struct {
 	// +optional
 	HA bool `json:"ha,omitempty"`
 
-	// resources defines explicit CPU/memory/storage (overrides size template).
+	// resources defines explicit CPU/memory/storage (instead of the size).
 	// Not enforced yet: the size decides.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
