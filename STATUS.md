@@ -88,16 +88,20 @@ means:
   chorister is down, for everybody including cluster administrators, in the namespaces of
   domains and sandboxes:
   only chorister changes NetworkPolicies, CiliumNetworkPolicies, Ingresses and the routes
-  of the Gateway API, so the way in from the internet is a ChoNetwork; a RoleBinding may name
-  only service accounts of its own namespace, because people get access through a
-  membership; and into production things come only by promotion. There only chorister
+  of the Gateway API, so the way in from the internet is a ChoNetwork; people get rights only
+  through a membership, so that they end with it: no person makes a Role or RoleBinding, takes the
+  token of a service account, makes a Secret with one, or starts a pod with another service account
+  than `default`. Operators may give rights to service accounts of the same namespace, as StackGres
+  does for each database; and into production things come only by promotion. There only chorister
   creates, changes or deletes chorister's own kinds, and no person starts a pod, changes or
   scales what makes pods, or adds a container to one. Operators (service accounts) may run
   pods there, but not with the label `app` of a component, because declared paths lead to
   that label. What a promotion archived can be deleted by hand once its time is over. The
   labels and annotations `chorister.dev/...` of a namespace, which decide which rules apply,
   belong to chorister, except `chorister.dev/rev`; so does the Pod Security level of its namespaces.
-  Not covered: policies for the whole cluster (they are reported, see below), `kubectl exec`
+  Not covered: in the own sandbox a member can read the token of a database with `kubectl exec`. It
+  works while that pod lives, for what StackGres lets the pod do in the sandbox.
+  Nor: policies for the whole cluster (they are reported, see below), `kubectl exec`
   into a running pod by somebody with rights in the whole cluster, and somebody who may
   act as a service account of chorister, `kube-system` or an operator. The Kubernetes role `edit`, given for the
   whole cluster, includes that.
@@ -116,6 +120,10 @@ means:
   the last promotion left them, because somebody made or changed them while the rules were off
   (audit log: `UnpromotedComponentFound`). They go on running. Ordinary pods that somebody
   started then aren't reported, nor is anything in a production cluster of its own.
+  `RightsFromMemberships` of the application or sandbox names RoleBindings that no membership
+  gives and no database needs (audit log: `ForeignRoleBindingFound`). Until somebody deletes them, they
+  give their rights to whoever has a token. Only the bindings of StackGres are known: those
+  of other operators are named too. A sandbox in another cluster is looked at once an hour.
 - **ChoDatabase** → StackGres `SGCluster` + instance profile, encrypted
   StorageClass selection, final `SGBackup` on deletion (blocks until complete).
 - **ChoCompute / ChoQueue / ChoCache / ChoStorage** → Deployments/Services/

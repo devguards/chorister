@@ -86,8 +86,8 @@ type ruleKeeper struct {
 	managedBy string
 	// domainOf tells for which domain a namespace is.
 	domainOf func(namespace string) string
-	// unpromoted, if set, finds the components in the namespaces that no promotion put there.
-	unpromoted func(ctx context.Context) ([]*unstructured.Unstructured, error)
+	// checks look for other things in the namespaces that chorister didn't make.
+	checks []foreignCheck
 }
 
 // ruleChange is what somebody else did to one rule.
@@ -135,9 +135,10 @@ func declaredHash(o *unstructured.Unstructured) string {
 	return shortHash(o.GetLabels(), o.GetOwnerReferences(), o.Object["spec"])
 }
 
-// ruleState changes when anybody changes the rule, or deletes and creates it again.
+// ruleState changes when anybody changes the rule, or deletes and creates it again. A
+// RoleBinding has no generation, but nothing except its subjects can change.
 func ruleState(o *unstructured.Unstructured) string {
-	return shortHash(o.GetUID(), o.GetGeneration(), o.GetLabels(), o.GetOwnerReferences())
+	return shortHash(o.GetUID(), o.GetGeneration(), o.GetLabels(), o.GetOwnerReferences(), o.Object["subjects"])
 }
 
 // readRule reads a rule from the API server, not from a cache: a reader of unstructured
@@ -199,13 +200,15 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 		var foreignErr error
 		found, where, posing, foreignErr = k.foreign(ctx, wanted, namespaces)
 		k.setIsolatedCondition(found, foreignErr)
-		if k.unpromoted != nil {
-			components, componentsErr := k.unpromoted(ctx)
-			k.setForeignCondition(onlyPromoted, components, componentsErr)
-			for _, o := range components {
-				found[ruleKey(o)], where[ruleKey(o)] = o, []string{o.GetNamespace()}
+		for _, check := range k.checks {
+			objects, checkErr := check.find(ctx)
+			k.setForeignCondition(check.what, objects, checkErr)
+			for _, o := range objects {
+				if found != nil {
+					found[ruleKey(o)], where[ruleKey(o)] = o, []string{o.GetNamespace()}
+				}
 			}
-			foreignErr = goerrors.Join(foreignErr, componentsErr)
+			foreignErr = goerrors.Join(foreignErr, checkErr)
 		}
 		if foreignErr != nil {
 			err, found = goerrors.Join(err, foreignErr), nil
@@ -496,6 +499,12 @@ type foreignKind struct {
 	condition, reason, ok, wrong string
 }
 
+// foreignCheck finds the things of one kind that chorister didn't make.
+type foreignCheck struct {
+	what foreignKind
+	find func(ctx context.Context) ([]*unstructured.Unstructured, error)
+}
+
 var (
 	foreignPolicies = foreignKind{detail: "policy", found: actionForeignFound, gone: actionForeignGone}
 	onlyPromoted    = foreignKind{
@@ -508,8 +517,11 @@ var (
 )
 
 func foreignOf(key string) foreignKind {
-	if strings.HasPrefix(key, "Cho") {
+	switch {
+	case strings.HasPrefix(key, "Cho"):
 		return onlyPromoted
+	case strings.HasPrefix(key, roleBindingKind.Kind+"/"):
+		return onlyMemberships
 	}
 	return foreignPolicies
 }

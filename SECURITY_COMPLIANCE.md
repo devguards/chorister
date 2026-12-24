@@ -48,7 +48,7 @@ declared, promotions as the way into production, read-only access to production 
 
 **Admission enforcement:** Validating webhooks for `ChoApplication` and `ChoNetwork` enforce policy at creation/update time. The webhooks call `internal/validation/` functions including ingress auth requirements, egress allowlist validation, compliance escalation checks, and consumes/supplies consistency. Invalid resources are rejected before they enter the cluster.
 
-Three ValidatingAdmissionPolicies protect what chorister made: network policies, access for people, and the names of components in production. `STATUS.md` says what each refuses.
+ValidatingAdmissionPolicies protect what chorister made: network policies, who has rights, the labels of namespaces, and what runs in production. `STATUS.md` says what each refuses.
 
 **Break-glass:** these policies hold for cluster administrators too. In an emergency, an administrator who has to change a network policy by hand deletes the binding first, and puts it back afterwards:
 
@@ -65,7 +65,7 @@ The binding takes a few seconds to start and to stop working. While it is gone, 
 - chorister still puts back its own policies within seconds, so an emergency change has to be a policy of its own, not an edit of one of chorister's. The audit log says what was changed: `NetworkRulesChanged`.
 - a policy that chorister didn't write stays, but the application or sandbox has the condition `NetworkIsolated=False` that names it, the audit log has `ForeignNetworkPolicyFound` with its content and later `ForeignNetworkPolicyGone`, and `network-default-deny` doesn't pass.
 
-The other rules work the same way. To change production without a promotion, for instance, delete the binding `chorister-promotions` (chorister's own kinds) or `chorister-components` (pods, Deployments, their scale). Components that were made or changed in the meantime show in the condition `OnlyPromoted=False` of the application and as `UnpromotedComponentFound` in the audit log, until a promotion replaces or removes them.
+The other rules work the same way. To change production without a promotion, for instance, delete the binding `chorister-promotions` (chorister's own kinds) or `chorister-components` (pods, Deployments, their scale). Components that were made or changed in the meantime show in the condition `OnlyPromoted=False` of the application and as `UnpromotedComponentFound` in the audit log, until a promotion replaces or removes them. RoleBindings that somebody made while `chorister-rights` was off show in `RightsFromMemberships=False` and as `ForeignRoleBindingFound`, until somebody deletes them.
 
 chorister sees what was changed, not by whom. Only the audit log of the Kubernetes API server says that, so turn it on.
 

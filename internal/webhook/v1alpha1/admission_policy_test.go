@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	appsv1 "k8s.io/api/apps/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -53,7 +54,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 		return c
 	}
-	var person, controller, cleanup, replicaSets client.Client
+	var person, member, controller, cleanup, replicaSets client.Client
 
 	policy := func(namespace, name string) *networkingv1.NetworkPolicy {
 		return &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
@@ -92,8 +93,9 @@ var _ = Describe("Admission policies", Ordered, func() {
 	}
 	beRefused := func(why string) OmegaMatcher { return MatchError(ContainSubstring(why)) }
 	refusedPolicy, refusedPeople, refusedPod := beRefused("only chorister changes network policies"),
-		beRefused("may name only service accounts"), beRefused("only chorister runs pods with the label")
+		beRefused("nobody gives out rights here by hand"), beRefused("only chorister runs pods with the label")
 	refusedByHand, refusedComponent := beRefused("nobody runs or changes pods in production by hand"), beRefused("production changes only by promotion")
+	refusedToken, refusedAccount := beRefused("because it would outlive their membership"), beRefused(`only with the service account "default"`)
 	refusedLabel, refusedLevel := beRefused("only chorister changes the labels and annotations"), beRefused("only chorister changes the Pod Security level")
 	// The accounts of StackGres 1.18: the operator, and the one that it makes for the pods of each database.
 	var stackGres, database client.Client
@@ -123,7 +125,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 		}
 		early := map[string]client.Object{
 			"only chorister changes network policies": policy(production, "early"),
-			"may name only service accounts": &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "early"},
+			"nobody gives out rights here by hand": &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "early"},
 				RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"}, Subjects: []rbacv1.Subject{{Kind: "User", Name: "a"}}},
 			"nobody runs or changes pods in production by hand": pod(production, "early", "api"),
 			"production changes only by promotion":              component(production, "early"),
@@ -142,6 +144,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, guard)).To(Succeed()) })
 		}
 		person = as("dana@example.com", "system:serviceaccounts:"+sandbox)
+		member = as("system:serviceaccount:"+sandbox+":default", "system:serviceaccounts", "system:serviceaccounts:"+sandbox)
 		controller = as("system:serviceaccount:controller-home:any", "system:serviceaccounts:controller-home")
 		cleanup = as("system:serviceaccount:kube-system:generic-garbage-collector")
 		replicaSets = as("system:serviceaccount:kube-system:replicaset-controller", "system:serviceaccounts:kube-system")
@@ -210,20 +213,94 @@ var _ = Describe("Admission policies", Ordered, func() {
 			return c.Create(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 				RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"}, Subjects: subjects})
 		}
+		role := func(c client.Client, namespace string) error {
+			return c.Create(ctx, &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "more"},
+				Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}}}})
+		}
 		user := rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "eve@example.com"}
 		group := rbacv1.Subject{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "system:authenticated"}
 		own := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: sandbox, Name: "default"}
 		foreign := rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: outside, Name: "default"}
-
-		Expect(bind(person, sandbox, "app", own)).To(Succeed())
-		for _, subject := range []rbacv1.Subject{user, group, foreign} {
-			Expect(bind(person, sandbox, "more", own, subject)).To(refusedPeople)
-		}
 		added := client.RawPatch("application/json-patch+json",
 			[]byte(`[{"op":"add","path":"/subjects/-","value":{"kind":"User","apiGroup":"rbac.authorization.k8s.io","name":"eve"}}]`))
-		Expect(person.Patch(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: sandbox, Name: "app"}}, added)).To(refusedPeople)
+		made := func() *rbacv1.RoleBinding {
+			return &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: sandbox, Name: "database"}}
+		}
+
+		Expect(bind(person, sandbox, "more", own)).To(refusedPeople)
+		Expect(role(person, sandbox)).To(refusedPeople)
+		Expect(bind(member, sandbox, "more", own)).To(refusedPeople, "a member may act as an account of the sandbox")
+		Expect(role(stackGres, sandbox)).To(Succeed())
+		Expect(bind(stackGres, sandbox, "database", own)).To(Succeed())
+		for _, subject := range []rbacv1.Subject{user, group, foreign} {
+			Expect(bind(stackGres, sandbox, "more", own, subject)).To(refusedPeople)
+		}
+		Expect(stackGres.Patch(ctx, made(), added)).To(refusedPeople)
+		Expect(person.Patch(ctx, made(), added)).To(refusedPeople)
+		Expect(cleanup.Patch(ctx, made(), client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"ownerReferences":null}}`)))).To(Succeed())
+		Expect(person.Delete(ctx, made())).To(Succeed(), "taking rights away is fine")
 		Expect(bind(controller, sandbox, "membership", user)).To(Succeed())
 		Expect(bind(person, outside, "more", user)).To(Succeed())
+	})
+
+	It("let nobody take a token that outlives the membership", func() {
+		token := func(c client.Client, namespace string) error {
+			return c.SubResource("token").Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "default"}}, &authenticationv1.TokenRequest{})
+		}
+		secret := func(c client.Client, name string, kind corev1.SecretType) error {
+			return c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: sandbox, Name: name,
+				Annotations: map[string]string{corev1.ServiceAccountNameKey: "default"}}, Type: kind})
+		}
+		kubelet := as("system:node:a", "system:nodes")
+		for _, namespace := range []string{production, sandbox} {
+			Expect(token(person, namespace)).To(refusedToken, namespace)
+			Expect(token(as("system:serviceaccount:"+namespace+":default"), namespace)).To(refusedToken, namespace)
+			Expect(token(kubelet, namespace)).To(Succeed(), namespace)
+			Expect(token(stackGres, namespace)).To(Succeed(), namespace)
+		}
+		Expect(token(person, outside)).To(Succeed())
+		Expect(secret(person, "token", corev1.SecretTypeServiceAccountToken)).To(refusedToken)
+		Expect(secret(member, "token", corev1.SecretTypeServiceAccountToken)).To(refusedToken)
+		Expect(secret(person, "password", corev1.SecretTypeOpaque)).To(Succeed())
+		Expect(secret(stackGres, "token", corev1.SecretTypeServiceAccountToken)).To(Succeed())
+		other := client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"annotations":{"kubernetes.io/service-account.name":"other"}}}`))
+		Expect(person.Patch(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: sandbox, Name: "token"}}, other)).To(refusedToken)
+	})
+
+	It("keep people from starting a pod that has the rights of an operator's account", func() {
+		with := func(t corev1.PodTemplateSpec, account string) corev1.PodTemplateSpec {
+			t.Spec.ServiceAccountName = account
+			return t
+		}
+		selector := &metav1.LabelSelector{MatchLabels: map[string]string{"own": "x"}}
+		Expect(k8sClient.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: sandbox, Name: "pay-main-patroni"}})).To(Succeed())
+		build := func(account string) []client.Object {
+			meta := metav1.ObjectMeta{Namespace: sandbox, Name: "as-" + account}
+			once, always := with(template("x"), account), with(template("x"), account)
+			always.Spec.RestartPolicy = corev1.RestartPolicyAlways
+			return []client.Object{
+				&corev1.Pod{ObjectMeta: meta, Spec: once.Spec},
+				&corev1.ReplicationController{ObjectMeta: meta, Spec: corev1.ReplicationControllerSpec{Selector: selector.MatchLabels, Template: &always}},
+				&appsv1.Deployment{ObjectMeta: meta, Spec: appsv1.DeploymentSpec{Selector: selector, Template: always}},
+				&appsv1.ReplicaSet{ObjectMeta: meta, Spec: appsv1.ReplicaSetSpec{Selector: selector, Template: always}},
+				&appsv1.StatefulSet{ObjectMeta: meta, Spec: appsv1.StatefulSetSpec{Selector: selector, Template: always}},
+				&appsv1.DaemonSet{ObjectMeta: meta, Spec: appsv1.DaemonSetSpec{Selector: selector, Template: always}},
+				&batchv1.Job{ObjectMeta: meta, Spec: batchv1.JobSpec{Template: once}},
+				&batchv1.CronJob{ObjectMeta: meta, Spec: batchv1.CronJobSpec{Schedule: "0 0 * * *", JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: once}}}},
+			}
+		}
+		for _, object := range build("default") {
+			Expect(person.Create(ctx, object)).To(Succeed(), "%T", object)
+		}
+		for _, object := range build("pay-main-patroni") {
+			Expect(person.Create(ctx, object.DeepCopyObject().(client.Object))).To(refusedAccount, "%T", object)
+			Expect(stackGres.Create(ctx, object)).To(Succeed(), "%T", object)
+		}
+		old := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: sandbox, Name: "old-field"}, Spec: template("x").Spec}
+		old.Spec.DeprecatedServiceAccount = "pay-main-patroni"
+		Expect(person.Create(ctx, old)).To(refusedAccount, "the old name of the field")
+		patroni := as("system:serviceaccount:"+sandbox+":pay-main-patroni", "system:serviceaccounts", "system:serviceaccounts:"+sandbox)
+		Expect(patroni.Patch(ctx, build("pay-main-patroni")[0], client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"labels":{"role":"master"}}}`)))).To(Succeed())
 	})
 
 	It("let nobody pose as a component in production", func() {

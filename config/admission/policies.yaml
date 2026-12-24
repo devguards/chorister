@@ -56,12 +56,14 @@ spec:
   policyName: network-policies
   validationActions: [Deny]
 ---
-# The role "admin" may bind roles in its own sandbox. People get in through a
-# ChoDomainMembership, which is on record and ends.
+# Rights come only from a ChoDomainMembership, which is on record and ends. What a member
+# gives to a service account doesn't end: its token works from anywhere, also when the
+# membership is gone. So no person binds a role here, takes a token, or starts a pod with an
+# account that an operator gave rights to, because the pod could print its token.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
-  name: role-bindings
+  name: rights
 spec:
   failurePolicy: Fail
   matchConstraints:
@@ -72,25 +74,69 @@ spec:
     - apiGroups: [rbac.authorization.k8s.io]
       apiVersions: ["*"]
       operations: [CREATE, UPDATE]
-      resources: [rolebindings]
+      resources: [roles, rolebindings]
+    - apiGroups: [""]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE]
+      resources: [serviceaccounts/token, secrets, pods, replicationcontrollers]
+    - apiGroups: [apps]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE]
+      resources: [deployments, replicasets, statefulsets, daemonsets]
+    - apiGroups: [batch]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE]
+      resources: [jobs, cronjobs]
   variables:
   - name: chorister
     expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
+  - name: serviceAccount
+    expression: request.userInfo.username.startsWith("system:serviceaccount:")
+  # Operators and Kubernetes itself. An account of this namespace has only what an operator
+  # gave it, and a member may act as one.
+  - name: operator
+    expression: >-
+      request.userInfo.username == "system:kube-controller-manager" || variables.serviceAccount &&
+      !request.userInfo.username.startsWith("system:serviceaccount:" + request.namespace + ":")
+  - name: kubelet # It gets the tokens for the pods on its node.
+    expression: '"system:nodes" in request.userInfo.groups'
+  - name: pod
+    expression: >-
+      request.kind.kind == "Pod" ? object.spec :
+      request.kind.kind == "CronJob" ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec
   validations:
   - expression: >-
-      variables.chorister || !has(object.subjects) || object.subjects.all(s,
-      s.kind == "ServiceAccount" && has(s.namespace) && s.namespace == request.namespace)
+      request.resource.group != "rbac.authorization.k8s.io" || variables.chorister || variables.operator && (
+      request.kind.kind == "Role" || !has(object.subjects) || object.subjects.all(s,
+      s.kind == "ServiceAccount" && has(s.namespace) && s.namespace == request.namespace))
     reason: Forbidden
     message: >-
-      a RoleBinding here may name only service accounts of this namespace.
-      Give people access with a ChoDomainMembership: chorister admin member add
+      nobody gives out rights here by hand, and an operator only to service accounts of this
+      namespace. Give people access with a ChoDomainMembership: chorister admin member add
+  - expression: >-
+      request.resource.resource != "serviceaccounts" || variables.chorister || variables.operator || variables.kubelet
+    reason: Forbidden
+    message: nobody takes the token of a service account here, because it would outlive their membership
+  - expression: >-
+      request.resource.resource != "secrets" || variables.chorister || variables.operator ||
+      object.?type.orValue("") != "kubernetes.io/service-account-token"
+    reason: Forbidden
+    message: nobody makes a token for a service account here, because it would outlive their membership
+  - expression: >-
+      request.resource.group == "rbac.authorization.k8s.io" || request.resource.resource in ["serviceaccounts", "secrets"] ||
+      variables.chorister || variables.serviceAccount || request.userInfo.username == "system:kube-controller-manager" ||
+      variables.pod.?serviceAccountName.orValue("") in ["", "default"]
+    reason: Forbidden
+    message: >-
+      people run pods here only with the service account "default". Others got their rights from an
+      operator, and a pod can give away its token
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
 metadata:
-  name: role-bindings
+  name: rights
 spec:
-  policyName: role-bindings
+  policyName: rights
   validationActions: [Deny]
 ---
 # Which rules apply follows from the labels of a namespace: with the label of a sandbox,

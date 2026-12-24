@@ -347,6 +347,15 @@ func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandb
 		toUnstructured(compiler.CompileAllowDNS(nsName, labels)),
 	}
 	keeper := &ruleKeeper{home: r.Client, target: targetClient, obj: sandbox}
+	keeper.checks = []foreignCheck{{onlyMemberships, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+		return keeper.foreignRights(ctx, []string{nsName}, func(m *choristerv1alpha1.ChoDomainMembership, _ string) string {
+			if m.Namespace == sandbox.Namespace && m.Spec.Application == sandbox.Spec.Application &&
+				m.Spec.Domain == sandbox.Spec.Domain && m.Spec.Identity == sandbox.Spec.Owner {
+				return roleToClusterRole(m.Spec.Role)
+			}
+			return ""
+		})
+	}}}
 	inspectErr := keeper.inspect(ctx, wanted, []string{nsName})
 	if errors.IsConflict(inspectErr) {
 		return inspectErr
@@ -541,7 +550,7 @@ func (r *ChoSandboxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	return watchRules(mgr, c, r.sandboxesOf, append([]schema.GroupVersionKind{clusterPolicyKind}, pathKinds...)...)
+	return watchRules(mgr, c, r.sandboxesOf, append([]schema.GroupVersionKind{clusterPolicyKind, roleBindingKind}, pathKinds...)...)
 }
 
 // sandboxesOf maps a namespace, or an object in it, to its sandbox, and a cluster-wide

@@ -256,8 +256,18 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 	}
 	rules, _ := wantedRules(app, neighbours, owners)
 	keeper := r.keeper(app)
-	keeper.unpromoted = func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-		return unpromoted(ctx, r.Client, app, namespaces)
+	keeper.checks = []foreignCheck{
+		{onlyPromoted, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+			return unpromoted(ctx, r.Client, app, namespaces)
+		}},
+		{onlyMemberships, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+			return keeper.foreignRights(ctx, namespaces, func(m *choristerv1alpha1.ChoDomainMembership, namespace string) string {
+				if m.Namespace == app.Namespace && m.Spec.Application == app.Name && namespace == app.Name+"-"+m.Spec.Domain {
+					return "view"
+				}
+				return ""
+			})
+		}},
 	}
 	return keeper.inspect(ctx, rules, namespaces)
 }

@@ -600,5 +600,5 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	return watchRules(mgr, c, r.applicationsOfRule, append([]schema.GroupVersionKind{clusterPolicyKind}, pathKinds...)...)
+	return watchRules(mgr, c, r.applicationsOfRule, append([]schema.GroupVersionKind{clusterPolicyKind, roleBindingKind}, pathKinds...)...)
 }

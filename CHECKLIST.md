@@ -27,8 +27,6 @@ Nothing left here.
 - [ ] **Whoever has the Kubernetes role `edit` for the whole cluster can act as chorister (seen)**, by impersonating its
       service account or asking for its token. The admission rules then let them do everything, also put something into
       production without a promotion. The same goes for the accounts in `kube-system` and those of operators.
-- [ ] **Nobody can make a GatewayClass while the admission rules are on (seen)**: the rule for routes also catches what
-      isn't in a namespace. Cilium makes its own at the start, so it has to be there before chorister.
 
 ## 4. Evidence that is easy to hand over
 

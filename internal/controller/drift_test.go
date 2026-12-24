@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -46,6 +47,8 @@ var _ = Describe("Changes by others", func() {
 		writes []string // of network rules, by chorister
 		c      client.Client
 		run    int
+		// databases are those of StackGres, whose CRDs the other tests go without.
+		databases []*unstructured.Unstructured
 	)
 	BeforeEach(func() {
 		run++
@@ -61,7 +64,19 @@ var _ = Describe("Changes by others", func() {
 				writes = append(writes, verb+" "+u.GetKind()+"/"+u.GetName())
 			}
 		}
+		databases = nil
 		c = interceptor.NewClient(direct, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+				if u, ok := o.(*unstructured.Unstructured); ok && u.GroupVersionKind() == sgClusterGVK {
+					for _, database := range databases {
+						if client.ObjectKeyFromObject(database) == key {
+							database.DeepCopyInto(u)
+							return nil
+						}
+					}
+				}
+				return c.Get(ctx, key, o, options...)
+			},
 			Create: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.CreateOption) error {
 				note("create", o)
 				return c.Create(ctx, o, options...)
@@ -157,6 +172,11 @@ var _ = Describe("Changes by others", func() {
 				out = append(out, e.Domain+": "+e.Action+" "+e.Details["policy"])
 			case onlyPromoted.found, onlyPromoted.gone:
 				out = append(out, e.Domain+": "+e.Action+" "+e.Details["component"])
+			case onlyMemberships.found, onlyMemberships.gone:
+				if e.Action == onlyMemberships.found {
+					ExpectWithOffset(1, e.Details["found"]).To(And(ContainSubstring(`"roleRef":{`), ContainSubstring(`"subjects":[{`)))
+				}
+				out = append(out, e.Domain+": "+e.Action+" "+e.Details["binding"])
 			case "AdmissionRulesMissing", "AdmissionRulesRestored":
 				out = append(out, e.Action+" "+e.Details["problems"])
 			}
@@ -470,5 +490,88 @@ var _ = Describe("Changes by others", func() {
 		settle(app)
 		Expect(only()).To(Equal(metav1.ConditionTrue))
 		Expect(said()).To(Equal([]string{"auth: UnpromotedComponentGone ChoCompute " + app.Name + "-auth/api"}))
+	})
+
+	It("show when somebody has rights that no membership gives", func() {
+		app := newApp()
+		settle(app)
+		sandbox := newSandbox(app.Name)
+		settle(sandbox)
+		member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-a", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name, Domain: "pay", Identity: "a@example.com", Role: "developer"}}
+		Expect(k8sClient.Create(ctx, member)).To(Succeed())
+		memberships := &ChoDomainMembershipReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log}
+		_, err := memberships.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(member)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(member), member)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(k8sClient.Delete(ctx, member)).To(Succeed())
+			_, err := memberships.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(member)})
+			Expect(err).NotTo(HaveOccurred())
+		})
+		production, own := app.Name+"-pay", app.Name+"-pay-sandbox-al"
+		database := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"namespace": own, "name": "pay-main", "uid": "of-the-database"}}}
+		database.SetGroupVersionKind(sgClusterGVK)
+		databases = append(databases, database)
+		account := func(namespace string) rbacv1.Subject {
+			return rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: namespace, Name: "pay-main-patroni"}
+		}
+		patroni := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: own, Name: "pay-main-patroni",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(database, sgClusterGVK)}},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "pay-main-patroni"}, Subjects: []rbacv1.Subject{account(own)}}
+		Expect(k8sClient.Create(ctx, patroni)).To(Succeed())
+		check := func(obj client.Object, bindings ...string) {
+			settle(obj)
+			var conditions []metav1.Condition
+			var domain string
+			switch o := obj.(type) {
+			case *choristerv1alpha1.ChoApplication:
+				conditions, domain = o.Status.Conditions, "pay"
+			case *choristerv1alpha1.ChoSandbox:
+				conditions, domain = o.Status.Conditions, "pay"
+			}
+			condition := meta.FindStatusCondition(conditions, "RightsFromMemberships")
+			ExpectWithOffset(1, condition).NotTo(BeNil())
+			events := make([]string, 0, len(bindings))
+			for _, name := range bindings {
+				ExpectWithOffset(1, condition.Message).To(ContainSubstring(name))
+				events = append(events, domain+": ForeignRoleBindingFound RoleBinding "+name)
+			}
+			want := metav1.ConditionTrue
+			if len(bindings) > 0 {
+				want = metav1.ConditionFalse
+			}
+			ExpectWithOffset(1, condition.Status).To(Equal(want), condition.Message)
+			ExpectWithOffset(1, said()).To(ConsistOf(events))
+		}
+		check(app)
+		check(sandbox)
+
+		By("finding what somebody made while the rules were off")
+		bindings := &rbacv1.RoleBindingList{}
+		Expect(k8sClient.List(ctx, bindings, client.InNamespace(production))).To(Succeed())
+		Expect(bindings.Items).To(HaveLen(1))
+		copied := bindings.Items[0] // The labels of the membership, but more than it gives.
+		copied.ObjectMeta = metav1.ObjectMeta{Namespace: production, Name: "copied", Labels: copied.Labels}
+		copied.RoleRef.Name = "admin"
+		Expect(k8sClient.Create(ctx, &copied)).To(Succeed())
+		check(app, production+"/copied")
+		persist := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: own, Name: "persist"},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "admin"}, Subjects: []rbacv1.Subject{account(own)}}
+		Expect(k8sClient.Create(ctx, persist)).To(Succeed())
+		check(sandbox, own+"/persist")
+		persist.Subjects = append(persist.Subjects, rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "eve@example.com"})
+		Expect(k8sClient.Update(ctx, persist)).To(Succeed())
+		check(sandbox, own+"/persist")
+		Expect(k8sClient.Delete(ctx, persist)).To(Succeed())
+		settle(sandbox)
+		Expect(said()).To(Equal([]string{"pay: ForeignRoleBindingGone RoleBinding " + own + "/persist"}))
+
+		By("not believing a binding that only claims to be for a database")
+		posing := patroni.DeepCopy()
+		posing.ObjectMeta = metav1.ObjectMeta{Namespace: own, Name: "posing", OwnerReferences: patroni.OwnerReferences}
+		posing.OwnerReferences[0].UID = "another"
+		Expect(k8sClient.Create(ctx, posing)).To(Succeed())
+		check(sandbox, own+"/posing")
 	})
 })

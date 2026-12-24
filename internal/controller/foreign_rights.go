@@ -1,0 +1,128 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"slices"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+)
+
+var roleBindingKind = rbacv1.SchemeGroupVersion.WithKind("RoleBinding")
+
+// onlyMemberships is about RoleBindings from before the admission rules, or made while
+// they were off.
+var onlyMemberships = foreignKind{
+	detail: "binding", found: "ForeignRoleBindingFound", gone: "ForeignRoleBindingGone",
+	condition: "RightsFromMemberships", reason: "OtherRights",
+	ok: "Every RoleBinding here comes from a membership, or is for the pods of a database",
+	wrong: "No membership gives these rights, so they don't end with one. Delete them, and give people access with " +
+		"chorister admin member add: ",
+}
+
+// foreignRights returns the RoleBindings in the namespaces that neither a membership nor
+// the operator of a database explains. roleOf tells which ClusterRole a membership gives
+// in a namespace, or "".
+func (k *ruleKeeper) foreignRights(ctx context.Context, namespaces []string, roleOf func(m *choristerv1alpha1.ChoDomainMembership, namespace string) string) ([]*unstructured.Unstructured, error) {
+	var found []*unstructured.Unstructured
+	for _, namespace := range namespaces {
+		items, err := k.list(ctx, roleBindingKind, namespace)
+		if err != nil {
+			return nil, err
+		}
+		for i := range items {
+			binding := &rbacv1.RoleBinding{}
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(items[i].Object, binding); err != nil {
+				return nil, err
+			}
+			if len(binding.Subjects) == 0 || !binding.DeletionTimestamp.IsZero() {
+				continue
+			}
+			explained, err := k.fromMembership(ctx, binding, roleOf)
+			if err == nil && !explained {
+				explained, err = k.ofDatabase(ctx, binding)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if !explained {
+				// The audit log shows the spec of what was found. A RoleBinding has none.
+				items[i].Object["spec"] = map[string]any{"roleRef": items[i].Object["roleRef"], "subjects": items[i].Object["subjects"]}
+				found = append(found, &items[i])
+			}
+		}
+	}
+	return found, nil
+}
+
+// fromMembership follows the labels of a binding to its membership: anybody can copy a label.
+func (k *ruleKeeper) fromMembership(ctx context.Context, binding *rbacv1.RoleBinding, roleOf func(*choristerv1alpha1.ChoDomainMembership, string) string) (bool, error) {
+	name := binding.Labels[labelMembership]
+	if name == "" {
+		return false, nil
+	}
+	m := &choristerv1alpha1.ChoDomainMembership{}
+	if err := k.home.Get(ctx, client.ObjectKey{Namespace: binding.Labels[labelMembershipNamespace], Name: name}, m); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if string(m.UID) != binding.Labels[labelMembershipUID] {
+		return false, nil
+	}
+	ready := meta.FindStatusCondition(m.Status.Conditions, "Ready")
+	if !m.DeletionTimestamp.IsZero() || ready == nil || ready.ObservedGeneration != m.Generation {
+		return true, nil // It is being given or taken away. That wakes the controller again.
+	}
+	role := roleOf(m, binding.Namespace)
+	return m.Status.Phase == membershipActive && role != "" &&
+		sameBinding(binding, membershipRoleBinding(m, binding.Name, binding.Namespace, role)), nil
+}
+
+// ofDatabase tells whether a binding is one that StackGres makes for the pods of a database.
+// It owns those through an object that chorister made, and removes others that claim that.
+func (k *ruleKeeper) ofDatabase(ctx context.Context, binding *rbacv1.RoleBinding) (bool, error) {
+	owner := metav1.GetControllerOf(binding)
+	if owner == nil || binding.RoleRef.Kind != "Role" || slices.ContainsFunc(binding.Subjects, func(s rbacv1.Subject) bool {
+		return s.Kind != rbacv1.ServiceAccountKind || s.Namespace != binding.Namespace
+	}) {
+		return false, nil
+	}
+	kinds := []schema.GroupVersionKind{sgClusterGVK, sgBackupGVK}
+	at := slices.IndexFunc(kinds, func(kind schema.GroupVersionKind) bool {
+		group, err := schema.ParseGroupVersion(owner.APIVersion)
+		return err == nil && group.Group == kind.Group && owner.Kind == kind.Kind
+	})
+	if at < 0 {
+		return false, nil
+	}
+	object := &unstructured.Unstructured{}
+	object.SetGroupVersionKind(kinds[at])
+	err := k.target.Get(ctx, client.ObjectKey{Namespace: binding.Namespace, Name: owner.Name}, object)
+	if errors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return false, nil
+	}
+	return err == nil && object.GetUID() == owner.UID, err
+}
