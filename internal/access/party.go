@@ -341,8 +341,13 @@ func findParties(in *Input, policies []policy, mine map[string]string, declared 
 		}
 	}
 	nobody := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespaceNobodyDeclared}}
+	names, own := sortedKeys(known), sortedKeys(mine)
+	labels := map[string]map[string]string{} // Made once: there are many policies to try them on.
+	for _, name := range names {
+		labels[name] = podLabels(known[name], nil, "")
+	}
 	c.add(nobody, nil, nil, "default", "")
-	for _, name := range sortedKeys(known) {
+	for _, name := range names {
 		c.add(known[name], nil, nil, "default", "")
 	}
 
@@ -353,8 +358,8 @@ func findParties(in *Input, policies []policy, mine map[string]string, declared 
 			return
 		}
 		where, found := namespaceTerms(s), false
-		for _, name := range sortedKeys(known) {
-			if where.matches(podLabels(known[name], nil, "")) != no {
+		for _, name := range names {
+			if where.matches(labels[name]) != no {
 				found = true
 				c.addExamples(known[name], s)
 			}
@@ -367,7 +372,7 @@ func findParties(in *Input, policies []policy, mine map[string]string, declared 
 	}
 	hosts := map[string]bool{}
 	ranges := peersOf(policies, func(where *selector) bool {
-		return slices.ContainsFunc(sortedKeys(mine), func(name string) bool { return where.matches(podLabels(known[name], nil, "")) != no })
+		return slices.ContainsFunc(own, func(name string) bool { return where.matches(labels[name]) != no })
 	}, example, hosts)
 	for i := range declared {
 		example(declared[i].from.selector)

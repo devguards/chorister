@@ -320,6 +320,11 @@ func TestFindingsFromEvents(t *testing.T) {
 	)
 	stray := event("ForeignNetworkPolicyFound", "policy", policy, "found", everybody)
 	path := access.Row{From: "outside (all pods)", To: "shop-web (all pods)", Ports: "everything", Verdict: access.NotDeclared, AllowedBy: []string{policy}}
+	differs := event("AccessDifferenceFound", "difference", string(access.NotDeclared), "cause", policy, "paths", "outside (all pods) -> shop-web (all pods), everything")
+	off := access.Row{From: "anywhere", To: "every domain", Ports: "everything", Verdict: access.NotDeclared, Why: "policy-audit-mode is on"}
+	offEvent := func(what string) audit.Event {
+		return event("AccessDifference"+what, "difference", string(access.NotDeclared), "cause", off.Why, "paths", "anywhere -> every domain, everything")
+	}
 	from := func(name string) access.Row {
 		row := path
 		row.From = name
@@ -335,6 +340,7 @@ func TestFindingsFromEvents(t *testing.T) {
 		events       []audit.Event
 		holds, ended []string
 		setup        string
+		unknown      string
 	}{
 		"a policy with its path": {rows: []access.Row{path}, events: []audit.Event{stray, stray}, holds: []string{
 			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. Because of " + policy +
@@ -352,6 +358,20 @@ func TestFindingsFromEvents(t *testing.T) {
 		"another policy is gone": {rows: []access.Row{path}, events: []audit.Event{stray, event("ForeignNetworkPolicyGone", "policy", "NetworkPolicy shop-web/other")}, holds: []string{
 			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. Because of " + policy +
 				", which lets in namespace outside, any port. Since 2026-01-01 01:00:00 (see part 2, event 1)"}},
+		"a policy and what it opened": {events: []audit.Event{stray, differs, event("AccessDifferenceGone", "difference", string(access.NotDeclared), "cause", policy),
+			event("ForeignNetworkPolicyGone", "policy", policy)}, ended: []string{
+			"From 2026-01-01 01:00:00 to 04:00:00: **Somebody added a network policy past chorister**: " + policy + " lets in namespace outside, any port (see 4 events from 1 to 4)"}},
+		"a policy and what it still opens": {rows: []access.Row{path}, events: []audit.Event{stray, differs}, holds: []string{
+			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. Because of " + policy +
+				", which lets in namespace outside, any port. Since 2026-01-01 01:00:00 (see part 2, events 1 and 2)"}},
+		"rules that count for nothing": {rows: []access.Row{off}, events: []audit.Event{offEvent("Found")}, holds: []string{
+			"**Open, but nobody declared it**: anywhere can reach every domain, any port. Because of policy-audit-mode is on. Since 2026-01-01 01:00:00 (see part 2, event 1)"}},
+		"rules that counted for nothing": {events: []audit.Event{offEvent("Found"), offEvent("Gone")}, ended: []string{
+			"From 2026-01-01 01:00:00 to 02:00:00: **Open, but nobody declared it**: anywhere to every domain, everything. Because of policy-audit-mode is on (see events 1 and 2)"}},
+		"what was unclear or closed": {events: []audit.Event{
+			event("AccessDifferenceFound", "difference", string(access.Unknown), "cause", "Not checked: a node"), event("AccessDifferenceGone", "difference", string(access.Unknown), "cause", "Not checked: a node"),
+			event("AccessDifferenceFound", "difference", string(access.Closed), "cause", "x"), event("AccessDifferenceGone", "difference", string(access.Closed), "cause", "x"),
+		}, unknown: "From 2026-01-01 01:00:00 to 02:00:00: **Open or not**: a node (see events 1 and 2)"},
 		"rights and components": {events: []audit.Event{
 			event("UnpromotedComponentFound", "component", "ChoCompute shop-web/api", "found", "{}"),
 			event("ForeignRoleBindingFound", "binding", "RoleBinding shop-web/x", "found", `{"spec":{"roleRef":{"name":"admin"},"subjects":[{"name":"eve"}]}}`),
@@ -392,6 +412,15 @@ func TestFindingsFromEvents(t *testing.T) {
 				if !slices.Equal(got, side.want) {
 					t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(side.want, "\n"))
 				}
+			}
+			unknown := ""
+			for _, f := range s.f.unknown {
+				if f.rank == pathOpen { // The others are about the log.
+					unknown += f.markdown()
+				}
+			}
+			if unknown != c.unknown {
+				t.Errorf("got %q as unknown, want %q", unknown, c.unknown)
 			}
 			if got := strings.Join(s.f.setup, "\n"); !strings.Contains(got, c.setup) || c.setup == "" && got != "" {
 				t.Errorf("got %q, want %q", got, c.setup)

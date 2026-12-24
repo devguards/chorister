@@ -54,6 +54,8 @@ type summary struct {
 	c *content
 	d *decisions
 	f *findings
+	// differences are what the audit log says about access that wasn't as declared.
+	differences []*difference
 }
 
 // render makes the summary from the other files and nothing else, so that anybody can
@@ -417,7 +419,7 @@ func (s *summary) logSection() {
 // notShown are details that say again what stands in another column, or that nobody can
 // read: those are in the file.
 var notShown = regexp.MustCompile("^(spec|spec\\..*|specHash|contentHash|found|found\\..*|previous\\..*|generation|source|state|" +
-	"editedAt|requestedAt|requestedBy|approvedAt|rejectedAt|application|domain|namespace|appliesTo|" + actorUnknown + ")$")
+	"editedAt|since|requestedAt|requestedBy|approvedAt|rejectedAt|application|domain|namespace|appliesTo|" + actorUnknown + ")$")
 
 // details says the most important details of an event in a few words.
 func details(e *audit.Event) string {

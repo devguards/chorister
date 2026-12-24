@@ -165,6 +165,14 @@ rules:
 - apiGroups:
   - cilium.io
   resources:
+  - ciliumendpoints
+  - ciliumnodes
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - cilium.io
+  resources:
   - ciliumnetworkpolicies
   - tracingpoliciesnamespaced
   verbs:
@@ -175,13 +183,6 @@ rules:
   - patch
   - update
   - watch
-- apiGroups:
-  - cilium.io
-  resources:
-  - ciliumnodes
-  verbs:
-  - get
-  - list
 - apiGroups:
   - gateway.networking.k8s.io
   resources:

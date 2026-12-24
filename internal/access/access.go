@@ -58,6 +58,22 @@ type Input struct {
 	NotEnforced string
 	// Unchecked says what couldn't be found out, each with the reason.
 	Unchecked []string
+
+	// policies are all policies as readPolicies returns them, if somebody did that already.
+	policies []policy
+}
+
+// readPolicies brings the policies of all kinds into one form.
+func (in *Input) readPolicies() []policy {
+	policies := make([]policy, 0, len(in.NetworkPolicies)+len(in.CiliumPolicies))
+	for i := range in.NetworkPolicies {
+		policies = append(policies, readNetworkPolicy(&in.NetworkPolicies[i]))
+	}
+	for i := range in.CiliumPolicies {
+		policies = append(policies, readCiliumPolicy(&in.CiliumPolicies[i])...)
+	}
+	slices.SortStableFunc(policies, func(a, b policy) int { return cmp.Compare(a.name, b.name) })
+	return policies
 }
 
 // Matrix is what an application declares next to what is open. Traffic that isn't
@@ -103,7 +119,12 @@ type Row struct {
 	Why       string   `json:"why,omitempty"`
 	// NoPods says that no such pod runs now at one of the ends.
 	NoPods bool `json:"noPodsNow,omitempty"`
+	// isolated says that the path is closed because somebody isolated a domain.
+	isolated bool
 }
+
+// anywhere is the other end of a pod that no policy applies to.
+const anywhere = "anywhere"
 
 // Counts are the numbers of a matrix.
 type Counts struct{ Open, Closed, NotDeclared, Unknown int }
@@ -181,7 +202,7 @@ func Compare(in *Input) *Matrix {
 		}
 		m.OnNodeNetwork = append(m.OnNodeNetwork, fmt.Sprintf("%s/%s on %s", pod.Namespace, pod.Name, pod.Spec.NodeName))
 		if mine[pod.Namespace] != "" {
-			m.Rows = append(m.Rows, Row{From: pod.Namespace + "/" + pod.Name, To: "anywhere", Ports: everything, Verdict: NotDeclared,
+			m.Rows = append(m.Rows, Row{From: pod.Namespace + "/" + pod.Name, To: anywhere, Ports: everything, Verdict: NotDeclared,
 				Why: "the pod uses the network of its node, where no policy applies"})
 		}
 	}
@@ -193,14 +214,10 @@ func Compare(in *Input) *Matrix {
 		return m
 	}
 
-	var policies []policy
-	for i := range in.NetworkPolicies {
-		policies = append(policies, readNetworkPolicy(&in.NetworkPolicies[i]))
+	policies := in.policies
+	if policies == nil {
+		policies = in.readPolicies()
 	}
-	for i := range in.CiliumPolicies {
-		policies = append(policies, readCiliumPolicy(&in.CiliumPolicies[i])...)
-	}
-	slices.SortStableFunc(policies, func(a, b policy) int { return cmp.Compare(a.name, b.name) })
 	inside, outside := findParties(in, policies, mine, declared)
 
 	c := &comparison{declared: declared, egress: map[*party]*side{}, ingress: map[*party]*side{}}
@@ -504,7 +521,7 @@ func judgeRow(out, in finding, to *party, declared []*declaration, protocol stri
 			row.Why = "on the way in " + in.why
 		}
 		if reason := expected[0].suspended; reason != "" {
-			row.Why = reason
+			row.Why, row.isolated = reason, true
 		}
 		return row, true
 	}

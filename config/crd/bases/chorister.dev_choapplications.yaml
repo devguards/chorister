@@ -427,6 +427,66 @@ spec:
           status:
             description: ChoApplicationStatus defines the observed state of ChoApplication.
             properties:
+              access:
+                description: |-
+                  access compares who can reach whom with what is declared. It is missing until
+                  chorister has compared them.
+                properties:
+                  checkedAt:
+                    description: |-
+                      checkedAt is when chorister last compared them. It does so about once a minute, and saves
+                      the time when something changed or an hour has passed.
+                    format: date-time
+                    type: string
+                  declaredAndOpen:
+                    description: declaredAndOpen is the number of paths that are open
+                      as declared.
+                    type: integer
+                  differences:
+                    description: |-
+                      differences are the reasons why access isn't as declared, the worst first. A new one
+                      is listed when two comparisons in a row found it, and goes in the same way.
+                      "chorister admin access" shows every path.
+                    items:
+                      description: AccessDifference is one reason why access isn't
+                        as declared.
+                      properties:
+                        cause:
+                          description: |-
+                            cause is the network policy that opens the paths, the declaration that doesn't work,
+                            or what couldn't be checked.
+                          type: string
+                        paths:
+                          description: paths are the first paths, nodes or pods that
+                            this is about, and how many more there are.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        since:
+                          description: since is when a comparison first found it.
+                          format: date-time
+                          type: string
+                        verdict:
+                          description: verdict is OPEN-BUT-NOT-DECLARED, declared-but-closed
+                            or unknown.
+                          type: string
+                      required:
+                      - cause
+                      - since
+                      - verdict
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  format:
+                    description: format says which words the differences use, to not
+                      take other words for a change.
+                    type: integer
+                required:
+                - checkedAt
+                - declaredAndOpen
+                - format
+                type: object
               audited:
                 description: audited is what the audit log already says about this
                   object.

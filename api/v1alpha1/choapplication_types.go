@@ -337,6 +337,11 @@ type ChoApplicationStatus struct {
 	// +optional
 	Rules *NetworkRules `json:"rules,omitempty"`
 
+	// access compares who can reach whom with what is declared. It is missing until
+	// chorister has compared them.
+	// +optional
+	Access *AccessStatus `json:"access,omitempty"`
+
 	// phase is the high-level phase of the application.
 	// +optional
 	Phase string `json:"phase,omitempty"`
@@ -353,6 +358,44 @@ type ChoApplicationStatus struct {
 	// Nobody fills it in yet.
 	// +optional
 	SandboxSummary map[string]DomainSandboxSummary `json:"sandboxSummary,omitempty"`
+}
+
+// AccessStatus is what a comparison of declared and actual access found.
+type AccessStatus struct {
+	// checkedAt is when chorister last compared them. It does so about once a minute, and saves
+	// the time when something changed or an hour has passed.
+	CheckedAt metav1.Time `json:"checkedAt"`
+
+	// declaredAndOpen is the number of paths that are open as declared.
+	DeclaredAndOpen int `json:"declaredAndOpen"`
+
+	// differences are the reasons why access isn't as declared, the worst first. A new one
+	// is listed when two comparisons in a row found it, and goes in the same way.
+	// "chorister admin access" shows every path.
+	// +listType=atomic
+	// +optional
+	Differences []AccessDifference `json:"differences,omitempty"`
+
+	// format says which words the differences use, to not take other words for a change.
+	Format int `json:"format"`
+}
+
+// AccessDifference is one reason why access isn't as declared.
+type AccessDifference struct {
+	// verdict is OPEN-BUT-NOT-DECLARED, declared-but-closed or unknown.
+	Verdict string `json:"verdict"`
+
+	// cause is the network policy that opens the paths, the declaration that doesn't work,
+	// or what couldn't be checked.
+	Cause string `json:"cause"`
+
+	// paths are the first paths, nodes or pods that this is about, and how many more there are.
+	// +listType=atomic
+	// +optional
+	Paths []string `json:"paths,omitempty"`
+
+	// since is when a comparison first found it.
+	Since metav1.Time `json:"since"`
 }
 
 // EgressHealthStatus reports health of an egress destination.

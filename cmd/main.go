@@ -224,6 +224,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := mgr.Add(&controller.AccessMonitor{Client: mgr.GetClient()}); err != nil {
+		setupLog.Error(err, "Failed to set up the comparison of declared and actual access")
+		os.Exit(1)
+	}
+
 	if err := (&controller.ChoApplicationReconciler{
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),

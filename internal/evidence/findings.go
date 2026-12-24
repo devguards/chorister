@@ -278,6 +278,51 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"UnpromotedComponentFound", "UnpromotedComponentGone", "component"},
 }
 
+// difference is something that the controller found when it compared declared and actual
+// access. While it lasts, the comparison in the bundle has it too, with the paths.
+type difference struct {
+	*episode
+	cause   string
+	verdict access.Verdict
+	// told says that it is part of another finding.
+	told bool
+}
+
+// opened says whether the difference is that a policy opens something.
+func (d *difference) opened(policy string) bool {
+	return d.verdict == access.NotDeclared && slices.Contains(strings.Split(d.cause, " and "), policy)
+}
+
+// explains says whether a path in the bundle is part of the difference.
+func (d *difference) explains(r *access.Row) bool {
+	return d.verdict == r.Verdict && d.cause == r.Cause(func(policy string) bool { return !d.opened(policy) })
+}
+
+func differences(events []audit.Record) (all []*difference) {
+	for _, e := range episodes(events, "AccessDifferenceFound", "AccessDifferenceGone", "cause") {
+		all = append(all, &difference{episode: e, cause: e.first.Details["cause"], verdict: access.Verdict(e.first.Details["difference"])})
+	}
+	return all
+}
+
+// findDifferences adds what was open or unclear for a while and is over. A path that was
+// closed for a while gave nobody more access; the event is in part 7.
+func (s *summary) findDifferences(f *findings) {
+	for _, d := range s.differences {
+		// While it lasts, findPaths has it, unless the bundle has no comparison.
+		if d.told || d.end == nil && s.c.access != nil {
+			continue
+		}
+		switch d.verdict {
+		case access.NotDeclared:
+			paths := strings.ReplaceAll(d.last.Details["paths"], " -> ", " to ")
+			f.add(d.finding(pathOpen, notDeclaredTitle, some(strings.Split(paths, "; "), 2)+". Because of "+d.cause))
+		case access.Unknown:
+			f.unknown = append(f.unknown, d.finding(pathOpen, "Open or not", strings.TrimPrefix(d.cause, "Not checked: ")))
+		}
+	}
+}
+
 func episodes(events []audit.Record, found, gone, detail string) []*episode {
 	var all []*episode
 	open := map[string]*episode{}
@@ -316,6 +361,8 @@ type stray struct {
 // still there: findPaths knows what they open together with the others.
 func (s *summary) findInLog(f *findings) (strays []stray) {
 	events := s.events()
+	s.differences = differences(events)
+	defer s.findDifferences(f)
 	for _, kind := range remarkable {
 		for _, e := range episodes(events, kind.found, kind.gone, kind.detail) {
 			name, where := e.first.Details[kind.detail], ""
@@ -326,6 +373,11 @@ func (s *summary) findInLog(f *findings) (strays []stray) {
 			case "":
 				s.findRulesOff(f, e)
 			case "policy":
+				for _, d := range s.differences {
+					if d.opened(name) && (e.end == nil || !d.first.Timestamp.After(e.end.Timestamp)) && (d.end == nil || !d.end.Timestamp.Before(e.first.Timestamp)) {
+						d.told, e.events = true, append(e.events, d.events...)
+					}
+				}
 				found := e.finding(pathOpen, "Somebody added a network policy past chorister", name)
 				opened := opens(e.last)
 				if opened != "" {
@@ -481,6 +533,7 @@ type pathGroup struct {
 	from, to []string
 	ports    []string
 	limited  bool
+	since    *difference // the event about it, if there is one
 }
 
 func (g *pathGroup) add(r *access.Row) {
@@ -520,8 +573,9 @@ func (g *pathGroup) words(verb string) string {
 	return line
 }
 
+const notDeclaredTitle = "Open, but nobody declared it"
+
 func (s *summary) findPaths(f *findings, strays []stray) {
-	const title = "Open, but nobody declared it"
 	m := s.c.access
 	if m == nil {
 		for _, stray := range strays {
@@ -538,6 +592,11 @@ func (s *summary) findPaths(f *findings, strays []stray) {
 			*groups = append(*groups, &pathGroup{cause: cause})
 		}
 		(*groups)[i].add(r)
+		for _, d := range s.differences {
+			if d.end == nil && d.explains(r) {
+				(*groups)[i].since = d
+			}
+		}
 	}
 	for i := range m.Rows {
 		r := &m.Rows[i]
@@ -563,7 +622,7 @@ func (s *summary) findPaths(f *findings, strays []stray) {
 		}
 	}
 	for _, g := range open {
-		found := finding{rank: pathOpen, title: title, detail: g.words("can reach"), look: []string{"part 2"}}
+		found := finding{rank: pathOpen, title: notDeclaredTitle, detail: g.words("can reach"), look: []string{"part 2"}}
 		if g.cause != "" {
 			found.detail += ". Because of " + g.cause
 		}
@@ -573,6 +632,8 @@ func (s *summary) findPaths(f *findings, strays []stray) {
 				found.detail += ", which " + strays[i].opens
 			}
 			strays = slices.Delete(slices.Clone(strays), i, i+1)
+		} else if g.since != nil {
+			found.from, found.events = g.since.first.Timestamp, g.since.events
 		}
 		f.add(found)
 	}

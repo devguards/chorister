@@ -250,8 +250,12 @@ means:
   paths, for NetworkPolicies and both kinds of Cilium policies, and fails on what
   is open and not declared or can't be judged. Compared with real traffic on
   Cilium 1.18 for 21 hand-made policies. Not compared with traffic: hosts outside
-  the cluster by name, the gateway, more than one node. The controller doesn't
-  run it yet.
+  the cluster by name, the gateway, more than one node. The controller compares every
+  application about once a minute (`AccessMonitor`): condition `AccessAsDeclared`, `status.access`, and
+  `AccessDifferenceFound` / `AccessDifferenceGone` in the audit log, once for each reason and not
+  for what is over within a minute or two. It reads the cluster once for all of them. With 50
+  applications of 5 domains and 750 pods a round took 1.5 s and 1.6 s of CPU time. It grows with the
+  square of the number of applications, and never takes more than a tenth of the time.
 - **Evidence bundle**: `admin evidence collect --app X` writes the access matrix,
   policies, promotions, memberships, scans, compliance checks and the raw audit
   log of a period, with checksums and a summary for people without knowledge of
@@ -396,7 +400,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | Kind | Works | Partly | Not built |
 |---|---|---|---|
 | **ChoApplication** | `domains` (`name`, `sensitivity`, `consumes`, `supplies`), `links` (`name`, `target`, `targetDomain`, `port`, `consumers`), `policy`: `auditRetention`, `archiveRetention`, `quotas`, `promotion` (`requiredApprovers`, `allowedRoles`, `requireSecurityScan`), `network.egress.allowlist` (`host`, `port`), `network.ingress.allowAnonymousRoutes`, `sandbox.maxIdleDays` | `owners`, `domains[].owners`: shown, give no access. `policy.compliance`: `standard` and `regulated` ask for scans, `regulated` also makes Tetragon policies; the rest is the same in all. `policy.network.ingress.allowedIdPs`*: limits what a ChoNetwork can name (none listed, none allowed), but nobody checks a login. `policy.sandbox.defaultBudgetPerDomain`: only with rates in the ChoCluster, and counts only explicit `resources` | `policy.ha`*, `policy.promotion.requireTicketRef`*, `policy.network.egress.allowlist[]`: `criticality`*, `expectedLatency`*, `alertOnErrorRate`*, `policy.sandbox.budgetAlertThreshold`*, `domains[].sandbox`*, `links[]`: `auth`* (the link stays closed), `rateLimit`*, `circuitBreaker`* |
-| its status | `domainNamespaces`, `audited`, `rules`, conditions `Ready`, `Valid`, `LinksReady`, `TrafficEncrypted`, `NetworkIsolated`, `AuditReady`, `VulnerabilityScanningReady`, `NoCriticalVulnerabilities`, `SpecEnforced` | `phase`: always `Active`. `DomainHealthy-*`: reads the condition of pods; Unknown without pods, but one that waits for a node counts as healthy | `egressHealth`: always Unknown. `sandboxSummary`: always empty |
+| its status | `domainNamespaces`, `audited`, `rules`, `access`, conditions `Ready`, `Valid`, `LinksReady`, `TrafficEncrypted`, `NetworkIsolated`, `AccessAsDeclared`, `AuditReady`, `VulnerabilityScanningReady`, `NoCriticalVulnerabilities`, `SpecEnforced` | `phase`: always `Active`. `DomainHealthy-*`: reads the condition of pods; Unknown without pods, but one that waits for a node counts as healthy | `egressHealth`: always Unknown. `sandboxSummary`: always empty |
 | **ChoCluster** | `gatewayClassName`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `operators`: Deployments without the CRDs and rights they need. `cloudProvider`: the same, but its region and buckets are used for logs, metrics and traces. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `sizingTemplates`* (filled in with values that aren't the ones used), `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
 | its status | `audited`, `observabilityReady`, conditions `AuditReady`, `AdmissionRulesInstalled`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied; the message names what doesn't run. `operatorStatus`: whether the Deployment is available. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
 | **ChoDatabase** | `application`, `domain`, `engine` (only postgres), `size` small, medium or large | `ha`: asks StackGres for two instances. Daily and final backups: they need an `SGObjectStorage` named `default-backup-storage`, and the cluster an `sgpoolingconfig1`; chorister makes neither | `resources`*, any other `size`* |
