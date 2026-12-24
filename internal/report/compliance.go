@@ -17,6 +17,7 @@ limitations under the License.
 package report
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -480,7 +481,8 @@ func checkRuntimeMonitoring(cluster *choristerv1alpha1.ChoCluster, clusterErr er
 	return check
 }
 
-// checkTimeLimitedAccess reads the memberships of every restricted domain.
+// checkTimeLimitedAccess reads the memberships of every restricted domain, and
+// who has access without one.
 func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
 		Framework:   "ISO 27001",
@@ -488,6 +490,7 @@ func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choriste
 		Description: "Time-limited membership for restricted domains",
 	}
 	var f findings
+	var unjudged []string
 	for _, d := range app.Spec.Domains {
 		if d.Sensitivity != sensitivityRestricted {
 			continue
@@ -497,69 +500,91 @@ func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choriste
 			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", d.Name, err))
 			continue
 		}
+		// Those in another namespace are for another application of the same name.
+		members = slices.DeleteFunc(members, func(m query.MemberInfo) bool { return m.Namespace != app.Namespace })
 		var open []string
-		var expired []query.MemberInfo
-		live := map[string]bool{}
+		expired := 0
+		live := map[string]query.MemberInfo{}
 		for _, m := range members {
 			if m.ExpiresAt != nil && !m.ExpiresAt.After(time.Now()) {
-				expired = append(expired, m)
+				expired++
 				continue
 			}
-			live[m.Name] = true
+			if m.Phase == "Active" { // not Deprovisioned or Inactive
+				live[m.Name] = m
+			}
 			if m.ExpiresAt == nil {
 				open = append(open, fmt.Sprintf("%s as %s", m.Identity, m.Role))
 			}
 		}
-		left, err := remainingAccess(ctx, q.Client(), domainNamespace(app, d.Name), expired, live)
+		people, others, err := unexplainedAccess(ctx, q.Client(), app, d.Name, live)
 		if err != nil {
-			f.unknown = append(f.unknown, fmt.Sprintf("%s (access of expired memberships: %v)", d.Name, err))
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (RoleBindings: %v)", d.Name, err))
 		}
+		unjudged = append(unjudged, others...)
 		if len(open) > 0 {
 			f.failed = append(f.failed, fmt.Sprintf("%s (no expiry: %s)", d.Name, strings.Join(open, ", ")))
 		}
-		if len(left) > 0 {
-			f.failed = append(f.failed, fmt.Sprintf("%s (expired but still has access: %s)", d.Name, strings.Join(left, ", ")))
+		if len(people) > 0 {
+			f.failed = append(f.failed, fmt.Sprintf("%s (access that no current membership gives: %s)", d.Name, strings.Join(people, ", ")))
 		}
-		if err == nil && len(open) == 0 && len(left) == 0 {
-			f.passed = append(f.passed, fmt.Sprintf("%s (memberships without expiry: 0 of %d, expired: %d)", d.Name, len(members), len(expired)))
+		if err == nil && len(open) == 0 && len(people) == 0 {
+			f.passed = append(f.passed, fmt.Sprintf("%s (memberships without expiry: 0 of %d, expired: %d)", d.Name, len(members), expired))
 		}
 	}
-	f.apply(&check, "Read the memberships of each restricted domain and the RoleBindings of those that expired; "+
-		"access through groups or ClusterRoleBindings was not looked at")
+	looked := "Read the memberships of each restricted domain, the RoleBindings in its namespace in this cluster, and those made for its " +
+		"memberships elsewhere; other access to sandboxes, and access through ClusterRoleBindings, was not looked at"
+	if len(unjudged) > 0 {
+		looked += ". Groups and service accounts that have access, which this check doesn't judge: " + strings.Join(unjudged, ", ")
+	}
+	f.apply(&check, looked)
 	if check.Status == CheckNotApplicable {
 		check.Evidence = "No restricted domains in application"
 	}
 	return check
 }
 
-// remainingAccess returns the RoleBindings that outlived the expired memberships:
-// those made for one of them, in any namespace, and those in the domain namespace
-// that name the person and don't belong to another membership that still counts.
-func remainingAccess(ctx context.Context, c client.Client, namespace string, expired []query.MemberInfo, live map[string]bool) ([]string, error) {
-	if len(expired) == 0 {
-		return nil, nil
-	}
+// unexplainedAccess returns the people who have a RoleBinding that none of the
+// live memberships gives them: any in the namespace of the domain, and those made
+// for a membership of the domain anywhere else, which are for sandboxes. others
+// are the groups and service accounts in the namespace of the domain.
+func unexplainedAccess(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, domain string, live map[string]query.MemberInfo) (people, others []string, err error) {
 	bindings := &rbacv1.RoleBindingList{}
 	if err := c.List(ctx, bindings); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var left []string
 	for i := range bindings.Items {
 		rb := &bindings.Items[i]
-		owner := rb.Labels["chorister.dev/membership"]
-		for _, m := range expired {
-			made := owner == m.Name && rb.Labels["chorister.dev/application"] == m.Application && rb.Labels["chorister.dev/domain"] == m.Domain
-			named := false
-			for _, s := range rb.Subjects {
-				named = named || rb.Namespace == namespace && !live[owner] && s.Kind == rbacv1.UserKind && s.Name == m.Identity
-			}
-			if made || named {
-				left = append(left, fmt.Sprintf("%s through RoleBinding %s/%s", m.Identity, rb.Namespace, rb.Name))
-				break
+		inDomain := rb.Namespace == domainNamespace(app, domain)
+		// Another application of the same name, in another namespace, has its own.
+		made := rb.Labels["chorister.dev/membership"] != "" && rb.Labels["chorister.dev/membership-namespace"] == app.Namespace &&
+			rb.Labels["chorister.dev/application"] == app.Name && rb.Labels["chorister.dev/domain"] == domain
+		if !inDomain && !made {
+			continue
+		}
+		member, current := live[rb.Labels["chorister.dev/membership"]]
+		// An earlier membership of the same name may have left this behind.
+		current = current && rb.Labels["chorister.dev/membership-namespace"] == member.Namespace &&
+			rb.Labels["chorister.dev/membership-uid"] == string(member.UID)
+		// A label is easy to copy, so the rest has to fit too. In the namespace of
+		// the domain a membership only lets people read.
+		current = current && (!inDomain || rb.RoleRef.Kind == "ClusterRole" && rb.RoleRef.Name == "view")
+		for _, s := range rb.Subjects {
+			through := fmt.Sprintf("%s through RoleBinding %s/%s (%s)", s.Name, rb.Namespace, rb.Name, rb.RoleRef.Name)
+			switch {
+			case s.Kind == rbacv1.UserKind && !strings.HasPrefix(s.Name, "system:"):
+				if !current || s.Name != member.Identity {
+					people = append(people, through)
+				}
+			case !inDomain:
+			case s.Kind == rbacv1.ServiceAccountKind:
+				others = append(others, fmt.Sprintf("service account %s/%s", cmp.Or(s.Namespace, rb.Namespace), through))
+			default: // Kubernetes keeps names with system: for its own parts.
+				others = append(others, strings.ToLower(s.Kind)+" "+through)
 			}
 		}
 	}
-	return left, nil
+	return people, others, nil
 }
 
 // ComplianceCheckTableReport produces a table from compliance check results.

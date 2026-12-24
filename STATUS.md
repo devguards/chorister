@@ -154,11 +154,12 @@ Status fields only claim what the controller verified:
   fabricated flat rate; totals are labeled "(sandboxes only)".
 - The compliance report reads the cluster: Pod Security level and
   network policies of every domain namespace, every volume and the StorageClass
-  it was made from, the memberships of restricted domains and the RoleBindings
-  of expired ones, and the condition `AuditReady`. The evidence says what was
-  looked at. What can't be checked (kube-bench results, loaded Tetragon
-  policies, a StorageClass that doesn't mention encryption, a volume made by
-  hand, a network rule for an address range or for namespaces chosen by labels
+  it was made from, the memberships of restricted domains and every person with a
+  RoleBinding there that no current membership gives them, and the condition
+  `AuditReady`. Groups and service accounts with access are named, not judged.
+  The evidence says what was looked at. What can't be checked (kube-bench
+  results, loaded Tetragon policies, a StorageClass that doesn't mention
+  encryption, a volume made by hand, a network rule for an address range or for namespaces chosen by labels
   other than their name, an API error) is `Unknown`, and an application with
   unknowns is `Unverified`, not `Compliant`.
   Default-deny (CC-2) fails if a rule is open to anybody, also on one port. Two

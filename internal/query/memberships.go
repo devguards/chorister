@@ -21,7 +21,9 @@ import (
 	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // MemberFilter defines filtering criteria for domain membership queries.
@@ -35,6 +37,8 @@ type MemberFilter struct {
 // MemberInfo provides summary info about a domain membership.
 type MemberInfo struct {
 	Name            string
+	Namespace       string
+	UID             types.UID
 	Identity        string
 	Role            string
 	Domain          string
@@ -80,6 +84,8 @@ func (q *Querier) ListMemberships(ctx context.Context, filters MemberFilter) ([]
 func memberInfoFromCR(m *choristerv1alpha1.ChoDomainMembership, now time.Time) MemberInfo {
 	info := MemberInfo{
 		Name:        m.Name,
+		Namespace:   m.Namespace,
+		UID:         m.UID,
 		Identity:    m.Spec.Identity,
 		Role:        m.Spec.Role,
 		Domain:      m.Spec.Domain,
@@ -90,6 +96,11 @@ func memberInfoFromCR(m *choristerv1alpha1.ChoDomainMembership, now time.Time) M
 	}
 	if info.Phase == "" {
 		info.Phase = "Active"
+		// The controller gives no access here: no expiry date, for example, or the
+		// namespace belongs to another application.
+		if meta.IsStatusConditionFalse(m.Status.Conditions, "Ready") {
+			info.Phase = "Inactive"
+		}
 	}
 	if info.Source == "" {
 		info.Source = "manual"

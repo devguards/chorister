@@ -312,7 +312,7 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 	replaced.CreationTimestamp = metav1.NewTime(made.Add(time.Minute))
 	member := func(expires *metav1.Time) *choristerv1alpha1.ChoDomainMembership {
 		return &choristerv1alpha1.ChoDomainMembership{
-			ObjectMeta: metav1.ObjectMeta{Name: "m1", Namespace: query.ControlPlaneNamespace},
+			ObjectMeta: metav1.ObjectMeta{Name: "m1", Namespace: query.ControlPlaneNamespace, UID: "uid-1"},
 			Spec: choristerv1alpha1.ChoDomainMembershipSpec{
 				Application: "myproduct", Domain: "payments", Identity: "alice@co.com", Role: "viewer", ExpiresAt: expires,
 			},
@@ -326,13 +326,34 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		rb := &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, Name: user}},
+			RoleRef:    rbacv1.RoleRef{Kind: "ClusterRole", Name: "view"},
 		}
 		if membership != "" {
 			rb.Labels = map[string]string{"chorister.dev/membership": membership,
+				"chorister.dev/membership-namespace": query.ControlPlaneNamespace, "chorister.dev/membership-uid": "uid-1",
 				"chorister.dev/application": "myproduct", "chorister.dev/domain": "payments"}
 		}
 		return rb
 	}
+	changed := func(rb *rbacv1.RoleBinding, change func(*rbacv1.RoleBinding)) *rbacv1.RoleBinding {
+		change(rb)
+		return rb
+	}
+	prod := func(user string) *rbacv1.RoleBinding {
+		return binding("membership-m1-prod", "myproduct-payments", user, "m1")
+	}
+	bySubject := func(kind, namespace, name string) *rbacv1.RoleBinding {
+		return changed(binding("ops", "myproduct-payments", name, ""), func(rb *rbacv1.RoleBinding) {
+			rb.Subjects[0].Kind, rb.Subjects[0].Namespace = kind, namespace
+		})
+	}
+	label := func(rb *rbacv1.RoleBinding, name, value string) *rbacv1.RoleBinding {
+		return changed(rb, func(rb *rbacv1.RoleBinding) { rb.Labels["chorister.dev/membership-"+name] = value })
+	}
+	deprovisioned, elsewhere, refused := member(&nextYear), member(&nextYear), member(&nextYear)
+	refused.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: "NamespaceRefused"}}
+	deprovisioned.Status.Phase = "Deprovisioned"
+	elsewhere.Namespace = "team"
 	clusterWith := func(bench, tetragon string) *choristerv1alpha1.ChoCluster {
 		return &choristerv1alpha1.ChoCluster{
 			ObjectMeta: metav1.ObjectMeta{Name: "main"},
@@ -397,7 +418,24 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		{"tetragon runs", "A.12.4.1", []client.Object{clusterWith("", "Ready")}, CheckUnknown, "not checked"},
 		{"tetragon not available", "A.12.4.1", []client.Object{clusterWith("", "Deployed")}, CheckFail, "Deployed"},
 		{"membership expires", "A.9.4.1", []client.Object{member(&nextYear)}, CheckPass, "0 of 1"},
-		{"access ended with the membership", "A.9.4.1", []client.Object{member(&lastYear), binding("other", "myproduct-payments", "bob@co.com", "m2")}, CheckPass, "expired: 1"},
+		{"access ended with the membership", "A.9.4.1", []client.Object{member(&lastYear), binding("other", "myproduct-orders", "bob@co.com", "")}, CheckPass, "expired: 1"},
+		{"access of a current member", "A.9.4.1", []client.Object{member(&nextYear), prod("alice@co.com"), binding("membership-m1", "sandbox", "alice@co.com", "m1")}, CheckPass, "0 of 1"},
+		{"access of a removed member", "A.9.4.1", []client.Object{prod("bob@co.com")}, CheckFail, "bob@co.com through RoleBinding myproduct-payments/membership-m1-prod"},
+		{"access to a sandbox of a removed member", "A.9.4.1", []client.Object{binding("membership-m1", "sandbox", "bob@co.com", "m1")}, CheckFail, "bob@co.com through RoleBinding sandbox/membership-m1"},
+		{"access without any membership", "A.9.4.1", []client.Object{binding("mine", "myproduct-payments", "bob@co.com", "")}, CheckFail, "bob@co.com through RoleBinding myproduct-payments/mine"},
+		{"more access next to a membership", "A.9.4.1", []client.Object{member(&nextYear), prod("alice@co.com"), binding("mine", "myproduct-payments", "alice@co.com", "")}, CheckFail, "payments/mine"},
+		{"somebody else under the label of a member", "A.9.4.1", []client.Object{member(&nextYear), prod("bob@co.com")}, CheckFail, "bob@co.com through"},
+		{"a member who may write", "A.9.4.1", []client.Object{member(&nextYear), changed(prod("alice@co.com"), func(rb *rbacv1.RoleBinding) { rb.RoleRef.Name = "admin" })}, CheckFail, "(admin)"},
+		{"a member who left the company", "A.9.4.1", []client.Object{deprovisioned, prod("alice@co.com")}, CheckFail, "alice@co.com through"},
+		{"a member of another application of that name", "A.9.4.1", []client.Object{elsewhere, prod("alice@co.com")}, CheckFail, "alice@co.com through"},
+		{"a sandbox of another application of that name", "A.9.4.1", []client.Object{label(binding("membership-m1", "sandbox", "bob@co.com", "m1"), "namespace", "team")}, CheckPass, "0 of 0"},
+		{"access of another application's member in the domain", "A.9.4.1", []client.Object{member(&nextYear), label(prod("alice@co.com"), "namespace", "team")}, CheckFail, "alice@co.com through"},
+		{"left behind by an earlier membership of that name", "A.9.4.1", []client.Object{member(&nextYear), label(prod("alice@co.com"), "uid", "uid-0")}, CheckFail, "alice@co.com through"},
+		{"left behind in a sandbox by an earlier membership", "A.9.4.1", []client.Object{member(&nextYear), label(binding("membership-m1", "sandbox", "alice@co.com", "m1"), "uid", "uid-0")}, CheckFail, "sandbox/membership-m1"},
+		{"a member who was refused", "A.9.4.1", []client.Object{refused, prod("alice@co.com")}, CheckFail, "alice@co.com through"},
+		{"a group", "A.9.4.1", []client.Object{bySubject(rbacv1.GroupKind, "", "sre")}, CheckPass, "doesn't judge: group sre through RoleBinding myproduct-payments/ops"},
+		{"a service account", "A.9.4.1", []client.Object{bySubject(rbacv1.ServiceAccountKind, "cho-system", "chorister")}, CheckPass, "service account cho-system/chorister through"},
+		{"a part of Kubernetes", "A.9.4.1", []client.Object{bySubject(rbacv1.UserKind, "", "system:kube-scheduler")}, CheckPass, "user system:kube-scheduler through"},
 		{"expired an hour ago", "A.9.4.1", []client.Object{member(&anHourAgo), binding("membership-m1-prod", "myproduct-payments", "alice@co.com", "m1")},
 			CheckFail, "alice@co.com through RoleBinding myproduct-payments/membership-m1-prod"},
 		{"expired with access to a sandbox", "A.9.4.1", []client.Object{member(&lastYear), binding("membership-m1", "sandbox", "alice@co.com", "m1")}, CheckFail, "sandbox/membership-m1"},
