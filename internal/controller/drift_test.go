@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -451,6 +452,38 @@ var _ = Describe("Changes by others", func() {
 		settle(network)
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(posing), posing)).NotTo(Succeed())
 		Expect(said()).To(HaveLen(1))
+	})
+
+	It("are recorded under the name of a rule that was closed while the audit log is down", func() {
+		app := newApp()
+		settle(app)
+		network := newNetwork(app.Name)
+		settle(network)
+		settle(app)
+		log.broken = true
+		network.Spec.Egress = nil
+		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		app.Spec.Domains[0].Consumes = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		for range 2 {
+			Expect(reconcileOnce(network)).To(MatchError(ContainSubstring("audit write failed")))
+			Expect(reconcileOnce(app)).To(MatchError(ContainSubstring("audit write failed")))
+		}
+		egress := cilium("CiliumNetworkPolicy", network.Namespace, "out-egress")
+		egress.SetLabels(map[string]string{labelManagedBy: managedByNetwork})
+		consumes := deny(network.Namespace)
+		consumes.ObjectMeta = metav1.ObjectMeta{Name: "allow-egress-to-auth-8080", Namespace: network.Namespace, Labels: consumes.Labels}
+		for obj, posing := range map[client.Object]client.Object{network: egress, app: consumes} {
+			Expect(k8sClient.Create(ctx, posing)).To(Succeed())
+			Expect(reconcileOnce(obj)).To(MatchError(ContainSubstring("audit write failed")))
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(posing), posing))).To(BeTrue())
+		}
+		log.broken = false
+		settle(network)
+		settle(app)
+		Expect(said()).To(ConsistOf("pay: UnpromotedComponentFound ChoNetwork "+network.Namespace+"/out", // edited by hand
+			"pay: CiliumNetworkPolicy "+network.Namespace+"/out-egress was added under the label of chorister. chorister removes it",
+			"pay: NetworkPolicy "+network.Namespace+"/allow-egress-to-auth-8080 was added under the label of chorister. chorister removes it"))
 	})
 
 	It("show in the cluster when they are to the admission rules", func() {

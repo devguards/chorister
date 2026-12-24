@@ -196,10 +196,10 @@ func (k *ruleKeeper) upToDate(ctx context.Context) error {
 // to the wanted ones.
 func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstructured, namespaces []string, changes ...ruleChange) error {
 	rules := k.rules()
+	before := k.obj.DeepCopyObject()
 	if err := k.forget(ctx, wanted); err != nil {
 		return err
 	}
-	before := k.obj.DeepCopyObject()
 	repaired, err := k.repair(ctx, wanted)
 	if errors.IsConflict(err) {
 		return err
@@ -252,8 +252,9 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 }
 
 // forget drops the entries of rules that chorister was about to remove and that are gone,
-// or that don't carry its label any more: from now on they are somebody else's. Saving
-// that can wait for the next change.
+// or that don't carry its label any more: from now on they are somebody else's. inspect
+// saves that at once. While the audit log is down nobody else would, and what somebody
+// puts there under the same name would be removed without a trace.
 func (k *ruleKeeper) forget(ctx context.Context, wanted []*unstructured.Unstructured) error {
 	written := k.rules().Written
 	for key, entry := range written {

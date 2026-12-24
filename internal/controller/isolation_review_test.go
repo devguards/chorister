@@ -268,6 +268,7 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(policyNames("downshop-web")).To(ConsistOf("default-deny", "allow-same-namespace"))
 		Expect(links.Status).To(Equal(metav1.ConditionFalse))
 		Expect(links.Message).To(ContainSubstring("has not agreed"))
+		linksWithoutLog() // Notes once that the closed policy is gone.
 		version := app.ResourceVersion
 		linksWithoutLog()
 		Expect(app.ResourceVersion).To(Equal(version), "a write per retry wakes the controller again")
