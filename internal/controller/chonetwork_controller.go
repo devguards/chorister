@@ -18,15 +18,17 @@ package controller
 
 import (
 	"context"
+	goerrors "errors"
 	"fmt"
 	"strings"
 
 	networkingv1 "k8s.io/api/networking/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
@@ -34,6 +36,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -69,7 +72,9 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	network := &choristerv1alpha1.ChoNetwork{}
 	if err := r.Get(ctx, req.NamespacedName, network); err != nil {
 		if errors.IsNotFound(err) {
-			return ctrl.Result{}, nil
+			// Kubernetes deletes what a ChoNetwork owns, but not if somebody asks it to leave
+			// that behind (--cascade=orphan).
+			return ctrl.Result{}, r.closePaths(ctx, req.NamespacedName, nil)
 		}
 		return ctrl.Result{}, err
 	}
@@ -84,30 +89,42 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	// Compile-time guardrails: validate ingress auth and egress wildcard
-	var validationErrors []string
-
-	validationErrors = append(validationErrors, validation.ValidateIngressAuth(network)...)
-	validationErrors = append(validationErrors, validation.ValidateIngressAuthNoneAllRoutes(network)...)
-	validationErrors = append(validationErrors, validation.ValidateEgressWildcard(network)...)
-
-	// Validate against application policy (allowed IdPs)
-	app, appFound, err := r.lookupApplication(ctx, network)
-	if ownership.IsRefused(err) {
-		validationErrors = append(validationErrors, err.Error())
-	} else if err != nil {
+	app, err := r.lookupApplication(ctx, network)
+	refused := ownership.IsRefused(err)
+	if err != nil && !refused {
 		return ctrl.Result{}, err
 	}
-	if appFound {
-		validationErrors = append(validationErrors, validation.ValidateIngressAllowedIdP(network, app.Spec.Policy)...)
-		validationErrors = append(validationErrors, validation.ValidateEgressAllowedDestinations(network, app.Spec.Policy)...)
-		if errs := validation.ValidateIngressRestricted(network, app); len(errs) > 0 {
-			validationErrors = append(validationErrors, errs...)
-			// It may be open since before the domain was restricted.
-			policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: network.Name + "-ingress", Namespace: network.Namespace}}
-			if err := r.Delete(ctx, policy); client.IgnoreNotFound(err) != nil {
-				return ctrl.Result{}, err
-			}
+
+	// What isn't valid isn't declared, so it is closed: an administrator who takes a
+	// host off the allowlist means the open path too, not only the next edit.
+	var validationErrors []string
+	var wanted []*unstructured.Unstructured
+	if refused {
+		validationErrors = []string{err.Error()}
+	} else {
+		ingressErrors, egressErrors := validation.ValidateNetwork(network, app)
+		validationErrors = append(ingressErrors, egressErrors...)
+		if network.Spec.Ingress != nil && len(ingressErrors) == 0 {
+			wanted = append(wanted, ingressPolicy(network), compiler.CompileIngressHTTPRoute(network))
+		}
+		if network.Spec.Egress != nil && len(egressErrors) == 0 {
+			wanted = append(wanted, compiler.CompileEgressCiliumPolicy(network))
+		}
+	}
+	if err := r.closePaths(ctx, req.NamespacedName, wanted); err != nil {
+		return ctrl.Result{}, err
+	}
+	for _, object := range wanted {
+		object.SetLabels(map[string]string{
+			labelApplication: network.Spec.Application,
+			labelDomain:      network.Spec.Domain,
+			labelManagedBy:   managedByNetwork,
+		})
+		if err := controllerutil.SetControllerReference(network, object, r.Scheme); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := ensureUnstructured(ctx, r.Client, object); err != nil {
+			return ctrl.Result{}, err
 		}
 	}
 
@@ -129,22 +146,6 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 		log.Info("ChoNetwork validation failed", "name", network.Name, "errors", validationErrors)
 		return ctrl.Result{}, nil
-	}
-
-	// Reconcile ingress NetworkPolicy if ingress spec is defined
-	if network.Spec.Ingress != nil {
-		if err := r.reconcileIngressPolicy(ctx, network); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.reconcileHTTPRoute(ctx, network); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-
-	if network.Spec.Egress != nil {
-		if err := r.reconcileEgressPolicy(ctx, network); err != nil {
-			return ctrl.Result{}, err
-		}
 	}
 
 	// Update status
@@ -169,102 +170,86 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{}, nil
 }
 
-// reconcileIngressPolicy creates a NetworkPolicy allowing ingress on the specified port.
-func (r *ChoNetworkReconciler) reconcileIngressPolicy(ctx context.Context, network *choristerv1alpha1.ChoNetwork) error {
-	ingress := network.Spec.Ingress
-	policyName := fmt.Sprintf("%s-ingress", network.Name)
+const managedByNetwork = "chonetwork-controller"
 
-	tcp := corev1.ProtocolTCP
-	port := intstr.FromInt32(int32(ingress.Port))
+// closePaths deletes what the ChoNetwork with this name made and doesn't want any more.
+// It leaves alone what somebody else made under the same name.
+func (r *ChoNetworkReconciler) closePaths(ctx context.Context, name types.NamespacedName, wanted []*unstructured.Unstructured) error {
+	made := map[string]schema.GroupVersionKind{
+		"NetworkPolicy/" + name.Name + "-ingress":      networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
+		"HTTPRoute/" + name.Name + "-ingress":          {Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"},
+		"CiliumNetworkPolicy/" + name.Name + "-egress": {Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"},
+	}
+	for _, object := range wanted {
+		delete(made, object.GetKind()+"/"+object.GetName())
+	}
+	var errs []error
+	for key, gvk := range made {
+		object := &unstructured.Unstructured{}
+		object.SetGroupVersionKind(gvk)
+		err := r.Get(ctx, types.NamespacedName{Namespace: name.Namespace, Name: strings.TrimPrefix(key, gvk.Kind+"/")}, object)
+		if errors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			continue
+		}
+		if err == nil && object.GetLabels()[labelManagedBy] == managedByNetwork {
+			err = client.IgnoreNotFound(r.Delete(ctx, object))
+		}
+		errs = append(errs, err)
+	}
+	return goerrors.Join(errs...)
+}
 
-	desired := &networkingv1.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      policyName,
-			Namespace: network.Namespace,
-			Labels: map[string]string{
-				labelApplication: network.Spec.Application,
-				labelDomain:      network.Spec.Domain,
-			},
-		},
+// ingressPolicy opens the port of the ingress.
+func ingressPolicy(network *choristerv1alpha1.ChoNetwork) *unstructured.Unstructured {
+	tcp, port := corev1.ProtocolTCP, intstr.FromInt(network.Spec.Ingress.Port)
+	return toUnstructured(&networkingv1.NetworkPolicy{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
+		ObjectMeta: metav1.ObjectMeta{Name: network.Name + "-ingress", Namespace: network.Namespace},
 		Spec: networkingv1.NetworkPolicySpec{
-			PodSelector: metav1.LabelSelector{},
-			PolicyTypes: []networkingv1.PolicyType{
-				networkingv1.PolicyTypeIngress,
-			},
-			Ingress: []networkingv1.NetworkPolicyIngressRule{
-				{
-					Ports: []networkingv1.NetworkPolicyPort{
-						{Protocol: &tcp, Port: &port},
-					},
-				},
-			},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+			Ingress:     []networkingv1.NetworkPolicyIngressRule{{Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &port}}}},
 		},
-	}
-
-	existing := &networkingv1.NetworkPolicy{}
-	err := r.Get(ctx, types.NamespacedName{Name: policyName, Namespace: network.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	if !equality.Semantic.DeepEqual(existing.Spec, desired.Spec) {
-		existing.Spec = desired.Spec
-		existing.Labels = desired.Labels
-		return r.Update(ctx, existing)
-	}
-	return nil
-}
-
-func (r *ChoNetworkReconciler) reconcileHTTPRoute(ctx context.Context, network *choristerv1alpha1.ChoNetwork) error {
-	route := compiler.CompileIngressHTTPRoute(network)
-	return ensureUnstructured(ctx, r.Client, route)
-}
-
-func (r *ChoNetworkReconciler) reconcileEgressPolicy(ctx context.Context, network *choristerv1alpha1.ChoNetwork) error {
-	policy := compiler.CompileEgressCiliumPolicy(network)
-	return ensureUnstructured(ctx, r.Client, policy)
+	})
 }
 
 // lookupApplication finds the application whose policy limits a ChoNetwork. That is
 // the one the namespace belongs to. The spec names an application too, but anybody
 // can write a name there, for instance one with a wider allowlist or none at all.
-func (r *ChoNetworkReconciler) lookupApplication(ctx context.Context, network *choristerv1alpha1.ChoNetwork) (*choristerv1alpha1.ChoApplication, bool, error) {
+// Without an application it returns nil: chorister didn't make the namespace.
+func (r *ChoNetworkReconciler) lookupApplication(ctx context.Context, network *choristerv1alpha1.ChoNetwork) (*choristerv1alpha1.ChoApplication, error) {
 	ns := &corev1.Namespace{}
 	if err := r.Get(ctx, types.NamespacedName{Name: network.Namespace}, ns); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	owner, owned := ns.Annotations[ownership.Annotation]
 	if !owned && ns.Labels[labelApplication] != "" {
-		return nil, false, &ownership.RefusedError{Namespace: ns.Name, Reason: "it has the labels of an application, but no owner: chorister didn't make it"}
+		return nil, &ownership.RefusedError{Namespace: ns.Name, Reason: "it has the labels of an application, but no owner: chorister didn't make it"}
 	}
 	places := []string{network.Namespace, "default"}
 	if owned {
 		if ns.Labels[labelApplication] != network.Spec.Application || ns.Labels[labelDomain] != network.Spec.Domain {
-			return nil, false, &ownership.RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("it is for domain %q of application %q, not %q of %q",
+			return nil, &ownership.RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("it is for domain %q of application %q, not %q of %q",
 				ns.Labels[labelDomain], ns.Labels[labelApplication], network.Spec.Domain, network.Spec.Application)}
 		}
 		places = []string{ownership.HomeOf(owner)}
 	}
 	if network.Spec.Application == "" {
-		return nil, false, nil
+		return nil, nil
 	}
 	for _, namespace := range places {
 		app := &choristerv1alpha1.ChoApplication{}
 		err := r.Get(ctx, types.NamespacedName{Name: network.Spec.Application, Namespace: namespace}, app)
 		if err == nil {
-			return app, true, nil
+			return app, nil
 		}
 		if !errors.IsNotFound(err) {
-			return nil, false, err
+			return nil, err
 		}
 	}
 	if owned {
-		return nil, false, &ownership.RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("there is no application %q in namespace %s, so nobody can tell what it allows", network.Spec.Application, places[0])}
+		return nil, &ownership.RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("there is no application %q in namespace %s, so nobody can tell what it allows", network.Spec.Application, places[0])}
 	}
-	return nil, false, nil
+	return nil, nil
 }
 
 func getUnstructuredSpec(obj *unstructured.Unstructured) map[string]any {

@@ -39,7 +39,8 @@ type ChoNetworkSpec struct {
 
 // NetworkIngressSpec defines inbound traffic configuration.
 type NetworkIngressSpec struct {
-	// from is the traffic source ("internet" or a service reference).
+	// from is the traffic source. Only "internet" is possible: other domains come in
+	// through supplies, other applications through links.
 	From string `json:"from"`
 
 	// port is the listening port.

@@ -77,6 +77,10 @@ func (v *ChoNetworkCustomValidator) ValidateDelete(_ context.Context, obj *chori
 func validateChoNetwork(network *choristerv1alpha1.ChoNetwork) error {
 	var allErrs field.ErrorList
 
+	for _, e := range validation.ValidateIngressSource(network) {
+		allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "ingress", "from"), network.Spec.Ingress.From, e))
+	}
+
 	// Ingress auth required for internet-facing
 	if errs := validation.ValidateIngressAuth(network); len(errs) > 0 {
 		for _, e := range errs {

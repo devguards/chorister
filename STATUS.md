@@ -43,6 +43,10 @@ means:
   services with HTTP only (any method and path); Cilium's proxy refuses the rest,
   except after a service accepts a WebSocket (see "Known gaps").
   gRPC through the proxy is untested. Internet ingress on the same port is refused.
+- **ChoNetwork** → internet ingress and an egress allowlist for a domain. What it no longer
+  declares, or isn't valid any more (an administrator took the host off the application's
+  allowlist, say), is closed; the other direction stays. Deleting it closes both, also
+  while the controller is down. `ingress.from` can only be `internet`.
 - **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicyNamespaced,
   cert-manager Certificates. Traffic between domains is not encrypted by chorister:
   `TrafficEncrypted` is Unknown for apps with confidential or restricted domains.

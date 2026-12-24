@@ -298,26 +298,26 @@ var _ = Describe("Application isolation", func() {
 		Expect(encrypted.Status).To(Equal(metav1.ConditionUnknown))
 		Expect(meta.FindStatusCondition(shop.Status.Conditions, "TrafficEncrypted")).To(BeNil())
 
-		By("closing internet ingress on the same port, which would cancel the rule")
+		By("closing internet ingress that moves to the port of the declared consumers")
 		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "l7-auth"}, Spec: choristerv1alpha1.ChoNetworkSpec{
 			Application: "l7", Domain: "auth",
-			Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}}},
+			Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 9090, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}}},
 		}}
 		Expect(k8sClient.Create(ctx, network)).To(Succeed())
-		Expect(k8sClient.Create(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "public-ingress", Namespace: "l7-auth"}})).To(Succeed())
 		r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
 		Expect(r.networksOfApplication(ctx, app)).To(ConsistOf(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)}))
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(policyNames("l7-auth")).To(ConsistOf("default-deny", "allow-same-namespace"))
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
-		Expect(network.Status.Conditions[0].Message).To(ContainSubstring("use another port for ingress"))
+		Expect(policyNames("l7-auth")).To(ConsistOf("default-deny", "allow-same-namespace", "public-ingress"))
 
-		network.Spec.Ingress.Port = 9090
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
+		network.Spec.Ingress.Port = 8080
 		Expect(k8sClient.Update(ctx, network)).To(Succeed())
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(policyNames("l7-auth")).To(ConsistOf("default-deny", "allow-same-namespace", "public-ingress"))
+		Expect(policyNames("l7-auth")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
+		Expect(network.Status.Conditions[0].Message).To(ContainSubstring("use another port for ingress"))
 	})
 
 	It("closes paths in one domain when another domain fails, and says so", func() {

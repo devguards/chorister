@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -25,6 +26,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -401,6 +403,103 @@ var _ = Describe("ChoNetwork Controller", func() {
 			fqdnRule := egress[1].(map[string]any)["toFQDNs"].([]any)
 			Expect(fqdnRule[0].(map[string]any)["matchName"]).To(Equal("api.stripe.com"))
 		})
+	})
+
+	It("closes what a ChoNetwork no longer declares", func() {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "network-closing"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		app := &choristerv1alpha1.ChoApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: "closing", Namespace: ns.Name},
+			Spec: choristerv1alpha1.ChoApplicationSpec{
+				Owners: []string{"owner@example.com"},
+				Policy: choristerv1alpha1.ApplicationPolicy{
+					Compliance: "essential",
+					Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}},
+					Network: &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
+						Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.stripe.com", Port: 443}},
+					}},
+				},
+				Domains: []choristerv1alpha1.DomainSpec{{Name: "pay"}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+
+		key := types.NamespacedName{Name: "shop", Namespace: ns.Name}
+		network := &choristerv1alpha1.ChoNetwork{}
+		declare := func(change func()) {
+			GinkgoHelper()
+			err := k8sClient.Get(ctx, key, network)
+			if errors.IsNotFound(err) {
+				network = &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
+			} else {
+				Expect(err).NotTo(HaveOccurred())
+			}
+			network.Spec = choristerv1alpha1.ChoNetworkSpec{
+				Application: app.Name, Domain: "pay",
+				Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080, Auth: &choristerv1alpha1.NetworkAuthSpec{
+					JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"},
+				}},
+				Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"api.stripe.com"}},
+			}
+			change()
+			if network.UID == "" {
+				Expect(k8sClient.Create(ctx, network)).To(Succeed())
+			} else {
+				Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			}
+		}
+		made := func() (names []string) {
+			GinkgoHelper()
+			_, err := (&ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			for _, gvk := range []schema.GroupVersionKind{
+				{Group: "networking.k8s.io", Version: "v1", Kind: "NetworkPolicyList"},
+				{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicyList"},
+				{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRouteList"},
+			} {
+				list := &unstructured.UnstructuredList{}
+				list.SetGroupVersionKind(gvk)
+				Expect(k8sClient.List(ctx, list, client.InNamespace(ns.Name))).To(Succeed())
+				for i := range list.Items {
+					names = append(names, list.Items[i].GetKind()+"/"+list.Items[i].GetName())
+					if list.Items[i].GetName() != "mine-ingress" {
+						Expect(metav1.IsControlledBy(&list.Items[i], network)).To(BeTrue())
+					}
+				}
+			}
+			return names
+		}
+		ingress, egress := []string{"NetworkPolicy/shop-ingress", "HTTPRoute/shop-ingress"}, []string{"CiliumNetworkPolicy/shop-egress"}
+		both := append(slices.Clone(ingress), egress...)
+
+		for _, tt := range []struct {
+			name   string
+			change func()
+			want   []string
+		}{
+			{"ingress removed", func() { network.Spec.Ingress = nil }, egress},
+			{"egress removed", func() { network.Spec.Egress = nil }, ingress},
+			{"ingress from another service", func() { network.Spec.Ingress.From = "billing" }, egress},
+			{"ingress without login", func() { network.Spec.Ingress.Auth = nil }, egress},
+			{"egress nobody approved", func() { network.Spec.Egress.Allowlist = []string{"evil.example"} }, ingress},
+		} {
+			By(tt.name)
+			declare(func() {})
+			Expect(made()).To(ConsistOf(both))
+			declare(tt.change)
+			Expect(made()).To(ConsistOf(tt.want))
+		}
+		Expect(k8sClient.Get(ctx, key, network)).To(Succeed())
+		Expect(network.Status.Ready).To(BeFalse())
+
+		By("deleting the ChoNetwork, without touching what somebody else made")
+		declare(func() {})
+		Expect(made()).To(ConsistOf(both))
+		Expect(k8sClient.Delete(ctx, network)).To(Succeed())
+		Expect(made()).To(BeEmpty())
+		key.Name = "mine"
+		Expect(k8sClient.Create(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "mine-ingress", Namespace: ns.Name}})).To(Succeed())
+		Expect(made()).To(ConsistOf("NetworkPolicy/mine-ingress"))
 	})
 
 	// -----------------------------------------------------------------------

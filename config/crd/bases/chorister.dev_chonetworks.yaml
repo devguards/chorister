@@ -84,8 +84,9 @@ spec:
                         type: object
                     type: object
                   from:
-                    description: from is the traffic source ("internet" or a service
-                      reference).
+                    description: |-
+                      from is the traffic source. Only "internet" is possible: other domains come in
+                      through supplies, other applications through links.
                     type: string
                   port:
                     description: port is the listening port.

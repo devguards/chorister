@@ -34,7 +34,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 	})
 
 	Context("When creating or updating ChoNetwork under Validating Webhook", func() {
-		It("Should admit a valid internal ingress without auth", func() {
+		It("Should refuse ingress from anything but the internet", func() {
 			obj := &choristerv1alpha1.ChoNetwork{
 				ObjectMeta: metav1.ObjectMeta{Name: "internal-ingress"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
@@ -46,9 +46,8 @@ var _ = Describe("ChoNetwork Webhook", func() {
 					},
 				},
 			}
-			warnings, err := validator.ValidateCreate(ctx, obj)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(warnings).To(BeNil())
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).To(MatchError(ContainSubstring("declare consumes and supplies")))
 		})
 
 		It("Should deny internet ingress without auth", func() {

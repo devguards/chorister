@@ -136,12 +136,39 @@ func ValidateCycleDetection(app *choristerv1alpha1.ChoApplication) error {
 	return nil
 }
 
+// ValidateNetwork checks a ChoNetwork against the application it belongs to, nil if it
+// has none. An error in one direction says nothing about the other.
+func ValidateNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoApplication) (ingress, egress []string) {
+	ingress = slices.Concat(ValidateIngressSource(network), ValidateIngressAuth(network), ValidateIngressAuthNoneAllRoutes(network))
+	egress = ValidateEgressWildcard(network)
+	if app != nil {
+		ingress = slices.Concat(ingress, ValidateIngressAllowedIdP(network, app.Spec.Policy), ValidateIngressRestricted(network, app))
+		egress = append(egress, ValidateEgressAllowedDestinations(network, app.Spec.Policy)...)
+	}
+	return ingress, egress
+}
+
+// fromInternet is the only source an ingress can name.
+const fromInternet = "internet"
+
+// ValidateIngressSource refuses every source but the internet. Between domains and
+// applications both sides have to agree, and a ChoNetwork is only one side.
+func ValidateIngressSource(network *choristerv1alpha1.ChoNetwork) []string {
+	if network.Spec.Ingress == nil || network.Spec.Ingress.From == fromInternet {
+		return nil
+	}
+	return []string{fmt.Sprintf(
+		"ChoNetwork %q: ingress from %q is not possible, only from \"internet\". For another domain declare consumes and supplies, for another application a link",
+		network.Name, network.Spec.Ingress.From,
+	)}
+}
+
 // ValidateIngressAuth checks that internet-facing ingress has an auth block.
 func ValidateIngressAuth(network *choristerv1alpha1.ChoNetwork) []string {
 	if network.Spec.Ingress == nil {
 		return nil
 	}
-	if network.Spec.Ingress.From != "internet" {
+	if network.Spec.Ingress.From != fromInternet {
 		return nil
 	}
 	if network.Spec.Ingress.Auth == nil || network.Spec.Ingress.Auth.JWT == nil {
@@ -186,7 +213,7 @@ func ValidateIngressAuthNoneAllRoutes(network *choristerv1alpha1.ChoNetwork) []s
 	if network.Spec.Ingress == nil {
 		return nil
 	}
-	if network.Spec.Ingress.From != "internet" {
+	if network.Spec.Ingress.From != fromInternet {
 		return nil
 	}
 	if len(network.Spec.Ingress.Routes) == 0 {
