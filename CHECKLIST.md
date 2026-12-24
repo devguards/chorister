@@ -67,6 +67,18 @@ Nothing left here.
 - [ ] **DNS works only with the usual setup**: `k8s-app: kube-dns` in `kube-system` on port 53, names in `cluster.local`.
       OpenShift and node-local DNS caches differ, and domains can't look up anything there. Make it a setting.
 - [ ] **`Ready` of a database doesn't mean that it runs**, only that StackGres took the request. Read the state of its cluster.
+- [ ] **The password of a database opens nothing.** chorister writes one into a Secret, but StackGres is never told about
+      it and makes its own. An application that uses the Secret can't log in.
+- [ ] **Databases refer to objects that nobody creates**: the backup storage `default-backup-storage` and the pooling
+      configuration `sgpoolingconfig1`. So no backup is made, not even the final one before a deletion.
+- [ ] **An archived cache never becomes Deletable.** A promotion marks it as archived, but its controller doesn't read
+      that and keeps it running. Databases, queues and storage do it right.
+- [ ] **`DomainHealthy` misjudges two kinds of pods.** One that waits for a node counts as healthy, because it has no
+      condition `Ready` yet. That of a finished job counts as unhealthy.
+- [ ] **The cost of a sandbox is too low.** A database, queue or cache with a `size` instead of `resources` counts as
+      nothing, so a budget doesn't stop it. The volumes of a ChoStorage and of a cache aren't counted at all.
+- [ ] **Two lists of sizes.** `sizingTemplates` of the ChoCluster is filled in with values that differ from those used,
+      and changing it does nothing. Read it, or remove it.
 - [ ] **People removed from an OIDC group keep access.** The group check is never configured.
 - [ ] **Multi-cluster falls back to the local cluster silently** when the remote one isn't registered.
 
