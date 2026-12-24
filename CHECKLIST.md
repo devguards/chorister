@@ -66,6 +66,7 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 - [ ] **`chorister setup` installs operators that can't start**: no CRDs, RBAC or webhooks for them, and none for
       chorister's own controller. It also needs a checkout of this repository.
 - [ ] **The real-cluster tests don't run in CI.** Neither the e2e nor the scenario suite can pass as set up.
+      All workflows are manual for now; turn on push and pull request triggers again before the first user.
 - [ ] **Operators and monitoring can't reach domain pods.** Default-deny also blocks StackGres and metrics
       scraping. Allow them by name so they show up in the access matrix.
 - [ ] **The monitoring stack runs, but nothing is connected (seen).** Tempo takes traces only from inside its
