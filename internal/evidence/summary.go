@@ -300,6 +300,12 @@ func (s *summary) membershipSection() {
 		return
 	}
 	s.line("Access that was given through chorister. Administrators of the cluster can do everything and are not in this list.\n")
+	about := map[string][]audit.Record{}
+	if s.c.log == nil {
+		s.line("Without the audit log nobody can say who gave it.\n")
+	} else {
+		about = aboutMemberships(s.history())
+	}
 	if len(s.c.memberships) == 0 {
 		s.line("Nobody has any.\n")
 		return
@@ -310,10 +316,15 @@ func (s *summary) membershipSection() {
 	rows := [][]string{}
 	for i := range s.c.memberships {
 		m := &s.c.memberships[i]
+		last := none
+		if said := about[membershipKey(m)]; len(said) > 0 {
+			e := &said[len(said)-1]
+			last = text(fmt.Sprintf("%s, %s (event %d)", words(strings.TrimPrefix(e.Action, "Membership")), e.Actor, e.Seq))
+		}
 		rows = append(rows, []string{text(m.Spec.Identity), text(m.Spec.Domain), text(m.Spec.Role), text(m.Status.Phase),
-			at(m.CreationTimestamp.Time), when(m.Spec.ExpiresAt)})
+			at(m.CreationTimestamp.Time), when(m.Spec.ExpiresAt), last})
 	}
-	s.table([]string{"Who", "Domain", "Role", "State", "Since", "Until"}, rows)
+	s.table([]string{"Who", "Domain", "Role", "State", "Since", "Until", "Last event"}, rows)
 }
 
 func (s *summary) scanSection() {
@@ -403,7 +414,8 @@ func (s *summary) logSection() {
 		shown = shown[len(shown)-maxEvents:]
 		s.line("The table has the newest %d of %d events.\n", maxEvents, len(events))
 	}
-	if earlier := s.earlier(); len(earlier) > 0 {
+	earlier := slices.DeleteFunc(s.earlier(), func(r audit.Record) bool { return slices.Contains(membershipEvents, r.Action) })
+	if len(earlier) > 0 {
 		s.line("The first %s from before the period, and about what was still wrong when it began.\n", number(len(earlier), "event is", "events are"))
 		shown = append(earlier, shown...)
 	}
@@ -507,7 +519,7 @@ func (s *summary) about() {
 		"Lines that somebody else put there are as they wrote them, and the check of the log reports them.\n", redact.Hidden)
 	before := "anything from before the period"
 	if s.c.log != nil && len(s.c.log.Earlier) > 0 {
-		before += ", except what was still wrong when it began"
+		before += ", except what was still wrong and who had access when it began"
 	}
 	s.line("What this bundle can't show: that the cluster told the truth, what administrators did past chorister unless an event says so, "+
 		"and %s.", before)

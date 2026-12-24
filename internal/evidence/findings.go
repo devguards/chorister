@@ -175,6 +175,7 @@ func (s *summary) find() *findings {
 		}
 	}
 	strays := s.findForeign(f)
+	s.findMemberships(f)
 	s.findUnsure(f)
 	for _, r := range s.d.wrong {
 		f.add(finding{rank: notApproved, title: r.title, detail: r.detail, look: []string{"part 3"}})
@@ -429,11 +430,10 @@ func (e *episode) addProblems(problems string) {
 }
 
 // Beginnings are the events that say that something is wrong until another says that it
-// is over, and those that say that. The ones from before the period are needed to know
-// what was wrong when it began.
+// is over, and those that say that, and the events about access. The ones from before the
+// period are needed to know what was wrong when it began, and who had access.
 func Beginnings() []string {
-	actions := make([]string, 0, 2+2*len(remarkable))
-	actions = append(actions, actionDiffers, actionNoDiffers)
+	actions := append([]string{actionDiffers, actionNoDiffers}, membershipEvents...)
 	for _, kind := range remarkable {
 		actions = append(actions, kind.found, kind.gone)
 	}
@@ -441,8 +441,9 @@ func Beginnings() []string {
 }
 
 // stillOpen returns the lines in log.Earlier that say what was wrong in an application when
-// the period began: of each thing the first and the last.
-func stillOpen(log *audit.Excerpt, application string) (lines []audit.Line) {
+// the period began: of each thing the first and the last. Of each membership that is there,
+// or that the period has events about, it returns the last.
+func stillOpen(log *audit.Excerpt, application string, memberships []choristerv1alpha1.ChoDomainMembership) (lines []audit.Line) {
 	events := ofApplication(log.EarlierRecords(), application)
 	all := episodes(events, actionDiffers, actionNoDiffers, "cause")
 	for _, kind := range remarkable {
@@ -452,6 +453,12 @@ func stillOpen(log *audit.Excerpt, application string) (lines []audit.Line) {
 	for _, e := range all {
 		if e.end == nil {
 			needed[e.first.Seq], needed[e.last.Seq] = true, true
+		}
+	}
+	later := aboutMemberships(ofApplication(log.Records(), application))
+	for key, said := range aboutMemberships(events) {
+		if later[key] != nil || slices.ContainsFunc(memberships, func(m choristerv1alpha1.ChoDomainMembership) bool { return membershipKey(&m) == key }) {
+			needed[said[len(said)-1].Seq] = true
 		}
 	}
 	for _, line := range log.Earlier {

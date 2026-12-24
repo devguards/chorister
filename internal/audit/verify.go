@@ -45,8 +45,8 @@ type Excerpt struct {
 	Head  *Head  `json:"head"`
 	After *Head  `json:"after"`
 	Lines []Line `json:"lines"`
-	// Earlier are events from before the period that say what was wrong when it began. They
-	// are picked out, so nothing shows whether others are missing between them.
+	// Earlier are events from before the period that say what was wrong and who had access when
+	// it began. They are picked out, so nothing shows whether others are missing between them.
 	Earlier []Line `json:"earlier,omitempty"`
 }
 
@@ -61,7 +61,7 @@ func (e *Excerpt) Verify() *ChainReport {
 		}
 	}
 	if n := len(e.Earlier); n > 0 {
-		r.note("%d event(s) from before the period say what was wrong when it began. Each matches its hash or is named as a problem, "+
+		r.note("%d event(s) from before the period say what was wrong or who had access when it began. Each matches its hash or is named as a problem, "+
 			"but nothing shows whether others are missing there. A longer period does", n)
 	}
 	return r

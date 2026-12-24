@@ -106,9 +106,10 @@ func Collect(ctx context.Context, c client.Client, r Request) (*Bundle, error) {
 	}), err)
 	memberships := &choristerv1alpha1.ChoDomainMembershipList{}
 	err = c.List(ctx, memberships)
-	add(membershipsFile, own(memberships.Items, r.App.Name, func(m *choristerv1alpha1.ChoDomainMembership) (client.Object, string) {
+	members := own(memberships.Items, r.App.Name, func(m *choristerv1alpha1.ChoDomainMembership) (client.Object, string) {
 		return m, m.Spec.Application
-	}), err)
+	})
+	add(membershipsFile, members, err)
 	scans := &choristerv1alpha1.ChoVulnerabilityReportList{}
 	err = c.List(ctx, scans, client.InNamespace(r.App.Namespace))
 	add(scansFile, own(scans.Items, r.App.Name, func(s *choristerv1alpha1.ChoVulnerabilityReport) (client.Object, string) {
@@ -122,7 +123,7 @@ func Collect(ctx context.Context, c client.Client, r Request) (*Bundle, error) {
 	log, err := r.AuditLog(ctx)
 	if err == nil {
 		b.Manifest.Period = Period{From: log.From, To: log.Read}
-		log.Earlier = stillOpen(log, r.App.Name)
+		log.Earlier = stillOpen(log, r.App.Name, members)
 	}
 	add(auditLogFile, log, err)
 

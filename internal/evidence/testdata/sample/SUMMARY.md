@@ -88,10 +88,10 @@ From `memberships.json`.
 
 Access that was given through chorister. Administrators of the cluster can do everything and are not in this list.
 
-| Who | Domain | Role | State | Since | Until |
-|---|---|---|---|---|---|
-| dana@example.com | payments | developer | Active | 2026-12-24 13:52:25 | - |
-| olga@example.com | payments | org-admin | Active | 2026-12-24 13:52:25 | - |
+| Who | Domain | Role | State | Since | Until | Last event |
+|---|---|---|---|---|---|---|
+| dana@example.com | payments | developer | Active | 2026-12-24 13:52:25 | - | Granted, kubernetes-admin (event 14) |
+| olga@example.com | payments | org-admin | Active | 2026-12-24 13:52:25 | - | Granted, kubernetes-admin (event 15) |
 
 ## 5. Scans for vulnerabilities
 

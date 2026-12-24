@@ -33,7 +33,7 @@ import (
 )
 
 // periodLog is a log that was read for a period, with what the bundle has from before it.
-func periodLog(from, to time.Time, all []audit.Event) *audit.Excerpt {
+func periodLog(from, to time.Time, all []audit.Event, memberships ...choristerv1alpha1.ChoDomainMembership) *audit.Excerpt {
 	log := events(from.Add(-240*time.Hour), all...)
 	log.From, log.Read = from, to
 	first := slices.IndexFunc(log.Lines, func(line audit.Line) bool { return !line.Time.Before(from) })
@@ -41,7 +41,7 @@ func periodLog(from, to time.Time, all []audit.Event) *audit.Excerpt {
 		first = len(log.Lines)
 	}
 	log.Earlier, log.Lines = log.Lines[:first:first], log.Lines[first:]
-	log.Earlier = stillOpen(log, shop)
+	log.Earlier = stillOpen(log, shop, memberships)
 	return log
 }
 
