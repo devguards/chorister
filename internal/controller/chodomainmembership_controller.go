@@ -55,6 +55,7 @@ const (
 	membershipFinalizerName = "chorister.dev/membership-access"
 
 	membershipActive = "Active"
+	roleViewer       = "viewer"
 	// oidcSyncRequeueInterval is how often OIDC-sourced memberships are re-checked.
 	oidcSyncRequeueInterval = 5 * time.Minute
 )
@@ -81,6 +82,9 @@ type ChoDomainMembershipReconciler struct {
 // +kubebuilder:rbac:groups=chorister.dev,resources=chodomainmemberships/finalizers,verbs=update
 // +kubebuilder:rbac:groups=chorister.dev,resources=choapplications,verbs=get;list;watch
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,verbs=get;list;watch;create;update;patch;delete
+// Kubernetes lets nobody give out rights they don't have, unless they may bind the role.
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,verbs=bind,resourceNames=admin;edit;view
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 
 // Reconcile creates or removes RoleBindings based on membership spec and expiry.
@@ -163,7 +167,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	err := ownership.RequireOwner(ctx, r.Client, domainNs, ownership.ApplicationOwner(app))
 	var prodRbName string
 	if err == nil {
-		prodRbName, err = r.reconcileMembershipBindings(ctx, membership, domainNs)
+		prodRbName, err = r.reconcileMembershipBindings(ctx, membership, domainNs, app.Spec.Policy.Promotion.AllowedRoles)
 	}
 	if ownership.IsRefused(err) {
 		return ctrl.Result{RequeueAfter: time.Minute}, r.revokeMembership(ctx, membership, "", reasonNamespaceRefused, err.Error())
@@ -214,8 +218,9 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 // the production (domain) namespace is view-only for every human role.
 // RBAC is additive, so the full role must never be bound in production:
 // a single edit/admin binding there would void the read-only guarantee.
+// In the namespace of the membership it gives the rights for promotions, see promotionRules.
 // It returns the name of the production view-only RoleBinding.
-func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, domainNs string) (string, error) {
+func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, domainNs string, approverRoles []string) (string, error) {
 	clusterRole := roleToClusterRole(membership.Spec.Role)
 	rbName := fmt.Sprintf("membership-%s", membership.Name)
 
@@ -246,6 +251,13 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 	prodRbName := fmt.Sprintf("membership-%s-prod", membership.Name)
 	desired = append(desired, membershipRoleBinding(membership, prodRbName, domainNs, "view"))
 
+	promotions := promotionRole(membership, approverRoles)
+	if promotions != nil {
+		rb := membershipRoleBinding(membership, promotions.Name, promotions.Namespace, promotions.Name)
+		rb.RoleRef.Kind = "Role"
+		desired = append(desired, rb)
+	}
+
 	// Take old access away first: a namespace that is missing below must not
 	// keep the previous identity, role or domain in place.
 	if err := r.deleteMembershipBindings(ctx, membership, desired); err != nil {
@@ -263,12 +275,70 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 	if err := auditMembership(ctx, r.Client, r.AuditLogger, membership, membershipActive, ""); err != nil {
 		return "", err
 	}
+	if promotions != nil {
+		if err := r.ensureRole(ctx, promotions); err != nil {
+			return "", err
+		}
+	}
 	for _, rb := range missing {
 		if err := r.Create(ctx, rb); err != nil {
 			return "", err
 		}
 	}
 	return prodRbName, nil
+}
+
+// promotionRole returns the Role for a member's part in promotions, or nil if there
+// is none. Everybody but a viewer may ask for one, and those whose role the
+// application counts may approve or reject. Which request they may decide on, and how,
+// is up to the webhook: a Role can't tell the requests of one application from another's.
+func promotionRole(membership *choristerv1alpha1.ChoDomainMembership, approverRoles []string) *rbacv1.Role {
+	requests := rbacv1.PolicyRule{APIGroups: []string{choristerv1alpha1.GroupVersion.Group},
+		Resources: []string{"chopromotionrequests"}, Verbs: []string{"get", "list"}}
+	asks := membership.Spec.Role != roleViewer
+	if asks {
+		requests.Verbs = append(requests.Verbs, "create")
+	}
+	rules := []rbacv1.PolicyRule{requests}
+	if slices.Contains(approverRoles, membership.Spec.Role) {
+		rules = append(rules,
+			rbacv1.PolicyRule{APIGroups: requests.APIGroups, Resources: []string{"chopromotionrequests/status"}, Verbs: []string{"update"}},
+			// An approval names the role it is given in, and that is in the membership.
+			rbacv1.PolicyRule{APIGroups: requests.APIGroups, Resources: []string{"chodomainmemberships"},
+				ResourceNames: []string{membership.Name}, Verbs: []string{"get"}})
+	} else if !asks {
+		return nil
+	}
+	return &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      fmt.Sprintf("membership-%s-promotions", membership.Name),
+			Namespace: membership.Namespace,
+			Labels:    membershipLabels(membership),
+		},
+		Rules: rules,
+	}
+}
+
+// ensureRole creates or corrects the Role of a membership. Like hasBinding, it
+// returns a RefusedError if somebody else's has its name.
+func (r *ChoDomainMembershipReconciler) ensureRole(ctx context.Context, desired *rbacv1.Role) error {
+	existing := &rbacv1.Role{}
+	err := r.uncached().Get(ctx, client.ObjectKeyFromObject(desired), existing)
+	if errors.IsNotFound(err) {
+		return r.Create(ctx, desired)
+	}
+	if err != nil {
+		return err
+	}
+	if !hasLabels(existing, desired.Labels) {
+		return &ownership.RefusedError{Namespace: desired.Namespace, Reason: fmt.Sprintf(
+			"Role %s exists already and was not made for this membership: remove it or rename the membership", desired.Name)}
+	}
+	if equality.Semantic.DeepEqual(existing.Rules, desired.Rules) {
+		return nil
+	}
+	existing.Rules = desired.Rules
+	return r.Update(ctx, existing)
 }
 
 // finalizeMembership removes the access of a deleted membership and then lets
@@ -312,10 +382,11 @@ func (r *ChoDomainMembershipReconciler) uncached() client.Reader {
 // membership of this name left behind.
 func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, keep []*rbacv1.RoleBinding) error {
 	rbList := &rbacv1.RoleBindingList{}
-	if err := r.uncached().List(ctx, rbList, client.MatchingLabels{
+	ofMembership := client.MatchingLabels{
 		labelMembership:          membership.Name,
 		labelMembershipNamespace: membership.Namespace,
-	}); err != nil {
+	}
+	if err := r.uncached().List(ctx, rbList, ofMembership); err != nil {
 		return err
 	}
 
@@ -328,6 +399,23 @@ func (r *ChoDomainMembershipReconciler) deleteMembershipBindings(ctx context.Con
 			continue
 		}
 		if err := r.Delete(ctx, rb); err != nil && !errors.IsNotFound(err) {
+			errs = append(errs, err)
+		}
+	}
+
+	// The Role goes when no binding names it anymore.
+	roles := &rbacv1.RoleList{}
+	if err := r.uncached().List(ctx, roles, client.InNamespace(membership.Namespace), ofMembership); err != nil {
+		return stderrors.Join(append(errs, err)...)
+	}
+	for i := range roles.Items {
+		role := &roles.Items[i]
+		if slices.ContainsFunc(keep, func(k *rbacv1.RoleBinding) bool {
+			return k.Namespace == role.Namespace && k.RoleRef.Kind == "Role" && k.RoleRef.Name == role.Name && hasLabels(role, k.Labels)
+		}) {
+			continue
+		}
+		if err := r.Delete(ctx, role); client.IgnoreNotFound(err) != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -367,19 +455,32 @@ func (r *ChoDomainMembershipReconciler) revokeMembership(ctx context.Context, me
 	return nil
 }
 
+func membershipLabels(membership *choristerv1alpha1.ChoDomainMembership) map[string]string {
+	return map[string]string{
+		labelApplication:         membership.Spec.Application,
+		labelDomain:              membership.Spec.Domain,
+		labelMembership:          membership.Name,
+		labelMembershipNamespace: membership.Namespace,
+		labelMembershipUID:       string(membership.UID),
+	}
+}
+
+func hasLabels(obj client.Object, want map[string]string) bool {
+	for key, value := range want {
+		if obj.GetLabels()[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
 // membershipRoleBinding returns the RoleBinding that gives the member clusterRole in namespace.
 func membershipRoleBinding(membership *choristerv1alpha1.ChoDomainMembership, name, namespace, clusterRole string) *rbacv1.RoleBinding {
 	return &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: namespace,
-			Labels: map[string]string{
-				labelApplication:         membership.Spec.Application,
-				labelDomain:              membership.Spec.Domain,
-				labelMembership:          membership.Name,
-				labelMembershipNamespace: membership.Namespace,
-				labelMembershipUID:       string(membership.UID),
-			},
+			Labels:    membershipLabels(membership),
 		},
 		Subjects: []rbacv1.Subject{
 			{
@@ -399,12 +500,7 @@ func membershipRoleBinding(membership *choristerv1alpha1.ChoDomainMembership, na
 // sameBinding tells whether a RoleBinding gives the desired access and belongs to
 // the same membership, down to its UID.
 func sameBinding(existing, desired *rbacv1.RoleBinding) bool {
-	for key, value := range desired.Labels {
-		if existing.Labels[key] != value {
-			return false
-		}
-	}
-	return existing.RoleRef == desired.RoleRef && equality.Semantic.DeepEqual(existing.Subjects, desired.Subjects)
+	return hasLabels(existing, desired.Labels) && existing.RoleRef == desired.RoleRef && equality.Semantic.DeepEqual(existing.Subjects, desired.Subjects)
 }
 
 // hasBinding tells whether the desired RoleBinding is there. It returns a
@@ -430,7 +526,7 @@ func roleToClusterRole(role string) string {
 		return "admin"
 	case "developer":
 		return "edit"
-	case "viewer":
+	case roleViewer:
 		return "view"
 	default:
 		return "view"

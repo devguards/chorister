@@ -21,6 +21,9 @@ import (
 	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
 
@@ -51,7 +54,11 @@ type PromotionInfo struct {
 // ListPromotionRequests returns promotion requests matching the given filters.
 func (q *Querier) ListPromotionRequests(ctx context.Context, filters PromotionFilter) ([]PromotionInfo, error) {
 	var list choristerv1alpha1.ChoPromotionRequestList
-	if err := q.list(ctx, &list); err != nil {
+	err := q.list(ctx, &list)
+	if apierrors.IsForbidden(err) { // Members may read them in the control plane's namespace only.
+		err = q.list(ctx, &list, client.InNamespace(ControlPlaneNamespace))
+	}
+	if err != nil {
 		return nil, wrapError("ChoPromotionRequest", "", "", err)
 	}
 

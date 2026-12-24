@@ -33,6 +33,7 @@ import (
 	"github.com/spf13/cobra/doc"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -1295,7 +1296,7 @@ The controller handles approval gating (if configured) and security scan require
 			if app == "" {
 				apps, qerr := q.ListApplications(cmd.Context())
 				if qerr != nil {
-					return qerr
+					return fmt.Errorf("find the application, name it with --app instead: %w", qerr)
 				}
 				if len(apps) == 1 {
 					app = apps[0].Name
@@ -1304,9 +1305,12 @@ The controller handles approval gating (if configured) and security scan require
 				}
 			}
 
-			// Check if domain is isolated
+			// Check if domain is isolated. Members can't read the application. Then the
+			// controller tells them, which refuses the promotion as well.
 			choApp, err := q.GetApplication(cmd.Context(), app)
-			if err != nil {
+			if apierrors.IsForbidden(err) {
+				choApp = &choristerv1alpha1.ChoApplication{}
+			} else if err != nil {
 				return err
 			}
 			isolateKey := fmt.Sprintf("chorister.dev/isolate-%s", domain)

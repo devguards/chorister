@@ -290,14 +290,14 @@ var _ = Describe("Audit events", func() {
 			owner("ChoApplication/" + ns + "/" + name)
 			settle(r, m)
 			Expect(events()).To(Equal([]string{"MembershipGranted by unknown"}))
-			Expect(bindings()).To(Equal(1))
+			Expect(bindings()).To(Equal(2), "production and promotions")
 		})
 
 		It("gives no access without a record, but takes it away without one", func() {
 			refused(r, m)
 			Expect(bindings()).To(Equal(0))
 			settle(r, m)
-			Expect(bindings()).To(Equal(1))
+			Expect(bindings()).To(Equal(2), "production and promotions")
 
 			By("a change of identity")
 			m.Spec.Identity = "bob"

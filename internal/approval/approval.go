@@ -23,11 +23,13 @@ package approval
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,13 +46,13 @@ var rolePreference = []string{"org-admin", "domain-admin", "developer", "viewer"
 // An org-admin membership counts for every domain of its application. Expired,
 // deprovisioned, invalid or deleted memberships never grant a role.
 func MembershipRoles(ctx context.Context, c client.Client, namespace, application, domain, identity string, now time.Time) ([]string, error) {
-	list := &choristerv1alpha1.ChoDomainMembershipList{}
-	if err := c.List(ctx, list, client.InNamespace(namespace)); err != nil {
+	memberships, err := readableMemberships(ctx, c, namespace)
+	if err != nil {
 		return nil, fmt.Errorf("list ChoDomainMemberships: %w", err)
 	}
 
 	var roles []string
-	for _, m := range list.Items {
+	for _, m := range memberships {
 		if m.Spec.Application != application || m.Spec.Identity != identity {
 			continue
 		}
@@ -69,6 +71,38 @@ func MembershipRoles(ctx context.Context, c client.Client, namespace, applicatio
 		roles = append(roles, m.Spec.Role)
 	}
 	return roles, nil
+}
+
+// readableMemberships returns the memberships in namespace. A member may only read
+// their own ones, by name, and not list them. So who may not list asks Kubernetes for
+// the names.
+func readableMemberships(ctx context.Context, c client.Client, namespace string) ([]choristerv1alpha1.ChoDomainMembership, error) {
+	list := &choristerv1alpha1.ChoDomainMembershipList{}
+	err := c.List(ctx, list, client.InNamespace(namespace))
+	if !apierrors.IsForbidden(err) {
+		return list.Items, err
+	}
+	review := &authorizationv1.SelfSubjectRulesReview{Spec: authorizationv1.SelfSubjectRulesReviewSpec{Namespace: namespace}}
+	if reviewErr := c.Create(ctx, review); reviewErr != nil {
+		return nil, errors.Join(err, reviewErr)
+	}
+	var own []choristerv1alpha1.ChoDomainMembership
+	for _, rule := range review.Status.ResourceRules {
+		if !slices.Contains(rule.Resources, "chodomainmemberships") || !slices.Contains(rule.Verbs, "get") {
+			continue
+		}
+		for _, name := range rule.ResourceNames {
+			m := choristerv1alpha1.ChoDomainMembership{}
+			if err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &m); err != nil {
+				if apierrors.IsNotFound(err) {
+					continue
+				}
+				return nil, err
+			}
+			own = append(own, m)
+		}
+	}
+	return own, nil
 }
 
 // PickRole returns the most privileged role in roles, or "" when roles is empty.

@@ -19,14 +19,17 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -34,6 +37,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
@@ -538,6 +542,85 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 		})
 
 		// Each of these must leave nothing behind for the old access, wherever it was.
+		// envtest's API server enforces RBAC, so these are the rights that members really get.
+		It("lets members request and approve promotions, and gives nothing else there", func() {
+			const name, ns = "rights-app", "default"
+			defer setupAppAndNamespace(name, "eng", "internal")()
+			sandboxNs := name + "-eng-sandbox-s"
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sandboxNs, Annotations: madeByChorister(sandboxNs)}})).To(Succeed())
+			as := func(user string) client.Client {
+				c, err := client.New(&rest.Config{Host: cfg.Host, TLSClientConfig: cfg.TLSClientConfig,
+					Impersonate: rest.ImpersonationConfig{UserName: user}}, client.Options{Scheme: k8sClient.Scheme()})
+				Expect(err).NotTo(HaveOccurred())
+				return c
+			}
+			rights := func(user string) []string {
+				review := &authorizationv1.SelfSubjectRulesReview{Spec: authorizationv1.SelfSubjectRulesReviewSpec{Namespace: ns}}
+				Expect(as(user).Create(ctx, review)).To(Succeed())
+				got := []string{}
+				for _, rule := range review.Status.ResourceRules {
+					if !slices.Contains(rule.APIGroups, "authorization.k8s.io") && !slices.Contains(rule.APIGroups, "authentication.k8s.io") {
+						got = append(got, fmt.Sprint(rule.Verbs, rule.Resources, rule.ResourceNames))
+					}
+				}
+				return got
+			}
+			settle := func(m *choristerv1alpha1.ChoDomainMembership) {
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(m)})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			member := func(user, role string) *choristerv1alpha1.ChoDomainMembership {
+				m := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: "rights-" + user, Namespace: ns},
+					Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: name, Domain: "eng", Identity: user, Role: role}}
+				Expect(k8sClient.Create(ctx, m)).To(Succeed())
+				settle(m)
+				return m
+			}
+			gone := func(m *choristerv1alpha1.ChoDomainMembership) {
+				Expect(k8sClient.Delete(ctx, m)).To(Succeed())
+				settle(m)
+			}
+
+			asks, watches, approves := member("asks", "domain-admin"), member("watches", "viewer"), member("approves", "developer")
+			defer gone(asks)
+			defer gone(watches)
+			Expect(rights("watches")).To(BeEmpty())
+			Expect(rights("asks")).To(ConsistOf("[get list create] [chopromotionrequests] []"))
+			Expect(rights("approves")).To(ConsistOf("[get list create] [chopromotionrequests] []",
+				"[update] [chopromotionrequests/status] []", "[get] [chodomainmemberships] [rights-approves]"))
+
+			pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "rights", Namespace: ns},
+				Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: name, Domain: "eng", Sandbox: "s", RequestedBy: "asks"}}
+			Expect(as("asks").Create(ctx, pr)).To(Succeed())
+			promotions := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
+			key := client.ObjectKeyFromObject(pr)
+			_, err := promotions.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+
+			approver := as("approves")
+			Expect(approver.Get(ctx, key, pr)).To(Succeed())
+			role, err := approval.Approve(ctx, approver, pr, "approves", time.Now())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(role).To(Equal("developer"))
+			Expect(errors.IsForbidden(as("asks").Status().Update(ctx, pr.DeepCopy()))).To(BeTrue(), "a role that doesn't count can't approve")
+			Expect(approver.Status().Update(ctx, pr)).To(Succeed())
+			_, err = promotions.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, key, pr)).To(Succeed())
+			Expect(pr.Status.Phase).To(Equal("Completed"))
+
+			By("following the policy of the application")
+			app := &choristerv1alpha1.ChoApplication{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: name, Namespace: ns}, app)).To(Succeed())
+			app.Spec.Policy.Promotion.AllowedRoles = []string{"org-admin"}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			settle(approves)
+			Expect(rights("approves")).To(ConsistOf("[get list create] [chopromotionrequests] []"))
+
+			gone(approves)
+			Expect(rights("approves")).To(BeEmpty())
+		})
+
 		Describe("access that ends", func() {
 			var (
 				// envtest never finishes deleting a namespace, so every spec needs its own.
@@ -555,13 +638,20 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			refetch := func() {
 				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(membership), membership)).To(Succeed())
 			}
-			// access lists "namespace identity role" of every binding of the membership.
+			const promotions, role = "default alice@example.com membership-ends-alice-promotions", "Role membership-ends-alice-promotions"
+			// access lists "namespace identity role" of every binding of the membership,
+			// and its Role.
 			access := func() []string {
 				rbs := &rbacv1.RoleBindingList{}
 				Expect(k8sClient.List(ctx, rbs, client.MatchingLabels{labelMembership: "ends-alice"})).To(Succeed())
 				got := make([]string, 0, len(rbs.Items))
 				for _, rb := range rbs.Items {
 					got = append(got, rb.Namespace+" "+rb.Subjects[0].Name+" "+rb.RoleRef.Name)
+				}
+				roles := &rbacv1.RoleList{}
+				Expect(k8sClient.List(ctx, roles, client.MatchingLabels{labelMembership: "ends-alice"})).To(Succeed())
+				for _, role := range roles.Items {
+					got = append(got, "Role "+role.Name)
 				}
 				return got
 			}
@@ -589,7 +679,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				Expect(k8sClient.Create(ctx, membership)).To(Succeed())
 				Expect(run()).To(Succeed())
 				refetch()
-				Expect(access()).To(ConsistOf(prod+" alice@example.com view", sbNs+" alice@example.com edit"))
+				Expect(access()).To(ConsistOf(prod+" alice@example.com view", sbNs+" alice@example.com edit", promotions, role))
 			})
 			AfterEach(func() {
 				_ = k8sClient.Delete(ctx, membership)
@@ -623,10 +713,12 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				Expect(access()).To(ConsistOf(prod+" alice@example.com view", sbNs+" alice@example.com view"))
 
 				refetch()
+				membership.Spec.Role = "developer"
 				membership.Spec.Identity = "carol@example.com" // doesn't own the sandbox
 				Expect(k8sClient.Update(ctx, membership)).To(Succeed())
 				Expect(run()).To(Succeed())
-				Expect(access()).To(ConsistOf(prod + " carol@example.com view"))
+				Expect(access()).To(ConsistOf(prod+" carol@example.com view",
+					"default carol@example.com membership-ends-alice-promotions", role))
 			})
 
 			It("takes the old access away even when the new domain has no namespace", func() {
@@ -646,7 +738,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				ns.Annotations[ownership.Annotation] = "ChoSandbox/team-b/alice"
 				Expect(k8sClient.Update(ctx, ns)).To(Succeed())
 				Expect(run()).To(Succeed())
-				Expect(access()).To(ConsistOf(prod + " alice@example.com view"))
+				Expect(access()).To(ConsistOf(prod+" alice@example.com view", promotions, role))
 			})
 
 			It("replaces what a membership of the same name left before it was made anew", func() {
@@ -699,7 +791,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				Expect(k8sClient.Update(ctx, sandbox)).To(Succeed())
 				Expect(reconciler.membershipsFor(ctx, sandbox)).To(HaveLen(1))
 				Expect(run()).To(Succeed())
-				Expect(access()).To(ConsistOf(prod + " alice@example.com view"))
+				Expect(access()).To(ConsistOf(prod+" alice@example.com view", promotions, role))
 			})
 		})
 	})

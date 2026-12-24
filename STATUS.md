@@ -123,6 +123,17 @@ means:
   sandbox namespaces they own; the production (domain) namespace gets a
   view-only binding for every role including org-admin. Legacy full-role
   bindings in production are actively removed.
+- **Rights for promotions**: a membership also gives its holder a Role in the
+  namespace where it is itself (`cho-system`): read promotion requests, create
+  them unless the holder is a viewer, and approve or reject them if the
+  application's `allowedRoles` count the role. Nothing else there, but approvers
+  can read their own membership. RBAC can't tell applications apart, so members see
+  the requests of all applications in that namespace; the webhook decides whose they
+  may approve. Requesters whose role doesn't count can't withdraw a request.
+  Creating sandboxes, applications and memberships stays with platform admins.
+- **Editing in the own sandbox**: chorister's component kinds are part of the
+  Kubernetes roles `edit`, `admin` and `view`, so a developer can `chorister apply`
+  to their sandbox and read production without a role made by hand.
 - **Access that ends**: when a membership is deleted, expires, changes identity,
   role or domain, or stops being valid (its domain turned restricted, its
   application is gone), its RoleBindings are deleted in every namespace. A

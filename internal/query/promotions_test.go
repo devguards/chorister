@@ -21,8 +21,12 @@ import (
 	"testing"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func TestListPromotionRequests(t *testing.T) {
@@ -93,5 +97,22 @@ func TestListPromotionRequests(t *testing.T) {
 	}
 	if len(otherApp) != 1 {
 		t.Fatalf("Expected 1 for other-app, got %d", len(otherApp))
+	}
+}
+
+func TestListPromotionRequestsOfAMember(t *testing.T) {
+	s := newScheme()
+	here := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "here", Namespace: ControlPlaneNamespace}}
+	elsewhere := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "elsewhere", Namespace: "team"}}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(here, elsewhere).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if (&client.ListOptions{}).ApplyOptions(opts).Namespace == "" {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "chopromotionrequests"}, "", nil)
+			}
+			return c.List(ctx, list, opts...)
+		}}).Build()
+	got, err := NewQuerier(c).ListPromotionRequests(context.Background(), PromotionFilter{})
+	if err != nil || len(got) != 1 || got[0].Name != "here" {
+		t.Errorf("got %v, %v, want the one request in %s", got, err, ControlPlaneNamespace)
 	}
 }

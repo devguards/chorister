@@ -1,5 +1,5 @@
-# This rule is not used by the project chorister itself.
-# It is provided to allow the cluster admin to help manage permissions for users.
+# It becomes part of the Kubernetes role "view", which memberships give in the
+# namespaces of domains.
 #
 # Grants read-only access to chorister.dev resources.
 # This role is intended for users who need visibility into these resources
@@ -11,6 +11,7 @@ metadata:
   labels:
     app.kubernetes.io/name: chorister
     app.kubernetes.io/managed-by: kustomize
+    rbac.authorization.k8s.io/aggregate-to-view: "true"
   name: chonetwork-viewer-role
 rules:
 - apiGroups:

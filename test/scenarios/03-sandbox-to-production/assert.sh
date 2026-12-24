@@ -16,6 +16,7 @@ DOMAIN="payments"
 SANDBOX_NAME="alice"
 SANDBOX_NS="${APP_NAME}-${DOMAIN}-sandbox-${SANDBOX_NAME}"
 PROD_NS="${APP_NAME}-${DOMAIN}"
+HOME_NS="cho-system" # where the CLI puts applications, sandboxes and requests
 
 PR_NAME=""
 
@@ -68,11 +69,11 @@ assert_promote_creates_request() {
   assert_exit_ok "$rc" "chorister promote exits 0"
   assert_contains "$output" "ChoPromotionRequest created" "promote output mentions ChoPromotionRequest"
 
-  # Wait for ChoPromotionRequest to exist in default namespace
+  # Wait for ChoPromotionRequest to exist
   local elapsed=0
   local pr_count=0
   while [[ "$elapsed" -lt 30 ]]; do
-    pr_count=$(kctl get chopromotionrequest -n default --no-headers 2>/dev/null | grep -c "${APP_NAME}-${DOMAIN}" || echo "0")
+    pr_count=$(kctl get chopromotionrequest -n "$HOME_NS" --no-headers 2>/dev/null | grep -c "${APP_NAME}-${DOMAIN}" || true)
     if [[ "$pr_count" -gt 0 ]]; then
       break
     fi
@@ -80,19 +81,19 @@ assert_promote_creates_request() {
   done
 
   if [[ "$pr_count" -gt 0 ]]; then
-    _assert_pass "ChoPromotionRequest created (in default namespace)"
+    _assert_pass "ChoPromotionRequest created"
   else
-    _assert_fail "ChoPromotionRequest created" "none found in default namespace"
+    _assert_fail "ChoPromotionRequest created" "none found in ${HOME_NS}"
     return
   fi
 
   # Get the promotion request name
-  PR_NAME="$(kctl get chopromotionrequest -n default --no-headers 2>/dev/null \
+  PR_NAME="$(kctl get chopromotionrequest -n "$HOME_NS" --no-headers 2>/dev/null \
     | grep "${APP_NAME}-${DOMAIN}" | awk '{print $1}' | head -1)"
   echo "    PR_NAME=${PR_NAME}"
 
   # Assert it starts as Pending
-  wait_for_condition "default" "chopromotionrequest" "$PR_NAME" \
+  wait_for_condition "$HOME_NS" "chopromotionrequest" "$PR_NAME" \
     '{.status.phase}' "Pending" 30 \
     || { _assert_fail "ChoPromotionRequest phase=Pending" "timeout"; return; }
   _assert_pass "ChoPromotionRequest phase=Pending"
@@ -125,35 +126,42 @@ assert_approve_promotes() {
   fi
 
   # Approve via chorister CLI. The requester cannot approve their own
-  # request, so approval happens as a second (impersonated) identity that
-  # holds an org-admin membership.
-  cho_grant_approver "$APP_NAME" "$DOMAIN" >/dev/null 2>&1 || true
+  # request, so approval happens as a second (impersonated) identity. It has no
+  # rights but those of its org-admin membership.
+  cho_grant_approver "$APP_NAME" "$DOMAIN" >/dev/null
+  local waited=0
+  until kctl auth can-i update chopromotionrequests.chorister.dev --subresource=status -n "$HOME_NS" --as "$SCENARIO_APPROVER" >/dev/null 2>&1; do
+    if [[ "$waited" -ge 30 ]]; then
+      _assert_fail "the membership lets its holder approve" "no rights in ${HOME_NS} after 30s"
+      return
+    fi
+    sleep 1; waited=$((waited + 1))
+  done
+  _assert_pass "the membership lets its holder approve"
   local output rc=0
   output="$(cho_approve "$PR_NAME" 2>&1)" || rc=$?
   assert_exit_ok "$rc" "chorister approve exits 0"
   assert_contains "$output" "Approval recorded" "approve output confirms approval"
 
   # Wait for phase to transition: Pending → Approved → Executing → Completed
-  wait_for_condition "default" "chopromotionrequest" "$PR_NAME" \
+  wait_for_condition "$HOME_NS" "chopromotionrequest" "$PR_NAME" \
     '{.status.phase}' "Completed" 120 \
     || {
       local phase
-      phase="$(kctl get chopromotionrequest "$PR_NAME" -n default -o jsonpath='{.status.phase}' 2>/dev/null || echo "unknown")"
+      phase="$(kctl get chopromotionrequest "$PR_NAME" -n "$HOME_NS" -o jsonpath='{.status.phase}' 2>/dev/null || echo "unknown")"
       _assert_fail "ChoPromotionRequest phase=Completed" "still in phase=${phase} after 120s"
       return
     }
   _assert_pass "ChoPromotionRequest phase=Completed"
 
-  # Assert compute Deployment appears in production namespace
-  local elapsed=0
-  while [[ "$elapsed" -lt 60 ]]; do
-    if resource_exists "$PROD_NS" "deployment" "echo-api"; then
-      _assert_pass "echo-api Deployment promoted to production namespace"
-      return
-    fi
-    sleep 3; elapsed=$((elapsed + 3))
-  done
-  _assert_fail "echo-api Deployment promoted to production namespace" "not found in ${PROD_NS}"
+  # Completed means that it runs
+  local ready
+  ready="$(kctl get deployment echo-api -n "$PROD_NS" -o jsonpath='{.status.readyReplicas}' 2>/dev/null || true)"
+  if [[ "$ready" == "1" ]]; then
+    _assert_pass "echo-api runs in production"
+  else
+    _assert_fail "echo-api runs in production" "ready replicas: ${ready:-none}"
+  fi
 }
 
 # ── 03-assert-rollback-flag-removed ──────────────────────────────────────────
@@ -175,14 +183,11 @@ assert_rollback() {
 # ── Cleanup ───────────────────────────────────────────────────────────────────
 
 cleanup() {
-  kctl delete chosandbox -n default \
-    -l "chorister.dev/application=${APP_NAME}" \
-    --ignore-not-found=true 2>/dev/null || true
-  kctl delete chopromotionrequest -n default \
-    -l "chorister.dev/application=${APP_NAME}" \
-    --ignore-not-found=true 2>/dev/null || true
-  kctl delete choapplication "${APP_NAME}" \
-    --ignore-not-found=true 2>/dev/null || true
+  # shellcheck disable=SC2046 # one argument per object
+  kctl delete -n "$HOME_NS" --timeout=60s \
+    $(kctl get chosandbox,chopromotionrequest,chodomainmembership -n "$HOME_NS" \
+      -o jsonpath="{range .items[?(@.spec.application=='${APP_NAME}')]}{.kind}/{.metadata.name} {end}") >/dev/null 2>&1 || true
+  kctl delete choapplication "${APP_NAME}" -n "$HOME_NS" --ignore-not-found=true --timeout=60s 2>/dev/null || true
 }
 
 # ── Main ──────────────────────────────────────────────────────────────────────

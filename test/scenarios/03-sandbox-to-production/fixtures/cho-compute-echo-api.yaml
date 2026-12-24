@@ -3,7 +3,9 @@ kind: ChoCompute
 metadata:
   name: echo-api
 spec:
-  image: nginx:latest
+  # Runs as a user that is not root, which domains and sandboxes ask for.
+  image: hashicorp/http-echo:1.0
+  args: ["-listen=:8080", "-text=hello"]
   replicas: 1
   port: 8080
   variant: long-running
