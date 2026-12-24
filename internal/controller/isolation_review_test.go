@@ -173,6 +173,34 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(condition(app, "Ready").Message).To(HaveSuffix("characters more)"))
 	})
 
+	It("reports the links even when the reconcile fails", func() {
+		target := newApp("failbank", nil, pricingFor("failshop"))
+		app := newApp("failshop", linkTo("failbank"), domainSpec{Name: "web"})
+		Expect(reconcileApp(app)).To(Succeed())
+		Expect(reconcileApp(target)).To(Succeed())
+		Expect(reconcileApp(app)).To(Succeed())
+		Expect(condition(app, "LinksReady").Status).To(Equal(metav1.ConditionTrue))
+
+		By("not calling a link open that may not be")
+		createNamespace("failshop-taken", nil)
+		app.Spec.Domains = append(app.Spec.Domains, domainSpec{Name: "taken"})
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(reconcileApp(app)).NotTo(Succeed())
+		links := condition(app, "LinksReady")
+		Expect(links.Status).To(Equal(metav1.ConditionUnknown))
+		Expect(links.Message).To(HavePrefix("The last reconcile failed, see Ready"))
+
+		By("saying that it closed")
+		target.Spec.Domains[0].Supplies.Consumers = nil
+		Expect(k8sClient.Update(ctx, target)).To(Succeed())
+		Expect(reconcileApp(app)).NotTo(Succeed())
+		Expect(policyNames("failshop-web")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		links = condition(app, "LinksReady")
+		Expect(links.Status).To(Equal(metav1.ConditionFalse))
+		Expect(links.ObservedGeneration).To(Equal(app.Generation))
+		Expect(links.Message).To(ContainSubstring("has not agreed"))
+	})
+
 	It("finishes the other policies when one can't be written", func() {
 		app := newApp("part", nil,
 			domainSpec{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},

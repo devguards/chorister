@@ -402,7 +402,8 @@ func (r *ChoApplicationReconciler) applicationsOfNamespace(ctx context.Context, 
 }
 
 // setLinksCondition says for each link whether it is open, and if not, what to do.
-func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) {
+// failed tells that the policies may not be in place, so no link counts as open.
+func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, failed bool) {
 	if len(app.Spec.Links) == 0 {
 		meta.RemoveStatusCondition(&app.Status.Conditions, "LinksReady")
 		return
@@ -413,8 +414,16 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 		Reason:             "Open",
 		ObservedGeneration: app.Generation,
 	}
-	var closed, open []string
-	for _, link := range app.Spec.Links {
+	var first, closed, open []string
+	if failed {
+		condition.Status, condition.Reason = metav1.ConditionUnknown, "ReconcileFailed"
+		first = []string{"The last reconcile failed, see Ready, so what is said here about links may not be true yet"}
+	}
+	links := app.Spec.Links
+	if owners == nil {
+		links = nil // Nobody knows who owns what, and every link depends on that.
+	}
+	for _, link := range links {
 		for _, consumer := range link.Consumers {
 			path := fmt.Sprintf("link %q from %s to %s/%s:%d", link.Name, consumer, link.Target, link.TargetDomain, link.Port)
 			switch problem := compiler.LinkProblem(app, link, consumer, neighbours[link.Target], owners); {
@@ -429,7 +438,7 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 		}
 	}
 	// Closed links are what somebody has to act on, so they come first.
-	condition.Message = joinMessages(append(closed, open...))
+	condition.Message = joinMessages(slices.Concat(first, closed, open))
 	setCondition(&app.Status.Conditions, condition)
 }
 
