@@ -39,6 +39,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 const (
@@ -310,8 +311,10 @@ func (h *Head) add(event Event) (string, error) {
 	return line, nil
 }
 
-// Shorten cuts the texts of an event to a length Loki accepts, and says so. Doing
-// it again changes nothing.
+// Shorten cuts the texts of an event to a length Loki accepts, and says so. Before that it
+// takes what may be a secret out of the details, because nobody can take anything out of the
+// log again. Every event goes through this, also on its way into a status. Doing it again
+// changes nothing.
 func Shorten(event Event) Event {
 	cut := func(s string) string {
 		// What counts is the length in the line, where a control character takes 6 bytes.
@@ -335,7 +338,7 @@ func Shorten(event Event) Event {
 	if event.Details != nil {
 		details := make(map[string]string, len(event.Details))
 		for k, v := range event.Details {
-			details[k] = cut(v)
+			details[k] = cut(redact.Text(v))
 		}
 		event.Details = details
 	}

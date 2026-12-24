@@ -347,7 +347,7 @@ writes one bundle for somebody who has no access to the cluster. `SUMMARY.md` sa
 - **It holds personal data**: who asked, who approved, who has access. The files can only be read by the user who made them. The audit log in the bundle is that of the whole cluster, also with the events of other applications, because its chain can't be checked otherwise.
 - `--since` is about the audit log. Everything else is as it is at that moment, not over the period.
 - What can't be read is named in the summary and the manifest, with the reason. The bundle is written all the same, but the command fails unless you add `--allow-partial`. A finding, such as an open path, is no failure of this command.
-- Secrets are never read, nor values from the environment of pods.
+- **No passwords.** Secrets are never read. Values that may be secret are replaced by `***`, in the bundle and already in the audit log: environment variables, commands and arguments, HTTP headers, annotations and labels that people made up, logins and parameters in addresses, and the description of a change. Names stay. From other texts chorister takes out what looks like a password or a token, but it can't recognise every one: don't use one as a name or in a path. The checksum of a promoted change also covers the values that are left out, so whoever guesses a weak password could check the guess.
 - The command prints the digest of the manifest, which stands for the whole bundle. Give it to the auditor in another way than the bundle.
 
 You need the rights that `admin access` needs, and must be able to read chorister's own resources and ConfigMap `chorister-audit-head` in `cho-system`.

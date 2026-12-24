@@ -28,6 +28,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // This file reads the policies of a cluster into one form, the way Cilium does: it turns
@@ -515,11 +517,11 @@ func (r *rule) readLimit(ports map[string]any) []string {
 			case kind == "http" && len(item) == 0:
 				limit = addOnce(limit, anyRequest)
 			case kind == "http":
-				limit = addOnce(limit, anyRequest+" with "+describe(item))
+				limit = addOnce(limit, anyRequest+" with "+describe(kind, item))
 			case kind == "dns" && name+pattern != "":
 				limit = addOnce(limit, lookupOf(name+pattern))
 			default:
-				limit = addOnce(limit, kind+" with "+describe(item))
+				limit = addOnce(limit, kind+" with "+describe(kind, item))
 			}
 		}
 	}
@@ -540,7 +542,9 @@ func lookupOf(name string) string {
 	return "lookups of " + strings.ToLower(strings.TrimSuffix(name, "."))
 }
 
-func describe(item map[string]any) string {
+// describe says what a limit asks for, without the values of headers: those can be secret.
+func describe(kind string, item map[string]any) string {
+	item = redact.Fields(map[string]any{kind: []any{item}}).(map[string]any)[kind].([]any)[0].(map[string]any)
 	parts := make([]string, 0, len(item))
 	for _, key := range sortedKeys(item) {
 		parts = append(parts, fmt.Sprintf("%s %v", key, item[key]))

@@ -58,7 +58,7 @@ command.
 
 The bundle holds personal data: who asked, who approved, who has access. The audit log in it is that of the
 whole cluster, also with the events of other applications, because its chain can't be checked otherwise. Secrets
-are never read.
+are never read, and *** stands in the place of other values that may be secret, such as environment variables.
 
 --sign-key signs the manifest with an Ed25519 key, so that an auditor who has the public key can tell who made
 it.

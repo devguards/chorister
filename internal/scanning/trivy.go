@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/registry"
 )
 
@@ -149,7 +150,7 @@ var changing = regexp.MustCompile(`\d{6,}`)
 // lastWords returns what a program said was wrong: the last line of its log,
 // without the time.
 func lastWords(stderr string) string {
-	stderr = strings.TrimSpace(stderr)
+	stderr = strings.TrimSpace(redact.Text(stderr))
 	line := stderr[strings.LastIndex(stderr, "\n")+1:]
 	line = strings.TrimSpace(line[strings.LastIndex(line, "\t")+1:])
 	line = changing.ReplaceAllString(strings.TrimPrefix(line, "* "), "N")

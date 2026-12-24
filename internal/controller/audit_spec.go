@@ -24,6 +24,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // An event has room for a small part of a large spec only. So the spec is split
@@ -91,7 +93,9 @@ func specDetails(spec []byte, known map[string]string) (details, hashes map[stri
 	if err != nil {
 		return nil, nil, err
 	}
-	details = map[string]string{"spec": string(spec), "specHash": hashText(string(spec))}
+	// The hash is of what the event shows. One over a secret would let people try guesses.
+	shown := redact.Text(string(spec))
+	details = map[string]string{"spec": shown, "specHash": hashText(shown)}
 	hashes = map[string]string{}
 	var changed []string
 	for name, value := range parts {

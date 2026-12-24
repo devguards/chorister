@@ -17,9 +17,12 @@ limitations under the License.
 package evidence
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 
@@ -32,6 +35,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/query"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/report"
 )
 
@@ -63,10 +67,10 @@ func Collect(ctx context.Context, c client.Client, r Request) (*Bundle, error) {
 	add := func(name string, v any, err error) {
 		var data []byte
 		if err == nil {
-			data, err = encode(v)
+			data, err = encodeShown(v)
 		}
 		if err != nil {
-			b.Manifest.Missing = append(b.Manifest.Missing, Missing{name, err.Error()})
+			b.Manifest.Missing = append(b.Manifest.Missing, Missing{name, redact.Text(err.Error())})
 			return
 		}
 		b.Files[name] = data
@@ -91,6 +95,11 @@ func Collect(ctx context.Context, c client.Client, r Request) (*Bundle, error) {
 
 	promotions := &choristerv1alpha1.ChoPromotionRequestList{}
 	err = c.List(ctx, promotions, client.InNamespace(r.App.Namespace))
+	for i := range promotions.Items {
+		if p := &promotions.Items[i]; p.Spec.Diff != "" {
+			p.Spec.Diff = redact.Hidden // It can quote anything that the change is about.
+		}
+	}
 	add(promotionsFile, own(promotions.Items, r.App.Name, func(p *choristerv1alpha1.ChoPromotionRequest) (client.Object, string) {
 		return p, p.Spec.Application
 	}), err)
@@ -116,6 +125,32 @@ func Collect(ctx context.Context, c client.Client, r Request) (*Bundle, error) {
 	add(auditLogFile, log, err)
 
 	return b, b.close()
+}
+
+// encodeShown writes v without what may be a secret. The audit log stays as it is stored,
+// or its hashes would be wrong: there, this happened before it was written.
+func encodeShown(v any) ([]byte, error) {
+	if _, isLog := v.(*audit.Excerpt); isLog {
+		return encode(v)
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var fields any
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	if err := d.Decode(&fields); err != nil {
+		return nil, err
+	}
+	if data, err = json.Marshal(redact.Fields(fields)); err != nil {
+		return nil, err
+	}
+	shown := reflect.New(reflect.TypeOf(v)) // back into its type, for the order of the fields
+	if err := json.Unmarshal(data, shown.Interface()); err != nil {
+		return nil, err
+	}
+	return encode(shown.Interface())
 }
 
 // close writes the summary and the manifest.
@@ -150,6 +185,16 @@ func collectDeclared(ctx context.Context, c client.Client, app *choristerv1alpha
 	}
 	app = app.DeepCopy()
 	clean(app)
+	// Checksums that also cover what is left out below.
+	noChecksums := func(audited *choristerv1alpha1.AuditedState) {
+		if audited != nil {
+			audited.SpecParts = nil
+		}
+	}
+	noChecksums(app.Status.Audited)
+	for i := range networks.Items {
+		noChecksums(networks.Items[i].Status.Audited)
+	}
 	return &declared{
 		Application: *app,
 		Sandboxes: own(sandboxes.Items, app.Name, func(s *choristerv1alpha1.ChoSandbox) (client.Object, string) {

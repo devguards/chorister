@@ -229,6 +229,10 @@ means:
   one moment; only the audit log covers the period.
   `admin evidence verify` checks one offline, with a digest or an Ed25519 key that
   the auditor got in another way, and says what it doesn't prove.
+- **No secrets in the log or a bundle** (`internal/redact`): values of environment
+  variables, commands, headers, annotations and logins in addresses are replaced by
+  `***` before an event is written, and in the files of a bundle. Names stay. In
+  free texts only the usual ways to write a password or token are recognised.
 - **Audit**: events go to Loki synchronously, fail-closed once Loki has taken
   a first one; until then to stdout, delivered later (`--audit-sink=auto`).
   Events are chained by hash; `admin audit verify` finds changes, a missing

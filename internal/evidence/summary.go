@@ -30,6 +30,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/report"
 )
 
@@ -558,7 +559,11 @@ func (s *summary) about() {
 	rows = append(rows, []string{"`" + ManifestFile + "`", "The checksums of all other files, where the bundle is from, and what is missing"})
 	s.table([]string{"File", "What is in it"}, rows)
 	s.line("This summary is made from those files and adds nothing.\n")
-	s.line("No passwords or keys were read: chorister doesn't look at Secrets for this.\n")
+	s.line("What may be secret is not in here, and `%s` stands in its place: the values of environment variables, of HTTP headers and of annotations and labels "+
+		"that people made up, commands with their arguments, logins and parameters in addresses, and the description that somebody wrote for a change. "+
+		"Secrets were not read. From all other texts chorister takes out what looks like a password or a token. It can't recognise every one: "+
+		"a password that somebody used as a name or in a path is in here. In the audit log this happened before each event was written. "+
+		"Lines that somebody else put there are as they wrote them, and the check of the log reports them.\n", redact.Hidden)
 	s.line("What this bundle can't show: that the cluster told the truth, what administrators did past chorister unless an event says so, " +
 		"and anything from before the period.")
 }
