@@ -169,6 +169,10 @@ means:
   After 10 minutes it is `Failed`; the copied resources stay in production. So is a
   promotion whose image a later one replaced before it ran. For
   databases and storage nobody checks whether they run, and the message says so.
+  What counts are the rules of the application when it copies: stricter ones and an isolation
+  end it at once (`PolicyChanged`, `DomainIsolated`), also after it was approved. While the
+  audit log doesn't have the latest change of the application, the promotion waits (condition
+  `ApplicationRecorded`). The events name the generation of the application whose rules let it through.
 - **What was approved is what runs**: when the controller first sees a request,
   it records what the sandbox holds in `status.content`: kind, name and image
   of every resource, and a hash over their names, labels and specs. Approvals
@@ -445,7 +449,7 @@ ChoPromotionRequest only.
    runs on can still reach it, and so can pods on the network of that node.
    Sandboxes of the domain stay as they are.
    After `admin unisolate` its paths open again when the audit log has that, those of a
-   ChoNetwork too.
+   ChoNetwork too, and promotions go on.
 10. **E2E harness cannot pass as configured**: `hack/setup-test-cluster.sh`
     installs Cilium but never installs chorister CRDs, never deploys the
     operator, and never builds the `chorister` binary the tests shell out to;

@@ -79,6 +79,8 @@ var _ = Describe("A promotion by members", func() {
 		for _, obj := range []client.Object{app, sb, namespaceOf(ownership.ForDomain(app, "api")), namespaceOf(ownership.ForSandbox(sb)), web} {
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 		}
+		app.Status.Audited = &choristerv1alpha1.AuditedState{Generation: app.Generation}
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 		DeferCleanup(func() {
 			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, sb)).To(Succeed())

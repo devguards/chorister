@@ -362,6 +362,7 @@ var _ = Describe("No change is missing from the audit log", func() {
 			when := fmt.Sprintf("killed after %d steps", steps)
 			log := audit.NewMemoryLogger()
 			app := newApp()
+			putOnRecord(app)
 			newNamespace(app.Name + "-api")
 			sandbox := SandboxNamespace(app.Name, "api", "s")
 			newNamespace(sandbox)
@@ -379,8 +380,10 @@ var _ = Describe("No change is missing from the audit log", func() {
 			kill := &killSwitch{left: steps}
 			done = reconcileOnce(&ChoPromotionRequestReconciler{Client: everythingRuns{kill.client()}, Scheme: k8sClient.Scheme(),
 				AuditLogger: killedLogger{kill, log}}, pr) == nil
-			// Meanwhile one approval is no longer enough. What the log says about
-			// the promotion has to stay true all the same.
+			// Meanwhile one approval is no longer enough. That counts at once, unless all is
+			// copied already. What the log says about the promotion has to stay true all the same.
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+			reached, copied := pr.Status.Phase, isCopied(pr)
 			app.Spec.Policy.Promotion.RequiredApprovers = 2
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
 			settle(healthy, pr)
@@ -392,9 +395,14 @@ var _ = Describe("No change is missing from the audit log", func() {
 			for _, e := range events {
 				said = append(said, e.Action)
 			}
-			if pr.Status.Phase == "Pending" {
+			switch {
+			case reached == "Pending":
+				Expect(pr.Status.Phase).To(Equal("Pending"), when)
 				Expect(said).To(Equal(all[:2]), when)
-			} else {
+			case !copied:
+				Expect(pr.Status.Phase).To(Equal("Failed"), when)
+				Expect(said).To(Equal(append(all[:slices.Index(all, "Promotion"+reached)+1:len(all)], "PromotionFailed")), when)
+			default:
 				Expect(pr.Status.Phase).To(Equal("Completed"), when)
 				Expect(said).To(Equal(all), when)
 			}

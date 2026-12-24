@@ -157,7 +157,7 @@ var _ = Describe("Audit events", func() {
 			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
 		}
 		BeforeEach(func() {
-			newApp("api")
+			putOnRecord(newApp("api"))
 			newNamespace(name + "-api")
 			r = &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
 			pr = &choristerv1alpha1.ChoPromotionRequest{

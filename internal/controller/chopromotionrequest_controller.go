@@ -27,6 +27,7 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -114,6 +115,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	// Terminal states — nothing to do
 	if isTerminalPromotion(pr) {
+		if meta.RemoveStatusCondition(&pr.Status.Conditions, conditionApplicationRecorded) { // rejected while it waited
+			return ctrl.Result{}, r.Status().Update(ctx, pr)
+		}
 		return ctrl.Result{}, nil
 	}
 
@@ -130,11 +134,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	if current, err := content.summary(); err != nil {
 		return ctrl.Result{}, err
 	} else if current.Hash != pr.Status.Content.Hash {
-		message := "The sandbox changed after the request, ask again"
-		if pr.Status.Phase == choristerv1alpha1.PromotionExecuting {
-			message += ". An interrupted attempt may have copied some of the approved resources already"
-		}
-		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "SandboxChanged", message)
+		return ctrl.Result{}, r.askAgain(ctx, pr, "SandboxChanged", "The sandbox changed after the request")
 	}
 
 	// Initial state: set to Pending
@@ -166,48 +166,28 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, err
 		}
 
-		required := app.Spec.Policy.Promotion.RequiredApprovers
-		allowedRoles := app.Spec.Policy.Promotion.AllowedRoles
-
-		validApprovals := countValidApprovals(pr, allowedRoles)
-
-		if validApprovals >= required {
-			// The policy may have been a weaker one when the request was made.
-			if images := withoutDigest(pr.Status.Content); approval.StrictCompliance(app) && len(images) > 0 {
-				return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "NoDigest",
-					fmt.Sprintf("The policy of the application now asks for images with a digest, ask again. Approved without one: %s", strings.Join(images, ", ")))
-			}
-			if approval.NeedsSecurityScan(app) {
-				proceed, res, err := r.gatePromotionOnSecurityScan(ctx, pr, content)
-				if err != nil || !proceed {
-					return res, err
-				}
-			}
-
-			if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionApproved, "ApprovalsComplete",
-				fmt.Sprintf("%d of %d required approvals received", validApprovals, required)); err != nil {
-				return ctrl.Result{}, err
-			}
-			log.Info("Promotion request approved", "name", pr.Name, "approvals", validApprovals)
-			// Re-fetch and continue to execution
-			if err := r.Get(ctx, req.NamespacedName, pr); err != nil {
-				return ctrl.Result{}, err
-			}
-		} else {
-			return ctrl.Result{}, nil
+		if proceed, res, err := r.checkPolicy(ctx, pr, app, content); err != nil || !proceed {
+			return res, err
+		}
+		approvals := countValidApprovals(pr, app.Spec.Policy.Promotion.AllowedRoles)
+		if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionApproved, "ApprovalsComplete",
+			fmt.Sprintf("%d of %d required approvals received, by %s", approvals, app.Spec.Policy.Promotion.RequiredApprovers, rulesOf(app))); err != nil {
+			return ctrl.Result{}, err
+		}
+		log.Info("Promotion request approved", "name", pr.Name, "approvals", approvals)
+		// Re-fetch and continue to execution
+		if err := r.Get(ctx, req.NamespacedName, pr); err != nil {
+			return ctrl.Result{}, err
 		}
 	}
 
-	// Checked again under Executing: a promotion can be picked up there after a restart.
+	// Checked again under Executing: a promotion can be picked up there after a restart. The
+	// rules too, as they may have changed since: one that they no longer let through must not
+	// go on because it was approved before.
+	app := &choristerv1alpha1.ChoApplication{}
 	if pr.Status.Phase == choristerv1alpha1.PromotionApproved || pr.Status.Phase == choristerv1alpha1.PromotionExecuting {
-		app := &choristerv1alpha1.ChoApplication{}
 		if err := r.Get(ctx, types.NamespacedName{Name: pr.Spec.Application, Namespace: pr.Namespace}, app); err != nil {
 			return ctrl.Result{}, err
-		}
-		if app.IsIsolated(pr.Spec.Domain) {
-			log.Info("Promotion blocked: domain is isolated", "name", pr.Name, "domain", pr.Spec.Domain)
-			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "DomainIsolated",
-				fmt.Sprintf("Domain %q is isolated; promotion blocked", pr.Spec.Domain))
 		}
 		// Another application of the same name may have this namespace.
 		err := ownership.RequireOwner(ctx, r.Client, app.Name+"-"+pr.Spec.Domain, ownership.ApplicationOwner(app))
@@ -216,6 +196,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 		if err != nil {
 			return ctrl.Result{}, err
+		}
+		if proceed, res, err := r.checkPolicy(ctx, pr, app, content); err != nil || !proceed {
+			return res, err
 		}
 	}
 
@@ -230,7 +213,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 
 		if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionExecuting, "CopyingManifests",
-			"Copying sandbox resources to production namespace"); err != nil {
+			"Copying sandbox resources to production namespace, by "+rulesOf(app)); err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -285,6 +268,69 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	return ctrl.Result{}, nil
+}
+
+const (
+	// conditionApplicationRecorded is there, and False, while a promotion waits for the audit log.
+	conditionApplicationRecorded = "ApplicationRecorded"
+	recordCheckInterval          = 5 * time.Second
+)
+
+// checkPolicy tells whether the rules of the application let a promotion through now.
+// Stricter ones and an isolation count at once. If the latest change of the application isn't in the audit
+// log yet, the promotion waits: that change may be what lets it through, by asking for
+// fewer approvals or no scan, or by ending an isolation.
+func (r *ChoPromotionRequestReconciler) checkPolicy(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, app *choristerv1alpha1.ChoApplication, content promotionContent) (bool, ctrl.Result, error) {
+	policy := app.Spec.Policy.Promotion
+	if approvals := countValidApprovals(pr, policy.AllowedRoles); approvals < policy.RequiredApprovers {
+		if pr.Status.Phase != choristerv1alpha1.PromotionPending {
+			return false, ctrl.Result{}, r.askAgain(ctx, pr, "PolicyChanged", fmt.Sprintf(
+				"After the approval, the policy of the application changed: %d of the %d approvals it asks for now were received", approvals, policy.RequiredApprovers))
+		}
+		if meta.RemoveStatusCondition(&pr.Status.Conditions, conditionApplicationRecorded) {
+			return false, ctrl.Result{}, r.Status().Update(ctx, pr)
+		}
+		return false, ctrl.Result{}, nil
+	}
+	if app.IsIsolated(pr.Spec.Domain) {
+		return false, ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "DomainIsolated",
+			fmt.Sprintf("Domain %q is isolated; promotion blocked", pr.Spec.Domain))
+	}
+	// The policy may have been a weaker one when the request was made.
+	if images := withoutDigest(pr.Status.Content); approval.StrictCompliance(app) && len(images) > 0 {
+		return false, ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "NoDigest",
+			fmt.Sprintf("The policy of the application now asks for images with a digest, ask again. Approved without one: %s", strings.Join(images, ", ")))
+	}
+	if !onRecord(app) {
+		setCondition(&pr.Status.Conditions, metav1.Condition{
+			Type:               conditionApplicationRecorded,
+			Status:             metav1.ConditionFalse,
+			Reason:             "WaitingForAuditLog",
+			Message:            fmt.Sprintf("The promotion waits until the audit log has the latest change of application %s", app.Name),
+			ObservedGeneration: pr.Generation,
+		})
+		return false, ctrl.Result{RequeueAfter: recordCheckInterval}, r.Status().Update(ctx, pr)
+	}
+	if scan := meta.FindStatusCondition(pr.Status.Conditions, conditionSecurityScan); approval.NeedsSecurityScan(app) &&
+		(scan == nil || scan.Status == metav1.ConditionFalse) { // The content is the same, so once is enough.
+		return r.gatePromotionOnSecurityScan(ctx, pr, content)
+	}
+	return true, ctrl.Result{}, nil
+}
+
+// rulesOf says for an event which rules let a promotion through. The event about the
+// application that names this generation has them in full.
+func rulesOf(app *choristerv1alpha1.ChoApplication) string {
+	return fmt.Sprintf("the rules in generation %d of application %s", app.Generation, app.Name)
+}
+
+// askAgain ends a promotion because something changed after people had agreed to it.
+func (r *ChoPromotionRequestReconciler) askAgain(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, reason, message string) error {
+	message += ", ask again"
+	if pr.Status.Phase == choristerv1alpha1.PromotionExecuting {
+		message += ". An interrupted attempt may have copied some of the approved resources already"
+	}
+	return r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reason, message)
 }
 
 // promotionContent reads what the promotion copies. The first time, it saves the
@@ -359,6 +405,7 @@ func (r *ChoPromotionRequestReconciler) moveTo(ctx context.Context, pr *choriste
 		}
 	}
 	pr.Status.Phase = phase
+	meta.RemoveStatusCondition(&pr.Status.Conditions, conditionApplicationRecorded)
 	setCondition(&pr.Status.Conditions, metav1.Condition{
 		Type:               phase,
 		Status:             metav1.ConditionTrue,
@@ -433,6 +480,9 @@ func (r *ChoPromotionRequestReconciler) getScanner() scanning.Scanner {
 	return scanning.NewDefaultScanner()
 }
 
+// conditionSecurityScan says what the scan of the images of a promotion found.
+const conditionSecurityScan = "SecurityScanReady"
+
 // gatePromotionOnSecurityScan runs the required scan before a promotion:
 // proceed=true means it found nothing critical, or that there is no image to scan
 // and so no report. Without a scan, the promotion doesn't go on: it says why in the
@@ -441,7 +491,7 @@ func (r *ChoPromotionRequestReconciler) gatePromotionOnSecurityScan(ctx context.
 	// Saved with the next phase, or below if there is none.
 	setScan := func(status metav1.ConditionStatus, reason, message string) {
 		setCondition(&pr.Status.Conditions, metav1.Condition{
-			Type: "SecurityScanReady", Status: status, Reason: reason, Message: message, ObservedGeneration: pr.Generation,
+			Type: conditionSecurityScan, Status: status, Reason: reason, Message: message, ObservedGeneration: pr.Generation,
 		})
 	}
 

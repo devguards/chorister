@@ -70,6 +70,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 
 			// Ensure production namespace exists
 			prodNs := &corev1.Namespace{
@@ -187,6 +188,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 
 			pr := &choristerv1alpha1.ChoPromotionRequest{
 				ObjectMeta: metav1.ObjectMeta{
@@ -258,6 +260,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 
 			pr := &choristerv1alpha1.ChoPromotionRequest{
 				ObjectMeta: metav1.ObjectMeta{
@@ -330,6 +333,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 
 			// Create namespaces
 			for _, nsName := range []string{"promo-copy-app-api", "promo-copy-app-api-sandbox-dev"} {
@@ -431,6 +435,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 
 			// Create namespaces
 			for _, nsName := range []string{"promo-rev-app-data", "promo-rev-app-data-sandbox-rev"} {
@@ -512,6 +517,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
 			for _, nsName := range []string{"promo-iso-app-payments", "promo-iso-app-payments-sandbox-dev"} {
@@ -586,6 +592,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
 			for _, nsName := range []string{"promo-scan-app-payments", "promo-scan-app-payments-sandbox-dev"} {
@@ -657,6 +664,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			app.Spec.Policy = choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}}
 			app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "c"}}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "clash", Namespace: "default"}}
 			pr.Spec = choristerv1alpha1.ChoPromotionRequestSpec{Application: "clash-b", Domain: "c", Sandbox: "x", RequestedBy: "b@example.com"}
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
@@ -687,6 +695,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			app.Spec.Policy = choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}}
 			app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "web"}}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			log := &audit.MemoryLogger{}
 			reconciler := &ChoPromotionRequestReconciler{AuditLogger: log, Client: k8sClient, Scheme: k8sClient.Scheme()}
 			for domain, problem := range map[string]string{"pay": "ChoApplication/team/promo-same", "web": "ChoSandbox/team/x", "gone": "doesn't exist"} {
@@ -738,6 +747,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
 			for _, nsName := range []string{"promo-net-app-api", "promo-net-app-api-sandbox-dev"} {
@@ -814,6 +824,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
 			for _, nsName := range []string{"promo-stor-app-data", "promo-stor-app-data-sandbox-dev"} {
@@ -894,6 +905,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
 			prodNs := "promo-arch-dep-app-payments"
@@ -1002,6 +1014,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
 			prodNs := "promo-cache-arch-app-api"
@@ -1096,6 +1109,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
 			pr := &choristerv1alpha1.ChoPromotionRequest{
@@ -1131,6 +1145,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
 			pr := &choristerv1alpha1.ChoPromotionRequest{

@@ -2591,9 +2591,9 @@ func newAdminUnisolateCmd() *cobra.Command {
 		Use:     "unisolate",
 		Short:   "Restore a previously isolated domain",
 		Example: `  chorister admin unisolate --domain payments --app myproduct`,
-		Long: `Removes the chorister.dev/isolate-<domain> annotation. Promotions are possible again at once.
-The controller opens the paths that are declared as soon as the audit log has recorded it; while the log
-is down the network stays closed.`,
+		Long: `Removes the chorister.dev/isolate-<domain> annotation. As soon as the audit log has recorded that,
+the controller opens the paths that are declared and carries out promotions again. While the log is down the
+network stays closed and promotions wait.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			domainName, _ := cmd.Flags().GetString("domain")
 			if domainName == "" {

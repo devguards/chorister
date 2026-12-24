@@ -124,6 +124,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 
 			// Create domain namespace
 			ns := &corev1.Namespace{

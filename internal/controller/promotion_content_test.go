@@ -108,6 +108,7 @@ var _ = Describe("What was approved is what runs", func() {
 		} {
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 		}
+		putOnRecord(app)
 	})
 
 	settle := func() {
@@ -370,6 +371,7 @@ var _ = Describe("What was approved is what runs", func() {
 		ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
 		app.Spec.Policy.Compliance = level
 		ExpectWithOffset(1, k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
 	}
 
 	It("runs the image that was approved after somebody pushed another one with its tag", func() {
@@ -378,6 +380,7 @@ var _ = Describe("What was approved is what runs", func() {
 		var scanned []string
 		app.Spec.Policy.Promotion.RequireSecurityScan = true
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
 		r.Scanner = imagesScanner{&scanned}
 		settle()
 		approve("bob@example.com")
@@ -465,6 +468,7 @@ var _ = Describe("What was approved is what runs", func() {
 	It("copies what was approved if the sandbox changes during the scan", func() {
 		app.Spec.Policy.Promotion.RequireSecurityScan = true
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
 		r.Scanner = scannerFunc(func() error { setImage("evil:1"); return nil })
 		settle()
 		approve("bob@example.com")
@@ -477,6 +481,7 @@ var _ = Describe("What was approved is what runs", func() {
 	It("completes without a scan report if there is no image to scan", func() {
 		app.Spec.Policy.Compliance = "regulated"
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
 		Expect(k8sClient.Delete(ctx, compute)).To(Succeed())
 		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: compute.Namespace},
 			Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api", Size: "small"}})).To(Succeed())
@@ -496,6 +501,7 @@ var _ = Describe("What was approved is what runs", func() {
 	It("says what the last scan came to, not what an earlier one did", func() {
 		app.Spec.Policy.Promotion.RequireSecurityScan = true
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
 		scan := func() *metav1.Condition { return meta.FindStatusCondition(pr.Status.Conditions, "SecurityScanReady") }
 		approve := func() { settle(); approve("bob@example.com"); approve("carol@example.com"); settle() }
 		r.Scanner = scannerFunc(func() error { return fmt.Errorf("%w: gone", scanning.ErrScannerUnavailable) })
@@ -514,6 +520,7 @@ var _ = Describe("What was approved is what runs", func() {
 	It("says that it was rejected because of the scan", func() {
 		app.Spec.Policy.Promotion.RequireSecurityScan = true
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
 		r.Scanner = &fakeScanner{cves: map[string][]string{"good:1" + digestOf("good:1"): {"CVE-1"}}}
 		settle()
 		approve("bob@example.com")
@@ -527,6 +534,7 @@ var _ = Describe("What was approved is what runs", func() {
 	It("refuses a sandbox that changes while the scanner is away", func() {
 		app.Spec.Policy.Promotion.RequireSecurityScan = true
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
 		r.Scanner = scannerFunc(func() error { return fmt.Errorf("%w: gone", scanning.ErrScannerUnavailable) })
 		settle()
 		approve("bob@example.com")
@@ -538,6 +546,117 @@ var _ = Describe("What was approved is what runs", func() {
 		settle()
 		Expect(inProduction()).To(BeEmpty())
 		Expect(failure()).To(ContainSubstring("ask again"))
+	})
+
+	// change edits the application without telling the audit log.
+	change := func(edit func()) {
+		GinkgoHelper()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		edit()
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+	}
+	waits := func() {
+		GinkgoHelper()
+		settle()
+		Expect(inProduction()).To(BeEmpty())
+		Expect(pr.Status.Phase).To(Equal("Pending"))
+		Expect(meta.FindStatusCondition(pr.Status.Conditions, "ApplicationRecorded")).To(HaveField("Message", ContainSubstring("waits until the audit log has")))
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeNumerically(">", 0), "nothing else wakes it")
+	}
+	message := func(kind string) string { return meta.FindStatusCondition(pr.Status.Conditions, kind).Message }
+
+	isolate := func() {
+		app.Annotations = map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + "api": "true"}
+	}
+	for name, loosen := range map[string]func(){
+		"fewer approvals":           func() { app.Spec.Policy.Promotion.RequiredApprovers = 1 },
+		"another role that counts":  func() { app.Spec.Policy.Promotion.AllowedRoles = []string{"developer", "viewer"} },
+		"no scan any more":          func() { app.Spec.Policy.Promotion.RequireSecurityScan = false },
+		"the end of an isolation":   func() { app.Annotations = nil },
+		"images without any digest": func() { app.Spec.Policy.Compliance = "essential" },
+	} {
+		It("waits until the audit log has what lets it through: "+name, func() {
+			change(func() {
+				app.Spec.Policy.Compliance = "standard"
+				app.Spec.Policy.Promotion.RequireSecurityScan = true
+				if name == "the end of an isolation" {
+					isolate()
+				}
+			})
+			putOnRecord(app)
+			r.Scanner = scannerFunc(func() error { return nil })
+			settle()
+			change(loosen)
+			approve("bob@example.com")
+			if app.Spec.Policy.Promotion.RequiredApprovers > 1 {
+				pr.Status.Approvals = append(pr.Status.Approvals, choristerv1alpha1.PromotionApproval{Approver: "carol@example.com",
+					Role: app.Spec.Policy.Promotion.AllowedRoles[len(app.Spec.Policy.Promotion.AllowedRoles)-1], ApprovedAt: metav1.Now()})
+				Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			}
+			waits()
+
+			putOnRecord(app)
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Completed"))
+			Expect(meta.FindStatusCondition(pr.Status.Conditions, "ApplicationRecorded")).To(BeNil())
+			rules := fmt.Sprintf("by the rules in generation %d of application %s", app.Generation, app.Name)
+			Expect(message("Approved")).To(HaveSuffix(rules))
+			Expect(message("Executing")).To(HaveSuffix(rules))
+		})
+	}
+
+	It("doesn't say that it waits for the audit log when it waits for approvals again, or was rejected", func() {
+		settle()
+		change(func() { app.Spec.Policy.Promotion.RequiredApprovers = 1 })
+		approve("bob@example.com")
+		waits()
+		change(func() { app.Spec.Policy.Promotion.RequiredApprovers = 2 })
+		settle()
+		Expect(meta.FindStatusCondition(pr.Status.Conditions, "ApplicationRecorded")).To(BeNil())
+		change(func() { app.Spec.Policy.Promotion.RequiredApprovers = 1 })
+		waits()
+		pr.Status.Phase = "Rejected"
+		pr.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "carol@example.com", Role: "developer", RejectedAt: metav1.Now()}
+		Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+		settle()
+		Expect(meta.FindStatusCondition(pr.Status.Conditions, "ApplicationRecorded")).To(BeNil())
+	})
+
+	It("follows stricter rules and an isolation at once, also after it was approved", func() {
+		approved := func(phase string, stricter func()) {
+			GinkgoHelper()
+			pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{GenerateName: app.Name + "-", Namespace: ns}, Spec: pr.Spec}
+			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+			settle()
+			approve("bob@example.com")
+			approve("carol@example.com")
+			pr.Status.Phase = phase // as if the log was away, or the controller, right after this
+			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			change(stricter)
+			settle()
+			Expect(inProduction()).To(BeEmpty())
+		}
+		approved("Approved", func() { app.Spec.Policy.Promotion.RequiredApprovers = 3 })
+		Expect(failure()).To(And(ContainSubstring("2 of the 3 approvals it asks for now"), HaveSuffix("ask again")))
+		events := log.GetEvents()
+		Expect(events[len(events)-1].Details).To(HaveKeyWithValue("reason", "PolicyChanged"))
+		approved("Executing", func() { app.Spec.Policy.Promotion.RequiredApprovers = 3 })
+		Expect(failure()).To(ContainSubstring("may have copied some"))
+		change(func() { app.Spec.Policy.Promotion.RequiredApprovers = 2 })
+		approved("Approved", isolate)
+		Expect(failure()).To(ContainSubstring("isolated"))
+		approved("Pending", func() {})
+		Expect(failure()).To(ContainSubstring("isolated"))
+
+		r.Scanner = &fakeScanner{cves: map[string][]string{"good:1" + digestOf("good:1"): {"CVE-1"}}}
+		approved("Approved", func() { app.Annotations = nil; app.Spec.Policy.Promotion.RequireSecurityScan = true })
+		Expect(pr.Status.Phase).To(Equal("Approved"), "not on record yet")
+		putOnRecord(app)
+		settle()
+		Expect(inProduction()).To(BeEmpty())
+		Expect(pr.Status.Phase).To(Equal("Rejected"))
 	})
 
 	It("does not finish an interrupted copy with other content", func() {
