@@ -20,7 +20,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **Nobody can tell who changed what runs in a sandbox.** Making, editing or deleting a ChoCompute, ChoDatabase,
       ChoQueue, ChoCache or ChoStorage there leaves no event in the audit log, and that matters because a sandbox can
       reach the internet and its content is what gets promoted.
-- [ ] **A lower `sensitivity` lets a disk without encryption be made before the log has that change.**
 - [ ] **While the log is down, the monitoring stack follows changes of the ChoCluster that the log doesn't have**, such as
       another version. Repairing Loki needs no log, but it should use the spec on record.
 

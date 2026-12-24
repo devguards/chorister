@@ -134,6 +134,7 @@ var _ = Describe("Encryption at rest", Ordered, func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		putOnRecord(app)
 		alice := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "disks-alice", Namespace: "default"},
 			Spec: choristerv1alpha1.ChoSandboxSpec{Application: "disks", Domain: "secret", Name: "alice", Owner: "alice"}}
 		Expect(k8sClient.Create(ctx, alice)).To(Succeed())
@@ -185,6 +186,48 @@ var _ = Describe("Encryption at rest", Ordered, func() {
 			Expect(ready.Reason).NotTo(Equal("DiskNotEncrypted"))
 			Expect(encrypted).To(HaveField("Status", metav1.ConditionFalse), "%T", obj)
 			Expect(made(obj)).To(Equal("disks-plain"))
+		}
+	})
+
+	It("makes no plain disk for a domain that is less sensitive now, until the log has that", func() {
+		class("disks-plain", true, "false")
+		app := &choristerv1alpha1.ChoApplication{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "disks", Namespace: "default"}, app)).To(Succeed())
+		before := app.Spec.DeepCopy()
+		had := queue(open, "had")
+		create(had)
+		_, err := func() (string, error) { reconcileIt(had); return made(had) }()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Create(ctx, &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "data-had-0", Namespace: open},
+			Spec: corev1.PersistentVolumeClaimSpec{StorageClassName: ptr.To("disks-plain"),
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}},
+		})).To(Succeed())
+
+		app.Spec.Domains[1].Sensitivity = "internal"
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		DeferCleanup(func() {
+			app.Spec = *before
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			putOnRecord(app)
+		})
+		objects := []client.Object{cache(secret, ""), queue(secret, "less"), storage(secret, "less", ""), cache(sandbox, "disks-plain")}
+		for _, obj := range objects {
+			create(obj)
+			ready, encrypted := reconcileIt(obj)
+			Expect(ready).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "WaitingForAuditLog")), "%T", obj)
+			Expect(encrypted).To(HaveField("Status", metav1.ConditionFalse))
+			_, err := made(obj)
+			Expect(errors.IsNotFound(err)).To(BeTrue(), "%T: %v", obj, err)
+		}
+		ready, _ := reconcileIt(had)
+		Expect(ready.Reason).NotTo(Equal("WaitingForAuditLog"), "it has its disk already")
+
+		putOnRecord(app)
+		for _, obj := range objects {
+			reconcileIt(obj)
+			Expect(made(obj)).To(Equal("disks-plain"), "%T", obj)
 		}
 	})
 

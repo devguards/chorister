@@ -60,14 +60,19 @@ type disk struct {
 	// condition says whether that class encrypts.
 	condition metav1.Condition
 	// refused is set when the domain is confidential or restricted and the class
-	// isn't known to encrypt. Then nothing may be created on it.
+	// isn't known to encrypt, or if the audit log doesn't know yet that the domain is
+	// neither. Then nothing may be created on it.
 	refused bool
+	waits   bool // refused for the second reason
 }
 
 // ready is the condition Ready of a resource whose disk is refused.
 func (d disk) ready() metav1.Condition {
 	c := d.condition
 	c.Type, c.Status, c.Reason = "Ready", metav1.ConditionFalse, "DiskNotEncrypted"
+	if d.waits {
+		c.Reason = reasonWaitingForAuditLog
+	}
 	return c
 }
 
@@ -81,7 +86,7 @@ func (d disk) ready() metav1.Condition {
 // Without a class in the spec, sensitive domains get an encrypted one if the cluster has
 // any, and so does everybody who sets preferEncrypted. Others get the default class.
 func chooseDisk(ctx context.Context, c client.Client, obj client.Object, asked string, preferEncrypted bool, isOwn func(*corev1.PersistentVolumeClaim) bool) (disk, error) {
-	sensitivity, err := sensitivityOf(ctx, c, obj.GetNamespace())
+	sensitivity, recorded, err := sensitivityOf(ctx, c, obj.GetNamespace())
 	if err != nil {
 		return disk{}, err
 	}
@@ -133,6 +138,13 @@ func chooseDisk(ctx context.Context, c client.Client, obj client.Object, asked s
 		}
 	}
 	if sensitivity == "" {
+		// What has data on a plain disk already is left as it is. A new disk would stay a
+		// plain one for good, and nothing on record might say why that was allowed.
+		if d.waits = !recorded && existing == ""; d.waits {
+			d.refused = true
+			condition.Message += ". Nothing is created on it until the audit log has the latest change of the application, " +
+				"because the domain may have been a sensitive one before"
+		}
 		return d, nil
 	}
 	d.refused = true
@@ -178,15 +190,16 @@ func encryptionOf(classes []storagev1.StorageClass, name string) validation.Encr
 }
 
 // sensitivityOf returns "confidential" or "restricted" for the namespace of such a
-// domain or of a sandbox of it, where people test with data too, and "" for any other.
-func sensitivityOf(ctx context.Context, c client.Client, namespace string) (string, error) {
+// domain or of a sandbox of it, where people test with data too, and "" for any other. For
+// that one it also returns whether the audit log has what the application says now.
+func sensitivityOf(ctx context.Context, c client.Client, namespace string) (sensitivity string, recorded bool, err error) {
 	ns := &corev1.Namespace{}
 	if err := c.Get(ctx, client.ObjectKey{Name: namespace}, ns); err != nil {
-		return "", err
+		return "", false, err
 	}
 	owner := strings.Split(ns.Annotations[ownership.Annotation], "/")
 	if len(owner) != 3 {
-		return "", nil // Not a namespace of chorister.
+		return "", true, nil // Not a namespace of chorister.
 	}
 	const unknown = "of unknown sensitivity (its application or sandbox isn't in this cluster)"
 	kind, key := owner[0], client.ObjectKey{Namespace: owner[1], Name: owner[2]}
@@ -194,24 +207,24 @@ func sensitivityOf(ctx context.Context, c client.Client, namespace string) (stri
 	if kind == "ChoSandbox" {
 		sandbox := &choristerv1alpha1.ChoSandbox{}
 		if err := c.Get(ctx, key, sandbox); errors.IsNotFound(err) {
-			return unknown, nil
+			return unknown, true, nil
 		} else if err != nil {
-			return "", err
+			return "", false, err
 		}
 		key.Name, domain = sandbox.Spec.Application, sandbox.Spec.Domain
 	}
 	app := &choristerv1alpha1.ChoApplication{}
 	if err := c.Get(ctx, key, app); errors.IsNotFound(err) {
-		return unknown, nil
+		return unknown, true, nil
 	} else if err != nil {
-		return "", err
+		return "", false, err
 	}
 	for _, d := range app.Spec.Domains {
 		if (d.Name == domain || app.Name+"-"+d.Name == namespace) && isSensitive(d) {
-			return d.Sensitivity, nil
+			return d.Sensitivity, true, nil
 		}
 	}
-	return "", nil
+	return "", onRecord(app), nil
 }
 
 // claimOfStatefulSet recognizes the claims that a StatefulSet makes from its template "data".

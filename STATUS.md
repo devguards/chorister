@@ -390,7 +390,9 @@ Status fields only claim what the controller verified:
   in a sandbox of one, a database, queue, persistent cache or block and file storage isn't
   created without it (`Ready` False, `DiskNotEncrypted`). Other domains get a warning
   in the condition `DiskEncrypted`. Data that is on a plain disk already stays there and
-  is reported. Object storage, backups and the volume of the audit log aren't checked.
+  is reported. A domain that is made less sensitive gets new disks on another class only when the
+  audit log has that change (`WaitingForAuditLog`). Object storage, backups and the volume of the
+  audit log aren't checked.
 
 ## What each field does
 
