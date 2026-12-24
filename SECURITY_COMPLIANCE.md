@@ -76,6 +76,19 @@ To get a shell in a production pod, or a port of it, delete the binding `chorist
 
 `chorister-own-namespace` protects chorister's own pod, its account and the end of the audit log. It lets cluster administrators through, so an emergency there doesn't need its binding gone. Give nobody else the Kubernetes role `edit` for the whole cluster, in `kube-system` or in the namespace of an operator: that is as good as administrator. It includes acting as the accounts there, which the rules let through, and one of those in `kube-system` may start a pod with chorister's own account. Reading or making Secrets there, approving certificates, or changing nodes, volumes on their disks, Services or custom resource definitions for the whole cluster leads past the rules too. The report names every person who has such rights, with the way, and fails (`only-admins-bypass-rules`). It also fails for an account of a domain or sandbox, and for a group that everybody is in. A user whose name begins with `system:` counts as a part of Kubernetes only through the binding that Kubernetes makes for it; otherwise the check is Unknown. Service accounts of operators are named, not judged. Who is in a group can't be seen. Look at it before each audit, because nobody is told when somebody gets them.
 
+**Acting under the name of Kubernetes, an operator or chorister.** The API server lets an administrator act as anybody (`kubectl --as`), and the rules see only the name they then have. So a name alone should open as little as possible. What it still does:
+
+| Acting as | lets an administrator do this in production | What chorister's audit log says |
+|---|---|---|
+| `namespace-controller` of `kube-system` | delete components and network rules, but only in a namespace that chorister is deleting anyway | the deletion of the namespace |
+| `generic-garbage-collector` of `kube-system` | delete network rules that have an owner, such as the route of a ChoNetwork | `NetworkRulesChanged`; chorister puts them back |
+| another account of `kube-system`, or `system:kube-controller-manager` | make and change pods, Deployments and the like, also with the name of a component; and what the next line says | nothing for a pod; chorister puts back its own Deployments and Services |
+| any service account that isn't the domain's own, as operators have | make pods without the name of a component, get into pods, take tokens, make roles for accounts of the same namespace, change Services | `ForeignRoleBindingFound` for a RoleBinding, nothing for the rest |
+| a node (`system:nodes`) | take tokens of the service accounts in the namespace, change the status of pods | nothing |
+| chorister, with the name of a pod added | everything that chorister may do, deleting a namespace included | not who it was |
+
+`system:kube-controller-manager` counts as the first two as well, because some clusters run them under that name. Only the audit log of the Kubernetes API server says who really sent such a request (`user` beside `impersonatedUser`).
+
 The webhooks are different: chorister puts their configurations back within a second. If they are in the way in an emergency, for instance because chorister doesn't answer, stop chorister first, and start it again afterwards:
 
 ```bash

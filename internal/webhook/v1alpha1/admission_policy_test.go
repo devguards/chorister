@@ -111,6 +111,9 @@ var _ = Describe("Admission policies", Ordered, func() {
 		return &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 			Spec: choristerv1alpha1.ChoComputeSpec{Application: "guard", Domain: "pay", Image: "busybox:1"}}
 	}
+	// The owner that the garbage collector looks for before it deletes something.
+	owned := client.RawPatch("application/merge-patch+json",
+		[]byte(`{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"ConfigMap","name":"gone","uid":"1"}]}}`))
 	beRefused := func(why string) OmegaMatcher { return MatchError(ContainSubstring(why)) }
 	refusedPolicy, refusedPeople, refusedPod := beRefused("only chorister changes network policies"),
 		beRefused("nobody gives out rights here by hand"), beRefused("only chorister runs pods with the label")
@@ -330,6 +333,8 @@ var _ = Describe("Admission policies", Ordered, func() {
 				Expect(controller.Patch(ctx, build(), change)).To(Succeed())
 				Expect(person.Delete(ctx, build())).To(refusedPolicy)
 				Expect(person.DeleteAllOf(ctx, build(), client.InNamespace(namespace))).To(refusedPolicy)
+				Expect(cleanup.Delete(ctx, build())).To(refusedPolicy, "nothing owns it")
+				Expect(controller.Patch(ctx, build(), owned)).To(Succeed())
 				Expect(cleanup.Delete(ctx, build())).To(Succeed())
 			}
 		}
@@ -568,7 +573,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(person.Status().Patch(ctx, component(production, "api"), status)).To(refusedComponent)
 		Expect(person.Delete(ctx, component(production, "api"))).To(refusedComponent)
 		Expect(person.DeleteAllOf(ctx, &choristerv1alpha1.ChoCompute{}, client.InNamespace(production))).To(refusedComponent)
-		Expect(cleanup.Delete(ctx, component(production, "api"))).To(Succeed())
+		Expect(controller.Delete(ctx, component(production, "api"))).To(Succeed())
 
 		Expect(person.Create(ctx, component(sandbox, "api"))).To(Succeed())
 		Expect(person.Delete(ctx, component(sandbox, "api"))).To(Succeed())
@@ -593,6 +598,60 @@ var _ = Describe("Admission policies", Ordered, func() {
 		cache.Status.Lifecycle = "Archived"
 		Expect(controller.Status().Update(ctx, cache)).To(Succeed())
 		Expect(person.Delete(ctx, cache)).To(refusedComponent)
+	})
+
+	It("believe Kubernetes' cleanup accounts only what they are there for", func() {
+		const going = "guard-going"
+		namespaces := as("system:serviceaccount:kube-system:namespace-controller", "system:serviceaccounts:kube-system")
+		all := as("system:kube-controller-manager")
+		build := map[string]func(namespace, name string) client.Object{
+			"only chorister changes network policies": func(ns, name string) client.Object { return policy(ns, name) },
+			"production changes only by promotion":    func(ns, name string) client.Object { return component(ns, name) },
+		}
+		Expect(controller.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: going, Labels: map[string]string{"chorister.dev/application": "guard"}}})).To(Succeed())
+		for why, object := range build {
+			for _, namespace := range []string{production, going} {
+				for _, name := range []string{"kept", "kept-too", "owned", "foreground"} {
+					Expect(controller.Create(ctx, object(namespace, name))).To(Succeed(), "%s/%s", namespace, name)
+				}
+			}
+			for who, someone := range map[string]client.Client{"garbage collector": cleanup, "namespace controller": namespaces, "both": all} {
+				Expect(someone.Create(ctx, object(production, "new"))).To(beRefused(why), who)
+				Expect(someone.Delete(ctx, object(production, "kept"))).To(beRefused(why), who)
+				Expect(someone.DeleteAllOf(ctx, object(production, ""), client.InNamespace(production))).To(beRefused(why), who)
+				for _, change := range []string{
+					`{"spec":{"image":"evil","podSelector":{"matchLabels":{"a":"b"}}}}`, `{"metadata":{"labels":{"a":"b"}}}`, `{"metadata":{"annotations":{"a":"b"}}}`,
+					`{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"ConfigMap","name":"gone","uid":"1"}]}}`,
+				} {
+					Expect(someone.Patch(ctx, object(production, "kept"), client.RawPatch("application/merge-patch+json", []byte(change)))).To(beRefused(why), "%s %s", who, change)
+				}
+			}
+
+			By("an owner that goes")
+			Expect(controller.Patch(ctx, object(production, "owned"), owned)).To(Succeed())
+			Expect(namespaces.Delete(ctx, object(production, "owned"))).To(beRefused(why))
+			Expect(cleanup.Delete(ctx, object(production, "owned"), client.DryRunAll)).To(Succeed())
+			Expect(cleanup.Patch(ctx, object(production, "owned"), client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"ownerReferences":null}}`)))).To(Succeed())
+
+			By("a deletion that waits for the garbage collector")
+			keep := client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":["example.com/keep"]}}`))
+			Expect(controller.Patch(ctx, object(production, "foreground"), keep)).To(Succeed())
+			Expect(controller.Delete(ctx, object(production, "foreground"), client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed())
+			Expect(cleanup.Patch(ctx, object(production, "foreground"), client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`)))).To(beRefused(why))
+			Expect(cleanup.Patch(ctx, object(production, "foreground"), keep)).To(Succeed())
+			Expect(controller.Patch(ctx, object(production, "foreground"), client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+		}
+
+		By("a namespace that goes")
+		Expect(controller.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: going}})).To(Succeed())
+		for why, object := range build {
+			// The API server hears of it a moment later.
+			Eventually(func() error { return namespaces.Delete(ctx, object(going, "kept")) }, "10s").Should(Succeed())
+			Expect(all.Delete(ctx, object(going, "kept-too"))).To(Succeed())
+			Expect(cleanup.Delete(ctx, object(going, "owned"))).To(beRefused(why))
+			Expect(person.Delete(ctx, object(going, "owned"))).To(beRefused(why))
+			Expect(namespaces.Patch(ctx, object(going, "owned"), owned)).To(beRefused(why))
+		}
 	})
 
 	It("keep people out of the pods in production", func() {

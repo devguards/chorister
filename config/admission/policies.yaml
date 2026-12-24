@@ -40,14 +40,29 @@ spec:
     expression: >-
       "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
       request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
-  - name: cleanup # Kubernetes, when a namespace or an owner goes
+  # Kubernetes, when a namespace or an owner goes. An administrator may act under these names, so
+  # they count only for an object that such a deletion can be about: its namespace is going, or
+  # it has an owner.
+  - name: cleanup
     expression: >-
-      request.userInfo.username in [
-      "system:serviceaccount:kube-system:namespace-controller",
-      "system:serviceaccount:kube-system:generic-garbage-collector",
-      "system:kube-controller-manager"]
+      request.operation == "DELETE" && (
+      request.userInfo.username in ["system:serviceaccount:kube-system:namespace-controller", "system:kube-controller-manager"] &&
+      namespaceObject.metadata.?deletionTimestamp.hasValue() ||
+      request.userInfo.username in ["system:serviceaccount:kube-system:generic-garbage-collector", "system:kube-controller-manager"] &&
+      oldObject.metadata.?ownerReferences.orValue([]).size() > 0)
+  # The garbage collector ends a deletion with --cascade=foreground or orphan: it takes off the
+  # finalizer for that, and owners that went. The generation changes with all that isn't metadata.
+  - name: unhook
+    expression: >-
+      request.operation == "UPDATE" && request.?subResource.orValue("") == "" &&
+      request.userInfo.username in ["system:serviceaccount:kube-system:generic-garbage-collector", "system:kube-controller-manager"] &&
+      object.metadata.generation == oldObject.metadata.generation &&
+      object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+      object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
+      object.metadata.?ownerReferences.orValue([]).all(o, oldObject.metadata.?ownerReferences.orValue([]).exists(p, p.uid == o.uid)) &&
+      oldObject.metadata.?finalizers.orValue([]).all(f, f in ["foregroundDeletion", "orphan"] || f in object.metadata.?finalizers.orValue([]))
   validations:
-  - expression: variables.chorister || variables.cleanup
+  - expression: variables.chorister || variables.cleanup || variables.unhook
     reason: Forbidden
     message: >-
       only chorister changes network policies, ingresses and routes here. Declare the path instead:
@@ -240,17 +255,32 @@ spec:
     expression: >-
       "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
       request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
-  - name: cleanup # Kubernetes, when a namespace or an owner goes
+  # Kubernetes, when a namespace or an owner goes. An administrator may act under these names, so
+  # they count only for an object that such a deletion can be about: its namespace is going, or
+  # it has an owner.
+  - name: cleanup
     expression: >-
-      request.userInfo.username in [
-      "system:serviceaccount:kube-system:namespace-controller",
-      "system:serviceaccount:kube-system:generic-garbage-collector",
-      "system:kube-controller-manager"]
+      request.operation == "DELETE" && (
+      request.userInfo.username in ["system:serviceaccount:kube-system:namespace-controller", "system:kube-controller-manager"] &&
+      namespaceObject.metadata.?deletionTimestamp.hasValue() ||
+      request.userInfo.username in ["system:serviceaccount:kube-system:generic-garbage-collector", "system:kube-controller-manager"] &&
+      oldObject.metadata.?ownerReferences.orValue([]).size() > 0)
+  # The garbage collector ends a deletion with --cascade=foreground or orphan: it takes off the
+  # finalizer for that, and owners that went. The generation changes with all that isn't metadata.
+  - name: unhook
+    expression: >-
+      request.operation == "UPDATE" && request.?subResource.orValue("") == "" &&
+      request.userInfo.username in ["system:serviceaccount:kube-system:generic-garbage-collector", "system:kube-controller-manager"] &&
+      object.metadata.generation == oldObject.metadata.generation &&
+      object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
+      object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
+      object.metadata.?ownerReferences.orValue([]).all(o, oldObject.metadata.?ownerReferences.orValue([]).exists(p, p.uid == o.uid)) &&
+      oldObject.metadata.?finalizers.orValue([]).all(f, f in ["foregroundDeletion", "orphan"] || f in object.metadata.?finalizers.orValue([]))
   - name: expired # What a promotion dropped is kept for a time. After that, somebody has to delete it by hand.
     expression: >-
       request.operation == "DELETE" && oldObject.?status.?lifecycle.orValue("") == "Deletable"
   validations:
-  - expression: variables.chorister || variables.cleanup || variables.expired
+  - expression: variables.chorister || variables.cleanup || variables.unhook || variables.expired
     reason: Forbidden
     message: >-
       production changes only by promotion. Change it in a sandbox, then: chorister promote
