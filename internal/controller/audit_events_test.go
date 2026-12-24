@@ -20,6 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -36,6 +39,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -289,7 +293,7 @@ var _ = Describe("Audit events", func() {
 
 			owner("ChoApplication/" + ns + "/" + name)
 			settle(r, m)
-			Expect(events()).To(Equal([]string{"MembershipGranted by unknown"}))
+			Expect(events()).To(Equal([]string{"MembershipGranted" + byController}), "nobody edited the membership")
 			Expect(bindings()).To(Equal(2), "production and promotions")
 		})
 
@@ -326,6 +330,165 @@ var _ = Describe("Audit events", func() {
 
 	})
 
+	// edit changes obj as user, with the note that the webhook would add.
+	edit := func(obj client.Object, user, what string, change func()) {
+		ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+		change()
+		var recorded int64
+		if audited := *auditSubjectOf(obj).audited; audited != nil {
+			recorded = audited.Edits
+		}
+		note := func(what string, generation int64) {
+			list := slices.DeleteFunc(edits.Of(obj), func(e edits.Edit) bool { return e.Seq <= recorded })
+			list, err := edits.Add(list, recorded, edits.Edit{User: user, What: what, At: time.Now(), Generation: generation})
+			ExpectWithOffset(2, err).NotTo(HaveOccurred())
+			annotations := map[string]string{}
+			maps.Copy(annotations, obj.GetAnnotations())
+			annotations[edits.Annotation] = edits.Encode(list)
+			obj.SetAnnotations(annotations)
+		}
+		note(what, obj.GetGeneration()+1)
+		if strings.HasPrefix(what, edits.RemovedDomain) {
+			note(edits.Spec, obj.GetGeneration()+1)
+		}
+		ExpectWithOffset(1, k8sClient.Update(ctx, obj)).To(Succeed())
+		if what == edits.Deletion {
+			ExpectWithOffset(1, k8sClient.Delete(ctx, obj)).To(Succeed())
+		}
+	}
+
+	It("names every person who edited an application", func() {
+		app := newApp("api", "web")
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		Expect(log.Events[0].Details).To(HaveKeyWithValue("actorUnknown", ContainSubstring("webhook")))
+		log.Events = nil
+		owners := func(owner string) func() { return func() { app.Spec.Owners = []string{owner} } }
+		isolate := func(value string) func() {
+			return func() { app.Annotations["chorister.dev/isolate-api"] = value }
+		}
+
+		By("one person")
+		edit(app, "alice", edits.Spec, owners("a@x"))
+		settle(r, app)
+		Expect(log.Events[0].Details).To(HaveKey("editedAt"))
+		Expect(log.Events[0].Details).NotTo(HaveKey("actorUnknown"))
+		Expect(events()).To(Equal([]string{"ApplicationChanged by alice"}))
+
+		By("several people, while the log is down")
+		edit(app, "alice", edits.Spec, owners("b@x"))
+		edit(app, "bob", edits.Spec, owners("c@x"))
+		refused(r, app)
+		edit(app, "carol", edits.Spec, owners("d@x"))
+		edit(app, "bob", edits.Isolated+"api", isolate("true"))
+		edit(app, "carol", edits.Restored+"api", isolate("false"))
+		settle(r, app)
+		Expect(events()).To(Equal([]string{"ApplicationEdited by alice", "ApplicationChanged by bob",
+			"ApplicationChanged by carol", "DomainIsolated by bob", "DomainRestored by carol"}))
+
+		By("one with the webhook, one without")
+		edit(app, "alice", edits.Spec, owners("e@x"))
+		app.Spec.Owners = []string{"f@x"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(r, app)
+		Expect(events()).To(Equal([]string{"ApplicationEdited by alice", "ApplicationChanged by unknown"}))
+		app.Spec.Owners = []string{"g@x"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		edit(app, "alice", edits.Spec, owners("h@x"))
+		settle(r, app)
+		Expect(log.Events[0].Details).To(HaveKeyWithValue("unknownEdits", HavePrefix("1 earlier")))
+		Expect(events()).To(Equal([]string{"ApplicationChanged by alice"}))
+		app.Annotations["chorister.dev/isolate-api"] = "true"
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(r, app)
+		Expect(events()).To(Equal([]string{"DomainIsolated by unknown"}))
+
+		By("whoever removed a domain, not whoever edited last")
+		edit(app, "dave", edits.RemovedDomain+"web", func() { app.Spec.Domains = app.Spec.Domains[:1] })
+		edit(app, "alice", edits.Spec, owners("i@x"))
+		settle(r, app)
+		Expect(events()).To(Equal([]string{"ApplicationEdited by dave", "ApplicationChanged by alice", "DomainNamespaceDeleted by dave"}))
+
+		By("another event in between, which is not about edits")
+		Expect(auditRefusedDomains(ctx, k8sClient, log, app, map[string]error{"api": errors.New("no")})).To(Succeed())
+		Expect(unrecordedEdits(app)).To(BeEmpty())
+		Expect(auditRefusedDomains(ctx, k8sClient, log, app, nil)).To(Succeed())
+		log.Events = nil
+
+		By("an edit just before the deletion")
+		edit(app, "erin", edits.Spec, owners("j@x"))
+		edit(app, "frank", edits.Deletion, func() {})
+		settle(r, app)
+		Expect(events()).To(Equal([]string{"ApplicationEdited by erin", "DomainNamespaceDeleted by frank", "ApplicationDeleted by frank"}))
+	})
+
+	It("takes no note of an earlier deletion that failed for the one that happened", func() {
+		now := metav1.Now()
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &now, Annotations: map[string]string{}}}
+		deletedBy := func(at time.Time) string {
+			list, err := edits.Add(nil, 0, edits.Edit{User: "alice", What: edits.Deletion, At: at})
+			Expect(err).NotTo(HaveOccurred())
+			app.Annotations[edits.Annotation] = edits.Encode(list)
+			return deleter(app, map[string]string{})
+		}
+		Expect(deletedBy(now.Add(-time.Hour))).To(Equal("unknown"))
+		Expect(deletedBy(now.Add(-time.Second))).To(Equal("alice"))
+	})
+
+	It("names people for the other kinds, and the controller for what it does itself", func() {
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		cr := &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(cr, cluster)
+		log.Events = nil
+		off := false
+		edit(cluster, "alice", edits.Spec, func() {
+			cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{Enabled: &off}
+		})
+		settle(cr, cluster)
+		edit(cluster, "bob", edits.Deletion, func() {})
+		refused(cr, cluster)
+		settle(cr, cluster)
+		Expect(events()).To(Equal([]string{"ClusterChanged by alice", "ClusterDeleted by bob"}))
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster))).To(BeTrue())
+
+		newApp("api")
+		newNamespace(name + "-api")
+		m := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: name, Domain: "api", Identity: "x", Role: "viewer"}}
+		Expect(k8sClient.Create(ctx, m)).To(Succeed())
+		mr := &ChoDomainMembershipReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(mr, m)
+		log.Events = nil
+		role := func(role string) func() { return func() { m.Spec.Role = role } }
+		edit(m, "alice", edits.Spec, role("developer"))
+		settle(mr, m)
+		Expect(events()).To(Equal([]string{"MembershipChanged by alice"}))
+		edit(m, "bob", edits.Spec, role("org-admin"))
+		edit(m, "alice", edits.Spec, role("developer"))
+		settle(mr, m)
+		Expect(log.Events[1].Details).To(HaveKey("undone"))
+		Expect(events()).To(Equal([]string{"MembershipEdited by bob", "MembershipChanged by alice"}))
+		edit(m, "carol", edits.Spec, func() { m.Spec.ExpiresAt = &metav1.Time{Time: time.Now().Add(-time.Hour)} })
+		settle(mr, m)
+		Expect(events()).To(Equal([]string{"MembershipEdited by carol", "MembershipExpired" + byController}))
+		edit(m, "dave", edits.Deletion, func() {})
+		settle(mr, m)
+		Expect(events()).To(Equal([]string{"MembershipRemoved by dave"}))
+
+		sb := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: name, Domain: "api", Name: "x", Owner: "x"}}
+		Expect(k8sClient.Create(ctx, sb)).To(Succeed())
+		sr := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(sr, sb)
+		log.Events = nil
+		edit(sb, "alice", edits.Spec, func() { sb.Spec.Owner = "y" })
+		settle(sr, sb)
+		edit(sb, "bob", edits.Deletion, func() {})
+		settle(sr, sb)
+		Expect(events()).To(Equal([]string{"SandboxChanged by alice", "SandboxDestroyed by bob"}))
+	})
+
 	It("records application changes, isolation and deleted domains", func() {
 		app := newApp("api", "web")
 		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
@@ -358,7 +521,7 @@ var _ = Describe("Audit events", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: name + "-api"}, domainNs)).To(Succeed())
 		Expect(domainNs.DeletionTimestamp).To(BeNil())
 		settle(r, app)
-		Expect(events()).To(Equal([]string{"DomainNamespaceDeleted by unknown"}))
+		Expect(events()).To(Equal([]string{"DomainNamespaceDeleted by unknown", "ApplicationDeleted by unknown"}))
 	})
 
 	It("shows what changed in a spec that is too long for one event", func() {
@@ -517,7 +680,7 @@ var _ = Describe("Audit events", func() {
 		sandboxNs.Annotations[ownership.Annotation] = ownership.ForSandbox(sb).Owner
 		Expect(k8sClient.Update(ctx, sandboxNs)).To(Succeed())
 		settle(sr, sb)
-		Expect(events()).To(Equal([]string{"SandboxRefused" + byController, "SandboxCreated by unknown"}))
+		Expect(events()).To(Equal([]string{"SandboxRefused" + byController, "SandboxCreated" + byController}))
 	})
 })
 

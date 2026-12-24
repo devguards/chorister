@@ -71,12 +71,7 @@ var _ = Describe("ChoCluster Controller", func() {
 		})
 
 		AfterEach(func() {
-			resource := &choristerv1alpha1.ChoCluster{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
-			if err == nil {
-				By("Cleanup the specific resource instance ChoCluster")
-				Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-			}
+			deleteCluster(&choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: resourceName}})
 		})
 
 		It("should successfully reconcile the resource", func() {
@@ -107,7 +102,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "obs-cluster"},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -151,7 +146,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "audit-fail-cluster"},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -190,7 +185,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			cluster.Status.ObservabilityReady = true // from before Loki broke
 			Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
@@ -257,7 +252,7 @@ var _ = Describe("ChoCluster Controller", func() {
 			fakeLoki.Refuse(503)
 			cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "audit-state-cluster"}}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 			head := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "chorister-audit-head"}}
 			defer func() { _ = k8sClient.Delete(ctx, head) }()
 
@@ -307,7 +302,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "dashboard-cluster"},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -334,7 +329,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "retention-defaults-cluster"},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -394,7 +389,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -437,7 +432,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -493,7 +488,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "no-cp-obs-cluster"},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -533,7 +528,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -581,7 +576,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -640,7 +635,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -687,7 +682,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -717,7 +712,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				Spec:       choristerv1alpha1.ChoClusterSpec{},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -758,7 +753,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "audit-block-cluster"},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -777,7 +772,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "sc-cluster"},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -821,7 +816,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "sc-positive-cluster"},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -865,7 +860,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "sc-csi-positive-cluster"},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -893,7 +888,7 @@ var _ = Describe("ChoCluster Controller", func() {
 		It("should create kube-bench CronJob and update CIS benchmark status", func() {
 			cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "kube-bench-cluster"}}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: cluster.Name}})
@@ -933,7 +928,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{
 				Client:      k8sClient,
@@ -1021,7 +1016,7 @@ var _ = Describe("ChoCluster Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			defer deleteCluster(cluster)
 
 			reconciler := &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: cluster.Name}})

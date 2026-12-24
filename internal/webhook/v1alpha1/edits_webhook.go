@@ -1,0 +1,315 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"gomodules.xyz/jsonpatch/v2"
+	admissionv1 "k8s.io/api/admission/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/webhook"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	"github.com/chorister-dev/chorister/internal/edits"
+)
+
+var editslog = logf.Log.WithName("edits")
+
+const (
+	mutateEditsPath      = "/mutate-chorister-dev-v1alpha1-edits"
+	validateDeletionPath = "/validate-chorister-dev-v1alpha1-deletion"
+
+	isolationPrefix = "chorister.dev/isolate-"
+)
+
+// SetupEditsWebhookWithManager registers the webhooks that note who changes or
+// deletes an object the audit log tells about. They work on the JSON the API
+// server sends and not on our types, as a defaulter would: that writes the whole
+// object back, and with it a spec that nobody edited.
+func SetupEditsWebhookWithManager(mgr ctrl.Manager) error {
+	self, err := controllerUser(mgr)
+	if err != nil {
+		return err
+	}
+	server := mgr.GetWebhookServer()
+	server.Register(mutateEditsPath, &webhook.Admission{Handler: &editRecorder{controllerUser: self}})
+	server.Register(validateDeletionPath, &webhook.Admission{Handler: &deletionRecorder{
+		controllerUser: self, reader: mgr.GetAPIReader(), writer: mgr.GetClient()}})
+	return nil
+}
+
+// controllerUser returns the name the controller has for the API server.
+func controllerUser(mgr ctrl.Manager) (string, error) {
+	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+	if err != nil {
+		return "", err
+	}
+	self, err := clientset.AuthenticationV1().SelfSubjectReviews().Create(
+		context.Background(), &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
+	if err != nil {
+		return "", fmt.Errorf("resolve the controller's own identity: %w", err)
+	}
+	return self.Status.UserInfo.Username, nil
+}
+
+// +kubebuilder:webhook:path=/mutate-chorister-dev-v1alpha1-edits,mutating=true,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=choapplications;choapplications/status;choclusters;choclusters/status;chodomainmemberships;chodomainmemberships/status;chosandboxes;chosandboxes/status;chopromotionrequests,verbs=create;update,versions=v1alpha1,name=medits-v1alpha1.kb.io,admissionReviewVersions=v1,reinvocationPolicy=IfNeeded
+
+// editRecorder notes who changes the spec, or isolates a domain, in an annotation
+// that nobody else can write. What it doesn't note is what the audit log doesn't
+// tell about, such as labels.
+type editRecorder struct {
+	controllerUser string
+}
+
+// Handle implements admission.Handler.
+func (r *editRecorder) Handle(_ context.Context, req admission.Request) admission.Response {
+	var before, after auditedObject
+	if err := before.parse(req.OldObject.Raw); err != nil {
+		return admission.Errored(http.StatusBadRequest, err)
+	}
+	if err := after.parse(req.Object.Raw); err != nil {
+		return admission.Errored(http.StatusBadRequest, err)
+	}
+	user := req.UserInfo.Username
+	byController := r.controllerUser != "" && user == r.controllerUser
+
+	if req.SubResource == "status" {
+		// It says which changes the log tells of. Whoever changes it can hide some.
+		if !byController && !equality.Semantic.DeepEqual(before.status["audited"], after.status["audited"]) {
+			return admission.Denied("status.audited belongs to the controller")
+		}
+		return admission.Allowed("")
+	}
+
+	// What the author of the request sends as the notes doesn't count. Only the
+	// controller writes them itself, see deletionRecorder.
+	notes := edits.Of(&before.Metadata)
+	if byController && req.Operation == admissionv1.Update {
+		notes = edits.Of(&after.Metadata)
+	}
+	recorded := before.recordedEdits()
+	notes = slices.DeleteFunc(notes, func(e edits.Edit) bool {
+		// Who removed a domain is needed until its namespace is gone.
+		if domain, ok := strings.CutPrefix(e.What, edits.RemovedDomain); ok {
+			return after.hasDomain(domain) || !before.hasNamespace(domain)
+		}
+		return e.Seq <= recorded && (e.What != edits.Deletion || after.Metadata.DeletionTimestamp.IsZero())
+	})
+
+	if byController {
+		user = edits.Controller
+	}
+	generation := before.Metadata.Generation
+	changes := changedBetween(&before, &after)
+	if slices.Contains(changes, edits.Spec) {
+		generation++ // The API server does this after admission.
+	}
+	for _, what := range changes {
+		var err error
+		if notes, err = edits.Add(notes, recorded, edits.Edit{User: user, What: what, At: time.Now(), Generation: generation}); err != nil {
+			return admission.Denied(err.Error())
+		}
+	}
+	return patchNotes(&after.Metadata, notes)
+}
+
+// patchNotes changes the annotation and nothing else.
+func patchNotes(meta *metav1.ObjectMeta, notes []edits.Edit) admission.Response {
+	const path = "/metadata/annotations"
+	key := path + "/" + strings.ReplaceAll(edits.Annotation, "/", "~1")
+	have, exists := meta.Annotations[edits.Annotation]
+	switch want := edits.Encode(notes); {
+	case len(notes) == 0 && !exists, len(notes) > 0 && have == want:
+		return admission.Allowed("")
+	case len(notes) == 0:
+		return admission.Patched("", jsonpatch.NewOperation("remove", key, nil))
+	case meta.Annotations == nil:
+		return admission.Patched("", jsonpatch.NewOperation("add", path, map[string]any{edits.Annotation: want}))
+	default:
+		return admission.Patched("", jsonpatch.NewOperation("add", key, want))
+	}
+}
+
+// changedBetween returns what an update changed, as the notes call it. The empty
+// object is what there is before a creation.
+func changedBetween(before, after *auditedObject) []string {
+	var changes []string
+	// The API server compares in the same way to see if there is a new generation.
+	if !equality.Semantic.DeepEqual(before.content, after.content) {
+		changes = append(changes, edits.Spec)
+	}
+	for domain := range before.domains() {
+		if !after.hasDomain(domain) {
+			changes = append(changes, edits.RemovedDomain+domain)
+		}
+	}
+	keys := maps.Clone(before.Metadata.Annotations)
+	if keys == nil {
+		keys = map[string]string{}
+	}
+	maps.Copy(keys, after.Metadata.Annotations)
+	for key := range keys {
+		domain, ok := strings.CutPrefix(key, isolationPrefix)
+		isolated := after.Metadata.Annotations[key] == "true"
+		if !ok || isolated == (before.Metadata.Annotations[key] == "true") {
+			continue
+		}
+		if isolated {
+			changes = append(changes, edits.Isolated+domain)
+		} else {
+			changes = append(changes, edits.Restored+domain)
+		}
+	}
+	slices.Sort(changes)
+	return changes
+}
+
+// auditedObject is what the recorder needs of an object of any kind.
+type auditedObject struct {
+	Metadata metav1.ObjectMeta `json:"metadata"`
+	status   map[string]any
+	content  map[string]any // all but metadata and status
+}
+
+func (o *auditedObject) parse(raw []byte) error {
+	if len(raw) == 0 {
+		return nil // There is no old object at a creation.
+	}
+	if err := json.Unmarshal(raw, o); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(raw, &o.content); err != nil {
+		return err
+	}
+	o.status, _ = o.content["status"].(map[string]any)
+	delete(o.content, "status")
+	delete(o.content, "metadata")
+	return nil
+}
+
+func (o *auditedObject) recordedEdits() int64 {
+	audited, _ := o.status["audited"].(map[string]any)
+	n, _ := audited["edits"].(float64)
+	return int64(n)
+}
+
+func (o *auditedObject) hasNamespace(domain string) bool {
+	namespaces, _ := o.status["domainNamespaces"].(map[string]any)
+	return namespaces[domain] != nil
+}
+
+func (o *auditedObject) hasDomain(name string) bool { return o.domains()[name] }
+
+func (o *auditedObject) domains() map[string]bool {
+	names := map[string]bool{}
+	spec, _ := o.content["spec"].(map[string]any)
+	list, _ := spec["domains"].([]any)
+	for _, item := range list {
+		domain, _ := item.(map[string]any)
+		if name, ok := domain["name"].(string); ok {
+			names[name] = true
+		}
+	}
+	return names
+}
+
+// +kubebuilder:webhook:path=/validate-chorister-dev-v1alpha1-deletion,mutating=false,failurePolicy=fail,sideEffects=NoneOnDryRun,groups=chorister.dev,resources=choapplications;choclusters;chodomainmemberships;chosandboxes;chopromotionrequests,verbs=delete,versions=v1alpha1,name=vdeletion-v1alpha1.kb.io,admissionReviewVersions=v1
+
+// deletionRecorder notes who deletes an object. Admission can't change an object
+// that is being deleted, so it writes the note itself, before it lets the deletion
+// through. The API server then sees that the object changed, asks again, and finds
+// the note there. An object without a finalizer is gone at once, and nothing was
+// done for it yet.
+type deletionRecorder struct {
+	controllerUser string
+	reader         client.Reader // not from a cache
+	writer         client.Client
+}
+
+// sameDeletion is how long a deletion may take from the note to the second look.
+const sameDeletion = time.Minute
+
+// Handle implements admission.Handler.
+func (r *deletionRecorder) Handle(ctx context.Context, req admission.Request) admission.Response {
+	if req.DryRun != nil && *req.DryRun {
+		return admission.Allowed("")
+	}
+	// The name isn't in the request when many objects are deleted at once.
+	var old auditedObject
+	if err := old.parse(req.OldObject.Raw); err != nil {
+		return admission.Errored(http.StatusBadRequest, err)
+	}
+	user, name := req.UserInfo.Username, old.Metadata.Name
+	if r.controllerUser != "" && user == r.controllerUser {
+		user = edits.Controller
+	}
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(schema.GroupVersionKind(req.Kind))
+		if err := r.reader.Get(ctx, client.ObjectKey{Namespace: req.Namespace, Name: name}, obj); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if obj.GetDeletionTimestamp() != nil || len(obj.GetFinalizers()) == 0 {
+			return nil
+		}
+		notes := edits.Of(obj)
+		if slices.ContainsFunc(notes, func(e edits.Edit) bool {
+			return e.What == edits.Deletion && e.User == user && time.Since(e.At) < sameDeletion
+		}) {
+			return nil
+		}
+		recorded, _, _ := unstructured.NestedInt64(obj.Object, "status", "audited", "edits")
+		notes, err := edits.Add(notes, recorded, edits.Edit{User: user, What: edits.Deletion, At: time.Now()})
+		if err != nil {
+			return err
+		}
+		before := obj.DeepCopy()
+		annotations := obj.GetAnnotations()
+		if annotations == nil {
+			annotations = map[string]string{}
+		}
+		annotations[edits.Annotation] = edits.Encode(notes)
+		obj.SetAnnotations(annotations)
+		return client.IgnoreNotFound(r.writer.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
+	})
+	if err != nil {
+		editslog.Error(err, "Could not note who deletes an object", "kind", req.Kind.Kind, "name", name, "namespace", req.Namespace)
+		if apierrors.IsForbidden(err) {
+			return admission.Denied(err.Error())
+		}
+		return admission.Errored(http.StatusInternalServerError, fmt.Errorf("note for the audit log who deletes this: %w", err))
+	}
+	return admission.Allowed("")
+}

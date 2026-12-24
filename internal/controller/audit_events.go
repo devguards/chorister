@@ -36,6 +36,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 )
 
 // How audit events work here:
@@ -47,10 +48,12 @@ import (
 //   - A failed write stops the change, and Ready is False while it waits. The
 //     exception is taking access away from people and closing network paths: that
 //     happens first, and only its status waits for the event.
-//   - The actor is a person only where the webhook verified the name.
+//   - The actor is a person only where the webhook verified the name. If several
+//     people changed an object before the controller looked, each gets an event;
+//     see audit_actor.go.
 
 const (
-	auditActorController = "system:chorister-controller"
+	auditActorController = edits.Controller
 	auditActorUnknown    = "unknown"
 
 	// auditResultStarted is for events written before the change is carried out.
@@ -192,6 +195,9 @@ func recordChange(ctx context.Context, c client.Client, logger audit.Logger, obj
 	if next.SpecParts == nil && *audited != nil {
 		next.SpecParts = (*audited).SpecParts // unchanged, as only auditSpec sets it
 	}
+	if next.Edits == 0 && *audited != nil {
+		next.Edits = (*audited).Edits
+	}
 	next.Pending = nil
 	for _, event := range events {
 		data, err := json.Marshal(audit.Shorten(event))
@@ -252,39 +258,47 @@ func factDetails(audited *choristerv1alpha1.AuditedState, facts []string) map[st
 }
 
 // auditSpec records that the spec of an application or a cluster was created or
-// changed, with the new spec.
+// changed, with the new spec, and which domains were isolated or restored.
 func auditSpec(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object, spec any) error {
 	if err := deliverAudit(ctx, c, logger, obj); err != nil {
 		return err
 	}
 	s := auditSubjectOf(obj)
 	audited := *s.audited
-	if audited != nil && audited.Generation == obj.GetGeneration() {
+	next := choristerv1alpha1.AuditedState{Generation: obj.GetGeneration(), Facts: auditedFacts(audited), Edits: edits.Last(edits.Of(obj))}
+	var events []audit.Event
+	if audited == nil || audited.Generation != obj.GetGeneration() {
+		specJSON, err := json.Marshal(spec)
+		if err != nil {
+			return err
+		}
+		var known map[string]string
+		if audited != nil {
+			known = audited.SpecParts
+		}
+		var details map[string]string
+		if details, next.SpecParts, err = specDetails(specJSON, known); err != nil {
+			return err
+		}
+		action := strings.TrimPrefix(s.kind, "Cho") + "Created"
+		details["generation"] = strconv.FormatInt(obj.GetGeneration(), 10)
+		if audited != nil {
+			action = strings.TrimPrefix(s.kind, "Cho") + "Changed"
+			// More than one apart means that others edited it in between.
+			details["previous.generation"] = strconv.FormatInt(audited.Generation, 10)
+		}
+		actor, others := editor(obj, details)
+		events = append(others, newAuditEvent(obj, action, actor, auditResultSuccess, details))
+	}
+	if app, ok := obj.(*choristerv1alpha1.ChoApplication); ok {
+		var changes []audit.Event
+		next.Facts, changes = isolationChanges(app)
+		events = append(events, changes...)
+	}
+	if len(events) == 0 {
 		return nil
 	}
-
-	specJSON, err := json.Marshal(spec)
-	if err != nil {
-		return err
-	}
-	var known map[string]string
-	if audited != nil {
-		known = audited.SpecParts
-	}
-	details, parts, err := specDetails(specJSON, known)
-	if err != nil {
-		return err
-	}
-	action := strings.TrimPrefix(s.kind, "Cho") + "Created"
-	details["generation"] = strconv.FormatInt(obj.GetGeneration(), 10)
-	if audited != nil {
-		action = strings.TrimPrefix(s.kind, "Cho") + "Changed"
-		// More than one apart means that edits in between were never seen.
-		details["previous.generation"] = strconv.FormatInt(audited.Generation, 10)
-	}
-	return recordChange(ctx, c, logger, obj,
-		choristerv1alpha1.AuditedState{Generation: obj.GetGeneration(), Facts: auditedFacts(audited), SpecParts: parts},
-		newAuditEvent(obj, action, auditActorUnknown, auditResultSuccess, details))
+	return recordChange(ctx, c, logger, obj, next, events...)
 }
 
 // refusedFact marks the domains in status.audited whose namespace was refused. The
@@ -314,28 +328,11 @@ func auditRefusedDomains(ctx context.Context, c client.Client, logger audit.Logg
 	return recordChange(ctx, c, logger, app, choristerv1alpha1.AuditedState{Generation: app.Generation, Facts: facts}, events...)
 }
 
-// auditIsolation records which domains were isolated or restored. It runs after
-// auditSpec.
-func auditIsolation(ctx context.Context, c client.Client, logger audit.Logger, app *choristerv1alpha1.ChoApplication) error {
-	var isolated []string
-	for key, value := range app.Annotations {
-		if domain, ok := strings.CutPrefix(key, choristerv1alpha1.IsolateAnnotationPrefix); ok && value == "true" {
-			isolated = append(isolated, domain)
-		}
-	}
-	slices.Sort(isolated)
-
-	var events []audit.Event
-	record := func(action string, domains, unless []string) {
-		for _, domain := range domains {
-			if !slices.Contains(unless, domain) {
-				event := newAuditEvent(app, action, auditActorUnknown, auditResultSuccess, nil, domain)
-				event.Domain = domain
-				events = append(events, event)
-			}
-		}
-	}
-	var known, others []string
+// isolationChanges returns the facts that are true now and an event for each domain
+// that was isolated or restored. Whoever did the opposite of what is true now, or
+// the same before somebody else, gets an event too.
+func isolationChanges(app *choristerv1alpha1.ChoApplication) (facts []string, events []audit.Event) {
+	var known, isolated, others []string
 	for _, fact := range auditedFacts(app.Status.Audited) {
 		if strings.HasPrefix(fact, refusedFact) {
 			others = append(others, fact)
@@ -343,13 +340,42 @@ func auditIsolation(ctx context.Context, c client.Client, logger audit.Logger, a
 			known = append(known, fact)
 		}
 	}
-	record("DomainRestored", known, isolated)
-	record("DomainIsolated", isolated, known)
-	if len(events) == 0 {
-		return nil
+	for key, value := range app.Annotations {
+		if domain, ok := strings.CutPrefix(key, choristerv1alpha1.IsolateAnnotationPrefix); ok && value == "true" {
+			isolated = append(isolated, domain)
+		}
 	}
-	return recordChange(ctx, c, logger, app,
-		choristerv1alpha1.AuditedState{Generation: app.Generation, Facts: append(isolated, others...)}, events...)
+	slices.Sort(isolated)
+
+	noted := map[string]bool{} // by domain: whether the last note says isolated
+	for _, e := range unrecordedEdits(app) {
+		domain, isolate := strings.CutPrefix(e.What, edits.Isolated)
+		action := "DomainIsolated"
+		if !isolate {
+			var ok bool
+			if domain, ok = strings.CutPrefix(e.What, edits.Restored); !ok {
+				continue
+			}
+			action = "DomainRestored"
+		}
+		event := newAuditEvent(app, action, e.User, auditResultSuccess, editDetails(e), domain, strconv.FormatInt(e.Seq, 10))
+		event.Domain = domain
+		events = append(events, event)
+		noted[domain] = isolate
+	}
+	unnoted := func(action string, domains, unless []string) {
+		for _, domain := range domains {
+			isolate, ok := noted[domain]
+			if !slices.Contains(unless, domain) && (!ok || isolate != (action == "DomainIsolated")) {
+				event := newAuditEvent(app, action, auditActorUnknown, auditResultSuccess, map[string]string{actorUnknownDetail: actorUnknownReason}, domain)
+				event.Domain = domain
+				events = append(events, event)
+			}
+		}
+	}
+	unnoted("DomainRestored", known, isolated)
+	unnoted("DomainIsolated", isolated, known)
+	return append(isolated, others...), events
 }
 
 // reasonNamespaceRefused says that a namespace belongs to somebody else.
@@ -369,28 +395,36 @@ func auditMembership(ctx context.Context, c client.Client, logger audit.Logger, 
 	}
 	audited := m.Status.Audited
 	facts := append(membershipFacts(m), "state="+state)
-	if audited != nil && slices.Equal(audited.Facts, facts) {
+	// An edit that was undone before this looks is not in the facts.
+	if audited != nil && slices.Equal(audited.Facts, facts) && audited.Generation == m.Generation {
 		return nil
 	}
 
+	details := factDetails(audited, facts)
+	if audited != nil && slices.Equal(audited.Facts, facts) {
+		details[undoneDetail] = undoneReason
+	}
+	if reason != "" {
+		details["reason"] = reason
+	}
 	action, actor, result := "Membership"+state, auditActorController, auditResultSuccess
+	var others []audit.Event
 	sameState := slices.Contains(auditedFacts(audited), "state="+state)
 	switch {
 	case sameState:
-		action, actor = "MembershipChanged", auditActorUnknown
+		action = "MembershipChanged"
+		actor, others = editor(m, details)
 	case state == membershipActive:
-		action, actor = "MembershipGranted", auditActorUnknown
+		action = "MembershipGranted"
+		actor, others = editor(m, details)
+	default:
+		others = editEvents(m, unrecordedEdits(m))
 	}
 	if state == membershipActive {
 		result = auditResultStarted
 	}
-
-	details := factDetails(audited, facts)
-	if reason != "" {
-		details["reason"] = reason
-	}
-	return recordChange(ctx, c, logger, m, choristerv1alpha1.AuditedState{Generation: m.Generation, Facts: facts},
-		newAuditEvent(m, action, actor, result, details))
+	return recordChange(ctx, c, logger, m, choristerv1alpha1.AuditedState{Generation: m.Generation, Facts: facts, Edits: edits.Last(edits.Of(m))},
+		append(others, newAuditEvent(m, action, actor, result, details))...)
 }
 
 func membershipFacts(m *choristerv1alpha1.ChoDomainMembership) []string {
@@ -399,6 +433,9 @@ func membershipFacts(m *choristerv1alpha1.ChoDomainMembership) []string {
 		"domain=" + m.Spec.Domain,
 		"identity=" + m.Spec.Identity,
 		"role=" + m.Spec.Role,
+	}
+	if m.Spec.Source != "" {
+		facts = append(facts, "source="+m.Spec.Source)
 	}
 	if m.Spec.OIDCGroup != "" {
 		facts = append(facts, "oidcGroup="+m.Spec.OIDCGroup)
@@ -423,33 +460,40 @@ func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb 
 	if refused != nil {
 		facts = append(facts, sandboxRefusedFact)
 	}
-	action, actor, result := "SandboxChanged", auditActorUnknown, auditResultStarted
+	action, result := "SandboxChanged", auditResultStarted
 	switch {
-	case audited != nil && slices.Equal(audited.Facts, facts):
+	case audited != nil && slices.Equal(audited.Facts, facts) && audited.Generation == sb.Generation:
 		return nil
 	case refused != nil:
-		action, actor, result = "SandboxRefused", auditActorController, auditResultFailure
+		action, result = "SandboxRefused", auditResultFailure
 	case audited == nil || sb.Status.Namespace == "" && slices.Contains(audited.Facts, sandboxRefusedFact):
 		action = "SandboxCreated"
 	}
 	details := factDetails(audited, facts)
+	if audited != nil && slices.Equal(audited.Facts, facts) {
+		details[undoneDetail] = undoneReason
+	}
+	actor, others := auditActorController, []audit.Event(nil)
 	if refused != nil {
 		details["reason"] = refused.Error()
+		others = editEvents(sb, unrecordedEdits(sb))
+	} else {
+		actor, others = editor(sb, details)
 	}
-	return recordChange(ctx, c, logger, sb, choristerv1alpha1.AuditedState{Generation: sb.Generation, Facts: facts},
-		newAuditEvent(sb, action, actor, result, details))
+	return recordChange(ctx, c, logger, sb, choristerv1alpha1.AuditedState{Generation: sb.Generation, Facts: facts, Edits: edits.Last(edits.Of(sb))},
+		append(others, newAuditEvent(sb, action, actor, result, details))...)
 }
 
 // auditSandboxEnd records that a sandbox goes, before its namespace does.
 func auditSandboxEnd(ctx context.Context, c client.Client, logger audit.Logger, sb *choristerv1alpha1.ChoSandbox) error {
-	if err := deliverAudit(ctx, c, logger, sb); err != nil {
+	if err := auditLastEdits(ctx, c, logger, sb); err != nil {
 		return err
 	}
 	if sb.Status.Namespace == "" && (sb.Status.Audited == nil || slices.Contains(sb.Status.Audited.Facts, sandboxRefusedFact)) {
 		return nil // over budget or refused from the start: there never was a namespace
 	}
-	action, actor := "SandboxDestroyed", auditActorUnknown
 	details := map[string]string{"name": sb.Spec.Name, "owner": sb.Spec.Owner}
+	action, actor := "SandboxDestroyed", deleter(sb, details)
 	if idle := meta.FindStatusCondition(sb.Status.Conditions, "IdleAutoDestroy"); idle != nil {
 		action, actor = "SandboxAutoDestroyed", auditActorController
 		details["reason"] = idle.Message

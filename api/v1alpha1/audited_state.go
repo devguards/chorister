@@ -28,6 +28,11 @@ type AuditedState struct {
 	// +optional
 	Generation int64 `json:"generation,omitempty"`
 
+	// edits is up to which note of the webhook in the annotation chorister.dev/edits
+	// the changes are on record, so that every editor is named once.
+	// +optional
+	Edits int64 `json:"edits,omitempty"`
+
 	// facts are the recorded values that later events are compared with.
 	// +listType=atomic
 	// +optional

@@ -247,6 +247,9 @@ var _ = Describe("No change is missing from the audit log", func() {
 								said = append(said, "unseen")
 							}
 						}
+						if e.Details[undoneDetail] != "" {
+							said = append(said, "unseen")
+						}
 						if v := s.said(e); v != "" {
 							said = append(said, v)
 						}

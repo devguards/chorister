@@ -351,11 +351,7 @@ func (r *ChoDomainMembershipReconciler) finalizeMembership(ctx context.Context, 
 		return err
 	}
 	// The object stays until its removal is on record. The access is gone already.
-	if err := deliverAudit(ctx, r.Client, r.AuditLogger, membership); err != nil {
-		return err
-	}
-	if err := writeAudit(ctx, r.Client, r.AuditLogger, membership, newAuditEvent(membership, "MembershipRemoved",
-		auditActorUnknown, auditResultSuccess, factDetails(nil, membershipFacts(membership)))); err != nil {
+	if err := auditEnd(ctx, r.Client, r.AuditLogger, membership, "MembershipRemoved", factDetails(nil, membershipFacts(membership))); err != nil {
 		return err
 	}
 	controllerutil.RemoveFinalizer(membership, membershipFinalizerName)

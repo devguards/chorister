@@ -140,7 +140,7 @@ means:
   finalizer keeps a deleted membership visible until that has happened.
   Each RoleBinding carries the namespace, name and UID of its membership, so one
   of the same name in another namespace isn't touched.
-- **Validation**: 15 validators + 12 fail-closed validating webhooks
+- **Validation**: 15 validators + 13 fail-closed validating webhooks
   (wildcard egress rejected, unauthenticated internet routes rejected,
   compliance escalation rules, dependency cycles, retention floor).
 - **CLI**: ~70 commands including a real OIDC device-code `login`, and
@@ -156,21 +156,28 @@ means:
   (requested, each approval, rejected, approved, executing, completed, failed,
   deleted), memberships (granted, changed, expired, deprovisioned, invalid,
   refused, removed),
-  sandboxes (created, changed, destroyed, auto-destroyed), application and
-  cluster specs, domains isolated or restored, domain namespaces deleted, and a
+  sandboxes (created, changed, destroyed, auto-destroyed), applications and
+  clusters (created, changed, deleted), domains isolated or restored, domain namespaces deleted, and a
   namespace refused to an application or sandbox because it isn't theirs. The
   controller saves an event in the object's `status.audited`, writes it to the
   log, and then marks it as written. So a change that is undone while the log
   is down shows as two events, and nothing gets lost if the controller stops in
   between. If the write fails, the change waits and `Ready` is False. Three
   things don't wait: people's access is taken away, network paths nobody
-  declares any more are closed, and Loki itself is deployed and repaired. An
-  edit that is undone before the controller has seen it leaves no event; for
-  applications and clusters it shows as a jump in `generation`. A promotion
+  declares any more are closed, and Loki itself is deployed and repaired. A promotion
   request that is deleted before the controller has seen it leaves none either.
   Events about a spec name what changed and show each changed part on its own
   (`changed`, `spec.policy`), with a hash over the whole spec. A single part above
   8 KB is still cut.
+- **Who did it**: a webhook notes the authenticated user of every edit of a spec,
+  isolation and deletion in the annotation `chorister.dev/edits` of the object.
+  Nobody else can write that, nor `status.audited`. The controller makes them the
+  actors of its events, with the time of the edit (`editedAt`, `deletedAt`). When
+  several people edit before it looks, the last one is the actor of the change
+  and each of the others gets an event of their own, such as `ApplicationEdited`.
+  After 100 people and kinds of change without a chance to write an event, the
+  next person is refused. What chorister changes itself has the actor
+  `system:chorister-controller`.
 - **Times in approvals and rejections** come from whoever makes them. The webhook
   refuses one that is more than 5 minutes off.
 - **`AuditReady`** on applications and clusters rests on a check every minute: a
@@ -247,12 +254,11 @@ Status fields only claim what the controller verified:
    namespace + NetworkPolicy. Treat multi-cluster as experimental.
 6. **OIDC group sync is inactive** — `OIDCGroupChecker` is nil in
    `cmd/main.go`; expiry-based deprovisioning works, group-removal does not.
-7. **The audit log often can't say who.** Requesters, approvers and rejecters
-   are verified by the webhook. For edits of applications, clusters,
-   memberships and sandboxes, isolation and deletions, the actor is "unknown":
-   Kubernetes doesn't tell a controller who made a change. The API server's own
-   audit log does. Two edits in quick succession can end up as one event, which
-   shows as a jump in `generation`.
+7. **The audit log says who only while the webhooks run.** With
+   `ENABLE_WEBHOOKS=false`, or without the webhook configuration in the cluster,
+   the actor of an edit or a deletion is "unknown", and the detail
+   `actorUnknown` says why. Who removes a finalizer by hand is not recorded, and
+   that lets an object go without an event.
 8. **`chorister setup` requires the repo checkout** (`--crd-dir` defaults to
    `config/crd/bases`; CRDs are not embedded in the binary) and installs no
    RBAC/ServiceAccount for the controller it deploys.

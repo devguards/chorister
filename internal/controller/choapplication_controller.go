@@ -151,9 +151,6 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err := auditSpec(ctx, r.Client, r.AuditLogger, app, app.Spec); err != nil {
 		return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 	}
-	if err := auditIsolation(ctx, r.Client, r.AuditLogger, app); err != nil {
-		return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
-	}
 
 	// The network first: a problem further down must not keep a path open.
 	owners, err := r.reconcileNetworkIsolation(ctx, app, neighbours)
@@ -550,10 +547,11 @@ func (r *ChoApplicationReconciler) ensureLimitRange(ctx context.Context, app *ch
 	return nil
 }
 
-// cleanupDomainNamespaces deletes all domain namespaces tracked in status.
+// cleanupDomainNamespaces deletes all domain namespaces tracked in status, and
+// records that the application goes.
 func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
 	log := logf.FromContext(ctx)
-	if err := deliverAudit(ctx, r.Client, r.AuditLogger, app); err != nil {
+	if err := auditLastEdits(ctx, r.Client, r.AuditLogger, app); err != nil {
 		return err
 	}
 	for domainName, nsName := range app.Status.DomainNamespaces {
@@ -562,19 +560,22 @@ func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, 
 		}
 		log.Info("Cleaned up domain namespace", "namespace", nsName, "domain", domainName)
 	}
-	return nil
+	return auditEnd(ctx, r.Client, r.AuditLogger, app, "ApplicationDeleted", map[string]string{})
 }
 
 // deleteNamespace records and deletes the namespace of a domain if it exists and
 // belongs to it.
 func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *choristerv1alpha1.ChoApplication, domainName string) error {
 	return deleteClaimed(ctx, r.Client, ownership.ForDomain(app, domainName), func(ns *corev1.Namespace) error {
-		reason := "domain removed from the application"
-		if !app.DeletionTimestamp.IsZero() {
-			reason = "application deleted"
+		details := map[string]string{"namespace": ns.Name, "reason": "domain removed from the application"}
+		var actor string
+		if app.DeletionTimestamp.IsZero() {
+			actor = remover(app, domainName, details)
+		} else {
+			details["reason"] = "application deleted"
+			actor = deleter(app, details)
 		}
-		event := newAuditEvent(app, "DomainNamespaceDeleted", auditActorUnknown, auditResultStarted,
-			map[string]string{"namespace": ns.Name, "reason": reason}, string(ns.UID))
+		event := newAuditEvent(app, "DomainNamespaceDeleted", actor, auditResultStarted, details, string(ns.UID))
 		event.Domain = domainName
 		return writeAudit(ctx, r.Client, r.AuditLogger, app, event)
 	})

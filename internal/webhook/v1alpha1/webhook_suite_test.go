@@ -145,6 +145,9 @@ var _ = BeforeSuite(func() {
 	err = SetupChoVulnerabilityReportWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
+	err = SetupEditsWebhookWithManager(mgr)
+	Expect(err).NotTo(HaveOccurred())
+
 	// +kubebuilder:scaffold:webhook
 
 	go func() {

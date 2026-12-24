@@ -1,0 +1,218 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	"fmt"
+	"slices"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/edits"
+)
+
+var _ = Describe("The notes about who changed an object", func() {
+	as := func(user string) client.Client {
+		config := rest.CopyConfig(cfg)
+		config.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters"}}
+		c, err := client.New(config, client.Options{Scheme: scheme.Scheme})
+		ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		return c
+	}
+	// The suite's own user is what the webhook takes for the controller.
+	var alice, bob, controller client.Client
+	var app *choristerv1alpha1.ChoApplication
+
+	BeforeEach(func() {
+		alice, bob, controller = as("alice"), as("bob"), k8sClient
+		app = &choristerv1alpha1.ChoApplication{
+			ObjectMeta: metav1.ObjectMeta{GenerateName: "edits-", Namespace: "default", Finalizers: []string{"chorister.dev/test"}},
+			Spec: choristerv1alpha1.ChoApplicationSpec{Owners: []string{"o@x"},
+				Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential",
+					Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}},
+				Domains: []choristerv1alpha1.DomainSpec{{Name: "api"}, {Name: "web"}}},
+		}
+	})
+	AfterEach(func() {
+		if controller.Get(ctx, client.ObjectKeyFromObject(app), app) == nil {
+			app.Finalizers = nil
+			Expect(controller.Update(ctx, app)).To(Succeed())
+			Expect(client.IgnoreNotFound(controller.Delete(ctx, app))).To(Succeed())
+		}
+	})
+	notes := func(obj client.Object) []string {
+		ExpectWithOffset(1, controller.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+		out := make([]string, 0, 3)
+		for _, e := range edits.Of(obj) {
+			ExpectWithOffset(1, e.At.IsZero()).To(BeFalse())
+			out = append(out, fmt.Sprintf("%s %s x%d", e.User, e.What, e.Count))
+			if e.What == edits.Spec && e.Seq == edits.Last(edits.Of(obj)) {
+				ExpectWithOffset(1, e.Generation).To(Equal(obj.GetGeneration()))
+			}
+		}
+		return out
+	}
+	update := func(c client.Client, change func()) {
+		ExpectWithOffset(1, controller.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		change()
+		ExpectWithOffset(1, c.Update(ctx, app)).To(Succeed())
+	}
+	annotate := func(key, value string) {
+		if app.Annotations == nil {
+			app.Annotations = map[string]string{}
+		}
+		app.Annotations[key] = value
+	}
+	const forged = `[{"seq":9,"user":"mallory","what":"spec","at":"2026-01-01T00:00:00Z","count":1}]`
+
+	It("should name everybody who edits, and nobody can write them", func() {
+		app.Annotations = map[string]string{edits.Annotation: forged}
+		Expect(alice.Create(ctx, app)).To(Succeed())
+		Expect(notes(app)).To(Equal([]string{"alice spec x1"}))
+
+		By("editing the spec as somebody else, and again")
+		update(bob, func() { app.Spec.Owners = []string{"b@x"} })
+		update(alice, func() { app.Spec.Owners = []string{"a@x"} })
+		Expect(notes(app)).To(Equal([]string{"bob spec x1", "alice spec x2"}))
+
+		By("isolating a domain, and changing what no event tells of")
+		update(bob, func() { annotate("chorister.dev/isolate-api", "true") })
+		update(alice, func() { annotate("note", "x") })
+		update(alice, func() { app.Labels = map[string]string{"a": "b"} })
+		want := []string{"bob spec x1", "alice spec x2", "bob isolated:api x1"}
+		Expect(notes(app)).To(Equal(want))
+
+		By("forging, removing and patching the notes")
+		update(bob, func() { annotate(edits.Annotation, forged) })
+		Expect(notes(app)).To(Equal(want))
+		update(bob, func() { app.Annotations = map[string]string{"chorister.dev/isolate-api": "true"} })
+		Expect(notes(app)).To(Equal(want))
+		Expect(bob.Patch(ctx, app, client.RawPatch("application/merge-patch+json",
+			[]byte(`{"metadata":{"annotations":{"chorister.dev/edits":null}}}`)))).To(Succeed())
+		Expect(notes(app)).To(Equal(want))
+		Expect(bob.Status().Patch(ctx, app, client.RawPatch("application/merge-patch+json",
+			[]byte(`{"metadata":{"annotations":{"chorister.dev/edits":"[]"}},"status":{"phase":"x"}}`)))).To(Succeed())
+		Expect(notes(app)).To(Equal(want))
+	})
+
+	It("should keep the names when the controller writes, until they are on record", func() {
+		Expect(alice.Create(ctx, app)).To(Succeed())
+		update(controller, func() { app.Finalizers = append(app.Finalizers, "chorister.dev/other") })
+		Expect(notes(app)).To(Equal([]string{"alice spec x1"}))
+
+		By("changing the spec itself, as it does with the defaults of a cluster")
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{GenerateName: "edits-"}}
+		Expect(alice.Create(ctx, cluster)).To(Succeed())
+		cluster.Spec.Operators = &choristerv1alpha1.OperatorVersions{Kro: "1"}
+		Expect(controller.Update(ctx, cluster)).To(Succeed())
+		Expect(notes(cluster)).To(Equal([]string{"alice spec x1", "system:chorister-controller spec x1"}))
+		Expect(controller.Delete(ctx, cluster)).To(Succeed())
+
+		app.Status.Audited = &choristerv1alpha1.AuditedState{Revision: 1, Edits: 1}
+		app.Status.DomainNamespaces = map[string]string{"api": app.Name + "-api", "web": app.Name + "-web"}
+		Expect(controller.Status().Update(ctx, app)).To(Succeed())
+		update(bob, func() { app.Spec.Domains = app.Spec.Domains[:1] })
+		Expect(notes(app)).To(ConsistOf("bob spec x1", "bob removed-domain:web x1"))
+
+		By("having it on record: who removed the domain stays, its namespace is still there")
+		app.Status.Audited.Edits = edits.Last(edits.Of(app))
+		Expect(controller.Status().Update(ctx, app)).To(Succeed())
+		update(alice, func() { annotate("chorister.dev/isolate-api", "true") })
+		Expect(notes(app)).To(Equal([]string{"bob removed-domain:web x1", "alice isolated:api x1"}))
+		delete(app.Status.DomainNamespaces, "web")
+		Expect(controller.Status().Update(ctx, app)).To(Succeed())
+		update(alice, func() { annotate("chorister.dev/isolate-api", "false") })
+		Expect(notes(app)).To(Equal([]string{"alice isolated:api x1", "alice restored:api x1"}))
+	})
+
+	It("should let nobody but the controller say what is on record", func() {
+		Expect(alice.Create(ctx, app)).To(Succeed())
+		app.Status.Audited = &choristerv1alpha1.AuditedState{Revision: 1, Edits: 99}
+		Expect(alice.Status().Update(ctx, app)).To(MatchError(ContainSubstring("belongs to the controller")))
+		Expect(controller.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		app.Status.Phase = "Active"
+		Expect(alice.Status().Update(ctx, app)).To(Succeed(), "the rest is not about names")
+	})
+
+	It("should refuse the change of one more person when no event could be written for a hundred", func() {
+		Expect(alice.Create(ctx, app)).To(Succeed())
+		list := make([]edits.Edit, 0, 100)
+		for i := range 100 {
+			list = append(list, edits.Edit{Seq: int64(i + 1), User: fmt.Sprint("user", i), What: edits.Spec, Count: 1, At: time.Now()})
+		}
+		update(controller, func() { annotate(edits.Annotation, edits.Encode(list)) })
+		app.Spec.Owners = []string{"b@x"}
+		Expect(bob.Update(ctx, app)).To(MatchError(ContainSubstring("not in the audit log yet")))
+		Expect(as("user7").Update(ctx, app)).To(Succeed(), "this name is already there")
+		Expect(bob.Delete(ctx, app)).To(Succeed())
+		Expect(notes(app)).To(ContainElement("bob deletion x1"))
+	})
+
+	It("should name who deletes an object of every kind", func() {
+		meta := metav1.ObjectMeta{GenerateName: "edits-", Namespace: "default", Finalizers: []string{"chorister.dev/test"}}
+		member := choristerv1alpha1.ChoDomainMembershipSpec{Application: "a", Domain: "d", Identity: "x@y", Role: "viewer"}
+		for _, obj := range []client.Object{
+			app,
+			&choristerv1alpha1.ChoCluster{ObjectMeta: meta},
+			&choristerv1alpha1.ChoDomainMembership{ObjectMeta: meta, Spec: member},
+			&choristerv1alpha1.ChoSandbox{ObjectMeta: meta, Spec: choristerv1alpha1.ChoSandboxSpec{Application: "a", Domain: "d", Name: "s", Owner: "alice"}},
+			&choristerv1alpha1.ChoPromotionRequest{ObjectMeta: meta, Spec: choristerv1alpha1.ChoPromotionRequestSpec{
+				Application: "a", Domain: "d", Sandbox: "s", RequestedBy: "alice"}},
+		} {
+			Expect(alice.Create(ctx, obj)).To(Succeed())
+			Expect(bob.Delete(ctx, obj, client.DryRunAll)).To(Succeed())
+			Expect(notes(obj)).To(Equal([]string{"alice spec x1"}), "%T", obj)
+			Expect(bob.Delete(ctx, obj)).To(Succeed())
+			Expect(alice.Delete(ctx, obj)).To(Succeed(), "too late: it is being deleted already")
+			Expect(notes(obj)).To(Equal([]string{"alice spec x1", "bob deletion x1"}), "%T", obj)
+			Expect(obj.GetDeletionTimestamp()).NotTo(BeNil())
+
+			By("changing the object while it goes")
+			obj.SetLabels(map[string]string{"a": "b"})
+			Expect(alice.Update(ctx, obj)).To(Succeed())
+			Expect(notes(obj)).To(ContainElement("bob deletion x1"))
+			if m, ok := obj.(*choristerv1alpha1.ChoDomainMembership); ok {
+				m.Status.Audited = &choristerv1alpha1.AuditedState{Revision: 1, Edits: 2}
+				Expect(controller.Status().Update(ctx, m)).To(Succeed())
+				m.Labels = nil
+				Expect(alice.Update(ctx, m)).To(Succeed())
+				Expect(notes(obj)).To(Equal([]string{"bob deletion x1"}), "needed until the object is gone")
+			}
+			obj.SetFinalizers(nil)
+			Expect(controller.Update(ctx, obj)).To(Succeed())
+		}
+
+		By("deleting all objects of a kind at once")
+		Expect(alice.Create(ctx, &choristerv1alpha1.ChoDomainMembership{ObjectMeta: meta, Spec: member})).To(Succeed())
+		Expect(bob.DeleteAllOf(ctx, &choristerv1alpha1.ChoDomainMembership{}, client.InNamespace("default"))).To(Succeed())
+		var list choristerv1alpha1.ChoDomainMembershipList
+		Expect(controller.List(ctx, &list, client.InNamespace("default"))).To(Succeed())
+		Expect(slices.ContainsFunc(list.Items, func(m choristerv1alpha1.ChoDomainMembership) bool { return m.DeletionTimestamp == nil })).To(BeFalse())
+		for i := range list.Items {
+			Expect(notes(&list.Items[i])).To(ContainElement("bob deletion x1"))
+			list.Items[i].Finalizers = nil
+			Expect(controller.Update(ctx, &list.Items[i])).To(Succeed())
+		}
+	})
+})

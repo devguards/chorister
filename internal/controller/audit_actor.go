@@ -1,0 +1,176 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
+)
+
+// The controller sees what an object looks like, not who made it so. The webhook
+// notes that on the object (package edits), and this turns the notes into the
+// actors of events. status.audited.edits says which notes have had their event.
+
+const (
+	actorUnknownDetail = "actorUnknown"
+	actorUnknownReason = "the webhook that notes who changes an object did not see this change, because it was not running"
+
+	undoneDetail = "undone"
+	undoneReason = "it was changed and changed back before the controller looked, so nothing differs from the last event"
+)
+
+// unrecordedEdits returns the notes about edits that no event tells of yet, oldest
+// first.
+func unrecordedEdits(obj client.Object) []edits.Edit {
+	var recorded int64
+	if audited := *auditSubjectOf(obj).audited; audited != nil {
+		recorded = audited.Edits
+	}
+	return slices.DeleteFunc(edits.Of(obj), func(e edits.Edit) bool {
+		return e.Seq <= recorded || e.What == edits.Deletion || strings.HasPrefix(e.What, edits.RemovedDomain)
+	})
+}
+
+func editDetails(e edits.Edit) map[string]string {
+	details := map[string]string{"editedAt": e.At.UTC().Format(time.RFC3339)}
+	if e.Count > 1 {
+		details["edits"] = strconv.Itoa(e.Count)
+	}
+	return details
+}
+
+// editEvents returns an event for each note: for people whose change was changed
+// again, or undone, before the controller saw it.
+func editEvents(obj client.Object, list []edits.Edit) []audit.Event {
+	action := strings.TrimPrefix(strings.TrimPrefix(auditSubjectOf(obj).kind, "Cho"), "Domain") + "Edited"
+	events := make([]audit.Event, 0, len(list))
+	for _, e := range list {
+		details := editDetails(e)
+		details["change"] = e.What
+		details["generation"] = strconv.FormatInt(e.Generation, 10)
+		details["note"] = "the controller did not see the object as this person left it"
+		events = append(events, newAuditEvent(obj, action, e.User, auditResultSuccess, details, strconv.FormatInt(e.Seq, 10)))
+	}
+	return events
+}
+
+// editor returns who made the spec what it is, and adds to the details of the event
+// when. Others who edited it since the last event get their own events, which have
+// to come first. When the spec is the one on record, the change isn't an edit.
+func editor(obj client.Object, details map[string]string) (actor string, others []audit.Event) {
+	var known int64
+	if audited := *auditSubjectOf(obj).audited; audited != nil {
+		known = audited.Generation
+	}
+	if known == obj.GetGeneration() {
+		return auditActorController, nil
+	}
+	list := slices.DeleteFunc(unrecordedEdits(obj), func(e edits.Edit) bool { return e.What != edits.Spec })
+	if len(list) == 0 || list[len(list)-1].Generation != obj.GetGeneration() {
+		details[actorUnknownDetail] = actorUnknownReason
+		return auditActorUnknown, editEvents(obj, list)
+	}
+	last := list[len(list)-1]
+	maps.Copy(details, editDetails(last))
+	missing := obj.GetGeneration() - known
+	for _, e := range list {
+		missing -= int64(e.Count)
+	}
+	if missing > 0 {
+		details["unknownEdits"] = fmt.Sprintf("%d earlier edits have no name: %s", missing, actorUnknownReason)
+	}
+	return last.User, editEvents(obj, list[:len(list)-1])
+}
+
+// remover returns who took a domain out of the application, and adds when to the
+// details.
+func remover(app *choristerv1alpha1.ChoApplication, domain string, details map[string]string) string {
+	for _, e := range slices.Backward(edits.Of(app)) {
+		if e.What == edits.RemovedDomain+domain {
+			details["editedAt"] = e.At.UTC().Format(time.RFC3339)
+			return e.User
+		}
+	}
+	details[actorUnknownDetail] = actorUnknownReason
+	return auditActorUnknown
+}
+
+// maxDeletionTime is how far the note about a deletion and the deletion can be
+// apart. An older note is about one that failed. Clocks may differ a little.
+const maxDeletionTime = 5 * time.Minute
+
+// deleter returns who deleted obj, and adds when to the details.
+func deleter(obj client.Object, details map[string]string) string {
+	actor := ""
+	var others []string
+	for _, e := range slices.Backward(edits.Of(obj)) {
+		if e.What != edits.Deletion || obj.GetDeletionTimestamp() == nil || obj.GetDeletionTimestamp().Sub(e.At).Abs() > maxDeletionTime {
+			continue
+		}
+		if actor == "" {
+			actor = e.User
+			details["deletedAt"] = e.At.UTC().Format(time.RFC3339)
+		} else {
+			others = append(others, e.User)
+		}
+	}
+	if actor == "" {
+		details[actorUnknownDetail] = actorUnknownReason
+		return auditActorUnknown
+	}
+	if len(others) > 0 {
+		details["alsoDeletedBy"] = strings.Join(others, ", ") // at the same moment
+	}
+	return actor
+}
+
+// auditLastEdits writes what is left to say about edits of an object that is being
+// deleted.
+func auditLastEdits(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object) error {
+	if err := deliverAudit(ctx, c, logger, obj); err != nil {
+		return err
+	}
+	list := unrecordedEdits(obj)
+	if len(list) == 0 {
+		return nil
+	}
+	var next choristerv1alpha1.AuditedState
+	if audited := *auditSubjectOf(obj).audited; audited != nil {
+		next = *audited.DeepCopy()
+	}
+	next.Edits = edits.Last(edits.Of(obj))
+	return recordChange(ctx, c, logger, obj, next, editEvents(obj, list)...)
+}
+
+// auditEnd records that an object goes. The finalizer has to stay until then.
+func auditEnd(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object, action string, details map[string]string) error {
+	if err := auditLastEdits(ctx, c, logger, obj); err != nil {
+		return err
+	}
+	return writeAudit(ctx, c, logger, obj, newAuditEvent(obj, action, deleter(obj, details), auditResultSuccess, details))
+}

@@ -37,7 +37,7 @@ func (r *ChoPromotionRequestReconciler) finalizePromotion(ctx context.Context, p
 	}
 	details := contentDetails(pr, map[string]string{"sandbox": pr.Spec.Sandbox, "requestedBy": pr.Spec.RequestedBy, "phase": pr.Status.Phase})
 	if err := writeAudit(ctx, r.Client, r.AuditLogger, pr,
-		newAuditEvent(pr, "PromotionDeleted", auditActorUnknown, auditResultSuccess, details)); err != nil {
+		newAuditEvent(pr, "PromotionDeleted", deleter(pr, details), auditResultSuccess, details)); err != nil {
 		return err
 	}
 	controllerutil.RemoveFinalizer(pr, choristerv1alpha1.PromotionFinalizer)

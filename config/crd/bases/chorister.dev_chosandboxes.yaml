@@ -97,6 +97,12 @@ spec:
                 description: audited is what the audit log already says about this
                   object.
                 properties:
+                  edits:
+                    description: |-
+                      edits is up to which note of the webhook in the annotation chorister.dev/edits
+                      the changes are on record, so that every editor is named once.
+                    format: int64
+                    type: integer
                   facts:
                     description: facts are the recorded values that later events are
                       compared with.

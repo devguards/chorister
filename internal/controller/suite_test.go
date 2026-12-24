@@ -116,3 +116,12 @@ func getFirstFoundEnvTestBinaryDir() string {
 	}
 	return ""
 }
+
+// deleteCluster deletes a cluster that a test reconciled, which has a finalizer then.
+func deleteCluster(cluster *choristerv1alpha1.ChoCluster) {
+	if k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster) == nil {
+		cluster.Finalizers = nil
+		_ = k8sClient.Update(ctx, cluster)
+		_ = k8sClient.Delete(ctx, cluster)
+	}
+}

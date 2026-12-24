@@ -21,14 +21,12 @@ import (
 	"fmt"
 	"time"
 
-	authenticationv1 "k8s.io/api/authentication/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -46,19 +44,14 @@ var chopromotionrequestlog = logf.Log.WithName("chopromotionrequest-resource")
 func SetupChoPromotionRequestWebhookWithManager(mgr ctrl.Manager) error {
 	// Only the controller may move a request to Approved and beyond, so the
 	// webhook has to know what the controller is called.
-	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+	self, err := controllerUser(mgr)
 	if err != nil {
 		return err
-	}
-	self, err := clientset.AuthenticationV1().SelfSubjectReviews().Create(
-		context.Background(), &authenticationv1.SelfSubjectReview{}, metav1.CreateOptions{})
-	if err != nil {
-		return fmt.Errorf("resolve the controller's own identity: %w", err)
 	}
 	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoPromotionRequest{}).
 		WithValidator(&ChoPromotionRequestCustomValidator{
 			Client:         mgr.GetClient(),
-			ControllerUser: self.Status.UserInfo.Username,
+			ControllerUser: self,
 		}).
 		Complete()
 }

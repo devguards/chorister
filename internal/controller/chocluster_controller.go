@@ -38,6 +38,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -54,6 +55,8 @@ import (
 const (
 	clusterLabelManagedBy = "chorister.dev/managed-by"
 	clusterLabelComponent = "chorister.dev/component"
+
+	clusterFinalizerName = "chorister.dev/cluster-audit"
 )
 
 // ChoClusterReconciler reconciles a ChoCluster object.
@@ -91,10 +94,25 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if r.AuditLogger == nil {
 		return ctrl.Result{}, errNoAuditLogger
 	}
+	deleting := !cluster.DeletionTimestamp.IsZero()
+	if deleting && !controllerutil.ContainsFinalizer(cluster, clusterFinalizerName) {
+		return ctrl.Result{}, nil
+	}
+	if !deleting && controllerutil.AddFinalizer(cluster, clusterFinalizerName) {
+		if err := r.Update(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	record := func() error {
+		if deleting {
+			return auditEnd(ctx, r.Client, r.AuditLogger, cluster, "ClusterDeleted", map[string]string{})
+		}
+		return auditSpec(ctx, r.Client, r.AuditLogger, cluster, cluster.Spec)
+	}
 	// Nothing is acted on before it is on record, with one exception: this
 	// controller is what deploys and repairs Loki, so that has to go on without an
 	// audit log.
-	if err := auditSpec(ctx, r.Client, r.AuditLogger, cluster, cluster.Spec); err != nil {
+	if err := record(); err != nil {
 		// Read again: the failure is already reported in the stored status.
 		if getErr := r.Get(ctx, req.NamespacedName, cluster); getErr != nil {
 			return ctrl.Result{}, fmt.Errorf("%w; Loki could not be repaired either: %w", err, getErr)
@@ -106,6 +124,11 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			log.Error(statusErr, "Failed to report the state of the observability stack")
 		}
 		return ctrl.Result{}, err
+	}
+
+	if deleting {
+		controllerutil.RemoveFinalizer(cluster, clusterFinalizerName)
+		return ctrl.Result{}, r.Update(ctx, cluster)
 	}
 
 	// Initialize status maps
