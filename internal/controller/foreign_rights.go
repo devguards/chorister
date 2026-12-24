@@ -62,9 +62,12 @@ func (k *ruleKeeper) foreignRights(ctx context.Context, namespaces []string, rol
 			if len(binding.Subjects) == 0 || !binding.DeletionTimestamp.IsZero() {
 				continue
 			}
-			explained, err := k.fromMembership(ctx, binding, roleOf)
+			explained, err := k.fromMembership(ctx, binding, roleOf, false)
 			if err == nil && !explained {
 				explained, err = k.ofDatabase(ctx, binding)
+			}
+			if err == nil && !explained {
+				explained, err = k.wasBehind(ctx, binding, roleOf)
 			}
 			if err != nil {
 				return nil, err
@@ -79,14 +82,38 @@ func (k *ruleKeeper) foreignRights(ctx context.Context, namespaces []string, rol
 	return found, nil
 }
 
+// wasBehind looks again at a binding that nothing explains, before anybody is accused. The
+// cache may not have its membership yet, or not its latest state. And a membership that ends
+// takes its bindings away first, so one that is gone after the membership was read was fine.
+func (k *ruleKeeper) wasBehind(ctx context.Context, binding *rbacv1.RoleBinding, roleOf func(*choristerv1alpha1.ChoDomainMembership, string) string) (bool, error) {
+	if explained, err := k.fromMembership(ctx, binding, roleOf, true); err != nil || explained {
+		return explained, err
+	}
+	now := &unstructured.Unstructured{}
+	now.SetGroupVersionKind(roleBindingKind)
+	err := k.target.Get(ctx, client.ObjectKeyFromObject(binding), now)
+	return errors.IsNotFound(err) || err == nil && now.GetUID() != binding.UID, client.IgnoreNotFound(err)
+}
+
 // fromMembership follows the labels of a binding to its membership: anybody can copy a label.
-func (k *ruleKeeper) fromMembership(ctx context.Context, binding *rbacv1.RoleBinding, roleOf func(*choristerv1alpha1.ChoDomainMembership, string) string) (bool, error) {
+// With latest it asks the API server and not the cache.
+func (k *ruleKeeper) fromMembership(ctx context.Context, binding *rbacv1.RoleBinding, roleOf func(*choristerv1alpha1.ChoDomainMembership, string) string, latest bool) (bool, error) {
 	name := binding.Labels[labelMembership]
 	if name == "" {
 		return false, nil
 	}
 	m := &choristerv1alpha1.ChoDomainMembership{}
-	if err := k.home.Get(ctx, client.ObjectKey{Namespace: binding.Labels[labelMembershipNamespace], Name: name}, m); err != nil {
+	key := client.ObjectKey{Namespace: binding.Labels[labelMembershipNamespace], Name: name}
+	if latest {
+		o := &unstructured.Unstructured{} // see readRule
+		o.SetGroupVersionKind(choristerv1alpha1.GroupVersion.WithKind("ChoDomainMembership"))
+		if err := k.home.Get(ctx, key, o); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(o.Object, m); err != nil {
+			return false, err
+		}
+	} else if err := k.home.Get(ctx, key, m); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
 	if string(m.UID) != binding.Labels[labelMembershipUID] {

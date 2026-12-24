@@ -50,6 +50,10 @@ var _ = Describe("Changes by others", func() {
 		run    int
 		// databases are those of StackGres, whose CRDs the other tests go without.
 		databases []*unstructured.Unstructured
+		// behind says that the cache has no memberships yet. ending is a binding whose
+		// membership goes while somebody asks for that.
+		behind bool
+		ending *rbacv1.RoleBinding
 	)
 	BeforeEach(func() {
 		run++
@@ -66,9 +70,17 @@ var _ = Describe("Changes by others", func() {
 				writes = append(writes, verb+" "+u.GetKind()+"/"+u.GetName())
 			}
 		}
-		databases = nil
+		databases, behind, ending = nil, false, nil
 		c = interceptor.NewClient(direct, interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+				notFound := apierrors.NewNotFound(schema.GroupResource{Resource: "chodomainmemberships"}, key.Name)
+				if _, cached := o.(*choristerv1alpha1.ChoDomainMembership); cached && behind {
+					return notFound
+				}
+				if o.GetObjectKind().GroupVersionKind().Kind == "ChoDomainMembership" && ending != nil {
+					Expect(client.IgnoreNotFound(c.Delete(ctx, ending))).To(Succeed())
+					return notFound
+				}
 				if u, ok := o.(*unstructured.Unstructured); ok && u.GroupVersionKind() == sgClusterGVK {
 					for _, database := range databases {
 						if client.ObjectKeyFromObject(database) == key {
@@ -703,6 +715,15 @@ var _ = Describe("Changes by others", func() {
 		}
 		check(app)
 		check(sandbox)
+
+		By("accusing nobody while the cache is behind, or while a membership ends")
+		behind = true
+		check(app)
+		ending = &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "membership-" + member.Name + "-prod"}}
+		check(app)
+		behind, ending = false, nil
+		_, err = memberships.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(member)})
+		Expect(err).NotTo(HaveOccurred())
 
 		By("finding what somebody made while the rules were off")
 		bindings := &rbacv1.RoleBindingList{}
