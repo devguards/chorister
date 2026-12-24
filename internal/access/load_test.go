@@ -17,6 +17,8 @@ package access
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -33,6 +35,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 var agentStart = time.Date(2026, 12, 24, 15, 4, 0, 0, time.UTC)
@@ -56,6 +59,7 @@ time=2026-12-24T15:03:53Z level=info msg="Got configuration source" subsys=ciliu
 	for key, value := range started {
 		l.agent += fmt.Sprintf("time=2026-12-24T15:04:01.351781711Z level=info msg=\"  --%s='%s'\"\n", key, value)
 	}
+	l.agent += "time=2026-12-24T15:04:01.353270921Z level=info msg=\"     _ _ _\"\n"
 	return l
 }
 
@@ -70,9 +74,11 @@ func (l *logs) read(_ context.Context, _, _, container string) (string, error) {
 func TestAgentLogsRemember(t *testing.T) {
 	log := newLogs(map[string]string{"enable-policy": "default", "policy-audit-mode": "true"})
 	agents := &AgentLogs{Read: log.read}
-	pod := &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "cilium-agent", ContainerID: "containerd://1"}}}}
+	pod := agentPod(1)
 	audit := func() string {
-		agents.forget([]corev1.Pod{*pod})
+		if err := agents.recall(context.Background(), clientOf(t), []corev1.Pod{*pod}); err != nil {
+			t.Fatal(err)
+		}
 		settings, _ := agents.of(context.Background(), pod, &unstructured.Unstructured{})
 		return settings["policy-audit-mode"]
 	}
@@ -86,6 +92,136 @@ func TestAgentLogsRemember(t *testing.T) {
 	pod.Status.ContainerStatuses[0].ContainerID = "containerd://2"
 	if got := audit(); got != "" || len(agents.known) != 0 {
 		t.Errorf("a new agent has the settings of the one before: %q, %v", got, agents.known)
+	}
+}
+
+func agentPod(n int) *corev1.Pod {
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("cilium-%d", n), Namespace: "kube-system", Labels: map[string]string{"k8s-app": "cilium"}},
+		Spec: corev1.PodSpec{HostNetwork: true, NodeName: fmt.Sprintf("n%d", n)},
+		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "cilium-agent", ContainerID: fmt.Sprintf("containerd://%x", sha256.Sum256([]byte{byte(n)})),
+				State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Time{Time: agentStart}}}}}}}
+}
+
+func clientOf(t *testing.T, objects ...client.Object) client.Client {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, choristerv1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kind := range []string{kindCiliumPolicy, kindCiliumClusterPolicy, "CiliumEndpoint"} {
+		scheme.AddKnownTypeWithName(ciliumKind(kind), &unstructured.Unstructured{})
+		scheme.AddKnownTypeWithName(ciliumKind(kind+"List"), &unstructured.UnstructuredList{})
+	}
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&choristerv1alpha1.ChoCluster{}).WithReturnManagedFields().Build()
+}
+
+// An agent lists only half of its settings while it writes them, or when its log was cut
+// in between. What isn't there would count as the default, and be remembered.
+func TestLoggedSettingsAreWhole(t *testing.T) {
+	const before, first, second, after = "msg=\"Memory\"\n", "msg=\"  --enable-policy='default'\"\n", "msg=\"  --policy-audit-mode='true'\"\n", "msg=\"     _ _ _\"\n"
+	for _, log := range []string{"", before, before + first, before + first + second, first + second + after, before + second + after} {
+		if got := loggedSettings(log); got != nil {
+			t.Errorf("%q: got %v", log, got)
+		}
+	}
+	if got := loggedSettings(before + first + second + after); len(got) != 2 {
+		t.Errorf("got %v", got)
+	}
+}
+
+// On a cluster that has run for long the logs have lost their beginning, and somebody has
+// changed a setting that waits for the next restart. chorister still knows what the agents
+// run with if it saw them start, also after its own restart.
+func TestAgentsAreRememberedInTheCluster(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	const nodes = 200
+	ctx := context.Background()
+	objects := append(make([]client.Object, 0, nodes+2), &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "main", UID: "1"}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "cilium-config", Namespace: "kube-system"}, Data: map[string]string{"enable-policy": "never"}})
+	pods := make([]corev1.Pod, 0, nodes)
+	for n := range nodes {
+		pods = append(pods, *agentPod(n))
+		objects = append(objects, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("n%d", n)}})
+	}
+	c := clientOf(t, objects...)
+	stored := func() *choristerv1alpha1.ChoCluster {
+		cluster := &choristerv1alpha1.ChoCluster{}
+		if err := c.Get(ctx, client.ObjectKey{Name: "main"}, cluster); err != nil {
+			t.Fatal(err)
+		}
+		return cluster
+	}
+	log := newLogs(map[string]string{"enable-policy": "default", "policy-audit-mode": "false", "kube-proxy-replacement": "true", "agent-labels": "of no interest"})
+	// look is a new start of chorister, or a command.
+	look := func(unverified bool) (*AgentLogs, string, []string) {
+		logs := &AgentLogs{Read: log.read, Unverified: unverified}
+		cluster := &Cluster{shared: Input{Pods: pods}}
+		if _, err := cluster.checkEnforcement(ctx, c, logs); err != nil {
+			t.Fatal(err)
+		}
+		if len(cluster.shared.NotEnforced) > 0 {
+			return logs, cluster.shared.NotEnforced[0].Why, cluster.shared.Notes
+		}
+		return logs, strings.Join(cluster.shared.Unchecked, "\n"), cluster.shared.Notes
+	}
+	seen, problem, _ := look(false)
+	if problem != "" {
+		t.Fatal(problem)
+	}
+	if err := seen.Remember(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	memory := stored().Status.Cilium
+	if text, _ := json.Marshal(memory); len(text) > 10_000 || len(memory.Agents) != 1 || len(memory.Agents[0].Containers) != nodes || len(memory.Agents[0].Settings) != 3 {
+		t.Errorf("%d bytes for %d nodes: %.300s", len(text), nodes, text)
+	}
+
+	log.agent = "something else\n"
+	again, problem, notes := look(false)
+	if problem != "" || len(notes) != 0 {
+		t.Errorf("after a restart of chorister: %q %q", problem, notes)
+	}
+	version := stored().ResourceVersion
+	if err := again.Remember(ctx, c); err != nil || stored().ResourceVersion != version {
+		t.Errorf("saved again without a change, or %v", err)
+	}
+	if _, problem, notes = look(true); problem != "" || len(notes) != 1 || !strings.Contains(notes[0], "For 200 node(s)") {
+		t.Errorf("for the command line: %q %q", problem, notes)
+	}
+
+	// While the log is there, nobody has to take the word of the status.
+	log.agent = newLogs(map[string]string{"enable-policy": "default", "policy-audit-mode": "true", "kube-proxy-replacement": "true"}).agent
+	if _, problem, notes = look(true); !strings.Contains(problem, "policy-audit-mode: true") || len(notes) != 0 {
+		t.Errorf("the command line doesn't go by the log: %q %q", problem, notes)
+	}
+	log.agent = "something else\n"
+
+	// An agent that started while nobody looked.
+	restarted := &pods[7].Status.ContainerStatuses[0]
+	restarted.State.Running.StartedAt.Time = agentStart.Add(time.Hour)
+	const gone = "the beginning of the agent's log is gone. Restart the agent: n7"
+	if _, problem, _ = look(false); !strings.HasSuffix(problem, gone) {
+		t.Errorf("a new start in the same container: %q", problem)
+	}
+	restarted.State.Running.StartedAt.Time, restarted.ContainerID = agentStart, "containerd://other"
+	if _, problem, _ = look(false); !strings.HasSuffix(problem, gone) {
+		t.Errorf("another container: %q", problem)
+	}
+
+	// Somebody else adds the missing one.
+	forged := stored()
+	forged.Status.Cilium.Agents[0].Containers["other"] = metav1.Time{Time: agentStart}
+	if err := c.Status().Update(ctx, forged); err != nil {
+		t.Fatal(err)
+	}
+	if _, problem, _ = look(false); !strings.Contains(problem, "Restart the agent") {
+		t.Errorf("a forged memory counts: %q", problem)
+	}
+	if err := again.Remember(ctx, c); err != nil || stored().Status.Cilium.Agents[0].Containers["other"] != (metav1.Time{}) {
+		t.Errorf("a forged memory stays, or %v", err)
 	}
 }
 
@@ -158,16 +294,6 @@ func TestLoadChecksThatPoliciesCount(t *testing.T) {
 			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			scheme := runtime.NewScheme()
-			for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, choristerv1alpha1.AddToScheme} {
-				if err := add(scheme); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, kind := range []string{kindCiliumPolicy, kindCiliumClusterPolicy, "CiliumEndpoint"} {
-				scheme.AddKnownTypeWithName(ciliumKind(kind), &unstructured.Unstructured{})
-				scheme.AddKnownTypeWithName(ciliumKind(kind+"List"), &unstructured.UnstructuredList{})
-			}
 			objects := []client.Object{app,
 				&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}},
 				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-web", Annotations: map[string]string{ownership.Annotation: ownership.ApplicationOwner(app)}}},
@@ -206,7 +332,7 @@ func TestLoadChecksThatPoliciesCount(t *testing.T) {
 				endpoint.SetName("api")
 				objects = append(objects, endpoint)
 			}
-			in, err := Load(context.Background(), fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithReturnManagedFields().Build(), &AgentLogs{Read: log.read}, app)
+			in, err := Load(context.Background(), clientOf(t, objects...), &AgentLogs{Read: log.read}, app)
 			if err != nil {
 				t.Fatal(err)
 			}

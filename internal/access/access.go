@@ -58,6 +58,8 @@ type Input struct {
 	NotEnforced []NotEnforced
 	// Unchecked says what couldn't be found out, each with the reason.
 	Unchecked []string
+	// Notes says where something else had to do in place of a look at the cluster.
+	Notes []string
 
 	// policies are all policies as readPolicies returns them, if somebody did that already.
 	policies []policy
@@ -102,7 +104,7 @@ type Matrix struct {
 	OnNodeNetwork []string `json:"onNodeNetwork"`
 	// Unchecked is what couldn't be judged at all. Each makes the result incomplete.
 	Unchecked []string `json:"unchecked"`
-	// Notes are true of every matrix.
+	// Notes are what the comparison can't show, and where it had to go by something else.
 	Notes []string `json:"notes"`
 	// Ends says which pods run now at the ends in the rows.
 	Ends []End `json:"ends"`
@@ -200,7 +202,7 @@ var notes = []string{
 // and between the namespaces of its domains and sandboxes.
 func Compare(in *Input) *Matrix {
 	m := &Matrix{Application: in.App.Name, Rows: []Row{}, NotAgreed: []string{}, OnNodeNetwork: []string{},
-		Unchecked: slices.Clone(in.Unchecked), Notes: notes}
+		Unchecked: slices.Clone(in.Unchecked), Notes: slices.Concat(notes, in.Notes)}
 	mine, missing := ownNamespaces(in)
 	m.Unchecked = append(m.Unchecked, missing...)
 	if m.Unchecked == nil {

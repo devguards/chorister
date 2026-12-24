@@ -26,7 +26,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/evidence"
 	"github.com/chorister-dev/chorister/internal/query"
@@ -107,7 +106,7 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 				return err
 			}
 			bundle, err := evidence.Collect(cmd.Context(), c, evidence.Request{
-				App: app, Collector: collector, Tool: version, Now: now, Since: since, AgentLogs: access.NewAgentLogs(clientset),
+				App: app, Collector: collector, Tool: version, Now: now, Since: since, AgentLogs: agentLogs(clientset),
 				AuditLog: func(ctx context.Context) (*audit.Excerpt, error) {
 					lokiURL, err := auditLokiURL(ctx, q)
 					if err != nil {

@@ -63,11 +63,11 @@ func agentLogs(objects []client.Object) *access.AgentLogs {
 		for _, o := range objects {
 			if config, ok := o.(*corev1.ConfigMap); ok {
 				var log strings.Builder
-				log.WriteString("msg=\"  --enable-policy='default'\"\n")
+				log.WriteString("msg=\"Something\"\nmsg=\"  --enable-policy='default'\"\n")
 				for key, value := range config.Data {
 					_, _ = fmt.Fprintf(&log, "msg=\"  --%s='%s'\"\n", key, value)
 				}
-				return log.String(), nil
+				return log.String() + "msg=\"Something\"\n", nil
 			}
 		}
 		return "", fmt.Errorf("no log")
@@ -125,6 +125,9 @@ func TestCheck(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			known := runtime.NewScheme() // The fake cluster adds kinds to it.
 			if err := clientgoscheme.AddToScheme(known); err != nil {
+				t.Fatal(err)
+			}
+			if err := choristerv1alpha1.AddToScheme(known); err != nil {
 				t.Fatal(err)
 			}
 			mapper := meta.NewDefaultRESTMapper(nil)

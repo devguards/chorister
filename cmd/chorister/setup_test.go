@@ -298,7 +298,7 @@ func (c ciliumLog) RoundTrip(r *http.Request) (*http.Response, error) {
 		return c.RoundTripper.RoundTrip(r)
 	}
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: r,
-		Body: io.NopCloser(strings.NewReader(`msg="  --enable-policy='default'"`))}, nil
+		Body: io.NopCloser(strings.NewReader("msg=\"x\"\nmsg=\"  --enable-policy='default'\"\nmsg=\"x\"\n"))}, nil
 }
 
 // pretendCilium makes what the check of Cilium looks at.

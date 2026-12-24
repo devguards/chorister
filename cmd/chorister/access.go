@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/query"
@@ -63,7 +64,7 @@ Pods on the network of their node are listed below the table. No network policy 
 			if err != nil {
 				return err
 			}
-			matrix, err := access.Check(cmd.Context(), c, access.NewAgentLogs(clientset), app)
+			matrix, err := access.Check(cmd.Context(), c, agentLogs(clientset), app)
 			if err != nil {
 				return err
 			}
@@ -126,4 +127,11 @@ func shorten(items []string, most int) string {
 		return strings.Join(items, ", ")
 	}
 	return fmt.Sprintf("%s and %d more", strings.Join(items[:most], ", "), len(items)-most)
+}
+
+// agentLogs reads what the agents of Cilium say, or what chorister remembers of it.
+func agentLogs(clientset kubernetes.Interface) *access.AgentLogs {
+	logs := access.NewAgentLogs(clientset)
+	logs.Unverified = true
+	return logs
 }

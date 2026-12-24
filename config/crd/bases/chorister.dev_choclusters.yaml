@@ -354,6 +354,43 @@ spec:
                 required:
                 - revision
                 type: object
+              cilium:
+                description: |-
+                  cilium is what the agents of Cilium said about their settings when they started. They
+                  say so only at the beginning of their logs, and that is gone after a while.
+                properties:
+                  agents:
+                    description: agents are the agents, those with the same settings
+                      together.
+                    items:
+                      description: CiliumAgents are agents of Cilium that started
+                        with the same settings.
+                      properties:
+                        containers:
+                          additionalProperties:
+                            format: date-time
+                            type: string
+                          description: containers says when the container of each
+                            agent started, by the beginning of its ID.
+                          type: object
+                        settings:
+                          additionalProperties:
+                            type: string
+                          description: |-
+                            settings are those that decide what a network policy does. One that an agent didn't
+                            list isn't here either.
+                          type: object
+                      required:
+                      - containers
+                      - settings
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  seal:
+                    description: seal shows that chorister itself wrote this. Without
+                      it, chorister doesn't go by it.
+                    type: string
+                type: object
               cisBenchmark:
                 description: cisBenchmark says when kube-bench runs. Nobody collects
                   its results yet.

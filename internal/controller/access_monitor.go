@@ -96,6 +96,9 @@ func (m *AccessMonitor) check(ctx context.Context) {
 	cluster, readErr := access.ReadCluster(ctx, m, m.AgentLogs, "")
 	var apps []choristerv1alpha1.ChoApplication
 	if readErr == nil {
+		if err := m.AgentLogs.Remember(ctx, m); err != nil {
+			log.Error(err, "Failed to save the settings of Cilium, trying again in the next round")
+		}
 		apps = cluster.Applications()
 	} else {
 		log.Error(readErr, "Failed to read what the comparison of access needs")

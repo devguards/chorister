@@ -52,11 +52,16 @@ var _ = Describe("Access monitor", func() {
 		noAgent    bool
 		conflict   bool
 		auditMode  string
+		logCut     bool
+		started    []corev1.ContainerStatus
 	)
 	restart := func() {
 		monitor = &AccessMonitor{Client: c, now: func() time.Time { return now }, AgentLogs: &access.AgentLogs{
 			Read: func(context.Context, string, string, string) (string, error) {
-				return "msg=\"  --enable-policy='default'\"\nmsg=\"  --policy-audit-mode='" + auditMode + "'\"\nmsg=\"  --kube-proxy-replacement='true'\"\n", nil
+				if logCut {
+					return "msg=\"Something\"\n", nil
+				}
+				return "msg=\"Something\"\nmsg=\"  --enable-policy='default'\"\nmsg=\"  --policy-audit-mode='" + auditMode + "'\"\nmsg=\"  --kube-proxy-replacement='true'\"\nmsg=\"Something\"\n", nil
 			}}}
 	}
 	reconcileApp := func() {
@@ -90,6 +95,7 @@ var _ = Describe("Access monitor", func() {
 		run++
 		now = time.Now().Add(-24 * time.Hour).Truncate(time.Second)
 		log, unreadable, noAgent, conflict, auditMode = &switchLogger{}, nil, false, false, "false"
+		logCut, started = false, nil
 		own := rest.CopyConfig(cfg)
 		own.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:cho-system:chorister-controller-manager",
 			Groups: []string{"system:serviceaccounts:cho-system", "system:masters"},
@@ -107,13 +113,20 @@ var _ = Describe("Access monitor", func() {
 				case *corev1.PodList:
 					if !noAgent {
 						l.Items = []corev1.Pod{{ObjectMeta: metav1.ObjectMeta{Name: "cilium", Namespace: "kube-system", Labels: map[string]string{"k8s-app": "cilium"}},
-							Spec: corev1.PodSpec{HostNetwork: true, NodeName: "n1"}, Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}}
+							Spec: corev1.PodSpec{HostNetwork: true, NodeName: "n1"}, Status: corev1.PodStatus{ContainerStatuses: started, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}}
 					}
 					return nil
 				case *unstructured.UnstructuredList:
 					if l.GetKind() == "CiliumEndpointList" {
 						return nil
 					}
+				case *choristerv1alpha1.ChoClusterList: // not those of other tests
+					cluster := choristerv1alpha1.ChoCluster{}
+					err := c.Get(ctx, client.ObjectKey{Name: name}, &cluster)
+					if err == nil {
+						l.Items = []choristerv1alpha1.ChoCluster{cluster}
+					}
+					return client.IgnoreNotFound(err)
 				case *choristerv1alpha1.ChoApplicationList: // not those of other tests
 					err := c.List(ctx, list, options...)
 					items := l.Items
@@ -230,6 +243,27 @@ var _ = Describe("Access monitor", func() {
 		round()
 		Expect(said()).To(ConsistOf(HavePrefix(actionAccessNoDiffers)))
 		Expect(condition()).To(HaveField("Reason", "AsDeclared"))
+	})
+
+	It("remembers what an agent started with when its log has lost its beginning", func() {
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: app.Name}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, cluster)).To(Succeed()) })
+		started = []corev1.ContainerStatus{{Name: "cilium-agent", ContainerID: "containerd://1",
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(now)}}}}
+		round()
+		logCut = true
+		restart()
+		round()
+		round()
+		Expect(condition()).To(HaveField("Reason", "AsDeclared"))
+		Expect(said()).To(BeEmpty())
+
+		By("not taking one agent for another")
+		started[0].ContainerID = "containerd://2"
+		round()
+		round()
+		Expect(condition()).To(And(HaveField("Reason", "NotChecked"), HaveField("Message", ContainSubstring("Restart the agent"))))
 	})
 
 	It("says nothing about what is only there for a moment", func() {

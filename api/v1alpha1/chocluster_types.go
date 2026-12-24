@@ -248,6 +248,33 @@ type ChoClusterStatus struct {
 	// Key is the cluster name, value is "Registered" (nobody has called it) or "Unreachable" with the reason.
 	// +optional
 	ClusterConnectivity map[string]string `json:"clusterConnectivity,omitempty"`
+
+	// cilium is what the agents of Cilium said about their settings when they started. They
+	// say so only at the beginning of their logs, and that is gone after a while.
+	// +optional
+	Cilium *CiliumStatus `json:"cilium,omitempty"`
+}
+
+// CiliumStatus is what chorister remembers about the agents of Cilium that run now.
+type CiliumStatus struct {
+	// agents are the agents, those with the same settings together.
+	// +listType=atomic
+	// +optional
+	Agents []CiliumAgents `json:"agents,omitempty"`
+
+	// seal shows that chorister itself wrote this. Without it, chorister doesn't go by it.
+	// +optional
+	Seal string `json:"seal,omitempty"`
+}
+
+// CiliumAgents are agents of Cilium that started with the same settings.
+type CiliumAgents struct {
+	// settings are those that decide what a network policy does. One that an agent didn't
+	// list isn't here either.
+	Settings map[string]string `json:"settings"`
+
+	// containers says when the container of each agent started, by the beginning of its ID.
+	Containers map[string]metav1.Time `json:"containers"`
 }
 
 // What Requirements can say about something.

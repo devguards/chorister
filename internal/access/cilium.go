@@ -18,6 +18,7 @@ package access
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -27,11 +28,16 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 const (
@@ -56,6 +62,9 @@ const (
 	agentLogHead = 256 << 10
 )
 
+// judged are the settings that checkSettings looks at. chorister remembers these.
+var judged = []string{settingPolicy, settingAudit, settingK8s, settingCilium, settingCluster, settingCIDR, settingLabels, settingLabelFile, settingKubeProxy, settingProxy}
+
 // AgentLogs reads what the agents of Cilium say about themselves when they start. An agent
 // reads its settings only then, from a ConfigMap, from CiliumNodeConfigs, from its node and
 // from its own command line. What those say later isn't what counts, and who takes a
@@ -64,12 +73,27 @@ type AgentLogs struct {
 	// Read returns the beginning of the log of a container.
 	Read func(ctx context.Context, namespace, pod, container string) (string, error)
 
-	// known are the settings of the agents that run now, by the ID of the container. They
-	// stay the same while it runs, but its log loses its beginning when it gets long.
-	known map[string]map[string]string
+	// Unverified takes the word of the ChoCluster for what chorister remembers there. The
+	// command line has no key to check the seal with, and says so in its result.
+	Unverified bool
+
+	// known are the settings of the agents that run now. They stay the same while an agent
+	// runs, but its log loses its beginning when it gets long.
+	known map[agentRun]agentSettings
 }
 
-// NewAgentLogs reads the logs through the API server.
+// agentRun is one start of an agent.
+type agentRun struct {
+	container string // the beginning of its ID
+	started   int64
+}
+
+type agentSettings struct {
+	settings map[string]string
+	recalled bool // from the status of the ChoCluster
+}
+
+// NewAgentLogs reads the logs through the API server. The command line sets Unverified.
 func NewAgentLogs(clientset kubernetes.Interface) *AgentLogs {
 	return &AgentLogs{Read: func(ctx context.Context, namespace, pod, container string) (string, error) {
 		limit := int64(agentLogHead)
@@ -81,13 +105,20 @@ func NewAgentLogs(clientset kubernetes.Interface) *AgentLogs {
 // A quote in front that belongs to the text of a message would have a backslash.
 var settingLine = regexp.MustCompile(`(?m)msg"?[=:]"  --([\w-]+)='(.*?)'"`)
 
-// loggedSettings reads the settings that an agent lists when it starts, or nil.
+// loggedSettings reads the settings that an agent lists when it starts, or nil if the list
+// isn't there or may lack some. The agent may still be writing it, and a log that lost its
+// beginning may have lost half of the list. So there has to be something else on both sides.
 func loggedSettings(log string) map[string]string {
 	settings := map[string]string{}
-	for _, m := range settingLine.FindAllStringSubmatch(log, -1) {
-		settings[m[1]] = m[2]
+	lines := settingLine.FindAllStringSubmatchIndex(log, -1)
+	for _, m := range lines {
+		settings[log[m[2]:m[3]]] = log[m[4]:m[5]]
 	}
 	if _, ok := settings[settingPolicy]; !ok {
+		return nil
+	}
+	_, after, _ := strings.Cut(log[lines[len(lines)-1][1]:], "\n")
+	if !strings.Contains(log[:lines[0][0]], "\n") || after == "" {
 		return nil
 	}
 	return settings
@@ -103,19 +134,24 @@ func (l *AgentLogs) of(ctx context.Context, pod *corev1.Pod, config *unstructure
 	if l == nil {
 		return nil, whyNoLog
 	}
-	id := containerID(pod)
-	if known := l.known[id]; known != nil {
-		return known, ""
+	run := runOf(pod)
+	known, ok := l.known[run]
+	unsure := ok && known.recalled && l.Unverified // Then the log goes first.
+	if ok && !unsure {
+		return known.settings, ""
 	}
 	log, err := l.Read(ctx, pod.Namespace, pod.Name, agentContainer)
-	if err != nil {
+	if err != nil && !unsure {
 		return nil, whyNoLog
 	}
 	if settings = loggedSettings(log); settings != nil {
-		if id != "" {
-			l.known[id] = settings
+		if run != (agentRun{}) {
+			l.known[run] = agentSettings{settings: settings}
 		}
 		return settings, ""
+	}
+	if unsure {
+		return known.settings, ""
 	}
 	if log, err = l.Read(ctx, pod.Namespace, pod.Name, configContainer); err != nil || !onlyConfigMap(pod, config, log) {
 		return nil, whyChanged
@@ -124,27 +160,99 @@ func (l *AgentLogs) of(ctx context.Context, pod *corev1.Pod, config *unstructure
 	return settings, ""
 }
 
-// forget drops what is known about containers that aren't there any more.
-func (l *AgentLogs) forget(pods []corev1.Pod) {
+// recall drops what is known about agents that don't run any more, and adds what the
+// ChoClusters remember about those that do.
+func (l *AgentLogs) recall(ctx context.Context, c client.Reader, pods []corev1.Pod) error {
 	if l == nil {
-		return
+		return nil
 	}
-	known := map[string]map[string]string{}
+	clusters := &choristerv1alpha1.ChoClusterList{}
+	// "chorister setup" asks before the cluster knows this kind.
+	if err := c.List(ctx, clusters); err != nil && !errors.IsForbidden(err) && !errors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+		return fmt.Errorf("read the ChoClusters: %w", err)
+	}
+	remembered := map[agentRun]map[string]string{}
+	for i := range clusters.Items {
+		cluster := &clusters.Items[i]
+		if cluster.Status.Cilium == nil || !l.Unverified && !vouch.Good(cluster.Status.Cilium.Seal, memoryParts(cluster, cluster.Status.Cilium.Agents)...) {
+			continue
+		}
+		for _, agents := range cluster.Status.Cilium.Agents {
+			for container, started := range agents.Containers {
+				remembered[agentRun{container, started.Unix()}] = agents.Settings
+			}
+		}
+	}
+	known := map[agentRun]agentSettings{}
 	for i := range pods {
-		if id := containerID(&pods[i]); l.known[id] != nil {
-			known[id] = l.known[id]
+		run := runOf(&pods[i])
+		if now, ok := l.known[run]; ok {
+			known[run] = now
+		} else if settings := remembered[run]; settings != nil {
+			known[run] = agentSettings{settings, true}
 		}
 	}
 	l.known = known
+	return nil
 }
 
-func containerID(pod *corev1.Pod) string {
+// Remember puts what is known about the agents that run now into the status of a ChoCluster,
+// for the time after the next start of chorister and for the command line. By then the logs
+// may have lost their beginning.
+func (l *AgentLogs) Remember(ctx context.Context, c client.Client) error {
+	clusters := &choristerv1alpha1.ChoClusterList{}
+	if err := c.List(ctx, clusters); err != nil || len(clusters.Items) == 0 {
+		return err
+	}
+	cluster := &clusters.Items[0]
+	memory := &choristerv1alpha1.CiliumStatus{Agents: l.agents()}
+	memory.Seal = vouch.Seal(memoryParts(cluster, memory.Agents)...)
+	if equality.Semantic.DeepEqual(memory, cluster.Status.Cilium) || len(memory.Agents) == 0 && cluster.Status.Cilium == nil {
+		return nil
+	}
+	before := cluster.DeepCopy()
+	cluster.Status.Cilium = memory
+	return c.Status().Patch(ctx, cluster, client.MergeFrom(before))
+}
+
+// agents groups what is known by the settings that matter, so that it stays small on many
+// nodes: they nearly always have the same.
+func (l *AgentLogs) agents() []choristerv1alpha1.CiliumAgents {
+	groups := map[string]*choristerv1alpha1.CiliumAgents{}
+	for run, known := range l.known {
+		settings := map[string]string{}
+		for _, name := range judged {
+			if value, ok := known.settings[name]; ok {
+				settings[name] = value
+			}
+		}
+		text, _ := json.Marshal(settings)
+		if groups[string(text)] == nil {
+			groups[string(text)] = &choristerv1alpha1.CiliumAgents{Settings: settings, Containers: map[string]metav1.Time{}}
+		}
+		groups[string(text)].Containers[run.container] = metav1.Unix(run.started, 0)
+	}
+	agents := make([]choristerv1alpha1.CiliumAgents, 0, len(groups))
+	for _, text := range slices.Sorted(maps.Keys(groups)) {
+		agents = append(agents, *groups[text])
+	}
+	return agents
+}
+
+func memoryParts(cluster *choristerv1alpha1.ChoCluster, agents []choristerv1alpha1.CiliumAgents) []string {
+	text, _ := json.Marshal(agents)
+	return []string{"agents of Cilium", string(cluster.UID), string(text)}
+}
+
+// runOf says which start of an agent runs in pod, or nothing if none does.
+func runOf(pod *corev1.Pod) agentRun {
 	for i := range pod.Status.ContainerStatuses {
-		if s := &pod.Status.ContainerStatuses[i]; s.Name == agentContainer {
-			return s.ContainerID
+		if s := &pod.Status.ContainerStatuses[i]; s.Name == agentContainer && s.State.Running != nil {
+			_, id, _ := strings.Cut(s.ContainerID, "://")
+			return agentRun{id[:min(len(id), 16)], s.State.Running.StartedAt.Unix()}
 		}
 	}
-	return ""
+	return agentRun{}
 }
 
 var (
@@ -233,8 +341,10 @@ func (cluster *Cluster) checkSettings(ctx context.Context, c client.Reader, logs
 			nodes[reason] = append(nodes[reason], node)
 		}
 	}
-	kubeProxy := false
-	logs.forget(in.Pods)
+	kubeProxy, recalled := false, 0
+	if err := logs.recall(ctx, c, in.Pods); err != nil {
+		return err
+	}
 	for _, agent := range agents {
 		node := agent.Spec.NodeName
 		settings, why := logs.of(ctx, agent, config)
@@ -242,6 +352,9 @@ func (cluster *Cluster) checkSettings(ctx context.Context, c client.Reader, logs
 			add(unknown, why, node)
 			kubeProxy = true
 			continue
+		}
+		if logs.Unverified && logs.known[runOf(agent)].recalled {
+			recalled++
 		}
 		no, dunno := in.judge(settings)
 		add(notEnforced, no, node)
@@ -261,6 +374,11 @@ func (cluster *Cluster) checkSettings(ctx context.Context, c client.Reader, logs
 	}
 	for _, why := range slices.Sorted(maps.Keys(unknown)) {
 		unchecked(uncheckedSettings+"%s: %s", why, strings.Join(unknown[why], ", "))
+	}
+	if recalled > 0 {
+		in.Notes = append(in.Notes, fmt.Sprintf("For %d node(s), the settings of Cilium come from the status of the ChoCluster. "+
+			"chorister kept them there when it read the log of the agent, whose beginning is gone or can't be read now. "+
+			"This command can't check the seal on them. The controller does, and puts back what somebody else changes.", recalled))
 	}
 	if !kubeProxy {
 		return nil

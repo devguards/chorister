@@ -123,7 +123,7 @@ func newInstaller(cmd *cobra.Command) (*installer, error) {
 	if err != nil {
 		return nil, err
 	}
-	i := &installer{Client: c, version: kube.Discovery(), agentLogs: access.NewAgentLogs(kube), out: cmd.OutOrStdout()}
+	i := &installer{Client: c, version: kube.Discovery(), agentLogs: agentLogs(kube), out: cmd.OutOrStdout()}
 	if where, err := loadConfig(cmd); err == nil {
 		i.say("Cluster %s, as %s", where.Host, user)
 	}
