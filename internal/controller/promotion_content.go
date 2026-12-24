@@ -195,8 +195,10 @@ func (production promotionContent) archived() []choristerv1alpha1.ArchivedResour
 
 // usesArchived says which computes use something that production doesn't have any more after
 // the promotion: archived already, or archived by the promotion. shown is what the approvers
-// see. Only that is archived and removed, so other computes in production stay there.
-func (content promotionContent) usesArchived(production promotionContent, shown *choristerv1alpha1.PromotionContent) []string {
+// see. Only that is archived and removed, so other computes in production stay there. others
+// are the domains that may use this one. They count for what the promotion archives, not for
+// what is archived already: that would stop every later promotion of this domain.
+func (content promotionContent) usesArchived(production promotionContent, shown *choristerv1alpha1.PromotionContent, others []consumer) []string {
 	promoted := content.computes()
 	staying := slices.DeleteFunc(content.leftovers(production).computes(), func(c choristerv1alpha1.ChoCompute) bool {
 		return shown.WillRemove("ChoCompute", c.Name)
@@ -213,6 +215,11 @@ func (content promotionContent) usesArchived(production promotionContent, shown 
 				continue
 			}
 			computes, why = slices.Concat(promoted, staying), "this promotion archives that"
+			for _, other := range others {
+				for _, use := range other.uses(r) {
+					uses = append(uses, use+", and "+why)
+				}
+			}
 		}
 		for _, compute := range computes {
 			if where := refersTo(&compute, r); where != "" {
@@ -228,29 +235,54 @@ func (content promotionContent) usesArchived(production promotionContent, shown 
 // that comes from somewhere else, such as a ConfigMap or the image, can't be seen here.
 // Nothing can name a ChoStorage: chorister mounts none and writes no Secret for it.
 func refersTo(compute *choristerv1alpha1.ChoCompute, r promotedResource) string {
-	var domain string
-	switch o := r.object.(type) {
-	case *choristerv1alpha1.ChoDatabase:
-		domain = o.Spec.Domain
-	case *choristerv1alpha1.ChoQueue:
-		domain = o.Spec.Domain
-	case *choristerv1alpha1.ChoCache:
-		domain = o.Spec.Domain
-	default:
+	domain, ok := servingDomain(r)
+	if !ok {
 		return ""
 	}
 	name := r.object.GetName()
 	secret := fmt.Sprintf("%s--%s--%s-credentials", domain, strings.ToLower(strings.TrimPrefix(r.kind, "Cho")), name)
-	// StackGres calls its services after the domain and the database. A name can be any word,
-	// so it only counts where a host stands: with a port, with the namespace, in a URL, or
-	// after something like HOST=.
-	host := fmt.Sprintf(`(%s-)?%s(-headless|-replicas)?`, regexp.QuoteMeta(domain), regexp.QuoteMeta(name))
-	address := regexp.MustCompile(`(^|[^\w.-])` + host + `(:\d|\.` + regexp.QuoteMeta(r.object.GetNamespace()) + `([^\w-]|$))` +
-		`|(//|@|(?i:host|addr|ur[il]|server|endpoint|broker|dsn)[^=\s]*=)` + host + `([/?,]|$)`)
+	// A name can be any word, so it only counts where a host stands: with a port, with the
+	// namespace, in a URL, or after something like HOST=.
+	host := hostPattern(domain, name)
+	return whereNamed(compute, regexp.MustCompile(`(^|[^\w.-])`+host+`(:\d|\.`+regexp.QuoteMeta(r.object.GetNamespace())+`([^\w-]|$))`+
+		`|(//|@|(?i:host|addr|ur[il]|server|endpoint|broker|dsn)[^=\s]*=)`+host+`([/?,]|$)`), secret)
+}
 
+// refersFromOutside is refersTo for a compute in the namespace of another domain. From there,
+// only an address with the namespace leads to r: without one it is something of its own.
+func refersFromOutside(compute *choristerv1alpha1.ChoCompute, r promotedResource) string {
+	domain, ok := servingDomain(r)
+	if !ok {
+		return ""
+	}
+	return whereNamed(compute, regexp.MustCompile(`(^|[^\w.-])`+hostPattern(domain, r.object.GetName())+
+		`\.`+regexp.QuoteMeta(r.object.GetNamespace())+`([^\w-]|$)`), "")
+}
+
+// servingDomain returns the domain of something that computes speak to and that holds data.
+func servingDomain(r promotedResource) (domain string, ok bool) {
+	switch o := r.object.(type) {
+	case *choristerv1alpha1.ChoDatabase:
+		return o.Spec.Domain, true
+	case *choristerv1alpha1.ChoQueue:
+		return o.Spec.Domain, true
+	case *choristerv1alpha1.ChoCache:
+		return o.Spec.Domain, true
+	}
+	return "", false
+}
+
+// hostPattern matches the names of the services. StackGres calls its own after the domain
+// and the database.
+func hostPattern(domain, name string) string {
+	return fmt.Sprintf(`(%s-)?%s(-headless|-replicas)?`, regexp.QuoteMeta(domain), regexp.QuoteMeta(name))
+}
+
+// whereNamed returns where compute names the Secret, if there is one, or the address.
+func whereNamed(compute *choristerv1alpha1.ChoCompute, address *regexp.Regexp, secret string) string {
 	for _, env := range compute.Spec.Env {
 		if address.MatchString(env.Name+"="+env.Value) ||
-			env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil && env.ValueFrom.SecretKeyRef.Name == secret {
+			secret != "" && env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil && env.ValueFrom.SecretKeyRef.Name == secret {
 			return "variable " + env.Name
 		}
 	}

@@ -164,7 +164,11 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if uses := content.usesArchived(there, pr.Status.Content); len(uses) > 0 {
+		others, err := r.consumers(ctx, pr, production)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if uses := content.usesArchived(there, pr.Status.Content, others); len(uses) > 0 {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchivedDependency",
 				fmt.Sprintf("Promotion blocked: %s. Put what they use into the sandbox, or take out what refers to it, and ask again", strings.Join(uses, "; ")))
 		}
@@ -443,8 +447,13 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 // productionContent reads what production has now. It returns nothing for the namespace
 // of another application: the promotion fails for that later on.
 func (r *ChoPromotionRequestReconciler) productionContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, target client.Client) (promotionContent, error) {
-	namespace := pr.Spec.Application + "-" + pr.Spec.Domain
-	owner := ownership.ApplicationOwner(&choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: pr.Namespace, Name: pr.Spec.Application}})
+	return productionOf(ctx, target, pr.Namespace, pr.Spec.Application, pr.Spec.Domain)
+}
+
+// productionOf is productionContent for the domain of an application in namespace home.
+func productionOf(ctx context.Context, target client.Client, home, application, domain string) (promotionContent, error) {
+	namespace := application + "-" + domain
+	owner := ownership.ApplicationOwner(&choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: home, Name: application}})
 	if err := ownership.RequireOwner(ctx, target, namespace, owner); ownership.IsRefused(err) {
 		return nil, nil
 	} else if err != nil {

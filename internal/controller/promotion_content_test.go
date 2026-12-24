@@ -739,6 +739,61 @@ var _ = Describe("What was approved is what runs", func() {
 		Entry("a cache", corev1.EnvVar{Name: "CACHE_HOST", Value: "ledger"},
 			&choristerv1alpha1.ChoCache{Spec: choristerv1alpha1.ChoCacheSpec{Application: "a", Domain: "api"}}, "ChoCache ledger in its variable CACHE_HOST"))
 
+	DescribeTable("looks at who else uses what it archives", func(prepare func(web *choristerv1alpha1.ChoCompute, other *choristerv1alpha1.ChoApplication), archived bool, uses string) {
+		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "jobs", Namespace: app.Name + "-api"},
+			Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats"}}
+		Expect(k8sClient.Create(ctx, queue)).To(Succeed())
+		if archived {
+			now, until := metav1.Now(), metav1.NewTime(time.Now().Add(time.Hour))
+			queue.Status.Lifecycle, queue.Status.ArchivedAt, queue.Status.DeletableAfter = lifecycleArchived, &now, &until
+			Expect(k8sClient.Status().Update(ctx, queue)).To(Succeed())
+		}
+		app.Spec.Domains = []choristerv1alpha1.DomainSpec{
+			{Name: "api", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"web", "jobs"}, Port: 4222}},
+			{Name: "shop", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "api", Services: []string{"web"}, Port: 4222}}},
+		}
+		other := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-other", Namespace: ns}, Spec: *app.Spec.DeepCopy()}
+		other.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "till"}}
+		user := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "cart", Namespace: app.Name + "-shop"},
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "shop", Image: "good:1"}}
+		prepare(user, other)
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: user.Namespace, Annotations: madeByChorister(user.Namespace)}})).To(Succeed())
+		Expect(k8sClient.Create(ctx, user)).To(Succeed())
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, other))).To(Succeed()) })
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
+		settle()
+		if uses == "" {
+			Expect(pr.Status.Phase).To(Equal("Pending"))
+			return
+		}
+		Expect(failure()).To(HavePrefix("Promotion blocked: " + strings.ReplaceAll(uses, "APP", app.Name) + ", and this promotion archives that. "))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(queue), queue)).To(Succeed())
+		Expect(lifecycleOf(queue).archived()).To(BeFalse())
+	},
+		Entry("a domain that consumes it", func(_ *choristerv1alpha1.ChoCompute, _ *choristerv1alpha1.ChoApplication) {
+			app.Spec.Domains[1].Consumes[0].Services = []string{"jobs"}
+		}, false, "domain shop uses ChoQueue jobs by its consumes"),
+		Entry("a compute of a consuming domain that has its address", func(user *choristerv1alpha1.ChoCompute, _ *choristerv1alpha1.ChoApplication) {
+			user.Spec.Args = []string{"--queue=nats://jobs." + app.Name + "-api:4222"}
+		}, false, "ChoCompute cart of domain shop uses ChoQueue jobs in its args"),
+		Entry("a compute of a consuming domain that has a queue of the same name itself", func(user *choristerv1alpha1.ChoCompute, _ *choristerv1alpha1.ChoApplication) {
+			user.Spec.Args = []string{"--queue=nats://jobs:4222"}
+			user.Spec.Env = []corev1.EnvVar{{Name: "X", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "api--queue--jobs-credentials"}, Key: "uri"}}}}
+		}, false, ""),
+		Entry("another application with a link", func(_ *choristerv1alpha1.ChoCompute, other *choristerv1alpha1.ChoApplication) {
+			app.Spec.Domains[0].Supplies.Consumers = []choristerv1alpha1.SupplyConsumer{{Application: other.Name, Domain: "till"}}
+			other.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "orders", Target: app.Name, TargetDomain: "api", Port: 4222, Consumers: []string{"till"}}}
+		}, false, "domain till of application APP-other uses ChoQueue jobs by its link orders"),
+		Entry("another application with a link that nobody agreed to", func(_ *choristerv1alpha1.ChoCompute, other *choristerv1alpha1.ChoApplication) {
+			other.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "orders", Target: app.Name, TargetDomain: "api", Port: 4222, Consumers: []string{"till"}}}
+		}, false, ""),
+		Entry("a domain that consumes what is archived already", func(_ *choristerv1alpha1.ChoCompute, _ *choristerv1alpha1.ChoApplication) {
+			app.Spec.Domains[1].Consumes[0].Services = []string{"jobs"}
+		}, true, ""))
+
 	It("doesn't archive what a compute uses that came to production after the request and stays there", func() {
 		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "ledger", Namespace: app.Name + "-api"},
 			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres"}}
