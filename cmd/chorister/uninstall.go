@@ -75,9 +75,9 @@ func (i *installer) uninstall(ctx context.Context, confirm bool) error {
 		}
 		return errors.New("chorister is in use: deleting it would delete the above too, and what runs for it. " +
 			"Nothing was changed. What deletes them:\n" +
-			"chorister sandbox destroy --app <app> --domain <domain> --name <name>\n" +
 			"chorister admin app delete <app> --confirm\n" +
-			"kubectl delete chodomainmemberships,chopromotionrequests --all -n cho-system")
+			"And what names no application that is there:\n" +
+			"kubectl delete chosandboxes,chodomainmemberships,chopromotionrequests --all -n cho-system")
 	}
 	cluster, err := i.cluster(ctx)
 	if err != nil {

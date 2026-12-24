@@ -306,12 +306,11 @@ kill $!
 chorister admin compliance report --app shop
 ```
 
-**Take it away again.** Deleting an application leaves its sandboxes, memberships and requests, so they go one by one. `uninstall` refuses while anything is left, and keeps the audit log:
+**Take it away again.** Deleting an application takes its sandboxes, memberships and promotion requests along, also with `kubectl delete`. `--dry-run` lists them first. `uninstall` refuses while anything is left, and keeps the audit log:
 
 ```bash
-chorister sandbox destroy --app shop --domain pay --name dana
 chorister admin app delete shop --confirm
-kubectl delete chodomainmemberships,chopromotionrequests --all -n cho-system
+kubectl wait --for=delete choapplication/shop -n cho-system --timeout=2m
 kubectl wait --for=delete namespace/shop-pay namespace/shop-pay-sandbox-dana --timeout=2m
 chorister uninstall --confirm
 ```

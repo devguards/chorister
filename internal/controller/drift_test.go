@@ -501,6 +501,11 @@ var _ = Describe("Changes by others", func() {
 		inSandbox := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: app.Name + "-pay-sandbox-al"}, Spec: *network.Spec.DeepCopy()}
 		Expect(k8sClient.Create(ctx, inSandbox)).To(Succeed())
 		settle(inSandbox)
+		byHand := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "byhand", Namespace: app.Name + "-pay"},
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "pay", Image: "x"}}
+		Expect(k8sClient.Create(ctx, byHand)).To(Succeed())
+		settle(app)
+		Expect(said()).To(Equal([]string{"pay: UnpromotedComponentFound ChoCompute " + byHand.Namespace + "/byhand"}))
 		open := func(namespace string) []string {
 			names, list := ciliumPolicyNames(namespace), &networkingv1.NetworkPolicyList{}
 			ExpectWithOffset(1, k8sClient.List(ctx, list, client.InNamespace(namespace))).To(Succeed())

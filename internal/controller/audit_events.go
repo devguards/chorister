@@ -614,7 +614,11 @@ func auditSandboxEnd(ctx context.Context, c client.Client, logger audit.Logger, 
 		return nil // over budget or refused from the start: there never was a namespace
 	}
 	details := map[string]string{"name": sb.Spec.Name, "owner": sb.Spec.Owner}
-	action, actor := "SandboxDestroyed", deleter(sb, details)
+	action := "SandboxDestroyed"
+	actor, err := endedBy(ctx, c, sb, details)
+	if err != nil {
+		return err
+	}
 	if idle := meta.FindStatusCondition(sb.Status.Conditions, "IdleAutoDestroy"); idle != nil {
 		action, actor = "SandboxAutoDestroyed", auditActorController
 		details["reason"] = idle.Message

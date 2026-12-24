@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -35,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -55,6 +57,9 @@ const (
 // ChoApplicationReconciler reconciles a ChoApplication object
 type ChoApplicationReconciler struct {
 	client.Client
+	// APIReader reads past the cache, so that nothing that was created a moment ago
+	// outlives its application. Falls back to Client when nil.
+	APIReader   client.Reader
 	Scheme      *runtime.Scheme
 	AuditLogger audit.Logger
 }
@@ -66,7 +71,8 @@ type ChoApplicationReconciler struct {
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnodes,verbs=get;list
-// +kubebuilder:rbac:groups=chorister.dev,resources=chodatabases;chocaches;choqueues;chocomputes;chonetworks;chostorages;chopromotionrequests,verbs=get;list;watch
+// +kubebuilder:rbac:groups=chorister.dev,resources=chodatabases;chocaches;choqueues;chocomputes;chonetworks;chostorages,verbs=get;list;watch
+// +kubebuilder:rbac:groups=chorister.dev,resources=chodomainmemberships;chopromotionrequests;chosandboxes,verbs=get;list;watch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=resourcequotas,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=limitranges,verbs=get;list;watch;create;update;patch;delete
@@ -108,8 +114,19 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				return ctrl.Result{}, inspectErr
 			}
 			closeErr := goerrors.Join(inspectErr, r.closePaths(ctx, app, nil, owners))
+			left, dependentsErr := r.deleteDependents(ctx, app)
 			if err := r.cleanupDomainNamespaces(ctx, app); err != nil {
-				return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
+				return ctrl.Result{}, r.notRecorded(ctx, app, goerrors.Join(closeErr, dependentsErr), err)
+			}
+			if dependentsErr != nil {
+				return ctrl.Result{}, dependentsErr
+			}
+			if left > 0 {
+				log.Info("Application waits for what goes with it", "left", left)
+				return ctrl.Result{RequeueAfter: retryAtMost}, nil // The last one to go wakes us earlier.
+			}
+			if err := auditEnd(ctx, r.Client, r.AuditLogger, app, "ApplicationDeleted", map[string]string{}); err != nil {
+				return ctrl.Result{}, err
 			}
 			controllerutil.RemoveFinalizer(app, applicationFinalizerName)
 			if err := r.Update(ctx, app); err != nil {
@@ -406,8 +423,38 @@ func (r *ChoApplicationReconciler) ensureLimitRange(ctx context.Context, app *ch
 	return nil
 }
 
-// cleanupDomainNamespaces deletes all domain namespaces tracked in status, and
-// records that the application goes.
+// deleteDependents deletes the memberships, promotion requests and sandboxes that name the
+// application, rights first, and returns how many there still were. Their own controllers
+// put it on record and clean up. The application stays until they are done: they look at it
+// to tell why theirs goes, and a new application of the same name must not inherit them.
+func (r *ChoApplicationReconciler) deleteDependents(ctx context.Context, app *choristerv1alpha1.ChoApplication) (left int, err error) {
+	var reader client.Reader = r.Client
+	if r.APIReader != nil {
+		reader = r.APIReader
+	}
+	var errs []error
+	for _, list := range []client.ObjectList{&choristerv1alpha1.ChoDomainMembershipList{},
+		&choristerv1alpha1.ChoPromotionRequestList{}, &choristerv1alpha1.ChoSandboxList{}} {
+		if err := reader.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		errs = append(errs, meta.EachListItem(list, func(item runtime.Object) error {
+			obj := item.(client.Object)
+			if auditSubjectOf(obj).application != app.Name {
+				return nil
+			}
+			left++
+			if obj.GetDeletionTimestamp().IsZero() {
+				errs = append(errs, client.IgnoreNotFound(r.Delete(ctx, obj)))
+			}
+			return nil
+		}))
+	}
+	return left, goerrors.Join(errs...)
+}
+
+// cleanupDomainNamespaces deletes all domain namespaces tracked in status.
 func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
 	log := logf.FromContext(ctx)
 	if err := auditLastEdits(ctx, r.Client, r.AuditLogger, app); err != nil {
@@ -419,7 +466,7 @@ func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, 
 		}
 		log.Info("Cleaned up domain namespace", "namespace", nsName, "domain", domainName)
 	}
-	return auditEnd(ctx, r.Client, r.AuditLogger, app, "ApplicationDeleted", map[string]string{})
+	return nil
 }
 
 // deleteNamespace records and deletes the namespace of a domain if it exists and
@@ -431,7 +478,7 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 		if app.DeletionTimestamp.IsZero() {
 			actor = remover(app, domainName, details)
 		} else {
-			details["reason"] = "application deleted"
+			details["reason"] = reasonOfApplication
 			actor = deleter(app, details)
 		}
 		event := newAuditEvent(app, "DomainNamespaceDeleted", actor, auditResultStarted, details, string(ns.UID))
@@ -574,17 +621,20 @@ func (r *ChoApplicationReconciler) updateEgressHealthStatus(app *choristerv1alph
 	}
 }
 
-func applicationOfPromotion(_ context.Context, object client.Object) []reconcile.Request {
-	pr, ok := object.(*choristerv1alpha1.ChoPromotionRequest)
-	if !ok {
-		return nil
-	}
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: pr.Namespace, Name: pr.Spec.Application}}}
+// applicationNamedBy maps a membership, promotion request or sandbox to its application.
+func applicationNamedBy(_ context.Context, object client.Object) []reconcile.Request {
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: object.GetNamespace(), Name: auditSubjectOf(object).application}}}
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	specChanges := builder.WithPredicates(predicate.GenerationChangedPredicate{})
+	// An application that is being deleted waits until they are gone.
+	onlyGone := builder.WithPredicates(predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		UpdateFunc:  func(event.UpdateEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	})
 	c, err := ctrl.NewControllerManagedBy(mgr).
 		WithOptions(closesOnTime()).
 		For(&choristerv1alpha1.ChoApplication{}).
@@ -599,7 +649,9 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&choristerv1alpha1.ChoNetwork{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoStorage{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		// Which components belong in production changes when one has copied its own.
-		Watches(&choristerv1alpha1.ChoPromotionRequest{}, handler.EnqueueRequestsFromMapFunc(applicationOfPromotion)).
+		Watches(&choristerv1alpha1.ChoPromotionRequest{}, handler.EnqueueRequestsFromMapFunc(applicationNamedBy)).
+		Watches(&choristerv1alpha1.ChoDomainMembership{}, handler.EnqueueRequestsFromMapFunc(applicationNamedBy), onlyGone).
+		Watches(&choristerv1alpha1.ChoSandbox{}, handler.EnqueueRequestsFromMapFunc(applicationNamedBy), onlyGone).
 		Named("choapplication").
 		Build(r)
 	if err != nil {

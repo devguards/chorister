@@ -18,7 +18,9 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -35,11 +37,32 @@ func (r *ChoPromotionRequestReconciler) finalizePromotion(ctx context.Context, p
 	if err := auditPromotionDecisions(ctx, r.Client, r.AuditLogger, pr); err != nil {
 		return err
 	}
+	if pr.Status.Phase == choristerv1alpha1.PromotionApproved || pr.Status.Phase == choristerv1alpha1.PromotionExecuting {
+		if err := r.failWithApplication(ctx, pr); err != nil {
+			return err
+		}
+	}
 	details := contentDetails(pr, map[string]string{"sandbox": pr.Spec.Sandbox, "requestedBy": pr.Spec.RequestedBy, "phase": pr.Status.Phase})
+	actor, err := endedBy(ctx, r.Client, pr, details)
+	if err != nil {
+		return err
+	}
 	if err := writeAudit(ctx, r.Client, r.AuditLogger, pr,
-		newAuditEvent(pr, "PromotionDeleted", deleter(pr, details), auditResultSuccess, details)); err != nil {
+		newAuditEvent(pr, "PromotionDeleted", actor, auditResultSuccess, details)); err != nil {
 		return err
 	}
 	controllerutil.RemoveFinalizer(pr, choristerv1alpha1.PromotionFinalizer)
 	return r.Update(ctx, pr)
+}
+
+// failWithApplication ends a promotion that is being carried out while its application is
+// deleted. Without this, the log would say to the end that it is under way.
+func (r *ChoPromotionRequestReconciler) failWithApplication(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) error {
+	app := &choristerv1alpha1.ChoApplication{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.Application}, app)
+	if err != nil || app.DeletionTimestamp.IsZero() {
+		return client.IgnoreNotFound(err)
+	}
+	return r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ApplicationDeleted",
+		fmt.Sprintf("Application %q was deleted while the promotion was carried out", app.Name))
 }

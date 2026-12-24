@@ -268,9 +268,6 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 	rules, _ := wantedRules(declared, neighbours, owners)
 	keeper := r.keeper(app)
 	keeper.checks = []foreignCheck{
-		{onlyPromoted, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-			return unpromoted(ctx, r.Client, app, namespaces)
-		}},
 		{onlyMemberships, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
 			return keeper.foreignRights(ctx, namespaces, func(m *choristerv1alpha1.ChoDomainMembership, namespace string) string {
 				if m.Namespace == app.Namespace && m.Spec.Application == app.Name && namespace == app.Name+"-"+m.Spec.Domain {
@@ -279,6 +276,13 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 				return ""
 			})
 		}},
+	}
+	// The promotion requests go with the application. Without them, everything in
+	// production would look as if nobody had promoted it.
+	if app.DeletionTimestamp.IsZero() {
+		keeper.checks = append(keeper.checks, foreignCheck{onlyPromoted, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+			return unpromoted(ctx, r.Client, app, namespaces)
+		}})
 	}
 	return keeper.inspect(ctx, rules, namespaces)
 }

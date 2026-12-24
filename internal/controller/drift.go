@@ -563,6 +563,10 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 	for _, key := range slices.Sorted(maps.Keys(rules.Foreign)) {
 		if found[key] == nil {
 			what := foreignOf(key)
+			if what.condition != "" && !slices.ContainsFunc(k.checks, func(c foreignCheck) bool { return c.what == what }) {
+				now[key] = rules.Foreign[key] // Nobody looked.
+				continue
+			}
 			events = append(events, k.newEvent(what.gone, strings.Split(key, "/")[1], map[string]string{what.detail: ruleName(key)}, key))
 		}
 	}

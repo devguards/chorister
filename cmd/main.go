@@ -273,6 +273,7 @@ func main() {
 
 	if err := (&controller.ChoApplicationReconciler{
 		Client:      mgr.GetClient(),
+		APIReader:   mgr.GetAPIReader(),
 		Scheme:      mgr.GetScheme(),
 		AuditLogger: auditLogger,
 	}).SetupWithManager(mgr); err != nil {

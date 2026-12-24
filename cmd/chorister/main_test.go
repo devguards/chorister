@@ -692,6 +692,37 @@ func TestCLI_AdminAppDelete_DryRun(t *testing.T) {
 	}
 }
 
+func TestCLI_AdminAppDelete_ListsWhatGoesWithIt(t *testing.T) {
+	meta := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: "cho-system"} }
+	builder := fake.NewClientBuilder().WithScheme(testScheme()).
+		WithObjects(testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay"}}, "Ready", "essential"))
+	for i, app := range []string{"shop", "other"} {
+		builder.WithObjects(
+			&choristerv1alpha1.ChoSandbox{ObjectMeta: meta(app + "-sb"),
+				Spec: choristerv1alpha1.ChoSandboxSpec{
+					Application: app, Domain: "pay", Name: fmt.Sprintf("sb%d", i), Owner: "dana"}},
+			&choristerv1alpha1.ChoDomainMembership{ObjectMeta: meta(app + "-m"),
+				Spec: choristerv1alpha1.ChoDomainMembershipSpec{
+					Application: app, Domain: "pay", Identity: "erin", Role: "developer"}},
+			&choristerv1alpha1.ChoPromotionRequest{ObjectMeta: meta(app + "-pr"),
+				Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: app, Domain: "pay"}})
+	}
+	out, err := executeCmdWithClient(builder.Build(), "admin", "app", "delete", "shop", "--dry-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `Sandboxes to be deleted: 1
+  - sb0 in domain pay, of dana
+Memberships to be deleted: 1
+  - erin, developer in domain pay
+Promotion requests to be deleted: 1
+  - shop-pr (Pending)
+`
+	if !strings.Contains(out, want) {
+		t.Errorf("got:\n%s\nwant in it:\n%s", out, want)
+	}
+}
+
 func TestCLI_AdminAppDelete_Confirm(t *testing.T) {
 	s := testScheme()
 	app := testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments"}}, "Ready", "essential")

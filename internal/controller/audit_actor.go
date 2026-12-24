@@ -149,6 +149,30 @@ func deleter(obj client.Object, details map[string]string) string {
 	return actor
 }
 
+// endedBy returns who deleted obj, and adds when to the details. What chorister deletes
+// together with an application was deleted by whoever deleted that. The application is
+// there until everything that names it is gone.
+func endedBy(ctx context.Context, c client.Client, obj client.Object, details map[string]string) (string, error) {
+	actor := deleter(obj, details)
+	if _, isApp := obj.(*choristerv1alpha1.ChoApplication); isApp || actor != auditActorController && actor != auditActorUnknown {
+		return actor, nil
+	}
+	app := &choristerv1alpha1.ChoApplication{}
+	key := client.ObjectKey{Namespace: obj.GetNamespace(), Name: auditSubjectOf(obj).application}
+	if err := c.Get(ctx, key, app); err != nil {
+		return actor, client.IgnoreNotFound(err)
+	}
+	if app.DeletionTimestamp.IsZero() || obj.GetDeletionTimestamp().Before(app.DeletionTimestamp) {
+		return actor, nil
+	}
+	details["reason"] = reasonOfApplication
+	delete(details, actorUnknownDetail)
+	return deleter(app, details), nil
+}
+
+// reasonOfApplication is the reason in the events of what goes together with an application.
+const reasonOfApplication = "application deleted"
+
 // auditLastEdits writes what is left to say about edits of an object that is being
 // deleted.
 func auditLastEdits(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object) error {
@@ -172,5 +196,9 @@ func auditEnd(ctx context.Context, c client.Client, logger audit.Logger, obj cli
 	if err := auditLastEdits(ctx, c, logger, obj); err != nil {
 		return err
 	}
-	return writeAudit(ctx, c, logger, obj, newAuditEvent(obj, action, deleter(obj, details), auditResultSuccess, details))
+	actor, err := endedBy(ctx, c, obj, details)
+	if err != nil {
+		return err
+	}
+	return writeAudit(ctx, c, logger, obj, newAuditEvent(obj, action, actor, auditResultSuccess, details))
 }

@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1456,7 +1457,10 @@ func newAdminAppDeleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete <name>",
 		Short: "Delete an application",
-		Long:  `Deletes the ChoApplication and all owned domains. Use --dry-run to preview impact. Requires --confirm to proceed. The controller handles cascade deletion via owner references.`,
+		Long: `Deletes the ChoApplication and all that belongs to it: the namespaces of its
+domains, its sandboxes, memberships and promotion requests. The controller does
+it, rights first, and puts each into the audit log. Use --dry-run to preview
+impact. Requires --confirm to proceed.`,
 		Example: `  chorister admin app delete myproduct --dry-run
   chorister admin app delete myproduct --confirm`,
 		Args: cobra.ExactArgs(1),
@@ -1475,6 +1479,11 @@ func newAdminAppDeleteCmd() *cobra.Command {
 				return err
 			}
 
+			dependents, err := dependentsOf(cmd.Context(), c, app)
+			if err != nil {
+				return err
+			}
+
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
 			confirm, _ := cmd.Flags().GetBool("confirm")
 
@@ -1488,6 +1497,7 @@ func newAdminAppDeleteCmd() *cobra.Command {
 				}
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  - %s (namespace: %s)\n", safeText(d.Name), safeText(ns))
 			}
+			_, _ = fmt.Fprint(cmd.OutOrStdout(), dependents)
 
 			if dryRun {
 				fmt.Fprintln(cmd.OutOrStdout(), "\nDry run: no changes made")
@@ -1501,13 +1511,56 @@ func newAdminAppDeleteCmd() *cobra.Command {
 			if err := c.Delete(cmd.Context(), app); err != nil {
 				return fmt.Errorf("delete ChoApplication %s: %w", app.Name, err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "\nChoApplication %s deleted. Controller will clean up owned resources.\n", app.Name)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+				"\nChoApplication %s is being deleted, with all of the above. It is gone when they are.\n", app.Name)
 			return nil
 		},
 	}
 	cmd.Flags().Bool("confirm", false, "Confirm deletion")
 	cmd.Flags().Bool("dry-run", false, "Show what would be deleted without making changes")
 	return cmd
+}
+
+// dependentsOf lists what the controller deletes together with an application.
+func dependentsOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) (string, error) {
+	sandboxes := &choristerv1alpha1.ChoSandboxList{}
+	members := &choristerv1alpha1.ChoDomainMembershipList{}
+	requests := &choristerv1alpha1.ChoPromotionRequestList{}
+	for _, list := range []client.ObjectList{sandboxes, members, requests} {
+		if err := c.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
+			return "", fmt.Errorf("list what goes with application %s: %w", app.Name, err)
+		}
+	}
+	var out strings.Builder
+	section := func(title string, lines []string) {
+		fmt.Fprintf(&out, "%s to be deleted: %d\n", title, len(lines))
+		for _, line := range lines {
+			fmt.Fprintf(&out, "  - %s\n", safeText(line))
+		}
+	}
+	var lines []string
+	for _, sb := range sandboxes.Items {
+		if sb.Spec.Application == app.Name {
+			lines = append(lines, fmt.Sprintf("%s in domain %s, of %s", sb.Spec.Name, sb.Spec.Domain, sb.Spec.Owner))
+		}
+	}
+	section("Sandboxes", lines)
+	lines = nil
+	for _, m := range members.Items {
+		if m.Spec.Application == app.Name {
+			lines = append(lines, fmt.Sprintf("%s, %s in domain %s", m.Spec.Identity, m.Spec.Role, m.Spec.Domain))
+		}
+	}
+	section("Memberships", lines)
+	lines = nil
+	for _, pr := range requests.Items {
+		if pr.Spec.Application == app.Name {
+			phase := cmp.Or(pr.Status.Phase, choristerv1alpha1.PromotionPending)
+			lines = append(lines, fmt.Sprintf("%s (%s)", pr.Name, phase))
+		}
+	}
+	section("Promotion requests", lines)
+	return out.String(), nil
 }
 
 func newAdminAppSetPolicyCmd() *cobra.Command {

@@ -327,7 +327,10 @@ means:
   that may be the repair (the rest of the monitoring stack waits). An
   application or sandbox that is being deleted declares none: only the traffic inside
   each of its namespaces goes on, and changes by others are undone, until the log has the
-  deletion and the namespaces go. A promotion
+  deletion and the namespaces go. An application takes along the memberships, promotion
+  requests and sandboxes that name it, rights first. Each leaves its event, under the name of
+  whoever deleted the application and with that as the reason; a promotion under way ends as
+  `Failed`. The application is gone when they are. A promotion
   request that is deleted before the controller has seen it leaves none either.
   A ChoDatabase, ChoCompute, ChoQueue, ChoCache or ChoStorage that somebody makes, edits
   or deletes leaves no event; what a promotion copies is in the event of the promotion.

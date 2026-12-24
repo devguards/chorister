@@ -579,6 +579,67 @@ var _ = Describe("Audit events", func() {
 		Expect(events()).To(Equal([]string{"ApplicationEdited by erin", "DomainNamespaceDeleted by frank", "ApplicationDeleted by frank"}))
 	})
 
+	It("takes along what names a deleted application, and tells who deleted that and why each one went", func() {
+		app := newApp("api")
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		meta := func(n string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: n, Namespace: ns} }
+		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: meta(name),
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: name, Domain: "api", Name: "sb", Owner: "alice"}}
+		member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: meta(name),
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: name, Domain: "api", Identity: "alice", Role: "developer"}}
+		others := member.DeepCopy()
+		others.Name, others.Spec.Application = name+"-other", name+"-other"
+		request := func(n string) *choristerv1alpha1.ChoPromotionRequest {
+			return &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: meta(n),
+				Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: name, Domain: "api", Sandbox: "sb", RequestedBy: "alice"}}
+		}
+		waiting, running := request(name+"-waiting"), request(name+"-running")
+		for _, obj := range []client.Object{sandbox, member, others, waiting, running} {
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+		}
+		sr := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		mr := &ChoDomainMembershipReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		pr := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(sr, sandbox)
+		settle(mr, member)
+		settle(pr, waiting)
+		settle(pr, running)
+		running.Status.Phase = choristerv1alpha1.PromotionExecuting
+		Expect(k8sClient.Status().Update(ctx, running)).To(Succeed())
+
+		By("while the log is down: rights go, and so does everything as soon as it is on record")
+		edit(app, "frank", edits.Deletion, func() {})
+		refused(r, app)
+		for _, obj := range []client.Object{sandbox, member, waiting, running} {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+			Expect(obj.GetDeletionTimestamp()).NotTo(BeNil(), "%T %s", obj, obj.GetName())
+		}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(others), others)).To(Succeed())
+		Expect(others.DeletionTimestamp).To(BeNil(), "it names another application")
+
+		By("the application is the last one to go")
+		log.Events = nil
+		settle(r, app)
+		Expect(events()).To(Equal([]string{"DomainNamespaceDeleted by frank"}))
+		settle(mr, member)
+		settle(pr, waiting)
+		settle(pr, running)
+		settle(sr, sandbox)
+		for _, e := range log.GetEvents() {
+			if e.Action == "PromotionFailed" {
+				Expect(e.Details).To(HaveKeyWithValue("reason", "ApplicationDeleted"))
+			} else {
+				Expect(e.Details).To(HaveKeyWithValue("reason", "application deleted"), e.Action)
+			}
+		}
+		Expect(events()).To(Equal([]string{"MembershipRemoved by frank", "PromotionDeleted by frank",
+			"PromotionFailed" + byController, "PromotionDeleted by frank", "SandboxDestroyed by frank"}))
+		settle(r, app)
+		Expect(events()).To(Equal([]string{"ApplicationDeleted by frank"}))
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app))).To(BeTrue())
+	})
+
 	It("takes no note of an earlier deletion that failed for the one that happened", func() {
 		now := metav1.Now()
 		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &now, Annotations: map[string]string{}}}

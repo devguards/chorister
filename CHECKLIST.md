@@ -50,8 +50,6 @@ Nothing left here.
 
 - [ ] **Nobody publishes an image of chorister, or the program.** Whoever wants to try it has to build both.
       Needs a workflow for releases. Then `chorister setup` can run the image of its own version without `--image`.
-- [ ] **Deleting an application leaves its sandboxes, memberships and requests (seen).** The sandbox goes on running
-      without an application, and `admin app delete` says that everything is cleaned up.
 - [ ] **The real-cluster tests don't run in CI.** Neither the e2e nor the scenario suite can pass as set up.
       All workflows are manual for now; turn on push and pull request triggers again before the first user.
       On an existing cluster with Cilium (`run.sh --context`) 03, 04, 05, 09, 12, 14, 15, 16 and 17 pass. What's in the way of the rest:
