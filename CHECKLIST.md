@@ -41,6 +41,8 @@ Nothing left here. Scenarios 04 and 09 in `test/scenarios/` try every path on a 
 - [ ] **Internet ingress is open to every pod in the cluster (seen).** It should accept the gateway only.
 - [ ] **JWT is written down, not enforced.** The issuer and audience end up in annotations nothing reads, while
       the status says Ready. Say so in the status, and don't publish a route that claims auth it doesn't have.
+- [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
+      chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
 - [ ] **DNS egress goes to any address on port 53**, which is an open tunnel out. Allow cluster DNS only.
 - [ ] **The egress allowlist ignores the approved port**, always opening 443, and lacks the DNS rule Cilium
       needs to match names.

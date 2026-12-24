@@ -40,7 +40,8 @@ means:
   open or missing. A link with `auth` stays closed; rate limits and circuit
   breakers are not enforced.
 - **Restricted domains** → other domains and applications reach the declared
-  services with HTTP only (any method and path); Cilium's proxy refuses the rest.
+  services with HTTP only (any method and path); Cilium's proxy refuses the rest,
+  except after a service accepts a WebSocket (see "Known gaps").
   gRPC through the proxy is untested. Internet ingress on the same port is refused.
 - **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicyNamespaced,
   cert-manager Certificates. Traffic between domains is not encrypted by chorister:
@@ -242,6 +243,23 @@ Status fields only claim what the controller verified:
     build was broken and the lint gate could not run. They are style-level,
     not correctness issues — burn down in a dedicated pass so the lint CI
     job can be made blocking again.
+15. **What the network isolation doesn't cover** (all seen on a real cluster):
+    - **Pods on the network of their node.** Cilium always lets a node reach the
+      pods on it, so a `hostNetwork` pod reaches every port of every domain with
+      pods on that node. chorister forbids such pods in its own namespaces only.
+      Forbid them in all others too, for instance with Pod Security `baseline`.
+    - **WebSockets into a restricted domain.** Once the service accepts one, both
+      sides can send any bytes over it. HTTP/1.0 clients are refused with 426;
+      nginx needs `proxy_http_version 1.1` to call such a domain.
+    - **Closing can take 10 to 30 seconds** instead of about one, if a label of the
+      namespace changes at the same moment, because Cilium first works out the
+      identity of its pods again. Leaving labels that no policy uses out of the
+      identity avoids that. chorister neither sets nor checks this. With this value
+      for `labels` in the ConfigMap `cilium-config` (Cilium 1.18; restart the agents
+      after the change) a changed chorister label no longer delayed it.
+      Any other label still did:
+      `!io\.cilium\.k8s\.namespace\.labels\.(chorister\.dev|pod-security\.kubernetes\.io)/`.
+      Other people's policies that select namespaces by these labels stop matching.
 
 ## Open product decisions (not engineering tasks)
 
