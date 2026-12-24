@@ -696,6 +696,12 @@ spec:
                             description: request is the name of the promotion request
                               that last copied it.
                             type: string
+                          seenAt:
+                            description: |-
+                              seenAt is when chorister saw it in production right after that promotion, so it can't
+                              have gone before.
+                            format: date-time
+                            type: string
                           uid:
                             description: |-
                               uid is the UID of the component. One with the same name and another UID isn't the same,
@@ -776,6 +782,11 @@ spec:
                       description: |-
                         request is the promotion request that had last copied the component when this was
                         written, or when the volume was found missing. A later one settles that.
+                      type: string
+                    seenAt:
+                      description: seenAt is when chorister first saw it there, so
+                        it can't have gone before.
+                      format: date-time
                       type: string
                     uid:
                       description: uid is that of the volume claim or the SGCluster.

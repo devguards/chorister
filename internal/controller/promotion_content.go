@@ -643,8 +643,8 @@ func readProduction(ctx context.Context, c client.Client, namespace string) (inU
 // recordPromoted notes in the application what a promotion has copied. What an earlier one put
 // there and this one left alone stays on record: another promotion can have completed after
 // the approvers of this one saw what it removes. So does what somebody else took away, until
-// chorister has reported it.
-func recordPromoted(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.ChoPromotionRequest, copied []choristerv1alpha1.PromotedResource, inUse, archived promotionContent) error {
+// chorister has reported it. seen is when production was read.
+func recordPromoted(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.ChoPromotionRequest, copied []choristerv1alpha1.PromotedResource, inUse, archived promotionContent, seen metav1.Time) error {
 	domain, cluster := pr.Spec.Domain, pr.Status.TargetCluster
 	old := app.Status.Promoted[domain]
 	if old.Cluster != cluster {
@@ -656,7 +656,10 @@ func recordPromoted(ctx context.Context, c client.Client, app *choristerv1alpha1
 	for _, r := range copied {
 		component := choristerv1alpha1.PromotedComponent{PromotedResource: r, Request: pr.Name}
 		if obj := inUse.get(r.Kind, r.Name); obj != nil {
-			component.UID = string(obj.GetUID())
+			component.UID, component.SeenAt = string(obj.GetUID()), &seen
+		}
+		if i := slices.IndexFunc(old.Resources, component.Same); i >= 0 && old.Resources[i].Request == pr.Name {
+			component.SeenAt = old.Resources[i].SeenAt // The same promotion again.
 		}
 		last.Resources = append(last.Resources, component)
 		known[r.Kind+"/"+r.Name] = true
@@ -686,7 +689,7 @@ func recordPromoted(ctx context.Context, c client.Client, app *choristerv1alpha1
 		if name := r.object.GetName(); !known[r.kind+"/"+name] && pr.Status.Content.WillArchive(r.kind, name) != nil {
 			last.Resources = append(last.Resources, choristerv1alpha1.PromotedComponent{
 				PromotedResource: choristerv1alpha1.PromotedResource{Kind: r.kind, Name: name},
-				UID:              string(r.object.GetUID()), DeletableAfter: *lifecycleOf(r.object).deletableAfter})
+				UID:              string(r.object.GetUID()), SeenAt: &seen, DeletableAfter: *lifecycleOf(r.object).deletableAfter})
 		}
 	}
 	if equality.Semantic.DeepEqual(old.Resources, last.Resources) && (len(copied) == 0 || old.Request == last.Request) {

@@ -414,6 +414,11 @@ type PromotedComponent struct {
 	// +optional
 	Request string `json:"request,omitempty"`
 
+	// seenAt is when chorister saw it in production right after that promotion, so it can't
+	// have gone before.
+	// +optional
+	SeenAt *metav1.Time `json:"seenAt,omitempty"`
+
 	// deletableAfter is there if it is archived, and says until when chorister keeps it.
 	// +optional
 	DeletableAfter *metav1.Time `json:"deletableAfter,omitempty"`
@@ -433,6 +438,10 @@ type PromotedVolume struct {
 	Volume string `json:"volume,omitempty"`
 	// +optional
 	VolumeUID string `json:"volumeUID,omitempty"`
+
+	// seenAt is when chorister first saw it there, so it can't have gone before.
+	// +optional
+	SeenAt *metav1.Time `json:"seenAt,omitempty"`
 
 	// request is the promotion request that had last copied the component when this was
 	// written, or when the volume was found missing. A later one settles that.

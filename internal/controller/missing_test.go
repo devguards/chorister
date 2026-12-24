@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -38,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 )
 
 var _ = Describe("What promotions put into production", func() {
@@ -208,6 +210,53 @@ var _ = Describe("What promotions put into production", func() {
 			"PromotedComponentMissing ChoQueue " + production + "/jobs: was deleted, and another one has its name",
 			"PromotedComponentSettled ChoQueue " + production + "/jobs: promotion " + again + " put a new one there",
 			"PromotedComponentMissing ChoQueue " + production + "/mail: is gone"}))
+	})
+
+	// After a restart, only the status says when chorister last looked, and that can be an hour old.
+	It("can't have gone before the promotion that put it there", func() {
+		afterRestart := func() {
+			GinkgoHelper()
+			app.Status.CompleteAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+			apps = &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		}
+		goneAfter := func() time.Time {
+			GinkgoHelper()
+			events := slices.DeleteFunc(log.GetEvents(), func(e audit.Event) bool { return e.Action == actionSettled })
+			Expect(events).To(HaveLen(1))
+			log.Events = nil
+			at, err := time.Parse(time.RFC3339, events[0].Details["goneAfter"])
+			Expect(err).NotTo(HaveOccurred())
+			return at
+		}
+		began := time.Now().Truncate(time.Second)
+		promote()
+		reconcileApp()
+		log.Events = nil
+
+		By("a component")
+		afterRestart()
+		Expect(k8sClient.Delete(ctx, inProduction("mail"))).To(Succeed())
+		reconcileApp()
+		Expect(goneAfter()).To(And(BeTemporally(">=", began), BeTemporally("<=", time.Now())))
+
+		By("a volume that came after it")
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		bound("data-jobs-0", corev1.ClaimBound)
+		Expect(app.Status.Volumes).To(HaveLen(1))
+		letGo(claimOf("data-jobs-0"))
+		time.Sleep(time.Second) // The API keeps whole seconds.
+		later := time.Now().Truncate(time.Second)
+		promote() // This keeps the component and says nothing about its volume.
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		for _, component := range app.Status.Promoted["api"].Resources {
+			Expect(component.SeenAt.Time).To(BeTemporally(">=", later))
+		}
+		log.Events = nil
+		afterRestart()
+		reconcileApp()
+		Expect(goneAfter()).To(And(BeTemporally(">=", began), BeTemporally("<", later)))
 	})
 
 	It("is reported when the volume with its data goes, although the component stays", func() {

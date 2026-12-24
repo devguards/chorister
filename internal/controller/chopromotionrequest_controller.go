@@ -296,11 +296,12 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 
 		// First, so that no request is Copied without it. If this fails, copying starts over.
+		seen := metav1.Now()
 		inUse, archived, err := readProduction(ctx, production, prodNs)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := recordPromoted(ctx, r.Client, app, pr, pr.Status.Content.Resources, inUse, archived); err != nil {
+		if err := recordPromoted(ctx, r.Client, app, pr, pr.Status.Content.Resources, inUse, archived, seen); err != nil {
 			return ctrl.Result{}, err
 		}
 

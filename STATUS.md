@@ -171,7 +171,7 @@ means:
   The condition `AsPromoted` of the application compares production with what promotions left there, in both directions.
   It names components that somebody made or changed while the rules were off (audit log: `UnpromotedComponentFound`), which go on
   running, and those that are gone although no promotion took them away (`PromotedComponentMissing`, later
-  `PromotedComponentSettled`). An event about a missing one has the promotion that brought it and says between which times it went, but not who
+  `PromotedComponentSettled`). An event about a missing one has the promotion that brought it and says between which times it went (never before the promotion that brought it), but not who
   took it: only the audit log of the Kubernetes API server says that. One that was deleted and made again counts as missing,
   because its UID differs and its data is gone. An archived component counts until its time is over; after that its deletion
   is `ArchivedComponentDeleted`. If somebody else deletes the namespace of a domain, that is `DomainNamespaceGone`,

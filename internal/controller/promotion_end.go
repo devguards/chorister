@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -111,6 +112,7 @@ func (r *ChoPromotionRequestReconciler) leaveHalfway(ctx context.Context, pr *ch
 	if err != nil {
 		return fmt.Sprintf("What was copied can't be said: %v", err), nil
 	}
+	seen := metav1.Now()
 	production, archived, err := readProduction(ctx, target, pr.Spec.Application+"-"+pr.Spec.Domain)
 	if err != nil {
 		return fmt.Sprintf("What was copied can't be said: %v", err), nil
@@ -158,7 +160,7 @@ func (r *ChoPromotionRequestReconciler) leaveHalfway(ctx context.Context, pr *ch
 			state = append(state, part.what+strings.Join(part.names, ", "))
 		}
 	}
-	return strings.Join(state, ". "), r.recordHalfway(ctx, pr, copied, production, archived)
+	return strings.Join(state, ". "), r.recordHalfway(ctx, pr, copied, production, archived, seen)
 }
 
 // copiedInto returns the client for the cluster that a promotion copies into. That stays the
@@ -174,10 +176,10 @@ func (r *ChoPromotionRequestReconciler) copiedInto(ctx context.Context, pr *chor
 }
 
 // recordHalfway puts what was copied on record, and takes off what was removed.
-func (r *ChoPromotionRequestReconciler) recordHalfway(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, copied []choristerv1alpha1.PromotedResource, inUse, archived promotionContent) error {
+func (r *ChoPromotionRequestReconciler) recordHalfway(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, copied []choristerv1alpha1.PromotedResource, inUse, archived promotionContent, seen metav1.Time) error {
 	app := &choristerv1alpha1.ChoApplication{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.Application}, app); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	return recordPromoted(ctx, r.Client, app, pr, copied, inUse, archived)
+	return recordPromoted(ctx, r.Client, app, pr, copied, inUse, archived, seen)
 }

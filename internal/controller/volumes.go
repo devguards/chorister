@@ -23,9 +23,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -70,6 +72,7 @@ var volumeChanges = builder.WithPredicates(predicate.Funcs{
 // content was read. What a promotion works on right now is left for later.
 func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication, domain string, before, after []choristerv1alpha1.PromotedComponent, content promotionContent) error {
 	namespace := app.Name + "-" + domain
+	seen := metav1.NewTime(time.Now().Add(-cacheLag))
 	list := &corev1.PersistentVolumeClaimList{}
 	if err := c.List(ctx, list, client.InNamespace(namespace)); err != nil {
 		return fmt.Errorf("list volume claims: %w", err)
@@ -130,7 +133,10 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 			if was.UID == "" || reported && component.Request != was.Request {
 				// Seen for the first time, or a promotion has put the component there again since.
 				if now != nil {
-					now.Component, now.Request = owner, component.Request
+					now.Component, now.Request, now.SeenAt = owner, component.Request, &seen
+					if made := claims[key].GetCreationTimestamp(); seen.Before(&made) {
+						now.SeenAt = &made
+					}
 					l.volumes[key] = *now
 					continue
 				}

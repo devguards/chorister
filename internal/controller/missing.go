@@ -313,7 +313,16 @@ func (r *ChoApplicationReconciler) lossEvent(app *choristerv1alpha1.ChoApplicati
 	return newLossEvent(app, action, key, one, r.lastComplete(app))
 }
 
+// newLossEvent takes the time when everything was still there. What was put there later was
+// seen then.
 func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one *loss, after *metav1.Time) audit.Event {
+	seen := one.component.SeenAt
+	if one.volume != nil {
+		seen = one.volume.SeenAt // The component can have stayed without it.
+	}
+	if after == nil || after.Before(seen) {
+		after = seen
+	}
 	details := goneDetails(after, one.deleted, one.replaced)
 	details["component"] = ruleName(key)
 	details["state"] = one.state
