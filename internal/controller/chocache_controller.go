@@ -22,8 +22,10 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -31,9 +33,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -116,6 +120,22 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
+	var where *disk
+	if cachePersists(cache) {
+		chosen, err := chooseDisk(ctx, r.Client, cache, cache.Spec.Persistence.StorageClass, false, claimOfStatefulSet(cache.Name))
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if chosen.refused {
+			cache.Status.Ready = false
+			setCondition(&cache.Status.Conditions, chosen.condition)
+			setCondition(&cache.Status.Conditions, chosen.ready())
+			return ctrl.Result{RequeueAfter: diskCheckInterval}, r.Status().Update(ctx, cache)
+		}
+		where = &chosen
+		cache.Spec.Persistence.StorageClass = chosen.class // In memory only, for the volume.
+	}
+
 	// Reconcile the Dragonfly workload (Deployment or StatefulSet)
 	if cacheNeedsStatefulSet(cache) {
 		if err := r.reconcileStatefulSet(ctx, cache); err != nil {
@@ -155,6 +175,11 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	cond, res := workloadCondition(cache, problem)
 	cache.Status.Ready = problem == ""
 	setCondition(&cache.Status.Conditions, cond)
+	if where != nil {
+		setCondition(&cache.Status.Conditions, where.condition)
+	} else {
+		meta.RemoveStatusCondition(&cache.Status.Conditions, conditionDiskEncrypted)
+	}
 
 	if err := r.Status().Update(ctx, cache); err != nil {
 		return ctrl.Result{}, err
@@ -339,7 +364,12 @@ func cacheReplicas(cache *choristerv1alpha1.ChoCache) int32 {
 
 // cacheNeedsStatefulSet returns true when persistence or HA requires a StatefulSet.
 func cacheNeedsStatefulSet(cache *choristerv1alpha1.ChoCache) bool {
-	return cache.Spec.HA || (cache.Spec.Persistence != nil && cache.Spec.Persistence.Enabled)
+	return cache.Spec.HA || cachePersists(cache)
+}
+
+// cachePersists tells whether the cache keeps its data on a volume.
+func cachePersists(cache *choristerv1alpha1.ChoCache) bool {
+	return cache.Spec.Persistence != nil && cache.Spec.Persistence.Enabled
 }
 
 // cachePersistenceVolumes returns emptyDir-based volumes/mounts when persistence
@@ -508,6 +538,9 @@ func (r *ChoCacheReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
+		Watches(&storagev1.StorageClass{}, enqueueAll(r.Client, &choristerv1alpha1.ChoCacheList{})).
+		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoCacheList{}),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("chocache").
 		Complete(r)
 }

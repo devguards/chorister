@@ -94,6 +94,7 @@ They should be kept < 10 MB and statically linked.
 | [12](#12-incident-response-isolate-and-recover) | Incident Response: Isolate & Recover | ✅ | **Yes** | Platform admin |
 | [14](#14-the-ways-in-and-out-of-the-cluster) | The Ways In and Out of the Cluster | ✅ | **Yes** | Developer + Platform admin |
 | [15](#15-who-reaches-the-audit-log) | Who Reaches the Audit Log | ✅ | **Yes** | Auditor |
+| [16](#16-sensitive-data-only-on-encrypted-disks) | Sensitive Data Only on Encrypted Disks | ✅ | No | Platform admin |
 
 ---
 
@@ -546,6 +547,24 @@ test/scenarios/15-audit-log-access/run.sh --context kind-NAME [--image busybox:1
 - [x] **15-neighbour** — A pod in the monitoring namespace reaches the other parts, not Loki
 - [x] **15-allowed** — Grafana, the controller and `admin audit verify` through `kubectl port-forward` still get in
 - [x] **15-repaired** — A policy that somebody changed is closed again
+
+---
+
+### Scenario 16: Sensitive Data Only on Encrypted Disks
+
+**Location:** `test/scenarios/16-encrypted-disks/`
+
+```bash
+# Needs the controller running in the cluster and a default StorageClass that makes volumes
+test/scenarios/16-encrypted-disks/run.sh --context kind-NAME
+```
+
+- [x] **16-refused** — In a confidential domain and a sandbox of it, nothing is made for a database, cache, queue or storage
+- [x] **16-warned** — An ordinary domain gets them, with a warning
+- [x] **16-declared** — Once a StorageClass is declared encrypted, volumes are made from it. A spec that names another class stays refused
+- [x] **16-existing** — A domain that becomes confidential with data on a plain disk says so, and what runs goes on
+
+Not covered: whether a disk really is encrypted, and databases that run, because there is no StackGres.
 
 ---
 

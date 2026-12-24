@@ -22,6 +22,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -29,9 +30,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -98,8 +101,21 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// ---- Normal Active reconciliation ----
 
 	// Reconcile PVC for block/file variants
+	var where *disk
 	if storage.Spec.Variant == "block" || storage.Spec.Variant == "file" {
-		if err := r.reconcilePVC(ctx, storage); err != nil {
+		chosen, err := chooseDisk(ctx, r.Client, storage, storage.Spec.StorageClass, false,
+			func(claim *corev1.PersistentVolumeClaim) bool { return claim.Name == storage.Name })
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if chosen.refused {
+			storage.Status.Ready = false
+			setCondition(&storage.Status.Conditions, chosen.condition)
+			setCondition(&storage.Status.Conditions, chosen.ready())
+			return ctrl.Result{RequeueAfter: diskCheckInterval}, r.Status().Update(ctx, storage)
+		}
+		where = &chosen
+		if err := r.reconcilePVC(ctx, storage, chosen.class); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -133,6 +149,9 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		Message:            fmt.Sprintf("ChoStorage %s reconciled (variant=%s)", storage.Name, storage.Spec.Variant),
 		ObservedGeneration: storage.Generation,
 	})
+	if where != nil {
+		setCondition(&storage.Status.Conditions, where.condition)
+	}
 
 	if err := r.Status().Update(ctx, storage); err != nil {
 		return ctrl.Result{}, err
@@ -142,7 +161,7 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{}, nil
 }
 
-func (r *ChoStorageReconciler) reconcilePVC(ctx context.Context, storage *choristerv1alpha1.ChoStorage) error {
+func (r *ChoStorageReconciler) reconcilePVC(ctx context.Context, storage *choristerv1alpha1.ChoStorage, storageClass string) error {
 	pvcName := storage.Name
 	accessMode := corev1.ReadWriteOnce
 	switch storage.Spec.AccessMode {
@@ -174,8 +193,8 @@ func (r *ChoStorageReconciler) reconcilePVC(ctx context.Context, storage *choris
 		if storage.Spec.Size != nil {
 			pvc.Spec.Resources.Requests[corev1.ResourceStorage] = *storage.Spec.Size
 		}
-		if storage.Spec.StorageClass != "" {
-			pvc.Spec.StorageClassName = &storage.Spec.StorageClass
+		if storageClass != "" {
+			pvc.Spec.StorageClassName = &storageClass
 		}
 		if err := controllerutil.SetControllerReference(storage, pvc, r.Scheme); err != nil {
 			return err
@@ -326,6 +345,9 @@ func (r *ChoStorageReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoStorage{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
+		Watches(&storagev1.StorageClass{}, enqueueAll(r.Client, &choristerv1alpha1.ChoStorageList{})).
+		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoStorageList{}),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("chostorage").
 		Complete(r)
 }

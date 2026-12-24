@@ -24,6 +24,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -33,9 +34,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -146,8 +149,19 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return r.reconcileStreamingQueue(ctx, queue)
 	}
 
+	where, err := chooseDisk(ctx, r.Client, queue, "", false, claimOfStatefulSet(queue.Name))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if where.refused {
+		queue.Status.Ready = false
+		setCondition(&queue.Status.Conditions, where.condition)
+		setCondition(&queue.Status.Conditions, where.ready())
+		return ctrl.Result{RequeueAfter: diskCheckInterval}, r.Status().Update(ctx, queue)
+	}
+
 	// Reconcile the NATS StatefulSet
-	if err := r.reconcileStatefulSet(ctx, queue); err != nil {
+	if err := r.reconcileStatefulSet(ctx, queue, where.class); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -183,6 +197,7 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	setCondition(&queue.Status.Conditions, cond)
+	setCondition(&queue.Status.Conditions, where.condition)
 
 	if err := r.Status().Update(ctx, queue); err != nil {
 		return ctrl.Result{}, err
@@ -282,7 +297,7 @@ func (r *ChoQueueReconciler) handleQueueArchived(ctx context.Context, queue *cho
 	return ctrl.Result{RequeueAfter: time.Hour}, nil
 }
 
-func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *choristerv1alpha1.ChoQueue) error {
+func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *choristerv1alpha1.ChoQueue, storageClass string) error {
 	labels := queueLabels(queue)
 	resources := queueResources(queue)
 	replicas := int32(1)
@@ -385,6 +400,9 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *ch
 				},
 			},
 		},
+	}
+	if storageClass != "" {
+		desired.Spec.VolumeClaimTemplates[0].Spec.StorageClassName = &storageClass
 	}
 	restrictPod(&desired.Spec.Template.Spec, ptr.To(natsUser))
 	if err := controllerutil.SetControllerReference(queue, desired, r.Scheme); err != nil {
@@ -600,6 +618,9 @@ func (r *ChoQueueReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.ConfigMap{}).
+		Watches(&storagev1.StorageClass{}, enqueueAll(r.Client, &choristerv1alpha1.ChoQueueList{})).
+		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoQueueList{}),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("choqueue").
 		Complete(r)
 }

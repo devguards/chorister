@@ -149,7 +149,7 @@ chorister is strongest at IG1 (82%) because IG1 focuses on asset inventory, acce
 |---|---|
 | 1 (Asset inventory) | All infra = K8s CRDs with `chorister.dev/*` labels. OPA blocks unauthorized resources. |
 | 2 (Software inventory) | Container images declared in DSL. OPA image allowlist. Controller tracks versions in CRD status. |
-| 3 (Data protection) | NetworkPolicy + RBAC = access control. TLS mandatory for external. Encryption at rest always on. `consumes/supplies` = machine-readable data flow docs. |
+| 3 (Data protection) | NetworkPolicy + RBAC = access control. TLS mandatory for external. Volumes of confidential and restricted domains only from a StorageClass that is known to encrypt, others with a warning. `consumes/supplies` = machine-readable data flow docs. |
 | 4 (Secure config) | All config in DSL → compiled with guardrails. OPA admission. kube-bench validation. |
 | 5 (Account mgmt) | ChoDomainMembership = authoritative account inventory. OIDC (no passwords). 4-tier RBAC. OIDC group sync. |
 | 6 (Access control) | `chorister admin member add/remove`. OIDC MFA via IdP. 4 roles with K8s RBAC enforcement. |
@@ -273,7 +273,7 @@ Where frameworks overlap, chorister satisfies multiple requirements with a singl
 | No automated access deprovisioning | CIS 5.3, SOC 2 CC6.3/CC6.5, ISO A.9.2.5 | High | ✅ Done | OIDC group sync → ChoDomainMembership lifecycle. TTL/expiry field. `chorister admin member audit`. |
 | No runtime threat detection | CIS 10.7, 13.2, SOC 2 CC6.8, ISO A.12.2.1 | Medium | ✅ Done | Tetragon (same eBPF stack as Cilium). Off at IG1, network anomaly at IG2, full syscall at IG3. `restricted` domains auto-enable. |
 | Vuln scanning is promotion-only | CIS 7.1–7.4 | Medium | ✅ Done | The controller scans what runs in production every day. ChoVulnerabilityReport CRDs. Grafana alerting on new CVEs. Image age warnings at IG3. |
-| No encryption at rest by default | CIS 3.11, ISO A.10.1.1, SOC 2 C1.1 | Medium | ✅ Done | Always on. Controller selects encrypted StorageClass. `chorister setup` validates. No opt-out. |
+| No encryption at rest by default | CIS 3.11, ISO A.10.1.1, SOC 2 C1.1 | Medium | 🟡 Partial | Confidential and restricted domains get no volume until its StorageClass is known to encrypt; others get a warning. No opt-out. Backups, object storage and the disks of the nodes aren't checked. |
 | No incident response workflow | CIS 17, SOC 2 CC7.3–5, ISO A.16 | Medium | 🟡 Partial | Service health baseline: detect degradation → flag status → freeze promotions → `isolate/unisolate` → rollback. Full incident lifecycle (breach forensics, customer comms, on-call) remains PagerDuty/Opsgenie. |
 | No data classification in DSL | CIS 3.7, ISO A.8.2.1 | Low | ✅ Done | `sensitivity` field at domain level: public/internal/confidential/restricted. Controller enforces escalating protections. |
 | No service provider monitoring | CIS 15.6 | Low | ✅ Done | Egress allowlist enriched with `criticality`/`expectedLatency`/`alertOnErrorRate`. Hubble metrics → Grafana alerting. `status.egressHealth`. |

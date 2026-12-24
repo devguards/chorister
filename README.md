@@ -149,7 +149,7 @@ compliance = "standard"   // essential | standard | regulated
 | `standard` | Production SaaS, customer-facing | CIS Controls IG2, CIS K8s Level 1, SOC 2 (Security + Availability) |
 | `regulated` | Banking, healthcare, government, sensitive data | CIS Controls IG3, CIS K8s Level 2, SOC 2 (Security + Availability + Confidentiality), ISO 27001 |
 
-Each profile builds on the previous one. `essential` activates OPA constraints, deny-all NetworkPolicy, audit log retention, and encrypted storage. `standard` adds image scanning gates, access review automation, HA requirements, and SOC 2 evidence fields. `regulated` adds full Tetragon runtime detection, seccomp/AppArmor enforcement, and ISO 27001-aligned governance controls. You don't need to know what "IG2" means — see [SECURITY_COMPLIANCE.md](SECURITY_COMPLIANCE.md) for the full mapping.
+Each profile builds on the previous one. `essential` activates OPA constraints, deny-all NetworkPolicy, and audit log retention. `standard` adds image scanning gates, access review automation, HA requirements, and SOC 2 evidence fields. `regulated` adds full Tetragon runtime detection, seccomp/AppArmor enforcement, and ISO 27001-aligned governance controls. You don't need to know what "IG2" means — see [SECURITY_COMPLIANCE.md](SECURITY_COMPLIANCE.md) for the full mapping.
 
 ### 4. The controller bootstraps everything
 
@@ -335,6 +335,34 @@ Every five minutes the controller asks each node what it runs. An application wi
 This is a check, not a lock: traffic goes on when encryption is off. Control CC-5 in `chorister admin compliance report` asks the nodes again, and fails when one doesn't encrypt.
 
 What Cilium leaves in clear: traffic between pods on the same node, to and from a node itself and pods on its network, and what enters or leaves the cluster. If that isn't enough for your data, use TLS in the services as well.
+
+### At rest
+
+chorister can't see whether a disk is encrypted, so it goes by what its StorageClass says. Either the class asks its driver for it, as with AWS EBS:
+
+```yaml
+parameters:
+  encrypted: "true"
+```
+
+or you declare it. Google Cloud and Azure encrypt every managed disk and their classes don't mention it. Do this only if it's true, because chorister and the compliance report take your word for it:
+
+```bash
+kubectl annotate storageclass <name> storageclass.kubernetes.io/is-encrypted=true
+```
+
+If both are there, the parameter counts. Making encrypted volumes and keeping their keys is up to the platform.
+
+| Domain | A database, queue, cache with persistence, or block and file storage |
+|---|---|
+| `confidential`, `restricted`, and sandboxes of them | Isn't created until its class is known to encrypt. `Ready` is `False` with the reason `DiskNotEncrypted` |
+| Others | Is created. The condition `DiskEncrypted` is `False` or `Unknown` when the class doesn't encrypt or doesn't say |
+
+A cache or storage uses the `storageClass` in its spec. Without one, a sensitive domain gets the default class if that encrypts, else another one that does. Databases do the same in every domain.
+
+A volume can't change its class. When a domain becomes sensitive while its data is on a plain disk, chorister says so, leaves what runs alone, and applies no further changes to it until the data has moved.
+
+Not checked: object storage, backups, the volume of the audit log, and the disks of the nodes, where containers keep temporary files.
 
 ## Documentation
 

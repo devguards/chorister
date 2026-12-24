@@ -72,7 +72,9 @@ spec:
                       (e.g. "1Gi").
                     type: string
                   storageClass:
-                    description: storageClass is the StorageClass to use for the PVC.
+                    description: |-
+                      storageClass is the StorageClass to use for the PVC. Confidential and restricted
+                      domains need one that is known to encrypt.
                     type: string
                 required:
                 - enabled

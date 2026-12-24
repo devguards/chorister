@@ -62,7 +62,8 @@ type CachePersistenceSpec struct {
 	// +optional
 	Size string `json:"size,omitempty"`
 
-	// storageClass is the StorageClass to use for the PVC.
+	// storageClass is the StorageClass to use for the PVC. Confidential and restricted
+	// domains need one that is known to encrypt.
 	// +optional
 	StorageClass string `json:"storageClass,omitempty"`
 }

@@ -25,6 +25,10 @@ import (
 // Encryption says what a StorageClass tells us about encryption at rest.
 type Encryption string
 
+// EncryptedAnnotation, on a StorageClass, is how an administrator declares that its
+// provider always encrypts, or never does.
+const EncryptedAnnotation = "storageclass.kubernetes.io/is-encrypted"
+
 const (
 	// EncryptionOn means the StorageClass asks for encrypted volumes, or an
 	// administrator declared it encrypted.
@@ -42,7 +46,7 @@ const (
 func StorageClassEncryption(sc *storagev1.StorageClass) Encryption {
 	declared, ok := sc.Parameters["encrypted"]
 	if !ok {
-		declared, ok = sc.Annotations["storageclass.kubernetes.io/is-encrypted"]
+		declared, ok = sc.Annotations[EncryptedAnnotation]
 	}
 	if !ok {
 		return EncryptionUnknown

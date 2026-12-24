@@ -214,7 +214,8 @@ type DomainSpec struct {
 	// sensitivity is the data sensitivity level. Other domains can only speak HTTP to
 	// a restricted domain, with any method and path. chorister doesn't
 	// encrypt: with a confidential or restricted domain the application is Ready only
-	// while Cilium encrypts between all nodes.
+	// while Cilium encrypts between all nodes, and gets volumes only from a StorageClass
+	// that is known to encrypt.
 	// +kubebuilder:validation:Enum=public;internal;confidential;restricted
 	// +kubebuilder:default=internal
 	// +optional

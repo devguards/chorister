@@ -270,6 +270,11 @@ Status fields only claim what the controller verified:
 - A StorageClass counts as encrypted only when `encrypted: "true"` or the
   `is-encrypted` annotation says so; a node-stage secret or
   `encrypted: "false"` no longer does.
+- **Sensitive data only on such a class**: in a confidential or restricted domain, and
+  in a sandbox of one, a database, queue, persistent cache or block and file storage isn't
+  created without it (`Ready` False, `DiskNotEncrypted`). Other domains get a warning
+  in the condition `DiskEncrypted`. Data that is on a plain disk already stays there and
+  is reported. Object storage, backups and the volume of the audit log aren't checked.
 
 ## Known gaps (deliberate, tracked)
 

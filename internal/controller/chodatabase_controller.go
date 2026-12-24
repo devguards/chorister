@@ -34,9 +34,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -125,8 +127,18 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		instances = 2
 	}
 
-	// Select encrypted StorageClass for database volumes
-	storageClassName := r.findEncryptedStorageClass(ctx)
+	where, err := chooseDisk(ctx, r.Client, db, "", true, func(claim *corev1.PersistentVolumeClaim) bool {
+		return claim.Labels["stackgres.io/cluster-name"] == db.Spec.Domain+"-"+db.Name
+	})
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	setCondition(&db.Status.Conditions, where.condition)
+	if where.refused {
+		db.Status.Ready = false
+		setCondition(&db.Status.Conditions, where.ready())
+		return ctrl.Result{RequeueAfter: diskCheckInterval}, r.Status().Update(ctx, db)
+	}
 
 	// Ensure StackGres SGInstanceProfile
 	profileName := fmt.Sprintf("%s-%s", db.Spec.Domain, db.Name)
@@ -137,7 +149,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	// Ensure StackGres SGCluster
 	sgClusterName := fmt.Sprintf("%s-%s", db.Spec.Domain, db.Name)
-	clusterErr := r.ensureSGCluster(ctx, db, sgClusterName, profileName, instances, storageClassName)
+	clusterErr := r.ensureSGCluster(ctx, db, sgClusterName, profileName, instances, where.class)
 	if clusterErr != nil {
 		log.Error(clusterErr, "Failed to ensure SGCluster", "name", sgClusterName)
 		// Non-fatal: continue even if StackGres CRDs are not installed
@@ -174,6 +186,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		result.RequeueAfter = time.Minute // StackGres can be installed later.
 	}
 	setCondition(&db.Status.Conditions, ready)
+	setCondition(&db.Status.Conditions, where.condition) // Read again above.
 
 	if err := r.Status().Update(ctx, db); err != nil {
 		return ctrl.Result{}, err
@@ -525,33 +538,14 @@ func generatePassword(length int) (string, error) {
 	return string(result), nil
 }
 
-// findEncryptedStorageClass lists StorageClasses and returns the name of the first
-// encrypted one found. Returns empty string if none is found or listing fails.
-func (r *ChoDatabaseReconciler) findEncryptedStorageClass(ctx context.Context) string {
-	log := logf.FromContext(ctx)
-
-	scList := &storagev1.StorageClassList{}
-	if err := r.List(ctx, scList); err != nil {
-		log.Info("Could not list StorageClasses for encryption selection", "error", err)
-		return ""
-	}
-
-	for _, sc := range scList.Items {
-		if isEncryptedStorageClass(sc) {
-			log.Info("Selected encrypted StorageClass for database volumes", "storageClass", sc.Name)
-			return sc.Name
-		}
-	}
-
-	log.Info("No encrypted StorageClass found; using cluster default")
-	return ""
-}
-
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoDatabase{}).
 		Owns(&corev1.Secret{}).
+		Watches(&storagev1.StorageClass{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{})).
+		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{}),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("chodatabase").
 		Complete(r)
 }

@@ -744,7 +744,7 @@ func (r *ChoClusterReconciler) validateStorageClass(ctx context.Context, cluster
 		Type:    "EncryptedStorageAvailable",
 		Status:  metav1.ConditionFalse,
 		Reason:  "NotFound",
-		Message: "No encrypted StorageClass found. Recommended for production use.",
+		Message: "No StorageClass is known to encrypt its volumes. Confidential and restricted domains get no databases, caches, queues or storage until one is",
 	})
 }
 
@@ -1012,6 +1012,8 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 				return o.GetLabels()[clusterLabelManagedBy] == "chocluster"
 			}))).
+		// For the condition EncryptedStorageAvailable.
+		Watches(&storagev1.StorageClass{}, handler.EnqueueRequestsFromMapFunc(r.allClusters)).
 		Named("chocluster").
 		Complete(r)
 }

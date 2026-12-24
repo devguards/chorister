@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -700,11 +701,10 @@ var _ = Describe("ChoDatabase Controller", func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 
-			// Verify the controller discovered the encrypted StorageClass.
-			// In envtest there are no StackGres CRDs, so the SGCluster creation
-			// fails silently. We verify by calling findEncryptedStorageClass directly.
-			found := reconciler.findEncryptedStorageClass(ctx)
-			Expect(found).To(Equal("enc-gp3-db-test"))
+			// There is no StackGres here to look at the SGCluster.
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: db.Name, Namespace: db.Namespace}, db)).To(Succeed())
+			Expect(meta.FindStatusCondition(db.Status.Conditions, conditionDiskEncrypted)).
+				To(HaveField("Message", ContainSubstring("enc-gp3-db-test")))
 		})
 	})
 

@@ -42,7 +42,8 @@ type ChoStorageSpec struct {
 	// +optional
 	AccessMode string `json:"accessMode,omitempty"`
 
-	// storageClass overrides the default StorageClass.
+	// storageClass overrides the default StorageClass. Confidential and restricted
+	// domains need one that is known to encrypt.
 	// +optional
 	StorageClass string `json:"storageClass,omitempty"`
 

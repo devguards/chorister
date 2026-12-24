@@ -225,11 +225,11 @@ Domain-level, not per-resource. The domain IS the sensitivity boundary.
 
 | Level | Controller enforces |
 |---|---|
-| `public` / `internal` (default) | Standard protections: NetworkPolicy, RBAC, audit, encryption at rest. |
-| `confidential` | + a cert-manager certificate for the services to use. |
+| `public` / `internal` (default) | Standard protections: NetworkPolicy, RBAC, audit. |
+| `confidential` | + a cert-manager certificate for the services to use, volumes only from a StorageClass that is known to encrypt. |
 | `restricted` | + Level 2 access policy required, ChoDomainMembership expiry enforced, access review reminders. |
 
-> **Encryption at rest is always on.** Every database gets encrypted volumes and encrypted backups regardless of sensitivity. Sensitivity levels control *additional* protections.
+> **Encryption at rest is required for sensitive data, not provided.** Disks and keys are the platform's. A confidential or restricted domain, and a sandbox of one, gets no database, queue, persistent cache or storage until the StorageClass is known to encrypt. Other domains get it with a warning in the condition `DiskEncrypted`. Backups and object storage aren't checked.
 
 > **Encryption between nodes is checked, not set.** It is a setting of Cilium for the whole cluster (WireGuard or IPsec), so it stays the platform's. An application with a confidential or restricted domain is `Ready` only while every node encrypts. The condition `TrafficEncrypted` says what the nodes run, and what to change. Traffic isn't stopped when encryption is off.
 
@@ -497,7 +497,7 @@ Day 1 provider: `k8s`. Runs inside the controller. Adding a resource type = impl
 
 **Database HA:** single `ha = true` flag. `false` → 1 instance. `true` → 2+ with Patroni auto-failover. Never expose replication topology.
 
-**Encryption at rest:** always on. Controller selects encrypted StorageClass. `chorister setup` validates one exists. No option to disable.
+**Encryption at rest:** the controller selects an encrypted StorageClass if there is one. Without one, confidential and restricted domains get no database and others get a warning. No option to disable.
 
 ---
 

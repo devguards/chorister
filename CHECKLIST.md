@@ -27,10 +27,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       can switch them off, and nothing in chorister says so then.
 - [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
       chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
-- [ ] **Sensitive data can land on an unencrypted disk.** A database picks an encrypted StorageClass if there is one
-      and silently uses the default otherwise. Caches and storage take what the spec says. Refuse this for
-      confidential and restricted domains, warn for the others. Disks and keys stay the platform's job; document how
-      an admin marks a class whose provider always encrypts.
 
 ## 4. Evidence that is easy to hand over
 
