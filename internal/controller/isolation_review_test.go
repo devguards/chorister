@@ -304,6 +304,39 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(k8sClient.Update(ctx, sandbox)).To(Succeed())
 	})
 
+	It("says which supplied services other domains can't reach", func() {
+		supplies := func(services ...string) *choristerv1alpha1.SupplySpec {
+			return &choristerv1alpha1.SupplySpec{Services: services, Port: 6379}
+		}
+		app := newApp("sup", nil,
+			domainSpec{Name: "open", Supplies: supplies("api", "main", "hot")},
+			domainSpec{Name: "vault", Sensitivity: "restricted", Supplies: supplies("api", "tokens", "events")})
+		Expect(reconcileApp(app)).To(Succeed())
+		Expect(condition(app, "Valid").Status).To(Equal(metav1.ConditionTrue))
+
+		cacheIn := func(domain, name string) client.Object {
+			return &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "sup-" + domain},
+				Spec: choristerv1alpha1.ChoCacheSpec{Application: "sup", Domain: domain, Size: "small"}}
+		}
+		for _, object := range []client.Object{
+			&choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "sup-open"},
+				Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "sup", Domain: "open", Engine: "postgres", Size: "small"}},
+			cacheIn("open", "hot"), cacheIn("vault", "tokens"), cacheIn("vault", "not-supplied"),
+			&choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "events", Namespace: "sup-vault"},
+				Spec: choristerv1alpha1.ChoQueueSpec{Application: "sup", Domain: "vault", Type: "nats", Size: "small"}},
+		} {
+			Expect(k8sClient.Create(ctx, object)).To(Succeed())
+		}
+		Expect(reconcileApp(app)).To(Succeed())
+		valid := condition(app, "Valid")
+		Expect(valid.Status).To(Equal(metav1.ConditionFalse))
+		Expect(strings.Split(valid.Message, "; ")).To(ConsistOf(
+			ContainSubstring(`domain "open" supplies "main", which is a ChoDatabase`),
+			ContainSubstring(`domain "vault" supplies "tokens", which is a ChoCache`),
+			ContainSubstring(`domain "vault" supplies "events", which is a ChoQueue`),
+		))
+	})
+
 	It("finishes the other policies when one can't be written", func() {
 		app := newApp("part", nil,
 			domainSpec{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},
@@ -428,5 +461,14 @@ var _ = Describe("Isolation in unusual states", func() {
 		bank.Spec.Domains[0].Sensitivity = "restricted"
 		Expect(k8sClient.Update(ctx, bank)).To(Succeed())
 		Eventually(policyNames, soon, often).WithArguments("wbank-pricing").ShouldNot(ContainElement("public-ingress"))
+
+		By("noticing a database that is supplied")
+		settle()
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "wbank-pricing"},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "wbank", Domain: "pricing", Engine: "postgres", Size: "small"}})).To(Succeed())
+		Eventually(func() string {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(bank), bank)).To(Succeed())
+			return condition(bank, "Valid").Message
+		}, soon, often).Should(ContainSubstring("which is a ChoDatabase"))
 	})
 })

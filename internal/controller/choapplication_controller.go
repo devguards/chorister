@@ -38,7 +38,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
@@ -66,6 +65,7 @@ type ChoApplicationReconciler struct {
 // +kubebuilder:rbac:groups=chorister.dev,resources=choapplications/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups=chorister.dev,resources=chodatabases;chocaches;choqueues,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=resourcequotas,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=limitranges,verbs=get;list;watch;create;update;patch;delete
@@ -162,6 +162,12 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+
+	unreachable, err := r.unreachableSupplies(ctx, app)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	validationErrors = append(validationErrors, unreachable...)
 
 	// Reconcile namespaces and their resources
 	var scans scanSummary
@@ -703,15 +709,16 @@ func (r *ChoApplicationReconciler) updateEgressHealthStatus(app *choristerv1alph
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	specChanges := builder.WithPredicates(predicate.GenerationChangedPredicate{})
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoApplication{}).
-		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.linkedApplications),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.linkedApplications), specChanges).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace)).
 		// A new image has to be scanned, and there may have been nothing to scan before.
-		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, compute client.Object) []reconcile.Request {
-			return r.applicationsOfNamespace(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: compute.GetNamespace()}})
-		}), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
+		Watches(&choristerv1alpha1.ChoDatabase{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
+		Watches(&choristerv1alpha1.ChoCache{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
+		Watches(&choristerv1alpha1.ChoQueue{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Named("choapplication").
 		Complete(r)
 }

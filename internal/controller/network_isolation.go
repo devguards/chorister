@@ -338,6 +338,46 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 	return goerrors.Join(errs...)
 }
 
+// unreachableSupplies names the supplied services that other domains can't reach
+// although both sides declare them, because of what kind of thing they are.
+func (r *ChoApplicationReconciler) unreachableSupplies(ctx context.Context, app *choristerv1alpha1.ChoApplication) ([]string, error) {
+	const notHTTP = "other domains can speak only HTTP to a restricted domain, and it doesn't speak that"
+	var problems []string
+	for _, domain := range app.Spec.Domains {
+		if domain.Supplies == nil {
+			continue
+		}
+		restricted := domain.Sensitivity == "restricted"
+		for _, kind := range []struct {
+			name, reason string
+			list         client.ObjectList
+			affected     bool
+		}{
+			// StackGres needs the "app" label of its pods for itself, so no policy finds them by name.
+			{"ChoDatabase", "chorister can't open a database to other domains yet. Supply a service in front of it", &choristerv1alpha1.ChoDatabaseList{}, true},
+			{"ChoCache", notHTTP, &choristerv1alpha1.ChoCacheList{}, restricted},
+			{"ChoQueue", notHTTP, &choristerv1alpha1.ChoQueueList{}, restricted},
+		} {
+			if !kind.affected {
+				continue
+			}
+			if err := r.List(ctx, kind.list, client.InNamespace(app.Name+"-"+domain.Name)); err != nil {
+				return nil, err
+			}
+			err := meta.EachListItem(kind.list, func(item runtime.Object) error {
+				if name := item.(client.Object).GetName(); slices.Contains(domain.Supplies.Services, name) {
+					problems = append(problems, fmt.Sprintf("domain %q supplies %q, which is a %s that stays closed: %s", domain.Name, name, kind.name, kind.reason))
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return problems, nil
+}
+
 // neighbours returns the other applications in the namespace of an application, by
 // name. Links are looked up here only: otherwise anybody who may create an
 // application called "bank" in some other namespace could speak for bank.
@@ -383,8 +423,12 @@ func (r *ChoApplicationReconciler) linkedApplications(ctx context.Context, objec
 
 // applicationsOfNamespace maps a namespace to every application with a domain that
 // has this name, and to those at the other end of their links. Both write policies
-// that depend on who owns it.
-func (r *ChoApplicationReconciler) applicationsOfNamespace(ctx context.Context, ns client.Object) []reconcile.Request {
+// that depend on who owns it. For an object in a namespace it does the same.
+func (r *ChoApplicationReconciler) applicationsOfNamespace(ctx context.Context, object client.Object) []reconcile.Request {
+	namespace := object.GetNamespace()
+	if namespace == "" {
+		namespace = object.GetName()
+	}
 	list := &choristerv1alpha1.ChoApplicationList{}
 	if err := r.List(ctx, list); err != nil {
 		logf.FromContext(ctx).Error(err, "Failed to list applications for a namespace")
@@ -393,7 +437,7 @@ func (r *ChoApplicationReconciler) applicationsOfNamespace(ctx context.Context, 
 	var requests []reconcile.Request
 	for i := range list.Items {
 		app := &list.Items[i]
-		if slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return app.Name+"-"+d.Name == ns.GetName() }) {
+		if slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return app.Name+"-"+d.Name == namespace }) {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
 			requests = append(requests, r.linkedApplications(ctx, app)...)
 		}

@@ -85,6 +85,8 @@ Nothing left here. Scenarios 04 and 09 in `test/scenarios/` try every path on a 
       Grafana always, lose everything at a restart.
 - [ ] **Every pod can read and write the audit log.** Loki has no login and no network policy. `admin audit verify`
       notices added events, but nothing stops them or hides the log. Let only the controller and Grafana in.
+- [ ] **A domain can't offer its database to another one.** The pods of a database don't carry the name that the
+      policies look for, so a supplied database stays closed. The app's status says so; make it work.
 - [ ] **People removed from an OIDC group keep access.** The group check is never configured.
 - [ ] **Multi-cluster falls back to the local cluster silently** when the remote one isn't registered.
 

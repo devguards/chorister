@@ -26,7 +26,9 @@ means:
   NetworkPolicy, free traffic inside a domain, allow-policies compiled from the
   `consumes`/`supplies` dependency graph (with cycle detection). They open the
   declared port on the pods of the declared services only; a `consumes` the
-  supplier doesn't match stays closed and sets `Valid` to False. Removing a
+  supplier doesn't match stays closed and sets `Valid` to False. So does supplying a
+  database, or a cache or queue of a restricted domain: other domains can't reach
+  those. Removing a
   declaration removes its policies, certificate and namespace. `Ready` is False
   when a reconcile fails or the spec has problems.
   Connections that are open when their path closes are cut as well, in both directions and

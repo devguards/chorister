@@ -306,8 +306,9 @@ func IsRestricted(app *choristerv1alpha1.ChoApplication, domain string) bool {
 	})
 }
 
-// podsOf selects the pods of the named services. Every workload chorister creates
-// carries its own name in the "app" label.
+// podsOf selects the pods of the named services. The pods that chorister creates carry
+// the name of their ChoCompute, ChoCache or ChoQueue in the "app" label. The pods of a
+// ChoDatabase don't: StackGres creates them and needs that label for itself.
 func podsOf(services []string) *metav1.LabelSelector {
 	return &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
 		{Key: "app", Operator: metav1.LabelSelectorOpIn, Values: services},
