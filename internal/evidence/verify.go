@@ -108,14 +108,14 @@ func (r *Result) checkOrigin(files map[string][]byte, trust Trust) {
 		if want := strings.ToLower(strings.TrimSpace(trust.Digest)); want == r.Digest || "sha256:"+want == r.Digest {
 			r.Shown = append(r.Shown, "This is the bundle with the digest you gave.")
 		} else {
-			r.problem("the digest is not the one you gave: this is another bundle, or somebody changed it")
+			r.problem("the digest is not the one you gave: this is another bundle, or it was changed")
 		}
 	}
 	switch {
 	case trust.Key != nil && signature == nil:
 		r.problem("the bundle is not signed")
 	case trust.Key != nil && !ed25519.Verify(trust.Key, files[ManifestFile], signature):
-		r.problem("the signature doesn't fit: somebody else signed this bundle, or somebody changed it")
+		r.problem("the signature doesn't fit: it was signed with another key, or the bundle was changed")
 	case trust.Key != nil:
 		r.Shown = append(r.Shown, "Whoever has the private key to your public key signed this bundle.")
 	case signature != nil:
@@ -138,15 +138,15 @@ func (r *Result) checkFiles(files map[string][]byte, m *Manifest) {
 		case listed[f.Name]:
 			r.problem("%s lists %s twice", ManifestFile, f.Name)
 		case !found:
-			r.problem("%s is not there, but the manifest lists it: somebody removed it", f.Name)
+			r.problem("%s is not there, but the manifest lists it: it was removed", f.Name)
 		case checksum(data) != f.SHA256:
-			r.problem("%s is not the file the manifest lists: somebody changed or replaced it", f.Name)
+			r.problem("%s is not the file the manifest lists: it was changed or replaced", f.Name)
 		}
 		listed[f.Name] = true
 	}
 	for _, name := range sortedNames(files) {
 		if !listed[name] {
-			r.problem("%s is not in the manifest: somebody added it", name)
+			r.problem("%s is not in the manifest: it was added", name)
 		}
 	}
 	known := map[string]bool{ManifestFile: true, signatureFile: true, SummaryFile: true}
@@ -182,9 +182,9 @@ func (r *Result) checkContent(files map[string][]byte, m *Manifest, c *content) 
 		return
 	}
 	if !bytes.Equal(again.Files[SummaryFile], files[SummaryFile]) {
-		r.problem("%s doesn't say what the other files say: somebody changed one or the other", SummaryFile)
+		r.problem("%s doesn't say what the other files say: one or the other was changed", SummaryFile)
 	} else if !bytes.Equal(again.Files[ManifestFile], files[ManifestFile]) {
-		r.problem("%s is not written the way chorister does: somebody changed it", ManifestFile)
+		r.problem("%s is not written the way chorister does: it was changed", ManifestFile)
 	}
 	about := map[string]string{}
 	if c.declared != nil {

@@ -235,7 +235,8 @@ means:
     `chorister-seal-key` in chorister's namespace; the controller makes it. What somebody writes into
     the status while the webhooks are off has no seal: the controller takes it out, says so in the
     condition `DecisionsAdmitted=False` and records `PromotionApprovalRefused` or
-    `PromotionRejectionRefused` with the name that was used, which part 1 of the evidence shows. The person named can then still decide.
+    `PromotionRejectionRefused` with the name that was used, which part 1 of the evidence shows. That isn't proof that somebody
+    forged it: what was sealed with a lost key looks the same, so the event says when the key was made. The person named can then still decide.
     A request marked as rejected like that ends as failed. If the Secret is lost, open requests need
     their approvals again. Without webhooks (`ENABLE_WEBHOOKS=false`) no approval counts.
   - A membership that is being removed or isn't valid no longer allows
@@ -358,7 +359,8 @@ means:
   requests and sandboxes that name it, rights first. Each leaves its event, under the name of
   whoever deleted the application and with that as the reason; a promotion under way ends as
   `Failed`. The application is gone when they are. A promotion
-  request that is deleted before the controller has seen it leaves none either.
+  request or a membership that is deleted before the controller has seen it leaves none either.
+  Such a membership never gave any access.
   A ChoDatabase, ChoCompute, ChoQueue, ChoCache or ChoStorage that somebody makes, edits
   or deletes leaves no event; what a promotion copies is in the event of the promotion.
   In production only promotions change a ChoNetwork, so its events also name the promotion and

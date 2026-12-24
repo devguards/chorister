@@ -31,10 +31,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync/atomic"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -51,17 +53,26 @@ const (
 // a key nothing is sealed and no seal is good.
 var key atomic.Pointer[[]byte]
 
+// made is when the key was made, if that is known.
+var made atomic.Pointer[time.Time]
+
+// newFor is how long a key counts as new. Only a start of chorister makes a key, and at every
+// start it looks at everything that has a seal, so what a lost key sealed shows at once.
+const newFor = time.Hour
+
 // Load takes the key from the Secret in namespace, and makes one if there is none. c must
 // not read from a cache, because this comes before the manager starts.
 func Load(ctx context.Context, c client.Client, namespace string) error {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: SecretName}}
 	err := c.Get(ctx, client.ObjectKeyFromObject(secret), secret)
 	if errors.IsNotFound(err) {
-		made := make([]byte, keyLength)
-		if _, err := rand.Read(made); err != nil {
+		random := make([]byte, keyLength)
+		if _, err := rand.Read(random); err != nil {
 			return err
 		}
-		secret.Data = map[string][]byte{secretKey: made}
+		secret.Data = map[string][]byte{secretKey: random}
+		// Another key needs another Secret, so the age is that of the key.
+		secret.Immutable = ptr.To(true)
 		if err = c.Create(ctx, secret); errors.IsAlreadyExists(err) { // another controller was faster
 			err = c.Get(ctx, client.ObjectKeyFromObject(secret), secret)
 		}
@@ -73,6 +84,7 @@ func Load(ctx context.Context, c client.Client, namespace string) error {
 		return fmt.Errorf("secret %s/%s has no key of %d bytes in %q; delete it and chorister makes a new one", namespace, SecretName, keyLength, secretKey)
 	}
 	Use(secret.Data[secretKey])
+	made.Store(&secret.CreationTimestamp.Time)
 	return nil
 }
 
@@ -95,4 +107,19 @@ func Seal(parts ...string) string {
 func Good(seal string, parts ...string) bool {
 	want := Seal(parts...)
 	return want != "" && hmac.Equal([]byte(seal), []byte(want))
+}
+
+// NoSeal says what it means that no seal fits. It isn't proof that somebody did something:
+// what chorister sealed with a key that is lost looks the same.
+func NoSeal(now time.Time) string {
+	const seal = "chorister puts a seal on what it checked or wrote itself, and none fits here, so this did not come from chorister"
+	since := made.Load()
+	switch {
+	case since == nil || since.IsZero():
+		return seal + ". If the key for the seals was lost, it looks the same"
+	case now.Sub(*since) < newFor:
+		return fmt.Sprintf("%s, or the key for the seals was lost. The key was new then, made at %s, and what chorister sealed before that looks the same", seal, since.UTC().Format("2006-01-02 15:04:05 UTC"))
+	default:
+		return fmt.Sprintf("%s. A lost key for the seals would look the same, but chorister has had this one since %s", seal, since.UTC().Format("2006-01-02 15:04:05 UTC"))
+	}
 }

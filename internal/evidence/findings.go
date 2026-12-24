@@ -42,7 +42,7 @@ type rank int
 
 const (
 	logBroken    rank = iota // Nothing else can be relied on then.
-	notApproved              // Somebody may have forged an approval.
+	notApproved              // Something says it is an approval and may be none.
 	pathOpen                 // Data can get out.
 	rulesOff                 // Everybody can go around chorister.
 	otherRights              // Somebody has rights that nobody gave.
@@ -552,7 +552,7 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 	return all
 }
 
-// findForeign finds what somebody did past chorister. It returns the policies that are
+// findForeign finds what did not come from chorister. It returns the policies that are
 // still there: findPaths knows what they open together with the others.
 func (s *summary) findForeign(f *findings) (strays []stray) {
 	events := s.history()
@@ -577,7 +577,7 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 					}
 				}
 				opened := opens(name, e.detail("found"))
-				found := e.finding(pathOpen, "Somebody added a network policy past chorister", strings.TrimSuffix(name+" "+opened, " "))
+				found := e.finding(pathOpen, "A network policy that is not from chorister", strings.TrimSuffix(name+" "+opened, " "))
 				if e.ended() {
 					f.add(found)
 				} else {
@@ -591,31 +591,31 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 		}
 	}
 	s.findChanges(f, events)
-	findForged(f, events)
+	findRefused(f, events)
 	return strays
 }
 
-// findForged adds what somebody wrote in the name of others, past the webhooks. chorister
-// counted none of it, but who did it could write where only chorister may.
-func findForged(f *findings, events []audit.Record) {
+// findRefused adds what chorister didn't recognise as its own. It counted none of that. The
+// event has the reason, also whether the key for the seals was new.
+func findRefused(f *findings, events []audit.Record) {
 	for i := range events {
 		e := &events[i]
 		found := finding{rank: notApproved, from: e.Timestamp, until: e.Timestamp, events: []uint64{e.Seq}}
 		_, name, _ := strings.Cut(e.Resource, "/")
 		switch e.Action {
 		case "PromotionApprovalRefused":
-			found.title = "Somebody forged an approval"
-			found.detail = fmt.Sprintf("in the name of %s in request %s. chorister did not count it", e.Details["named"], name)
+			found.title = "An approval that chorister did not count"
+			found.detail = fmt.Sprintf("in the name of %s in request %s. The reason: %s", e.Details["named"], name, e.Details["reason"])
 		case "PromotionRejectionRefused":
-			found.title = "Somebody forged a rejection"
-			found.detail = fmt.Sprintf("in the name of %s in request %s. chorister ended the request as failed", e.Details["named"], name)
+			found.title = "A rejection that chorister did not count"
+			found.detail = fmt.Sprintf("in the name of %s in request %s, which ended as failed. The reason: %s", e.Details["named"], name, e.Details["reason"])
 		case "AuditEventsRefused":
-			found.title = "Somebody forged events for the audit log"
-			found.detail = fmt.Sprintf("in %s: %s. chorister did not write them", e.Resource, e.Details["claimed"])
+			found.title = "Events that chorister did not take into the audit log"
+			found.detail = fmt.Sprintf("in %s, %s. The reason: %s", e.Resource, e.Details["claimed"], e.Details["reason"])
 		case "CiliumSettingsRefused":
 			found.rank = pathOpen // Without policies in force everything is open.
-			found.title = "Somebody forged what chorister knows about the settings of Cilium"
-			found.detail = fmt.Sprintf("in %s: %s. chorister did not go by it", e.Resource, e.Details["claimed"])
+			found.title = "A note about the settings of Cilium that chorister did not go by"
+			found.detail = fmt.Sprintf("in %s, %s. The reason: %s", e.Resource, e.Details["claimed"], e.Details["reason"])
 		default:
 			continue
 		}
@@ -643,7 +643,7 @@ func (s *summary) findUnsure(f *findings) {
 	}
 	for _, c := range conditions {
 		if c.Status == metav1.ConditionUnknown && slices.Contains([]string{"RightsFromMemberships", "OnlyPromoted", "NetworkIsolated"}, c.Type) {
-			f.doubt("Whether somebody went past chorister", c.Message)
+			f.doubt("Whether there is something that did not come from chorister", c.Message)
 		}
 	}
 	const title = "Whether chorister still looks after the application"
@@ -756,7 +756,7 @@ func (s *summary) findChanges(f *findings, events []audit.Record) {
 			flush()
 		}
 		if last == nil {
-			last = &finding{rank: pathOpen, title: "Somebody changed the network rules of chorister", from: e.Timestamp}
+			last = &finding{rank: pathOpen, title: "The network rules of chorister were changed", from: e.Timestamp}
 		}
 		last.until = e.Timestamp
 		last.events = append(last.events, e.Seq)
@@ -1040,7 +1040,7 @@ func (s *summary) unrecorded() []remark {
 	var gaps []remark
 	if head.Began.After(s.c.log.From) {
 		gaps = append(gaps, remark{"There is no audit log before " + at(head.Began), fmt.Sprintf("the period begins at %s, but chorister began the log then. "+
-			"Either it was new in this cluster, or somebody removed the old log", at(s.c.log.From))})
+			"Either it was new in this cluster, or the old log was removed", at(s.c.log.From))})
 	}
 	if n := head.StdoutOnly; n > 0 {
 		first := slices.IndexFunc(s.c.log.Records(), func(r audit.Record) bool { return r.Seq > 0 && r.Seq <= n+1 })

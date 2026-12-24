@@ -25,15 +25,15 @@ Wrong now, the worst first:
 
 Wrong for a while in the period, and over:
 
-- From 2026-12-24 13:52:52 to 13:53:04: **Somebody added a network policy past chorister**: NetworkPolicy store-auth/tryout lets in namespace outside, any port (see events 23 and 27)
-- From 2026-12-24 13:52:55 to 13:52:58: **Somebody changed the network rules of chorister**: NetworkPolicy store-auth/default-deny and NetworkPolicy store-payments/default-deny in the domains auth and payments. chorister put this right at once (see events 24 and 25)
+- From 2026-12-24 13:52:52 to 13:53:04: **A network policy that is not from chorister**: NetworkPolicy store-auth/tryout lets in namespace outside, any port (see events 23 and 27)
+- From 2026-12-24 13:52:55 to 13:52:58: **The network rules of chorister were changed**: NetworkPolicy store-auth/default-deny and NetworkPolicy store-payments/default-deny in the domains auth and payments. chorister put this right at once (see events 24 and 25)
 - From 2026-12-24 13:52:46 to 13:53:09: **The rules that let only chorister change the network, access and production were not all in force**: chorister-network-policies and chorister-rights (see events 21 and 28)
 
 Not checked, so it may be right or wrong:
 
 - **Check without a result: NetworkPolicy default-deny on all domain namespaces**: store-auth (policy emergency allows some ingress that chorister didn't declare) (see part 6, network-default-deny)
 - **Check without a result: CIS Kubernetes Benchmark (kube-bench)**: Read ChoCluster status.cisBenchmark: "kube-bench scheduled weekly, results not collected"; no benchmark result was collected (see part 6, kube-bench-result)
-- **There is no audit log before 2026-12-24 13:50:53**: the period begins at 2026-09-25 13:53:22, but chorister began the log then. Either it was new in this cluster, or somebody removed the old log (see part 7)
+- **There is no audit log before 2026-12-24 13:50:53**: the period begins at 2026-09-25 13:53:22, but chorister began the log then. Either it was new in this cluster, or the old log was removed (see part 7)
 
 Declared, but closed. This gives nobody more access than declared, but something may not work:
 

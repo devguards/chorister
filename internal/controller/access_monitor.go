@@ -34,6 +34,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 const (
@@ -138,7 +139,7 @@ func (m *AccessMonitor) check(ctx context.Context) {
 }
 
 // refuseMemory saves what chorister itself knows about the agents of Cilium in place of what
-// somebody else wrote there, with an event: it could have hidden that no policy is enforced.
+// is there without a good seal, with an event: it could have hidden that no policy is enforced.
 func (m *AccessMonitor) refuseMemory(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, forged *choristerv1alpha1.CiliumStatus) error {
 	if cluster.Status.Audited == nil {
 		return nil // The first event is that the cluster was created. Nobody goes by the forged one until then.
@@ -152,7 +153,7 @@ func (m *AccessMonitor) refuseMemory(ctx context.Context, cluster *choristerv1al
 	return saveChange(ctx, m, cluster, *cluster.Status.Audited.DeepCopy(), newAuditEvent(cluster, "CiliumSettingsRefused", auditActorUnknown, auditResultFailure, map[string]string{
 		"claimed":          claimed,
 		"found":            string(found),
-		"reason":           "status.cilium of the ChoCluster did not have the seal of chorister, so somebody else may have written it",
+		"reason":           vouch.NoSeal(time.Now()),
 		actorUnknownDetail: actorNotSeenReason,
 	}, claimed))
 }

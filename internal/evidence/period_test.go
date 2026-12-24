@@ -91,7 +91,7 @@ func TestFindingsOverThePeriod(t *testing.T) {
 		return event(action, "difference", string(verdict), "cause", cause, "paths", "a -> b, everything")
 	}
 	kinds := []kind{
-		{name: "policy", title: "Somebody added a network policy past chorister**: " + policy,
+		{name: "policy", title: "A network policy that is not from chorister**: " + policy,
 			found: event("ForeignNetworkPolicyFound", "policy", policy), gone: event("ForeignNetworkPolicyGone", "policy", policy),
 			holds: func(c *content) {
 				foreign("NetworkPolicy/shop-web/emergency")(c)

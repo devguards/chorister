@@ -245,7 +245,7 @@ func pendingParts(obj client.Object, line string) []string {
 	return []string{"pending event", auditSubjectOf(obj).kind, string(obj.GetUID()), line}
 }
 
-// refusePending takes out the waiting events that chorister didn't write, and adds one that
+// refusePending takes out the waiting events without a good seal, and adds one that
 // says so. Whoever switches the webhooks off can write there what others are said to have
 // done, and the log would have it as an event like any other.
 func refusePending(obj client.Object) error {
@@ -271,7 +271,7 @@ func refusePending(obj client.Object) error {
 	claims := strings.Join(refused, "; ")
 	return addPending(obj, newAuditEvent(obj, "AuditEventsRefused", auditActorUnknown, auditResultFailure, map[string]string{
 		"claimed":          claims,
-		"reason":           "these events waited in the status of the object without the seal of chorister, so somebody else may have written them there",
+		"reason":           vouch.NoSeal(time.Now()),
 		actorUnknownDetail: actorNotSeenReason,
 	}, claims))
 }

@@ -32,12 +32,13 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 const (
 	factRejected = "rejected"
-	// conditionDecisionsAdmitted is there, and False, once somebody wrote a decision into a
-	// request past the webhooks.
+	// conditionDecisionsAdmitted is there, and False, once a decision was in a request
+	// that the webhooks had not admitted.
 	conditionDecisionsAdmitted = "DecisionsAdmitted"
 	reasonNotAdmitted          = "NotAdmitted"
 	// conditionApprovalsStand is there, and False, once an approval ended because the approver
@@ -46,9 +47,8 @@ const (
 	reasonApproverLostRole  = "ApproverLostRole"
 	// factEnded marks an approval that ended, with the time it was given at. Its seal stays
 	// good, so without this somebody could put it back.
-	factEnded   = "ended="
-	notAdmitted = "chorister's webhook did not admit it for this request and its content, so somebody wrote it past the webhook"
-	putBack     = "it had ended before, so somebody put it back past the webhook"
+	factEnded = "ended="
+	putBack   = "it had ended before, and chorister does not bring back one that ended"
 )
 
 // refuseUnsealed takes out of the status of pr what looks like a decision of a person but was
@@ -60,6 +60,7 @@ func refuseUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, known []string) [
 	over := isTerminalPromotion(pr) || isCopied(pr)
 	var events []audit.Event
 	var refused []string
+	notAdmitted := vouch.NoSeal(time.Now())
 	refuse := func(action, what, who, role string, at metav1.Time, reason string) {
 		when := at.UTC().Format(time.RFC3339)
 		events = append(events, newAuditEvent(pr, action, auditActorUnknown, auditResultFailure, contentDetails(pr, map[string]string{

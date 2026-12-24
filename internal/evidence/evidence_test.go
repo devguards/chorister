@@ -352,20 +352,20 @@ func TestFindingsFromEvents(t *testing.T) {
 		"many paths with one cause": {rows: []access.Row{from("a"), from("b"), from("any other namespace (all pods)"), from("the internet through the gateway")}, holds: []string{
 			"**Open, but nobody declared it**: the internet through the gateway, any other namespace (all pods) and 2 others can reach shop-web (all pods), any port. Because of " + policy + " (see part 2)"}},
 		"a policy that opens nothing now": {events: []audit.Event{event("ForeignNetworkPolicyFound", "policy", policy, "found", "{\"spec\":... (cut off)")}, holds: []string{
-			"**Somebody added a network policy past chorister**: " + policy + ". Part 2 shows no undeclared path because of it. Since 2026-01-01 01:00:00 (see event 1)"}},
+			"**A network policy that is not from chorister**: " + policy + ". Part 2 shows no undeclared path because of it. Since 2026-01-01 01:00:00 (see event 1)"}},
 		"a policy that is gone": {events: []audit.Event{stray, event("ForeignNetworkPolicyGone", "policy", policy)}, ended: []string{
-			"From 2026-01-01 01:00:00 to 02:00:00: **Somebody added a network policy past chorister**: " + policy + " lets in namespace outside, any port (see events 1 and 2)"}},
+			"From 2026-01-01 01:00:00 to 02:00:00: **A network policy that is not from chorister**: " + policy + " lets in namespace outside, any port (see events 1 and 2)"}},
 		"a policy that is back": {rows: []access.Row{path}, events: []audit.Event{stray, event("ForeignNetworkPolicyGone", "policy", policy), stray}, holds: []string{
 			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. Because of " + policy +
 				", which lets in namespace outside, any port. Since 2026-01-01 03:00:00 (see part 2, event 3)"}, ended: []string{
-			"From 2026-01-01 01:00:00 to 02:00:00: **Somebody added a network policy past chorister**: " + policy + " lets in namespace outside, any port (see events 1 and 2)"}},
+			"From 2026-01-01 01:00:00 to 02:00:00: **A network policy that is not from chorister**: " + policy + " lets in namespace outside, any port (see events 1 and 2)"}},
 		"another policy is gone": {rows: []access.Row{path}, events: []audit.Event{stray, event("ForeignNetworkPolicyGone", "policy", "NetworkPolicy shop-web/other")}, holds: []string{
 			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. Because of " + policy +
 				", which lets in namespace outside, any port. Since 2026-01-01 01:00:00 (see part 2, event 1)"}, ended: []string{
-			"Until 2026-01-01 02:00:00: **Somebody added a network policy past chorister**: NetworkPolicy shop-web/other (see event 2)"}},
+			"Until 2026-01-01 02:00:00: **A network policy that is not from chorister**: NetworkPolicy shop-web/other (see event 2)"}},
 		"a policy and what it opened": {events: []audit.Event{stray, differs, event("AccessDifferenceGone", "difference", string(access.NotDeclared), "cause", policy),
 			event("ForeignNetworkPolicyGone", "policy", policy)}, ended: []string{
-			"From 2026-01-01 01:00:00 to 04:00:00: **Somebody added a network policy past chorister**: " + policy + " lets in namespace outside, any port (see 4 events from 1 to 4)"}},
+			"From 2026-01-01 01:00:00 to 04:00:00: **A network policy that is not from chorister**: " + policy + " lets in namespace outside, any port (see 4 events from 1 to 4)"}},
 		"a policy and what it still opens": {rows: []access.Row{path}, events: []audit.Event{stray, differs}, holds: []string{
 			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. Because of " + policy +
 				", which lets in namespace outside, any port. Since 2026-01-01 01:00:00 (see part 2, events 1 and 2)"}},
@@ -383,12 +383,12 @@ func TestFindingsFromEvents(t *testing.T) {
 		}, holds: []string{
 			"**Rights that no membership gives**: RoleBinding shop-web/x in domain web gives eve the role admin. Since 2026-01-01 02:00:00 (see event 2)",
 			"**Something in production that no promotion put there like this**: ChoCompute shop-web/api in domain web. Since 2026-01-01 01:00:00 (see event 1)"}},
-		"what somebody forged": {events: []audit.Event{event("PromotionApprovalRefused", "named", "olga@x"),
-			event("AuditEventsRefused", "claimed", "PromotionApprovalGiven by olga@x")}, ended: []string{
-			"At 2026-01-01 01:00:00: **Somebody forged an approval**: in the name of olga@x in request shop. chorister did not count it (see event 1)",
-			"At 2026-01-01 02:00:00: **Somebody forged events for the audit log**: in ChoApplication/shop: PromotionApprovalGiven by olga@x. chorister did not write them (see event 2)"}},
-		"forged settings of Cilium": {events: []audit.Event{{Action: "CiliumSettingsRefused", Resource: "ChoCluster/cluster", Details: map[string]string{"claimed": "policy-audit-mode: false (agents: 1)"}}}, ended: []string{
-			"At 2026-01-01 01:00:00: **Somebody forged what chorister knows about the settings of Cilium**: in ChoCluster/cluster: policy-audit-mode: false (agents: 1). chorister did not go by it (see event 1)"}},
+		"what has no seal": {events: []audit.Event{event("PromotionApprovalRefused", "named", "olga@x", "reason", "no seal fits"),
+			event("AuditEventsRefused", "claimed", "PromotionApprovalGiven by olga@x", "reason", "no seal fits")}, ended: []string{
+			"At 2026-01-01 01:00:00: **An approval that chorister did not count**: in the name of olga@x in request shop. The reason: no seal fits (see event 1)",
+			"At 2026-01-01 02:00:00: **Events that chorister did not take into the audit log**: in ChoApplication/shop, PromotionApprovalGiven by olga@x. The reason: no seal fits (see event 2)"}},
+		"settings of Cilium without a seal": {events: []audit.Event{{Action: "CiliumSettingsRefused", Resource: "ChoCluster/cluster", Details: map[string]string{"claimed": "policy-audit-mode: false (agents: 1)", "reason": "no seal fits"}}}, ended: []string{
+			"At 2026-01-01 01:00:00: **A note about the settings of Cilium that chorister did not go by**: in ChoCluster/cluster, policy-audit-mode: false (agents: 1). The reason: no seal fits (see event 1)"}},
 		"rules that are off": {events: []audit.Event{cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesMissing", "ValidatingAdmissionPolicy chorister-promotions is missing")}, holds: []string{
 			"**The rules that let only chorister change the network, access and production are not all in force**: chorister-rights and chorister-promotions. Since 2026-01-01 01:00:00 (see events 1 and 2)"}},
 		"rules that were off": {events: []audit.Event{cluster("ClusterCreated", ""), event("ApplicationCreated"), cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesRestored", "")}, ended: []string{
@@ -411,11 +411,11 @@ func TestFindingsFromEvents(t *testing.T) {
 			changed("auth", time.Hour+time.Second, "NetworkPolicy shop-auth/a was changed. chorister put it back"),
 			changed(web, 3*time.Hour, "NetworkPolicy shop-web/a was changed. chorister could not put it back at once: no"),
 		}, ended: []string{
-			"From 2026-01-01 01:00:00 to 01:00:01: **Somebody changed the network rules of chorister**: NetworkPolicy shop-web/a and 2 others in the domains web and auth. chorister put this right at once (see events 1 and 2)",
-			"At 2026-01-01 03:00:00: **Somebody changed the network rules of chorister**: NetworkPolicy shop-web/a in domain web. chorister put this right, but not all of it at once (see event 3)"}},
+			"From 2026-01-01 01:00:00 to 01:00:01: **The network rules of chorister were changed**: NetworkPolicy shop-web/a and 2 others in the domains web and auth. chorister put this right at once (see events 1 and 2)",
+			"At 2026-01-01 03:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/a in domain web. chorister put this right, but not all of it at once (see event 3)"}},
 		"the same many times": {events: []audit.Event{changed(web, time.Hour, "a b was changed. x"), changed(web, 3*time.Hour, "a b was changed. x"),
 			changed(web, 5*time.Hour, "a b was changed. x"), changed(web, 7*time.Hour, "a b was changed. x")}, ended: []string{
-			"From 2026-01-01 01:00:00 to 07:00:00: **Somebody changed the network rules of chorister**: 4 times between these moments. The first: a b in domain web. chorister put this right at once (see 4 events from 1 to 4)"}},
+			"From 2026-01-01 01:00:00 to 07:00:00: **The network rules of chorister were changed**: 4 times between these moments. The first: a b in domain web. chorister put this right at once (see 4 events from 1 to 4)"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSummary(&Manifest{Application: shop}, &content{access: &access.Matrix{Rows: c.rows}, log: events(began, c.events...)})

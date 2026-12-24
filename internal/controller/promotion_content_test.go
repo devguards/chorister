@@ -917,7 +917,7 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
 			settle()
 			Expect(pr.Status.Approvals).To(BeEmpty())
-			Expect(message("DecisionsAdmitted")).To(HaveSuffix("because it had ended before, so somebody put it back past the webhook"))
+			Expect(message("DecisionsAdmitted")).To(HaveSuffix("because it had ended before, and chorister does not bring back one that ended"))
 
 			By("counting a new one")
 			time.Sleep(time.Second) // the time of an approval has no parts of a second

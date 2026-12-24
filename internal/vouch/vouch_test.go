@@ -18,7 +18,9 @@ package vouch
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -49,5 +51,27 @@ func TestKey(t *testing.T) {
 	short := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "home", Name: SecretName}, Data: map[string][]byte{secretKey: []byte("short")}}
 	if err := Load(ctx, fake.NewClientBuilder().WithObjects(short).Build(), "home"); err == nil {
 		t.Error("took a key that can be guessed")
+	}
+}
+
+func TestNoSeal(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		made time.Time
+		want string
+	}{
+		"a new key":  {now.Add(-time.Minute), "or the key for the seals was lost. The key was new then, made at 2026-03-02 11:59:00 UTC"},
+		"an old key": {now.Add(-2 * time.Hour), "but chorister has had this one since 2026-03-02 10:00:00 UTC"},
+		"no date":    {time.Time{}, "If the key for the seals was lost, it looks the same"},
+	} {
+		secret := &corev1.Secret{Data: map[string][]byte{secretKey: make([]byte, keyLength)},
+			ObjectMeta: metav1.ObjectMeta{Namespace: "home", Name: SecretName, CreationTimestamp: metav1.NewTime(c.made)}}
+		if err := Load(ctx, fake.NewClientBuilder().WithObjects(secret).Build(), "home"); err != nil {
+			t.Fatal(err)
+		}
+		if got := NoSeal(now); !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q doesn't say %q", name, got, c.want)
+		}
 	}
 }
