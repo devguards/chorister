@@ -234,6 +234,8 @@ means:
   for the registry of the image, in a file that only the controller can read, in memory
   (`/dev/shm`), and that is gone after the scan. A new pull secret is used at
   the next scan: after a failed one, within the hour, or at once with `admin scan`.
+  An address with a login in it (`user:password@registry/app`) is refused, with a hint at pull
+  secrets. If one gets in while the webhooks are off, conditions, log and scans show `***` there.
 - **Approval integrity** (2026-08 hardening):
   - CLI `approve` derives the approver from the authenticated caller
     (SelfSubjectReview) and the role from the caller's own active

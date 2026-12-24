@@ -220,3 +220,34 @@ func TestParsePullSecret(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestLogin(t *testing.T) {
+	for image, want := range map[string]string{
+		"bob:pw@reg.example.com:5000/app:1":         "***@reg.example.com:5000/app:1",
+		"bob:p/w@s@reg.example.com/app@" + digest:   "***@reg.example.com/app@" + digest,
+		"https://bob:pw@reg.example.com/app":        "***@reg.example.com/app",
+		"pw@reg.example.com/app":                    "***@reg.example.com/app",
+		"bob:pw@reg.example.com:5000":               "***@reg.example.com:5000",
+		"***@reg.example.com/app":                   "***@reg.example.com/app",
+		"reg.example.com:5000/app:1@" + digest:      "",
+		"reg.example.com:5000/app:1@sha256:mangled": "",
+		"app:1": "",
+	} {
+		err := CheckNoLogin(image)
+		if _, resolveErr := Resolve(context.Background(), image, nil); want != "" && (resolveErr == nil || resolveErr.Error() != err.Error()) {
+			t.Errorf("%s: Resolve says %v", image, resolveErr)
+		}
+		if want == "" {
+			if err != nil || WithoutLogin(image) != image {
+				t.Errorf("%s has no login, but became %s: %v", image, WithoutLogin(image), err)
+			}
+			continue
+		}
+		if got := WithoutLogin(image); got != want {
+			t.Errorf("%s became %s", image, got)
+		}
+		if err == nil || strings.Contains(err.Error(), "pw") || !strings.Contains(err.Error(), "pull secret") {
+			t.Errorf("%s: %v", image, err)
+		}
+	}
+}

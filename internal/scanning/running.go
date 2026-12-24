@@ -43,7 +43,7 @@ type RunningImage struct {
 
 // RunningImages returns the images of the pods in a namespace that haven't ended, whoever
 // started them, and those that a ChoCompute is going to start, sorted by address. Where the
-// node says which digest it runs behind a tag, that is in the address.
+// node says which digest it runs behind a tag, that is in the address. A login isn't.
 func RunningImages(ctx context.Context, c client.Reader, namespace string) ([]RunningImage, error) {
 	pods, computes := &corev1.PodList{}, &choristerv1alpha1.ChoComputeList{}
 	queues, caches := &choristerv1alpha1.ChoQueueList{}, &choristerv1alpha1.ChoCacheList{}
@@ -63,7 +63,7 @@ func RunningImages(ctx context.Context, c client.Reader, namespace string) ([]Ru
 	from := map[string]string{}
 	for _, compute := range computes.Items {
 		if compute.Spec.Image != "" {
-			from[compute.Spec.Image] = ""
+			from[registry.WithoutLogin(compute.Spec.Image)] = ""
 		}
 	}
 	for _, pod := range pods.Items {
@@ -81,7 +81,7 @@ func RunningImages(ctx context.Context, c client.Reader, namespace string) ([]Ru
 			running[status.Name] = status.ImageID
 		}
 		add := func(container, image string) {
-			address := registry.Running(image, running[container])
+			address := registry.WithoutLogin(registry.Running(image, running[container]))
 			if _, known := from[address]; !known {
 				from[address] = who
 			}

@@ -29,6 +29,8 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // notRunningRetry is how soon a workload that doesn't run is looked at again. The
@@ -135,6 +137,6 @@ func workloadCondition(obj client.Object, problem string) (metav1.Condition, ctr
 		return cond, ctrl.Result{}
 	}
 	cond.Status, cond.Reason = metav1.ConditionFalse, "NotRunning"
-	cond.Message = "Doesn't run: " + problem
+	cond.Message = "Doesn't run: " + redact.Text(problem) // A node quotes the address of an image.
 	return cond, ctrl.Result{RequeueAfter: notRunningRetry}
 }

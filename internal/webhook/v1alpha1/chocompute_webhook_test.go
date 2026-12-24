@@ -83,6 +83,15 @@ var _ = Describe("ChoCompute Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("image"))
 		})
 
+		It("Should deny an address with a login in it, without repeating the login", func() {
+			obj := &choristerv1alpha1.ChoCompute{Spec: choristerv1alpha1.ChoComputeSpec{
+				Application: "myapp", Domain: "payments", Image: "bob:hunter2@registry.example.com/api:v1"}}
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).To(MatchError(ContainSubstring("***@registry.example.com/api:v1 has a login in it")))
+			Expect(err).To(MatchError(ContainSubstring("imagePullSecrets")))
+			Expect(err.Error()).NotTo(ContainSubstring("hunter2"))
+		})
+
 		It("Should deny cronjob variant without schedule", func() {
 			obj := &choristerv1alpha1.ChoCompute{
 				Spec: choristerv1alpha1.ChoComputeSpec{

@@ -33,6 +33,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // Credentials are what a pull secret holds for one registry, or a part of one.
@@ -63,6 +65,32 @@ func HasDigest(image string) bool {
 	return digestPattern.MatchString(digest)
 }
 
+// digestStart is how what follows the last @ begins if it isn't the name of a registry.
+var digestStart = regexp.MustCompile(`^sha\d+:`)
+
+// WithoutLogin returns the image with *** for the login, if its address has one, such as
+// user:password@registry.example.com/app. Outside of a digest, a valid address has no @.
+func WithoutLogin(image string) string {
+	name, digest := image, ""
+	if i := strings.LastIndex(image, "@"); i >= 0 && digestStart.MatchString(image[i+1:]) {
+		name, digest = image[:i], image[i:]
+	}
+	if i := strings.LastIndex(name, "@"); i >= 0 {
+		return redact.Hidden + name[i:] + digest
+	}
+	return image
+}
+
+// CheckNoLogin returns an error, without the login, if the address of an image has one.
+func CheckNoLogin(image string) error {
+	if clean := WithoutLogin(image); clean != image || strings.HasPrefix(image, redact.Hidden+"@") {
+		return fmt.Errorf("the address %s has a login in it: no node can start such an image, and everybody who sees the address "+
+			"can read the login. It belongs in a pull secret (type kubernetes.io/dockerconfigjson) that the service account "+
+			"\"default\" of the namespace names in imagePullSecrets", clean)
+	}
+	return nil
+}
+
 // Running returns the image with the digest that a node says it runs, or as it is if the
 // node names none, or one from elsewhere: then nobody could fetch it under this name.
 func Running(image, imageID string) string {
@@ -78,6 +106,9 @@ func Running(image, imageID string) string {
 // tag has no effect then and is there for the reader. An image that has a digest is
 // returned as it is.
 func Resolve(ctx context.Context, image string, credentials []Credentials) (string, error) {
+	if err := CheckNoLogin(image); err != nil {
+		return "", err
+	}
 	if HasDigest(image) {
 		return image, nil
 	}

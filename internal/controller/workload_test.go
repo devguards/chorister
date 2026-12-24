@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"strings"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -81,6 +82,13 @@ var _ = Describe("Workloads in a restricted namespace", func() {
 		}
 	})
 })
+
+func TestWorkloadConditionHidesLogin(t *testing.T) {
+	cond, _ := workloadCondition(&appsv1.Deployment{}, `pod p: InvalidImageName: Failed to apply default image tag "bob:hunter2@reg.example.com/app": invalid reference format`)
+	if strings.Contains(cond.Message, "hunter2") || !strings.Contains(cond.Message, `"***@reg.example.com/app"`) {
+		t.Error(cond.Message)
+	}
+}
 
 func TestWorkloadProblem(t *testing.T) {
 	meta := metav1.ObjectMeta{Name: "w", Namespace: "n", Generation: 2}

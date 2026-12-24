@@ -42,6 +42,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/registry"
 )
 
 // promotionContent is what a promotion copies: the resources of a sandbox, read
@@ -106,7 +107,7 @@ func (content promotionContent) summary() (*choristerv1alpha1.PromotionContent, 
 		if err != nil {
 			return nil, err
 		}
-		s.Resources = append(s.Resources, choristerv1alpha1.PromotedResource{Kind: r.kind, Name: name, Image: image, Hash: hash})
+		s.Resources = append(s.Resources, choristerv1alpha1.PromotedResource{Kind: r.kind, Name: name, Image: registry.WithoutLogin(image), Hash: hash})
 	}
 	var err error
 	s.Hash, err = contentHash(byKey)

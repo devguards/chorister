@@ -106,6 +106,9 @@ var (
 	separator = regexp.MustCompile(`&|;|#|\\u0026`)
 	port      = regexp.MustCompile(`^[^:]*(:\d*)?$|^\[.*\](:\d*)?$`)
 
+	// The address of an image has no scheme: user:password@registry.example.com/app.
+	imageLogin = regexp.MustCompile(`(^|[\s"'=(,])[^\s"'\\/@:=(,]+:[^\s"'\\/][^\s"'\\]*(@[\w.-]+(?::\d+)?/)`)
+
 	// What looks like a secret in a text. This finds the usual ways to write one, not all.
 	secrets = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)(` + secretWord + `\\*"?\s*[=:]\s*\\*")[^"\\]+`),
@@ -124,6 +127,7 @@ var (
 // anything cuts the text, because half a login can't be recognised.
 func Text(text string) string {
 	text = address.ReplaceAllStringFunc(text, cleanAddress)
+	text = imageLogin.ReplaceAllString(text, "${1}"+Hidden+"${2}")
 	for _, secret := range secrets {
 		text = secret.ReplaceAllString(text, "${1}"+Hidden)
 	}

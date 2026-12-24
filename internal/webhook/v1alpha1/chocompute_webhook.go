@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/registry"
 )
 
 // nolint:unused
@@ -69,6 +70,8 @@ func validateChoCompute(compute *choristerv1alpha1.ChoCompute) error {
 	}
 	if compute.Spec.Image == "" {
 		allErrs = append(allErrs, field.Required(field.NewPath("spec", "image"), "image is required"))
+	} else if err := registry.CheckNoLogin(compute.Spec.Image); err != nil {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "image"), err.Error())) // Invalid would quote it.
 	}
 	if compute.Spec.Variant == "cronjob" && compute.Spec.Schedule == "" {
 		allErrs = append(allErrs, field.Required(field.NewPath("spec", "schedule"), "schedule is required for cronjob variant"))

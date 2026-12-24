@@ -28,6 +28,12 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/registry"
 )
 
@@ -396,5 +402,25 @@ func TestExecRunner_LeavesNoPassword(t *testing.T) {
 	}
 	if out, err := (execRunner{}).Run(context.Background(), nil, "ls", filepath.Dir(dir)); err != nil || strings.Contains(string(out), filepath.Base(dir)) {
 		t.Errorf("still there during the next scan: %s, %v", out, err)
+	}
+}
+
+func TestRunningImages_WithoutLogin(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := choristerv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "n"},
+			Spec: choristerv1alpha1.ChoComputeSpec{Image: "bob:hunter2@reg.example.com/a:1"}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "n"},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "b", Image: "bob:hunter2@reg.example.com/b:1"}}}},
+	).Build()
+	images, err := RunningImages(context.Background(), c, "n")
+	if want := "[{***@reg.example.com/a:1 } {***@reg.example.com/b:1 }]"; err != nil || fmt.Sprint(images) != want {
+		t.Errorf("got %v, %v, want %s", images, err, want)
 	}
 }

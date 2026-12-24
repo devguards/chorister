@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -891,6 +892,22 @@ var _ = Describe("What was approved is what runs", func() {
 		for _, e := range log.GetEvents() {
 			Expect(e.Details).To(HaveKeyWithValue("imagesWithoutDigest", "good:1"), e.Action)
 		}
+	})
+
+	It("doesn't repeat a login from the address of an image", func() {
+		resolve := registry.Resolve
+		useRegistry(func(image string) (string, error) { return resolve(ctx, image, nil) })
+		compute.Spec.Image = "bob:hunter2@reg.example.com/app:1"
+		Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+		settle()
+		Expect(pr.Status.Content.Resources[0].Image).To(Equal("***@reg.example.com/app:1"))
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(inProduction()).To(Equal(compute.Spec.Image), "the webhook would refuse it")
+		status, err := json.Marshal(pr.Status)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(status)).To(And(ContainSubstring("reg.example.com/app:1 has a login in it"), Not(ContainSubstring("hunter2"))))
 	})
 
 	It("fails when the policy asks for digests by the time of the last approval", func() {

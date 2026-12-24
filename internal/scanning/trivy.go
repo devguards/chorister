@@ -184,6 +184,9 @@ func (t *TrivyScanner) runner() CommandRunner {
 func (t *TrivyScanner) ScanImages(ctx context.Context, images []string, credentials []registry.Credentials) (ScanResult, error) {
 	result := ScanResult{Scanner: "trivy"}
 	for _, image := range images {
+		if err := registry.CheckNoLogin(image); err != nil {
+			return result, err
+		}
 		findings, err := t.scanOneImage(ctx, image, credentials)
 		if err != nil {
 			if errors.Is(err, exec.ErrNotFound) {

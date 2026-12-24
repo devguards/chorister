@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/registry"
 )
 
 const (
@@ -105,6 +106,7 @@ func rolloutState(ctx context.Context, production client.Client, namespace strin
 		}
 		ready := meta.FindStatusCondition(status.Status.Conditions, "Ready")
 		image, _, _ := unstructured.NestedString(obj.Object, "spec", "image")
+		image = registry.WithoutLogin(image)
 		switch {
 		case res.Image != "" && image != res.Image: // Then its state says nothing about what was approved.
 			waiting = append(waiting, name+" has another image by now: "+image)
