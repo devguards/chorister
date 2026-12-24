@@ -36,7 +36,6 @@ Nothing left here. Scenarios 04 and 09 in `test/scenarios/` try every path on a 
       controller, at admission.
 - [ ] **Drift isn't noticed.** Deleting or editing a policy by hand isn't repaired until the app next changes.
       Policies the controller didn't write aren't reported.
-- [ ] **Internet ingress is open to every pod in the cluster (seen).** It should accept the gateway only.
 - [ ] **JWT is written down, not enforced.** The issuer and audience end up in annotations nothing reads, while
       the status says Ready. Say so in the status, and don't publish a route that claims auth it doesn't have.
 - [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside

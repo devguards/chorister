@@ -484,12 +484,12 @@ var _ = Describe("Isolation in unusual states", func() {
 			Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}}},
 		}}
 		Expect(k8sClient.Create(ctx, network)).To(Succeed())
-		Eventually(policyNames, soon, often).WithArguments("wbank-pricing").Should(ContainElement("public-ingress"))
+		Eventually(ciliumPolicyNames, soon, often).WithArguments("wbank-pricing").Should(ContainElement("public-ingress"))
 		settle()
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(bank), bank)).To(Succeed())
 		bank.Spec.Domains[0].Sensitivity = "restricted"
 		Expect(k8sClient.Update(ctx, bank)).To(Succeed())
-		Eventually(policyNames, soon, often).WithArguments("wbank-pricing").ShouldNot(ContainElement("public-ingress"))
+		Eventually(ciliumPolicyNames, soon, often).WithArguments("wbank-pricing").ShouldNot(ContainElement("public-ingress"))
 
 		By("noticing a database that is supplied")
 		settle()

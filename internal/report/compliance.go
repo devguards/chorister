@@ -334,13 +334,13 @@ func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alph
 			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", name, err))
 			continue
 		}
-		seen := judgePolicies(policies.Items, networks.Items)
+		seen := judgePolicies(policies.Items)
 		cilium, installed, err := listCilium(ctx, c, kindCiliumPolicy, client.InNamespace(name))
 		if err != nil {
 			seen.unclear = append(seen.unclear, fmt.Sprintf("Cilium policies: %v", err))
 		}
 		hasCilium = hasCilium || installed
-		var declared map[string]any
+		var declared map[string]declaredPolicy
 		if len(cilium) > 0 {
 			if declared, err = declaredCilium(ctx, c, app, d.Name, networks.Items); err != nil {
 				seen.unclear = append(seen.unclear, fmt.Sprintf("which Cilium policies are declared: %v", err))

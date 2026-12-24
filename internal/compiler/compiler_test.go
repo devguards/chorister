@@ -17,6 +17,7 @@ limitations under the License.
 package compiler
 
 import (
+	"reflect"
 	"testing"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -97,6 +98,24 @@ func TestCompileNetwork_EgressCiliumPolicy(t *testing.T) {
 	toFQDNs := allowRule["toFQDNs"].([]any)
 	if toFQDNs[0].(map[string]any)["matchName"] != "api.stripe.com" {
 		t.Fatalf("expected api.stripe.com allowlist, got %v", toFQDNs)
+	}
+}
+
+// Only the gateway, only one port, only the pods of the service behind the route.
+func TestCompileNetwork_IngressCiliumPolicy(t *testing.T) {
+	policy := CompileIngressCiliumPolicy(&choristerv1alpha1.ChoNetwork{
+		ObjectMeta: metav1.ObjectMeta{Name: "public-api", Namespace: "myapp-payments"},
+		Spec:       choristerv1alpha1.ChoNetworkSpec{Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080}},
+	})
+	want := map[string]any{
+		"endpointSelector": map[string]any{"matchLabels": map[string]any{"app": "public-api"}},
+		"ingress": []any{map[string]any{
+			"fromEntities": []any{"ingress"},
+			"toPorts":      []any{map[string]any{"ports": []any{map[string]any{"port": "8080", "protocol": "TCP"}}}},
+		}},
+	}
+	if got := getSpec(t, policy); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
 

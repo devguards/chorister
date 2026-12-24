@@ -485,56 +485,42 @@ func TestComplianceReport_DefaultDenyExceptions(t *testing.T) {
 	named := &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: "myproduct-auth"}}
 	allBut := cidrs("0.0.0.0/0")
 	allBut[0].IPBlock.Except = []string{"10.0.0.1/32"}
-	network := func(name, from string, number int, ready bool) *choristerv1alpha1.ChoNetwork {
-		return &choristerv1alpha1.ChoNetwork{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "myproduct-payments"},
-			Spec:       choristerv1alpha1.ChoNetworkSpec{Ingress: &choristerv1alpha1.NetworkIngressSpec{From: from, Port: number}},
-			Status:     choristerv1alpha1.ChoNetworkStatus{Ready: ready},
-		}
-	}
-
 	for _, tt := range []struct {
 		name      string
 		direction networkingv1.PolicyType
 		peers     []networkingv1.NetworkPolicyPeer
 		ports     []networkingv1.NetworkPolicyPort
-		network   *choristerv1alpha1.ChoNetwork
 		status    string
 		evidence  string
 	}{
-		{"all TCP and UDP ports", in, nil, []networkingv1.NetworkPolicyPort{{Protocol: &tcp}, {Protocol: &udp}}, nil, CheckFail, "policy web-ingress allows ingress with anybody"},
-		{"ports 1 to 65535", in, nil, []networkingv1.NetworkPolicyPort{port(&tcp, 1, 65535)}, nil, CheckFail, "with anybody"},
-		{"one port", in, nil, web, nil, CheckFail, "with anybody"},
-		{"one port out", out, nil, web, nil, CheckFail, "allows egress with anybody"},
-		{"every namespace", in, from(all, nil), nil, nil, CheckFail, "allows all ingress"},
-		{"every namespace that has a name", in, from(where(corev1.LabelMetadataName, metav1.LabelSelectorOpExists), nil), nil, nil, CheckFail, "allows all ingress"},
-		{"every namespace but one", in, from(where(corev1.LabelMetadataName, metav1.LabelSelectorOpNotIn, "x"), nil), nil, nil, CheckFail, "allows all ingress"},
-		{"every pod without a label", in, from(all, where("x", metav1.LabelSelectorOpDoesNotExist)), nil, nil, CheckFail, "allows all ingress"},
-		{"labelled pods of every namespace", in, from(all, api), web, nil, CheckUnknown, "pods of any namespace"},
-		{"namespaces by label", in, from(where("team", metav1.LabelSelectorOpExists), nil), web, nil, CheckUnknown, "namespaces chosen by labels"},
-		{"selector that can't be read", in, from(where("team", "Like", "a"), nil), web, nil, CheckUnknown, "can't be told"},
-		{"empty peer", in, from(nil, nil), web, nil, CheckUnknown, "doesn't describe"},
-		{"two halves of the internet", in, cidrs("0.0.0.0/1", "128.0.0.0/1"), nil, nil, CheckFail, "2 address range(s), the widest 0.0.0.0/1"},
-		{"all addresses but one", out, allBut, web, nil, CheckFail, "0.0.0.0/0"},
-		{"all of IPv6", out, cidrs("2000::/3"), web, nil, CheckFail, "2000::/3"},
-		{"two /8 networks", in, cidrs("10.0.0.0/8", "11.0.0.0/8"), web, nil, CheckFail, "2 address range(s)"},
-		{"range that may hold every pod", in, cidrs("10.0.0.0/8", "10.1.0.0/16"), web, nil, CheckUnknown, "1 address range(s), the widest 10.0.0.0/8"},
-		{"range that can't be read", in, cidrs("everywhere"), web, nil, CheckUnknown, "can't be read"},
-		{"DNS in", in, nil, dns, nil, CheckFail, "with anybody"},
-		{"DNS and more", out, nil, append([]networkingv1.NetworkPolicyPort{port(&tcp, 443)}, dns...), nil, CheckFail, "with anybody"},
-		{"DNS and up", out, nil, []networkingv1.NetworkPolicyPort{port(&udp, 53, 65535)}, nil, CheckFail, "with anybody"},
+		{"all TCP and UDP ports", in, nil, []networkingv1.NetworkPolicyPort{{Protocol: &tcp}, {Protocol: &udp}}, CheckFail, "policy web-ingress allows ingress with anybody"},
+		{"ports 1 to 65535", in, nil, []networkingv1.NetworkPolicyPort{port(&tcp, 1, 65535)}, CheckFail, "with anybody"},
+		{"one port", in, nil, web, CheckFail, "with anybody"},
+		{"one port out", out, nil, web, CheckFail, "allows egress with anybody"},
+		{"every namespace", in, from(all, nil), nil, CheckFail, "allows all ingress"},
+		{"every namespace that has a name", in, from(where(corev1.LabelMetadataName, metav1.LabelSelectorOpExists), nil), nil, CheckFail, "allows all ingress"},
+		{"every namespace but one", in, from(where(corev1.LabelMetadataName, metav1.LabelSelectorOpNotIn, "x"), nil), nil, CheckFail, "allows all ingress"},
+		{"every pod without a label", in, from(all, where("x", metav1.LabelSelectorOpDoesNotExist)), nil, CheckFail, "allows all ingress"},
+		{"labelled pods of every namespace", in, from(all, api), web, CheckUnknown, "pods of any namespace"},
+		{"namespaces by label", in, from(where("team", metav1.LabelSelectorOpExists), nil), web, CheckUnknown, "namespaces chosen by labels"},
+		{"selector that can't be read", in, from(where("team", "Like", "a"), nil), web, CheckUnknown, "can't be told"},
+		{"empty peer", in, from(nil, nil), web, CheckUnknown, "doesn't describe"},
+		{"two halves of the internet", in, cidrs("0.0.0.0/1", "128.0.0.0/1"), nil, CheckFail, "2 address range(s), the widest 0.0.0.0/1"},
+		{"all addresses but one", out, allBut, web, CheckFail, "0.0.0.0/0"},
+		{"all of IPv6", out, cidrs("2000::/3"), web, CheckFail, "2000::/3"},
+		{"two /8 networks", in, cidrs("10.0.0.0/8", "11.0.0.0/8"), web, CheckFail, "2 address range(s)"},
+		{"range that may hold every pod", in, cidrs("10.0.0.0/8", "10.1.0.0/16"), web, CheckUnknown, "1 address range(s), the widest 10.0.0.0/8"},
+		{"range that can't be read", in, cidrs("everywhere"), web, CheckUnknown, "can't be read"},
+		{"DNS in", in, nil, dns, CheckFail, "with anybody"},
+		{"DNS and more", out, nil, append([]networkingv1.NetworkPolicyPort{port(&tcp, 443)}, dns...), CheckFail, "with anybody"},
+		{"DNS and up", out, nil, []networkingv1.NetworkPolicyPort{port(&udp, 53, 65535)}, CheckFail, "with anybody"},
 
-		{"one address", out, cidrs("203.0.113.7/32"), web, nil, CheckPass, ""},
+		{"one address", out, cidrs("203.0.113.7/32"), web, CheckPass, ""},
 		// What chorister writes itself.
-		{"DNS", out, nil, dns, nil, CheckPass, "Rules for DNS only"},
-		{"same namespace", in, from(nil, all), nil, nil, CheckPass, ""},
-		{"declared path out", out, from(named, api), web, nil, CheckPass, ""},
-		{"declared path in", in, from(named, nil), web, nil, CheckPass, ""},
-		{"declared internet ingress", in, nil, web, network("web", "internet", 8080, true), CheckPass, "open to the internet on TCP port 8080, declared by ChoNetwork web"},
-		{"declared on another port", in, nil, web, network("web", "internet", 443, true), CheckFail, "with anybody"},
-		{"declared for somebody else", in, nil, web, network("web", "billing", 8080, true), CheckFail, "with anybody"},
-		{"declared under another name", in, nil, web, network("shop", "internet", 8080, true), CheckFail, "with anybody"},
-		{"declared but refused by chorister", in, nil, web, network("web", "internet", 8080, false), CheckFail, "with anybody"},
+		{"DNS", out, nil, dns, CheckPass, "Rules for DNS only"},
+		{"same namespace", in, from(nil, all), nil, CheckPass, ""},
+		{"declared path out", out, from(named, api), web, CheckPass, ""},
+		{"declared path in", in, from(named, nil), web, CheckPass, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{tt.direction}}
@@ -546,9 +532,6 @@ func TestComplianceReport_DefaultDenyExceptions(t *testing.T) {
 			objects := []client.Object{
 				testNamespace("restricted"), testPolicy("web-ingress", spec),
 				testPolicy("default-deny", networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{in, out}}),
-			}
-			if tt.network != nil {
-				objects = append(objects, tt.network)
 			}
 			fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(objects...).Build()
 			got := complianceCheck(t, fc, "CC-2")

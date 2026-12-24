@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"strings"
 
-	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,7 +29,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/intstr"
 
 	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -43,7 +41,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
-	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -60,7 +57,6 @@ type ChoNetworkReconciler struct {
 // +kubebuilder:rbac:groups=chorister.dev,resources=chonetworks/finalizers,verbs=update
 // +kubebuilder:rbac:groups=chorister.dev,resources=choapplications,verbs=get;list;watch
 // +kubebuilder:rbac:groups=chorister.dev,resources=choclusters,verbs=get;list;watch
-// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
@@ -102,14 +98,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if refused {
 		validationErrors = []string{err.Error()}
 	} else {
-		ingressErrors, egressErrors := validation.ValidateNetwork(network, app)
-		validationErrors = append(ingressErrors, egressErrors...)
-		if network.Spec.Ingress != nil && len(ingressErrors) == 0 {
-			wanted = append(wanted, ingressPolicy(network), compiler.CompileIngressHTTPRoute(network))
-		}
-		if network.Spec.Egress != nil && len(egressErrors) == 0 {
-			wanted = append(wanted, compiler.CompileEgressCiliumPolicy(network))
-		}
+		wanted, validationErrors = validation.CompileNetwork(network, app)
 	}
 	if err := r.closePaths(ctx, req.NamespacedName, wanted); err != nil {
 		return ctrl.Result{}, err
@@ -175,10 +164,11 @@ const managedByNetwork = "chonetwork-controller"
 // closePaths deletes what the ChoNetwork with this name made and doesn't want any more.
 // It leaves alone what somebody else made under the same name.
 func (r *ChoNetworkReconciler) closePaths(ctx context.Context, name types.NamespacedName, wanted []*unstructured.Unstructured) error {
+	policy := schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"}
 	made := map[string]schema.GroupVersionKind{
-		"NetworkPolicy/" + name.Name + "-ingress":      networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
-		"HTTPRoute/" + name.Name + "-ingress":          {Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"},
-		"CiliumNetworkPolicy/" + name.Name + "-egress": {Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"},
+		"HTTPRoute/" + name.Name + "-ingress":           {Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"},
+		"CiliumNetworkPolicy/" + name.Name + "-ingress": policy,
+		"CiliumNetworkPolicy/" + name.Name + "-egress":  policy,
 	}
 	for _, object := range wanted {
 		delete(made, object.GetKind()+"/"+object.GetName())
@@ -197,19 +187,6 @@ func (r *ChoNetworkReconciler) closePaths(ctx context.Context, name types.Namesp
 		errs = append(errs, err)
 	}
 	return goerrors.Join(errs...)
-}
-
-// ingressPolicy opens the port of the ingress.
-func ingressPolicy(network *choristerv1alpha1.ChoNetwork) *unstructured.Unstructured {
-	tcp, port := corev1.ProtocolTCP, intstr.FromInt(network.Spec.Ingress.Port)
-	return toUnstructured(&networkingv1.NetworkPolicy{
-		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
-		ObjectMeta: metav1.ObjectMeta{Name: network.Name + "-ingress", Namespace: network.Namespace},
-		Spec: networkingv1.NetworkPolicySpec{
-			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
-			Ingress:     []networkingv1.NetworkPolicyIngressRule{{Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &port}}}},
-		},
-	})
 }
 
 // lookupApplication finds the application whose policy limits a ChoNetwork. That is
@@ -280,7 +257,6 @@ func (r *ChoNetworkReconciler) networksOfApplication(ctx context.Context, app cl
 func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoNetwork{}).
-		Owns(&networkingv1.NetworkPolicy{}).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.networksOfApplication),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("chonetwork").

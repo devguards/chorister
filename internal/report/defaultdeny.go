@@ -29,22 +29,20 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/intstr"
-
-	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
 
 // denyJudgement says what the NetworkPolicies of one namespace leave open.
 type denyJudgement struct {
 	broken   []string // undoes the default deny
 	unclear  []string // nobody can tell from the policy alone
-	declared []string // open to everybody because a ChoNetwork says so
+	declared []string // open to the internet because a ChoNetwork says so
 }
 
 // judgePolicies tells whether a set of policies in one namespace denies by
 // default. Policies only ever add access, so one that lets anybody in undoes the
 // deny for the pods it selects, on whichever ports. An exception has to say who
 // it is for.
-func judgePolicies(policies []networkingv1.NetworkPolicy, networks []choristerv1alpha1.ChoNetwork) denyJudgement {
+func judgePolicies(policies []networkingv1.NetworkPolicy) denyJudgement {
 	var j denyJudgement
 	denied := map[networkingv1.PolicyType]bool{}
 	ranges := map[networkingv1.PolicyType][]addressRange{}
@@ -54,11 +52,6 @@ func judgePolicies(policies []networkingv1.NetworkPolicy, networks []choristerv1
 			denied[t] = denied[t] || selectsAll(&policy.Spec.PodSelector)
 		}
 		for _, rule := range policy.Spec.Ingress {
-			if network := declaringNetwork(policy.Name, rule, networks); network != nil {
-				j.declared = append(j.declared, fmt.Sprintf("open to the internet on TCP port %d, declared by ChoNetwork %s",
-					network.Spec.Ingress.Port, network.Name))
-				continue
-			}
 			ranges[networkingv1.PolicyTypeIngress] = append(ranges[networkingv1.PolicyTypeIngress],
 				j.addRule(policy.Name, "ingress", rule.From, len(rule.Ports) > 0)...)
 		}
@@ -182,21 +175,6 @@ func (j *denyJudgement) addRanges(direction string, ranges []addressRange) {
 	} else {
 		j.unclear = append(j.unclear, text)
 	}
-}
-
-// declaringNetwork returns the ChoNetwork that asked for a rule which lets in
-// everybody, if the rule opens no more than was declared and chorister accepted.
-func declaringNetwork(policy string, rule networkingv1.NetworkPolicyIngressRule, networks []choristerv1alpha1.ChoNetwork) *choristerv1alpha1.ChoNetwork {
-	for i := range networks {
-		n := &networks[i]
-		// The name the ChoNetwork controller gives the policy.
-		if policy == n.Name+"-ingress" && len(rule.From) == 0 && n.Status.Ready &&
-			n.Spec.Ingress != nil && n.Spec.Ingress.From == "internet" &&
-			onlyPort(rule.Ports, n.Spec.Ingress.Port, corev1.ProtocolTCP) {
-			return n
-		}
-	}
-	return nil
 }
 
 // onlyPort tells whether a rule is limited to one port of the given protocols.

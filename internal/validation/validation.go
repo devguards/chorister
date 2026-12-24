@@ -27,6 +27,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
@@ -61,8 +62,8 @@ func ValidateLinks(app *choristerv1alpha1.ChoApplication) []string {
 }
 
 // ValidateIngressRestricted refuses internet ingress on the port that a restricted
-// domain supplies. It lets anybody in with any protocol, and policies add up, so it
-// would cancel the rule that only declared consumers may come in, with HTTP.
+// domain supplies. That port is for the declared consumers; through the gateway
+// everybody would come in.
 func ValidateIngressRestricted(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoApplication) []string {
 	if network.Spec.Ingress == nil || !compiler.IsRestricted(app, network.Spec.Domain) {
 		return nil
@@ -146,6 +147,19 @@ func ValidateNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alph
 		egress = append(egress, ValidateEgressAllowedDestinations(network, app.Spec.Policy)...)
 	}
 	return ingress, egress
+}
+
+// CompileNetwork returns the objects for what is valid in a ChoNetwork, and the problems
+// with the rest. The compiler itself can't tell, because this package builds on it.
+func CompileNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoApplication) (objects []*unstructured.Unstructured, problems []string) {
+	ingress, egress := ValidateNetwork(network, app)
+	if network.Spec.Ingress != nil && len(ingress) == 0 {
+		objects = append(objects, compiler.CompileIngressCiliumPolicy(network), compiler.CompileIngressHTTPRoute(network))
+	}
+	if network.Spec.Egress != nil && len(egress) == 0 {
+		objects = append(objects, compiler.CompileEgressCiliumPolicy(network))
+	}
+	return objects, append(ingress, egress...)
 }
 
 // fromInternet is the only source an ingress can name.

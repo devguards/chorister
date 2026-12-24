@@ -46,7 +46,10 @@ means:
 - **ChoNetwork** → internet ingress and an egress allowlist for a domain. What it no longer
   declares, or isn't valid any more (an administrator took the host off the application's
   allowlist, say), is closed; the other direction stays. Deleting it closes both, also
-  while the controller is down. `ingress.from` can only be `internet`.
+  while the controller is down. `ingress.from` can only be `internet`. That opens one port on
+  the pods of the service with the name of the ChoNetwork, for Cilium's gateway and nobody
+  else. chorister doesn't create the gateway: the route expects one named
+  `chorister-internet-gateway` in the namespace of the domain.
 - **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicyNamespaced,
   cert-manager Certificates. Traffic between domains is not encrypted by chorister:
   `TrafficEncrypted` is Unknown for apps with confidential or restricted domains.

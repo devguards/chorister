@@ -37,6 +37,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 const (
@@ -61,10 +62,15 @@ func listCilium(ctx context.Context, c client.Client, kind string, opts ...clien
 	return list.Items, true, err
 }
 
+type declaredPolicy struct {
+	spec     any
+	internet string // what it opens to the internet, in words
+}
+
 // declaredCilium returns the specs of the Cilium policies that chorister writes for
 // a domain and its ChoNetworks, by name. They are compiled anew from what is declared now: a label on a
 // policy proves nothing, because whoever writes the policy also writes its labels.
-func declaredCilium(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, domain string, networks []choristerv1alpha1.ChoNetwork) (map[string]any, error) {
+func declaredCilium(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, domain string, networks []choristerv1alpha1.ChoNetwork) (map[string]declaredPolicy, error) {
 	owners, err := ownership.ListOwners(ctx, c)
 	if err != nil {
 		return nil, err
@@ -79,16 +85,27 @@ func declaredCilium(ctx context.Context, c client.Client, app *choristerv1alpha1
 			others[apps.Items[i].Name] = &apps.Items[i]
 		}
 	}
-	declared := map[string]any{}
+	declared := map[string]declaredPolicy{}
 	for i := range networks {
-		if networks[i].Status.Ready && networks[i].Spec.Egress != nil {
-			policy := compiler.CompileEgressCiliumPolicy(&networks[i])
-			declared[policy.GetName()] = policy.Object["spec"]
+		network := &networks[i]
+		if network.Spec.Application != app.Name || network.Spec.Domain != domain {
+			continue // chorister refuses it
+		}
+		objects, _ := validation.CompileNetwork(network, app)
+		for _, object := range objects {
+			if object.GetKind() != kindCiliumPolicy {
+				continue
+			}
+			policy := declaredPolicy{spec: object.Object["spec"]}
+			if network.Spec.Ingress != nil && object.GetName() == network.Name+"-ingress" {
+				policy.internet = fmt.Sprintf("open to the internet through the gateway on TCP port %d, declared by ChoNetwork %s", network.Spec.Ingress.Port, network.Name)
+			}
+			declared[object.GetName()] = policy
 		}
 	}
 	for _, policy := range append(compiler.CompileDomainPolicies(app, domain, owners), compiler.CompileLinkPolicies(app, domain, others, owners)...) {
 		if cilium, ok := policy.(*unstructured.Unstructured); ok {
-			declared[cilium.GetName()] = cilium.Object["spec"]
+			declared[cilium.GetName()] = declaredPolicy{spec: cilium.Object["spec"]}
 		}
 	}
 	return declared, nil
@@ -98,14 +115,16 @@ func declaredCilium(ctx context.Context, c client.Client, app *choristerv1alpha1
 // They add access like NetworkPolicies do. One that is open to anybody undoes the
 // default deny. Of any other that allows something and isn't declared, the check
 // doesn't say whether it is all right.
-func (j *denyJudgement) addCilium(policies []unstructured.Unstructured, declared map[string]any, ns *corev1.Namespace) {
+func (j *denyJudgement) addCilium(policies []unstructured.Unstructured, declared map[string]declaredPolicy, ns *corev1.Namespace) {
 	for i := range policies {
 		policy := &policies[i]
 		clusterWide := policy.GetKind() == kindCiliumClusterPolicy
 		specs, _ := policy.Object["specs"].([]any)
 		spec := policy.Object["spec"]
-		if want, ok := declared[policy.GetName()]; spec != nil && (clusterWide || !ok || !equality.Semantic.DeepEqual(spec, want)) {
+		if want, ok := declared[policy.GetName()]; spec != nil && (clusterWide || !ok || !equality.Semantic.DeepEqual(spec, want.spec)) {
 			specs = append(slices.Clone(specs), spec)
+		} else if spec != nil && want.internet != "" {
+			j.declared = append(j.declared, want.internet)
 		}
 		name := "Cilium policy " + policy.GetName()
 		if clusterWide {

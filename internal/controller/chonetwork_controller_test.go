@@ -453,7 +453,6 @@ var _ = Describe("ChoNetwork Controller", func() {
 			_, err := (&ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
 			for _, gvk := range []schema.GroupVersionKind{
-				{Group: "networking.k8s.io", Version: "v1", Kind: "NetworkPolicyList"},
 				{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicyList"},
 				{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRouteList"},
 			} {
@@ -469,7 +468,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			}
 			return names
 		}
-		ingress, egress := []string{"NetworkPolicy/shop-ingress", "HTTPRoute/shop-ingress"}, []string{"CiliumNetworkPolicy/shop-egress"}
+		ingress, egress := []string{"CiliumNetworkPolicy/shop-ingress", "HTTPRoute/shop-ingress"}, []string{"CiliumNetworkPolicy/shop-egress"}
 		both := append(slices.Clone(ingress), egress...)
 
 		for _, tt := range []struct {
@@ -498,8 +497,12 @@ var _ = Describe("ChoNetwork Controller", func() {
 		Expect(k8sClient.Delete(ctx, network)).To(Succeed())
 		Expect(made()).To(BeEmpty())
 		key.Name = "mine"
-		Expect(k8sClient.Create(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "mine-ingress", Namespace: ns.Name}})).To(Succeed())
-		Expect(made()).To(ConsistOf("NetworkPolicy/mine-ingress"))
+		mine := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"endpointSelector": map[string]any{}}}}
+		mine.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"})
+		mine.SetNamespace(ns.Name)
+		mine.SetName("mine-ingress")
+		Expect(k8sClient.Create(ctx, mine)).To(Succeed())
+		Expect(made()).To(ConsistOf("CiliumNetworkPolicy/mine-ingress"))
 	})
 
 	// -----------------------------------------------------------------------

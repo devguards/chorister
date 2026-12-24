@@ -308,14 +308,14 @@ var _ = Describe("Application isolation", func() {
 		Expect(r.networksOfApplication(ctx, app)).To(ConsistOf(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)}))
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(policyNames("l7-auth")).To(ConsistOf("default-deny", "allow-same-namespace", "public-ingress"))
+		Expect(ciliumPolicyNames("l7-auth")).To(ContainElement("public-ingress"))
 
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
 		network.Spec.Ingress.Port = 8080
 		Expect(k8sClient.Update(ctx, network)).To(Succeed())
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(policyNames("l7-auth")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		Expect(ciliumPolicyNames("l7-auth")).To(And(Not(BeEmpty()), Not(ContainElement("public-ingress"))))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
 		Expect(network.Status.Conditions[0].Message).To(ContainSubstring("use another port for ingress"))
 	})
@@ -626,3 +626,15 @@ var _ = Describe("Application isolation", func() {
 		Expect(message("good", "net", "good.example")).To(ContainSubstring("reconciled"))
 	})
 })
+
+func ciliumPolicyNames(namespace string) (names []string) {
+	GinkgoHelper()
+	list := &unstructured.UnstructuredList{}
+	list.SetAPIVersion("cilium.io/v2")
+	list.SetKind("CiliumNetworkPolicyList")
+	Expect(k8sClient.List(ctx, list, client.InNamespace(namespace))).To(Succeed())
+	for i := range list.Items {
+		names = append(names, list.Items[i].GetName())
+	}
+	return names
+}

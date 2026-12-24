@@ -204,20 +204,34 @@ func TestComplianceReport_CiliumNotReadable(t *testing.T) {
 	}
 }
 
-// A ChoNetwork declares what may leave the domain, and chorister writes that as a Cilium policy.
-func TestComplianceReport_CiliumDeclaredEgress(t *testing.T) {
-	for ready, want := range map[bool]string{true: CheckPass, false: CheckUnknown} {
+// A ChoNetwork declares what may leave the domain and what comes in from the internet, and
+// chorister writes that as Cilium policies. One it doesn't accept declares nothing.
+func TestComplianceReport_CiliumDeclaredNetwork(t *testing.T) {
+	const internet = "open to the internet through the gateway on TCP port 9090, declared by ChoNetwork public"
+	for _, tt := range []struct {
+		name             string
+		change           func(*choristerv1alpha1.ChoNetwork)
+		status, evidence string
+	}{
+		{"as declared", func(*choristerv1alpha1.ChoNetwork) {}, CheckPass, internet},
+		{"another port", func(n *choristerv1alpha1.ChoNetwork) { n.Spec.Ingress.Port = 9091 }, CheckUnknown, "public-ingress allows some ingress"},
+		{"another source", func(n *choristerv1alpha1.ChoNetwork) { n.Spec.Ingress.From = "billing" }, CheckUnknown, "public-ingress allows some ingress"},
+		{"ingress only", func(n *choristerv1alpha1.ChoNetwork) { n.Spec.Egress = nil }, CheckUnknown, "public-egress allows some egress"},
+		{"another domain", func(n *choristerv1alpha1.ChoNetwork) { n.Spec.Domain = "shop" }, CheckUnknown, "public-ingress allows some ingress"},
+	} {
 		app, objects := ciliumFixture(t)
 		network := &choristerv1alpha1.ChoNetwork{
 			ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "myproduct-payments"},
 			Spec: choristerv1alpha1.ChoNetworkSpec{Application: "myproduct", Domain: "payments",
+				Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 9090, Auth: &choristerv1alpha1.NetworkAuthSpec{
+					JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}}},
 				Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"api.stripe.com"}}},
-			Status: choristerv1alpha1.ChoNetworkStatus{Ready: ready},
 		}
-		fc := fake.NewClientBuilder().WithScheme(testReportScheme()).
-			WithObjects(append(objects, network, compiler.CompileEgressCiliumPolicy(network))...).Build()
-		if got := findCheck(t, fc, app, "CC-2"); got.Status != want {
-			t.Errorf("ready=%v: got %s %q, want %s", ready, got.Status, got.Evidence, want)
+		objects = append(objects, network.DeepCopy(), compiler.CompileIngressCiliumPolicy(network), compiler.CompileEgressCiliumPolicy(network))
+		tt.change(objects[len(objects)-3].(*choristerv1alpha1.ChoNetwork))
+		fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(objects...).Build()
+		if got := findCheck(t, fc, app, "CC-2"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
+			t.Errorf("%s: got %s %q, want %s with %q", tt.name, got.Status, got.Evidence, tt.status, tt.evidence)
 		}
 	}
 }

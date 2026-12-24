@@ -19,6 +19,7 @@ package compiler
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -34,6 +35,23 @@ var (
 	certManagerCertificateGVK = schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"}
 	kroRGDGVK                 = schema.GroupVersionKind{Group: "kro.run", Version: "v1alpha1", Kind: "ResourceGraphDefinition"}
 )
+
+// CompileIngressCiliumPolicy lets the gateway in, on the port and pods of the service that
+// the route of the ChoNetwork leads to. "ingress" is the name Cilium gives its gateway.
+// A plain NetworkPolicy can't name it: the gateway isn't a pod and has no namespace.
+func CompileIngressCiliumPolicy(network *choristerv1alpha1.ChoNetwork) *unstructured.Unstructured {
+	policy := newUnstructured(ciliumNetworkPolicyGVK, network.Namespace, network.Name+"-ingress")
+	policy.Object["spec"] = map[string]any{
+		"endpointSelector": map[string]any{"matchLabels": map[string]any{"app": network.Name}},
+		"ingress": []any{map[string]any{
+			"fromEntities": []any{"ingress"},
+			"toPorts": []any{map[string]any{
+				"ports": []any{map[string]any{"port": strconv.Itoa(network.Spec.Ingress.Port), "protocol": "TCP"}},
+			}},
+		}},
+	}
+	return policy
+}
 
 func CompileIngressHTTPRoute(network *choristerv1alpha1.ChoNetwork) *unstructured.Unstructured {
 	route := newUnstructured(httpRouteGVK, network.Namespace, network.Name+"-ingress")
