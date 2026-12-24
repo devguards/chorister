@@ -18,7 +18,10 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"fmt"
+	"io"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -33,7 +36,7 @@ func newAdminEvidenceCmd() *cobra.Command {
 		Use:   "evidence",
 		Short: "Evidence for an auditor",
 	}
-	cmd.AddCommand(newAdminEvidenceCollectCmd())
+	cmd.AddCommand(newAdminEvidenceCollectCmd(), newAdminEvidenceVerifyCmd())
 	return cmd
 }
 
@@ -57,6 +60,9 @@ The bundle holds personal data: who asked, who approved, who has access. The aud
 whole cluster, also with the events of other applications, because its chain can't be checked otherwise. Secrets
 are never read.
 
+--sign-key signs the manifest with an Ed25519 key, so that an auditor who has the public key can tell who made
+it.
+
 The audit log is read from Loki. See "chorister admin audit" for how to say where that is.`,
 		Example: `  chorister admin evidence collect --app myproduct
   chorister admin evidence collect --app myproduct --since 1y --output audit-2026.tar.gz`,
@@ -69,6 +75,12 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 			since, err := auditSince(cmd)
 			if err != nil {
 				return err
+			}
+			var key ed25519.PrivateKey // read first, so that a wrong path costs no time
+			if path, _ := cmd.Flags().GetString("sign-key"); path != "" {
+				if key, err = readKey(path, evidence.PrivateKey); err != nil {
+					return fmt.Errorf("--sign-key: %w", err)
+				}
 			}
 			c, err := getClient(cmd)
 			if err != nil {
@@ -102,6 +114,9 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 			if err != nil {
 				return err
 			}
+			if key != nil {
+				bundle.Sign(key)
+			}
 			if err := bundle.Write(output); err != nil {
 				return fmt.Errorf("write the bundle: %w", err)
 			}
@@ -124,6 +139,90 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 	cmd.Flags().String("app", "", "Application name (required)")
 	cmd.Flags().String("since", "90d", "How far back the audit log goes (e.g. 90d, 1y)")
 	cmd.Flags().StringP("output", "o", "", "New file (.tar.gz) or directory (default evidence-APP-TIME.tar.gz)")
+	cmd.Flags().String("sign-key", "", "File with an Ed25519 private key (PEM) to sign the bundle with")
 	cmd.Flags().Bool("allow-partial", false, "Don't fail if something could not be collected")
 	return cmd
+}
+
+func readKey[K any](path string, parse func([]byte) (K, error)) (key K, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return key, err
+	}
+	return parse(data)
+}
+
+func newAdminEvidenceVerifyCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "verify BUNDLE",
+		Short: "Check a bundle without the cluster and without trusting who sent it",
+		Long: `Checks a bundle that "chorister admin evidence collect" made, an archive or a directory. It asks
+nobody: no cluster, no network. It fails if a file was changed, added, removed or swapped, if the summary says
+something else than the other files, or if the audit log has a gap or a changed event.
+
+Everybody who can write files can make a bundle that passes this. To know that it is the one that was collected,
+ask whoever collected it for the digest that the command printed, or for their public key, in another way than
+the one the bundle came, and give it here. The output says what was shown and what was not.
+
+It also fails if the bundle says that something could not be collected, unless --allow-partial accepts that.
+With --accept-expired it accepts that the oldest events are missing because of Loki's retention.`,
+		Example: `  chorister admin evidence verify myproduct.tar.gz --digest sha256:5c4c...
+  chorister admin evidence verify myproduct.tar.gz --public-key collector.pub`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			trust := evidence.Trust{}
+			trust.Digest, _ = cmd.Flags().GetString("digest")
+			if cmd.Flags().Changed("digest") && trust.Digest == "" {
+				return fmt.Errorf("--digest is empty")
+			}
+			trust.AllowPartial, _ = cmd.Flags().GetBool("allow-partial")
+			trust.AcceptExpired, _ = cmd.Flags().GetBool("accept-expired")
+			if cmd.Flags().Changed("public-key") {
+				path, _ := cmd.Flags().GetString("public-key")
+				var err error
+				if trust.Key, err = readKey(path, evidence.PublicKey); err != nil {
+					return fmt.Errorf("--public-key: %w", err)
+				}
+			}
+			files, err := evidence.Read(args[0])
+			if err != nil {
+				return err
+			}
+			result := evidence.Verify(files, trust)
+			printVerified(cmd.OutOrStdout(), result)
+			if n := len(result.Problems); n > 0 {
+				return fmt.Errorf("the bundle did not pass: %d problem(s)", n)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().String("digest", "", "The digest that collect printed")
+	cmd.Flags().String("public-key", "", "File with the Ed25519 public key (PEM) of whoever signed the bundle")
+	cmd.Flags().Bool("allow-partial", false, "Accept that something could not be collected")
+	cmd.Flags().Bool("accept-expired", false,
+		"Accept that the oldest events are missing, because Loki's retention removed them")
+	return cmd
+}
+
+func printVerified(w io.Writer, r *evidence.Result) {
+	if m := r.Manifest; m != nil {
+		_, _ = fmt.Fprintf(w, "Evidence about %s, collected at %s by %s from cluster %s.\n", safeText(m.Application),
+			m.CollectedAt.UTC().Format("2006-01-02 15:04:05 UTC"), safeText(m.CollectedBy), safeText(m.Cluster))
+	}
+	if r.Digest != "" {
+		_, _ = fmt.Fprintf(w, "Digest: %s\n", r.Digest)
+	}
+	section := func(title string, lines []string) {
+		_, _ = fmt.Fprintf(w, "\n%s\n", title)
+		for _, line := range lines {
+			_, _ = fmt.Fprintf(w, "  - %s\n", safeText(line))
+		}
+	}
+	if len(r.Problems) > 0 {
+		section("DID NOT PASS. Don't rely on this bundle:", r.Problems)
+		return
+	}
+	section("Passed. This shows:", r.Shown)
+	section("It does not show:", r.NotShown)
+	_, _ = fmt.Fprintln(w, "\nWhat is wrong in the cluster is at the top of SUMMARY.md: this only checks the bundle.")
 }

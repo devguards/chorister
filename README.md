@@ -352,6 +352,32 @@ writes one bundle for somebody who has no access to the cluster. `SUMMARY.md` sa
 
 You need the rights that `admin access` needs, and must be able to read chorister's own resources and ConfigMap `chorister-audit-head` in `cho-system`.
 
+### Checking a bundle
+
+```bash
+chorister admin evidence verify myproduct.tar.gz --digest sha256:5c4c...
+```
+
+This asks no cluster and no network. It fails if a file was changed, added, removed or swapped, if the summary says something else than the other files, or if the audit log has a gap or a changed event. It also fails if the bundle says that something is missing, unless you add `--allow-partial`.
+
+| It shows | It doesn't show |
+|---|---|
+| With `--digest`: this is the bundle whose digest you were given | Without `--digest` or `--public-key`: who made it. Everybody can make a bundle that fits together |
+| With `--public-key`: whoever has the private key signed it | That whoever collected it is honest, or that the cluster told the truth |
+| The audit log has no gap from its first event in the period to the last one the cluster knew of | What happened before the first event, and whether somebody removed an older log. The output names the time |
+| The summary says what the files say | That everything is fine: findings are at the top of the summary |
+
+To sign, make an Ed25519 key once, and give the public key to the auditor before the audit:
+
+```bash
+openssl genpkey -algorithm ed25519 -out collector.key
+openssl pkey -in collector.key -pubout -out collector.pub
+chorister admin evidence collect --app myproduct --sign-key collector.key --output myproduct.tar.gz
+chorister admin evidence verify myproduct.tar.gz --public-key collector.pub
+```
+
+An auditor who doesn't trust chorister either can unpack the bundle and use `openssl pkeyutl -verify -pubin -inkey collector.pub -rawin -in manifest.json -sigfile manifest.json.sig`, and `sha256sum` for the files in the manifest. A bundle can only be checked by a version of chorister that writes the same format; the error names the version that made it.
+
 ## Encryption
 
 chorister doesn't encrypt anything itself. For domains with `sensitivity: confidential` or `restricted` it checks that the platform does.

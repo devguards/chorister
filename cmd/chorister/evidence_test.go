@@ -17,6 +17,10 @@ limitations under the License.
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,5 +84,48 @@ func TestCLI_AdminEvidenceCollect_Partial(t *testing.T) {
 	}
 	if out, err := collectEvidence(c, "--output", file+".2.tar.gz", "--allow-partial"); err != nil {
 		t.Errorf("--allow-partial should accept that: %v\n%s", err, out)
+	}
+}
+
+// From collecting to checking with a key, and the exit code when something was changed.
+func TestCLI_AdminEvidenceVerify(t *testing.T) {
+	t.Setenv("CHORISTER_LOKI_URL", lokitest.New(t).URL)
+	dir := t.TempDir()
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, kind string, key []byte, err error) string {
+		path := filepath.Join(dir, name)
+		block := pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: key})
+		if err := errors.Join(err, os.WriteFile(path, block, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(private)
+	keyFile := write("key", "PRIVATE KEY", der, err)
+	der, err = x509.MarshalPKIXPublicKey(public)
+	pubFile := write("pub", "PUBLIC KEY", der, err)
+
+	folder := filepath.Join(dir, "bundle")
+	if out, err := collectEvidence(evidenceClient(t), "--output", folder, "--sign-key", keyFile); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	verify := func() (string, error) { // without a cluster
+		return executeCmdWithClient(nil, "admin", "evidence", "verify", folder, "--public-key", pubFile)
+	}
+	// This cluster never wrote an event, and nothing else is wrong.
+	out, err := verify()
+	if err == nil || !strings.Contains(err.Error(), "1 problem(s)") ||
+		!strings.Contains(out, "the cluster has no ConfigMap") {
+		t.Errorf("got error %v:\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(folder, "scans.json"), []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err = verify()
+	if err == nil || !strings.Contains(out, "scans.json is not the file the manifest lists") {
+		t.Errorf("got error %v:\n%s", err, out)
 	}
 }

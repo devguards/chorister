@@ -20,10 +20,15 @@ package evidence
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"time"
 
@@ -39,6 +44,8 @@ import (
 const (
 	SummaryFile  = "SUMMARY.md"
 	ManifestFile = "manifest.json"
+	// signatureFile is the Ed25519 signature of the manifest, 64 bytes as openssl writes them.
+	signatureFile = "manifest.json.sig"
 
 	applicationFile = "application.json"
 	accessFile      = "access.json"
@@ -115,12 +122,45 @@ func (b *Bundle) Digest() string { return "sha256:" + checksum(b.Files[ManifestF
 
 // names returns the files in the order in which people should see them.
 func (b *Bundle) names() []string {
-	names := append(make([]string, 0, len(sources)+2), SummaryFile, ManifestFile)
+	names := append(make([]string, 0, len(sources)+3), SummaryFile, ManifestFile, signatureFile)
 	for _, s := range sources {
 		names = append(names, s.name)
 	}
 	return slices.DeleteFunc(names, func(name string) bool { return b.Files[name] == nil })
 }
+
+// Sign adds a signature of the manifest, and so of the whole bundle.
+func (b *Bundle) Sign(key ed25519.PrivateKey) {
+	b.Files[signatureFile] = ed25519.Sign(key, b.Files[ManifestFile])
+}
+
+// PrivateKey reads an Ed25519 key as "openssl genpkey -algorithm ed25519" writes it.
+func PrivateKey(data []byte) (ed25519.PrivateKey, error) {
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return nil, errNoKey
+	}
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if private, ok := key.(ed25519.PrivateKey); ok && err == nil {
+		return private, nil
+	}
+	return nil, errNoKey
+}
+
+// PublicKey reads an Ed25519 key as "openssl pkey -pubout" writes it.
+func PublicKey(data []byte) (ed25519.PublicKey, error) {
+	block, _ := pem.Decode(data)
+	if block == nil {
+		return nil, errNoKey
+	}
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if public, ok := key.(ed25519.PublicKey); ok && err == nil {
+		return public, nil
+	}
+	return nil, errNoKey
+}
+
+var errNoKey = errors.New("the file doesn't hold an Ed25519 key of the right kind in PEM form")
 
 func checksum(data []byte) string {
 	sum := sha256.Sum256(data)
@@ -166,11 +206,16 @@ func read(files map[string][]byte) (*content, error) {
 		if files[name] == nil {
 			continue
 		}
-		if err := json.Unmarshal(files[name], into); err != nil {
+		d := json.NewDecoder(bytes.NewReader(files[name]))
+		d.DisallowUnknownFields() // One file under the name of another would seem empty.
+		if err := d.Decode(into); err != nil {
 			return nil, fmt.Errorf("%s can't be read: %w", name, err)
 		}
 		if string(bytes.TrimSpace(files[name])) == "null" {
 			return nil, fmt.Errorf("%s says nothing", name)
+		}
+		if _, err := d.Token(); err != io.EOF {
+			return nil, fmt.Errorf("%s has something after its end", name)
 		}
 	}
 	return c, nil
