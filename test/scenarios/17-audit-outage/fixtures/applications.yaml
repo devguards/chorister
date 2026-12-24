@@ -1,0 +1,80 @@
+# scen17-shop has the domains that change while the log is down, scen17-bank those at the other end
+# of its links, and scen17-gone is deleted. "partner" and "partner2" get the address of this machine.
+apiVersion: v1
+kind: Namespace
+metadata: {name: scen17-outside}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: partner, namespace: scen17-outside}
+spec: {clusterIP: None, ports: [{port: 18455}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: partner2, namespace: scen17-outside}
+spec: {clusterIP: None, ports: [{port: 18456}]}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoApplication
+metadata: {name: scen17-shop, namespace: cho-system}
+spec:
+  owners: [platform-admin@example.com]
+  policy:
+    compliance: essential
+    promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}
+    network:
+      egress:
+        allowlist: [{host: partner.scen17-outside.svc.cluster.local, port: 18455}]
+  domains:
+  - name: iso
+    supplies: {services: [api], port: 8080}
+  - name: held
+    supplies: {services: [api], port: 8080}
+  - name: web
+    consumes:
+    - {domain: iso, services: [api], port: 8080}
+    - {domain: held, services: [api], port: 8080}
+  - name: pay
+  links:
+  - {name: old, target: scen17-bank, targetDomain: office, port: 8080, consumers: [pay]}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoApplication
+metadata: {name: scen17-bank, namespace: cho-system}
+spec:
+  owners: [platform-admin@example.com]
+  policy:
+    compliance: essential
+    promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}
+  domains:
+  - name: office
+    supplies: {services: [api], port: 8080, consumers: [{application: scen17-shop, domain: pay}]}
+  - name: vault
+    supplies: {services: [api], port: 8080, consumers: [{application: scen17-shop, domain: pay}]}
+    consumes: [{domain: office, services: [api], port: 8080}]
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoApplication
+metadata: {name: scen17-gone, namespace: cho-system}
+spec:
+  owners: [platform-admin@example.com]
+  policy:
+    compliance: essential
+    promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}
+    network:
+      ingress: {allowAnonymousRoutes: true, allowedIdPs: [{issuer: "https://idp.example.com", jwksUri: "https://idp.example.com/keys"}]}
+      egress:
+        allowlist: [{host: partner.scen17-outside.svc.cluster.local, port: 18455}]
+  domains:
+  - name: shop
+---
+# al is destroyed while the log is down, new is promoted
+apiVersion: chorister.dev/v1alpha1
+kind: ChoSandbox
+metadata: {name: scen17-al, namespace: cho-system}
+spec: {application: scen17-shop, domain: pay, name: al, owner: al@scen17.test}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoSandbox
+metadata: {name: scen17-new, namespace: cho-system}
+spec: {application: scen17-shop, domain: pay, name: new, owner: al@scen17.test}

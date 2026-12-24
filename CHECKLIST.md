@@ -26,6 +26,12 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
       chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
 
+- [ ] **A policy that chorister fails to put back at the first try can stay open until the audit log is back** (found by
+      reading, not tried). `repair` in `drift.go` then empties its entry, and only `keeper.write` writes it again, which comes
+      after the log for an application. `closePaths` could do it, as it does with the policy of an isolated domain.
+- [ ] **Isolating a domain while a promotion copies into it has not been tried on a cluster.** The controller refuses to
+      begin copying into an isolated domain (reason DomainIsolated). What happens to a copy that is under way is open.
+
 - [ ] **The admission rules can't protect a second cluster.** chorister gets there with a token that belongs to no pod, so
       the rules would refuse chorister too.
 
@@ -39,7 +45,7 @@ Nothing left here.
       It also needs a checkout of this repository, and doesn't ask for what is missing (`status.requirements`) first.
 - [ ] **The real-cluster tests don't run in CI.** Neither the e2e nor the scenario suite can pass as set up.
       All workflows are manual for now; turn on push and pull request triggers again before the first user.
-      On an existing cluster with Cilium (`run.sh --context`) 03, 04, 05, 09, 12, 14, 15 and 16 pass. What's in the way of the rest:
+      On an existing cluster with Cilium (`run.sh --context`) 03, 04, 05, 09, 12, 14, 15, 16 and 17 pass. What's in the way of the rest:
       `run-all.sh` makes a cluster without Cilium. In 07, 08, 10 and 11 fixtures have fields the API doesn't know,
       in 06 the application has.
       A missing requirement prints `[SKIP]` and counts as passed. `run.sh` of the others leaves the cluster behind when a check fails.

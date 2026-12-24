@@ -33,8 +33,8 @@ The existing make targets need new names to distinguish the two Go-based test la
 ## Which Ones Pass
 
 On a Kind cluster with Cilium 1.18, chorister running in it under its own account with the webhooks and all admission
-rules on, 03, 04, 05, 09, 12, 14, 15 and 16 pass, also several at the same time. The others don't yet: section 5 of
-`CHECKLIST.md` says why. A tick below means that the check is written, for those eight also that it passes.
+rules on, 03, 04, 05, 09, 12, 14, 15, 16 and 17 pass, all but 17 also several at the same time. The others don't yet: section 5 of
+`CHECKLIST.md` says why. A tick below means that the check is written, for those nine also that it passes.
 
 What only chorister may do in production, such as writing a ChoCompute there without a promotion, the scenarios do with
 `chorister_kctl` (`lib/kubectl.sh`). That works for cluster administrators only.
@@ -553,6 +553,26 @@ test/scenarios/16-encrypted-disks/run.sh --context kind-NAME
 - [x] **16-existing** — A domain that becomes confidential with data on a plain disk says so, and what runs goes on
 
 Not covered: whether a disk really is encrypted, and databases that run, because there is no StackGres.
+
+### Scenario 17: The Audit Log Is Down
+
+**Location:** `test/scenarios/17-audit-outage/`
+
+```bash
+# Needs Cilium with its Gateway API, the controller running in the cluster, a ChoCluster whose monitoring stack
+# is up, and python3 here. Takes 3 minutes, and nothing else may run: the outage is for the whole cluster
+test/scenarios/17-audit-outage/run.sh --context kind-NAME [--image busybox:1.36]
+```
+
+The controller is cut off from Loki by a network policy, so its attempts hang. The paths and rights are looked at all
+the time, each next to one that has to work.
+
+- [x] **17-closes** — Closed while the log is down: an isolated domain, a withdrawn link, a removed and a shortened membership, a deleted sandbox and application, and a policy that somebody opened
+- [x] **17-waits** — Not open for a moment: a new link, a new host, a new membership, a domain that is no longer isolated, and a promotion that is approved
+- [x] **17-killed** — The controller is killed in the middle and forgets nothing
+- [x] **17-back** — The log is back: all that waited opens, each change has one event with the name of who made it, and `admin audit verify` passes
+
+Not covered: a Loki that loses its data, and an outage that begins while a promotion is copying.
 
 ---
 
