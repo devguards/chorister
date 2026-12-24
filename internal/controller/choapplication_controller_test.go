@@ -646,45 +646,6 @@ var _ = Describe("ChoApplication Controller", func() {
 		})
 	})
 
-	Context("Phase 16.1 — cert-manager Certificate for sensitive domains", func() {
-		It("should create Certificate for confidential domains", func() {
-			app := &choristerv1alpha1.ChoApplication{
-				ObjectMeta: metav1.ObjectMeta{Name: "tls-app", Namespace: "default"},
-				Spec: choristerv1alpha1.ChoApplicationSpec{
-					Owners: []string{"sec@example.com"},
-					Policy: choristerv1alpha1.ApplicationPolicy{
-						Compliance: "standard",
-						Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"dev"}},
-					},
-					Domains: []choristerv1alpha1.DomainSpec{
-						{
-							Name:        "api",
-							Sensitivity: "confidential",
-						},
-					},
-				},
-			}
-			Expect(k8sClient.Create(ctx, app)).To(Succeed())
-			defer func() {
-				_ = k8sClient.Get(ctx, types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, app)
-				controllerutil.RemoveFinalizer(app, applicationFinalizerName)
-				_ = k8sClient.Update(ctx, app)
-				_ = k8sClient.Delete(ctx, app)
-			}()
-
-			reconciler := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
-			_, _ = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
-			Expect(err).NotTo(HaveOccurred())
-
-			// Verify Certificate was created
-			cert := &unstructured.Unstructured{}
-			cert.SetGroupVersionKind(schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"})
-			err = k8sClient.Get(ctx, types.NamespacedName{Name: "api-tls", Namespace: "tls-app-api"}, cert)
-			Expect(err).NotTo(HaveOccurred())
-		})
-	})
-
 	// -----------------------------------------------------------------------
 	// Not-found handling
 	// -----------------------------------------------------------------------

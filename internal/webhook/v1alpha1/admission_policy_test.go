@@ -279,17 +279,18 @@ var _ = Describe("Admission policies", Ordered, func() {
 		token := func(c client.Client) error {
 			return c.SubResource("token").Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: home, Name: "chorister"}}, &authenticationv1.TokenRequest{})
 		}
-		certManager := edit("system:serviceaccount:cert-manager:cert-manager", "system:serviceaccounts:cert-manager")
+		operator := edit("system:serviceaccount:tools:operator", "system:serviceaccounts:tools")
 		Expect(token(eddie)).To(refusedHome)
-		Expect(token(certManager)).To(refusedHome)
+		Expect(token(operator)).To(refusedHome)
 		Expect(token(edit("system:node:a", "system:nodes"))).To(Succeed())
 		Expect(token(k8sClient)).To(Succeed())
 		secret := func(kind corev1.SecretType) *corev1.Secret {
 			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: home, GenerateName: "s-", Annotations: map[string]string{corev1.ServiceAccountNameKey: "chorister"}}, Type: kind}
 		}
-		Expect(certManager.Create(ctx, secret(corev1.SecretTypeOpaque))).To(Succeed(), "the certificate of the webhooks")
-		Expect(certManager.Create(ctx, secret(corev1.SecretTypeServiceAccountToken))).To(refusedHome)
-		Expect(certManager.Create(ctx, pod(home, "solver", "x"))).To(refusedHome)
+		Expect(operator.Create(ctx, secret(corev1.SecretTypeOpaque))).To(refusedHome, "such as the certificate of the webhooks")
+		Expect(k8sClient.Create(ctx, secret(corev1.SecretTypeOpaque))).To(Succeed())
+		Expect(operator.Create(ctx, secret(corev1.SecretTypeServiceAccountToken))).To(refusedHome)
+		Expect(operator.Create(ctx, pod(home, "solver", "x"))).To(refusedHome)
 
 		By("ways into a pod")
 		config := rest.CopyConfig(cfg)

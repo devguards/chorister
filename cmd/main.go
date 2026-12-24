@@ -17,9 +17,11 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"flag"
 	"os"
+	"slices"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -41,6 +43,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/controller"
 	"github.com/chorister-dev/chorister/internal/multicluster"
 	webhookv1alpha1 "github.com/chorister-dev/chorister/internal/webhook/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/webhookcert"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -77,7 +80,8 @@ func main() {
 			"Enabling this will ensure there is only one active controller manager.")
 	flag.BoolVar(&secureMetrics, "metrics-secure", true,
 		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
-	flag.StringVar(&webhookCertPath, "webhook-cert-path", "", "The directory that contains the webhook certificate.")
+	flag.StringVar(&webhookCertPath, "webhook-cert-path", "",
+		"The directory that contains the webhook certificate. Without it, chorister makes and renews one itself.")
 	flag.StringVar(&webhookCertName, "webhook-cert-name", "tls.crt", "The name of the webhook certificate file.")
 	flag.StringVar(&webhookCertKey, "webhook-cert-key", "tls.key", "The name of the webhook key file.")
 	flag.StringVar(&metricsCertPath, "metrics-cert-path", "",
@@ -116,10 +120,16 @@ func main() {
 		tlsOpts = append(tlsOpts, disableHTTP2)
 	}
 
-	// Initial webhook TLS options
-	webhookTLSOpts := tlsOpts
+	// The metrics answer with the certificate of the webhooks, unless they get their own.
+	certificate := &webhookcert.Keeper{Namespace: controller.Namespace()}
+	// nolint:goconst
+	ownCertificate := os.Getenv("ENABLE_WEBHOOKS") != "false" && webhookCertPath == ""
+	if ownCertificate {
+		tlsOpts = append(tlsOpts, certificate.UseIn)
+	}
+
 	webhookServerOptions := webhook.Options{
-		TLSOpts: webhookTLSOpts,
+		TLSOpts: tlsOpts,
 	}
 
 	if len(webhookCertPath) > 0 {
@@ -151,18 +161,12 @@ func main() {
 		metricsServerOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
 	}
 
-	// If the certificate is not specified, controller-runtime will automatically
-	// generate self-signed certificates for the metrics server. While convenient for development and testing,
-	// this setup is not recommended for production.
-	//
-	// TODO(user): If you enable certManager, uncomment the following lines:
-	// - [METRICS-WITH-CERTS] at config/default/kustomization.yaml to generate and use certificates
-	// managed by cert-manager for the metrics server.
-	// - [PROMETHEUS-WITH-CERTS] at config/prometheus/kustomization.yaml for TLS certification.
 	if len(metricsCertPath) > 0 {
 		setupLog.Info("Initializing metrics certificate watcher using provided certificates",
 			"metrics-cert-path", metricsCertPath, "metrics-cert-name", metricsCertName, "metrics-cert-key", metricsCertKey)
 
+		// A certificate from files only counts without one from UseIn.
+		metricsServerOptions.TLSOpts = append(slices.Clone(tlsOpts), func(c *tls.Config) { c.GetCertificate = nil })
 		metricsServerOptions.CertDir = metricsCertPath
 		metricsServerOptions.CertName = metricsCertName
 		metricsServerOptions.KeyName = metricsCertKey
@@ -192,13 +196,24 @@ func main() {
 		os.Exit(1)
 	}
 
-	// The audit log needs a client that doesn't read from a cache.
-	auditClient, err := client.New(mgr.GetConfig(), client.Options{Scheme: scheme})
+	// The audit log and the certificate need a client that doesn't read from a cache.
+	directClient, err := client.New(mgr.GetConfig(), client.Options{Scheme: scheme})
 	if err != nil {
-		setupLog.Error(err, "Failed to create the client for the audit log")
+		setupLog.Error(err, "Failed to create the client without a cache")
 		os.Exit(1)
 	}
-	auditLogger, err := audit.NewLogger(auditSink, lokiURL, auditClient)
+	if ownCertificate {
+		certificate.Client = directClient
+		if err := certificate.Ensure(context.Background()); err != nil {
+			setupLog.Error(err, "Failed to set up the certificate of the webhooks")
+			os.Exit(1)
+		}
+		if err := mgr.Add(certificate); err != nil {
+			setupLog.Error(err, "Failed to set up the renewal of the certificate of the webhooks")
+			os.Exit(1)
+		}
+	}
+	auditLogger, err := audit.NewLogger(auditSink, lokiURL, directClient)
 	if err != nil {
 		setupLog.Error(err, "Failed to set up the audit log")
 		os.Exit(1)

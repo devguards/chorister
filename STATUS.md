@@ -29,7 +29,7 @@ means:
   supplier doesn't match stays closed and sets `Valid` to False. So does supplying a
   database, or a cache or queue of a restricted domain: other domains can't reach
   those. Removing a
-  declaration removes its policies, certificate and namespace. `Ready` is False
+  declaration removes its policies and namespace. `Ready` is False
   when a reconcile fails or the spec has problems.
   Connections that are open when their path closes are cut as well, in both directions and
   also behind the proxy of a restricted domain. Measured with Cilium 1.18.4: under a second.
@@ -80,8 +80,8 @@ means:
   approved stays closed and sets `Ready` to False; the approved ones next to it stay open.
   Cilium opens the addresses it saw in the DNS answer, so another site at the same address
   and port is reachable too. A name that leads to a pod in the cluster opens nothing.
-- **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicyNamespaced,
-  cert-manager Certificates. chorister doesn't encrypt traffic, Cilium does. For apps
+- **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicyNamespaced.
+  chorister doesn't encrypt traffic, Cilium does. For apps
   with confidential or restricted domains it checks that: `TrafficEncrypted` and
   `Ready` are True only while every node says that it encrypts, and `traffic-encrypted` in the
   compliance report asks the nodes itself. Traffic goes on if it is off. Compared with
@@ -121,8 +121,7 @@ means:
   only a cluster administrator could add a pod to that. In that namespace only cluster
   administrators (whoever may delete a `ValidatingAdmissionPolicyBinding`) and Kubernetes itself
   change pods, Deployments, Services, Secrets, ConfigMaps and service accounts, take tokens or get
-  into a pod; operators may write Secrets, because cert-manager renews the certificate there. chorister's
-  own kinds (applications, memberships, promotion requests) aren't affected. The report names everybody
+  into a pod. chorister's own kinds (applications, memberships, promotion requests) aren't affected. The report names everybody
   whose rights lead past the rules and fails for people who aren't administrators
   (`only-admins-bypass-rules`).
   To run the controller outside the cluster with the rules on, start a pod with its
@@ -245,6 +244,10 @@ means:
   is no longer restricted: `Ready` is False, `WaitingForAuditLog`) or of a sandbox (its owner:
   the message of `Ready` names the sandbox). A later end counts once the log has it: until then the
   access goes at the one on record, and comes back after.
+- **Certificate of the webhooks**: chorister makes it itself, keeps it in Secret
+  `cho-system/chorister-webhook-cert`, tells the API server to trust it and renews it 30 days
+  before it ends. cert-manager isn't needed. To renew it at once, delete the Secret. The metrics
+  use the same one.
 - **Validation**: 15 validators + 13 fail-closed validating webhooks
   (wildcard egress rejected, unauthenticated internet routes rejected,
   compliance escalation rules, dependency cycles, retention floor).

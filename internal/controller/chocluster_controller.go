@@ -37,9 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -203,11 +201,6 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 
-	// Phase 16.1: Reconcile cert-manager ClusterIssuer
-	if err := r.reconcileCertManager(ctx, cluster); err != nil {
-		return ctrl.Result{}, err
-	}
-
 	// Phase 18: Reconcile multi-cluster connectivity (non-fatal, updates status only)
 	r.reconcileClusterConnectivity(ctx, cluster)
 
@@ -246,7 +239,7 @@ const (
 // have taken them away on purpose, see "Break-glass" in SECURITY_COMPLIANCE.md. Events
 // about a change are saved for the next deliverAudit.
 func (r *ChoClusterReconciler) checkAdmissionRules(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
-	problems, err := admission.Problems(ctx, r.Client, controllerNamespace())
+	problems, err := admission.Problems(ctx, r.Client, Namespace())
 	condition := metav1.Condition{
 		Type: conditionAdmissionRules, Status: metav1.ConditionTrue, Reason: "Installed",
 		Message: "The API server refuses changes to network policies, role bindings and components by anybody but chorister",
@@ -300,8 +293,8 @@ func (r *ChoClusterReconciler) checkAdmissionRules(ctx context.Context, cluster 
 	return saveChange(ctx, r.Client, cluster, next, newAuditEvent(cluster, action, auditActorUnknown, auditResultSuccess, details))
 }
 
-// controllerNamespace is where this controller runs. The admission rules know it by that.
-func controllerNamespace() string {
+// Namespace is where this controller runs. The admission rules know it by that.
+func Namespace() string {
 	if data, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace"); err == nil {
 		return strings.TrimSpace(string(data))
 	}
@@ -960,32 +953,6 @@ func generateDashboardJSON(appName, domainName string) string {
 	}
 	b, _ := json.MarshalIndent(dashboard, "", "  ")
 	return string(b)
-}
-
-// ---------------------------------------------------------------------------
-// Phase 16.1: cert-manager ClusterIssuer
-// ---------------------------------------------------------------------------
-
-func (r *ChoClusterReconciler) reconcileCertManager(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
-	// Only set up ClusterIssuer if cert-manager operator is configured
-	if cluster.Spec.Operators == nil || cluster.Spec.Operators.CertManager == "" {
-		return nil
-	}
-
-	issuer := &unstructured.Unstructured{}
-	issuer.SetGroupVersionKind(certManagerClusterIssuerGVK)
-	issuer.SetName("chorister-cluster-issuer")
-	issuer.Object["spec"] = map[string]any{
-		"selfSigned": map[string]any{},
-	}
-
-	return ensureUnstructured(ctx, r.Client, issuer)
-}
-
-var certManagerClusterIssuerGVK = schema.GroupVersionKind{
-	Group:   "cert-manager.io",
-	Version: "v1",
-	Kind:    "ClusterIssuer",
 }
 
 // ---------------------------------------------------------------------------

@@ -173,57 +173,6 @@ func TestCompileTetragonTracingPolicy(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 16.1 — cert-manager Certificate
-// ---------------------------------------------------------------------------
-
-func TestCompileCertManagerCertificate(t *testing.T) {
-	app := &choristerv1alpha1.ChoApplication{
-		ObjectMeta: metav1.ObjectMeta{Name: "secure-app"},
-		Spec: choristerv1alpha1.ChoApplicationSpec{
-			Domains: []choristerv1alpha1.DomainSpec{
-				{Name: "api", Sensitivity: "confidential"},
-			},
-		},
-	}
-
-	cert := CompileCertManagerCertificate(app, app.Spec.Domains[0])
-	if cert == nil {
-		t.Fatal("expected non-nil certificate")
-	}
-
-	if cert.GetKind() != "Certificate" {
-		t.Errorf("expected Certificate, got %s", cert.GetKind())
-	}
-	if cert.GetNamespace() != "secure-app-api" {
-		t.Errorf("expected namespace secure-app-api, got %s", cert.GetNamespace())
-	}
-	if cert.GetName() != "api-tls" {
-		t.Errorf("expected name api-tls, got %s", cert.GetName())
-	}
-
-	spec := getSpec(t, cert)
-	if spec["secretName"] != "api-tls-secret" {
-		t.Errorf("expected secretName api-tls-secret, got %v", spec["secretName"])
-	}
-
-	issuerRef, ok := spec["issuerRef"].(map[string]any)
-	if !ok {
-		t.Fatal("expected issuerRef map")
-	}
-	if issuerRef["name"] != "chorister-cluster-issuer" {
-		t.Errorf("expected issuer name chorister-cluster-issuer, got %v", issuerRef["name"])
-	}
-	if issuerRef["kind"] != "ClusterIssuer" {
-		t.Errorf("expected issuer kind ClusterIssuer, got %v", issuerRef["kind"])
-	}
-
-	dnsNames, ok := spec["dnsNames"].([]any)
-	if !ok || len(dnsNames) != 2 {
-		t.Fatalf("expected 2 DNS names, got %v", spec["dnsNames"])
-	}
-}
-
-// ---------------------------------------------------------------------------
 // H.2 / H.3 — Object storage kro RGD compilation
 // ---------------------------------------------------------------------------
 

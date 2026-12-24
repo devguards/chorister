@@ -480,12 +480,8 @@ spec:
     expression: >-
       ["system:serviceaccounts:kube-system", "system:nodes"].exists(g, g in request.userInfo.groups) ||
       request.userInfo.username == "system:kube-controller-manager"
-  - name: certificate # cert-manager writes the one of the webhooks
-    expression: >-
-      request.resource.resource == "secrets" && request.userInfo.username.startsWith("system:serviceaccount:") &&
-      (request.operation == "DELETE" || object.?type.orValue("") != "kubernetes.io/service-account-token")
   validations:
-  - expression: variables.chorister || variables.kubernetes || variables.certificate || variables.administrator
+  - expression: variables.chorister || variables.kubernetes || variables.administrator
     reason: Forbidden
     message: >-
       only cluster administrators change what runs beside chorister, or get into it, because that is

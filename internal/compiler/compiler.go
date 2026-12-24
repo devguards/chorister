@@ -31,12 +31,11 @@ import (
 )
 
 var (
-	gatewayGVK                = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "Gateway"}
-	httpRouteGVK              = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"}
-	ciliumNetworkPolicyGVK    = schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"}
-	tetragonTracingPolicyGVK  = schema.GroupVersionKind{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicyNamespaced"}
-	certManagerCertificateGVK = schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"}
-	kroRGDGVK                 = schema.GroupVersionKind{Group: "kro.run", Version: "v1alpha1", Kind: "ResourceGraphDefinition"}
+	gatewayGVK               = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "Gateway"}
+	httpRouteGVK             = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"}
+	ciliumNetworkPolicyGVK   = schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"}
+	tetragonTracingPolicyGVK = schema.GroupVersionKind{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicyNamespaced"}
+	kroRGDGVK                = schema.GroupVersionKind{Group: "kro.run", Version: "v1alpha1", Kind: "ResourceGraphDefinition"}
 )
 
 // CompileIngressCiliumPolicy lets the gateway in, on the port and pods of the service that
@@ -195,36 +194,6 @@ func CompileTetragonTracingPolicy(app *choristerv1alpha1.ChoApplication, domain 
 		},
 	}
 	return policy
-}
-
-// CompileCertManagerCertificate generates a cert-manager Certificate for a domain.
-func CompileCertManagerCertificate(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec) *unstructured.Unstructured {
-	nsName := fmt.Sprintf("%s-%s", app.Name, domain.Name)
-	certName := fmt.Sprintf("%s-tls", domain.Name)
-
-	cert := &unstructured.Unstructured{}
-	cert.SetGroupVersionKind(certManagerCertificateGVK)
-	cert.SetNamespace(nsName)
-	cert.SetName(certName)
-	cert.SetLabels(map[string]string{
-		"chorister.dev/application": app.Name,
-		"chorister.dev/domain":      domain.Name,
-	})
-
-	cert.Object["spec"] = map[string]any{
-		"secretName": fmt.Sprintf("%s-tls-secret", domain.Name),
-		"issuerRef": map[string]any{
-			"name":  "chorister-cluster-issuer",
-			"kind":  "ClusterIssuer",
-			"group": "cert-manager.io",
-		},
-		"dnsNames": []any{
-			fmt.Sprintf("%s-%s.chorister.internal", app.Name, domain.Name),
-			fmt.Sprintf("*.%s-%s.chorister.internal", app.Name, domain.Name),
-		},
-	}
-
-	return cert
 }
 
 // compileEgressRules lets a domain look up the hosts and connect to them. Cilium only

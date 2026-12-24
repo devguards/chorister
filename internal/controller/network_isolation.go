@@ -67,7 +67,6 @@ var isolationKinds = []schema.GroupVersionKind{
 	networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
 	{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"},
 	{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicyNamespaced"},
-	{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"},
 }
 
 // pathKinds are the isolationKinds that open paths.
@@ -298,9 +297,6 @@ func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alph
 	restricted := domain.Sensitivity == "restricted"
 	if restricted || app.Spec.Policy.Compliance == "regulated" {
 		objects = append(objects, compiler.CompileTetragonTracingPolicy(app, domain))
-	}
-	if isSensitive(domain) {
-		objects = append(objects, compiler.CompileCertManagerCertificate(app, domain))
 	}
 
 	for _, object := range objects {

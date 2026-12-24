@@ -226,7 +226,7 @@ Domain-level, not per-resource. The domain IS the sensitivity boundary.
 | Level | Controller enforces |
 |---|---|
 | `public` / `internal` (default) | Standard protections: NetworkPolicy, RBAC, audit. |
-| `confidential` | + a cert-manager certificate for the services to use, volumes only from a StorageClass that is known to encrypt. |
+| `confidential` | + volumes only from a StorageClass that is known to encrypt. |
 | `restricted` | + Level 2 access policy required, ChoDomainMembership expiry enforced, access review reminders. |
 
 > **Encryption at rest is required for sensitive data, not provided.** Disks and keys are the platform's. A confidential or restricted domain, and a sandbox of one, gets no database, queue, persistent cache or storage until the StorageClass is known to encrypt. Other domains get it with a warning in the condition `DiskEncrypted`. Backups and object storage aren't checked.

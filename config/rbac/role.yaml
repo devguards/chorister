@@ -39,6 +39,15 @@ rules:
   - get
 - apiGroups:
   - admissionregistration.k8s.io
+  resourceNames:
+  - chorister-mutating-webhook-configuration
+  resources:
+  - mutatingwebhookconfigurations
+  verbs:
+  - get
+  - update
+- apiGroups:
+  - admissionregistration.k8s.io
   resources:
   - validatingadmissionpolicies
   - validatingadmissionpolicybindings
@@ -46,6 +55,15 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
+  - chorister-validating-webhook-configuration
+  resources:
+  - validatingwebhookconfigurations
+  verbs:
+  - get
+  - update
 - apiGroups:
   - apps
   resources:
@@ -76,18 +94,6 @@ rules:
   resources:
   - cronjobs
   - jobs
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - cert-manager.io
-  resources:
-  - certificates
   verbs:
   - create
   - delete

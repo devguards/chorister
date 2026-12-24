@@ -218,12 +218,11 @@ var _ = Describe("Application isolation", func() {
 		Expect(reconcileApp(app)).To(Succeed())
 
 		l7 := unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "prune-auth", "allow-ingress-from-pay-8080", nil)
-		certificate := unstructuredObject("cert-manager.io/v1", "Certificate", "prune-auth", "auth-tls", nil)
 		tracing := unstructuredObject("cilium.io/v1alpha1", "TracingPolicyNamespaced", "prune-auth", "auth-runtime-tracing", nil)
 		byHand := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "allow-ingress-from-tools-8080", Namespace: "prune-auth",
 			Labels: map[string]string{labelApplication: "prune", labelDomain: "auth"}}}
 		Expect(k8sClient.Create(ctx, byHand)).To(Succeed())
-		for _, object := range []client.Object{l7, certificate, tracing} {
+		for _, object := range []client.Object{l7, tracing} {
 			Expect(exists(object)).To(BeTrue(), object.GetName())
 		}
 
@@ -233,7 +232,7 @@ var _ = Describe("Application isolation", func() {
 
 		Expect(policyNames("prune-pay")).To(ConsistOf("default-deny", "allow-same-namespace"))
 		Expect(policyNames("prune-auth")).To(ConsistOf("default-deny", "allow-same-namespace", byHand.Name))
-		for _, object := range []client.Object{l7, certificate, tracing} {
+		for _, object := range []client.Object{l7, tracing} {
 			Expect(exists(object)).To(BeFalse(), object.GetName())
 		}
 		gone := &corev1.Namespace{}
