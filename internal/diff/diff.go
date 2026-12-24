@@ -173,6 +173,10 @@ func collectDiffs(prefix string, a, b map[string]any, changed *[]string) {
 		}
 
 		if !reflect.DeepEqual(aVal, bVal) {
+			tag, _ := aVal.(string)
+			if image, ok := bVal.(string); ok && tag != "" && strings.HasPrefix(image, tag+"@sha256:") {
+				path += " (same tag, production runs the digest it had when it was promoted)"
+			}
 			*changed = append(*changed, path)
 		}
 	}

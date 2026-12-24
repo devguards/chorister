@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/registry"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -123,5 +126,17 @@ func deleteCluster(cluster *choristerv1alpha1.ChoCluster) {
 		cluster.Finalizers = nil
 		_ = k8sClient.Update(ctx, cluster)
 		_ = k8sClient.Delete(ctx, cluster)
+	}
+}
+
+// digestOf is the digest that the tests' stand-in for a registry gives an image.
+func digestOf(image string) string {
+	sum := sha256.Sum256([]byte(image))
+	return "@sha256:" + hex.EncodeToString(sum[:])
+}
+
+func init() {
+	resolveImage = func(_ context.Context, image string, _ []registry.Credentials) (string, error) {
+		return image + digestOf(image), nil
 	}
 }

@@ -201,5 +201,8 @@ func contentDetails(pr *choristerv1alpha1.ChoPromotionRequest, details map[strin
 	}
 	details["contentHash"] = content.Hash
 	details["resources"] = strings.Join(resources, ", ")
+	if images := withoutDigest(content); len(images) > 0 {
+		details["imagesWithoutDigest"] = strings.Join(images, ", ")
+	}
 	return details
 }

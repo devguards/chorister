@@ -157,7 +157,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				Name:      "api-server",
 				Namespace: "promo-lifecycle-app-payments",
 			}, prodCompute)).To(Succeed())
-			Expect(prodCompute.Spec.Image).To(Equal("nginx:1.25"))
+			Expect(prodCompute.Spec.Image).To(Equal("nginx:1.25" + digestOf("nginx:1.25")))
 
 			// Cleanup
 			Expect(k8sClient.Delete(ctx, pr)).To(Succeed())
@@ -400,7 +400,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				Name:      "web",
 				Namespace: "promo-copy-app-api",
 			}, prodCompute)).To(Succeed())
-			Expect(prodCompute.Spec.Image).To(Equal("myapp:v2"))
+			Expect(prodCompute.Spec.Image).To(Equal("myapp:v2" + digestOf("myapp:v2")))
 			Expect(*prodCompute.Spec.Replicas).To(Equal(int32(3)))
 
 			// Cleanup

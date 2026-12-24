@@ -17,15 +17,15 @@ Nothing left here. Scenarios 04, 09, 12 and 14 in `test/scenarios/` try every pa
 
 ## 2. Evidence that is true
 
-- [ ] **An approved image tag can be pushed again.** Approvals and events name the image as the sandbox writes it. If that
-      is a tag, the registry can serve something else later. Resolve tags to digests when the promotion is requested.
-
 - [ ] **The nightly vulnerability scan does nothing (seen).** It calls trivy without an image, and its pod breaks the
       pod rules of its own namespace. Images are only scanned when an application changes or is promoted, so a hole
       found later goes unnoticed. Remove the job and let the controller scan again on a schedule.
 - [ ] **The scan status can lag or be too strict.** CC-7.1 fails when `requireSecurityScan` is off, although standard and
       regulated applications are always scanned before a promotion. A promotion keeps saying "ScannerUnavailable"
       after a later scan worked.
+
+- [ ] **Private images can't be scanned.** trivy gets no login, so a scan of an image that needs a pull secret fails, and a
+      standard or regulated promotion of it can't go on. Hand it the pull secret that finds the digest (`promotion_images.go`).
 
 ## 3. Keeping it closed
 

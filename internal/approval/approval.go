@@ -41,6 +41,17 @@ import (
 // rolePreference orders membership roles from most to least privileged.
 var rolePreference = []string{"org-admin", "domain-admin", "developer", "viewer"}
 
+// ConditionImagesResolved says whether a request is for images with a digest.
+const ConditionImagesResolved = "ImagesResolved"
+
+// ImagesProblem says why it isn't known which images pr is for, or returns "".
+func ImagesProblem(pr *choristerv1alpha1.ChoPromotionRequest) string {
+	if c := meta.FindStatusCondition(pr.Status.Conditions, ConditionImagesResolved); c != nil && c.Status == metav1.ConditionFalse {
+		return c.Message
+	}
+	return ""
+}
+
 // MembershipRoles returns the roles that identity actively holds for the given
 // application and domain, based on ChoDomainMembership resources in namespace.
 // An org-admin membership counts for every domain of its application. Expired,
@@ -144,6 +155,9 @@ func CanApprove(pr *choristerv1alpha1.ChoPromotionRequest, approver string) erro
 		if a.Approver == approver {
 			return fmt.Errorf("%q has already approved this promotion request", approver)
 		}
+	}
+	if problem := ImagesProblem(pr); pr.Status.Content == nil && problem != "" {
+		return fmt.Errorf("promotion request %q: %s", pr.Name, problem)
 	}
 	if pr.Status.Content == nil {
 		return fmt.Errorf("the controller has not recorded yet what promotion request %q covers, try again in a moment", pr.Name)

@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 )
 
 // PromotionFilter defines filtering criteria for promotion requests.
@@ -49,6 +50,8 @@ type PromotionInfo struct {
 	ExternalRef       string
 	// Content is what the request covers, nil until the controller has recorded it.
 	Content *choristerv1alpha1.PromotionContent
+	// ImagesProblem says why it isn't known which images the request is for.
+	ImagesProblem string
 }
 
 // ListPromotionRequests returns promotion requests matching the given filters.
@@ -90,6 +93,7 @@ func (q *Querier) ListPromotionRequests(ctx context.Context, filters PromotionFi
 			Diff:          pr.Spec.Diff,
 			ExternalRef:   pr.Spec.ExternalRef,
 			Content:       pr.Status.Content,
+			ImagesProblem: approval.ImagesProblem(&pr),
 		})
 	}
 	return result, nil

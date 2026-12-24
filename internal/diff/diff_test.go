@@ -17,6 +17,7 @@ limitations under the License.
 package diff
 
 import (
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -115,6 +116,21 @@ func TestDiff_Changed(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected field spec.replicas in changed fields, got %v", result.Diffs[0].Fields)
+	}
+}
+
+func TestDiff_SameTag(t *testing.T) {
+	compare := func(production string) []string {
+		image := func(image string) []*unstructured.Unstructured {
+			return []*unstructured.Unstructured{buildResource("api", "ChoCompute", "x", map[string]any{"image": image})}
+		}
+		return Compare(image("app:1"), image(production)).Diffs[0].Fields
+	}
+	if got := compare("app:1@sha256:12"); len(got) != 1 || !strings.Contains(got[0], "same tag") {
+		t.Errorf("got %v", got)
+	}
+	if got := compare("app:10@sha256:12"); len(got) != 1 || got[0] != "spec.image" {
+		t.Errorf("got %v", got)
 	}
 }
 

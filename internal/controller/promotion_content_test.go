@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,6 +36,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
+	"github.com/chorister-dev/chorister/internal/registry"
 	"github.com/chorister-dev/chorister/internal/scanning"
 	webhookv1alpha1 "github.com/chorister-dev/chorister/internal/webhook/v1alpha1"
 )
@@ -43,6 +46,14 @@ type scannerFunc func() error
 
 func (f scannerFunc) ScanImages(context.Context, []string) (scanning.ScanResult, error) {
 	return scanning.ScanResult{Scanner: "test"}, f()
+}
+
+// imagesScanner finds nothing and remembers the images.
+type imagesScanner struct{ images *[]string }
+
+func (s imagesScanner) ScanImages(_ context.Context, images []string) (scanning.ScanResult, error) {
+	*s.images = append(*s.images, images...)
+	return scanning.ScanResult{Scanner: "test"}, nil
 }
 
 var _ = Describe("What was approved is what runs", func() {
@@ -128,14 +139,14 @@ var _ = Describe("What was approved is what runs", func() {
 		approve("carol@example.com")
 		settle()
 		Expect(pr.Status.Phase).To(Equal("Completed"))
-		Expect(inProduction()).To(Equal("good:1"))
+		Expect(inProduction()).To(Equal("good:1" + digestOf("good:1")))
 		Expect(pr.Status.Content.Hash).To(HaveLen(64))
 		events := log.GetEvents()
 		actions := make([]string, 0, len(events))
 		for _, e := range events {
 			actions = append(actions, e.Action)
 			Expect(e.Details).To(And(HaveKeyWithValue("contentHash", pr.Status.Content.Hash),
-				HaveKeyWithValue("resources", "ChoCompute/web good:1")), e.Action)
+				HaveKeyWithValue("resources", "ChoCompute/web good:1"+digestOf("good:1"))), e.Action)
 		}
 		Expect(actions).To(Equal([]string{"PromotionRequested", "PromotionApprovalGiven", "PromotionApprovalGiven",
 			"PromotionApproved", "PromotionExecuting", "PromotionCompleted"}))
@@ -147,7 +158,7 @@ var _ = Describe("What was approved is what runs", func() {
 		approve("bob@example.com")
 		approve("carol@example.com")
 		settle()
-		Expect(inProduction()).To(Equal("good:1"))
+		Expect(inProduction()).To(Equal("good:1" + digestOf("good:1")))
 		setImage("next:1") // The sandbox is free again.
 		web := &choristerv1alpha1.ChoCompute{}
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: app.Name + "-api", Name: "web"}, web)).To(Succeed())
@@ -172,6 +183,97 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(events[len(events)-1].Details).To(HaveKeyWithValue("reason", "RolloutFailed"))
 	})
 
+	// registry answers with one digest per tag, or not at all.
+	var asked []string
+	useRegistry := func(answer func(image string) (string, error)) {
+		before := resolveImage
+		DeferCleanup(func() { resolveImage = before })
+		asked = nil
+		resolveImage = func(_ context.Context, image string, credentials []registry.Credentials) (string, error) {
+			asked = append(asked, fmt.Sprint(image, credentials))
+			return answer(image)
+		}
+	}
+	down := func(string) (string, error) { return "", errors.New("can't reach registry docker.io: i/o timeout") }
+	setCompliance := func(level string) {
+		ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		app.Spec.Policy.Compliance = level
+		ExpectWithOffset(1, k8sClient.Update(ctx, app)).To(Succeed())
+	}
+
+	It("runs the image that was approved after somebody pushed another one with its tag", func() {
+		tag := "@sha256:" + strings.Repeat("a", 64)
+		useRegistry(func(image string) (string, error) { return image + tag, nil })
+		var scanned []string
+		app.Spec.Policy.Promotion.RequireSecurityScan = true
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		r.Scanner = imagesScanner{&scanned}
+		settle()
+		approve("bob@example.com")
+		tag = "@sha256:" + strings.Repeat("b", 64)
+		approve("carol@example.com")
+		settle()
+		want := "good:1@sha256:" + strings.Repeat("a", 64)
+		Expect(inProduction()).To(Equal(want))
+		Expect(scanned).To(Equal([]string{want}))
+		Expect(pr.Status.Content.Resources[0].Image).To(Equal(want))
+		Expect(asked).To(HaveLen(1), "nobody asks for the tag again")
+	})
+
+	It("logs in to the registry with the pull secrets of the sandbox", func() {
+		useRegistry(func(image string) (string, error) { return image + digestOf(image), nil })
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "pull", Namespace: compute.Namespace},
+			Type: corev1.SecretTypeDockerConfigJson,
+			Data: map[string][]byte{".dockerconfigjson": []byte(`{"auths":{"reg.example.com":{"username":"bob","password":"pw"}}}`)}}
+		Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: compute.Namespace},
+			ImagePullSecrets: []corev1.LocalObjectReference{{Name: "missing"}, {Name: "pull"}}})).To(Succeed())
+		settle()
+		Expect(asked).To(Equal([]string{"good:1[{reg.example.com bob pw}]"}))
+	})
+
+	It("can't be approved while the registry doesn't say what a tag stands for", func() {
+		setCompliance("standard")
+		useRegistry(down)
+		settle()
+		Expect(pr.Status.Content).To(BeNil())
+		Expect(approval.CanApprove(pr, "bob@example.com")).To(MatchError(ContainSubstring("i/o timeout")))
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(time.Minute))
+		Expect(log.Events).To(BeEmpty(), "the event names what is requested, so it waits too")
+
+		useRegistry(func(image string) (string, error) { return image + digestOf(image), nil })
+		settle()
+		Expect(approval.CanApprove(pr, "bob@example.com")).To(Succeed())
+		Expect(meta.IsStatusConditionTrue(pr.Status.Conditions, "ImagesResolved")).To(BeTrue())
+		Expect(log.Events).To(HaveLen(1))
+	})
+
+	It("goes on with the tag for an essential application, and says so", func() {
+		useRegistry(down)
+		settle()
+		Expect(meta.FindStatusCondition(pr.Status.Conditions, "ImagesResolved").Message).To(HavePrefix("Production will run whatever"))
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(inProduction()).To(Equal("good:1"))
+		for _, e := range log.GetEvents() {
+			Expect(e.Details).To(HaveKeyWithValue("imagesWithoutDigest", "good:1"), e.Action)
+		}
+	})
+
+	It("fails when the policy asks for digests by the time of the last approval", func() {
+		useRegistry(down)
+		settle()
+		setCompliance("standard")
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(failure()).To(ContainSubstring("Approved without one: good:1"))
+		Expect(inProduction()).To(BeEmpty())
+	})
+
 	It("refuses a sandbox that was changed between two approvals", func() {
 		settle()
 		approve("bob@example.com")
@@ -191,7 +293,7 @@ var _ = Describe("What was approved is what runs", func() {
 		approve("carol@example.com")
 		settle()
 		Expect(pr.Status.Phase).To(Equal("Completed"))
-		Expect(inProduction()).To(Equal("good:1"))
+		Expect(inProduction()).To(Equal("good:1" + digestOf("good:1")))
 	})
 
 	It("completes without a scan report if there is no image to scan", func() {
@@ -250,7 +352,7 @@ var _ = Describe("What was approved is what runs", func() {
 		approve("carol@example.com")
 		settle()
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(old), old)).To(Succeed())
-		Expect(old.Spec.Image).To(Equal("good:2"))
+		Expect(old.Spec.Image).To(Equal("good:2" + digestOf("good:2")))
 		Expect(old.Labels).To(Equal(map[string]string{"tier": "front"}))
 		Expect(old.Annotations).To(HaveKey("keep"))
 	})

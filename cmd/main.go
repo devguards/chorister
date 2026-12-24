@@ -282,6 +282,7 @@ func main() {
 	}
 	if err := (&controller.ChoPromotionRequestReconciler{
 		Client:         mgr.GetClient(),
+		APIReader:      mgr.GetAPIReader(),
 		Scheme:         mgr.GetScheme(),
 		AuditLogger:    auditLogger,
 		ClusterClients: clusterClients,

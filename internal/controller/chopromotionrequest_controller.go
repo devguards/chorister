@@ -46,6 +46,9 @@ import (
 // ChoPromotionRequestReconciler reconciles a ChoPromotionRequest object
 type ChoPromotionRequestReconciler struct {
 	client.Client
+	// APIReader reads the pull secrets of a sandbox, to not keep every secret of the
+	// cluster in memory. Falls back to Client when nil.
+	APIReader      client.Reader
 	Scheme         *runtime.Scheme
 	Scanner        scanning.Scanner
 	ClusterClients multicluster.ClientFactory
@@ -64,6 +67,7 @@ type ChoPromotionRequestReconciler struct {
 // +kubebuilder:rbac:groups=chorister.dev,resources=chocaches,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=chorister.dev,resources=chonetworks,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=chorister.dev,resources=chostorages,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets;serviceaccounts,verbs=get
 // +kubebuilder:rbac:groups=chorister.dev,resources=chovulnerabilityreports,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=chorister.dev,resources=chovulnerabilityreports/status,verbs=get;update;patch
 
@@ -96,6 +100,10 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 	}
 	content, refusal := r.promotionContent(ctx, pr)
+	if unresolved := (*unresolvedError)(nil); goerrors.As(refusal, &unresolved) {
+		log.Info("Promotion request waits for the digests of its images", "name", pr.Name, "reason", unresolved.message)
+		return ctrl.Result{RequeueAfter: imageRetryInterval}, r.Status().Update(ctx, pr)
+	}
 	if refusal != nil && !ownership.IsRefused(refusal) {
 		return ctrl.Result{}, refusal
 	}
@@ -163,6 +171,11 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		validApprovals := countValidApprovals(pr, allowedRoles)
 
 		if validApprovals >= required {
+			// The policy may have been a weaker one when the request was made.
+			if images := withoutDigest(pr.Status.Content); needsDigests(app) && len(images) > 0 {
+				return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "NoDigest",
+					fmt.Sprintf("The policy of the application now asks for images with a digest, ask again. Approved without one: %s", strings.Join(images, ", ")))
+			}
 			if securityScanRequired(app) {
 				proceed, res, err := r.gatePromotionOnSecurityScan(ctx, pr, content)
 				if err != nil || !proceed {
@@ -266,7 +279,8 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 
 // promotionContent reads what the promotion copies. The first time, it saves the
 // summary in the status, which the approvals then stand for. It returns a
-// RefusedError for somebody else's sandbox, before anything of it can be seen.
+// RefusedError for somebody else's sandbox, before anything of it can be seen, and
+// an unresolvedError if the request has to wait for the digest of an image.
 func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (promotionContent, error) {
 	if isTerminalPromotion(pr) || isCopied(pr) {
 		return nil, nil
@@ -276,8 +290,15 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 		return nil, err
 	}
 	content, err := readPromotionContent(ctx, r.Client, sandboxNs)
-	if err != nil || pr.Status.Content != nil {
-		return content, err
+	if err != nil {
+		return nil, err
+	}
+	if pr.Status.Content != nil {
+		content.useDigests(pr.Status.Content)
+		return content, nil
+	}
+	if err := r.resolveImages(ctx, pr, sandboxNs, content); err != nil {
+		return nil, err
 	}
 	if pr.Status.Content, err = content.summary(); err != nil {
 		return nil, err

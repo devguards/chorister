@@ -99,6 +99,9 @@ templ promotionRow(pr query.PromotionInfo) {
 				}
 				<div class="text-xs text-gray-400" title={ pr.Content.Hash }>Hash: { shortName(pr.Content.Hash, 12) }</div>
 			}
+			if pr.ImagesProblem != "" {
+				<div class="text-xs text-amber-700">{ pr.ImagesProblem }</div>
+			}
 		</td>
 		<td class="px-4 py-3 text-gray-600 text-xs">{ pr.RequestedBy }</td>
 		<td class="px-4 py-3 text-gray-600 tabular-nums text-xs">

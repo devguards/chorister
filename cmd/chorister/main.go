@@ -1423,6 +1423,9 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 	if len(pr.Status.Content.Resources) == 0 {
 		b.WriteString("  nothing: the sandbox is empty\n")
 	}
+	if problem := approval.ImagesProblem(pr); problem != "" {
+		fmt.Fprintf(&b, "Warning: %s\n", problem)
+	}
 	fmt.Fprintf(&b, "Content hash: %s\n", pr.Status.Content.Hash)
 	_, err := io.WriteString(w, b.String())
 	return err

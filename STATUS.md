@@ -97,8 +97,17 @@ means:
   of every resource, and a hash over their names, labels and specs. Approvals
   are refused until that is there. `approve` shows it and asks for `--confirm`,
   the web UI lists it, and every promotion event names it. If the sandbox has
-  changed since, the request fails and has to be made again. The hash covers
-  an image as it is written: a tag can still be pushed again.
+  changed since, the request fails and has to be made again.
+- **What is approved is a digest**: an image tag is replaced by its digest when
+  the request is first seen (`name:tag@sha256:...`), with the pull secrets of the
+  sandbox's `default` service account. That is what is approved, recorded,
+  scanned, copied to production and run, whatever the tag stands for later. If the
+  registry doesn't answer, a `standard` or `regulated` request can't be approved
+  and shows why in the condition `ImagesResolved`; an `essential` one goes on with
+  the tag, and the condition, `approve` and the event detail
+  `imagesWithoutDigest` say so. An HTTP proxy in the environment of the
+  controller is used; a registry has to have a certificate the controller
+  trusts. trivy gets no pull secrets, so it can only scan public images.
 - **Approval integrity** (2026-08 hardening):
   - CLI `approve` derives the approver from the authenticated caller
     (SelfSubjectReview) and the role from the caller's own active
