@@ -52,15 +52,15 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 		"as it was":      {func(*Manifest, *content, *request) {}, nothing, nothing},
 		"no log":         {func(_ *Manifest, c *content, _ *request) { c.log = nil }, nothing, "the log is missing"},
 		"somebody else":  {func(_ *Manifest, _ *content, p *request) { p.Spec.RequestedBy = "mallory" }, "says that mallory asked for it, but there is no event", nothing},
-		"another domain": {func(_ *Manifest, _ *content, p *request) { p.Spec.Domain = "auth" }, `the domain "auth", and event 11 has "payments"`, nothing},
-		"another role":   {func(_ *Manifest, _ *content, p *request) { p.Status.Approvals[0].Role = "viewer" }, `the role of olga@example.com "viewer", and event 12 has "org-admin"`, nothing},
+		"another domain": {func(_ *Manifest, _ *content, p *request) { p.Spec.Domain = "auth" }, `the domain "auth", and event 16 has "payments"`, nothing},
+		"another role":   {func(_ *Manifest, _ *content, p *request) { p.Status.Approvals[0].Role = "viewer" }, `the role of olga@example.com "viewer", and event 17 has "org-admin"`, nothing},
 		"another time": {func(_ *Manifest, _ *content, p *request) { p.Status.Approvals[0].ApprovedAt.Time = time.Unix(0, 0) },
 			`the time of the approval "1970-01-01T00:00:00Z"`, nothing},
-		"another checksum": {func(_ *Manifest, _ *content, p *request) { p.Status.Content.Hash = "x" }, `the checksum "x", and event 11 has`, nothing},
+		"another checksum": {func(_ *Manifest, _ *content, p *request) { p.Status.Content.Hash = "x" }, `the checksum "x", and event 16 has`, nothing},
 		"another image": {func(_ *Manifest, _ *content, p *request) { p.Status.Content.Resources[0].Image = "evil:1" },
-			`the images and components "ChoCompute/api evil:1", and event 11 has`, nothing},
+			`the images and components "ChoCompute/api evil:1", and event 16 has`, nothing},
 		"an approval that nobody gave": {func(m *Manifest, _ *content, p *request) { mallory(p, p.CreationTimestamp.Time) },
-			"says that mallory (org-admin) approved it at 2026-12-24 12:30:35, but there is no event", nothing},
+			"says that mallory (org-admin) approved it at 2026-12-24 13:52:35, but there is no event", nothing},
 		"with a time before the log, though the request is newer": {func(_ *Manifest, _ *content, p *request) { mallory(p, time.Unix(0, 0)) },
 			"says that mallory (org-admin) approved it", nothing},
 		"just now, but the controller went on": {func(m *Manifest, _ *content, p *request) { mallory(p, m.CollectedAt.Add(-time.Second)) },
@@ -69,49 +69,49 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 			dropEvents(c, "PromotionApproved", "PromotionExecuting", "PromotionCompleted")
 			p.Status.Phase = choristerv1alpha1.PromotionPending
 			mallory(p, m.CollectedAt.Add(-time.Second))
-		}, nothing, "The audit log doesn't have this yet: request store-payments-cwmzm for domain payments says that mallory"},
+		}, nothing, "The audit log doesn't have this yet: request store-payments-hccbq for domain payments says that mallory"},
 		"a rejection that nobody gave": {func(_ *Manifest, _ *content, p *request) {
 			p.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "mallory"}
 		}, "says that mallory rejected it", nothing},
-		"an approval taken away": {func(_ *Manifest, _ *content, p *request) { p.Status.Approvals = nil }, "doesn't show that olga@example.com approved it, see event 12", nothing},
-		"another state":          {func(_ *Manifest, _ *content, p *request) { p.Status.Phase = "Failed" }, "doesn't show that it got to the state Completed, see event 19", nothing},
+		"an approval taken away": {func(_ *Manifest, _ *content, p *request) { p.Status.Approvals = nil }, "doesn't show that olga@example.com approved it, see event 17", nothing},
+		"another state":          {func(_ *Manifest, _ *content, p *request) { p.Status.Phase = "Failed" }, "doesn't show that it got to the state Completed, see event 20", nothing},
 		"a state that nobody recorded": {func(_ *Manifest, c *content, _ *request) {
 			dropEvents(c, "PromotionApproved", "PromotionExecuting", "PromotionCompleted")
 		}, "has the state Completed, but there is no event", nothing},
-		"from before the log": {func(_ *Manifest, c *content, _ *request) { old(c) }, nothing, "is not shown: store-payments-cwmzm"},
+		"from before the log": {func(_ *Manifest, c *content, _ *request) { old(c) }, nothing, "is not shown: store-payments-hccbq"},
 		"from before the first event in Loki": {func(_ *Manifest, c *content, _ *request) {
-			c.log.Head.StdoutOnly = 14
+			c.log.Head.StdoutOnly = 20
 			c.log.Lines = slices.DeleteFunc(c.log.Lines, func(l audit.Line) bool {
-				return !strings.Contains(l.Text, `"seq":15,`) && !strings.Contains(l.Text, `"seq":16,`)
+				return !strings.Contains(l.Text, `"seq":21,`) && !strings.Contains(l.Text, `"seq":22,`)
 			})
-		}, nothing, "the log begins at 2026-12-24 12:32:02"},
+		}, nothing, "the log begins at 2026-12-24 13:52:46"},
 		"from before what Loki still keeps": {func(_ *Manifest, c *content, _ *request) {
 			c.log.Head.Began = c.log.Head.Began.Add(-48 * time.Hour) // Loki keeps at least a day.
 			c.log.From = c.log.Head.Began.Add(-time.Hour)
 			c.log.Lines = slices.DeleteFunc(c.log.Lines, func(l audit.Line) bool {
-				return !slices.ContainsFunc([]string{`"seq":15,`, `"seq":16,`, `"seq":17,`, `"seq":18,`, `"seq":20,`}, func(seq string) bool { return strings.Contains(l.Text, seq) })
+				return !slices.ContainsFunc([]string{`"seq":21,`, `"seq":22,`, `"seq":23,`, `"seq":24,`, `"seq":25,`, `"seq":26,`, `"seq":27,`, `"seq":28,`, `"seq":29,`, `"seq":30,`}, func(seq string) bool { return strings.Contains(l.Text, seq) })
 			})
 			c.promotions[0].Status.Phase = choristerv1alpha1.PromotionPending
-		}, nothing, "the log begins at 2026-12-24 12:32:02"},
+		}, nothing, "the log begins at 2026-12-24 13:52:46"},
 		"a request that is gone": {func(_ *Manifest, c *content, _ *request) { c.promotions = c.promotions[:0] },
-			"request store-payments-cwmzm for domain payments is in the audit log, see event 11, but not in the cluster", nothing},
+			"request store-payments-hccbq for domain payments is in the audit log, see event 16, but not in the cluster", nothing},
 		"a request made while this was collected": {func(m *Manifest, c *content, p *request) {
 			m.CollectedAt = p.CreationTimestamp.Add(time.Minute)
 			c.promotions = c.promotions[:0]
-		}, nothing, "was made while this was collected, see event 11"},
+		}, nothing, "was made while this was collected, see event 16"},
 		"a request of another application": {func(_ *Manifest, c *content, _ *request) {
 			c.log.Lines[0].Text = `{"seq":99,"action":"PromotionRequested","application":"bank","namespace":"cho-system","resource":"ChoPromotionRequest/x"}`
 		}, nothing, nothing},
 		"an event without a number": {func(_ *Manifest, c *content, p *request) { // Everybody who reaches Loki can add one.
 			mallory(p, p.CreationTimestamp.Time)
-			c.log.Lines[0].Text = `{"action":"PromotionApprovalGiven","actor":"mallory","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-cwmzm"}`
+			c.log.Lines[0].Text = `{"action":"PromotionApprovalGiven","actor":"mallory","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-hccbq"}`
 		}, "says that mallory (org-admin) approved it", nothing},
 		"a request that somebody deleted": {func(_ *Manifest, c *content, _ *request) {
 			c.promotions = c.promotions[:0]
-			c.log.Lines[0].Text = `{"seq":99,"action":"PromotionDeleted","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-cwmzm"}`
+			c.log.Lines[0].Text = `{"seq":99,"action":"PromotionDeleted","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-hccbq"}`
 		}, nothing, nothing},
 		"a new request with the name of a deleted one": {func(_ *Manifest, c *content, _ *request) {
-			c.log.Lines[0].Text = `{"seq":99,"action":"PromotionDeleted","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-cwmzm"}`
+			c.log.Lines[0].Text = `{"seq":99,"action":"PromotionDeleted","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-hccbq"}`
 		}, "says that dana@example.com asked for it, but there is no event", nothing},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -123,6 +123,7 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 			if c.promotions[0].Namespace != "cho-system" {
 				t.Fatalf("the events in this test are about another namespace: %s", c.promotions[0].Namespace)
 			}
+			b.Manifest.CollectedAt = b.Manifest.CollectedAt.Add(time.Hour) // It was made just after the promotion.
 			test.change(b.Manifest, c, &c.promotions[0])
 			d := newSummary(b.Manifest, c).d
 			for _, side := range []struct {

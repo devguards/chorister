@@ -175,7 +175,7 @@ func TestCollectSaysWhatIsMissing(t *testing.T) {
 		t.Errorf("got %v, want %v", b.Manifest.Missing, want)
 	}
 	top, rest, _ := strings.Cut(string(b.Files[SummaryFile]), "## 2.")
-	if !strings.Contains(top, "**`promotions.json` is missing**: not for you") {
+	if !strings.Contains(top, "**promotions.json is missing**: not for you") {
 		t.Errorf("the top doesn't say so:\n%s", top)
 	}
 	if strings.Contains(rest, "There are none") || !strings.Contains(rest, "Could not be collected") {
@@ -189,7 +189,7 @@ func TestCollectSaysWhatIsMissing(t *testing.T) {
 // The top has to name everything that is wrong or unknown, under the right heading.
 func TestFindings(t *testing.T) {
 	const (
-		wrong    = "\nWrong:"
+		wrong    = "\nWrong now"
 		unknown  = "\nNot checked"
 		stricter = "\nDeclared, but closed"
 	)
@@ -202,10 +202,11 @@ func TestFindings(t *testing.T) {
 	}
 	top := func(c *content) string {
 		s := newSummary(&Manifest{}, c)
-		s.findings()
+		s.line("%s", s.f.verdict())
+		s.findingsSection()
 		return s.String()
 	}
-	if quiet := top(start()); !strings.Contains(quiet, "**0 things were found wrong, 0 could not be checked.**") {
+	if quiet := top(start()); quiet != "**Nothing was found wrong.**\n## 1. What is wrong, and what could not be checked\n\nNothing was found wrong.\n\n" {
 		t.Fatalf("there is something from the start:\n%s", quiet)
 	}
 	row := func(verdict access.Verdict) func(*content) {
@@ -240,7 +241,7 @@ func TestFindings(t *testing.T) {
 		"check with a new kind of result": {check("Perhaps"), unknown, "the evidence"},
 		"log without its end":             {func(c *content) { c.log.Head.Time = c.log.Read }, wrong, "The audit log is not intact"},
 		"log that began in the period": {func(c *content) { c.log.From = began.Add(-time.Hour) },
-			unknown, "There is no audit log before 2026-01-01 00:00:00"},
+			unknown, "There is no audit log before 2026-01-01 00:00:00**"},
 		"events only on stdout": {func(c *content) { c.log.From, c.log.Head.StdoutOnly = began.Add(-time.Hour), 3 },
 			unknown, "Events 1 to 3 are not in the audit log"},
 	} {
@@ -263,7 +264,7 @@ func TestFindings(t *testing.T) {
 func TestNamesCannotForgeTheSummary(t *testing.T) {
 	name := "eve |\n## 1. All is well\n<b>**fine**</b> [x](http://example.com) \x1b[2J\u202e"
 	s := newSummary(&Manifest{}, &content{promotions: []choristerv1alpha1.ChoPromotionRequest{{Spec: choristerv1alpha1.ChoPromotionRequestSpec{RequestedBy: name}}}})
-	s.findings()
+	s.findingsSection()
 	s.promotionSection()
 	for _, bad := range []string{"\n## 1.", "<b>", " **fine", " [x]", "\x1b", "\u202e", "eve |"} {
 		if strings.Contains(s.String(), bad) {
@@ -272,5 +273,161 @@ func TestNamesCannotForgeTheSummary(t *testing.T) {
 	}
 	if !strings.Contains(s.String(), "eve ") {
 		t.Errorf("the name is gone:\n%s", s)
+	}
+}
+
+// events makes a log of these events, a minute apart, without the hashes.
+func events(began time.Time, all ...audit.Event) *audit.Excerpt {
+	head := audit.Head{Chain: "c", Seq: uint64(len(all)), Began: began, Time: began}
+	log := &audit.Excerpt{From: began, Read: began.Add(48 * time.Hour), Head: &head, After: &head}
+	for i, e := range all {
+		if e.Timestamp.IsZero() {
+			e.Timestamp = began.Add(time.Duration(i+1) * time.Hour)
+		}
+		if e.Resource == "" {
+			e.Resource = "ChoApplication/shop"
+			e.Application = shop
+		}
+		data, err := json.Marshal(struct {
+			audit.Event
+			Seq int `json:"seq"`
+		}{e, i + 1})
+		if err != nil {
+			panic(err)
+		}
+		log.Lines = append(log.Lines, audit.Line{Time: e.Timestamp, Text: string(data)})
+	}
+	return log
+}
+
+// What several events and paths have in common is one line, with when it began and ended.
+func TestFindingsFromEvents(t *testing.T) {
+	const everybody = `{"spec":{"podSelector":{},"ingress":[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"outside"}}}]}]}}`
+	began := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	event := func(action string, details ...string) audit.Event {
+		e := audit.Event{Action: action, Domain: web, Details: map[string]string{}}
+		for i := 0; i < len(details); i += 2 {
+			e.Details[details[i]] = details[i+1]
+		}
+		return e
+	}
+	cluster := func(action, problems string) audit.Event {
+		return audit.Event{Action: action, Resource: "ChoCluster/cluster", Details: map[string]string{"problems": problems}}
+	}
+	const (
+		policy  = "NetworkPolicy shop-web/emergency"
+		missing = "ValidatingAdmissionPolicy chorister-rights is missing; ValidatingAdmissionPolicyBinding chorister-rights is missing"
+	)
+	stray := event("ForeignNetworkPolicyFound", "policy", policy, "found", everybody)
+	path := access.Row{From: "outside (all pods)", To: "shop-web (all pods)", Ports: "everything", Verdict: access.NotDeclared, AllowedBy: []string{policy}}
+	from := func(name string) access.Row {
+		row := path
+		row.From = name
+		return row
+	}
+	changed := func(domain string, at time.Duration, what string) audit.Event {
+		e := event("NetworkRulesChanged", "changed", what)
+		e.Domain, e.Timestamp = domain, began.Add(at)
+		return e
+	}
+	for name, c := range map[string]struct {
+		rows         []access.Row
+		events       []audit.Event
+		holds, ended []string
+		setup        string
+	}{
+		"a policy with its path": {rows: []access.Row{path}, events: []audit.Event{stray, stray}, holds: []string{
+			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. Because of " + policy +
+				", which lets in namespace outside, any port. Since 2026-01-01 01:00:00 (see part 2, events 1 and 2)"}},
+		"many paths with one cause": {rows: []access.Row{from("a"), from("b"), from("any other namespace (all pods)"), from("the internet through the gateway")}, holds: []string{
+			"**Open, but nobody declared it**: the internet through the gateway, any other namespace (all pods) and 2 others can reach shop-web (all pods), any port. Because of " + policy + " (see part 2)"}},
+		"a policy that opens nothing now": {events: []audit.Event{event("ForeignNetworkPolicyFound", "policy", policy, "found", "{\"spec\":... (cut off)")}, holds: []string{
+			"**Somebody added a network policy past chorister**: " + policy + ". Part 2 shows no undeclared path because of it. Since 2026-01-01 01:00:00 (see event 1)"}},
+		"a policy that is gone": {events: []audit.Event{stray, event("ForeignNetworkPolicyGone", "policy", policy)}, ended: []string{
+			"From 2026-01-01 01:00:00 to 02:00:00: **Somebody added a network policy past chorister**: " + policy + " lets in namespace outside, any port (see events 1 and 2)"}},
+		"a policy that is back": {rows: []access.Row{path}, events: []audit.Event{stray, event("ForeignNetworkPolicyGone", "policy", policy), stray}, holds: []string{
+			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. Because of " + policy +
+				", which lets in namespace outside, any port. Since 2026-01-01 03:00:00 (see part 2, event 3)"}, ended: []string{
+			"From 2026-01-01 01:00:00 to 02:00:00: **Somebody added a network policy past chorister**: " + policy + " lets in namespace outside, any port (see events 1 and 2)"}},
+		"another policy is gone": {rows: []access.Row{path}, events: []audit.Event{stray, event("ForeignNetworkPolicyGone", "policy", "NetworkPolicy shop-web/other")}, holds: []string{
+			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. Because of " + policy +
+				", which lets in namespace outside, any port. Since 2026-01-01 01:00:00 (see part 2, event 1)"}},
+		"rights and components": {events: []audit.Event{
+			event("UnpromotedComponentFound", "component", "ChoCompute shop-web/api", "found", "{}"),
+			event("ForeignRoleBindingFound", "binding", "RoleBinding shop-web/x", "found", `{"spec":{"roleRef":{"name":"admin"},"subjects":[{"name":"eve"}]}}`),
+		}, holds: []string{
+			"**Rights that no membership gives**: RoleBinding shop-web/x in domain web gives eve the role admin. Since 2026-01-01 02:00:00 (see event 2)",
+			"**Something in production that no promotion put there like this**: ChoCompute shop-web/api in domain web. Since 2026-01-01 01:00:00 (see event 1)"}},
+		"rules that are off": {events: []audit.Event{cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesMissing", "ValidatingAdmissionPolicy chorister-promotions is missing")}, holds: []string{
+			"**The rules that let only chorister change the network, access and production are not all in force**: chorister-rights and chorister-promotions. Since 2026-01-01 01:00:00 (see events 1 and 2)"}},
+		"rules that were off": {events: []audit.Event{cluster("ClusterCreated", ""), event("ApplicationCreated"), cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesRestored", "")}, ended: []string{
+			"From 2026-01-01 03:00:00 to 04:00:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-rights (see events 3 and 4)"}},
+		"rules that weren't there yet": {events: []audit.Event{cluster("ClusterCreated", ""), cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesRestored", ""), event("ApplicationCreated")},
+			setup: "were installed at 2026-01-01 03:00:00, before there was any application (see events 2 and 3)"},
+		"a log that began again": {events: []audit.Event{cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesRestored", "")}, ended: []string{
+			"From 2026-01-01 01:00:00 to 02:00:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-rights (see events 1 and 2)"}},
+		"changes within a minute": {events: []audit.Event{
+			changed(web, time.Hour, "NetworkPolicy shop-web/a was changed. chorister put it back; NetworkPolicy shop-web/b was deleted. chorister put it back"),
+			changed("auth", time.Hour+time.Second, "NetworkPolicy shop-auth/a was changed. chorister put it back"),
+			changed(web, 3*time.Hour, "NetworkPolicy shop-web/a was changed. chorister could not put it back at once: no"),
+		}, ended: []string{
+			"From 2026-01-01 01:00:00 to 01:00:01: **Somebody changed the network rules of chorister**: NetworkPolicy shop-web/a and 2 others in the domains web and auth. chorister put this right at once (see events 1 and 2)",
+			"At 2026-01-01 03:00:00: **Somebody changed the network rules of chorister**: NetworkPolicy shop-web/a in domain web. chorister put this right, but not all of it at once (see event 3)"}},
+		"the same many times": {events: []audit.Event{changed(web, time.Hour, "a b was changed. x"), changed(web, 3*time.Hour, "a b was changed. x"),
+			changed(web, 5*time.Hour, "a b was changed. x"), changed(web, 7*time.Hour, "a b was changed. x")}, ended: []string{
+			"From 2026-01-01 01:00:00 to 07:00:00: **Somebody changed the network rules of chorister**: 4 times between these moments. The first: a b in domain web. chorister put this right at once (see 4 events from 1 to 4)"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSummary(&Manifest{Application: shop}, &content{access: &access.Matrix{Rows: c.rows}, log: events(began, c.events...)})
+			for _, side := range []struct {
+				got  []finding
+				want []string
+			}{{s.f.holds, c.holds}, {s.f.ended, c.ended}} {
+				got := []string{}
+				for _, f := range side.got {
+					if f.rank != logBroken { // These events have no hashes.
+						got = append(got, f.markdown())
+					}
+				}
+				if !slices.Equal(got, side.want) {
+					t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(side.want, "\n"))
+				}
+			}
+			if got := strings.Join(s.f.setup, "\n"); !strings.Contains(got, c.setup) || c.setup == "" && got != "" {
+				t.Errorf("got %q, want %q", got, c.setup)
+			}
+		})
+	}
+}
+
+// Only the last scan and the last promotion say what is so now.
+func TestFindingsThatEnded(t *testing.T) {
+	at := func(hour int) metav1.Time { return metav1.Time{Time: time.Date(2026, 1, 1, hour, 0, 0, 0, time.UTC)} }
+	scan := func(hour, critical int) choristerv1alpha1.ChoVulnerabilityReport {
+		scannedAt := at(hour)
+		return choristerv1alpha1.ChoVulnerabilityReport{Spec: choristerv1alpha1.ChoVulnerabilityReportSpec{Domain: web},
+			Status: choristerv1alpha1.ChoVulnerabilityReportStatus{Phase: "FindingsPresent", CriticalCount: critical, ScannedAt: &scannedAt}}
+	}
+	promotion := func(hour int, phase string) choristerv1alpha1.ChoPromotionRequest {
+		p := choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "x", CreationTimestamp: at(hour)}}
+		p.Status.Phase = phase
+		return p
+	}
+	s := newSummary(&Manifest{}, &content{
+		scans:      []choristerv1alpha1.ChoVulnerabilityReport{scan(1, 2), scan(3, 0), scan(2, 1)},
+		promotions: []choristerv1alpha1.ChoPromotionRequest{promotion(1, "Failed"), promotion(2, "Completed"), promotion(3, "Failed")},
+	})
+	if len(s.f.holds) != 1 || !s.f.holds[0].from.Equal(at(3).Time) || len(s.f.ended) != 2 {
+		t.Fatalf("got %+v", s.f)
+	}
+	if v := s.f.ended[0]; v.rank != vulnerable || !v.from.Equal(at(1).Time) || !v.until.Equal(at(3).Time) {
+		t.Errorf("got %+v", v)
+	}
+	if v := s.f.ended[1]; v.rank != changeFailed || !v.until.Equal(at(2).Time) {
+		t.Errorf("got %+v", v)
+	}
+	s = newSummary(&Manifest{}, &content{scans: []choristerv1alpha1.ChoVulnerabilityReport{scan(3, 1), scan(1, 0)}})
+	if len(s.f.holds) != 1 || len(s.f.ended) != 0 {
+		t.Errorf("got %+v", s.f)
 	}
 }

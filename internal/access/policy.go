@@ -547,9 +547,30 @@ func describe(kind string, item map[string]any) string {
 	item = redact.Fields(map[string]any{kind: []any{item}}).(map[string]any)[kind].([]any)[0].(map[string]any)
 	parts := make([]string, 0, len(item))
 	for _, key := range sortedKeys(item) {
-		parts = append(parts, fmt.Sprintf("%s %v", key, item[key]))
+		parts = append(parts, key+" "+plain(item[key]))
 	}
 	return strings.Join(parts, " and ")
+}
+
+// plain writes a value for people, not the way Go does.
+func plain(v any) string {
+	var parts []string
+	switch v := v.(type) {
+	case []any:
+		for _, item := range v {
+			parts = append(parts, plain(item))
+		}
+	case map[string]any:
+		if name, ok := v["name"].(string); ok && v["value"] != nil && len(v) == 2 {
+			return name + ": " + plain(v["value"])
+		}
+		for _, key := range sortedKeys(v) {
+			parts = append(parts, key+" "+plain(v[key]))
+		}
+	default:
+		return fmt.Sprint(v)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func addOnce(list []string, item string) []string {

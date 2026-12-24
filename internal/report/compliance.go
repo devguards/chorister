@@ -413,12 +413,37 @@ func (f *findings) apply(check *ComplianceCheck, looked string) {
 	for _, group := range []struct {
 		label string
 		items []string
-	}{{"failed", f.failed}, {"could not check", f.unknown}, {"ok", f.passed}} {
+	}{{labelFailed, f.failed}, {labelUnknown, f.unknown}, {labelPassed, f.passed}} {
 		if len(group.items) > 0 {
-			parts = append(parts, group.label+": "+strings.Join(group.items, "; "))
+			parts = append(parts, group.label+strings.Join(group.items, "; "))
 		}
 	}
 	check.Evidence = strings.Join(parts, ". ")
+}
+
+// What the parts of the evidence of a check begin with.
+const (
+	labelFailed  = "failed: "
+	labelUnknown = "could not check: "
+	labelPassed  = "ok: "
+)
+
+// Reason is the part of the evidence that says why a check didn't pass, without what was
+// looked at and what is right. It is all of the evidence if that isn't divided.
+func (c *ComplianceCheck) Reason() string {
+	label, next := labelUnknown, ". "+labelPassed
+	if c.Status == CheckFail {
+		label = labelFailed
+	}
+	_, reason, found := strings.Cut(c.Evidence, ". "+label)
+	if !found {
+		return c.Evidence
+	}
+	reason, _, _ = strings.Cut(reason, next)
+	if c.Status == CheckFail {
+		reason, _, _ = strings.Cut(reason, ". "+labelUnknown)
+	}
+	return reason
 }
 
 func domainNamespace(app *choristerv1alpha1.ChoApplication, domain string) string {

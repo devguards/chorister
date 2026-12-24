@@ -1,38 +1,43 @@
 # Evidence for the application store
 
-Collected at 2026-12-24 12:56:20 by kubernetes-admin. All times are UTC.
+**3 things are wrong now, and 3 more were for a while in the period.** 3 things could not be checked. Part 1 has the list.
 
-- What happened: from 2026-09-25 12:56:21 to 2026-12-24 12:56:21.
+Collected at 2026-12-24 13:53:22 by kubernetes-admin. All times are UTC.
+
+- What happened: from 2026-09-25 13:53:22 to 2026-12-24 13:53:22.
 - Everything else: as it was at the time of collection, not over the whole period.
 - Cluster: `2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1`. Made by chorister dev.
 - **This bundle holds personal data**: names and addresses of people who asked, approved or have access. Pass it on with care.
 
-An application is divided into domains, and nothing gets from one to another unless it is declared. A sandbox is a copy of a domain for trying things out. A pod is a running program.
+An application is divided into domains, and nothing gets from one to another unless it is declared. A sandbox is a copy of a domain for trying things out. A pod is a running program. A network policy is a rule that opens or closes paths between pods, and a RoleBinding gives somebody rights.
+
+Part 1 is the result. The other parts are for looking things up, and each says which file it is from.
 
 In names of places, `store-x` is the domain x of this application, `store-x-sandbox-y` is its sandbox y, and what follows a slash is one program there. Other names are other parts of the cluster or outside it.
 
 ## 1. What is wrong, and what could not be checked
 
-**6 things were found wrong, 3 could not be checked.**
+Wrong now, the worst first:
 
-Wrong:
+- **Open, but nobody declared it**: outside (all pods) can reach store-auth (all pods), any port. Because of NetworkPolicy store-auth/emergency, which lets in namespace outside, any port. Since 2026-12-24 13:52:52 (see part 2, event 22)
+- **Rights that no membership gives**: RoleBinding store-payments/helper in domain payments gives eve@example.com the role edit. Since 2026-12-24 13:52:59 (see event 26)
+- **Check failed: Audit events stored in Loki, with a retention set**: auditRetention is not set in the application policy (see part 6, audit-log-stored)
 
-- **Open, but nobody declared it**: outside (all pods) can reach store-auth (all pods), any port. Allowed by NetworkPolicy store-auth/emergency
-- Check failed. **Audit events stored in Loki, with a retention set**: Read the application's condition AuditReady, the time of the controller's last check and the application's policy; how long the log store really keeps events was not checked. failed: auditRetention is not set in the application policy. ok: Loki took a line at 2026-12-24T12:55:30Z
-- **Rules were missing that let only chorister change the network, access and production** at 2026-12-24 12:29:41, see event 2 in the audit log. It ended at 2026-12-24 12:30:04, see event 5: problems=ValidatingAdmissionPolicy chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicy chorister-role-bindings is missing; ValidatingAdmissionPolicyBinding chorister-role-bindings is missing; ValidatingAdmissionPoli... (more in the file)
-- **Rules were missing that let only chorister change the network, access and production** at 2026-12-24 12:30:04, see event 4 in the audit log. It ended at 2026-12-24 12:30:04, see event 5: problems=ValidatingAdmissionPolicy chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicy chorister-role-bindings is missing; ValidatingAdmissionPolicyBinding chorister-role-bindings is missing; ValidatingAdmissionPoli... (more in the file)
-- **Rules were missing that let only chorister change the network, access and production** at 2026-12-24 12:32:02, see event 15 in the audit log. It ended at 2026-12-24 12:32:14, see event 17: problems=ValidatingAdmissionPolicyBinding chorister-network-policies is missing
-- **Somebody added a network policy by hand** at 2026-12-24 12:32:08 in domain auth, see event 16 in the audit log. It had not ended when this was collected: appliesTo=store-auth, found={"spec":{"ingress":\[{"from":\[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"outside"}}}\]}\],"podSelector":{},"policyTypes":\["Ingress"\]}}, policy=NetworkPolicy store-auth/emergency
+Wrong for a while in the period, and over:
+
+- From 2026-12-24 13:52:52 to 13:53:04: **Somebody added a network policy past chorister**: NetworkPolicy store-auth/tryout lets in namespace outside, any port (see events 23 and 27)
+- From 2026-12-24 13:52:55 to 13:52:58: **Somebody changed the network rules of chorister**: NetworkPolicy store-auth/default-deny and NetworkPolicy store-payments/default-deny in the domains auth and payments. chorister put this right at once (see events 24 and 25)
+- From 2026-12-24 13:52:46 to 13:53:09: **The rules that let only chorister change the network, access and production were not all in force**: chorister-network-policies and chorister-rights (see events 21 and 28)
 
 Not checked, so it may be right or wrong:
 
-- Check without a result. **NetworkPolicy default-deny on all domain namespaces**: Read the NetworkPolicies and Cilium policies that apply to each domain namespace in this cluster. No traffic was sent. could not check: store-auth (policy emergency allows some ingress that chorister didn't declare). ok: store-payments; store-web
-- Check without a result. **CIS Kubernetes Benchmark (kube-bench)**: Read ChoCluster status.cisBenchmark: "kube-bench scheduled weekly, results not collected"; no benchmark result was collected
-- **There is no audit log before 2026-12-24 12:29:41**, though the period begins at 2026-09-25 12:56:21. chorister began it then: because it was new in this cluster, or because somebody removed the old one
+- **Check without a result: NetworkPolicy default-deny on all domain namespaces**: store-auth (policy emergency allows some ingress that chorister didn't declare) (see part 6, network-default-deny)
+- **Check without a result: CIS Kubernetes Benchmark (kube-bench)**: Read ChoCluster status.cisBenchmark: "kube-bench scheduled weekly, results not collected"; no benchmark result was collected (see part 6, kube-bench-result)
+- **There is no audit log before 2026-12-24 13:50:53**: the period begins at 2026-09-25 13:53:22, but chorister began the log then. Either it was new in this cluster, or somebody removed the old log (see part 7)
 
 Declared, but closed. This gives nobody more access than declared, but something may not work:
 
-- store-web (all pods) to kube-system/kube-dns, TCP 53, UDP 53. domain web of application store is isolated
+- store-web (all pods) to kube-system/kube-dns, TCP 53, UDP 53. domain web of application store is isolated (see part 2)
 
 ## 2. Who can reach what
 
@@ -53,15 +58,7 @@ Every path that is open or declared, into, out of and inside the application. Wh
 | store-payments-sandbox-dana (all pods) | store-payments-sandbox-dana (all pods) | any port | yes, as declared | same sandbox |
 | store-web (all pods) | store-web (all pods) | any port | yes, as declared | same domain |
 
-These programs use the network of the machine they run on. No network policy applies to them, and each reaches every pod on that machine:
-
-- kube-system/cilium-5h4kl on cho-net-control-plane
-- kube-system/cilium-envoy-8pvv8 on cho-net-control-plane
-- kube-system/cilium-operator-58fcd5848f-kk2jk on cho-net-control-plane
-- kube-system/etcd-cho-net-control-plane on cho-net-control-plane
-- kube-system/kube-apiserver-cho-net-control-plane on cho-net-control-plane
-- kube-system/kube-controller-manager-cho-net-control-plane on cho-net-control-plane
-- kube-system/kube-scheduler-cho-net-control-plane on cho-net-control-plane
+These programs use the network of the machine they run on. No network policy applies to them, and each reaches every pod on that machine. Those in kube-system usually belong to the cluster itself. There are 7 in kube-system, and the file has their names.
 
 To know when reading this:
 
@@ -79,11 +76,11 @@ Production changes only by a promotion: somebody asks to copy a sandbox there, a
 
 The application now asks for 1 approval, by somebody with one of these roles: org-admin. Nobody can approve their own request.
 
-Each request is compared with the audit log: who asked, who approved in which role, the checksum of the change and its images. The number of the event stands behind each decision. Where there is none, the top says why.
+Each request is compared with the audit log: who asked, who approved in which role, the checksum of the change and its images. The number of the event stands behind each decision. Where there is none, the top says why. Images are named with the beginning of their checksum.
 
 | Asked at | Domain | Asked by | Decided | State | What | Request |
 |---|---|---|---|---|---|---|
-| 2026-12-24 12:30:35 | payments | dana@example.com (event 11) | approved by olga@example.com (org-admin) at 2026-12-24 12:30:37 (event 12) | Completed | ChoCompute/api busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 | store-payments-cwmzm |
+| 2026-12-24 13:52:35 | payments | dana@example.com (event 16) | approved by olga@example.com (org-admin) at 2026-12-24 13:52:37 (event 17) | Completed | ChoCompute/api busybox:1.36@sha256:73aaf090f3d8 | store-payments-hccbq |
 
 ## 4. Who has access
 
@@ -93,8 +90,8 @@ Access that was given through chorister. Administrators of the cluster can do ev
 
 | Who | Domain | Role | State | Since | Until |
 |---|---|---|---|---|---|
-| dana@example.com | payments | developer | Active | 2026-12-24 12:30:26 | - |
-| olga@example.com | payments | org-admin | Active | 2026-12-24 12:30:26 | - |
+| dana@example.com | payments | developer | Active | 2026-12-24 13:52:25 | - |
+| olga@example.com | payments | org-admin | Active | 2026-12-24 13:52:25 | - |
 
 ## 5. Scans for vulnerabilities
 
@@ -102,8 +99,10 @@ From `scans.json`.
 
 | Scanned at | Domain | Reason | Images | Scanner | Result |
 |---|---|---|---|---|---|
-| 2026-12-24 12:30:46 | payments | promotion | busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 | trivy | no critical ones |
-| 2026-12-24 12:32:37 | payments | periodic | busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 | trivy | no critical ones |
+| 2026-12-24 13:48:48 | payments | promotion | busybox:1.36@sha256:73aaf090f3d8 | trivy | no critical ones |
+| 2026-12-24 12:30:46 | payments | promotion | busybox:1.36@sha256:73aaf090f3d8 | trivy | no critical ones |
+| 2026-12-24 13:52:38 | payments | promotion | busybox:1.36@sha256:73aaf090f3d8 | trivy | no critical ones |
+| 2026-12-24 13:52:49 | payments | periodic | busybox:1.36@sha256:73aaf090f3d8 | trivy | no critical ones |
 
 ## 6. Checks
 
@@ -123,43 +122,45 @@ A check supports the controls named with it; it doesn't satisfy them. It looks a
 | traffic-encrypted | Encryption between nodes for confidential and restricted domains | NotApplicable | SOC 2 CC6.7; ISO 27001 A.8.20, A.8.24 | Read the sensitivity of each domain: none is confidential or restricted |
 | spec-enforced | No setting in use that chorister doesn't act on | NotApplicable | none | Compared what the application, its memberships and the resources in its domain namespaces set with the list of settings that chorister knows it doesn't act on; whether the others have an effect was not looked at here |
 | images-scanned | Images in production scanned every day, without critical vulnerabilities | Pass | SOC 2 CC7.1; ISO 27001 A.8.8 | Read from the conditions VulnerabilityScanningReady and NoCriticalVulnerabilities and the time of the last scans. Compliance standard also asks for a scan before every promotion. ok: Scanned 1 images with trivy, and again every day; nothing to scan, because there is no ChoCompute: store-auth, store-web |
-| audit-log-stored | Audit events stored in Loki, with a retention set | **Fail** | SOC 2 CC7.2; ISO 27001 A.8.15 | Read the application's condition AuditReady, the time of the controller's last check and the application's policy; how long the log store really keeps events was not checked. failed: auditRetention is not set in the application policy. ok: Loki took a line at 2026-12-24T12:55:30Z |
+| audit-log-stored | Audit events stored in Loki, with a retention set | **Fail** | SOC 2 CC7.2; ISO 27001 A.8.15 | Read the application's condition AuditReady, the time of the controller's last check and the application's policy; how long the log store really keeps events was not checked. failed: auditRetention is not set in the application policy. ok: Loki took a line at 2026-12-24T13:53:09Z |
 | audit-log-access | Only the controller and Grafana reach the audit log | Pass | SOC 2 CC6.1; ISO 27001 A.8.3, A.8.15 | Read the network policies of the Loki that the ChoCluster runs. No traffic was sent. Whoever may create pods or policies in its namespace, or pods on the network of its node, can still write to it: "chorister admin audit verify" finds events added that way, and wasn't run here. ok: cho-monitoring (policy loki) |
 
 ## 7. What happened
 
 From `audit-log.json`.
 
-chorister numbers its events and puts into each a checksum of the one before, so that a change or a gap shows. 20 events have an intact checksum.
+chorister numbers its events and puts into each a checksum of the one before, so that a change or a gap shows. 29 events have an intact checksum.
 
 No event of the period is missing or was changed, up to the last one the cluster knows of.
 
-Only events about this application and about the whole cluster are shown. The file has those of other applications too, because the check needs all of them.
+Only events about this application and about the whole cluster are shown. The file has those of other applications too, because the check needs all of them. It also has all details of each event, such as what was declared or found; the table only has the most important ones.
 
 Where it says "unknown", chorister sees that something changed, but not who did it. Only the audit log of the Kubernetes API server says that, if it is turned on.
 
-| Nr | Time | What | Who | Domain | Object | Result | Details |
-|---|---|---|---|---|---|---|---|
-| 1 | 2026-12-24 12:29:41 | Cluster created | kubernetes-admin | - | ChoCluster/cluster | success | editedAt=2026-12-24T12:29:41Z, generation=1, spec={"observability":{"monitoringNamespace":"cho-monitoring","retention":{"metrics":"7d","logs":"90d","traces":"7d"}}}, specHash=245238c98b376b09fdccc78521117d4408bbc18f65c1ef71ad7c86069a4fd14c |
-| 2 | 2026-12-24 12:29:41 | Admission rules missing | unknown | - | ChoCluster/cluster | success | problems=ValidatingAdmissionPolicy chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicy chorister-role-bindings is missing; ValidatingAdmissionPolicyBinding chorister-role-bindings is missing; ValidatingAdmissionPoli... (more in the file) |
-| 3 | 2026-12-24 12:29:41 | Cluster changed | system:chorister-controller | - | ChoCluster/cluster | success | changed=sizingTemplates, editedAt=2026-12-24T12:29:41Z, generation=2, previous.generation=1, spec={"sizingTemplates":{"cache":{"templates":{"large":{"cpu":"1","memory":"2Gi","storage":"0"},"medium":{"cpu":"250m","memory":"512Mi","storage":"0"},"small":{"cpu":"100m","memory":"128Mi","storage":"0"}}},... (more in the file) |
-| 4 | 2026-12-24 12:30:04 | Admission rules missing | unknown | - | ChoCluster/cluster | success | previous.problems=ValidatingAdmissionPolicy chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicy chorister-role-bindings is missing; ValidatingAdmissionPolicyBinding chorister-role-bindings is missing; ValidatingAdmi... (more in the file) |
-| 5 | 2026-12-24 12:30:04 | Admission rules restored | unknown | - | ChoCluster/cluster | success | previous.problems=ValidatingAdmissionPolicy chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicy chorister-role-bindings is missing; ValidatingAdmissionPolicyBinding chorister-role-bindings is missing; ValidatingAdmi... (more in the file) |
-| 6 | 2026-12-24 12:30:10 | Application created | kubernetes-admin | - | ChoApplication/store | success | editedAt=2026-12-24T12:30:10Z, generation=1, spec={"owners":\["platform-admin@example.com"\],"policy":{"compliance":"standard","promotion":{"requiredApprovers":1,"allowedRoles":\["org-admin"\]}},"domains":\[{"name":"payments","sensitivity":"internal"},{"name":"auth","sensitivity":"internal"},{"name":"web... (more in the file) |
-| 7 | 2026-12-24 12:30:26 | Sandbox created | kubernetes-admin | payments | ChoSandbox/store-payments-svfq6 | started | application=store, domain=payments, editedAt=2026-12-24T12:30:26Z, name=dana, owner=dana@example.com |
-| 8 | 2026-12-24 12:30:26 | Membership granted | kubernetes-admin | payments | ChoDomainMembership/store-payments-pqzqh | started | application=store, domain=payments, editedAt=2026-12-24T12:30:26Z, identity=dana@example.com, role=developer, source=manual, state=Active |
-| 9 | 2026-12-24 12:30:26 | Application changed | kubernetes-admin | - | ChoApplication/store | success | changed=domains\[auth\], domains\[payments\], editedAt=2026-12-24T12:30:26Z, generation=2, previous.generation=1, spec={"owners":\["platform-admin@example.com"\],"policy":{"compliance":"standard","promotion":{"requiredApprovers":1,"allowedRoles":\["org-admin"\]}},"domains":\[{"name":"payments","sensitivity":... (more in the file) |
-| 10 | 2026-12-24 12:30:26 | Membership granted | kubernetes-admin | payments | ChoDomainMembership/store-payments-pfd9m | started | application=store, domain=payments, editedAt=2026-12-24T12:30:26Z, identity=olga@example.com, role=org-admin, source=manual, state=Active |
-| 11 | 2026-12-24 12:30:36 | Promotion requested | dana@example.com | payments | ChoPromotionRequest/store-payments-cwmzm | success | contentHash=e0831af73740e096ea9da45595b8c8be70f0629aec7503838864e81c17ae018e, requestedAt=2026-12-24T12:30:35Z, requestedBy=dana@example.com, resources=ChoCompute/api busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662, sandbox=dana |
-| 12 | 2026-12-24 12:30:37 | Promotion approval given | olga@example.com | payments | ChoPromotionRequest/store-payments-cwmzm | success | approvedAt=2026-12-24T12:30:37Z, contentHash=e0831af73740e096ea9da45595b8c8be70f0629aec7503838864e81c17ae018e, resources=ChoCompute/api busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662, role=org-admin |
-| 13 | 2026-12-24 12:30:46 | Promotion approved | system:chorister-controller | payments | ChoPromotionRequest/store-payments-cwmzm | success | contentHash=e0831af73740e096ea9da45595b8c8be70f0629aec7503838864e81c17ae018e, message=1 of 1 required approvals received, reason=ApprovalsComplete, resources=ChoCompute/api busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662, sandbox=dana |
-| 14 | 2026-12-24 12:30:46 | Promotion executing | system:chorister-controller | payments | ChoPromotionRequest/store-payments-cwmzm | started | contentHash=e0831af73740e096ea9da45595b8c8be70f0629aec7503838864e81c17ae018e, message=Copying sandbox resources to production namespace, reason=CopyingManifests, resources=ChoCompute/api busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662, sandbox=dana |
-| 15 | 2026-12-24 12:32:02 | Admission rules missing | unknown | - | ChoCluster/cluster | success | problems=ValidatingAdmissionPolicyBinding chorister-network-policies is missing |
-| 16 | 2026-12-24 12:32:08 | Foreign network policy found | unknown | auth | ChoApplication/store | success | appliesTo=store-auth, found={"spec":{"ingress":\[{"from":\[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"outside"}}}\]}\],"podSelector":{},"policyTypes":\["Ingress"\]}}, policy=NetworkPolicy store-auth/emergency |
-| 17 | 2026-12-24 12:32:14 | Admission rules restored | unknown | - | ChoCluster/cluster | success | previous.problems=ValidatingAdmissionPolicyBinding chorister-network-policies is missing |
-| 18 | 2026-12-24 12:32:14 | Domain isolated | kubernetes-admin | web | ChoApplication/store | success | editedAt=2026-12-24T12:32:14Z |
-| 19 | 2026-12-24 12:32:27 | Promotion completed | system:chorister-controller | payments | ChoPromotionRequest/store-payments-cwmzm | success | contentHash=e0831af73740e096ea9da45595b8c8be70f0629aec7503838864e81c17ae018e, message=The promoted resources run in production, reason=PromotionComplete, resources=ChoCompute/api busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662, sandbox=dana |
-| 20 | 2026-12-24 12:55:30 | Unpromoted component found | unknown | payments | ChoApplication/store | success | appliesTo=store-payments, component=ChoCompute store-payments/api, found={"spec":{"application":"store","command":\["httpd","-f","-p","8080"\],"domain":"payments","env":\[{"name":"DB_PASSWORD","value":"hunter2-in-clear"}\],"image":"busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b... (more in the file) |
+Admission rules let only chorister change the network, access and production.
+
+| Nr | Time | What | Who | Domain | Object | Details |
+|---|---|---|---|---|---|---|
+| 1 | 2026-12-24 13:50:53 | Cluster created | kubernetes-admin | - | ChoCluster/cluster | - |
+| 2 | 2026-12-24 13:50:53 | Cluster changed | system:chorister-controller | - | ChoCluster/cluster | changed: sizingTemplates |
+| 12 | 2026-12-24 13:52:25 | Application created | kubernetes-admin | - | ChoApplication/store | - |
+| 13 | 2026-12-24 13:52:25 | Sandbox created | kubernetes-admin | payments | ChoSandbox/store-payments-h78b2 | name: dana. owner: dana@example.com |
+| 14 | 2026-12-24 13:52:25 | Membership granted | kubernetes-admin | payments | ChoDomainMembership/store-payments-hqmhb | identity: dana@example.com. role: developer |
+| 15 | 2026-12-24 13:52:25 | Membership granted | kubernetes-admin | payments | ChoDomainMembership/store-payments-p4bds | identity: olga@example.com. role: org-admin |
+| 16 | 2026-12-24 13:52:35 | Promotion requested | dana@example.com | payments | ChoPromotionRequest/store-payments-hccbq | resources: ChoCompute/api busybox:1.36@sha256:73aaf090f3d8. sandbox: dana |
+| 17 | 2026-12-24 13:52:37 | Promotion approval given | olga@example.com | payments | ChoPromotionRequest/store-payments-hccbq | resources: ChoCompute/api busybox:1.36@sha256:73aaf090f3d8. role: org-admin |
+| 18 | 2026-12-24 13:52:38 | Promotion approved | system:chorister-controller | payments | ChoPromotionRequest/store-payments-hccbq | message: 1 of 1 required approvals received. resources: ChoCompute/api busybox:1.36@sha256:73aaf090f3d8. sandbox: dana |
+| 19 | 2026-12-24 13:52:39 | Promotion executing | system:chorister-controller | payments | ChoPromotionRequest/store-payments-hccbq | message: Copying sandbox resources to production namespace. resources: ChoCompute/api busybox:1.36@sha256:73aaf090f3d8. sandbox: dana |
+| 20 | 2026-12-24 13:52:44 | Promotion completed | system:chorister-controller | payments | ChoPromotionRequest/store-payments-hccbq | message: The promoted resources run in production. resources: ChoCompute/api busybox:1.36@sha256:73aaf090f3d8. sandbox: dana |
+| 21 | 2026-12-24 13:52:46 | Admission rules missing | unknown | - | ChoCluster/cluster | problems: ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-right... |
+| 22 | 2026-12-24 13:52:52 | Foreign network policy found | unknown | auth | ChoApplication/store | policy: NetworkPolicy store-auth/emergency |
+| 23 | 2026-12-24 13:52:52 | Foreign network policy found | unknown | auth | ChoApplication/store | policy: NetworkPolicy store-auth/tryout |
+| 24 | 2026-12-24 13:52:55 | Network rules changed | unknown | auth | ChoApplication/store | changed: NetworkPolicy store-auth/default-deny was changed. chorister put it back |
+| 25 | 2026-12-24 13:52:58 | Network rules changed | unknown | payments | ChoApplication/store | changed: NetworkPolicy store-payments/default-deny was deleted. chorister put it back |
+| 26 | 2026-12-24 13:52:59 | Foreign role binding found | unknown | payments | ChoApplication/store | binding: RoleBinding store-payments/helper |
+| 27 | 2026-12-24 13:53:04 | Foreign network policy gone | unknown | auth | ChoApplication/store | policy: NetworkPolicy store-auth/tryout |
+| 28 | 2026-12-24 13:53:09 | Admission rules restored | unknown | - | ChoCluster/cluster | - |
+| 29 | 2026-12-24 13:53:09 | Domain isolated | kubernetes-admin | web | ChoApplication/store | - |
 
 ## 8. About this bundle
 

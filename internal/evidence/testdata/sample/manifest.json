@@ -1,68 +1,68 @@
 {
-  "format": 2,
+  "format": 3,
   "application": "store",
-  "collectedAt": "2026-12-24T12:56:20.359830331Z",
+  "collectedAt": "2026-12-24T13:53:22.065408198Z",
   "collectedBy": "kubernetes-admin",
   "cluster": "2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1",
   "tool": "dev",
   "period": {
-    "from": "2026-09-25T12:56:21.169999227Z",
-    "to": "2026-12-24T12:56:21.169999227Z"
+    "from": "2026-09-25T13:53:22.892907006Z",
+    "to": "2026-12-24T13:53:22.892907006Z"
   },
   "missing": [],
   "files": [
     {
       "name": "SUMMARY.md",
-      "sha256": "bcdcd09b42fa511f61bc9d3e683c3967a9412fc8f291740a2962b47aaca0bc88",
-      "size": 22448,
+      "sha256": "e9a61c2dbd44b70502182b2fe157e4c6227721739ec8245cd93c0f65ab68ef9b",
+      "size": 17995,
       "about": "What the other files say, in words. Start here"
     },
     {
       "name": "application.json",
-      "sha256": "44131fb43711bfe8dcb73992eda484ca5dce39666bb7c65f1f99af880dd58aaa",
-      "size": 8960,
+      "sha256": "f1acb0ebf0af21d7ca0691128d3f385cad9c7f16075992e616e884ed470936af",
+      "size": 9411,
       "about": "What the application declares, with its sandboxes and its openings to the internet"
     },
     {
       "name": "access.json",
-      "sha256": "af9f37726dea3a717606a8390d0aeffd752ed949f4e6b26d9ce4e39d77fe78a7",
+      "sha256": "c2e285a1595e4eac89bcf0caa60dbca3d433c7f13447c75e80b9f1a4bf9ce019",
       "size": 5009,
       "about": "Who can reach what, compared with what is declared"
     },
     {
       "name": "policies.json",
-      "sha256": "2d29efdb93373c1b02b189c993d6ea351943be1edbbf2446271890f843a6a221",
+      "sha256": "1d64f319e235a437db45291651e17531bd026307e195cac42a20747fbccedc2a",
       "size": 18378,
       "about": "The network policies behind that: those of the application and for the whole cluster, and those of others that open a path to it"
     },
     {
       "name": "promotions.json",
-      "sha256": "410896ba88155781fbd0b908791ea01fc11a8c180c26b7d172463a092405d7b3",
-      "size": 3770,
+      "sha256": "d7908fcd3ed95c954bbda7245e19c207ce76b5278e1394f1cf264b3864542f1b",
+      "size": 3858,
       "about": "All requests to change production that still exist, with who asked and who approved"
     },
     {
       "name": "memberships.json",
-      "sha256": "d73700a80725b3b682ae882cdb94b021c7315ac715f674246ff008602f028833",
+      "sha256": "6081d2ff91cf081600d32b066b332c32ee1411992e36ac5438c796ec9a9fd3b3",
       "size": 3147,
       "about": "Who was given access to the application, with which role and until when"
     },
     {
       "name": "scans.json",
-      "sha256": "cb190f67cff232919168d3ff47657c7e918ec991ccb5983767f7a1aa29c1dda0",
-      "size": 2170,
+      "sha256": "692337564503dbe9a77beed9d2d9b5349c1a35b0e8d8f80924186e3a3e32586d",
+      "size": 4092,
       "about": "Results of the scans of container images for known vulnerabilities"
     },
     {
       "name": "compliance.json",
-      "sha256": "35a7d368815f85f363b755fd90f41f8f1e129ff0a67944fbd54ead04376ac22f",
+      "sha256": "c29a032c301d07cc448c4821bf43fe8da0fb82dd887472b4b3fc6f4f024d86ea",
       "size": 11619,
       "about": "The checks of the application and the cluster, each with what was looked at"
     },
     {
       "name": "audit-log.json",
-      "sha256": "993f7930e408d587ded2fbe1fbadaefc4b17aef109efedd76acbc70072f0d523",
-      "size": 26785,
+      "sha256": "39316e903840d208d518c796adf47de817940f73851de31e86fdd5167da10ccf",
+      "size": 35401,
       "about": "The audit log of the period as it is stored, with the numbers and hashes that show gaps and changes. It covers every application in the cluster"
     }
   ]

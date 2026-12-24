@@ -136,10 +136,21 @@ func declaredHash(o *unstructured.Unstructured) string {
 	return shortHash(o.GetLabels(), o.GetOwnerReferences(), o.Object["spec"])
 }
 
+// stateFormat has to go up when ruleState looks at other fields than before.
+const stateFormat = "2"
+
 // ruleState changes when anybody changes the rule, or deletes and creates it again. A
 // RoleBinding has no generation, but nothing except its subjects can change.
 func ruleState(o *unstructured.Unstructured) string {
-	return shortHash(o.GetUID(), o.GetGeneration(), o.GetLabels(), o.GetOwnerReferences(), o.Object["subjects"])
+	return strings.Join([]string{stateFormat, shortHash(o.GetUID(), o.GetGeneration()), shortHash(o.GetLabels(), o.GetOwnerReferences(), o.Object["subjects"])}, ".")
+}
+
+// sameState compares a state on record with the one now. Another version of chorister may
+// have looked at other fields, and that is no change by anybody. The UID and the
+// generation mean the same to every version, and one of them changes with every spec.
+func sameState(recorded, now string) bool {
+	then, is := strings.Split(recorded, "."), strings.Split(now, ".")
+	return recorded == now || len(then) == len(is) && then[0] != is[0] && then[1] == is[1]
 }
 
 // readRule reads a rule from the API server, not from a cache: a reader of unstructured
@@ -278,7 +289,10 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 		if !known {
 			continue
 		}
-		if found != nil && ruleState(found) == state {
+		if found != nil && sameState(state, ruleState(found)) {
+			if state != ruleState(found) {
+				written[key] = "" // Written again, because its labels may not be ours.
+			}
 			continue
 		}
 		change := ruleChange{key: key, what: "was deleted", then: "It wasn't declared like this any more", found: found}
@@ -535,7 +549,7 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 	now := map[string]string{}
 	for _, key := range slices.Sorted(maps.Keys(found)) {
 		now[key] = ruleState(found[key])
-		if rules.Foreign[key] == now[key] {
+		if sameState(rules.Foreign[key], now[key]) {
 			continue
 		}
 		what := foreignOf(key)

@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -37,8 +38,8 @@ import (
 const (
 	// maxEvents is how many events the summary shows. The file has them all.
 	maxEvents = 200
-	// maxDetails is how much of the details of an event it shows.
-	maxDetails = 300
+	// maxDetails is about how much of the details of an event it shows.
+	maxDetails = 120
 
 	none = "-"
 
@@ -52,6 +53,7 @@ type summary struct {
 	m *Manifest
 	c *content
 	d *decisions
+	f *findings
 }
 
 // render makes the summary from the other files and nothing else, so that anybody can
@@ -63,7 +65,7 @@ func render(m *Manifest, files map[string][]byte) ([]byte, error) {
 	}
 	s := newSummary(m, c)
 	s.head()
-	s.findings()
+	s.findingsSection()
 	s.accessSection()
 	s.promotionSection()
 	s.membershipSection()
@@ -77,6 +79,7 @@ func render(m *Manifest, files map[string][]byte) ([]byte, error) {
 func newSummary(m *Manifest, c *content) *summary {
 	s := &summary{m: m, c: c}
 	s.d = s.decisions()
+	s.f = s.find()
 	return s
 }
 
@@ -89,15 +92,38 @@ func text(value string) string {
 		Replace(report.SafeText(value))
 }
 
-func texts(values []string) string {
-	if len(values) == 0 {
-		return none
-	}
+func safe(values []string) []string {
 	safe := make([]string, len(values))
 	for i := range values {
 		safe[i] = text(values[i])
 	}
-	return strings.Join(safe, "; ")
+	return safe
+}
+
+func texts(values []string) string {
+	if len(values) == 0 {
+		return none
+	}
+	return strings.Join(safe(values), "; ")
+}
+
+var digest = regexp.MustCompile("(@sha256:[0-9a-f]{12})[0-9a-f]{52}")
+
+// short leaves enough of the checksums of images to tell them apart.
+func short(value string) string { return digest.ReplaceAllString(value, "$1") }
+
+// countPlaces counts names like "kube-system/etcd-a on a" by the part before the slash.
+func countPlaces(names []string) string {
+	count := map[string]int{}
+	for _, name := range names {
+		place, _, _ := strings.Cut(name, "/")
+		count[place]++
+	}
+	all := make([]string, 0, len(count))
+	for _, place := range slices.Sorted(maps.Keys(count)) {
+		all = append(all, fmt.Sprintf("%d in %s", count[place], place))
+	}
+	return strings.Join(all, ", ")
 }
 
 func at(t time.Time) string {
@@ -149,149 +175,19 @@ func (s *summary) section(title, file string, present bool) bool {
 
 func (s *summary) head() {
 	s.line("# Evidence for the application %s\n", text(s.m.Application))
+	s.line("%s\n", s.f.verdict())
 	s.line("Collected at %s by %s. All times are UTC.\n", at(s.m.CollectedAt), text(s.m.CollectedBy))
 	s.line("- What happened: from %s to %s.", at(s.m.Period.From), at(s.m.Period.To))
 	s.line("- Everything else: as it was at the time of collection, not over the whole period.")
 	s.line("- Cluster: `%s`. Made by chorister %s.", text(s.m.Cluster), text(s.m.Tool))
 	s.line("- **This bundle holds personal data**: names and addresses of people who asked, approved or have access. Pass it on with care.\n")
 	s.line("An application is divided into domains, and nothing gets from one to another unless it is declared. " +
-		"A sandbox is a copy of a domain for trying things out. A pod is a running program.\n")
+		"A sandbox is a copy of a domain for trying things out. A pod is a running program. " +
+		"A network policy is a rule that opens or closes paths between pods, and a RoleBinding gives somebody rights.\n")
+	s.line("Part 1 is the result. The other parts are for looking things up, and each says which file it is from.\n")
 	app := text(s.m.Application)
 	s.line("In names of places, `%s-x` is the domain x of this application, `%s-x-sandbox-y` is its sandbox y, and what follows a slash is one program there. "+
 		"Other names are other parts of the cluster or outside it.\n", app, app)
-}
-
-// findings says first what is wrong and what nobody could check.
-func (s *summary) findings() {
-	var wrong, stricter, unknown []string
-	for _, missing := range s.m.Missing {
-		unknown = append(unknown, fmt.Sprintf("**`%s` is missing**: %s", missing.File, text(missing.Reason)))
-	}
-	if m := s.c.access; m != nil {
-		for i := range m.Rows {
-			switch r := &m.Rows[i]; r.Verdict {
-			case access.NotDeclared:
-				wrong = append(wrong, "**Open, but nobody declared it**: "+pathText(r))
-			case access.Closed:
-				stricter = append(stricter, pathText(r))
-			case access.Unknown:
-				unknown = append(unknown, "**Open or not**: "+pathText(r))
-			}
-		}
-		for _, reason := range m.Unchecked {
-			unknown = append(unknown, "**Access**: "+text(reason))
-		}
-	}
-	for i := range s.c.promotions {
-		if p := &s.c.promotions[i]; p.Status.Phase == choristerv1alpha1.PromotionFailed {
-			wrong = append(wrong, fmt.Sprintf("**A change to production failed**: request %s for domain %s", text(p.Name), text(p.Spec.Domain)))
-		}
-	}
-	for _, r := range s.d.wrong {
-		wrong = append(wrong, r.markdown())
-	}
-	for _, r := range s.d.unknown {
-		unknown = append(unknown, r.markdown())
-	}
-	for i := range s.c.scans {
-		r := &s.c.scans[i]
-		switch where := fmt.Sprintf("domain %s, scanned at %s", text(r.Spec.Domain), when(r.Status.ScannedAt)); {
-		case r.Status.CriticalCount > 0:
-			wrong = append(wrong, fmt.Sprintf("**%d critical vulnerabilities**: %s", r.Status.CriticalCount, where))
-		case !scanned(r):
-			unknown = append(unknown, "**Not every image could be scanned**: "+where)
-		}
-	}
-	if c := s.c.compliance; c != nil {
-		for i := range c.Checks {
-			line := fmt.Sprintf("**%s**: %s", text(c.Checks[i].Description), text(c.Checks[i].Evidence))
-			switch c.Checks[i].Status {
-			case report.CheckPass, report.CheckNotApplicable:
-			case report.CheckFail:
-				wrong = append(wrong, "Check failed. "+line)
-			default:
-				unknown = append(unknown, "Check without a result. "+line)
-			}
-		}
-	}
-	if s.c.log != nil {
-		for _, p := range s.c.log.Verify().Problems {
-			wrong = append(wrong, fmt.Sprintf("**The audit log is not intact** (%s): %s", text(p.Kind), text(p.Detail)))
-		}
-		wrong = append(wrong, s.remarkableEvents()...)
-		unknown = append(unknown, s.unrecorded()...)
-	}
-
-	s.line("## 1. What is wrong, and what could not be checked\n")
-	s.line("**%s found wrong, %s.**\n", number(len(wrong), "thing was", "things were"), number(len(unknown), "could not be checked", "could not be checked"))
-	if len(wrong) > 0 {
-		s.line("Wrong:\n")
-		s.list(wrong)
-	}
-	if len(unknown) > 0 {
-		s.line("Not checked, so it may be right or wrong:\n")
-		s.list(unknown)
-	}
-	if len(stricter) > 0 {
-		s.line("Declared, but closed. This gives nobody more access than declared, but something may not work:\n")
-		s.list(stricter)
-	}
-}
-
-// unrecorded says from when in the period there is no log. A log that somebody began
-// again would hide what happened before.
-func (s *summary) unrecorded() []string {
-	head := s.c.log.Head
-	if head == nil {
-		return nil // Verify says so
-	}
-	var gaps []string
-	if head.Began.After(s.c.log.From) {
-		gaps = append(gaps, fmt.Sprintf("**There is no audit log before %s**, though the period begins at %s. chorister began it then: "+
-			"because it was new in this cluster, or because somebody removed the old one", at(head.Began), at(s.c.log.From)))
-	}
-	if n := head.StdoutOnly; n > 0 {
-		first := slices.IndexFunc(s.c.log.Records(), func(r audit.Record) bool { return r.Seq > 0 && r.Seq <= n+1 })
-		if first >= 0 || head.Began.After(s.c.log.From) {
-			gaps = append(gaps, fmt.Sprintf("**Events 1 to %d are not in the audit log**, because there was no Loki yet to store them", n))
-		}
-	}
-	return gaps
-}
-
-// remarkable are the events that mean that somebody went around chorister, and the ones
-// that end that. They stay a finding when it was put right since.
-var remarkable = map[string]struct{ about, end string }{
-	"NetworkRulesChanged":       {about: "Somebody changed the network rules by hand"},
-	"ForeignNetworkPolicyFound": {"Somebody added a network policy by hand", "ForeignNetworkPolicyGone"},
-	"AdmissionRulesMissing":     {"Rules were missing that let only chorister change the network, access and production", "AdmissionRulesRestored"},
-}
-
-func (s *summary) remarkableEvents() []string {
-	var lines []string
-	events := s.events()
-	for i := range events {
-		e := events[i].Event
-		kind, found := remarkable[e.Action]
-		if !found {
-			continue
-		}
-		end := ""
-		if kind.end != "" {
-			end = ". It had not ended when this was collected"
-			for _, later := range events[i+1:] {
-				if later.Action == kind.end && later.Resource == e.Resource && later.Details["policy"] == e.Details["policy"] {
-					end = fmt.Sprintf(". It ended at %s, see event %d", at(later.Timestamp), later.Seq)
-					break
-				}
-			}
-		}
-		e.Details = maps.Clone(e.Details)
-		maps.DeleteFunc(e.Details, func(key, _ string) bool { return strings.HasPrefix(key, "previous.") })
-		lines = append(lines, fmt.Sprintf("**%s** at %s%s, see event %d in the audit log%s: %s",
-			kind.about, at(e.Timestamp), inDomain(e.Domain), events[i].Seq, end, details(&e)))
-	}
-	return lines
 }
 
 func scanned(r *choristerv1alpha1.ChoVulnerabilityReport) bool {
@@ -305,37 +201,18 @@ func number(n int, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
-func inDomain(domain string) string {
-	if domain == "" {
-		return ""
+func ports(r *access.Row) string {
+	if r.Ports == "everything" {
+		return "any port"
 	}
-	return " in domain " + text(domain)
-}
-
-func pathText(r *access.Row) string {
-	verb := "to"
-	if r.Verdict == access.NotDeclared {
-		verb = "can reach"
-	}
-	line := fmt.Sprintf("%s %s %s, %s", text(r.From), verb, text(r.To), portsText(r))
-	if len(r.AllowedBy) > 0 {
-		line += ". Allowed by " + texts(r.AllowedBy)
-	}
-	if r.Why != "" {
-		line += ". " + text(r.Why)
-	}
-	return line
+	return r.Ports
 }
 
 func portsText(r *access.Row) string {
-	ports := text(r.Ports)
-	if r.Ports == "everything" {
-		ports = "any port"
-	}
 	if len(r.Only) > 0 {
-		ports += " (only " + texts(r.Only) + ")"
+		return text(ports(r)) + " (only " + texts(r.Only) + ")"
 	}
-	return ports
+	return text(ports(r))
 }
 
 func (s *summary) accessSection() {
@@ -353,21 +230,17 @@ func (s *summary) accessSection() {
 		rows = append(rows, []string{text(r.From), text(r.To), portsText(r), verdicts[r.Verdict], texts(r.DeclaredBy)})
 	}
 	s.table([]string{"From", "To", "Port", "Open", "Declared by"}, rows)
-	for _, part := range []struct {
-		title string
-		items []string
-	}{
-		{"Asked for by one side only, or not valid, so not open:", m.NotAgreed},
-		{"These programs use the network of the machine they run on. No network policy applies to them, and each reaches every pod on that machine:", m.OnNodeNetwork},
-		{"To know when reading this:", m.Notes},
-	} {
-		if len(part.items) > 0 {
-			s.line("%s\n", part.title)
-			for _, item := range part.items {
-				s.line("- %s", text(item))
-			}
-			s.line("")
-		}
+	if len(m.NotAgreed) > 0 {
+		s.line("Asked for by one side only, or not valid, so not open:\n")
+		s.list(safe(m.NotAgreed))
+	}
+	if len(m.OnNodeNetwork) > 0 {
+		s.line("These programs use the network of the machine they run on. No network policy applies to them, and each reaches every pod on that machine. "+
+			"Those in kube-system usually belong to the cluster itself. There are %s, and the file has their names.\n", text(countPlaces(m.OnNodeNetwork)))
+	}
+	if len(m.Notes) > 0 {
+		s.line("To know when reading this:\n")
+		s.list(safe(m.Notes))
 	}
 	if d := s.c.declared; d != nil {
 		for _, domain := range d.Application.Spec.Domains {
@@ -394,7 +267,7 @@ func (s *summary) promotionSection() {
 		return
 	}
 	s.line("Each request is compared with the audit log: who asked, who approved in which role, the checksum of the change and its images. " +
-		"The number of the event stands behind each decision. Where there is none, the top says why.\n")
+		"The number of the event stands behind each decision. Where there is none, the top says why. Images are named with the beginning of their checksum.\n")
 	slices.SortStableFunc(s.c.promotions, func(a, b choristerv1alpha1.ChoPromotionRequest) int {
 		return a.CreationTimestamp.Compare(b.CreationTimestamp.Time)
 	})
@@ -411,7 +284,7 @@ func (s *summary) promotionSection() {
 		what := []string{}
 		if p.Status.Content != nil {
 			for _, r := range p.Status.Content.Resources {
-				what = append(what, r.String())
+				what = append(what, short(r.String()))
 			}
 		}
 		rows = append(rows, []string{at(p.CreationTimestamp.Time), text(p.Spec.Domain), text(p.Spec.RequestedBy) + s.d.event(p, requested, p.Spec.RequestedBy),
@@ -459,7 +332,7 @@ func (s *summary) scanSection() {
 		if !scanned(r) {
 			result += ", **not every image was scanned**"
 		}
-		rows = append(rows, []string{when(r.Status.ScannedAt), text(r.Spec.Domain), text(r.Spec.Trigger), texts(r.Spec.Images), text(r.Status.Scanner), result})
+		rows = append(rows, []string{when(r.Status.ScannedAt), text(r.Spec.Domain), text(r.Spec.Trigger), short(texts(r.Spec.Images)), text(r.Status.Scanner), result})
 	}
 	s.table([]string{"Scanned at", "Domain", "Reason", "Images", "Scanner", "Result"}, rows)
 }
@@ -518,7 +391,7 @@ func (s *summary) logSection() {
 		return
 	}
 	s.line("Only events about this application and about the whole cluster are shown. The file has those of other applications too, " +
-		"because the check needs all of them.\n")
+		"because the check needs all of them. It also has all details of each event, such as what was declared or found; the table only has the most important ones.\n")
 	rows := [][]string{}
 	for i := range shown {
 		r := &shown[i]
@@ -526,26 +399,55 @@ func (s *summary) logSection() {
 		if r.Seq > 0 {
 			nr = fmt.Sprint(r.Seq)
 		}
-		rows = append(rows, []string{nr, at(r.Timestamp), text(words(r.Action)), text(r.Actor), text(r.Domain), text(r.Resource), text(r.Result), details(&r.Event)})
+		what := text(words(r.Action))
+		if r.Result == "failure" {
+			what += ", **failed**"
+		}
+		rows = append(rows, []string{nr, at(r.Timestamp), what, text(r.Actor), text(r.Domain), text(r.Resource), text(details(&r.Event))})
 	}
 	if slices.ContainsFunc(shown, func(r audit.Record) bool { return r.Details[actorUnknown] != "" }) {
 		s.line("Where it says \"unknown\", chorister sees that something changed, but not who did it. Only the audit log of the Kubernetes API server says that, if it is turned on.\n")
 	}
-	s.table([]string{"Nr", "Time", "What", "Who", "Domain", "Object", "Result", "Details"}, rows)
+	if slices.ContainsFunc(shown, func(r audit.Record) bool { return strings.HasPrefix(r.Action, "AdmissionRules") }) {
+		s.line("Admission rules let only chorister change the network, access and production.\n")
+	}
+	s.table([]string{"Nr", "Time", "What", "Who", "Domain", "Object", "Details"}, rows)
 }
 
+// notShown are details that say again what stands in another column, or that nobody can
+// read: those are in the file.
+var notShown = regexp.MustCompile("^(spec|spec\\..*|specHash|contentHash|found|found\\..*|previous\\..*|generation|source|state|" +
+	"editedAt|requestedAt|requestedBy|approvedAt|rejectedAt|application|domain|namespace|appliesTo|" + actorUnknown + ")$")
+
+// details says the most important details of an event in a few words.
 func details(e *audit.Event) string {
-	all := []string{}
+	var all []string
+	size := 0
 	for _, key := range slices.Sorted(maps.Keys(e.Details)) {
-		if key != actorUnknown { // The same long sentence each time, see logSection.
-			all = append(all, key+"="+e.Details[key])
+		if notShown.MatchString(key) || key == "reason" && e.Details["message"] != "" {
+			continue
 		}
+		value := short(e.Details[key])
+		if value == "true" {
+			all = append(all, "it was "+words(key))
+			continue
+		}
+		for _, separator := range []string{"; ", ", "} {
+			if items := strings.Split(value, separator); len(items) > 2 {
+				value = fmt.Sprintf("%s, and %d more", items[0], len(items)-1)
+				break
+			}
+		}
+		if runes := []rune(value); len(runes) > maxDetails {
+			value = string(runes[:maxDetails]) + "..."
+		}
+		if size += len(key) + len(value); size > 2*maxDetails {
+			all = append(all, "more in the file")
+			break
+		}
+		all = append(all, words(key)+": "+value)
 	}
-	line := []rune(strings.Join(all, ", "))
-	if len(line) > maxDetails {
-		return text(string(line[:maxDetails])) + "... (more in the file)"
-	}
-	return text(string(line))
+	return strings.Join(all, ". ")
 }
 
 // words turns a name like DomainIsolated into words.

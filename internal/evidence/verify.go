@@ -237,7 +237,7 @@ func (r *Result) checkLog(m *Manifest, c *content, acceptExpired bool) {
 	}
 	// Differences between what was asked for and what is there.
 	for _, gap := range s.unrecorded() {
-		r.NotShown = append(r.NotShown, strings.ReplaceAll(gap, "**", "")+".")
+		r.NotShown = append(r.NotShown, gap.String()+".")
 	}
 	for _, note := range chain.Notes {
 		r.NotShown = append(r.NotShown, "About the audit log: "+note+".")

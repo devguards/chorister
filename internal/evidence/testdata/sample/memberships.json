@@ -3,66 +3,14 @@
     "kind": "ChoDomainMembership",
     "apiVersion": "chorister.dev/v1alpha1",
     "metadata": {
-      "name": "store-payments-pfd9m",
+      "name": "store-payments-hqmhb",
       "generateName": "store-payments-",
       "namespace": "cho-system",
-      "uid": "5ae3faf8-a609-4c88-b041-d52fccc9657f",
+      "uid": "6fb780a5-448f-44c9-bbe4-e1716d60d439",
       "generation": 1,
-      "creationTimestamp": "2026-12-24T12:30:26Z",
+      "creationTimestamp": "2026-12-24T13:52:25Z",
       "annotations": {
-        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"kubernetes-admin\",\"what\":\"spec\",\"at\":\"2026-12-24T12:30:26Z\",\"generation\":1,\"count\":1}]"
-      },
-      "finalizers": [
-        "chorister.dev/membership-access"
-      ]
-    },
-    "spec": {
-      "application": "store",
-      "domain": "payments",
-      "identity": "olga@example.com",
-      "role": "org-admin",
-      "source": "manual"
-    },
-    "status": {
-      "conditions": [
-        {
-          "type": "Ready",
-          "status": "True",
-          "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-24T12:30:26Z",
-          "reason": "Reconciled",
-          "message": "View-only RoleBinding created in production namespace store-payments; role \"org-admin\" bound in owned sandbox namespaces"
-        }
-      ],
-      "audited": {
-        "revision": 1,
-        "generation": 1,
-        "edits": 1,
-        "facts": [
-          "application=store",
-          "domain=payments",
-          "identity=olga@example.com",
-          "role=org-admin",
-          "source=manual",
-          "state=Active"
-        ]
-      },
-      "phase": "Active",
-      "roleBindingRef": "membership-store-payments-pfd9m-prod"
-    }
-  },
-  {
-    "kind": "ChoDomainMembership",
-    "apiVersion": "chorister.dev/v1alpha1",
-    "metadata": {
-      "name": "store-payments-pqzqh",
-      "generateName": "store-payments-",
-      "namespace": "cho-system",
-      "uid": "f3f5987a-bc81-454c-a19a-bd06364c39e8",
-      "generation": 1,
-      "creationTimestamp": "2026-12-24T12:30:26Z",
-      "annotations": {
-        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"kubernetes-admin\",\"what\":\"spec\",\"at\":\"2026-12-24T12:30:26Z\",\"generation\":1,\"count\":1}]"
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"kubernetes-admin\",\"what\":\"spec\",\"at\":\"2026-12-24T13:52:25Z\",\"generation\":1,\"count\":1}]"
       },
       "finalizers": [
         "chorister.dev/membership-access"
@@ -81,7 +29,7 @@
           "type": "Ready",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-24T12:30:26Z",
+          "lastTransitionTime": "2026-12-24T13:52:25Z",
           "reason": "Reconciled",
           "message": "View-only RoleBinding created in production namespace store-payments; role \"developer\" bound in owned sandbox namespaces"
         }
@@ -100,7 +48,59 @@
         ]
       },
       "phase": "Active",
-      "roleBindingRef": "membership-store-payments-pqzqh-prod"
+      "roleBindingRef": "membership-store-payments-hqmhb-prod"
+    }
+  },
+  {
+    "kind": "ChoDomainMembership",
+    "apiVersion": "chorister.dev/v1alpha1",
+    "metadata": {
+      "name": "store-payments-p4bds",
+      "generateName": "store-payments-",
+      "namespace": "cho-system",
+      "uid": "41081111-89a1-4bd5-84e0-856d4d24ef3f",
+      "generation": 1,
+      "creationTimestamp": "2026-12-24T13:52:25Z",
+      "annotations": {
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"kubernetes-admin\",\"what\":\"spec\",\"at\":\"2026-12-24T13:52:25Z\",\"generation\":1,\"count\":1}]"
+      },
+      "finalizers": [
+        "chorister.dev/membership-access"
+      ]
+    },
+    "spec": {
+      "application": "store",
+      "domain": "payments",
+      "identity": "olga@example.com",
+      "role": "org-admin",
+      "source": "manual"
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "Ready",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-24T13:52:26Z",
+          "reason": "Reconciled",
+          "message": "View-only RoleBinding created in production namespace store-payments; role \"org-admin\" bound in owned sandbox namespaces"
+        }
+      ],
+      "audited": {
+        "revision": 1,
+        "generation": 1,
+        "edits": 1,
+        "facts": [
+          "application=store",
+          "domain=payments",
+          "identity=olga@example.com",
+          "role=org-admin",
+          "source=manual",
+          "state=Active"
+        ]
+      },
+      "phase": "Active",
+      "roleBindingRef": "membership-store-payments-p4bds-prod"
     }
   }
 ]

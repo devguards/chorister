@@ -3,14 +3,14 @@
     "kind": "ChoPromotionRequest",
     "apiVersion": "chorister.dev/v1alpha1",
     "metadata": {
-      "name": "store-payments-cwmzm",
+      "name": "store-payments-hccbq",
       "generateName": "store-payments-",
       "namespace": "cho-system",
-      "uid": "599d7ab6-5cf9-43be-b999-226a8f7cc26f",
+      "uid": "1934197a-03ce-462e-bde8-93c03acfdd1e",
       "generation": 1,
-      "creationTimestamp": "2026-12-24T12:30:35Z",
+      "creationTimestamp": "2026-12-24T13:52:35Z",
       "annotations": {
-        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"dana@example.com\",\"what\":\"spec\",\"at\":\"2026-12-24T12:30:35Z\",\"generation\":1,\"count\":1}]"
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"dana@example.com\",\"what\":\"spec\",\"at\":\"2026-12-24T13:52:35Z\",\"generation\":1,\"count\":1}]"
       },
       "finalizers": [
         "chorister.dev/promotion-audit"
@@ -28,7 +28,7 @@
           "type": "ImagesResolved",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-24T12:30:36Z",
+          "lastTransitionTime": "2026-12-24T13:52:35Z",
           "reason": "DigestsFound",
           "message": "Images are requested by digest (1), so a tag that moves later changes nothing"
         },
@@ -36,7 +36,7 @@
           "type": "Pending",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-24T12:30:36Z",
+          "lastTransitionTime": "2026-12-24T13:52:35Z",
           "reason": "AwaitingApproval",
           "message": "Promotion request is awaiting required approvals"
         },
@@ -44,7 +44,7 @@
           "type": "SecurityScanReady",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-24T12:30:46Z",
+          "lastTransitionTime": "2026-12-24T13:52:38Z",
           "reason": "ScanCompleted",
           "message": "Scanned 1 images with trivy: nothing critical"
         },
@@ -52,7 +52,7 @@
           "type": "Approved",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-24T12:30:46Z",
+          "lastTransitionTime": "2026-12-24T13:52:38Z",
           "reason": "ApprovalsComplete",
           "message": "1 of 1 required approvals received"
         },
@@ -60,7 +60,7 @@
           "type": "Executing",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-24T12:30:46Z",
+          "lastTransitionTime": "2026-12-24T13:52:39Z",
           "reason": "CopyingManifests",
           "message": "Copying sandbox resources to production namespace"
         },
@@ -68,7 +68,7 @@
           "type": "Copied",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-24T12:30:46Z",
+          "lastTransitionTime": "2026-12-24T13:52:39Z",
           "reason": "ResourcesCopied",
           "message": "Resources copied to production namespace store-payments"
         },
@@ -76,7 +76,7 @@
           "type": "RolledOut",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-24T12:32:27Z",
+          "lastTransitionTime": "2026-12-24T13:52:44Z",
           "reason": "Running",
           "message": "The promoted resources run in production"
         },
@@ -84,7 +84,7 @@
           "type": "Completed",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-24T12:32:27Z",
+          "lastTransitionTime": "2026-12-24T13:52:44Z",
           "reason": "PromotionComplete",
           "message": "The promoted resources run in production"
         }
@@ -104,7 +104,8 @@
           {
             "kind": "ChoCompute",
             "name": "api",
-            "image": "busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+            "image": "busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662",
+            "hash": "c09fd238b64d058de102d197509e3f368ffba2d091ff49cd3e07900077b33894"
           }
         ]
       },
@@ -112,7 +113,7 @@
         {
           "approver": "olga@example.com",
           "role": "org-admin",
-          "approvedAt": "2026-12-24T12:30:37Z"
+          "approvedAt": "2026-12-24T13:52:37Z"
         }
       ]
     }

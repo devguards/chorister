@@ -250,6 +250,39 @@ var _ = Describe("Changes by others", func() {
 		}
 	})
 
+	It("are not blamed on anybody when another version of chorister looks at more of a rule", func() {
+		app := newApp()
+		settle(app)
+		namespace := app.Name + "-pay"
+		mine := cilium("CiliumNetworkPolicy", namespace, "mine")
+		Expect(k8sClient.Create(ctx, mine)).To(Succeed())
+		settle(app)
+		said()
+		otherVersion := func(recorded string) string {
+			parts := strings.Split(recorded, ".")
+			ExpectWithOffset(1, parts).To(HaveLen(3))
+			return strings.TrimSuffix(parts[0], stateFormat) + "0." + parts[1] + ".other"
+		}
+		for _, states := range []map[string]string{app.Status.Rules.Written, app.Status.Rules.Foreign} {
+			Expect(states).NotTo(BeEmpty())
+			for key, recorded := range states {
+				states[key] = otherVersion(recorded)
+			}
+		}
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+
+		By("but the change that somebody made in the meantime is")
+		policy := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, keyOf(namespace, "allow-same-namespace"), policy)).To(Succeed())
+		policy.Labels = nil
+		Expect(k8sClient.Update(ctx, policy)).To(Succeed())
+		open(deny(namespace))
+		settle(app)
+		Expect(said()).To(Equal([]string{"pay: NetworkPolicy " + namespace + "/default-deny was changed. chorister put it back"}))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+		Expect(policy.Labels).To(HaveKey(labelApplication))
+	})
+
 	It("are not made up when chorister itself changes the policies", func() {
 		app := newApp()
 		settle(app)

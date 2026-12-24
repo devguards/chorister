@@ -3,7 +3,7 @@
     "apiVersion": "cilium.io/v2",
     "kind": "CiliumNetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "creationTimestamp": "2026-12-24T13:52:25Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "store",
@@ -12,7 +12,7 @@
       },
       "name": "allow-dns",
       "namespace": "store-auth",
-      "uid": "aa212f08-7be2-4f22-aeda-725c2ea37476"
+      "uid": "974a3e07-57d7-43d8-a470-48e962b82829"
     },
     "spec": {
       "egress": [
@@ -80,7 +80,7 @@
     "status": {
       "conditions": [
         {
-          "lastTransitionTime": "2026-12-24T12:30:10Z",
+          "lastTransitionTime": "2026-12-24T13:52:25Z",
           "message": "Policy validation succeeded",
           "status": "True",
           "type": "Valid"
@@ -92,7 +92,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:30:26Z",
+      "creationTimestamp": "2026-12-24T13:52:25Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "store",
@@ -102,7 +102,7 @@
       },
       "name": "allow-ingress-from-payments-8080",
       "namespace": "store-auth",
-      "uid": "0fa6f49b-a18c-4be1-8692-b8c6ffe4efa6"
+      "uid": "3bdb6cc8-edd5-48be-a1e2-2cdabc68081d"
     },
     "spec": {
       "ingress": [
@@ -144,7 +144,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "creationTimestamp": "2026-12-24T13:52:25Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "store",
@@ -153,7 +153,7 @@
       },
       "name": "allow-same-namespace",
       "namespace": "store-auth",
-      "uid": "e727f6b8-1aa3-4164-8baa-866a90d137fa"
+      "uid": "dc7565f3-99af-489d-8299-c6e13865b413"
     },
     "spec": {
       "egress": [
@@ -185,8 +185,8 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:30:10Z",
-      "generation": 1,
+      "creationTimestamp": "2026-12-24T13:52:25Z",
+      "generation": 3,
       "labels": {
         "chorister.dev/application": "store",
         "chorister.dev/domain": "auth",
@@ -194,7 +194,7 @@
       },
       "name": "default-deny",
       "namespace": "store-auth",
-      "uid": "b490940e-ea67-4b42-aba0-aeae0ec98b7b"
+      "uid": "8f11254f-9d7f-459e-8a74-319d61c35ab4"
     },
     "spec": {
       "podSelector": {},
@@ -208,11 +208,11 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:32:08Z",
+      "creationTimestamp": "2026-12-24T13:52:52Z",
       "generation": 1,
       "name": "emergency",
       "namespace": "store-auth",
-      "uid": "1e81d740-a07c-47cd-9cd9-a09e17df216a"
+      "uid": "b6ab4b0d-e527-4794-a765-b06e20a6f062"
     },
     "spec": {
       "ingress": [
@@ -238,7 +238,7 @@
     "apiVersion": "cilium.io/v2",
     "kind": "CiliumNetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "creationTimestamp": "2026-12-24T13:52:25Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "store",
@@ -247,7 +247,7 @@
       },
       "name": "allow-dns",
       "namespace": "store-payments",
-      "uid": "1c532d75-5d17-41f8-bd6d-34523b714f04"
+      "uid": "4debe8c0-e4b4-4045-8c46-c0fe70d9cffb"
     },
     "spec": {
       "egress": [
@@ -315,7 +315,7 @@
     "status": {
       "conditions": [
         {
-          "lastTransitionTime": "2026-12-24T12:30:10Z",
+          "lastTransitionTime": "2026-12-24T13:52:25Z",
           "message": "Policy validation succeeded",
           "status": "True",
           "type": "Valid"
@@ -327,7 +327,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:30:26Z",
+      "creationTimestamp": "2026-12-24T13:52:25Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "store",
@@ -337,7 +337,7 @@
       },
       "name": "allow-egress-to-auth-8080",
       "namespace": "store-payments",
-      "uid": "a2657e1f-0425-4f43-b54c-76e386c9f577"
+      "uid": "1b1061f1-912a-4dc3-bdc2-5fdb545d582a"
     },
     "spec": {
       "egress": [
@@ -380,7 +380,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "creationTimestamp": "2026-12-24T13:52:25Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "store",
@@ -389,7 +389,7 @@
       },
       "name": "allow-same-namespace",
       "namespace": "store-payments",
-      "uid": "72e21738-5e95-4d64-a7d9-ff4168eced4b"
+      "uid": "38786d27-95d3-45d5-8682-456f2b88dffc"
     },
     "spec": {
       "egress": [
@@ -421,7 +421,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "creationTimestamp": "2026-12-24T13:52:58Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "store",
@@ -430,7 +430,7 @@
       },
       "name": "default-deny",
       "namespace": "store-payments",
-      "uid": "177794c7-76ef-47a3-8c9a-a4aa987e9f78"
+      "uid": "f88a0f83-0de1-4729-a011-b45dd2ed81e0"
     },
     "spec": {
       "podSelector": {},
@@ -444,7 +444,7 @@
     "apiVersion": "cilium.io/v2",
     "kind": "CiliumNetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:30:26Z",
+      "creationTimestamp": "2026-12-24T13:52:25Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "store",
@@ -452,7 +452,7 @@
       },
       "name": "allow-dns",
       "namespace": "store-payments-sandbox-dana",
-      "uid": "fec7a44e-a01d-4679-98b5-eb6233d7af8b"
+      "uid": "a96ef7be-e1b3-4e2e-af39-52ca57befdc7"
     },
     "spec": {
       "egress": [
@@ -520,7 +520,7 @@
     "status": {
       "conditions": [
         {
-          "lastTransitionTime": "2026-12-24T12:30:26Z",
+          "lastTransitionTime": "2026-12-24T13:52:25Z",
           "message": "Policy validation succeeded",
           "status": "True",
           "type": "Valid"
@@ -532,7 +532,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:30:26Z",
+      "creationTimestamp": "2026-12-24T13:52:25Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "store",
@@ -540,7 +540,7 @@
       },
       "name": "allow-same-namespace",
       "namespace": "store-payments-sandbox-dana",
-      "uid": "eb8b0087-3e72-43b7-80cb-9fc5615aacfa"
+      "uid": "e9893377-e0b5-4be8-994c-e933e06e0213"
     },
     "spec": {
       "egress": [
@@ -572,7 +572,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:30:26Z",
+      "creationTimestamp": "2026-12-24T13:52:25Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "store",
@@ -580,7 +580,7 @@
       },
       "name": "default-deny",
       "namespace": "store-payments-sandbox-dana",
-      "uid": "6c00dab2-a9ad-4c81-bcb9-322bf254ea3e"
+      "uid": "7990ae3c-5619-47df-9f6e-070d50546b13"
     },
     "spec": {
       "podSelector": {},
@@ -594,7 +594,7 @@
     "apiVersion": "cilium.io/v2",
     "kind": "CiliumNetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:32:14Z",
+      "creationTimestamp": "2026-12-24T13:53:09Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "store",
@@ -603,7 +603,7 @@
       },
       "name": "isolated",
       "namespace": "store-web",
-      "uid": "0822c5ea-ccd0-4af7-b993-e95d20de9805"
+      "uid": "c51f957c-aba5-402b-a2d7-cfd8dbd7b4a4"
     },
     "spec": {
       "egressDeny": [
@@ -669,7 +669,7 @@
     "status": {
       "conditions": [
         {
-          "lastTransitionTime": "2026-12-24T12:32:14Z",
+          "lastTransitionTime": "2026-12-24T13:53:09Z",
           "message": "Policy validation succeeded",
           "status": "True",
           "type": "Valid"
@@ -681,7 +681,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "creationTimestamp": "2026-12-24T13:52:25Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "store",
@@ -690,7 +690,7 @@
       },
       "name": "allow-same-namespace",
       "namespace": "store-web",
-      "uid": "13d96486-d7e1-4a43-9deb-bcdbc25e1d2b"
+      "uid": "012efbe0-cd7a-4765-80bf-72e910d20b26"
     },
     "spec": {
       "egress": [
@@ -722,7 +722,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-24T12:30:10Z",
+      "creationTimestamp": "2026-12-24T13:52:25Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "store",
@@ -731,7 +731,7 @@
       },
       "name": "default-deny",
       "namespace": "store-web",
-      "uid": "eeafc070-073d-447a-ad7c-b3e531fd99ce"
+      "uid": "9e50e9c0-ef43-4257-8d4d-118bfe11bf76"
     },
     "spec": {
       "podSelector": {},

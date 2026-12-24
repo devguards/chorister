@@ -3,6 +3,40 @@
     "kind": "ChoVulnerabilityReport",
     "apiVersion": "chorister.dev/v1alpha1",
     "metadata": {
+      "name": "store-payments-99nfz-scan",
+      "namespace": "cho-system",
+      "uid": "a6a7d847-4387-41ac-b1ea-c132d2cf80f3",
+      "generation": 1,
+      "creationTimestamp": "2026-12-24T13:48:48Z"
+    },
+    "spec": {
+      "application": "store",
+      "domain": "payments",
+      "trigger": "promotion",
+      "targetRef": "store-payments-99nfz",
+      "images": [
+        "busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+      ]
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "Ready",
+          "status": "True",
+          "lastTransitionTime": "2026-12-24T13:48:48Z",
+          "reason": "ScanPassed",
+          "message": "Promotion scan completed without critical findings"
+        }
+      ],
+      "phase": "Passed",
+      "scanner": "trivy",
+      "scannedAt": "2026-12-24T13:48:48Z"
+    }
+  },
+  {
+    "kind": "ChoVulnerabilityReport",
+    "apiVersion": "chorister.dev/v1alpha1",
+    "metadata": {
       "name": "store-payments-cwmzm-scan",
       "namespace": "cho-system",
       "uid": "e0064cf4-b52e-435e-af04-a672f1a473da",
@@ -37,17 +71,51 @@
     "kind": "ChoVulnerabilityReport",
     "apiVersion": "chorister.dev/v1alpha1",
     "metadata": {
+      "name": "store-payments-hccbq-scan",
+      "namespace": "cho-system",
+      "uid": "584e86c0-5637-4436-8979-6216215b22f6",
+      "generation": 1,
+      "creationTimestamp": "2026-12-24T13:52:38Z"
+    },
+    "spec": {
+      "application": "store",
+      "domain": "payments",
+      "trigger": "promotion",
+      "targetRef": "store-payments-hccbq",
+      "images": [
+        "busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+      ]
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "Ready",
+          "status": "True",
+          "lastTransitionTime": "2026-12-24T13:52:38Z",
+          "reason": "ScanPassed",
+          "message": "Promotion scan completed without critical findings"
+        }
+      ],
+      "phase": "Passed",
+      "scanner": "trivy",
+      "scannedAt": "2026-12-24T13:52:38Z"
+    }
+  },
+  {
+    "kind": "ChoVulnerabilityReport",
+    "apiVersion": "chorister.dev/v1alpha1",
+    "metadata": {
       "name": "store-payments-vulnerability-report",
       "namespace": "cho-system",
-      "uid": "8ff7f2bb-82eb-4689-8eb1-6cd4e5a47572",
+      "uid": "b2f99c66-13af-4a4b-b721-2bee5cd2ffe0",
       "generation": 1,
-      "creationTimestamp": "2026-12-24T12:31:36Z",
+      "creationTimestamp": "2026-12-24T13:52:49Z",
       "labels": {
         "chorister.dev/application": "store",
         "chorister.dev/domain": "payments"
       },
       "annotations": {
-        "chorister.dev/scan-request": "2026-12-24T12:32:15.057379294Z"
+        "chorister.dev/scan-request": ""
       }
     },
     "spec": {
@@ -64,14 +132,14 @@
         {
           "type": "Ready",
           "status": "True",
-          "lastTransitionTime": "2026-12-24T12:31:36Z",
+          "lastTransitionTime": "2026-12-24T13:52:49Z",
           "reason": "ScanComplete",
           "message": "The scan found no critical vulnerabilities"
         }
       ],
       "phase": "Clean",
       "scanner": "trivy",
-      "scannedAt": "2026-12-24T12:32:37Z"
+      "scannedAt": "2026-12-24T13:52:49Z"
     }
   }
 ]

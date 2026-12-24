@@ -342,7 +342,7 @@ export CHORISTER_LOKI_URL=http://localhost:3100
 chorister admin evidence collect --app myproduct --since 90d --output myproduct.tar.gz
 ```
 
-writes one bundle for somebody who has no access to the cluster. `SUMMARY.md` says in words what is in it, and starts with what is wrong and what could not be checked. The other files hold what it is made from, as JSON: who can reach what, the network policies, promotions with who approved them, memberships, image scans, compliance checks and the audit log. `manifest.json` has the SHA-256 of every file, and says when, by whom and from which cluster the bundle was made. All times are UTC.
+writes one bundle for somebody who has no access to the cluster. `SUMMARY.md` says in words what is in it, and its first line says whether anything was found wrong. Part 1 lists that, the worst first, one line for each cause with when it began and where to look; then what was wrong and is over; then what could not be checked. The other files hold what it is made from, as JSON: who can reach what, the network policies, promotions with who approved them, memberships, image scans, compliance checks and the audit log. `manifest.json` has the SHA-256 of every file, and says when, by whom and from which cluster the bundle was made. All times are UTC.
 
 - **It holds personal data**: who asked, who approved, who has access. The files can only be read by the user who made them. The audit log in the bundle is that of the whole cluster, also with the events of other applications, because its chain can't be checked otherwise.
 - `--since` is about the audit log. Everything else is as it is at that moment, not over the period.
