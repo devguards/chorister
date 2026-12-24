@@ -228,7 +228,8 @@ means:
   is wrong or couldn't be checked. Tried on a real cluster. It shows the state at
   one moment; only the audit log covers the period.
   `admin evidence verify` checks one offline, with a digest or an Ed25519 key that
-  the auditor got in another way, and says what it doesn't prove.
+  the auditor got in another way, and says what it doesn't prove. Both compare who
+  asked, who approved, role, checksum and images in the requests with the audit log.
 - **No secrets in the log or a bundle** (`internal/redact`): values of environment
   variables, commands, headers, annotations and logins in addresses are replaced by
   `***` before an event is written, and in the files of a bundle. Names stay. In

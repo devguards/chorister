@@ -124,6 +124,9 @@ func TestVerifyRefusesForgeries(t *testing.T) {
 		}, "another period"},
 		"a log of another cluster": {func(_ *testing.T, b *Bundle) { b.Manifest.Cluster = "other" }, "the audit log is from cluster"},
 		"another application":      {func(_ *testing.T, b *Bundle) { b.Manifest.Application = "other" }, "is about the application"},
+		"another approver": {func(_ *testing.T, b *Bundle) {
+			b.Files[promotionsFile] = bytes.ReplaceAll(b.Files[promotionsFile], []byte("olga@"), []byte("oleg@"))
+		}, "says that oleg@example.com (org-admin) approved it"},
 		"a missing file that isn't named": {func(_ *testing.T, b *Bundle) { delete(b.Files, scansFile) },
 			"has to list scans.json either as a file or as missing"},
 		"a file that is said to be missing": {func(_ *testing.T, b *Bundle) {
@@ -164,7 +167,7 @@ func TestVerifyRefusesForgeries(t *testing.T) {
 	t.Run("a forgery that fits together", func(t *testing.T) {
 		b := sample(t)
 		digest := b.Digest()
-		b.Files[promotionsFile] = bytes.ReplaceAll(b.Files[promotionsFile], []byte("olga@"), []byte("oleg@"))
+		b.Files[membershipsFile] = bytes.ReplaceAll(b.Files[membershipsFile], []byte("olga@"), []byte("oleg@"))
 		reseal(t, b)
 		if r := Verify(b.Files, Trust{}); len(r.Problems) > 0 {
 			t.Fatalf("this should fit together: %q", r.Problems)

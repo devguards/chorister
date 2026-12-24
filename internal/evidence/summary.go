@@ -51,6 +51,7 @@ type summary struct {
 	strings.Builder
 	m *Manifest
 	c *content
+	d *decisions
 }
 
 // render makes the summary from the other files and nothing else, so that anybody can
@@ -60,7 +61,7 @@ func render(m *Manifest, files map[string][]byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &summary{m: m, c: c}
+	s := newSummary(m, c)
 	s.head()
 	s.findings()
 	s.accessSection()
@@ -71,6 +72,12 @@ func render(m *Manifest, files map[string][]byte) ([]byte, error) {
 	s.logSection()
 	s.about()
 	return []byte(s.String()), nil
+}
+
+func newSummary(m *Manifest, c *content) *summary {
+	s := &summary{m: m, c: c}
+	s.d = s.decisions()
+	return s
 }
 
 func (s *summary) line(format string, args ...any) { _, _ = fmt.Fprintf(s, format+"\n", args...) }
@@ -179,6 +186,12 @@ func (s *summary) findings() {
 		if p := &s.c.promotions[i]; p.Status.Phase == choristerv1alpha1.PromotionFailed {
 			wrong = append(wrong, fmt.Sprintf("**A change to production failed**: request %s for domain %s", text(p.Name), text(p.Spec.Domain)))
 		}
+	}
+	for _, r := range s.d.wrong {
+		wrong = append(wrong, r.markdown())
+	}
+	for _, r := range s.d.unknown {
+		unknown = append(unknown, r.markdown())
 	}
 	for i := range s.c.scans {
 		r := &s.c.scans[i]
@@ -380,6 +393,8 @@ func (s *summary) promotionSection() {
 		s.line("There are none.\n")
 		return
 	}
+	s.line("Each request is compared with the audit log: who asked, who approved in which role, the checksum of the change and its images. " +
+		"The number of the event stands behind each decision. Where there is none, the top says why.\n")
 	slices.SortStableFunc(s.c.promotions, func(a, b choristerv1alpha1.ChoPromotionRequest) int {
 		return a.CreationTimestamp.Compare(b.CreationTimestamp.Time)
 	})
@@ -388,10 +403,10 @@ func (s *summary) promotionSection() {
 		p := &s.c.promotions[i]
 		decided := []string{}
 		for _, a := range p.Status.Approvals {
-			decided = append(decided, fmt.Sprintf("approved by %s (%s) at %s", text(a.Approver), text(a.Role), when(&a.ApprovedAt)))
+			decided = append(decided, fmt.Sprintf("approved by %s (%s) at %s%s", text(a.Approver), text(a.Role), when(&a.ApprovedAt), s.d.event(p, approved, a.Approver)))
 		}
 		if r := p.Status.Rejection; r != nil {
-			decided = append(decided, fmt.Sprintf("rejected by %s at %s", text(r.RejectedBy), when(&r.RejectedAt)))
+			decided = append(decided, fmt.Sprintf("rejected by %s at %s%s", text(r.RejectedBy), when(&r.RejectedAt), s.d.event(p, rejected, r.RejectedBy)))
 		}
 		what := []string{}
 		if p.Status.Content != nil {
@@ -399,7 +414,7 @@ func (s *summary) promotionSection() {
 				what = append(what, r.String())
 			}
 		}
-		rows = append(rows, []string{at(p.CreationTimestamp.Time), text(p.Spec.Domain), text(p.Spec.RequestedBy),
+		rows = append(rows, []string{at(p.CreationTimestamp.Time), text(p.Spec.Domain), text(p.Spec.RequestedBy) + s.d.event(p, requested, p.Spec.RequestedBy),
 			strings.Join(decided, "; "), text(p.Status.Phase), texts(what), text(p.Name)})
 	}
 	s.table([]string{"Asked at", "Domain", "Asked by", "Decided", "State", "What", "Request"}, rows)

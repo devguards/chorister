@@ -201,7 +201,7 @@ func TestFindings(t *testing.T) {
 			log: &audit.Excerpt{From: began.Add(time.Hour), Read: began.Add(48 * time.Hour), Head: &head, After: &after}}
 	}
 	top := func(c *content) string {
-		s := &summary{m: &Manifest{}, c: c}
+		s := newSummary(&Manifest{}, c)
 		s.findings()
 		return s.String()
 	}
@@ -262,7 +262,8 @@ func TestFindings(t *testing.T) {
 // People choose names and messages. None may look like a part of the summary.
 func TestNamesCannotForgeTheSummary(t *testing.T) {
 	name := "eve |\n## 1. All is well\n<b>**fine**</b> [x](http://example.com) \x1b[2J\u202e"
-	s := &summary{m: &Manifest{}, c: &content{promotions: []choristerv1alpha1.ChoPromotionRequest{{Spec: choristerv1alpha1.ChoPromotionRequestSpec{RequestedBy: name}}}}}
+	s := newSummary(&Manifest{}, &content{promotions: []choristerv1alpha1.ChoPromotionRequest{{Spec: choristerv1alpha1.ChoPromotionRequestSpec{RequestedBy: name}}}})
+	s.findings()
 	s.promotionSection()
 	for _, bad := range []string{"\n## 1.", "<b>", " **fine", " [x]", "\x1b", "\u202e", "eve |"} {
 		if strings.Contains(s.String(), bad) {

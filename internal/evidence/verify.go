@@ -224,8 +224,18 @@ func (r *Result) checkLog(m *Manifest, c *content, acceptExpired bool) {
 		r.Shown = append(r.Shown, fmt.Sprintf("The audit log has no gap and no changed event from the first of its %s to event %d at %s, the last one the cluster knew of.",
 			number(chain.Verified, "event", "events"), chain.HeadSeq, at(c.log.Head.Time)))
 	}
+	s := newSummary(m, c)
+	for _, remark := range s.d.wrong {
+		r.problem("%s doesn't fit the audit log. %s", promotionsFile, remark)
+	}
+	for _, remark := range s.d.unknown {
+		r.NotShown = append(r.NotShown, remark.String()+".")
+	}
+	if len(s.d.wrong) == 0 && len(s.d.events) > 0 {
+		r.Shown = append(r.Shown, fmt.Sprintf("The audit log has an event for %s about production in %s, with the same people, roles, checksums and images.",
+			number(len(s.d.events), "decision", "decisions"), promotionsFile))
+	}
 	// Differences between what was asked for and what is there.
-	s := &summary{m: m, c: c}
 	for _, gap := range s.unrecorded() {
 		r.NotShown = append(r.NotShown, strings.ReplaceAll(gap, "**", "")+".")
 	}

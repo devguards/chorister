@@ -79,9 +79,11 @@ Production changes only by a promotion: somebody asks to copy a sandbox there, a
 
 The application now asks for 1 approval, by somebody with one of these roles: org-admin. Nobody can approve their own request.
 
+Each request is compared with the audit log: who asked, who approved in which role, the checksum of the change and its images. The number of the event stands behind each decision. Where there is none, the top says why.
+
 | Asked at | Domain | Asked by | Decided | State | What | Request |
 |---|---|---|---|---|---|---|
-| 2026-12-24 12:30:35 | payments | dana@example.com | approved by olga@example.com (org-admin) at 2026-12-24 12:30:37 | Completed | ChoCompute/api busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 | store-payments-cwmzm |
+| 2026-12-24 12:30:35 | payments | dana@example.com (event 11) | approved by olga@example.com (org-admin) at 2026-12-24 12:30:37 (event 12) | Completed | ChoCompute/api busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 | store-payments-cwmzm |
 
 ## 4. Who has access
 

@@ -1,0 +1,311 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package evidence
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+)
+
+// Whoever may write the status of a promotion request can put an approval there that
+// nobody gave. The audit log can't be changed without a trace, so the two are compared.
+
+// justNow is how long before the collection something can have happened that is in the
+// request and not yet in the log, or the other way round: they are read one after the other.
+const justNow = 5 * time.Minute
+
+// remark is something about the bundle in words, not yet safe for Markdown.
+type remark struct{ title, detail string }
+
+// decisions is what the comparison of the requests with the log found.
+type decisions struct {
+	wrong, unknown []remark
+	// events are the numbers of the events, by decisionKey.
+	events map[string]uint64
+}
+
+func (r remark) String() string { return r.title + ": " + r.detail }
+
+func (r remark) markdown() string { return "**" + r.title + "**: " + text(r.detail) }
+
+// event names the event about a decision, if there is one.
+func (d *decisions) event(p *choristerv1alpha1.ChoPromotionRequest, action, who string) string {
+	if nr := d.events[decisionKey(p, action, who)]; nr > 0 {
+		return fmt.Sprintf(" (event %d)", nr)
+	}
+	return ""
+}
+
+func decisionKey(p *choristerv1alpha1.ChoPromotionRequest, action, who string) string {
+	return strings.Join([]string{p.Namespace, p.Name, action, who}, "\x00")
+}
+
+const (
+	requested = "PromotionRequested"
+	approved  = "PromotionApprovalGiven"
+	rejected  = "PromotionRejected"
+	deleted   = "PromotionDeleted"
+)
+
+// phaseEvents are written when a request gets into the phase in their name.
+var phaseEvents = map[string]string{
+	"PromotionApproved": choristerv1alpha1.PromotionApproved, "PromotionExecuting": choristerv1alpha1.PromotionExecuting,
+	"PromotionCompleted": choristerv1alpha1.PromotionCompleted, "PromotionFailed": choristerv1alpha1.PromotionFailed,
+	rejected: choristerv1alpha1.PromotionRejected,
+}
+
+func (s *summary) decisions() *decisions {
+	d := &decisions{events: map[string]uint64{}}
+	if s.c.promotions == nil {
+		return d
+	}
+	if s.c.log == nil {
+		if len(s.c.promotions) > 0 {
+			d.unknown = append(d.unknown, remark{"Approvals were not compared with the audit log", "the log is missing"})
+		}
+		return d
+	}
+
+	// By request: its events since it was made. An older one can have had the same name.
+	events := map[string][]audit.Record{}
+	for _, e := range s.c.log.Records() {
+		if kind, name, _ := strings.Cut(e.Resource, "/"); kind == "ChoPromotionRequest" && e.Application == s.m.Application && e.Seq > 0 {
+			key := e.Namespace + "/" + name
+			if events[key] = append(events[key], e); e.Action == deleted {
+				delete(events, key)
+			}
+		}
+	}
+	from := s.logFrom()
+	var older []string
+	for i := range s.c.promotions {
+		p := &s.c.promotions[i]
+		key := p.Namespace + "/" + p.Name
+		c := &comparison{decisions: d, p: p, events: events[key], from: from, collected: s.m.CollectedAt}
+		c.compare()
+		if c.older {
+			older = append(older, p.Name)
+		}
+		delete(events, key)
+	}
+	if len(older) > 0 {
+		d.unknown = append(d.unknown, remark{"Requests from before the audit log of this bundle were not compared with it",
+			fmt.Sprintf("the log begins at %s. Whether somebody really asked for or approved these then is not shown: %s", at(from), strings.Join(older, ", "))})
+	}
+	for _, key := range slices.Sorted(maps.Keys(events)) {
+		first := events[key][0]
+		name := first.Resource[strings.Index(first.Resource, "/")+1:]
+		if s.m.CollectedAt.Sub(first.Timestamp) < justNow {
+			d.unknown = append(d.unknown, remark{"A request for production is in the audit log only",
+				fmt.Sprintf("request %s for domain %s was made while this was collected, see event %d", name, first.Domain, first.Seq)})
+			continue
+		}
+		d.wrong = append(d.wrong, remark{"A request for production is gone, and nothing says who deleted it",
+			fmt.Sprintf("request %s for domain %s is in the audit log, see event %d, but not in the cluster", name, first.Domain, first.Seq)})
+	}
+	return d
+}
+
+// logFrom is the time since when every event has to be in the log.
+func (s *summary) logFrom() time.Time {
+	log := s.c.log
+	from := log.From
+	if log.Head == nil {
+		return log.Read // Verify says that there is no log.
+	}
+	if log.Head.Began.After(from) {
+		from = log.Head.Began
+	}
+	expired := slices.ContainsFunc(log.Verify().Problems, func(p audit.ChainProblem) bool { return p.Kind == audit.KindExpired })
+	if log.Head.StdoutOnly == 0 && !expired {
+		return from
+	}
+	// The first events are missing for a reason that is known, see unrecorded and Verify.
+	for _, e := range log.Records() {
+		if e.Seq > log.Head.StdoutOnly {
+			if e.Timestamp.After(from) {
+				return e.Timestamp
+			}
+			return from
+		}
+	}
+	return log.Read
+}
+
+// comparison is about one request.
+type comparison struct {
+	*decisions
+	p               *choristerv1alpha1.ChoPromotionRequest
+	events          []audit.Record
+	from, collected time.Time
+	older           bool // something about it is from before the log
+}
+
+// about names the request in front of what there is to say about it.
+func (c *comparison) about(format string, args ...any) string {
+	return fmt.Sprintf("request %s for domain %s ", c.p.Name, c.p.Spec.Domain) + fmt.Sprintf(format, args...)
+}
+
+func (c *comparison) justNow(t time.Time) bool { return c.collected.Sub(t).Abs() < justNow }
+
+// missing is about something that the request says and the log doesn't. The time in the
+// request can be made up, but not to before the API server created the request.
+func (c *comparison) missing(t time.Time, what string) {
+	if created := c.p.CreationTimestamp.Time; t.Before(created) {
+		t = created
+	}
+	switch {
+	case t.Before(c.from):
+		c.older = true
+	case c.mayWait() && c.justNow(t):
+		c.unknown = append(c.unknown, remark{"The audit log doesn't have this yet", c.about("%s. That was only just before this was collected, so chorister may not have written the event yet. Collect again to know", what)})
+	default:
+		c.wrong = append(c.wrong, remark{"The audit log knows nothing of this", c.about("%s, but there is no event about it. "+
+			"chorister writes one for everything that people do to a request, so somebody may have written this into the request past chorister", what)})
+	}
+}
+
+// mayWait says whether the controller may not have seen what people did last. It goes on
+// with a request only when that is in the log.
+func (c *comparison) mayWait() bool {
+	switch c.p.Status.Phase {
+	case "", choristerv1alpha1.PromotionPending, choristerv1alpha1.PromotionRejected:
+		return true
+	}
+	return c.p.Status.Audited != nil && len(c.p.Status.Audited.Pending) > 0
+}
+
+// find returns the last event with this action by this person, and remembers its number.
+func (c *comparison) find(action, who string) *audit.Record {
+	for i, e := range slices.Backward(c.events) {
+		if e.Action == action && asLogged(e.Actor) == asLogged(who) {
+			c.decisions.events[decisionKey(c.p, action, who)] = e.Seq
+			return &c.events[i]
+		}
+	}
+	return nil
+}
+
+// same reports a difference between the request and an event. Both sides are names and
+// values that people know from the summary.
+func (c *comparison) same(e *audit.Record, what, inRequest, inEvent string) {
+	if inRequest = asLogged(inRequest); inRequest != asLogged(inEvent) {
+		c.wrong = append(c.wrong, remark{"A request says something else than the audit log",
+			c.about("has %s %q, and event %d has %q", what, inRequest, e.Seq, inEvent)})
+	}
+}
+
+// asLogged is how a text is in the log, where it can be shortened.
+func asLogged(value string) string {
+	return audit.Shorten(audit.Event{Details: map[string]string{"": value}}).Details[""]
+}
+
+func (c *comparison) compare() {
+	p := c.p
+	if e := c.find(requested, p.Spec.RequestedBy); e == nil {
+		c.missing(p.CreationTimestamp.Time, "says that "+p.Spec.RequestedBy+" asked for it")
+	} else {
+		c.same(e, "the domain", p.Spec.Domain, e.Domain)
+		c.same(e, "the sandbox", p.Spec.Sandbox, e.Details["sandbox"])
+	}
+	for _, a := range p.Status.Approvals {
+		if e := c.find(approved, a.Approver); e == nil {
+			c.missing(a.ApprovedAt.Time, fmt.Sprintf("says that %s (%s) approved it at %s", a.Approver, a.Role, when(&a.ApprovedAt)))
+		} else {
+			c.same(e, "the role of "+a.Approver, a.Role, e.Details["role"])
+			c.same(e, "the time of the approval", a.ApprovedAt.UTC().Format(time.RFC3339), e.Details["approvedAt"])
+		}
+	}
+	if r := p.Status.Rejection; r != nil {
+		if e := c.find(rejected, r.RejectedBy); e == nil {
+			c.missing(r.RejectedAt.Time, fmt.Sprintf("says that %s rejected it at %s", r.RejectedBy, when(&r.RejectedAt)))
+		} else {
+			c.same(e, "the role of "+r.RejectedBy, r.Role, e.Details["role"])
+		}
+	}
+	c.compareContent()
+	c.compareLog()
+}
+
+// compareContent compares what each event says that the request is about.
+func (c *comparison) compareContent() {
+	content := c.p.Status.Content
+	if content == nil {
+		content = &choristerv1alpha1.PromotionContent{}
+	}
+	names := func(resources []choristerv1alpha1.PromotedResource) string {
+		all := make([]string, 0, len(resources))
+		for _, r := range resources {
+			all = append(all, r.String())
+		}
+		return strings.Join(all, ", ")
+	}
+	for i := range c.events {
+		e := &c.events[i]
+		if e.Details["omitted"] != "" {
+			c.unknown = append(c.unknown, remark{"An event has no details to compare", c.about("is in event %d, whose details were too long for the audit log", e.Seq)})
+			continue
+		}
+		if e.Details["contentHash"] == "" {
+			continue // Before the controller had looked into the sandbox, or a rejection.
+		}
+		before := len(c.wrong)
+		c.same(e, "the checksum", content.Hash, e.Details["contentHash"])
+		c.same(e, "the images and components", names(content.Resources), e.Details["resources"])
+		c.same(e, "as what it removes", names(content.Removes), e.Details["removes"])
+		if len(c.wrong) > before {
+			return // It is the same for the other events.
+		}
+	}
+}
+
+// compareLog looks for what the log says and the request doesn't.
+func (c *comparison) compareLog() {
+	report := func(e *audit.Record, what string) {
+		detail := c.about("doesn't show that %s, see event %d", what, e.Seq)
+		if c.justNow(e.Timestamp) {
+			c.unknown = append(c.unknown, remark{"A request changed while this was collected", detail})
+		} else {
+			c.wrong = append(c.wrong, remark{"A request says something else than the audit log", detail})
+		}
+	}
+	var last *audit.Record
+	for i := range c.events {
+		e := &c.events[i]
+		if e.Action == approved && !slices.ContainsFunc(c.p.Status.Approvals, func(a choristerv1alpha1.PromotionApproval) bool {
+			return asLogged(a.Approver) == asLogged(e.Actor)
+		}) {
+			report(e, e.Actor+" approved it")
+		}
+		if phaseEvents[e.Action] != "" {
+			last = e
+		}
+	}
+	phase := c.p.Status.Phase
+	switch {
+	case last != nil && phaseEvents[last.Action] != phase:
+		report(last, "it got to the state "+phaseEvents[last.Action])
+	case last == nil && phase != "" && phase != choristerv1alpha1.PromotionPending && phase != choristerv1alpha1.PromotionRejected: // see Rejection
+		c.missing(c.p.CreationTimestamp.Time, "has the state "+phase)
+	}
+}
