@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"fmt"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -111,6 +113,22 @@ var _ = Describe("ChoCache Webhook", func() {
 			_, err := validator.ValidateUpdate(ctx, old, updated)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("application"))
+		})
+
+		It("Should deny a volume without a size that makes sense", func() {
+			check := func(size string) error {
+				obj := &choristerv1alpha1.ChoCache{Spec: choristerv1alpha1.ChoCacheSpec{Application: "shop", Domain: "pay", Size: "small", Persistence: &choristerv1alpha1.CachePersistenceSpec{Size: size}}}
+				_, err := validator.ValidateCreate(ctx, obj)
+				_, onUpdate := validator.ValidateUpdate(ctx, obj, obj)
+				Expect(onUpdate == nil).To(Equal(err == nil))
+				return err
+			}
+			for _, size := range []string{"ten", "0", "-1Gi"} {
+				Expect(check(size)).To(MatchError(ContainSubstring(fmt.Sprintf("%q", size))))
+			}
+			for _, size := range []string{"5Gi", ""} {
+				Expect(check(size)).To(Succeed())
+			}
 		})
 
 		It("Should allow delete", func() {

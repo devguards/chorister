@@ -17,9 +17,12 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"fmt"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -112,6 +115,25 @@ var _ = Describe("ChoQueue Webhook", func() {
 			_, err := validator.ValidateUpdate(ctx, old, updated)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("application"))
+		})
+
+		It("Should deny a volume without a size that makes sense", func() {
+			check := func(size string) error {
+				obj := &choristerv1alpha1.ChoQueue{Spec: choristerv1alpha1.ChoQueueSpec{Application: "shop", Domain: "pay", Size: "small", StorageSize: size}}
+				_, err := validator.ValidateCreate(ctx, obj)
+				_, onUpdate := validator.ValidateUpdate(ctx, obj, obj)
+				Expect(onUpdate == nil).To(Equal(err == nil))
+				obj.DeletionTimestamp = &metav1.Time{}
+				_, onUpdate = validator.ValidateUpdate(ctx, obj, obj)
+				Expect(onUpdate).NotTo(HaveOccurred(), "it couldn't lose its finalizer")
+				return err
+			}
+			for _, size := range []string{"ten", "0", "-1Gi"} {
+				Expect(check(size)).To(MatchError(ContainSubstring(fmt.Sprintf("%q", size))))
+			}
+			for _, size := range []string{"5Gi", ""} {
+				Expect(check(size)).To(Succeed())
+			}
 		})
 
 		It("Should allow delete", func() {

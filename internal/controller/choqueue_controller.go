@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 const queueFinalizerName = "chorister.dev/queue-archive"
@@ -145,6 +146,12 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return r.reconcileStreamingQueue(ctx, queue)
 	}
 
+	size, err := queueVolumeSize(queue)
+	if err != nil {
+		queue.Status.Ready = false
+		setCondition(&queue.Status.Conditions, invalidSize(queue, "storageSize", err))
+		return ctrl.Result{}, r.Status().Update(ctx, queue)
+	}
 	where, err := chooseDisk(ctx, r.Client, queue, "", false, claimOfStatefulSet(queue.Name))
 	if err != nil {
 		return ctrl.Result{}, err
@@ -157,7 +164,7 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	// Reconcile the NATS StatefulSet
-	if err := r.reconcileStatefulSet(ctx, queue, where.class); err != nil {
+	if err := r.reconcileStatefulSet(ctx, queue, size, where.class); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -249,7 +256,7 @@ func (r *ChoQueueReconciler) handleQueueDeletion(ctx context.Context, queue *cho
 	return ctrl.Result{}, r.Update(ctx, queue)
 }
 
-func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *choristerv1alpha1.ChoQueue, storageClass string) error {
+func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *choristerv1alpha1.ChoQueue, size resource.Quantity, storageClass string) error {
 	labels := queueLabels(queue)
 	resources := queueResources(queue)
 	replicas := int32(1)
@@ -280,8 +287,6 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *ch
 			}
 		}
 	}
-
-	storageParsed := resource.MustParse(queueVolumeSize(queue))
 
 	volumeMounts := []corev1.VolumeMount{
 		{Name: "data", MountPath: "/data"},
@@ -340,7 +345,7 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *ch
 						AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 						Resources: corev1.VolumeResourceRequirements{
 							Requests: corev1.ResourceList{
-								corev1.ResourceStorage: storageParsed,
+								corev1.ResourceStorage: size,
 							},
 						},
 					},
@@ -548,8 +553,8 @@ func queueLabels(queue *choristerv1alpha1.ChoQueue) map[string]string {
 }
 
 // queueVolumeSize returns the size of the volume of a queue.
-func queueVolumeSize(queue *choristerv1alpha1.ChoQueue) string {
-	return cmp.Or(queue.Spec.StorageSize, "1Gi")
+func queueVolumeSize(queue *choristerv1alpha1.ChoQueue) (resource.Quantity, error) {
+	return validation.ParseVolumeSize(cmp.Or(queue.Spec.StorageSize, "1Gi"))
 }
 
 func queueResources(queue *choristerv1alpha1.ChoQueue) corev1.ResourceRequirements {

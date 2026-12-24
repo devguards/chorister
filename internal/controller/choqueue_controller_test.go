@@ -25,6 +25,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -199,6 +200,46 @@ var _ = Describe("ChoQueue Controller", func() {
 			storageReq := sts.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests[corev1.ResourceStorage]
 			Expect(storageReq.String()).To(Equal("10Gi"))
 		})
+
+		queue := &choristerv1alpha1.ChoQueue{Spec: choristerv1alpha1.ChoQueueSpec{Application: "myapp", Domain: "payments", Type: "nats"}}
+		cache := &choristerv1alpha1.ChoCache{Spec: choristerv1alpha1.ChoCacheSpec{Application: "myapp", Domain: "payments", Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true}}}
+		DescribeTable("says which size it can't read, and leaves what runs alone", func(obj client.Object, setSize func(string), field string, reconciler func() reconcile.Reconciler) {
+			r := reconciler()
+			obj.SetName("bad-size")
+			obj.SetNamespace("default")
+			run := func() {
+				GinkgoHelper()
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+			}
+			setSize("2Gi")
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(func() { // The reconciler takes its finalizer away.
+				Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k8sClient.Delete(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "bad-size", Namespace: "default"}})).To(Succeed())
+			})
+			run()
+			for bad, problem := range map[string]string{"ten": `"ten" can't be read, write it like "5Gi"`, "-1Gi": `"-1Gi" isn't more than zero`} {
+				setSize(bad)
+				Expect(k8sClient.Update(ctx, obj)).To(Succeed())
+				run()
+				ready := meta.FindStatusCondition(*lifecycleOf(obj).conditions, "Ready")
+				Expect(ready.Reason).To(Equal("InvalidSize"))
+				Expect(ready.Message).To(Equal("Nothing was changed, because spec." + field + " " + problem))
+				Expect(*lifecycleOf(obj).ready).To(BeFalse())
+				sts := &appsv1.StatefulSet{}
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), sts)).To(Succeed())
+				Expect(sts.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests.Storage().String()).To(Equal("2Gi"))
+			}
+		},
+			Entry("of a queue", queue, func(size string) { queue.Spec.StorageSize = size }, "storageSize",
+				func() reconcile.Reconciler { return &ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()} }),
+			Entry("of a cache", cache, func(size string) { cache.Spec.Persistence.Size = size }, "persistence.size",
+				func() reconcile.Reconciler { return &ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()} }),
+		)
 
 		It("should create ConfigMap when JetStream config is specified", func() {
 			queue := &choristerv1alpha1.ChoQueue{

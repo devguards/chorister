@@ -35,6 +35,8 @@ import (
 )
 
 var _ = Describe("ChoStorage Controller", func() {
+	ctx := context.Background()
+
 	Context("When reconciling a resource", func() {
 		const resourceName = "test-resource"
 
@@ -243,5 +245,23 @@ var _ = Describe("ChoStorage Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: storage.Name, Namespace: storage.Namespace}, storage)).To(Succeed())
 			Expect(storage.Status.Ready).To(BeFalse())
 		})
+	})
+
+	It("says that it can't make a volume without a size", func() {
+		storage := &choristerv1alpha1.ChoStorage{ObjectMeta: metav1.ObjectMeta{Name: "no-size", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoStorageSpec{Application: "myapp", Domain: "data", Variant: "block"}}
+		Expect(k8sClient.Create(ctx, storage)).To(Succeed())
+		r := &ChoStorageReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		run := func() {
+			GinkgoHelper()
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(storage)})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		run()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(storage), storage)).To(Succeed())
+		Expect(storage.Status.Conditions).To(ConsistOf(And(HaveField("Type", "Ready"), HaveField("Status", metav1.ConditionFalse),
+			HaveField("Reason", "InvalidSize"), HaveField("Message", `Nothing was changed, because spec.size "0" isn't more than zero`))))
+		Expect(k8sClient.Delete(ctx, storage)).To(Succeed())
+		run() // takes the finalizer away
 	})
 })

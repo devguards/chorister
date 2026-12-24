@@ -22,9 +22,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -33,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 const storageFinalizerName = "chorister.dev/storage-archive"
@@ -95,6 +98,12 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Reconcile PVC for block/file variants
 	var where *disk
 	if storage.Spec.Variant == "block" || storage.Spec.Variant == "file" {
+		size := ptr.Deref(storage.Spec.Size, resource.Quantity{})
+		if _, err := validation.ParseVolumeSize(size.String()); err != nil {
+			storage.Status.Ready = false
+			setCondition(&storage.Status.Conditions, invalidSize(storage, "size", err))
+			return ctrl.Result{}, r.Status().Update(ctx, storage)
+		}
 		chosen, err := chooseDisk(ctx, r.Client, storage, storage.Spec.StorageClass, false, claimOfStorage(storage))
 		if err != nil {
 			return ctrl.Result{}, err

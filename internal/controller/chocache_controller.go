@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 // dragonflyUser is the user "dfly" of the image. As root, the image starts and then
@@ -126,7 +127,14 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	var where *disk
+	var size resource.Quantity
 	if cachePersists(cache) {
+		var err error
+		if size, err = cacheVolumeSize(cache); err != nil {
+			cache.Status.Ready = false
+			setCondition(&cache.Status.Conditions, invalidSize(cache, "persistence.size", err))
+			return ctrl.Result{}, r.Status().Update(ctx, cache)
+		}
 		chosen, err := chooseDisk(ctx, r.Client, cache, cache.Spec.Persistence.StorageClass, false, claimOfStatefulSet(cache.Name))
 		if err != nil {
 			return ctrl.Result{}, err
@@ -143,7 +151,7 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	// Reconcile the Dragonfly workload (Deployment or StatefulSet)
 	if cacheNeedsStatefulSet(cache) {
-		if err := r.reconcileStatefulSet(ctx, cache); err != nil {
+		if err := r.reconcileStatefulSet(ctx, cache, size); err != nil {
 			return ctrl.Result{}, err
 		}
 	} else {
@@ -382,8 +390,8 @@ func cachePersists(cache *choristerv1alpha1.ChoCache) bool {
 }
 
 // cacheVolumeSize returns the size of the volume of a cache that keeps its data on one.
-func cacheVolumeSize(cache *choristerv1alpha1.ChoCache) string {
-	return cmp.Or(cache.Spec.Persistence.Size, "1Gi")
+func cacheVolumeSize(cache *choristerv1alpha1.ChoCache) (resource.Quantity, error) {
+	return validation.ParseVolumeSize(cmp.Or(cache.Spec.Persistence.Size, "1Gi"))
 }
 
 // cachePersistenceVolumes returns emptyDir-based volumes/mounts when persistence
@@ -408,7 +416,7 @@ func cachePersistenceVolumes(cache *choristerv1alpha1.ChoCache) ([]corev1.Volume
 }
 
 // cachePVCTemplates returns VolumeClaimTemplates for StatefulSet-based caches.
-func cachePVCTemplates(cache *choristerv1alpha1.ChoCache) []corev1.PersistentVolumeClaim {
+func cachePVCTemplates(cache *choristerv1alpha1.ChoCache, size resource.Quantity) []corev1.PersistentVolumeClaim {
 	if cache.Spec.Persistence == nil || !cache.Spec.Persistence.Enabled {
 		return nil
 	}
@@ -421,7 +429,7 @@ func cachePVCTemplates(cache *choristerv1alpha1.ChoCache) []corev1.PersistentVol
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 			Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{
-					corev1.ResourceStorage: resource.MustParse(cacheVolumeSize(cache)),
+					corev1.ResourceStorage: size,
 				},
 			},
 		},
@@ -434,7 +442,7 @@ func cachePVCTemplates(cache *choristerv1alpha1.ChoCache) []corev1.PersistentVol
 	return []corev1.PersistentVolumeClaim{pvc}
 }
 
-func (r *ChoCacheReconciler) reconcileStatefulSet(ctx context.Context, cache *choristerv1alpha1.ChoCache) error {
+func (r *ChoCacheReconciler) reconcileStatefulSet(ctx context.Context, cache *choristerv1alpha1.ChoCache, size resource.Quantity) error {
 	labels := cacheLabels(cache)
 	resources := cacheResources(cache)
 	replicas := cacheReplicas(cache)
@@ -477,7 +485,7 @@ func (r *ChoCacheReconciler) reconcileStatefulSet(ctx context.Context, cache *ch
 					Containers: []corev1.Container{container},
 				},
 			},
-			VolumeClaimTemplates: cachePVCTemplates(cache),
+			VolumeClaimTemplates: cachePVCTemplates(cache, size),
 		},
 	}
 

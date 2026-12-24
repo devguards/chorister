@@ -450,6 +450,18 @@ func ParseRetentionDuration(s string) (time.Duration, error) {
 	return time.ParseDuration(s)
 }
 
+// ParseVolumeSize reads the size of a volume that somebody wrote as text.
+func ParseVolumeSize(text string) (resource.Quantity, error) {
+	size, err := resource.ParseQuantity(text)
+	if err != nil {
+		return size, fmt.Errorf("%q can't be read, write it like \"5Gi\"", text)
+	}
+	if size.Sign() <= 0 {
+		return size, fmt.Errorf("%q isn't more than zero", text)
+	}
+	return size, nil
+}
+
 // ValidateResourcesVsQuota checks that resource requests do not exceed the domain quota.
 // resources is the effective resource requirements (either explicit or resolved from template).
 func ValidateResourcesVsQuota(resources *corev1.ResourceRequirements, quota *choristerv1alpha1.DomainQuota, resourceName string) []string {

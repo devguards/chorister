@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 // nolint:unused
@@ -50,6 +51,9 @@ func (v *ChoQueueCustomValidator) ValidateCreate(_ context.Context, obj *chorist
 
 func (v *ChoQueueCustomValidator) ValidateUpdate(_ context.Context, _, newObj *choristerv1alpha1.ChoQueue) (admission.Warnings, error) {
 	choqueuelog.Info("Validation for ChoQueue upon update", "name", newObj.GetName())
+	if newObj.DeletionTimestamp != nil { // Something wrong in it must not keep it for ever.
+		return nil, nil
+	}
 	return nil, validateChoQueue(newObj)
 }
 
@@ -69,6 +73,11 @@ func validateChoQueue(queue *choristerv1alpha1.ChoQueue) error {
 	}
 	if queue.Spec.Size == "" && queue.Spec.Resources == nil {
 		allErrs = append(allErrs, field.Required(field.NewPath("spec"), "either size or resources must be specified"))
+	}
+	if queue.Spec.StorageSize != "" {
+		if _, err := validation.ParseVolumeSize(queue.Spec.StorageSize); err != nil {
+			allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "storageSize"), queue.Spec.StorageSize, err.Error()))
+		}
 	}
 
 	if len(allErrs) == 0 {

@@ -592,7 +592,7 @@ func monthlyCost(ctx context.Context, c client.Reader, namespace string, rates c
 // volume as storage, and how many instances there are.
 func requestedBy(obj client.Object) (one corev1.ResourceList, count int32, err error) {
 	var resources corev1.ResourceRequirements
-	var volume string
+	var volume resource.Quantity
 	count = 1
 	switch o := obj.(type) {
 	case *choristerv1alpha1.ChoCompute:
@@ -604,7 +604,7 @@ func requestedBy(obj client.Object) (one corev1.ResourceList, count int32, err e
 	case *choristerv1alpha1.ChoDatabase:
 		cpu, memory := dbProfileResources(o.Spec.Size)
 		resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
-		volume = dbVolumeSize(o.Spec.Size)
+		volume = resource.MustParse(dbVolumeSize(o.Spec.Size)) // from a list of ours
 		if o.Spec.HA {
 			count = 2
 		}
@@ -612,29 +612,28 @@ func requestedBy(obj client.Object) (one corev1.ResourceList, count int32, err e
 		if o.Spec.Type == "streaming" {
 			return nil, 0, nil // chorister can't make one yet
 		}
-		resources, volume = queueResources(o), queueVolumeSize(o)
+		resources = queueResources(o)
+		volume, err = queueVolumeSize(o)
 	case *choristerv1alpha1.ChoCache:
 		resources, count = cacheResources(o), cacheReplicas(o)
 		if cachePersists(o) {
-			volume = cacheVolumeSize(o)
+			volume, err = cacheVolumeSize(o)
 		}
 	case *choristerv1alpha1.ChoStorage:
 		if o.Spec.Size != nil && lifecycleOf(o).isVolume != nil { // the same for buckets
-			volume = o.Spec.Size.String()
+			volume = *o.Spec.Size
 		}
 	}
-	one = corev1.ResourceList{}
+	if err != nil {
+		return nil, 0, fmt.Errorf("size of the volume %w", err)
+	}
+	one = corev1.ResourceList{corev1.ResourceStorage: volume}
 	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
 		quantity, ok := resources.Requests[name]
 		if !ok {
 			quantity = resources.Limits[name] // as Kubernetes does
 		}
 		one[name] = quantity
-	}
-	if volume != "" {
-		if one[corev1.ResourceStorage], err = resource.ParseQuantity(volume); err != nil {
-			return nil, 0, fmt.Errorf("size of the volume %q: %w", volume, err)
-		}
 	}
 	return one, count, nil
 }

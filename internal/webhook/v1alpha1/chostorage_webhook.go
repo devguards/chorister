@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 // nolint:unused
@@ -51,6 +52,9 @@ func (v *ChoStorageCustomValidator) ValidateCreate(_ context.Context, obj *chori
 
 func (v *ChoStorageCustomValidator) ValidateUpdate(_ context.Context, _, newObj *choristerv1alpha1.ChoStorage) (admission.Warnings, error) {
 	chostoragelog.Info("Validation for ChoStorage upon update", "name", newObj.GetName())
+	if newObj.DeletionTimestamp != nil { // Something wrong in it must not keep it for ever.
+		return nil, nil
+	}
 	return nil, validateChoStorage(newObj)
 }
 
@@ -75,6 +79,11 @@ func validateChoStorage(storage *choristerv1alpha1.ChoStorage) error {
 	if (storage.Spec.Variant == "block" || storage.Spec.Variant == "file") && storage.Spec.Size == nil {
 		allErrs = append(allErrs, field.Required(field.NewPath("spec", "size"),
 			fmt.Sprintf("size is required for %s variant", storage.Spec.Variant)))
+	}
+	if storage.Spec.Size != nil {
+		if _, err := validation.ParseVolumeSize(storage.Spec.Size.String()); err != nil {
+			allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "size"), storage.Spec.Size.String(), err.Error()))
+		}
 	}
 
 	if len(allErrs) == 0 {

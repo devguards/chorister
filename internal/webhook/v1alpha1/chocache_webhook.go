@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 // nolint:unused
@@ -69,6 +70,11 @@ func validateChoCache(cache *choristerv1alpha1.ChoCache) error {
 	}
 	if cache.Spec.Size == "" && cache.Spec.Resources == nil {
 		allErrs = append(allErrs, field.Required(field.NewPath("spec"), "either size or resources must be specified"))
+	}
+	if cache.Spec.Persistence != nil && cache.Spec.Persistence.Size != "" {
+		if _, err := validation.ParseVolumeSize(cache.Spec.Persistence.Size); err != nil {
+			allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "persistence", "size"), cache.Spec.Persistence.Size, err.Error()))
+		}
 	}
 
 	if len(allErrs) == 0 {

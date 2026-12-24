@@ -66,6 +66,18 @@ type disk struct {
 	waits   bool // refused for the second reason
 }
 
+// invalidSize says that obj gets no volume, because nobody can tell from its spec how big.
+// The webhook refuses that, so it was written while the webhook was off.
+func invalidSize(obj client.Object, field string, err error) metav1.Condition {
+	return metav1.Condition{
+		Type:               "Ready",
+		Status:             metav1.ConditionFalse,
+		Reason:             "InvalidSize",
+		Message:            fmt.Sprintf("Nothing was changed, because spec.%s %s", field, err),
+		ObservedGeneration: obj.GetGeneration(),
+	}
+}
+
 // ready is the condition Ready of a resource whose disk is refused.
 func (d disk) ready() metav1.Condition {
 	c := d.condition

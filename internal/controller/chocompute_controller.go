@@ -160,7 +160,7 @@ func (r *ChoComputeReconciler) reconcileDeployment(ctx context.Context, compute 
 		if container.Resources.Limits == nil {
 			container.Resources.Limits = corev1.ResourceList{}
 		}
-		gpuQty := resource.MustParse(fmt.Sprintf("%d", compute.Spec.GPU.Count))
+		gpuQty := *resource.NewQuantity(int64(compute.Spec.GPU.Count), resource.DecimalSI)
 		container.Resources.Limits[corev1.ResourceName(gpuType)] = gpuQty
 	}
 
