@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"strings"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -237,7 +239,66 @@ var _ = Describe("ChoApplication Webhook", func() {
 
 			newObj.Spec.Owners = []string{"owner@example.com"}
 			_, err = validator.ValidateUpdate(ctx, oldObj, newObj)
-			Expect(err).To(MatchError(ContainSubstring("supplies only [api]")))
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("Should refuse only the problems that an update adds", func() {
+			type application = choristerv1alpha1.ChoApplication
+			consumes := func(domain string, services ...string) []choristerv1alpha1.ConsumeRef {
+				return []choristerv1alpha1.ConsumeRef{{Domain: domain, Services: services, Port: 80}}
+			}
+			before := &application{Spec: choristerv1alpha1.ChoApplicationSpec{
+				Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential", ArchiveRetention: "1d"},
+				Domains: []choristerv1alpha1.DomainSpec{
+					{Name: "web", Consumes: consumes("auth", "api", "old")},
+					{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api", "extra"}, Port: 80,
+						Consumers: []choristerv1alpha1.SupplyConsumer{{Application: "shop", Domain: "web"}}}},
+					{Name: "a", Consumes: consumes("b", "api")},
+					{Name: "b", Consumes: consumes("a", "api")},
+					{Name: "c", Consumes: consumes("d", "api")},
+					{Name: "d", Consumes: consumes("c", "api")},
+				},
+				Links: []choristerv1alpha1.LinkSpec{{Name: "p", Target: "bank", Consumers: []string{"nobody"}}},
+			}}
+			_, err := validator.ValidateCreate(ctx, before)
+			Expect(err).To(MatchError(And(ContainSubstring(`"old"`), ContainSubstring(`"nobody"`), ContainSubstring("cycle"), ContainSubstring("30 days"))))
+
+			for name, change := range map[string]func(*application){
+				"consent of a link": func(app *application) { app.Spec.Domains[1].Supplies.Consumers = nil },
+				"another service":   func(app *application) { app.Spec.Domains[1].Supplies.Services = []string{"api"} },
+				"a service in use":  func(app *application) { app.Spec.Domains[1].Supplies.Services = []string{"extra"} },
+				"all supplies":      func(app *application) { app.Spec.Domains[1].Supplies = nil },
+				"one of two cycles": func(app *application) { app.Spec.Domains[2].Consumes = nil },
+				"a link":            func(app *application) { app.Spec.Links = nil },
+			} {
+				after := before.DeepCopy()
+				change(after)
+				_, err := validator.ValidateUpdate(ctx, before, after)
+				Expect(err).NotTo(HaveOccurred(), "taking back "+name)
+			}
+
+			for problem, change := range map[string]func(*application){
+				`"typo"`:            func(app *application) { app.Spec.Domains[0].Consumes[0].Services = []string{"api", "typo"} },
+				"supplies on port":  func(app *application) { app.Spec.Domains[1].Supplies.Port = 81 },
+				"does not exist":    func(app *application) { app.Spec.Domains[0].Consumes[0].Domain = "gone" },
+				`"stranger"`:        func(app *application) { app.Spec.Links[0].Consumers = []string{"stranger"} },
+				"below minimum":     func(app *application) { app.Spec.Policy.ArchiveRetention = "2d" },
+				"auditRetention":    func(app *application) { app.Spec.Policy.AuditRetention = "forever" },
+				"weaker than":       func(app *application) { app.Spec.Policy.Compliance = "regulated" },
+				"cycle detected: b": func(app *application) { app.Spec.Domains = app.Spec.Domains[2:4] },
+			} {
+				after := before.DeepCopy()
+				change(after)
+				from := before
+				if strings.HasPrefix(problem, "cycle") { // Without a cycle before, one is new.
+					from = after.DeepCopy()
+					from.Spec.Domains[0].Consumes = nil
+					after.Spec.Domains[0], after.Spec.Domains[1] = after.Spec.Domains[1], after.Spec.Domains[0]
+				}
+				_, err := validator.ValidateUpdate(ctx, from, after)
+				Expect(err).To(MatchError(ContainSubstring(problem)))
+				Expect(err).NotTo(MatchError(ContainSubstring(`"old"`)))
+			}
 		})
 	})
 })

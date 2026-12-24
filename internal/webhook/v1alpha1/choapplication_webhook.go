@@ -74,7 +74,7 @@ func (v *ChoApplicationCustomValidator) ValidateUpdate(ctx context.Context, oldO
 	if equality.Semantic.DeepEqual(oldObj.Spec, newObj.Spec) {
 		return nil, nil
 	}
-	return nil, v.validate(ctx, oldObj.Spec.Domains, newObj)
+	return nil, v.validate(ctx, oldObj, newObj)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ChoApplication.
@@ -83,13 +83,14 @@ func (v *ChoApplicationCustomValidator) ValidateDelete(_ context.Context, obj *c
 	return nil, nil
 }
 
-// validate checks an application. Only for domains that are new does it look at who
-// owns the namespace: a refusal there must not block an edit that closes a path.
-func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before []choristerv1alpha1.DomainSpec, app *choristerv1alpha1.ChoApplication) error {
+// validate refuses a spec with problems. On an update, before is the object as it
+// was, and only problems that the edit adds count. An application can have old
+// ones, from before a rule existed; closing a path must not wait for those.
+func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before, app *choristerv1alpha1.ChoApplication) error {
 	var allErrs field.ErrorList
 
 	for i, domain := range app.Spec.Domains {
-		if slices.ContainsFunc(before, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain.Name }) {
+		if before != nil && slices.ContainsFunc(before.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain.Name }) {
 			continue
 		}
 		err := ownership.ForDomain(app, domain.Name).Verify(ctx, v.Reader)
@@ -100,54 +101,67 @@ func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before []c
 		}
 	}
 
-	// Consumes/supplies consistency
-	if errs := validation.ValidateConsumesSupplies(app); len(errs) > 0 {
-		for _, e := range errs {
-			allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "domains"), nil, e))
+	known := map[string]bool{}
+	if before != nil {
+		for _, problem := range append(specProblems(before), specProblems(withdraw(before, app))...) {
+			known[problem.Error()] = true
+		}
+	}
+	for _, problem := range specProblems(app) {
+		if !known[problem.Error()] {
+			allErrs = append(allErrs, problem)
 		}
 	}
 
-	// Links to other applications
-	for _, e := range validation.ValidateLinks(app) {
-		allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "links"), nil, e))
-	}
-
-	// Cycle detection
-	if err := validation.ValidateCycleDetection(app); err != nil {
+	// Compared by yes or no: only the first cycle is reported, so breaking that one
+	// would make another look new.
+	if err := validation.ValidateCycleDetection(app); err != nil && (before == nil || validation.ValidateCycleDetection(before) == nil) {
 		allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "domains"), nil, err.Error()))
-	}
-
-	// Compliance escalation
-	if errs := validation.ValidateComplianceEscalation(app); len(errs) > 0 {
-		for _, e := range errs {
-			allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "domains"), nil, e))
-		}
-	}
-
-	// Archive retention minimum
-	if errs := validation.ValidateArchiveRetentionMinimum(app); len(errs) > 0 {
-		for _, e := range errs {
-			allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "policy", "archiveRetention"), app.Spec.Policy.ArchiveRetention, e))
-		}
-	}
-
-	// Loki deletes audit events by this value, so it has to be readable
-	for _, e := range validation.ValidateAuditRetention(app) {
-		allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "policy", "auditRetention"), app.Spec.Policy.AuditRetention, e))
 	}
 
 	if len(allErrs) == 0 {
 		return nil
 	}
+	return apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: "ChoApplication"}, app.Name, allErrs)
+}
 
-	gvk := schema.GroupVersionKind{
-		Group:   "chorister.dev",
-		Version: "v1alpha1",
-		Kind:    "ChoApplication",
+// withdraw returns the object before the edit, without the supplies that the edit
+// takes back. The problems it has are the consumes that are left hanging. Those are
+// closed, and the condition Valid shows them, so taking back is always allowed.
+func withdraw(before, after *choristerv1alpha1.ChoApplication) *choristerv1alpha1.ChoApplication {
+	result := before.DeepCopy()
+	for i := range result.Spec.Domains {
+		domain := &result.Spec.Domains[i]
+		for _, now := range after.Spec.Domains {
+			if now.Name != domain.Name || domain.Supplies == nil {
+				continue
+			}
+			if now.Supplies == nil {
+				domain.Supplies = nil
+				continue
+			}
+			domain.Supplies.Services = slices.DeleteFunc(domain.Supplies.Services, func(service string) bool {
+				return !slices.Contains(now.Supplies.Services, service)
+			})
+		}
 	}
-	return apierrors.NewInvalid(
-		schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind},
-		app.Name,
-		allErrs,
-	)
+	return result
+}
+
+// specProblems returns what is wrong within a spec, except for cycles.
+func specProblems(app *choristerv1alpha1.ChoApplication) field.ErrorList {
+	var allErrs field.ErrorList
+	add := func(path *field.Path, value any, problems []string) {
+		for _, problem := range problems {
+			allErrs = append(allErrs, field.Invalid(path, value, problem))
+		}
+	}
+	domains := field.NewPath("spec", "domains")
+	add(domains, nil, validation.ValidateConsumesSupplies(app))
+	add(field.NewPath("spec", "links"), nil, validation.ValidateLinks(app))
+	add(domains, nil, validation.ValidateComplianceEscalation(app))
+	add(field.NewPath("spec", "policy", "archiveRetention"), app.Spec.Policy.ArchiveRetention, validation.ValidateArchiveRetentionMinimum(app))
+	// Loki deletes audit events by this value, so it has to be readable.
+	add(field.NewPath("spec", "policy", "auditRetention"), app.Spec.Policy.AuditRetention, validation.ValidateAuditRetention(app))
+	return allErrs
 }

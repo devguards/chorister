@@ -21,7 +21,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -87,8 +86,8 @@ func ResolvePaths(app *choristerv1alpha1.ChoApplication) (paths []Path, problems
 				case !validService(service):
 					problems = append(problems, fmt.Sprintf("%s service %q, which is not a valid service name", prefix, service))
 				case !slices.Contains(supplier.Supplies.Services, service):
-					problems = append(problems, fmt.Sprintf("%s service %q but %q supplies only [%s]: add %q to the supplies of %q or remove it from the consumes of %q",
-						prefix, service, consume.Domain, strings.Join(supplier.Supplies.Services, ", "), service, consume.Domain, domain.Name))
+					problems = append(problems, fmt.Sprintf("%s service %q, which %q does not supply: add %q to the supplies of %q or remove it from the consumes of %q",
+						prefix, service, consume.Domain, service, consume.Domain, domain.Name))
 				default:
 					services = append(services, service)
 				}

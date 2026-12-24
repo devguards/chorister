@@ -203,7 +203,7 @@ application "myproduct" {
 ### `consumes` + `supplies` contract
 
 Controller enforces during reconciliation:
-1. **Supply/consume match** — a service, port or domain that the supplier doesn't declare stays closed, and the application's `Valid` condition says what to change. Its other paths stay open. The webhook refuses such a spec when it is created or changed.
+1. **Supply/consume match** — a service, port or domain that the supplier doesn't declare stays closed, and the application's `Valid` condition says what to change. Its other paths stay open. The webhook refuses a spec with such a problem when it is created, and a change that adds one. Old problems never block a change, and an application can always take back what it supplies.
 2. **No undeclared access** — NetworkPolicy blocks undeclared traffic
 3. **Cycle detection** — cycles = reconciliation error
 4. **Service and port enforcement** — only the declared port, only on the pods of the declared services. A service name is the name of the workload: chorister puts it in the `app` label of the pods it creates.
