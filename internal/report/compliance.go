@@ -152,7 +152,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 		}
 		result.Checks = append(result.Checks, check5)
 
-		result.Checks = append(result.Checks, checkAuditLogging(app))
+		result.Checks = append(result.Checks, checkAuditLogging(ctx, q.Client(), app))
 	}
 
 	if result.Profile == "regulated" {
@@ -165,9 +165,14 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 	return result, nil
 }
 
-// checkAuditLogging reads where the controller says the audit events go. A
+// maxAuditCheckAge is how old the controller's last check of Loki may be. It makes
+// one every minute.
+const maxAuditCheckAge = 5 * time.Minute
+
+// checkAuditLogging reads where the controller says the audit events go, and when
+// it last found that out: the condition stays True if the controller is gone. A
 // retention in the policy says nothing about that.
-func checkAuditLogging(app *choristerv1alpha1.ChoApplication) ComplianceCheck {
+func checkAuditLogging(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
 		Framework:   "SOC 2",
 		ControlID:   "CC-6.1",
@@ -178,7 +183,18 @@ func checkAuditLogging(app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	case ready == nil:
 		f.unknown = append(f.unknown, "the controller hasn't said where audit events go (no condition AuditReady)")
 	case ready.Status == metav1.ConditionTrue && ready.Reason == string(audit.StateLoki):
-		f.passed = append(f.passed, "events are stored in Loki")
+		head, err := audit.ReadHead(ctx, c)
+		switch {
+		case err != nil:
+			f.unknown = append(f.unknown, fmt.Sprintf("when Loki was last checked (%v)", err))
+		case head == nil || head.Checked.IsZero():
+			f.unknown = append(f.unknown, "AuditReady is True, but nothing says when Loki was last checked")
+		case time.Since(head.Checked).Abs() > maxAuditCheckAge:
+			f.unknown = append(f.unknown, fmt.Sprintf("AuditReady is True, but the controller last checked at %s, more than %s from now: is it running?",
+				head.Checked.UTC().Format(time.RFC3339), maxAuditCheckAge))
+		default:
+			f.passed = append(f.passed, "Loki took a line at "+head.Checked.UTC().Format(time.RFC3339))
+		}
 	case ready.Status == metav1.ConditionFalse:
 		f.failed = append(f.failed, fmt.Sprintf("events are not stored: %s (%s)", ready.Reason, ready.Message))
 	default:
@@ -189,7 +205,7 @@ func checkAuditLogging(app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	} else {
 		f.failed = append(f.failed, "auditRetention is not set in the application policy")
 	}
-	f.apply(&check, "Read the application's condition AuditReady, as the controller last wrote it, and its policy; "+
+	f.apply(&check, "Read the application's condition AuditReady, the time of the controller's last check and the application's policy; "+
 		"how long the log store really keeps events was not checked")
 	return check
 }

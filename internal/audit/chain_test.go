@@ -303,9 +303,14 @@ func TestVerifyChain_MissingStart(t *testing.T) {
 	loki, cluster := lokitest.New(t), newCluster("prod")
 	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
 	for range 5 {
-		mustLog(t, logger, audit.Event{Action: "a"})
+		mustLog(t, logger, audit.Event{Action: "a", Timestamp: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)})
 	}
-	loki.Edit(func(l []lokitest.Line) []lokitest.Line { return l[2:] })
+	filed := time.Now().UTC().Truncate(time.Second)
+	loki.Edit(func(l []lokitest.Line) []lokitest.Line {
+		l[2].Time = filed.UnixNano()
+		return l[2:]
+	})
+	oldest := "event 3, is from 2026-01-02T03:04:05Z, and Loki filed it at " + filed.Format(time.RFC3339)
 
 	r := verify(t, cluster, loki)
 	r.AcceptExpired()
@@ -318,11 +323,11 @@ func TestVerifyChain_MissingStart(t *testing.T) {
 
 	editHead(t, cluster, func(h *audit.Head) { h.Began = h.Began.Add(-48 * time.Hour) })
 	if r := verifySince(t, cluster, loki, time.Now().Add(-time.Hour)); len(r.Problems) != 0 ||
-		!strings.Contains(strings.Join(r.Notes, "\n"), "before 3") {
+		!strings.Contains(strings.Join(r.Notes, "\n"), "before 3") || !strings.Contains(strings.Join(r.Notes, "\n"), oldest) {
 		t.Errorf("a period may begin in the middle, and the output has to say so, got %+v", r)
 	}
 	r = verify(t, cluster, loki)
-	if kinds(r) != "expired" || !strings.Contains(r.Problems[0].Detail, "events 1 to 2 ") {
+	if kinds(r) != "expired" || !strings.Contains(r.Problems[0].Detail, "events 1 to 2 ") || !strings.Contains(r.Problems[0].Detail, oldest) {
 		t.Errorf("a missing start that retention can explain is a problem of its own kind, got %+v", r)
 	}
 	r.AcceptExpired()
@@ -493,7 +498,22 @@ func TestChainLogger_RetriedBatch(t *testing.T) {
 func TestChainLogger_CheckWithoutEvents(t *testing.T) {
 	loki, cluster := lokitest.New(t), newCluster("prod")
 	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	checked := func() time.Time {
+		head, err := audit.ReadHead(context.Background(), cluster)
+		if err != nil || head == nil {
+			return time.Time{}
+		}
+		return head.Checked
+	}
+	if got := stateOf(logger, 0); got != audit.StateLoki || !checked().IsZero() {
+		t.Errorf("a check must not start a chain, got state %s, checked at %s", got, checked())
+	}
 	mustLog(t, logger, audit.Event{ID: "a", Action: "a"})
+	first := checked()
+	if stateOf(logger, 0); first.IsZero() || !checked().After(first) {
+		t.Errorf("each check has to leave its time, got %s after %s", checked(), first)
+	}
+	last := checked()
 
 	loki.Refuse(http.StatusServiceUnavailable)
 	if got := stateOf(logger, time.Hour); got != audit.StateLoki {
@@ -501,6 +521,9 @@ func TestChainLogger_CheckWithoutEvents(t *testing.T) {
 	}
 	if got := stateOf(logger, 0); got != audit.StateUnavailable {
 		t.Errorf("want state Unavailable, got %s", got)
+	}
+	if !checked().Equal(last) {
+		t.Error("a check that failed must not pass for one that worked")
 	}
 	if err := logger.Log(context.Background(), audit.Event{ID: "a", Action: "a"}); err == nil {
 		t.Error("a repeated event says nothing about a Loki that is down")

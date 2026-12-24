@@ -90,7 +90,8 @@ func (r *ChainReport) note(format string, args ...any) {
 // link is an event with an intact hash.
 type link struct {
 	chained
-	hash string
+	hash  string
+	filed time.Time // when Loki got it
 }
 
 // VerifyChain checks the lines filed since from. head must have been read before
@@ -139,7 +140,7 @@ func VerifyChain(lines []Line, head, after *Head, from time.Time, whole bool) *C
 		}
 		same := func(l link) bool { return l.hash == hash }
 		if !slices.ContainsFunc(chains[e.Chain][e.Seq], same) { // the same event twice is fine
-			chains[e.Chain][e.Seq] = append(chains[e.Chain][e.Seq], link{e, hash})
+			chains[e.Chain][e.Seq] = append(chains[e.Chain][e.Seq], link{e, hash, line.Time})
 		}
 	}
 
@@ -229,13 +230,20 @@ func (r *ChainReport) checkStart(events map[uint64][]link, changed map[uint64]bo
 	if head.StdoutOnly > 0 {
 		r.note("events 1 to %d were written only to the controller's output, because there was no Loki yet", head.StdoutOnly)
 	}
+	// The time is there to be compared with the retention period: this check doesn't
+	// know that, and only people can tell whether events so young may be gone.
+	oldest := func(seq uint64) string {
+		e := events[seq][0]
+		return fmt.Sprintf("The oldest one left, event %d, is from %s, and Loki filed it at %s", seq, stamp(e.Timestamp), stamp(e.filed))
+	}
 	first := head.StdoutOnly + 1
 	seqs := sortedKeys(events)
 	if len(seqs) == 0 || seqs[0] <= first {
 		return // with no event at all, checkEnd has something to say
 	}
 	if !whole && head.Began.Before(from) {
-		r.note("events before %d were not checked: they are older than %s or were removed, this check can't tell which", seqs[0], stamp(from))
+		r.note("events before %d were not checked: they are older than %s or were removed, this check can't tell which. %s",
+			seqs[0], stamp(from), oldest(seqs[0]))
 		return
 	}
 	// Retention removes the oldest events only, and none of the last day.
@@ -244,8 +252,8 @@ func (r *ChainReport) checkStart(events map[uint64][]link, changed map[uint64]bo
 		end++
 	}
 	if end > first && time.Since(head.Began) > minRetention {
-		r.problem(KindExpired, "%s in the log. Loki's retention may have removed them, or somebody did: this check can't tell",
-			eventRange(first, end-1, "is not", "are not"))
+		r.problem(KindExpired, "%s in the log. Loki's retention may have removed them, or somebody did: this check can't tell. %s",
+			eventRange(first, end-1, "is not", "are not"), oldest(seqs[0]))
 		first = end
 	}
 	r.missing(first, seqs[0]-1, changed)

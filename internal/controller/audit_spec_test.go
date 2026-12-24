@@ -1,0 +1,79 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/chorister-dev/chorister/internal/audit"
+)
+
+func TestSpecDetails(t *testing.T) {
+	long := strings.Repeat(`<"`, 20<<10) // takes several bytes per character in JSON
+	many := make([]string, 0, 300)
+	for i := range 300 {
+		many = append(many, fmt.Sprintf(`{"name":"d%d","x":%q}`, i, long[:200]))
+	}
+	for _, tt := range []struct {
+		name, before, after string
+		changed             string
+		shown               []string
+	}{
+		{"one field", `{"a":1,"b":[1]}`, `{"a":2,"b":[1]}`, "a", []string{"a"}},
+		{"field gone", `{"a":1,"b":[1]}`, `{"a":1}`, "b", []string{"b"}},
+		{"an item of a list", `{"l":[{"name":"x","v":1},{"name":"y","v":1}]}`, `{"l":[{"name":"x","v":1},{"name":"y","v":2},{"name":"z"}]}`,
+			"l[z], l[y]", []string{"l[z]", "l[y]"}},
+		{"two items with one name", `{"l":[{"name":"x","v":1},{"name":"x","v":2}]}`, `{"l":[{"name":"x","v":3},{"name":"x","v":2}]}`, "l", []string{"l"}},
+		{"only the order", `{"l":[{"name":"x"},{"name":"y"}]}`, `{"l":[{"name":"y"},{"name":"x"}]}`, "only the order of a list", nil},
+		{"a short change next to long ones", `{"a":"","b":"","c":"","d":"","e":"","policy":1}`,
+			fmt.Sprintf(`{"a":%q,"b":%q,"c":%q,"d":%q,"e":%q,"policy":2}`, long, long, long, long, long), "policy, a, b, c, d, e", []string{"policy", "a"}},
+		{"a short change next to many", `{"policy":1}`, fmt.Sprintf(`{"l":[%s],"policy":2}`, strings.Join(many, ",")), "policy, l[d0], ", []string{"policy", "l[d0]"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, known, err := specDetails([]byte(tt.before), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _, err := specDetails([]byte(tt.after), known)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(got["changed"], tt.changed) {
+				t.Errorf("changed: got %.200q, want %q", got["changed"], tt.changed)
+			}
+			for _, part := range tt.shown {
+				if got["spec."+part] == "" {
+					t.Errorf("part %s is not shown", part)
+				}
+			}
+			// From 64 KB on, the audit log drops all details.
+			line, err := json.Marshal(audit.Shorten(audit.Event{Details: got}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(line) > 60<<10 {
+				t.Errorf("the event has %d bytes", len(line))
+			}
+			if tooMuch := strings.HasPrefix(tt.name, "a short change"); tooMuch != (got["partsNotShown"] != "") {
+				t.Errorf("parts without room have to be counted, got %q", got["partsNotShown"])
+			}
+		})
+	}
+}

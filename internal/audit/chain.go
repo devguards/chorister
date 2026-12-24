@@ -79,6 +79,8 @@ type Head struct {
 	Seq   uint64    `json:"seq"`
 	Hash  string    `json:"hash"`
 	Time  time.Time `json:"time"` // when the last event was added
+	// Checked is when Loki last took a line, be it an event or a test.
+	Checked time.Time `json:"checked,omitzero"`
 	// Began is when event 1 was added. Events without a hash can only be older.
 	Began time.Time `json:"began"`
 	// RecentIDs are the IDs of the newest events, oldest first.
@@ -246,7 +248,7 @@ func (l *ChainLogger) log(ctx context.Context, event *Event) error {
 		l.setState(StateLoki, nil)
 		return nil
 	}
-	head.Pending, head.Delivered = nil, true
+	head.Pending, head.Delivered, head.Checked = nil, true, time.Now().UTC()
 	err = l.save(ctx, cm, head)
 	if err != nil && event == nil {
 		return err // the next event could not be saved either

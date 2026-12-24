@@ -18,6 +18,7 @@ package report
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -33,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/query"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -522,28 +524,48 @@ func TestComplianceReport_DefaultDenyExceptions(t *testing.T) {
 // TestComplianceReport_AuditLogging verifies that a retention in the policy is
 // not enough: the controller has to say that events reach Loki.
 func TestComplianceReport_AuditLogging(t *testing.T) {
+	head := func(checked time.Time) string {
+		data, err := json.Marshal(audit.Head{Chain: "c", Seq: 1, Hash: "h", Began: time.Now(), Checked: checked})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	now := head(time.Now())
 	for _, tt := range []struct {
 		reason    string
 		ready     metav1.ConditionStatus
 		retention string
+		head      string
 		status    string
 		evidence  string
 	}{
-		{"Loki", metav1.ConditionTrue, "2y", CheckPass, "auditRetention=2y"},
-		{"Loki", metav1.ConditionTrue, "", CheckFail, "auditRetention is not set"},
-		{"Disabled", metav1.ConditionFalse, "2y", CheckFail, "not stored: Disabled"},
-		{"StdoutOnly", metav1.ConditionFalse, "2y", CheckFail, "not stored: StdoutOnly"},
-		{"AuditWriteFailed", metav1.ConditionFalse, "2y", CheckFail, "not stored: AuditWriteFailed"},
-		{"SomethingElse", metav1.ConditionTrue, "2y", CheckUnknown, "SomethingElse"},
-		{"Loki", metav1.ConditionUnknown, "2y", CheckUnknown, "AuditReady is Unknown"},
-		{"", "", "2y", CheckUnknown, "hasn't said"},
+		{"Loki", metav1.ConditionTrue, "2y", now, CheckPass, "auditRetention=2y"},
+		{"Loki", metav1.ConditionTrue, "2y", now, CheckPass, "Loki took a line at 20"},
+		{"Loki", metav1.ConditionTrue, "2y", head(time.Now().Add(-6 * time.Minute)), CheckUnknown, "is it running?"},
+		{"Loki", metav1.ConditionTrue, "2y", head(time.Now().Add(time.Hour)), CheckUnknown, "is it running?"},
+		{"Loki", metav1.ConditionTrue, "2y", head(time.Time{}), CheckUnknown, "nothing says when"},
+		{"Loki", metav1.ConditionTrue, "2y", "", CheckUnknown, "nothing says when"},
+		{"Loki", metav1.ConditionTrue, "2y", "{}", CheckUnknown, "damaged"},
+		{"Loki", metav1.ConditionTrue, "", now, CheckFail, "auditRetention is not set"},
+		{"Disabled", metav1.ConditionFalse, "2y", now, CheckFail, "not stored: Disabled"},
+		{"StdoutOnly", metav1.ConditionFalse, "2y", now, CheckFail, "not stored: StdoutOnly"},
+		{"AuditWriteFailed", metav1.ConditionFalse, "2y", now, CheckFail, "not stored: AuditWriteFailed"},
+		{"SomethingElse", metav1.ConditionTrue, "2y", now, CheckUnknown, "SomethingElse"},
+		{"Loki", metav1.ConditionUnknown, "2y", now, CheckUnknown, "AuditReady is Unknown"},
+		{"", "", "2y", now, CheckUnknown, "hasn't said"},
 	} {
 		app := testReportApp("myproduct", "standard", nil)
 		app.Spec.Policy.AuditRetention = tt.retention
 		if tt.ready != "" {
 			app.Status.Conditions = []metav1.Condition{{Type: "AuditReady", Status: tt.ready, Reason: tt.reason}}
 		}
-		fc := fake.NewClientBuilder().WithScheme(testReportScheme()).Build()
+		b := fake.NewClientBuilder().WithScheme(testReportScheme())
+		if tt.head != "" {
+			b = b.WithObjects(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "chorister-audit-head"},
+				Data: map[string]string{"head": tt.head}})
+		}
+		fc := b.Build()
 		if got := findCheck(t, fc, app, "CC-6.1"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 			t.Errorf("%s %s: got %s %q, want %s with %q", tt.ready, tt.reason, got.Status, got.Evidence, tt.status, tt.evidence)
 		}

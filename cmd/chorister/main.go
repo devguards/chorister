@@ -2792,9 +2792,10 @@ and hash of the last event in ConfigMap cho-system/chorister-audit-head, so even
 Fails if anything is wrong.
 
 Without --since, the log has to be there from event 1 on. If the oldest events are missing, Loki's retention may have
-removed them, or somebody did. The command fails, unless --accept-expired says that it was the retention. It accepts
-nothing else, and not if the log is younger than a day, which Loki always keeps. With --since, the log may begin in the
-middle, and the output says where. Events that were written while the command ran are named, but not checked.
+removed them, or somebody did. The output says how old the oldest event left is: compare that with the retention
+period. The command fails, unless --accept-expired says that it was the retention. It accepts nothing else, and not if
+the log is younger than a day, which Loki always keeps. With --since, the log may begin in the middle, and the output
+says where. Events that were written while the command ran are named, but not checked.
 
 Someone who can change both Loki and that ConfigMap can write a new log that passes. To notice that, keep the last
 event's number and hash, which this command prints, in a place they can't reach, and compare.`,

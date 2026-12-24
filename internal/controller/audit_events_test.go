@@ -192,6 +192,19 @@ var _ = Describe("Audit events", func() {
 			Expect(last.Details).To(HaveKeyWithValue("reason", "DomainIsolated"))
 		})
 
+		It("records a deletion, after an approval that came in just before", func() {
+			settle(r, pr)
+			approve("bob@example.com")
+			events()
+			Expect(k8sClient.Delete(ctx, pr)).To(Succeed())
+			refused(r, pr)
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed(), "it stays until its deletion is on record")
+			settle(r, pr)
+			Expect(log.Events[1].Details).To(And(HaveKeyWithValue("phase", "Pending"), HaveKey("contentHash")))
+			Expect(events()).To(Equal([]string{"PromotionApprovalGiven by bob@example.com", "PromotionDeleted by unknown"}))
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr))).To(BeTrue())
+		})
+
 		It("goes no further while the log is down, and carries on afterwards", func() {
 			settle(r, pr)
 			approve("bob@example.com")
@@ -340,6 +353,36 @@ var _ = Describe("Audit events", func() {
 		Expect(domainNs.DeletionTimestamp).To(BeNil())
 		settle(r, app)
 		Expect(events()).To(Equal([]string{"DomainNamespaceDeleted by unknown"}))
+	})
+
+	It("shows what changed in a spec that is too long for one event", func() {
+		app := newApp("api", "web")
+		for i := range 600 {
+			app.Spec.Owners = append(app.Spec.Owners, fmt.Sprintf("somebody-%d@example.com", i))
+		}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		created := audit.Shorten(log.Events[0]).Details
+		Expect(created["spec"]).NotTo(ContainSubstring("requiredApprovers"))
+		Expect(created["spec.policy"]).To(ContainSubstring(`"requiredApprovers":1`))
+		Expect(created["spec.domains[web]"]).To(ContainSubstring(`"name":"web"`))
+		Expect(created).NotTo(HaveKey("changed"))
+
+		app.Annotations = map[string]string{"chorister.dev/isolate-api": "true"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(r, app)
+		log.Events = nil
+		app.Spec.Policy.Promotion.AllowedRoles = []string{"viewer"}
+		app.Spec.Domains = app.Spec.Domains[:1]
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(r, app)
+		changed := audit.Shorten(log.Events[0]).Details
+		Expect(changed["changed"]).To(Equal("policy, domains[web]"))
+		Expect(changed["spec.policy"]).To(ContainSubstring("viewer"))
+		Expect(changed["spec.domains[web]"]).To(Equal("removed"))
+		Expect(changed["specHash"]).NotTo(Equal(created["specHash"]))
+		Expect(changed).NotTo(HaveKey("spec.owners"))
 	})
 
 	It("notices without an event that Loki breaks and comes back", func() {

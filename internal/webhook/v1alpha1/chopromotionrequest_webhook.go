@@ -31,6 +31,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -100,10 +101,43 @@ func (v *ChoPromotionRequestCustomValidator) ValidateUpdate(ctx context.Context,
 	if err := validateChoPromotionRequest(newObj); err != nil {
 		return nil, err
 	}
+	if err := v.validateFinalizer(ctx, oldObj, newObj); err != nil {
+		return nil, err
+	}
 	if err := v.validateApprovalChanges(ctx, oldObj, newObj); err != nil {
 		return nil, err
 	}
 	return nil, v.validateStatusOwnership(ctx, oldObj, newObj)
+}
+
+// validateFinalizer keeps others from removing the controller's finalizer, because
+// then a request could be deleted without an audit event.
+func (v *ChoPromotionRequestCustomValidator) validateFinalizer(ctx context.Context, oldPR, newPR *choristerv1alpha1.ChoPromotionRequest) error {
+	if !controllerutil.ContainsFinalizer(oldPR, choristerv1alpha1.PromotionFinalizer) ||
+		controllerutil.ContainsFinalizer(newPR, choristerv1alpha1.PromotionFinalizer) {
+		return nil
+	}
+	req, err := admission.RequestFromContext(ctx)
+	if err != nil {
+		return fmt.Errorf("removing a finalizer requires admission context: %w", err)
+	}
+	if v.ControllerUser == "" || req.UserInfo.Username != v.ControllerUser {
+		return forbidPromotion(newPR, "only the controller may remove the finalizer %s: it records the deletion first", choristerv1alpha1.PromotionFinalizer)
+	}
+	return nil
+}
+
+// maxClockSkew is how far the clock of whoever approves or rejects may be off.
+const maxClockSkew = 5 * time.Minute
+
+// validateTime refuses a time that isn't now. Approvals and rejections carry the
+// time their author sent, and it goes into the audit log.
+func validateTime(pr *choristerv1alpha1.ChoPromotionRequest, name string, at metav1.Time) error {
+	if now := time.Now(); now.Sub(at.Time).Abs() > maxClockSkew {
+		return forbidPromotion(pr, "%s is %s, but it is %s now: send the current time, or check the clock of your machine",
+			name, at.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
+	}
+	return nil
 }
 
 // validateStatusOwnership allows anyone but the controller only to add an
@@ -128,6 +162,9 @@ func (v *ChoPromotionRequestCustomValidator) validateStatusOwnership(ctx context
 	if rejection := newPR.Status.Rejection; oldPR.Status.Phase != choristerv1alpha1.PromotionRejected && newPR.Status.Phase == choristerv1alpha1.PromotionRejected {
 		if rejection == nil || rejection.RejectedBy != username {
 			return forbidPromotion(newPR, "a rejection must name the authenticated user %q in status.rejection", username)
+		}
+		if err := validateTime(newPR, "rejectedAt", rejection.RejectedAt); err != nil {
+			return err
 		}
 		roles, err := approval.MembershipRoles(ctx, v.Client, newPR.Namespace, newPR.Spec.Application, newPR.Spec.Domain, username, time.Now())
 		if err != nil {
@@ -203,6 +240,9 @@ func (v *ChoPromotionRequestCustomValidator) validateApprovalChanges(ctx context
 				newPR.Name, fmt.Errorf("duplicate approval by %q in a single update", a.Approver))
 		}
 		seen[a.Approver] = true
+		if err := validateTime(newPR, "approvedAt", a.ApprovedAt); err != nil {
+			return err
+		}
 
 		if err := approval.CanApprove(oldPR, a.Approver); err != nil {
 			return apierrors.NewForbidden(

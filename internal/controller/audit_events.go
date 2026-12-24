@@ -189,6 +189,9 @@ func recordChange(ctx context.Context, c client.Client, logger audit.Logger, obj
 	if *audited != nil {
 		next.Revision = (*audited).Revision + 1
 	}
+	if next.SpecParts == nil && *audited != nil {
+		next.SpecParts = (*audited).SpecParts // unchanged, as only auditSpec sets it
+	}
 	next.Pending = nil
 	for _, event := range events {
 		data, err := json.Marshal(audit.Shorten(event))
@@ -264,15 +267,23 @@ func auditSpec(ctx context.Context, c client.Client, logger audit.Logger, obj cl
 	if err != nil {
 		return err
 	}
+	var known map[string]string
+	if audited != nil {
+		known = audited.SpecParts
+	}
+	details, parts, err := specDetails(specJSON, known)
+	if err != nil {
+		return err
+	}
 	action := strings.TrimPrefix(s.kind, "Cho") + "Created"
-	details := map[string]string{"generation": strconv.FormatInt(obj.GetGeneration(), 10), "spec": string(specJSON)}
+	details["generation"] = strconv.FormatInt(obj.GetGeneration(), 10)
 	if audited != nil {
 		action = strings.TrimPrefix(s.kind, "Cho") + "Changed"
 		// More than one apart means that edits in between were never seen.
 		details["previous.generation"] = strconv.FormatInt(audited.Generation, 10)
 	}
 	return recordChange(ctx, c, logger, obj,
-		choristerv1alpha1.AuditedState{Generation: obj.GetGeneration(), Facts: auditedFacts(audited)},
+		choristerv1alpha1.AuditedState{Generation: obj.GetGeneration(), Facts: auditedFacts(audited), SpecParts: parts},
 		newAuditEvent(obj, action, auditActorUnknown, auditResultSuccess, details))
 }
 

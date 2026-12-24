@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -79,6 +80,16 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	if r.AuditLogger == nil {
 		return ctrl.Result{}, errNoAuditLogger
+	}
+	if !pr.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.finalizePromotion(ctx, pr)
+	}
+	// Before the content is there, nobody can approve. So whatever was approved
+	// can't disappear without an event.
+	if controllerutil.AddFinalizer(pr, choristerv1alpha1.PromotionFinalizer) {
+		if err := r.Update(ctx, pr); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	content, refusal := r.promotionContent(ctx, pr)
 	if refusal != nil && !ownership.IsRefused(refusal) {

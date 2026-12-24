@@ -20,6 +20,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -232,6 +233,9 @@ func TestRejectionWebhook(t *testing.T) {
 		{"someone else's name", "mallory@chorister.dev", rejected(bob, "domain-admin", nil), false},
 		{"no membership", "mallory@chorister.dev", rejected("mallory@chorister.dev", "", nil), false},
 		{"role not held", bob, rejected(bob, "org-admin", nil), false},
+		{"dated back", bob, rejected(bob, "domain-admin", func(pr *choristerv1alpha1.ChoPromotionRequest) {
+			pr.Status.Rejection.RejectedAt = metav1.NewTime(time.Now().Add(-time.Hour))
+		}), false},
 		{"nobody named", bob, rejected(bob, "", func(pr *choristerv1alpha1.ChoPromotionRequest) { pr.Status.Rejection = nil }), false},
 		{"phase set to Approved", bob, rejected(bob, "domain-admin", func(pr *choristerv1alpha1.ChoPromotionRequest) {
 			pr.Status.Phase = choristerv1alpha1.PromotionApproved
@@ -253,5 +257,38 @@ func TestRejectionWebhook(t *testing.T) {
 	old := rejected(bob, "domain-admin", nil)
 	if _, err := v.ValidateUpdate(approvalCtx(bob), old, approvalPR()); err == nil {
 		t.Fatal("a rejection must not be undone")
+	}
+}
+
+// The time goes into the audit log, so it has to be true, give or take a clock
+// that is a little off.
+func TestApprovalWebhook_RejectsWrongTime(t *testing.T) {
+	const bob = "bob@chorister.dev"
+	v := approvalValidator(t, approverMembership(bob, "domain-admin"))
+	for off, ok := range map[time.Duration]bool{-2 * time.Minute: true, 2 * time.Minute: true,
+		-6 * time.Minute: false, 6 * time.Minute: false, -200 * 365 * 24 * time.Hour: false} {
+		pr := approvalPR(choristerv1alpha1.PromotionApproval{Approver: bob, Role: "domain-admin", ApprovedAt: metav1.NewTime(time.Now().Add(off))})
+		if _, err := v.ValidateUpdate(approvalCtx(bob), approvalPR(), pr); (err == nil) != ok {
+			t.Errorf("%s off: accepted=%v, want %v: %v", off, err == nil, ok, err)
+		}
+	}
+}
+
+func TestPromotionWebhook_FinalizerBelongsToTheController(t *testing.T) {
+	const controller = "system:serviceaccount:cho-system:chorister"
+	v := approvalValidator(t)
+	v.ControllerUser = controller
+	with := approvalPR()
+	with.Finalizers = []string{"example.com/other", choristerv1alpha1.PromotionFinalizer}
+	other := approvalPR()
+	other.Finalizers = with.Finalizers[1:]
+	for _, tt := range []struct {
+		user string
+		pr   *choristerv1alpha1.ChoPromotionRequest
+		ok   bool
+	}{{"alice", approvalPR(), false}, {"alice", other, true}, {controller, approvalPR(), true}} {
+		if _, err := v.ValidateUpdate(approvalCtx(tt.user), with, tt.pr); (err == nil) != tt.ok {
+			t.Errorf("%s leaves finalizers %v: accepted=%v, want %v: %v", tt.user, tt.pr.Finalizers, err == nil, tt.ok, err)
+		}
 	}
 }

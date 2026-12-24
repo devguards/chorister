@@ -112,6 +112,13 @@ spec:
                       when the same change happens twice, such as isolating a domain again.
                     format: int64
                     type: integer
+                  specParts:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      specParts are the hashes of the parts of the recorded spec, by name such as
+                      policy or domains[payments]. They tell which parts a later edit changed.
+                    type: object
                 required:
                 - revision
                 type: object

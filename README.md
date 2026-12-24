@@ -263,6 +263,8 @@ The condition `AuditReady` on `ChoApplication` and `ChoCluster` says so. Every m
 | `False` | `Unavailable` | Loki took events before and doesn't now. The next change will wait |
 | `False` | `AuditWriteFailed` | An event could not be written, a change is waiting |
 
+If the controller stops, the condition stays as it was. So the controller also keeps the time of the last check that worked, as `checked` in ConfigMap `cho-system/chorister-audit-head`, and control CC-6.1 in `chorister admin compliance report` is Unknown when that is more than 5 minutes ago.
+
 There is no health check for Loki: Kubernetes would restart the controller for as long as Loki is down, and the controller is what repairs it.
 
 ### How long events are kept
@@ -282,7 +284,7 @@ A Loki that began on its disk stays there when a `cloudProvider` is added later.
 
 Every event has a number, a hash over its content and the hash of the event before it. The cluster keeps the number and hash of the last one in ConfigMap `cho-system/chorister-audit-head`. `chorister admin audit verify` reads the log back and fails if an event was changed, removed, swapped or added by hand. An event also counts as added by hand if the cluster doesn't know its number yet, if it carries the ID of another cluster, or if it has no hash although it is newer than the chain. Give each cluster a Loki of its own, since events of a second one fail the check.
 
-Without `--since` the whole log is checked, and it has to start at event 1. Loki's retention removes old events, and nobody can tell that from someone removing them by hand. So the check fails when the start is missing, unless you say with `--accept-expired` that it was the retention. That accepts nothing but a missing start, and only in a log older than a day, because Loki keeps everything for at least that long. The output still names the missing events: check that they are as old as the retention period says. With `--since 30d` the check may start in the middle of the log, and the output says where it did. A period in which nothing happened is not a failure.
+Without `--since` the whole log is checked, and it has to start at event 1. Loki's retention removes old events, and nobody can tell that from someone removing them by hand. So the check fails when the start is missing, unless you say with `--accept-expired` that it was the retention. That accepts nothing but a missing start, and only in a log older than a day, because Loki keeps everything for at least that long. The output still names the missing events: check that they are as old as the retention period says. It also names the oldest event left, with its date and when Loki filed it. If that is from last week and the period is two years, it wasn't the retention. With `--since 30d` the check may start in the middle of the log, and the output says where it did. A period in which nothing happened is not a failure.
 
 Upgrading from a version without hashes: events from before the upgrade are counted in the output, not verified. If the old controller still writes while the new one already runs, as in a blue-green upgrade, its events have no hash and the check reports them. That is correct, because nothing tells them from forged ones.
 

@@ -102,12 +102,13 @@ means:
   a first one; until then to stdout, delivered later (`--audit-sink=auto`).
   Events are chained by hash; `admin audit verify` finds changes, a missing
   start and events the cluster never wrote. It can't tell Loki's retention from
-  somebody who removes the oldest events, so that fails until it is accepted.
+  somebody who removes the oldest events, so that fails until it is accepted. It
+  names the oldest event left and when it was filed, to compare with the retention.
   A write that is repeated within the next 256 events is stored once.
 - **What is recorded**: one event per real change, not per reconcile: promotions
-  (requested, each approval, rejected, approved, executing, completed, failed),
-  memberships (granted, changed, expired, deprovisioned, invalid, refused,
-  removed),
+  (requested, each approval, rejected, approved, executing, completed, failed,
+  deleted), memberships (granted, changed, expired, deprovisioned, invalid,
+  refused, removed),
   sandboxes (created, changed, destroyed, auto-destroyed), application and
   cluster specs, domains isolated or restored, domain namespaces deleted, and a
   namespace refused to an application or sandbox because it isn't theirs. The
@@ -118,12 +119,20 @@ means:
   things don't wait: people's access is taken away, network paths nobody
   declares any more are closed, and Loki itself is deployed and repaired. An
   edit that is undone before the controller has seen it leaves no event; for
-  applications and clusters it shows as a jump in `generation`.
+  applications and clusters it shows as a jump in `generation`. A promotion
+  request that is deleted before the controller has seen it leaves none either.
+  Events about a spec name what changed and show each changed part on its own
+  (`changed`, `spec.policy`), with a hash over the whole spec. A single part above
+  8 KB is still cut.
+- **Times in approvals and rejections** come from whoever makes them. The webhook
+  refuses one that is more than 5 minutes off.
 - **`AuditReady`** on applications and clusters rests on a check every minute: a
   test line that Loki has to take, in a stream of its own. The same check
   delivers events that are still waiting. Memberships, promotions and sandboxes
   have the condition only while a write of theirs fails; they try again within a
-  minute of Loki coming back.
+  minute of Loki coming back. The controller keeps the time of the last check
+  that worked; if that is older than 5 minutes, `CC-6.1` in the compliance report
+  is Unknown.
 - **Loki**: runs 3.5.5 with a generated configuration. Audit events are kept as
   long as the longest `auditRetention`, at least 2 years. Tested with the real
   image (`go test -tags docker -run Image ./internal/controller`), not in CI.

@@ -33,6 +33,11 @@ type AuditedState struct {
 	// +optional
 	Facts []string `json:"facts,omitempty"`
 
+	// specParts are the hashes of the parts of the recorded spec, by name such as
+	// policy or domains[payments]. They tell which parts a later edit changed.
+	// +optional
+	SpecParts map[string]string `json:"specParts,omitempty"`
+
 	// pending are events, as JSON, that the log may not have yet. They are saved
 	// here before they are written, so that a change can't get lost even if it is
 	// undone before the log has taken it.

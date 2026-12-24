@@ -60,6 +60,9 @@ const (
 	PromotionFailed    = "Failed"
 )
 
+// PromotionFinalizer keeps a deleted request until its deletion is in the audit log.
+const PromotionFinalizer = "chorister.dev/promotion-audit"
+
 // PromotionApproval represents a single approval for a promotion request.
 type PromotionApproval struct {
 	// approver is the identity of the approver.

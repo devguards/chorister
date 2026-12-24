@@ -1,0 +1,141 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// An event has room for a small part of a large spec only. So the spec is split
+// into parts, and an event about a change names the parts that changed and shows
+// each on its own. The hash over the whole spec tells even where a part is cut.
+
+const (
+	// maxPartLen is about where the audit package cuts a text.
+	maxPartLen = 8 << 10
+	// maxPartsLen limits all parts in one event, well below the length at which
+	// the audit package drops the details altogether.
+	maxPartsLen = 32 << 10
+)
+
+// specParts splits a spec into its fields, and a list of things with names into
+// those things: policy, owners, domains[payments].
+func specParts(spec []byte) (map[string]string, error) {
+	fields := map[string]json.RawMessage{}
+	if err := json.Unmarshal(spec, &fields); err != nil {
+		return nil, fmt.Errorf("split spec for the audit log: %w", err)
+	}
+	parts := map[string]string{}
+	for field, value := range fields {
+		items := namedItems(value)
+		if items == nil {
+			parts[field] = string(value)
+		}
+		for name, item := range items {
+			parts[field+"["+name+"]"] = item
+		}
+	}
+	return parts, nil
+}
+
+// namedItems returns the items of a JSON list by name, or nil if it isn't a list
+// or its items have no names of their own.
+func namedItems(value json.RawMessage) map[string]string {
+	var list []json.RawMessage
+	if json.Unmarshal(value, &list) != nil {
+		return nil
+	}
+	items := map[string]string{}
+	for _, item := range list {
+		var named struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(item, &named) != nil || named.Name == "" || items[named.Name] != "" {
+			return nil // Two items with one name would hide one of them.
+		}
+		items[named.Name] = string(item)
+	}
+	return items
+}
+
+func hashText(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+// specDetails describes a spec in the details of an event: the whole, as far as it
+// fits, its hash, and the parts that differ from those on record, by their hashes.
+// It returns the hashes of the parts for the next time.
+func specDetails(spec []byte, known map[string]string) (details, hashes map[string]string, err error) {
+	parts, err := specParts(spec)
+	if err != nil {
+		return nil, nil, err
+	}
+	details = map[string]string{"spec": string(spec), "specHash": hashText(string(spec))}
+	hashes = map[string]string{}
+	var changed []string
+	for name, value := range parts {
+		if hashes[name] = hashText(value); known[name] != hashes[name] {
+			changed = append(changed, name)
+		}
+	}
+	for name := range known {
+		if _, ok := parts[name]; !ok {
+			changed = append(changed, name)
+		}
+	}
+	if known == nil && len(spec) < maxPartLen/2 {
+		return details, hashes, nil // New, and it certainly fits as a whole.
+	}
+	// Short ones first, so that nobody can push one out by making another one long.
+	// Items of a list come last, because there can be any number of them.
+	slices.SortFunc(changed, func(a, b string) int {
+		return cmp.Or(cmp.Compare(strings.Count(a, "["), strings.Count(b, "[")),
+			cmp.Compare(len(parts[a]), len(parts[b])), cmp.Compare(a, b))
+	})
+	left, room := 0, maxPartsLen
+	for _, name := range changed {
+		value, ok := parts[name]
+		if !ok {
+			value = "removed"
+		}
+		quoted, _ := json.Marshal(value) // a string can't fail
+		size := min(len(quoted), maxPartLen) + len(name) + len(`"spec.":,`)
+		if size > room {
+			left++
+			continue
+		}
+		room -= size
+		details["spec."+name] = value
+	}
+	if left > 0 {
+		details["partsNotShown"] = fmt.Sprintf("%d of %d changed parts had no room", left, len(changed))
+	}
+	if known != nil {
+		details["changed"] = strings.Join(changed, ", ")
+		if len(changed) == 0 {
+			details["changed"] = "only the order of a list"
+		}
+	}
+	return details, hashes, nil
+}
