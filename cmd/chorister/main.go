@@ -94,6 +94,7 @@ It provides sandbox-first workflow, deterministic promotion, and compliance buil
 	root.AddCommand(
 		newVersionCmd(),
 		newSetupCmd(),
+		newUninstallCmd(),
 		newLoginCmd(),
 		newServeCmd(),
 		newApplyCmd(),

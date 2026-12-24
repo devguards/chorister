@@ -264,6 +264,9 @@ means:
   environment and resources that people set on the controller's Deployment (`--force` puts
   back all but the image). Any other change to that Deployment stops it. `--dry-run` says what it would do.
   Objects that only an older version had are named and stay.
+- **`chorister uninstall`** deletes what setup installed, after `--confirm`. It refuses while anything
+  is declared or a namespace of an application exists, and lists what. The namespaces of chorister
+  and of the monitoring stay with the audit log, and it prints how to delete them.
 - **Certificate of the webhooks**: chorister makes it itself, keeps it in Secret
   `cho-system/chorister-webhook-cert`, tells the API server to trust it and renews it 30 days
   before it ends. cert-manager isn't needed. To renew it at once, delete the Secret. The metrics

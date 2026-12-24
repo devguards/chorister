@@ -55,11 +55,12 @@ const (
 
 // How long setup waits. Tests wait less.
 var (
-	setupPoll       = 2 * time.Second
-	waitForKinds    = time.Minute
-	waitForRollout  = 3 * time.Minute
-	waitForWebhooks = time.Minute
-	waitForAuditLog = 2 * time.Minute
+	setupPoll        = 2 * time.Second
+	waitForKinds     = time.Minute
+	waitForRollout   = 3 * time.Minute
+	waitForWebhooks  = time.Minute
+	waitForAuditLog  = 2 * time.Minute
+	waitForUninstall = time.Minute
 )
 
 func newSetupCmd() *cobra.Command {

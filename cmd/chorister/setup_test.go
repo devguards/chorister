@@ -27,8 +27,10 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	apiversion "k8s.io/apimachinery/pkg/version"
@@ -209,6 +211,67 @@ func TestSetup(t *testing.T) {
 	if got := d.Spec.Template.Spec; *d.Spec.Replicas != 1 || got.ServiceAccountName != controllerName ||
 		len(got.Containers[0].Args) != 3 || got.Containers[0].Image != "example.com/chorister:v2" {
 		t.Errorf("--force left the Deployment as it was: %+v", d.Spec)
+	}
+
+	// Uninstall.
+	app := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay"}}, "", "essential")
+	app.CreationTimestamp = metav1.Time{}
+	must(c.Create(ctx, app))
+	refused(c, "ChoApplication cho-system/shop", "uninstall", "--confirm")
+	must(c.Delete(ctx, app))
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay",
+		Labels: map[string]string{"chorister.dev/application": "shop"}}}
+	itself := rest.CopyConfig(cfg) // Nobody else may make such a namespace.
+	itself.Impersonate = rest.ImpersonationConfig{UserName: "controller",
+		Groups: []string{"system:masters", "system:serviceaccounts:cho-system"},
+		Extra:  map[string][]string{"authentication.kubernetes.io/pod-name": {"a"}}}
+	must(connect(itself).Create(ctx, namespace))
+	refused(c, "Namespace shop-pay", "uninstall", "--confirm")
+	delete(namespace.Labels, "chorister.dev/application") // Nobody deletes a namespace here.
+	must(connect(itself).Update(ctx, namespace))
+	refused(c, "run it again with --confirm", "uninstall")
+	controller()
+
+	must(c.Get(ctx, client.ObjectKey{Name: "default"}, cluster))
+	cluster.Finalizers = []string{"chorister.dev/cluster-audit"}
+	must(c.Update(ctx, cluster))
+	waitForUninstall = time.Second
+	refused(c, "doesn't write the end of the ChoCluster default into the audit log, not after 1s: Loki is gone",
+		"uninstall", "--confirm")
+	controller()
+	must(c.Get(ctx, client.ObjectKey{Name: "default"}, cluster))
+	cluster.Finalizers = nil
+	must(c.Update(ctx, cluster))
+	waitForUninstall = 20 * time.Second
+	says(run("uninstall", "--confirm"), "deleted ClusterRole chorister-old",
+		"deleted CustomResourceDefinition choapplications.chorister.dev",
+		"kubectl delete namespace cho-system cho-monitoring")
+	must(c.Get(ctx, client.ObjectKey{Name: controlPlaneNamespace}, &corev1.Namespace{}))
+	nothingLeft(t, c)
+}
+
+func nothingLeft(t *testing.T, c client.Client) {
+	t.Helper()
+	for _, list := range []client.ObjectList{
+		&rbacv1.ClusterRoleBindingList{}, &rbacv1.ClusterRoleList{}, &apiextensionsv1.CustomResourceDefinitionList{},
+		&admissionregistrationv1.ValidatingAdmissionPolicyList{},
+		&admissionregistrationv1.ValidatingAdmissionPolicyBindingList{},
+		&admissionregistrationv1.ValidatingWebhookConfigurationList{},
+		&admissionregistrationv1.MutatingWebhookConfigurationList{},
+		&appsv1.DeploymentList{}, &corev1.ServiceAccountList{}, &corev1.ServiceList{},
+	} {
+		if err := c.List(t.Context(), list); err != nil {
+			t.Fatal(err)
+		}
+		items, err := meta.ExtractList(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range items {
+			if name := item.(client.Object).GetName(); strings.Contains(name, "chorister") {
+				t.Errorf("%T %s is still there", item, name)
+			}
+		}
 	}
 }
 
