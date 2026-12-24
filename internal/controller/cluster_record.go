@@ -66,7 +66,7 @@ func (r *ChoClusterReconciler) checkRecord(ctx context.Context, cluster *chorist
 		return nil
 	default:
 		// The first ChoCluster comes before the first event.
-		var reader client.Reader = r.APIReader
+		reader := r.APIReader
 		if r.APIReader == nil {
 			reader = r.Client
 		}

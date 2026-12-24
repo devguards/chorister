@@ -625,19 +625,22 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			if isSetup(s.c.log.Records(), e) {
 				continue // There was nothing yet that somebody could have changed.
 			}
-			told["AdmissionRulesRecorded"], told["WebhooksRecorded"] = true, true
+			told["AdmissionRulesRecorded"], told[webhooksRecorded] = true, true
 			found.rank = rulesOff
 			found.title = "What chorister had on record about its rules and webhooks can't be relied on"
 			found.detail = s.neverKnown(e, false)
-		case "AdmissionRulesRecorded", "WebhooksRecorded":
+		case "AdmissionRulesRecorded", webhooksRecorded:
 			// A new record always comes with these.
 			if again := told[e.Action]; again || isSetup(s.c.log.Records(), e) {
 				told[e.Action] = false
 				continue
 			}
 			found.rank = rulesOff
-			found.title = "chorister had its " + map[bool]string{true: "webhooks", false: "rules"}[e.Action == "WebhooksRecorded"] + " on record only from then on"
-			found.detail = s.neverKnown(e, e.Action == "WebhooksRecorded")
+			found.title = "chorister had its rules on record only from then on"
+			if e.Action == webhooksRecorded {
+				found.title = "chorister had its webhooks on record only from then on"
+			}
+			found.detail = s.neverKnown(e, e.Action == webhooksRecorded)
 		default:
 			continue
 		}
@@ -701,6 +704,8 @@ var protected = []struct{ rule, objects string }{
 	{"chorister-connections", "pods, though a shell in one leaves no trace there"},
 	{ownNamespaceRule, ""}, // not in the namespaces of an application
 }
+
+const webhooksRecorded = "WebhooksRecorded"
 
 const ownNamespaceRule = "chorister-own-namespace"
 

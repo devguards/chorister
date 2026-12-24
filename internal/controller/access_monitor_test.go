@@ -294,6 +294,7 @@ var _ = Describe("Access monitor", func() {
 		get()
 		Expect(cluster.Status.Cilium.Agents).NotTo(Equal(real.Agents), "nothing changes before the cluster itself is on record")
 		cluster.Status.Audited = &choristerv1alpha1.AuditedState{Revision: 1, Generation: cluster.Generation}
+		sealRecord(cluster) // as chorister does
 		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
 		round()
 		round()

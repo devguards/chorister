@@ -615,7 +615,7 @@ var _ = Describe("Changes by others", func() {
 			ExpectWithOffset(1, condition.Message).To(ContainSubstring(text))
 			ExpectWithOffset(1, said()).To(ConsistOf(events))
 		}
-		check(metav1.ConditionTrue, "refuses changes")
+		check(metav1.ConditionTrue, "refuses changes", "AdmissionRulesRecorded ")
 
 		const binding = "ValidatingAdmissionPolicyBinding chorister-network-policies"
 		Expect(k8sClient.Delete(ctx, rules[1])).To(Succeed())
