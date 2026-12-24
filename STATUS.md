@@ -92,8 +92,11 @@ means:
   unknown). `Ready` is False while a pod uses the network of its node, because no
   network policy applies to such a pod. Its application, domain and name can't be
   changed later, because its namespace is named after them.
+- **Kubernetes 1.33 or later** → `chorister setup` changes nothing on an older cluster, and
+  the controller doesn't start there. When a namespace goes, 1.33 deletes the pods first and
+  the network policies after them.
 - **Admission policies** (`config/admission`, installed by `config/default` and
-  `chorister setup`, Kubernetes 1.30 or later) → checked by the API server itself, also while
+  `chorister setup`) → checked by the API server itself, also while
   chorister is down, for everybody including cluster administrators, in the namespaces of
   domains and sandboxes:
   only chorister changes NetworkPolicies, CiliumNetworkPolicies, Ingresses and the routes
@@ -457,6 +460,7 @@ ChoPromotionRequest only.
    namespace + NetworkPolicy. Treat multi-cluster as experimental. The admission
    policies would refuse chorister itself in a registered cluster, because the token
    in a kubeconfig belongs to no pod there: don't install them in that cluster.
+   Nothing checks that a registered cluster runs Kubernetes 1.33 or later either.
 6. **OIDC group sync is inactive** — `OIDCGroupChecker` is nil in
    `cmd/main.go`; expiry-based deprovisioning works, group-removal does not.
 7. **The audit log says who only while the webhooks run.** With

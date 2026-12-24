@@ -217,6 +217,8 @@ Cloud-native exceptions are limited to object storage (S3/GCS/Azure Blob) and co
 
 ## Quick start
 
+chorister needs Kubernetes 1.33 or later. When a namespace is deleted there, its pods go first and its network policies last. Older versions have no such order, so a pod that takes long to stop could be open to everybody. `chorister setup` and the controller refuse to start on an older cluster. Leave the feature gate `OrderedNamespaceDeletion` on: chorister can't see whether somebody turned it off.
+
 ```bash
 # Bootstrap the controller (installs CRDs, controller bootstraps the rest)
 chorister setup

@@ -49,6 +49,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	apiversion "k8s.io/apimachinery/pkg/version"
+	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/client-go/kubernetes"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -526,7 +528,7 @@ spec:
 	_ = corev1.AddToScheme(s)
 	_ = admissionregistrationv1.AddToScheme(s)
 	fc := fake.NewClientBuilder().WithScheme(s).Build()
-	out, err := executeCmdWithClient(fc, "setup", "--crd-dir", crdDir)
+	out, err := executeCmdWithClientAndKube(fc, clusterOfVersion("v1.33.4"), "setup", "--crd-dir", crdDir)
 	if err != nil {
 		t.Fatalf("setup returned unexpected error: %s (output: %s)", err, out)
 	}
@@ -564,7 +566,7 @@ func TestCLI_SetupWithImage(t *testing.T) {
 	_ = corev1.AddToScheme(s)
 	_ = admissionregistrationv1.AddToScheme(s)
 	fc := fake.NewClientBuilder().WithScheme(s).Build()
-	out, err := executeCmdWithClient(fc, "setup",
+	out, err := executeCmdWithClientAndKube(fc, clusterOfVersion("v1.33.4"), "setup",
 		"--crd-dir", crdDir,
 		"--image", "ghcr.io/chorister/chorister:v0.1.0",
 	)
@@ -573,6 +575,26 @@ func TestCLI_SetupWithImage(t *testing.T) {
 	}
 	if !strings.Contains(out, "Controller manager deployed") {
 		t.Fatalf("expected controller deployment message, got: %s", out)
+	}
+}
+
+func clusterOfVersion(name string) kubernetes.Interface {
+	cs := kubernetesfake.NewClientset()
+	cs.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &apiversion.Info{GitVersion: name}
+	return cs
+}
+
+func TestCLI_SetupRefusesOldKubernetes(t *testing.T) {
+	s := testScheme()
+	_ = corev1.AddToScheme(s)
+	fc := fake.NewClientBuilder().WithScheme(s).Build()
+	_, err := executeCmdWithClientAndKube(fc, clusterOfVersion("v1.32.9"), "setup", "--crd-dir", t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "needs Kubernetes 1.33 or later, and this cluster runs v1.32.9") {
+		t.Fatalf("expected a refusal, got: %v", err)
+	}
+	namespaces := &corev1.NamespaceList{}
+	if err := fc.List(context.Background(), namespaces); err != nil || len(namespaces.Items) > 0 {
+		t.Errorf("setup changed something first: %v, %v", namespaces.Items, err)
 	}
 }
 

@@ -50,6 +50,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/diff"
+	"github.com/chorister-dev/chorister/internal/kubeversion"
 	"github.com/chorister-dev/chorister/internal/loader"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/report"
@@ -137,7 +138,10 @@ func newSetupCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "setup",
 		Short: "Bootstrap chorister controller and CRDs into the cluster",
-		Long:  `Installs the controller Deployment and CRDs into cho-system namespace, then creates a default ChoCluster CRD to trigger stack bootstrap. Idempotent: running twice is safe.`,
+		Long: `Installs the controller Deployment and CRDs into cho-system namespace, then creates a default
+ChoCluster CRD to trigger stack bootstrap. Idempotent: running twice is safe.
+
+Needs Kubernetes ` + kubeversion.Oldest + ` or later, and changes nothing on an older cluster.`,
 		Example: `  chorister setup
   chorister setup --dry-run
   chorister setup --image ghcr.io/chorister-dev/chorister:v0.1.0 --wait`,
@@ -165,6 +169,15 @@ func newSetupCmd() *cobra.Command {
 			c, err := getClient(cmd)
 			if err != nil {
 				return fmt.Errorf("connecting to cluster: %w", err)
+			}
+
+			// Before anything changes. The controller would refuse to start.
+			kube, err := getKubeClientset(cmd)
+			if err != nil {
+				return fmt.Errorf("connecting to cluster: %w", err)
+			}
+			if err := kubeversion.Check(kube.Discovery()); err != nil {
+				return err
 			}
 
 			out := cmd.OutOrStdout()
@@ -199,7 +212,7 @@ func newSetupCmd() *cobra.Command {
 			}
 			for _, guard := range guards {
 				if err := applyObject(cmd, c, guard, guard.GetName(), ""); err != nil {
-					return fmt.Errorf("installing %s %s (needs Kubernetes 1.30 or later): %w", guard.GetKind(), guard.GetName(), err)
+					return fmt.Errorf("installing %s %s: %w", guard.GetKind(), guard.GetName(), err)
 				}
 			}
 			_, _ = fmt.Fprintln(out, "Admission policies ready")
