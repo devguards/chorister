@@ -30,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -48,7 +49,11 @@ var _ = Describe("Changes by others", func() {
 	BeforeEach(func() {
 		run++
 		log, writes = &switchLogger{}, nil
-		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		// As chorister itself: the admission rules refuse what it does to anybody else.
+		own := rest.CopyConfig(cfg)
+		own.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:cho-system:chorister-controller-manager",
+			Groups: []string{"system:serviceaccounts:cho-system", "system:masters"}}
+		direct, err := client.NewWithWatch(own, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(err).NotTo(HaveOccurred())
 		note := func(verb string, o client.Object) {
 			if u, ok := o.(*unstructured.Unstructured); ok && strings.HasSuffix(u.GetKind(), "NetworkPolicy") {
