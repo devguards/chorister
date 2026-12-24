@@ -1,0 +1,493 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package evidence
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/query"
+	"github.com/chorister-dev/chorister/internal/redact"
+)
+
+// Of an application that was deleted, only the audit log is left. A bundle about it says
+// so in its manifest, and is worth no more than the event in its log that shows the deletion.
+
+const (
+	actionApplicationCreated = "ApplicationCreated"
+	actionApplicationDeleted = "ApplicationDeleted"
+
+	// goneReason is why everything but the audit log is missing.
+	goneReason = "the application was deleted, and only the cluster could show this while it was there"
+)
+
+// Deletion says how the application of a bundle ended.
+type Deletion struct {
+	// Event is the number of the event that shows it.
+	Event uint64    `json:"event"`
+	At    time.Time `json:"at"`
+	By    string    `json:"by"`
+}
+
+func (d *Deletion) String() string {
+	return fmt.Sprintf("at %s by %s (event %d)", at(d.At), d.By, d.Event)
+}
+
+// goneFiles is what the manifest of a deleted application has to say is missing: this and nothing else.
+func goneFiles() (gone []Missing) {
+	for _, s := range sources {
+		if s.name != auditLogFile {
+			gone = append(gone, Missing{s.name, goneReason})
+		}
+	}
+	return gone
+}
+
+// life is one application, from the event that it was made to the one that it was deleted.
+// The next one can have the same name.
+type life struct {
+	created, deleted, last *audit.Record // nil if the events don't have it
+}
+
+func (l *life) deletion() *Deletion {
+	return &Deletion{Event: l.deleted.Seq, At: l.deleted.Timestamp, By: l.deleted.Actor}
+}
+
+// about says whether an event is about the application itself. One in another namespace can
+// have the same name, and whoever may make and delete that must not end this one.
+func about(e *audit.Record, application string) bool {
+	return e.Resource == "ChoApplication/"+application && e.Namespace == query.ControlPlaneNamespace
+}
+
+// lives returns all applications that had the name, the oldest first.
+func lives(events []audit.Record, application string) (all []*life) {
+	for i := range events {
+		e := &events[i]
+		if e.Seq == 0 || !about(e, application) { // Anybody can have written one without a number.
+			continue
+		}
+		if len(all) == 0 || e.Action == actionApplicationCreated {
+			all = append(all, &life{})
+		}
+		now := all[len(all)-1]
+		now.last, now.deleted = e, nil // What still has events isn't gone.
+		switch e.Action {
+		case actionApplicationCreated:
+			now.created = e
+		case actionApplicationDeleted:
+			now.deleted = e
+		}
+	}
+	return all
+}
+
+// allLives returns those that the log has, also from before the period.
+func allLives(log *audit.Excerpt, application string) []*life {
+	return lives(append(log.EarlierRecords(), log.Records()...), application)
+}
+
+// findDeletion returns the place in all of the application that an event says was deleted, or
+// of the last one with the name if event is 0. Only an event that the check of the log covers
+// shows a deletion: neither one from before the period, nor one that came in while it was read.
+func findDeletion(log *audit.Excerpt, application string, event uint64) (all []*life, found int, err error) {
+	for _, p := range log.Verify().Problems {
+		if p.Kind != audit.KindExpired {
+			return nil, 0, fmt.Errorf("the audit log is not intact, so it can't show that an application %s was deleted: %s", application, p.Detail)
+		}
+	}
+	all = allLives(log, application)
+	found = len(all) - 1
+	if event > 0 {
+		found = slices.IndexFunc(all, func(l *life) bool { return l.deleted != nil && l.deleted.Seq == event })
+	}
+	switch {
+	case event > 0 && found < 0:
+		return nil, 0, fmt.Errorf("event %d of the audit log doesn't say that an application %s was deleted", event, application)
+	case found < 0:
+		return nil, 0, fmt.Errorf("there is no application %s now, and the audit log, which goes back to %s, has no deletion of one", application, at(goesBackTo(log)))
+	case all[found].deleted == nil:
+		last := all[found].last
+		return nil, 0, fmt.Errorf("there is no application %s now, but the audit log has no deletion of it either. The last event about it is event %d at %s, %s. "+
+			"Somebody may have taken it away past chorister", application, last.Seq, at(last.Timestamp), last.Action)
+	}
+	l := all[found]
+	if !slices.ContainsFunc(log.Records(), func(r audit.Record) bool { return r.Seq == l.deleted.Seq }) {
+		oldest := l.deleted.Timestamp
+		if l.created != nil {
+			oldest = l.created.Timestamp
+		}
+		return nil, 0, fmt.Errorf("the application %s was deleted %s. That is before the period, so this log doesn't show it safely. "+
+			"Use --since %dd, or more", application, l.deletion(), daysSince(log, oldest))
+	}
+	if l.deleted.Seq > log.Head.Seq {
+		return nil, 0, fmt.Errorf("the application %s was deleted while the audit log was being read, and event %d is not checked yet. Collect again", application, l.deleted.Seq)
+	}
+	return all, found, nil
+}
+
+// daysSince is how many days a period needs to begin before a time.
+func daysSince(log *audit.Excerpt, t time.Time) int { return int(log.Read.Sub(t).Hours()/24) + 1 }
+
+// goesBackTo returns the time since when the log is there.
+func goesBackTo(log *audit.Excerpt) time.Time {
+	oldest := log.From
+	for i, r := range append(log.EarlierRecords(), log.Records()...) {
+		if r.Seq > 0 && r.Seq <= log.Head.StdoutOnly+1 {
+			return log.Head.Began
+		}
+		if i == 0 || r.Timestamp.Before(oldest) {
+			oldest = r.Timestamp
+		}
+	}
+	return oldest
+}
+
+// CollectDeleted makes the bundle of an application that was deleted, from the audit log alone.
+// event is the number of the event that says so, or 0 for the last one with the name.
+func CollectDeleted(ctx context.Context, c client.Client, r Request, application string, event uint64) (*Bundle, error) {
+	b, err := newBundle(ctx, c, r, application)
+	if err != nil {
+		return nil, err
+	}
+	log, err := r.AuditLog(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("only the audit log could say something about %s: %s", application, redact.Text(err.Error()))
+	}
+	all, found, err := findDeletion(log, application, event)
+	if err != nil {
+		return nil, err
+	}
+	b.Manifest.Deleted, b.Manifest.Missing = all[found].deletion(), goneFiles()
+	return b, b.addLog(log, nil)
+}
+
+// lifetime is where the application of a summary stands among those that had its name.
+type lifetime struct {
+	*life // nil if it wasn't deleted
+	// next is the one that got the name after it.
+	next *life
+	// before were deleted before it was made.
+	before []*life
+}
+
+func (s *summary) lifetime() (t lifetime) {
+	if s.c.log == nil {
+		return t
+	}
+	all := allLives(s.c.log, s.m.Application)
+	if gone := s.m.Deleted; gone != nil {
+		i := slices.IndexFunc(all, func(l *life) bool { return l.deleted != nil && l.deleted.Seq == gone.Event })
+		if i < 0 {
+			return t // Verify says so.
+		}
+		t.life = all[i]
+		if i+1 < len(all) {
+			t.next = all[i+1]
+		}
+		all = all[:i]
+	} else if n := len(all); n > 0 && s.c.declared != nil && s.c.declared.Application.DeletionTimestamp != nil {
+		all = all[:n-1] // It is on its way out, and the last event is about itself.
+	}
+	t.before = slices.DeleteFunc(slices.Clone(all), func(l *life) bool { return l.deleted == nil })
+	return t
+}
+
+// inLife leaves out what isn't about an application that was deleted: the others with its
+// name, and what began in the cluster when it was gone.
+func (s *summary) inLife(events []audit.Record) []audit.Record {
+	if s.life.life == nil {
+		return events
+	}
+	first, last := uint64(0), ^uint64(0)
+	if n := len(s.life.before); n > 0 {
+		first = s.life.before[n-1].deleted.Seq + 1
+	}
+	if next := s.life.next; next != nil {
+		last = next.created.Seq - 1
+	}
+	return slices.DeleteFunc(events, func(r audit.Record) bool {
+		if r.Application == "" {
+			return r.Seq > s.life.deleted.Seq && !beganBy(&r, s.life.deleted.Timestamp)
+		}
+		return r.Seq < first || r.Seq > last
+	})
+}
+
+// beganBy says whether an event is about something that began, or may have begun, before a
+// time. chorister can notice that its rules are off only after the application is gone.
+func beganBy(e *audit.Record, t time.Time) bool {
+	return slices.ContainsFunc([]string{"from", "notBefore"}, func(key string) bool {
+		since, err := time.Parse(time.RFC3339, e.Details[key])
+		return err == nil && since.Before(t)
+	})
+}
+
+// sayDeleted writes the first lines about a deleted application. They must not read as if
+// somebody had looked at more than the log.
+func (s *summary) sayDeleted() {
+	s.line("**The application was deleted %s. Only the audit log can still say something about it.**\n", text(s.m.Deleted.String()))
+	if next := s.life.next; next != nil {
+		what := "**There is a newer application with this name"
+		if next.deleted != nil {
+			what = "**There was a newer application with this name"
+		}
+		s.line("%s, made at %s by %s (event %d). This bundle says nothing about it.**\n", what, at(next.created.Timestamp), text(next.created.Actor), next.created.Seq)
+	}
+	line := "The audit log has nothing that was wrong in the period"
+	if n := len(s.f.holds) + len(s.f.ended); n > 0 {
+		line = "**According to the audit log, " + number(n, "thing was", "things were") + " wrong in the period.** Part 1 has the list"
+	}
+	s.line("%s. Who could reach what, the results of the scans and the checks can't be shown any more, so this doesn't say that everything else was right.\n", line)
+}
+
+// sayBefore names the other applications that were deleted and had the same name.
+func (s *summary) sayBefore() {
+	before := s.life.before
+	if len(before) == 0 {
+		return
+	}
+	said := make([]string, 0, len(before))
+	for _, l := range slices.Backward(before) {
+		said = append(said, l.deletion().String())
+	}
+	what := "Another application with this name was deleted " + some(said, 3)
+	if s.m.Deleted == nil {
+		what += ". What was wrong with it in the period is in part 1 too, everything else is about the one that is there now"
+	} else {
+		what += ". This bundle is not about that one"
+	}
+	s.line("%s. `chorister admin evidence collect --deletion` with the number of the event makes a bundle about it.\n", text(what))
+}
+
+// findDeleted adds what the other parts say about an application that is there, as far as the
+// log has it, and says what it doesn't have.
+func (s *summary) findDeleted(f *findings) {
+	f.doubt("What only the cluster could show", "the application is gone, so nobody looked at who could reach what, the network policies, the scans and the checks. "+
+		"Requests and memberships are as the audit log has them", "parts 2, 5 and 6")
+	if s.life.life == nil {
+		return // Verify says that nothing shows the deletion.
+	}
+	switch created := s.life.created; {
+	case created == nil:
+		f.doubt("What happened before "+at(s.logFrom()), "the audit log of this bundle doesn't have the event that the application was made, so there was something before", "part 7")
+	case created.Timestamp.Before(s.m.Period.From):
+		f.doubt("What happened before "+at(s.m.Period.From), fmt.Sprintf("the application was made at %s, and the audit log of this bundle begins later. "+
+			"One collected on the same day with --since %dd has all of it", at(created.Timestamp), daysSince(s.c.log, created.Timestamp)), "part 7")
+	}
+	events := s.history()
+	for i, e := range events {
+		if e.Action == "VulnerabilityFound" {
+			f.add(finding{rank: vulnerable, title: "Critical vulnerabilities", from: e.Timestamp, until: e.Timestamp, events: []uint64{e.Seq},
+				about: []string{"domain " + e.Domain}, detail: fmt.Sprintf("domain %s, a scan found %s. Nothing here says until when", e.Domain, e.Details["critical"])})
+		}
+		if e.Action == "PromotionFailed" {
+			found := finding{rank: changeFailed, title: "A change to production failed", from: e.Timestamp, events: []uint64{e.Seq}, look: []string{"part 3"},
+				detail: fmt.Sprintf("request %s for domain %s", nameIn(&e), e.Domain), about: []string{"request " + nameIn(&e)}}
+			for _, later := range events[i:] {
+				if later.Action == "PromotionCompleted" && later.Domain == e.Domain {
+					found.until = later.Timestamp
+					break
+				}
+			}
+			f.add(found)
+		}
+	}
+	for _, r := range s.requests() {
+		if r.asked != nil && r.began != nil && !r.approved {
+			f.add(finding{rank: notApproved, title: "Production was changed, and the audit log has no approval", from: r.began.Timestamp, until: r.began.Timestamp,
+				detail: fmt.Sprintf("request %s for domain %s", nameIn(r.began), r.began.Domain), look: []string{"part 3"}, events: []uint64{r.began.Seq}})
+		}
+	}
+	for _, a := range s.accessGiven() {
+		if a.end == nil {
+			f.doubt("When access ended", fmt.Sprintf("%s as %s in domain %s, and no event says that it ended", a.Details["identity"], a.Details["role"], a.Details["domain"]), "part 4")
+		}
+	}
+}
+
+// endWithApplication ends what the log doesn't say was over when the application was deleted.
+func (s *summary) endWithApplication(f *findings) {
+	gone := s.m.Deleted
+	f.holds = slices.DeleteFunc(f.holds, func(found finding) bool {
+		if found.rank == logBroken || found.from.After(gone.At) {
+			return false
+		}
+		found.until = gone.At
+		found.detail += ". It was still so when the application was deleted"
+		f.ended = append(f.ended, found)
+		return true
+	})
+}
+
+func nameIn(e *audit.Record) string {
+	_, name, _ := strings.Cut(e.Resource, "/")
+	return name
+}
+
+// loggedRequest is a request to change production, as the log has it.
+type loggedRequest struct {
+	events []audit.Record
+	// asked is nil if that was before the period. began is when it was carried out.
+	asked, began *audit.Record
+	approved     bool // before it was carried out
+}
+
+// requests returns those of an application that was deleted, the oldest first.
+func (s *summary) requests() (all []*loggedRequest) {
+	open := map[string]*loggedRequest{}
+	for _, e := range s.history() {
+		if !strings.HasPrefix(e.Resource, "ChoPromotionRequest/") {
+			continue
+		}
+		key := e.Namespace + "/" + e.Resource
+		r := open[key]
+		if r == nil {
+			r = &loggedRequest{}
+			open[key], all = r, append(all, r)
+		}
+		r.events = append(r.events, e)
+		switch e.Action {
+		case requested:
+			r.asked = &e
+		case approved:
+			r.approved = r.approved || r.began == nil
+		case "PromotionExecuting", "PromotionCompleted":
+			r.began = cmp.Or(r.began, &e)
+		case deleted:
+			delete(open, key) // Another one can get its name.
+		}
+	}
+	return all
+}
+
+func (s *summary) loggedPromotions() {
+	s.line("## 3. Who approved changes to production\n")
+	s.line("From `%s` alone: the requests are gone with the application, so nothing could be compared with them.\n", auditLogFile)
+	s.line("Production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. " +
+		"These are all requests that the audit log of the period has events about. Images are named with the beginning of their checksum.\n")
+	requests := s.requests()
+	rows := make([][]string, 0, len(requests))
+	for _, r := range requests {
+		asked, by, state, what := "before the period", "", "waited", ""
+		if r.asked != nil {
+			asked, by = at(r.asked.Timestamp), fmt.Sprintf("%s (event %d)", text(r.asked.Actor), r.asked.Seq)
+		}
+		decided := []string{}
+		for i := range r.events {
+			e := &r.events[i]
+			decide := func(what string) {
+				decided = append(decided, fmt.Sprintf("%s at %s (event %d)", what, at(e.Timestamp), e.Seq))
+			}
+			switch e.Action {
+			case approved:
+				decide(fmt.Sprintf("approved by %s (%s)", text(e.Actor), text(e.Details["role"])))
+			case ended:
+				decide(fmt.Sprintf("the approval by %s ended", text(e.Details["named"])))
+			case rejected:
+				if e.Details["rejectedAt"] == "" {
+					decide("rejected by chorister, " + text(words(e.Details["reason"])))
+					break
+				}
+				verb := "rejected"
+				if r.asked != nil && e.Actor == r.asked.Actor {
+					verb = "withdrawn"
+				}
+				decide(verb + " by " + text(e.Actor))
+			case "PromotionApprovalRefused", "PromotionRejectionRefused":
+				decide(fmt.Sprintf("**not counted**: a decision in the name of %s", text(e.Details["named"])))
+			case deleted:
+				if e.Details["reason"] != "application deleted" {
+					decide("the request was deleted by " + text(e.Actor))
+				}
+			}
+			if phase := phaseEvents[e.Action]; phase != "" {
+				state = phase
+			}
+			if resources := e.Details["resources"]; resources != "" {
+				what = strings.ReplaceAll(short(resources), ", ", "; ")
+			}
+		}
+		if r.asked != nil && r.began != nil && !r.approved {
+			decided = append(decided, "**no approval before it was carried out**")
+		}
+		e := &r.events[0]
+		rows = append(rows, []string{asked, text(e.Domain), by, strings.Join(decided, "; "), text(state), text(what), text(nameIn(e))})
+	}
+	if len(rows) == 0 {
+		s.line("The audit log of the period has none.\n")
+		return
+	}
+	s.table([]string{"Asked at", "Domain", "Asked by", "Decided", "Last state", "What", "Request"}, rows)
+}
+
+// given is an event that gave access, and the next one about the same membership. That ends
+// it, or changes it, and then it is in the list again.
+type given struct {
+	audit.Record
+	end *audit.Record
+}
+
+func (s *summary) accessGiven() (all []given) {
+	about := aboutMemberships(s.history())
+	for _, key := range slices.Sorted(maps.Keys(about)) {
+		said := about[key]
+		for i := range said {
+			if said[i].Details[factState] != membershipActive {
+				continue
+			}
+			a := given{Record: said[i]}
+			if i+1 < len(said) {
+				a.end = &said[i+1]
+			}
+			all = append(all, a)
+		}
+	}
+	slices.SortStableFunc(all, func(a, b given) int {
+		return cmp.Or(cmp.Compare(a.Details["domain"], b.Details["domain"]), cmp.Compare(a.Details["identity"], b.Details["identity"]), a.Timestamp.Compare(b.Timestamp))
+	})
+	return all
+}
+
+func (s *summary) loggedMemberships() {
+	s.line("## 4. Who had access\n")
+	s.line("From `%s` alone: the memberships are gone with the application.\n", auditLogFile)
+	s.line("Access that was given through chorister in the period or before, and when it ended. Where it was changed in between, each time has a line. " +
+		"Administrators of the cluster can do everything and are not in this list.\n")
+	all := s.accessGiven()
+	rows := make([][]string, 0, len(all))
+	for _, a := range all {
+		until, ending := "**no event says**", none
+		if a.end != nil {
+			until, ending = at(a.end.Timestamp), fmt.Sprintf("%s, %s (event %d)", text(words(strings.TrimPrefix(a.end.Action, "Membership"))), text(a.end.Actor), a.end.Seq)
+		}
+		rows = append(rows, []string{text(a.Details["identity"]), text(a.Details["domain"]), text(a.Details["role"]), at(a.Timestamp),
+			fmt.Sprintf("%s (event %d)", text(a.Actor), a.Seq), until, ending})
+	}
+	if len(rows) == 0 {
+		s.line("The audit log of the period has none.\n")
+		return
+	}
+	s.table([]string{"Who", "Domain", "Role", "From", "Given by", "To", "What ended it"}, rows)
+}

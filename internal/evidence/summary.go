@@ -54,6 +54,8 @@ type summary struct {
 	c *content
 	d *decisions
 	f *findings
+	// life says whether the application was deleted, and which others had its name.
+	life lifetime
 	// differences are what the audit log says about access that wasn't as declared.
 	differences []*difference
 }
@@ -81,6 +83,7 @@ func render(m *Manifest, files map[string][]byte) ([]byte, error) {
 
 func newSummary(m *Manifest, c *content) *summary {
 	s := &summary{m: m, c: c}
+	s.life = s.lifetime()
 	s.d = s.decisions()
 	s.f = s.find()
 	return s
@@ -168,6 +171,10 @@ func (s *summary) list(items []string) {
 // section starts a section and says whether there is something to write.
 func (s *summary) section(title, file string, present bool) bool {
 	s.line("## %s\n", title)
+	if !present && s.m.Deleted != nil {
+		s.line("The application is gone, and only the cluster could show this while it was there. Nothing can be shown here any more, and nobody looked at it for this bundle.\n")
+		return false
+	}
 	if !present {
 		s.line("Could not be collected, see the top. Nothing is known here.\n")
 		return false
@@ -177,11 +184,21 @@ func (s *summary) section(title, file string, present bool) bool {
 }
 
 func (s *summary) head() {
-	s.line("# Evidence for the application %s\n", text(s.m.Application))
-	s.line("%s\n", s.f.verdict())
+	if s.m.Deleted != nil {
+		s.line("# Evidence for the application %s, which was deleted\n", text(s.m.Application))
+		s.sayDeleted()
+	} else {
+		s.line("# Evidence for the application %s\n", text(s.m.Application))
+		s.line("%s\n", s.f.verdict())
+	}
+	s.sayBefore()
 	s.line("Collected at %s by %s. All times are UTC.\n", at(s.m.CollectedAt), text(s.m.CollectedBy))
 	s.line("- What happened: from %s to %s.", at(s.m.Period.From), at(s.m.Period.To))
-	s.line("- Everything else: as it was at the time of collection, not over the whole period.")
+	if s.m.Deleted == nil {
+		s.line("- Everything else: as it was at the time of collection, not over the whole period.")
+	} else if l := s.life.life; l != nil && l.created != nil {
+		s.line("- The application was made at %s by %s (event %d).", at(l.created.Timestamp), text(l.created.Actor), l.created.Seq)
+	}
 	s.line("- Cluster: `%s`. Made by chorister %s.", text(s.m.Cluster), text(s.m.Tool))
 	s.line("- **This bundle holds personal data**: names and addresses of people who asked, approved or have access. Pass it on with care.\n")
 	s.line("An application is divided into domains, and nothing gets from one to another unless it is declared. " +
@@ -255,6 +272,10 @@ func (s *summary) accessSection() {
 }
 
 func (s *summary) promotionSection() {
+	if s.m.Deleted != nil && s.c.log != nil {
+		s.loggedPromotions()
+		return
+	}
 	if !s.section("3. Who approved changes to production", promotionsFile, s.c.promotions != nil) {
 		return
 	}
@@ -301,6 +322,10 @@ func (s *summary) promotionSection() {
 }
 
 func (s *summary) membershipSection() {
+	if s.m.Deleted != nil && s.c.log != nil {
+		s.loggedMemberships()
+		return
+	}
 	if !s.section("4. Who has access", membershipsFile, s.c.memberships != nil) {
 		return
 	}
@@ -375,12 +400,12 @@ func (s *summary) complianceSection() {
 
 // events are those about the application and about the whole cluster.
 func (s *summary) events() []audit.Record {
-	return ofApplication(s.c.log.Records(), s.m.Application)
+	return s.inLife(ofApplication(s.c.log.Records(), s.m.Application))
 }
 
 // earlier are the events that say what was wrong already when the period began.
 func (s *summary) earlier() []audit.Record {
-	return ofApplication(s.c.log.EarlierRecords(), s.m.Application)
+	return s.inLife(ofApplication(s.c.log.EarlierRecords(), s.m.Application))
 }
 
 // history is both, or nothing without a log.
@@ -419,7 +444,9 @@ func (s *summary) logSection() {
 		shown = shown[len(shown)-maxEvents:]
 		s.line("The table has the newest %d of %d events.\n", maxEvents, len(events))
 	}
-	earlier := slices.DeleteFunc(s.earlier(), func(r audit.Record) bool { return slices.Contains(membershipEvents, r.Action) })
+	earlier := slices.DeleteFunc(s.earlier(), func(r audit.Record) bool {
+		return slices.Contains(membershipEvents, r.Action) || about(&r, s.m.Application) && slices.Contains([]string{actionApplicationCreated, actionApplicationDeleted}, r.Action)
+	})
 	if len(earlier) > 0 {
 		s.line("The first %s from before the period, and about what was still wrong when it began.\n", number(len(earlier), "event is", "events are"))
 		shown = append(earlier, shown...)
@@ -428,8 +455,12 @@ func (s *summary) logSection() {
 		s.line("Nothing happened that chorister records.\n")
 		return
 	}
+	gone := ""
+	if s.m.Deleted != nil {
+		gone = "What began in the cluster after the application was deleted isn't shown here, but is in the file. "
+	}
 	s.line("Only events about this application and about the whole cluster are shown. The file has those of other applications too, " +
-		"because the check needs all of them. It also has all details of each event, such as what was declared or found; the table only has the most important ones.\n")
+		"because the check needs all of them. " + gone + "It also has all details of each event, such as what was declared or found; the table only has the most important ones.\n")
 	rows := [][]string{}
 	for i := range shown {
 		r := &shown[i]
@@ -511,6 +542,9 @@ func (s *summary) about() {
 		about := text(source.about)
 		if slices.ContainsFunc(s.m.Missing, func(m Missing) bool { return m.File == source.name }) {
 			about = "**Missing.** " + about
+			if s.m.Deleted != nil {
+				about = "**Gone with the application.** " + text(source.about)
+			}
 		}
 		rows = append(rows, []string{"`" + source.name + "`", about})
 	}

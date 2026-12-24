@@ -1,0 +1,326 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package evidence
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+)
+
+const (
+	ada, dana, olga = "ada@example.com", "dana@example.com", "olga@example.com"
+	appShop         = "ChoApplication/shop"
+)
+
+// firstDay is when the stories begin: one event a day.
+var firstDay = time.Date(2025, 3, 1, 12, 0, 0, 0, time.UTC)
+
+// chainOf writes events the way chorister does, one a day, and returns a log that was read
+// 100 days after the first. A period of so many days before that has the lines, and what
+// was before is in Earlier, as when it is collected.
+func chainOf(t *testing.T, days int, all ...audit.Event) *audit.Excerpt {
+	t.Helper()
+	read := firstDay.AddDate(0, 0, 100).Add(time.Hour)
+	log := &audit.Excerpt{From: read.AddDate(0, 0, -days), Read: read}
+	head := &audit.Head{Chain: "cluster-1", Began: firstDay, Seq: uint64(len(all)), Delivered: true}
+	for i, e := range all {
+		e.Timestamp = firstDay.AddDate(0, 0, i)
+		body, err := json.Marshal(struct {
+			audit.Event
+			Chain string `json:"chain"`
+			Seq   int    `json:"seq"`
+			Prev  string `json:"prev"`
+		}{e, head.Chain, i + 1, head.Hash})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(body)
+		head.Hash, head.Time = hex.EncodeToString(sum[:]), e.Timestamp
+		line := audit.Line{Time: e.Timestamp, Text: strings.TrimSuffix(string(body), "}") + `,"hash":"` + head.Hash + `"}`}
+		if !line.Time.Before(log.From) {
+			log.Lines = append(log.Lines, line)
+		} else if slices.Contains(Beginnings(), e.Action) {
+			log.Earlier = append(log.Earlier, line)
+		}
+	}
+	log.Head, log.After = head, head
+	return log
+}
+
+func logged(actor, action, resource string, details ...string) audit.Event {
+	e := audit.Event{Actor: actor, Action: action, Resource: resource, Namespace: "cho-system", Application: shop, Result: "success", Details: map[string]string{}}
+	for i := 0; i+1 < len(details); i += 2 {
+		e.Details[details[i]] = details[i+1]
+	}
+	if e.Domain = e.Details["domain"]; strings.HasPrefix(resource, "ChoCluster/") {
+		e.Application, e.Namespace = "", ""
+	}
+	return e
+}
+
+func membership(action, who, state string) audit.Event {
+	return logged(ada, action, "ChoDomainMembership/"+strings.Split(who, "@")[0], "application", shop, "domain", web, "identity", who, "role", "developer", "state", state)
+}
+
+// aLife is an application from its beginning to its end, 14 days.
+func aLife() []audit.Event {
+	const request, name = "ChoPromotionRequest/first", "domain"
+	image := "ChoCompute/api shop/api:1@sha256:" + strings.Repeat("ab", 32)
+	return []audit.Event{
+		logged(ada, actionApplicationCreated, appShop),
+		membership("MembershipGranted", dana, membershipActive),
+		membership("MembershipGranted", olga, membershipActive),
+		logged(dana, requested, request, name, web, "resources", image),
+		logged(olga, approved, request, name, web, "role", "org-admin", "resources", image),
+		logged("chorister", "PromotionExecuting", request, name, web, "resources", image),
+		logged("chorister", "PromotionCompleted", request, name, web, "resources", image),
+		logged("unknown", "ForeignRoleBindingFound", appShop, "binding", "RoleBinding shop-web/helper", name, web),
+		logged("chorister", "VulnerabilityFound", appShop, "critical", "2", name, web),
+		logged("unknown", "AdmissionRulesMissing", "ChoCluster/main", "problems", "ValidatingAdmissionPolicyBinding chorister-rights is missing"),
+		membership("MembershipRemoved", dana, ""),
+		membership("MembershipRemoved", olga, ""),
+		logged(ada, deleted, request, name, web, "reason", "application deleted"),
+		logged(ada, actionApplicationDeleted, appShop),
+	}
+}
+
+func founded(more ...[]audit.Event) []audit.Event {
+	return append([]audit.Event{logged(ada, "ClusterCreated", "ChoCluster/main")}, slices.Concat(more...)...)
+}
+
+func collectDeleted(t *testing.T, log *audit.Excerpt, application string, event uint64) (*Bundle, error) {
+	t.Helper()
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "cluster-1"}}).Build()
+	return CollectDeleted(context.Background(), c, Request{Collector: "ada", Tool: "v1", Now: log.Read,
+		AuditLog: func(context.Context) (*audit.Excerpt, error) { return log, nil }}, application, event)
+}
+
+func mustCollectDeleted(t *testing.T, log *audit.Excerpt, event uint64) *Bundle {
+	t.Helper()
+	b, err := collectDeleted(t, log, shop, event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func expectText(t *testing.T, text string, want []string, never []string) {
+	t.Helper()
+	for _, want := range want {
+		if !strings.Contains(text, want) {
+			t.Errorf("%q isn't there", want)
+		}
+	}
+	for _, never := range never {
+		if strings.Contains(text, never) {
+			t.Errorf("%q is there", never)
+		}
+	}
+	if t.Failed() {
+		t.Log(text)
+	}
+}
+
+// The log alone has who did what, and the bundle says what nobody can look at any more.
+func TestDeletedApplication(t *testing.T) {
+	b := mustCollectDeleted(t, chainOf(t, 120, founded(aLife(), []audit.Event{
+		logged("unknown", "WebhooksMissing", "ChoCluster/main"), // when it was gone already
+	})...), 0)
+	r := Verify(b.Files, Trust{Digest: b.Digest()})
+	if len(r.Problems) > 0 {
+		t.Fatalf("got %q", r.Problems)
+	}
+	expectText(t, strings.Join(r.Shown, "\n"), []string{"the bundle of a deleted application: shop was deleted at 2025-03-15 12:00:00 by ada@example.com (event 15)"}, nil)
+	expectText(t, strings.Join(r.NotShown, "\n"), []string{"application.json, access.json, policies.json, promotions.json, memberships.json, scans.json, compliance.json"}, nil)
+
+	head, rest, _ := strings.Cut(string(b.Files[SummaryFile]), "## 1.")
+	expectText(t, head, []string{"shop, which was deleted\n", "**The application was deleted at 2025-03-15 12:00:00 by ada@example.com (event 15).",
+		"- The application was made at 2025-03-02 12:00:00 by ada@example.com (event 2).", "3 things were wrong in the period", "can't be shown any more"}, []string{"Everything else: as it was", "newer application"})
+	expectText(t, rest, []string{
+		"From 2025-03-09 12:00:00 to 2025-03-15 12:00:00: **Rights that no membership gives**",
+		"were not all in force**: chorister-rights. It was still so when the application was deleted",
+		"The application is gone, so nobody can look any more whether somebody did",
+		"**Critical vulnerabilities**: domain web, a scan found 2",
+		"| 2025-03-05 12:00:00 | web | dana@example.com (event 5) | approved by olga@example.com (org-admin) at 2025-03-06 12:00:00 (event 6) | Completed | ChoCompute/api shop/api:1@sha256:abababababab |",
+		"| dana@example.com | web | developer | 2025-03-03 12:00:00 | ada@example.com (event 3) | 2025-03-12 12:00:00 | Removed, ada@example.com (event 12) |",
+	}, []string{"Nothing was found wrong", "Wrong now", "What happened before", "Pass", "webhooks that check", "| Webhooks missing"})
+	if n := strings.Count(rest, "Nothing can be shown here any more"); n != 3 {
+		t.Errorf("parts 2, 5 and 6 have to say that the application is gone, got %d", n)
+	}
+}
+
+// A quiet log is no proof that all was well, and a short period is said to be one.
+func TestDeletedApplicationWithoutFindings(t *testing.T) {
+	quiet := func(days int) *Bundle {
+		return mustCollectDeleted(t, chainOf(t, days, founded([]audit.Event{
+			logged(ada, actionApplicationCreated, appShop), logged(ada, "ApplicationChanged", appShop), logged(ada, actionApplicationDeleted, appShop)})...), 0)
+	}
+	expectText(t, string(quiet(120).Files[SummaryFile]), []string{"The audit log has nothing that was wrong in the period. Who could reach what, the results of the scans and the checks can't be shown"},
+		[]string{"Nothing was found wrong", "**What happened before"})
+	expectText(t, string(quiet(98).Files[SummaryFile]), []string{"**What happened before 2025-03-03 13:00:00**: the application was made at 2025-03-02 12:00:00", "--since 100d has all of it"}, nil)
+}
+
+// Whoever switches the rules off and then deletes the application is quicker than chorister.
+func TestRulesOffNoticedAfterTheDeletion(t *testing.T) {
+	missing := func(details ...string) *Bundle {
+		return mustCollectDeleted(t, chainOf(t, 120, founded([]audit.Event{logged(ada, actionApplicationCreated, appShop), logged(ada, actionApplicationDeleted, appShop),
+			logged("unknown", "AdmissionRulesMissing", "ChoCluster/main", append(details, "problems", "ValidatingAdmissionPolicyBinding chorister-rights is missing")...),
+			logged("unknown", "AdmissionRulesRestored", "ChoCluster/main")})...), 0)
+	}
+	const off = "were not all in force"
+	expectText(t, string(missing("from", "2025-03-03T11:00:00Z").Files[SummaryFile]), []string{"From 2025-03-03 11:00:00 to 12:00:00: **The rules that", off}, nil)
+	expectText(t, string(missing("notBefore", "2025-03-03T11:00:00Z").Files[SummaryFile]), []string{off, "Nobody knows since when"}, nil)
+	expectText(t, string(missing("from", "2025-03-03T13:00:00Z").Files[SummaryFile]), nil, []string{off})
+}
+
+// What the log alone can say about changes that nobody approved, and about access without an end.
+func TestDeletedApplicationWithThingsWrong(t *testing.T) {
+	all := slices.DeleteFunc(aLife(), func(e audit.Event) bool {
+		return e.Action == approved || e.Action == "MembershipRemoved" && strings.HasSuffix(e.Resource, "dana")
+	})
+	b := mustCollectDeleted(t, chainOf(t, 120, founded(all)...), 0)
+	expectText(t, string(b.Files[SummaryFile]), []string{"**Production was changed, and the audit log has no approval**: request first for domain web",
+		"**no approval before it was carried out**", "**When access ended**: dana@example.com as developer in domain web, and no event says that it ended", "**no event says**"}, nil)
+}
+
+// "Isn't there" is not "was deleted": only the log can say that.
+func TestOnlyTheLogShowsADeletion(t *testing.T) {
+	life := aLife()
+	other := logged(ada, actionApplicationDeleted, appShop)
+	other.Namespace = "mine"
+	for name, c := range map[string]struct {
+		log         *audit.Excerpt
+		application string
+		want        string
+	}{
+		"a name with a typo": {chainOf(t, 120, founded(life)...), "shpo", "no application shpo now, and the audit log, which goes back to 2025-03-01 12:00:00, has no deletion of one"},
+		"a typo, and the oldest events are gone": {func() *audit.Excerpt {
+			log := chainOf(t, 120, founded(life)...)
+			log.Lines = log.Lines[5:]
+			return log
+		}(), "shpo", "goes back to 2025-03-06 12:00:00"},
+		"gone without an event":              {chainOf(t, 120, founded(life[:4])...), shop, "has no deletion of it either. The last event about it is event 2"},
+		"one with its name elsewhere":        {chainOf(t, 120, founded(life[:4], []audit.Event{other})...), shop, "has no deletion of it either"},
+		"deleted before the period":          {chainOf(t, 50, founded(life)...), shop, "was deleted at 2025-03-15 12:00:00 by ada@example.com (event 15). That is before the period, so this log doesn't show it safely. Use --since 100d"},
+		"a log with a gap after it":          {gapAfter(chainOf(t, 120, founded(life, life)...)), shop, "the audit log is not intact"},
+		"deleted while the log was read":     {readTooEarly(chainOf(t, 120, founded(life)...)), shop, "event 15 is not checked yet. Collect again"},
+		"made again, and gone without event": {chainOf(t, 120, founded(life, life[:1])...), shop, "has no deletion of it either. The last event about it is event 16"},
+	} {
+		if _, err := collectDeleted(t, c.log, c.application, 0); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: want %q, got %v", name, c.want, err)
+		}
+	}
+	if _, err := collectDeleted(t, chainOf(t, 120, founded(life)...), shop, 14); err == nil || !strings.Contains(err.Error(), "event 14 of the audit log doesn't say") {
+		t.Errorf("another event: got %v", err)
+	}
+}
+
+func gapAfter(log *audit.Excerpt) *audit.Excerpt {
+	log.Lines = slices.Delete(log.Lines, 20, 21)
+	return log
+}
+
+func readTooEarly(log *audit.Excerpt) *audit.Excerpt {
+	before := *log.Head
+	before.Seq--
+	var c struct{ Hash string }
+	if err := json.Unmarshal([]byte(log.Lines[before.Seq-1].Text), &c); err != nil {
+		panic(err)
+	}
+	before.Hash = c.Hash
+	log.Head = &before
+	return log
+}
+
+// Without the log there is nothing to say, and the reason can hold a password.
+func TestDeletedApplicationWithoutLog(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}}).Build()
+	_, err := CollectDeleted(context.Background(), c, Request{AuditLog: func(context.Context) (*audit.Excerpt, error) {
+		return nil, errors.New("Get http://me:" + secret + "@loki: refused")
+	}}, shop, 0)
+	if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "refused") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// Two applications can have had the same name, and nobody may take one for the other.
+func TestSameNameTwice(t *testing.T) {
+	first, second := aLife(), aLife()[:4]
+	const before = "Another application with this name was deleted at 2025-03-15 12:00:00 by ada@example.com (event 15)."
+
+	t.Run("the live one", func(t *testing.T) {
+		for _, days := range []int{120, 80} { // with the deletion in the period, and before it
+			log := chainOf(t, days, founded(first, second)...)
+			log.Earlier = stillOpen(log, shop, nil)
+			s := newSummary(&Manifest{Application: shop, CollectedAt: log.Read, Period: Period{log.From, log.Read}}, &content{log: log, declared: &declared{}})
+			s.head()
+			s.logSection()
+			expectText(t, s.String(), []string{before, "--deletion"}, []string{"which was deleted"})
+		}
+	})
+	t.Run("the live one on its way out", func(t *testing.T) {
+		app := choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &metav1.Time{Time: firstDay}}}
+		s := newSummary(&Manifest{Application: shop}, &content{log: chainOf(t, 120, founded(first)...), declared: &declared{Application: app}})
+		s.head()
+		expectText(t, s.String(), nil, []string{"Another application"})
+	})
+	t.Run("the old one", func(t *testing.T) {
+		b := mustCollectDeleted(t, chainOf(t, 120, founded(first, second)...), 15)
+		expectText(t, string(b.Files[SummaryFile]), []string{"There is a newer application with this name, made at 2025-03-16 12:00:00 by ada@example.com (event 16). This bundle says nothing about it.",
+			"3 things were wrong in the period"}, []string{before, "event 17)"})
+		// Whoever asked about the live one must not get this and think that it passed.
+		expectRefused(t, b.Files, Trust{}, "there is a newer application shop, made at 2025-03-16 12:00:00 (event 16)")
+		if r := Verify(b.Files, Trust{AllowPartial: true}); len(r.Problems) > 0 || !strings.Contains(strings.Join(r.NotShown, "\n"), "there is a newer application") {
+			t.Errorf("got %q, not shown %q", r.Problems, r.NotShown)
+		}
+	})
+	t.Run("both deleted", func(t *testing.T) {
+		b := mustCollectDeleted(t, chainOf(t, 120, founded(first, aLife()[:3], aLife()[13:])...), 0)
+		if r := Verify(b.Files, Trust{}); len(r.Problems) > 0 {
+			t.Errorf("got %q", r.Problems)
+		}
+		// The new one has nothing to do with the rights and the changes of the old one.
+		expectText(t, string(b.Files[SummaryFile]), []string{before + " This bundle is not about that one"},
+			[]string{"Rights that no membership gives", "ChoPromotionRequest", "newer application"})
+	})
+}
+
+// Whoever may make applications in a namespace of their own can't end what is wrong here.
+func TestDeletionElsewhereEndsNothing(t *testing.T) {
+	elsewhere := logged("eve", actionApplicationDeleted, appShop)
+	elsewhere.Namespace = "eve"
+	log := chainOf(t, 120, founded([]audit.Event{logged("unknown", "ForeignRoleBindingFound", appShop, "binding", "RoleBinding shop-web/eve"), elsewhere})...)
+	s := newSummary(&Manifest{Application: shop}, &content{log: log})
+	if len(s.f.holds) != 1 || len(s.f.ended) != 0 {
+		t.Errorf("got %+v and %+v", s.f.holds, s.f.ended)
+	}
+}

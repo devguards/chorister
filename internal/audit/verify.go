@@ -46,7 +46,7 @@ type Excerpt struct {
 	After *Head  `json:"after"`
 	Lines []Line `json:"lines"`
 	// Earlier are events from before the period that say what was wrong and who had access when
-	// it began. They are picked out, so nothing shows whether others are missing between them.
+	// it began, and whether an application with the same name was deleted. They are picked out, so nothing shows whether others are missing between them.
 	Earlier []Line `json:"earlier,omitempty"`
 }
 

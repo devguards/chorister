@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/chorister-dev/chorister/internal/audit"
 )
 
 // Trust is what an auditor got in another way than the bundle, and what they accept.
@@ -85,9 +87,12 @@ func Verify(files map[string][]byte, trust Trust) *Result {
 		return r
 	}
 	r.checkContent(files, m, c)
-	r.checkLog(m, c, trust.AcceptExpired)
+	r.checkLog(m, c, trust.AcceptExpired, trust.AllowPartial)
 
 	for _, missing := range m.Missing {
+		if m.Deleted != nil {
+			break // see checkFiles
+		}
 		text := fmt.Sprintf("%s could not be collected: %s", missing.File, missing.Reason)
 		if trust.AllowPartial {
 			r.NotShown = append(r.NotShown, text)
@@ -160,6 +165,10 @@ func (r *Result) checkFiles(files map[string][]byte, m *Manifest) {
 			r.problem("the manifest has to list %s either as a file or as missing", s.name)
 		}
 	}
+	if m.Deleted != nil && !slices.Equal(m.Missing, goneFiles()) {
+		r.problem("%s says that the application was deleted. Then everything but %s has to be missing for that reason, and nothing else, but it lists other files as missing",
+			ManifestFile, auditLogFile)
+	}
 	for _, name := range sortedNames(listed) {
 		if !known[name] {
 			r.problem("the manifest lists %s, which chorister doesn't write", name)
@@ -207,7 +216,7 @@ func (r *Result) checkContent(files map[string][]byte, m *Manifest, c *content) 
 }
 
 // checkLog checks the chain of the audit log again.
-func (r *Result) checkLog(m *Manifest, c *content, acceptExpired bool) {
+func (r *Result) checkLog(m *Manifest, c *content, acceptExpired, allowPartial bool) {
 	if c.log == nil {
 		return
 	}
@@ -227,6 +236,9 @@ func (r *Result) checkLog(m *Manifest, c *content, acceptExpired bool) {
 	if len(chain.Problems) == 0 && chain.Verified > 0 {
 		r.Shown = append(r.Shown, fmt.Sprintf("The audit log has no gap and no changed event from the first of its %s to event %d at %s, the last one the cluster knew of.",
 			number(chain.Verified, "event", "events"), chain.HeadSeq, at(c.log.Head.Time)))
+	}
+	if m.Deleted != nil {
+		r.checkDeletion(m, c.log, allowPartial)
 	}
 	s := newSummary(m, c)
 	for _, remark := range s.d.wrong {
@@ -248,6 +260,39 @@ func (r *Result) checkLog(m *Manifest, c *content, acceptExpired bool) {
 	}
 	if chain.Verified == 0 && len(chain.Problems) == 0 {
 		r.NotShown = append(r.NotShown, "What happened in the period: the audit log has no event that could be checked.")
+	}
+}
+
+// checkDeletion looks for the deletion in the log. Without it, everybody could leave out all
+// files that show something bad, and say that the application is gone.
+func (r *Result) checkDeletion(m *Manifest, log *audit.Excerpt, allowPartial bool) {
+	all, found, err := findDeletion(log, m.Application, m.Deleted.Event)
+	if err != nil {
+		r.problem("%s says that the application was deleted, but: %v", ManifestFile, err)
+		return
+	}
+	if said := all[found].deletion(); said.Event != m.Deleted.Event || said.By != m.Deleted.By || !said.At.Equal(m.Deleted.At) {
+		r.problem("%s says that the application was deleted %s, but the audit log says %s", ManifestFile, m.Deleted, said)
+		return
+	}
+	r.Shown = append(r.Shown, fmt.Sprintf("This is the bundle of a deleted application: %s was deleted %s, and the audit log has no gap from there on.", m.Application, m.Deleted))
+	gone := make([]string, 0, len(sources))
+	for _, missing := range m.Missing {
+		gone = append(gone, missing.File)
+	}
+	r.NotShown = append(r.NotShown, "Who could reach what, the checks, and what else only the cluster could show while the application was there. These files are missing for that reason: "+
+		strings.Join(gone, ", ")+".")
+	if found+1 < len(all) {
+		next := all[found+1].created
+		text := fmt.Sprintf("there is a newer application %s, made at %s (event %d), and this bundle says nothing about it", m.Application, at(next.Timestamp), next.Seq)
+		if allowPartial {
+			r.NotShown = append(r.NotShown, "Anything about the application that has the name now: "+text+".")
+		} else {
+			r.problem("this bundle is about an application that was deleted, but %s", text)
+		}
+	}
+	if found > 0 {
+		r.NotShown = append(r.NotShown, "Anything about older applications with the same name. The summary names those that were deleted.")
 	}
 }
 

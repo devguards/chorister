@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/evidence"
@@ -60,6 +61,11 @@ The bundle holds personal data: who asked, who approved, who has access. The aud
 whole cluster, also with the events of other applications, because its chain can't be checked otherwise. Secrets
 are never read, and *** stands in the place of other values that may be secret, such as environment variables.
 
+For an application that was deleted, the bundle is made from the audit log alone: who deleted it, what happened, who
+approved changes and who had access. Nothing else can be shown any more, and the bundle says so. The period has to
+begin before the deletion. If there is a new application with the same name, --deletion with the number of the
+event ApplicationDeleted collects the old one. The summary of the new one has that number.
+
 --sign-key signs the manifest with an Ed25519 key, so that an auditor who has the public key can tell who made
 it.
 
@@ -87,8 +93,10 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 				return err
 			}
 			q := query.NewQuerier(c)
+			deletion, _ := cmd.Flags().GetUint64("deletion")
 			app, err := q.GetApplication(cmd.Context(), name)
-			if err != nil {
+			deleted := deletion > 0 || apierrors.IsNotFound(err)
+			if err != nil && !apierrors.IsNotFound(err) {
 				return err
 			}
 			collector, err := currentUsername(cmd)
@@ -105,7 +113,7 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 			if err != nil {
 				return err
 			}
-			bundle, err := evidence.Collect(cmd.Context(), c, evidence.Request{
+			request := evidence.Request{
 				App: app, Collector: collector, Tool: version, Now: now, Since: since, AgentLogs: agentLogs(clientset),
 				AuditLog: func(ctx context.Context) (*audit.Excerpt, error) {
 					lokiURL, err := auditLokiURL(ctx, q)
@@ -114,7 +122,13 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 					}
 					return q.ReadAuditLog(ctx, lokiURL, since, evidence.Beginnings()...)
 				},
-			})
+			}
+			var bundle *evidence.Bundle
+			if deleted {
+				bundle, err = evidence.CollectDeleted(cmd.Context(), c, request, name, deletion)
+			} else {
+				bundle, err = evidence.Collect(cmd.Context(), c, request)
+			}
 			if err != nil {
 				return err
 			}
@@ -128,6 +142,11 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 			_, _ = fmt.Fprintf(out, "Wrote %s\nDigest: %s\n", output, bundle.Digest())
 			_, _ = fmt.Fprintln(out, "It holds personal data. "+
 				"Give the digest to the auditor in another way than the bundle, so that they can compare.")
+			if deleted {
+				_, _ = fmt.Fprintf(out, "The application was deleted %s. The bundle has only what the audit log says about it.\n",
+					safeText(bundle.Manifest.Deleted.String()))
+				return nil // What is missing can't be collected any more.
+			}
 			if missing := bundle.Manifest.Missing; len(missing) > 0 {
 				for _, m := range missing {
 					cmd.PrintErrf("%s is missing: %s\n", m.File, safeText(m.Reason))
@@ -142,6 +161,8 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 	}
 	cmd.Flags().String("app", "", "Application name (required)")
 	cmd.Flags().String("since", "90d", "How far back the audit log goes (e.g. 90d, 1y)")
+	cmd.Flags().Uint64("deletion", 0,
+		"Number of the event ApplicationDeleted of an application with this name, to collect what the audit log has about it")
 	cmd.Flags().StringP("output", "o", "", "New file (.tar.gz) or directory (default evidence-APP-TIME.tar.gz)")
 	cmd.Flags().String("sign-key", "", "File with an Ed25519 private key (PEM) to sign the bundle with")
 	cmd.Flags().Bool("allow-partial", false, "Don't fail if something could not be collected")
@@ -171,6 +192,8 @@ the one the bundle came, and give it here. Without either the result is "Unverif
 shown and what was not.
 
 It also fails if the bundle says that something could not be collected, unless --allow-partial accepts that.
+A bundle about an application that was deleted has only the audit log. It passes if that log shows the deletion. If
+the log also has a newer application with the same name, it fails without --allow-partial.
 With --accept-expired it accepts that the oldest events are missing because of Loki's retention.`,
 		Example: `  chorister admin evidence verify myproduct.tar.gz --digest sha256:5c4c...
   chorister admin evidence verify myproduct.tar.gz --public-key collector.pub`,

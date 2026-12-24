@@ -41,6 +41,7 @@ import (
 
 // Request says what to collect.
 type Request struct {
+	// App is nil for CollectDeleted.
 	App *choristerv1alpha1.ChoApplication
 	// Collector is who asks, as the cluster knows them.
 	Collector string
@@ -55,27 +56,11 @@ type Request struct {
 // Collect reads the cluster. A source that fails is named in the manifest, and the rest
 // is collected all the same.
 func Collect(ctx context.Context, c client.Client, r Request) (*Bundle, error) {
-	system := &corev1.Namespace{}
-	if err := c.Get(ctx, client.ObjectKey{Name: "kube-system"}, system); err != nil {
-		return nil, fmt.Errorf("find out which cluster this is: %w", err)
+	b, err := newBundle(ctx, c, r, r.App.Name)
+	if err != nil {
+		return nil, err
 	}
-	now := r.Now.UTC()
-	b := &Bundle{Files: map[string][]byte{}, Manifest: &Manifest{
-		Format: format, Application: r.App.Name, CollectedAt: now, CollectedBy: r.Collector,
-		Cluster: string(system.UID), Tool: r.Tool, Period: Period{From: now.Add(-r.Since), To: now},
-		Missing: []Missing{}, Files: []File{},
-	}}
-	add := func(name string, v any, err error) {
-		var data []byte
-		if err == nil {
-			data, err = encodeShown(v)
-		}
-		if err != nil {
-			b.Manifest.Missing = append(b.Manifest.Missing, Missing{name, redact.Text(err.Error())})
-			return
-		}
-		b.Files[name] = data
-	}
+	add := b.add
 
 	application, err := collectDeclared(ctx, c, r.App)
 	add(applicationFile, application, err)
@@ -121,13 +106,44 @@ func Collect(ctx context.Context, c client.Client, r Request) (*Bundle, error) {
 
 	// Last, so that it has what happened while the rest was read.
 	log, err := r.AuditLog(ctx)
-	if err == nil {
-		b.Manifest.Period = Period{From: log.From, To: log.Read}
-		log.Earlier = stillOpen(log, r.App.Name, members)
+	if err != nil {
+		add(auditLogFile, nil, err)
+		return b, b.close()
 	}
-	add(auditLogFile, log, err)
+	return b, b.addLog(log, members)
+}
 
-	return b, b.close()
+func newBundle(ctx context.Context, c client.Client, r Request, application string) (*Bundle, error) {
+	system := &corev1.Namespace{}
+	if err := c.Get(ctx, client.ObjectKey{Name: "kube-system"}, system); err != nil {
+		return nil, fmt.Errorf("find out which cluster this is: %w", err)
+	}
+	now := r.Now.UTC()
+	return &Bundle{Files: map[string][]byte{}, Manifest: &Manifest{
+		Format: format, Application: application, CollectedAt: now, CollectedBy: r.Collector,
+		Cluster: string(system.UID), Tool: r.Tool, Period: Period{From: now.Add(-r.Since), To: now},
+		Missing: []Missing{}, Files: []File{},
+	}}, nil
+}
+
+func (b *Bundle) add(name string, v any, err error) {
+	var data []byte
+	if err == nil {
+		data, err = encodeShown(v)
+	}
+	if err != nil {
+		b.Manifest.Missing = append(b.Manifest.Missing, Missing{name, redact.Text(err.Error())})
+		return
+	}
+	b.Files[name] = data
+}
+
+// addLog adds the audit log, with what is needed from before its period, and closes the bundle.
+func (b *Bundle) addLog(log *audit.Excerpt, memberships []choristerv1alpha1.ChoDomainMembership) error {
+	b.Manifest.Period = Period{From: log.From, To: log.Read}
+	log.Earlier = stillOpen(log, b.Manifest.Application, memberships)
+	b.add(auditLogFile, log, nil)
+	return b.close()
 }
 
 // encodeShown writes v without what may be a secret. The audit log stays as it is stored,

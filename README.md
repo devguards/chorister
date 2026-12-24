@@ -450,6 +450,15 @@ writes one bundle for somebody who has no access to the cluster. `SUMMARY.md` sa
 - Every request and approval in it is compared with the audit log: person, role, time, checksum and images. One that the log doesn't know, or a request that is gone without an event, is under "What is wrong". What is older than the log is under "not checked". `verify` compares them again and fails on a difference.
 - The command prints the digest of the manifest, which stands for the whole bundle. Give it to the auditor in another way than the bundle.
 
+### An application that was deleted
+
+The same command makes a bundle about an application that is gone, from the audit log alone. The summary says at the top who deleted it and when. It has what happened, what was wrong as far as chorister recorded it, who asked for and approved changes to production, and who had access from when to when. Who could reach what, the scans and the checks can't be shown any more, and the summary says that in each of these parts instead of calling them fine.
+
+- Only the event `ApplicationDeleted` in a log without a gap shows a deletion. A name that nobody had, or an application that went without an event, is an error and gives no bundle.
+- `--since` has to reach back to before the deletion. The error says how many days that takes. The summary says so if the application is older than the period.
+- `verify` looks for the deletion in the log of the bundle: the application, the person, the time and the number of the event. Exactly the files that need the live application may be missing.
+- If a new application has the name, you get the bundle of the new one, and its summary names the old one with the number of the event. `--deletion NUMBER` collects the old one. `verify` fails on that bundle without `--allow-partial`, so that nobody takes it for evidence about the application that is there now.
+
 You need the rights that `admin access` needs, and must be able to read chorister's own resources and ConfigMap `chorister-audit-head` in `cho-system`.
 
 ### Checking a bundle

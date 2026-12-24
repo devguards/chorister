@@ -188,8 +188,12 @@ func some[T any](items []T, most int) string {
 
 func (s *summary) find() *findings {
 	f := &findings{}
-	for _, missing := range s.m.Missing {
-		f.doubt(missing.File+" is missing", missing.Reason)
+	if s.m.Deleted != nil {
+		s.findDeleted(f)
+	} else {
+		for _, missing := range s.m.Missing {
+			f.doubt(missing.File+" is missing", missing.Reason)
+		}
 	}
 	if s.c.log != nil {
 		for _, p := range s.c.log.Verify().Problems {
@@ -213,6 +217,9 @@ func (s *summary) find() *findings {
 		for _, r := range s.unrecorded() {
 			f.doubt(r.title, r.detail, "part 7")
 		}
+	}
+	if s.m.Deleted != nil {
+		s.endWithApplication(f)
 	}
 	f.ended = slices.DeleteFunc(f.ended, func(f finding) bool { return f.until.Before(s.m.Period.From) })
 	bad := func(a, b finding) int {
@@ -441,10 +448,18 @@ func (s *summary) findingsSection() {
 		s.line("%s\n", title)
 		s.list(lines)
 	}
-	if len(f.holds)+len(f.ended) == 0 {
-		s.line("Nothing was found wrong.\n")
+	now := "Wrong now, the worst first:"
+	if s.m.Deleted != nil {
+		now = "Not over, as far as the audit log says, the worst first:"
 	}
-	part("Wrong now, the worst first:", f.holds)
+	if len(f.holds)+len(f.ended) == 0 {
+		if s.m.Deleted != nil {
+			s.line("The audit log has nothing that was wrong in the period. Nobody could look at anything else.\n")
+		} else {
+			s.line("Nothing was found wrong.\n")
+		}
+	}
+	part(now, f.holds)
 	part("Wrong for a while in the period, and over, the worst first:", f.ended)
 	part("Not checked, so it may be right or wrong:", f.unknown)
 	if len(f.stricter) > 0 {
@@ -515,8 +530,6 @@ func (s *summary) notThere(e *episode) {
 const (
 	actionDiffers   = "AccessDifferenceFound"
 	actionNoDiffers = "AccessDifferenceGone"
-
-	actionApplicationDeleted = "ApplicationDeleted"
 
 	// ofPolicy is the detail that names a policy.
 	ofPolicy = "policy"
@@ -613,7 +626,7 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 		}
 		key := e.Resource + "\x00" + name
 		now := open[key]
-		if e.Action == actionApplicationDeleted {
+		if e.Action == actionApplicationDeleted && about(e, e.Application) {
 			// Another application with its name begins anew.
 			for key, now := range open {
 				if now.first.Application != "" {
@@ -659,7 +672,7 @@ func (e *episode) addProblems(problems string) {
 // is over, and those that say that, and the events about access. The ones from before the
 // period are needed to know what was wrong when it began, and who had access.
 func Beginnings() []string {
-	actions := append([]string{actionDiffers, actionNoDiffers, actionApplicationDeleted}, membershipEvents...)
+	actions := append([]string{actionDiffers, actionNoDiffers, "ClusterCreated", actionApplicationCreated, actionApplicationDeleted}, membershipEvents...)
 	for _, kind := range remarkable {
 		actions = append(actions, kind.found, kind.gone)
 	}
@@ -668,7 +681,8 @@ func Beginnings() []string {
 
 // stillOpen returns the lines in log.Earlier that say what was wrong in an application when
 // the period began: of each thing the first and the last. Of each membership that is there,
-// or that the period has events about, it returns the last.
+// or that the period has events about, it returns the last. Of applications that were deleted it
+// has when they were made and deleted, and when the one after them was made.
 func stillOpen(log *audit.Excerpt, application string, memberships []choristerv1alpha1.ChoDomainMembership) (lines []audit.Line) {
 	events := ofApplication(log.EarlierRecords(), application)
 	all := episodes(events, actionDiffers, actionNoDiffers, "cause")
@@ -676,6 +690,14 @@ func stillOpen(log *audit.Excerpt, application string, memberships []choristerv1
 		all = append(all, episodes(events, kind.found, kind.gone, kind.detail)...)
 	}
 	needed := map[uint64]bool{}
+	for i, l := range allLives(log, application) {
+		if l.created != nil && (i > 0 || l.deleted != nil) {
+			needed[l.created.Seq] = true
+		}
+		if l.deleted != nil {
+			needed[l.deleted.Seq] = true
+		}
+	}
 	for _, e := range all {
 		if e.end == nil {
 			needed[e.first.Seq], needed[e.last.Seq] = true, true
@@ -1048,6 +1070,7 @@ const ownNamespaceRule = "chorister-own-namespace"
 // gap is a time in which chorister's own protection was off, or may have been.
 type gap struct {
 	application string
+	gone        bool // the application, so that nobody can look at it any more
 	webhooks    bool
 	// rules are the names of those that were off, none for all of them and the webhooks.
 	rules []string
@@ -1059,7 +1082,7 @@ func (s *summary) gap(webhooks bool, rules []string) *gap {
 	}) {
 		rules = nil // One that nobody can place may have protected anything.
 	}
-	return &gap{application: s.m.Application, webhooks: webhooks, rules: rules}
+	return &gap{application: s.m.Application, gone: s.m.Deleted != nil, webhooks: webhooks, rules: rules}
 }
 
 // and is what both gaps together left open. g may be nil.
@@ -1067,7 +1090,7 @@ func (g *gap) and(other *gap) *gap {
 	if g == nil {
 		return other
 	}
-	both := &gap{application: g.application, webhooks: g.webhooks}
+	both := &gap{application: g.application, gone: g.gone, webhooks: g.webhooks}
 	if len(g.rules) > 0 && len(other.rules) > 0 {
 		both.rules = slices.Concat(g.rules, other.rules)
 	}
@@ -1089,6 +1112,9 @@ func (g *gap) advice(over bool) string {
 	text := "An administrator could change things in that time without a record"
 	if !over {
 		text = "Until they are all back, an administrator can change things without a record"
+	}
+	if g.gone {
+		return text + ". The application is gone, so nobody can look any more whether somebody did"
 	}
 	own := fmt.Sprintf("the application %s, its memberships, sandboxes, ChoNetworks and promotion requests, with their status", g.application)
 	const compare = ". Also compare production with the promotions in the audit log: the status of the application says what has to be there, so whoever changed that could hide that something is missing"
@@ -1140,7 +1166,7 @@ func (s *summary) findRulesOff(f *findings, e *episode, webhooks bool) {
 		}
 	}
 	title := rules + " are not all in force"
-	if e.ended() {
+	if e.ended() || s.m.Deleted != nil {
 		title = rules + " were not all in force"
 	}
 	found := e.finding(rulesOff, title, some(names, len(names)))

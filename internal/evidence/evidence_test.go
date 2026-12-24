@@ -291,6 +291,9 @@ func events(began time.Time, all ...audit.Event) *audit.Excerpt {
 			e.Resource = "ChoApplication/shop"
 			e.Application = shop
 		}
+		if e.Resource == "ChoApplication/shop" && e.Namespace == "" {
+			e.Namespace = "cho-system"
+		}
 		data, err := json.Marshal(struct {
 			audit.Event
 			Seq int `json:"seq"`

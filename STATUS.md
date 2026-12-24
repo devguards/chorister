@@ -373,6 +373,9 @@ means:
   the auditor got in another way, and says what it doesn't prove. Without either it
   fails as `Unverified`. Both compare who
   asked, who approved, role, checksum and images in the requests with the audit log.
+  For an application that was deleted, the bundle is made from the audit log alone: who deleted it, what
+  happened, who approved and who had access. It says what can't be shown any more, and `verify` accepts it only
+  if the log in it has the deletion. Tried with tests, not on a real cluster yet.
 - **No secrets in the log or a bundle** (`internal/redact`): values of environment
   variables, commands, headers, annotations and logins in addresses are replaced by
   `***` before an event is written, and in the files of a bundle. Names stay. In

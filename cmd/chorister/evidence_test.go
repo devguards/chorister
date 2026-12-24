@@ -21,10 +21,12 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
 	"github.com/chorister-dev/chorister/internal/evidence"
 )
@@ -87,6 +90,41 @@ func TestCLI_AdminEvidenceCollect_Partial(t *testing.T) {
 	}
 	if out, err := collectEvidence(c, "--output", file+".2.tar.gz", "--allow-partial"); err != nil {
 		t.Errorf("--allow-partial should accept that: %v\n%s", err, out)
+	}
+}
+
+// An application that is gone has only the log. A name that nobody had is a mistake.
+func TestCLI_AdminEvidence_Deleted(t *testing.T) {
+	loki := lokitest.New(t)
+	t.Setenv("CHORISTER_LOKI_URL", loki.URL)
+	c := evidenceClient(t)
+	logger := audit.NewAutoLogger(c, loki.URL, io.Discard)
+	for _, action := range []string{"ApplicationCreated", "ApplicationDeleted"} {
+		if err := logger.Log(t.Context(), audit.Event{ID: action, Action: action, Actor: "ada@example.com",
+			Resource:  "ChoApplication/old",
+			Namespace: "cho-system", Application: "old", Timestamp: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(t.TempDir(), "bundle.tar.gz")
+	out, err := collectEvidence(c, "--app", "old", "--output", file)
+	if err != nil || !strings.Contains(out, "by ada@example.com (event 2). The bundle has only what the audit log says") {
+		t.Fatalf("got error %v:\n%s", err, out)
+	}
+	if out, err := executeCmdWithClient(nil, "admin", "evidence", "verify", file, "--allow-unknown-origin"); err != nil ||
+		!strings.Contains(out, "the bundle of a deleted application") {
+		t.Errorf("got error %v:\n%s", err, out)
+	}
+	_, err = collectEvidence(c, "--app", "odl", "--output", file+"2")
+	if err == nil || !strings.Contains(err.Error(), "has no deletion of one") {
+		t.Errorf("got error %v", err)
+	}
+	_, err = collectEvidence(c, "--deletion", "2", "--output", file+"2")
+	if err == nil || !strings.Contains(err.Error(), "event 2 of the audit log doesn't say") {
+		t.Errorf("--deletion has to be about the application, got error %v", err)
+	}
+	if _, err := os.Stat(file + "2"); err == nil {
+		t.Error("there should be no bundle")
 	}
 }
 

@@ -85,6 +85,8 @@ type Manifest struct {
 	// Tool is the version of chorister that made the bundle.
 	Tool   string `json:"tool"`
 	Period Period `json:"period"`
+	// Deleted is only there if the application is gone. The bundle is from the audit log alone then.
+	Deleted *Deletion `json:"deleted,omitempty"`
 	// Missing is what could not be collected.
 	Missing []Missing `json:"missing"`
 	Files   []File    `json:"files"`
