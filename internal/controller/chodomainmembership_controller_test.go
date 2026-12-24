@@ -585,7 +585,8 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			defer gone(asks)
 			defer gone(watches)
 			Expect(rights("watches")).To(BeEmpty())
-			Expect(rights("asks")).To(ConsistOf("[get list create] [chopromotionrequests] []"))
+			Expect(rights("asks")).To(ConsistOf("[get list create] [chopromotionrequests] []",
+				"[update] [chopromotionrequests/status] []", "[get] [chodomainmemberships] [rights-asks]"), "to withdraw a request; the webhook allows nothing else")
 			Expect(rights("approves")).To(ConsistOf("[get list create] [chopromotionrequests] []",
 				"[update] [chopromotionrequests/status] []", "[get] [chodomainmemberships] [rights-approves]"))
 
@@ -602,7 +603,6 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			role, err := approval.Approve(ctx, approver, pr, "approves", time.Now())
 			Expect(err).NotTo(HaveOccurred())
 			Expect(role).To(Equal("developer"))
-			Expect(errors.IsForbidden(as("asks").Status().Update(ctx, pr.DeepCopy()))).To(BeTrue(), "a role that doesn't count can't approve")
 			Expect(approver.Status().Update(ctx, pr)).To(Succeed())
 			_, err = promotions.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
@@ -615,7 +615,8 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			app.Spec.Policy.Promotion.AllowedRoles = []string{"org-admin"}
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
 			settle(approves)
-			Expect(rights("approves")).To(ConsistOf("[get list create] [chopromotionrequests] []"))
+			Expect(rights("approves")).To(ConsistOf("[get list create] [chopromotionrequests] []",
+				"[update] [chopromotionrequests/status] []", "[get] [chodomainmemberships] [rights-approves]"))
 
 			gone(approves)
 			Expect(rights("approves")).To(BeEmpty())

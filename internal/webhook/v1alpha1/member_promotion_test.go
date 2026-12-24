@@ -168,6 +168,27 @@ var _ = Describe("A promotion by members", func() {
 			"PromotionApproved by system:chorister-controller", "PromotionExecuting by system:chorister-controller",
 			"PromotionCompleted by system:chorister-controller",
 		}))
+
+		By("letting developers withdraw their own request, and do nothing else to one")
+		request := func(who client.Client, name, requester string) *choristerv1alpha1.ChoPromotionRequest {
+			pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+				Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: "members", Domain: "api", Sandbox: "dev", RequestedBy: requester}}
+			Expect(who.Create(ctx, pr)).To(Succeed())
+			settle(promotions, pr)
+			return pr
+		}
+		up.Store(true)
+		mine, theirs := request(dev, "mine", "dev@x"), request(boss, "theirs", "boss@x")
+		Expect(approval.Reject(ctx, dev, theirs, "dev@x", "test", time.Now())).To(Succeed(), "dev can't read which roles count")
+		Expect(dev.Status().Update(ctx, theirs)).To(MatchError(ContainSubstring("only counts approvals and rejections by org-admin")))
+		forged = mine.DeepCopy()
+		forged.Status.Phase = choristerv1alpha1.PromotionApproved
+		Expect(apierrors.IsForbidden(dev.Status().Update(ctx, forged))).To(BeTrue())
+		Expect(approval.Reject(ctx, dev, mine, "dev@x", "test", time.Now())).To(Succeed())
+		Expect(dev.Status().Update(ctx, mine)).To(Succeed())
+		settle(promotions, mine)
+		events := log.GetEvents()
+		Expect(events[len(events)-1]).To(And(HaveField("Actor", "dev@x"), HaveField("Resource", "ChoPromotionRequest/mine")))
 	})
 })
 

@@ -192,6 +192,19 @@ func Approve(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoProm
 		return "", fmt.Errorf("%q has no active ChoDomainMembership for application %q domain %q, and approval rights come from memberships",
 			identity, pr.Spec.Application, pr.Spec.Domain)
 	}
+	role, err := countedRole(ctx, c, pr, identity, roles)
+	if err != nil {
+		return "", err
+	}
+	pr.Status.Approvals = append(pr.Status.Approvals, choristerv1alpha1.PromotionApproval{
+		Approver: identity, Role: role, ApprovedAt: metav1.NewTime(now),
+	})
+	return role, nil
+}
+
+// countedRole returns the most privileged of roles that counts for pr, as far as the
+// caller may know that.
+func countedRole(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, identity string, roles []string) (string, error) {
 	allowed, err := AllowedRoles(ctx, c, pr)
 	if apierrors.IsForbidden(err) {
 		allowed = roles
@@ -202,13 +215,10 @@ func Approve(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoProm
 	if role == "" {
 		return "", NotCounted(pr, identity, roles, allowed)
 	}
-	pr.Status.Approvals = append(pr.Status.Approvals, choristerv1alpha1.PromotionApproval{
-		Approver: identity, Role: role, ApprovedAt: metav1.NewTime(now),
-	})
 	return role, nil
 }
 
-// AllowedRoles returns the roles whose approvals count for pr, from the
+// AllowedRoles returns the roles whose approvals and rejections count for pr, from the
 // promotion policy of its application.
 func AllowedRoles(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest) ([]string, error) {
 	app := &choristerv1alpha1.ChoApplication{}
@@ -218,32 +228,34 @@ func AllowedRoles(ctx context.Context, c client.Client, pr *choristerv1alpha1.Ch
 	return app.Spec.Policy.Promotion.AllowedRoles, nil
 }
 
-// NotCounted is the error for an approval that would leave pr Pending, because
-// the policy counts none of the approver's roles.
+// NotCounted is the error for a decision on pr by somebody whose roles the policy
+// doesn't count.
 func NotCounted(pr *choristerv1alpha1.ChoPromotionRequest, identity string, roles, allowed []string) error {
-	return fmt.Errorf("an approval by %q (%s) does not count: application %q only counts approvals by %s",
+	return fmt.Errorf("a decision by %q (%s) does not count: application %q only counts approvals and rejections by %s",
 		identity, strings.Join(roles, ", "), pr.Spec.Application, strings.Join(allowed, ", "))
 }
 
 // Reject marks pr as rejected by identity, for the caller to save. It asks for
-// the same membership as an approval, except from requesters, who may withdraw
-// their own request. via says which tool was used.
+// the same membership and role as an approval, except from requesters, who may
+// withdraw their own request. via says which tool was used.
 func Reject(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, identity, via string, now time.Time) error {
 	if err := checkPending(pr); err != nil {
-		return err
-	}
-	roles, err := MembershipRoles(ctx, c, pr.Namespace, pr.Spec.Application, pr.Spec.Domain, identity, now)
-	if err != nil {
 		return err
 	}
 	rejection := &choristerv1alpha1.PromotionRejection{RejectedBy: identity, RejectedAt: metav1.NewTime(now)}
 	message := fmt.Sprintf("Withdrawn by the requester %s via %s", identity, via)
 	if identity != pr.Spec.RequestedBy {
-		rejection.Role = PickRole(roles)
+		roles, err := MembershipRoles(ctx, c, pr.Namespace, pr.Spec.Application, pr.Spec.Domain, identity, now)
+		if err != nil {
+			return err
+		}
+		if len(roles) == 0 {
+			return noMembership(pr, rejection)
+		}
+		if rejection.Role, err = countedRole(ctx, c, pr, identity, roles); err != nil {
+			return err
+		}
 		message = fmt.Sprintf("Rejected by %s via %s", identity, via)
-	}
-	if err := CheckRejection(pr, rejection, roles); err != nil {
-		return err
 	}
 	pr.Status.Phase = choristerv1alpha1.PromotionRejected
 	pr.Status.Rejection = rejection
@@ -257,20 +269,35 @@ func Reject(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromo
 	return nil
 }
 
-// CheckRejection checks that rejection may be recorded on the pending request
-// pr by someone who holds roles.
-func CheckRejection(pr *choristerv1alpha1.ChoPromotionRequest, rejection *choristerv1alpha1.PromotionRejection, roles []string) error {
+// CheckRejection checks, with everything it needs from c, that the pending request pr
+// may be rejected like this.
+func CheckRejection(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, rejection *choristerv1alpha1.PromotionRejection, now time.Time) error {
 	if err := checkPending(pr); err != nil {
 		return err
 	}
 	if rejection.Role == "" && rejection.RejectedBy == pr.Spec.RequestedBy {
 		return nil
 	}
+	roles, err := MembershipRoles(ctx, c, pr.Namespace, pr.Spec.Application, pr.Spec.Domain, rejection.RejectedBy, now)
+	if err != nil {
+		return err
+	}
 	if !HasRole(roles, rejection.Role) {
-		return fmt.Errorf("rejecting needs an active ChoDomainMembership, and %q has none for application %q domain %q (claimed role %q)",
-			rejection.RejectedBy, pr.Spec.Application, pr.Spec.Domain, rejection.Role)
+		return noMembership(pr, rejection)
+	}
+	allowed, err := AllowedRoles(ctx, c, pr)
+	if err != nil {
+		return err
+	}
+	if !HasRole(allowed, rejection.Role) {
+		return NotCounted(pr, rejection.RejectedBy, []string{rejection.Role}, allowed)
 	}
 	return nil
+}
+
+func noMembership(pr *choristerv1alpha1.ChoPromotionRequest, rejection *choristerv1alpha1.PromotionRejection) error {
+	return fmt.Errorf("rejecting needs an active ChoDomainMembership, and %q has none for application %q domain %q (claimed role %q)",
+		rejection.RejectedBy, pr.Spec.Application, pr.Spec.Domain, rejection.Role)
 }
 
 func checkPending(pr *choristerv1alpha1.ChoPromotionRequest) error {

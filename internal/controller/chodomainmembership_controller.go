@@ -289,26 +289,24 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 }
 
 // promotionRole returns the Role for a member's part in promotions, or nil if there
-// is none. Everybody but a viewer may ask for one, and those whose role the
-// application counts may approve or reject. Which request they may decide on, and how,
-// is up to the webhook: a Role can't tell the requests of one application from another's.
+// is none. Everybody but a viewer may ask for one and withdraw it, and those whose role
+// the application counts may approve or reject. All of that is writing the status. Who may
+// write what there, and to which request, is up to the webhook: a Role can't tell one
+// request from another.
 func promotionRole(membership *choristerv1alpha1.ChoDomainMembership, approverRoles []string) *rbacv1.Role {
 	requests := rbacv1.PolicyRule{APIGroups: []string{choristerv1alpha1.GroupVersion.Group},
 		Resources: []string{"chopromotionrequests"}, Verbs: []string{"get", "list"}}
 	asks := membership.Spec.Role != roleViewer
+	if !asks && !slices.Contains(approverRoles, membership.Spec.Role) {
+		return nil
+	}
 	if asks {
 		requests.Verbs = append(requests.Verbs, "create")
 	}
-	rules := []rbacv1.PolicyRule{requests}
-	if slices.Contains(approverRoles, membership.Spec.Role) {
-		rules = append(rules,
-			rbacv1.PolicyRule{APIGroups: requests.APIGroups, Resources: []string{"chopromotionrequests/status"}, Verbs: []string{"update"}},
-			// An approval names the role it is given in, and that is in the membership.
-			rbacv1.PolicyRule{APIGroups: requests.APIGroups, Resources: []string{"chodomainmemberships"},
-				ResourceNames: []string{membership.Name}, Verbs: []string{"get"}})
-	} else if !asks {
-		return nil
-	}
+	rules := []rbacv1.PolicyRule{requests,
+		{APIGroups: requests.APIGroups, Resources: []string{"chopromotionrequests/status"}, Verbs: []string{"update"}},
+		// An approval names the role it is given in, and that is in the membership.
+		{APIGroups: requests.APIGroups, Resources: []string{"chodomainmemberships"}, ResourceNames: []string{membership.Name}, Verbs: []string{"get"}}}
 	return &rbacv1.Role{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      fmt.Sprintf("membership-%s-promotions", membership.Name),

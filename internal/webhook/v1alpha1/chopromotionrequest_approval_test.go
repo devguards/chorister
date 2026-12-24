@@ -241,6 +241,7 @@ func TestRejectionWebhook(t *testing.T) {
 		{"someone else's name", "mallory@chorister.dev", rejected(bob, "domain-admin", nil), false},
 		{"no membership", "mallory@chorister.dev", rejected("mallory@chorister.dev", "", nil), false},
 		{"role not held", bob, rejected(bob, "org-admin", nil), false},
+		{"role that doesn't count", "dev@chorister.dev", rejected("dev@chorister.dev", "developer", nil), false},
 		{"dated back", bob, rejected(bob, "domain-admin", func(pr *choristerv1alpha1.ChoPromotionRequest) {
 			pr.Status.Rejection.RejectedAt = metav1.NewTime(time.Now().Add(-time.Hour))
 		}), false},
@@ -252,7 +253,7 @@ func TestRejectionWebhook(t *testing.T) {
 			pr.Status.TargetCluster = "elsewhere"
 		}), false},
 	}
-	v := approvalValidator(t, approverMembership(bob, "domain-admin"))
+	v := approvalValidator(t, approverMembership(bob, "domain-admin"), approverMembership("dev@chorister.dev", "developer"))
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := v.ValidateUpdate(approvalCtx(tc.user), approvalPR(), tc.pr); (err == nil) != tc.ok {

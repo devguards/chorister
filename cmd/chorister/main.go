@@ -1452,7 +1452,7 @@ func newRejectCmd() *cobra.Command {
 		Use:   "reject [promotion-id]",
 		Short: "Reject a ChoPromotionRequest",
 		Long: `Permanently rejects a pending ChoPromotionRequest and records who did it.
-You need an active membership in the domain, as for an approval, or be the
+You need an active membership in a role that counts, as for an approval, or be the
 requester withdrawing your own request. The sandbox remains intact; a new
 promotion request must be created to try again.`,
 		Example: "  chorister reject myproduct-payments-abc123",

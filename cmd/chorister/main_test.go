@@ -1468,12 +1468,17 @@ func TestCLI_Reject_RecordsWhoRejected(t *testing.T) {
 		"member":                     {"someone-else@chorister.dev", testUsername, "developer", false},
 		"requester withdraws":        {testUsername, "someone-else@chorister.dev", "", false},
 		"stranger may not reject it": {"someone-else@chorister.dev", "someone-else@chorister.dev", "", true},
+		"role that doesn't count":    {"someone-else@chorister.dev", testUsername, "", true},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			pr := testPendingPR("pr-1", tc.requestedBy)
+			counted := "developer"
+			if tc.wantErr {
+				counted = "org-admin"
+			}
 			fc := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(pr).
-				WithObjects(pr, testApproverMembership(tc.membership, "developer")).Build()
+				WithObjects(pr, testApproverMembership(tc.membership, "developer"), testApprovalApp(counted)).Build()
 
 			_, err := executeCmdWithClient(fc, "reject", "pr-1")
 			got := &choristerv1alpha1.ChoPromotionRequest{}
@@ -1664,7 +1669,7 @@ func TestApprove_WithoutReadAccessToApplication(t *testing.T) {
 				t.Errorf("want an approval, got %v, approvals %+v", err, pr.Status.Approvals)
 			}
 			pr, err := try("release-manager")
-			if err == nil || !strings.Contains(err.Error(), "only counts approvals by release-manager") ||
+			if err == nil || !strings.Contains(err.Error(), "only counts approvals and rejections by release-manager") ||
 				len(pr.Status.Approvals) != 0 {
 				t.Errorf("want the reason the webhook gives, got %v, approvals %+v", err, pr.Status.Approvals)
 			}

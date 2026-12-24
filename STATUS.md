@@ -156,8 +156,8 @@ means:
     role, and existing approvals are append-only.
   - `spec.requestedBy` must be the user who creates the request, and the spec
     can't change afterwards. A rejection names the authenticated user in
-    `status.rejection` and needs a live membership, as an approval does;
-    requesters may withdraw their own request. Nobody but the controller can
+    `status.rejection` and needs a live membership in a role that counts, as an
+    approval does; requesters may withdraw their own request whatever their role. Nobody but the controller can
     set any other phase or status field.
   - A membership that is being removed or isn't valid no longer allows
     approving.
@@ -167,11 +167,11 @@ means:
   bindings in production are actively removed.
 - **Rights for promotions**: a membership also gives its holder a Role in the
   namespace where it is itself (`cho-system`): read promotion requests, create
-  them unless the holder is a viewer, and approve or reject them if the
-  application's `allowedRoles` count the role. Nothing else there, but approvers
-  can read their own membership. RBAC can't tell applications apart, so members see
-  the requests of all applications in that namespace; the webhook decides whose they
-  may approve. Requesters whose role doesn't count can't withdraw a request.
+  them unless the holder is a viewer, withdraw their own, and approve or reject others if
+  the application's `allowedRoles` count the role. For that they may write the status of
+  requests, and the webhook decides what they may write there and in which. Nothing else
+  there, but they can read their own membership. RBAC can't tell applications apart, so members see
+  the requests of all applications in that namespace.
   Creating sandboxes, applications and memberships stays with platform admins.
 - **Editing in the own sandbox**: chorister's component kinds are part of the
   Kubernetes roles `edit`, `admin` and `view`, so a developer can `chorister apply`

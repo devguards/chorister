@@ -62,8 +62,8 @@ func SetupChoPromotionRequestWebhookWithManager(mgr ctrl.Manager) error {
 // A request names the user who creates it. Writes on the status subresource
 // are validated against the authenticated admission user: an approval or a
 // rejection can only be recorded by the identity it names, and only when that
-// identity holds an active ChoDomainMembership granting the claimed role (or
-// withdraws its own request). Everything else in the status is the controller's.
+// identity holds an active ChoDomainMembership granting the claimed role, which the
+// application has to count (or withdraws its own request). Everything else in the status is the controller's.
 // +kubebuilder:object:generate=false
 type ChoPromotionRequestCustomValidator struct {
 	Client client.Client
@@ -159,11 +159,7 @@ func (v *ChoPromotionRequestCustomValidator) validateStatusOwnership(ctx context
 		if err := validateTime(newPR, "rejectedAt", rejection.RejectedAt); err != nil {
 			return err
 		}
-		roles, err := approval.MembershipRoles(ctx, v.Client, newPR.Namespace, newPR.Spec.Application, newPR.Spec.Domain, username, time.Now())
-		if err != nil {
-			return err
-		}
-		if err := approval.CheckRejection(oldPR, rejection, roles); err != nil {
+		if err := approval.CheckRejection(ctx, v.Client, oldPR, rejection, time.Now()); err != nil {
 			return forbidPromotion(newPR, "%w", err)
 		}
 		allowed.Phase = choristerv1alpha1.PromotionRejected
