@@ -190,6 +190,41 @@ var _ = Describe("The notes about who changed an object", func() {
 		Expect(alice.Status().Update(ctx, sandbox)).To(MatchError(ContainSubstring("belongs to the controller")))
 	})
 
+	It("should let nobody give an object an owner, for whose sake Kubernetes would delete it", func() {
+		meta := metav1.ObjectMeta{GenerateName: "edits-", Namespace: "default"}
+		owner := metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "never-was", UID: "1"}
+		refused := MatchError(ContainSubstring("an owner, because Kubernetes deletes it when that owner is gone"))
+		collector := as("system:serviceaccount:kube-system:generic-garbage-collector")
+		for _, obj := range []client.Object{
+			app,
+			&choristerv1alpha1.ChoSandbox{ObjectMeta: meta, Spec: choristerv1alpha1.ChoSandboxSpec{Application: "a", Domain: "d", Name: "s", Owner: "alice"}},
+			&choristerv1alpha1.ChoCluster{ObjectMeta: meta},
+			&choristerv1alpha1.ChoDomainMembership{ObjectMeta: meta, Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "a", Domain: "d", Identity: "x@y", Role: "viewer"}},
+			&choristerv1alpha1.ChoPromotionRequest{ObjectMeta: meta, Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: "a", Domain: "d", Sandbox: "s", RequestedBy: "admin"}},
+			&choristerv1alpha1.ChoNetwork{ObjectMeta: meta, Spec: choristerv1alpha1.ChoNetworkSpec{Application: "a", Domain: "d"}},
+			&choristerv1alpha1.ChoVulnerabilityReport{ObjectMeta: meta, Spec: choristerv1alpha1.ChoVulnerabilityReportSpec{Application: "a", Domain: "d", Images: []string{"x:1"}}},
+		} {
+			born := obj.DeepCopyObject().(client.Object)
+			born.SetOwnerReferences([]metav1.OwnerReference{owner})
+			Expect(alice.Create(ctx, born)).To(refused, "%T", obj)
+			Expect(controller.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(controller.Delete(ctx, obj))).To(Succeed()) })
+
+			own := func(c client.Client, uid string) error {
+				return c.Patch(ctx, obj.DeepCopyObject().(client.Object), client.RawPatch("application/merge-patch+json",
+					[]byte(`{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"ConfigMap","name":"never-was","uid":"`+uid+`"}]}}`)))
+			}
+			Expect(own(alice, "1")).To(refused, "%T", obj)
+			Expect(own(collector, "1")).To(refused, "%T", obj)
+			Expect(own(controller, "1")).To(Succeed(), "%T", obj)
+			Expect(own(alice, "2")).To(refused, "%T", obj)
+			Expect(alice.Patch(ctx, obj.DeepCopyObject().(client.Object), client.RawPatch("application/merge-patch+json",
+				[]byte(`{"metadata":{"labels":{"a":"b"}}}`)))).To(Succeed(), "%T: it has the owner already", obj)
+			Expect(alice.Patch(ctx, obj.DeepCopyObject().(client.Object), client.RawPatch("application/merge-patch+json",
+				[]byte(`{"metadata":{"ownerReferences":null}}`)))).To(Succeed(), "%T: without an owner it is safer", obj)
+		}
+	})
+
 	It("should note when somebody works in a sandbox, whatever they do there", func() {
 		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{GenerateName: "used-", Namespace: "default"}}
 		sandbox.Spec = choristerv1alpha1.ChoSandboxSpec{Application: "used", Domain: "d", Name: "s", Owner: "alice"}

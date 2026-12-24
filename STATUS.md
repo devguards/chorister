@@ -576,7 +576,9 @@ ChoPromotionRequest only.
    `ENABLE_WEBHOOKS=false`, or without the webhook configuration in the cluster,
    the actor of an edit or a deletion is "unknown", and the detail
    `actorUnknown` says why. Who removes a finalizer by hand is not recorded, and
-   that lets an object go without an event.
+   that lets an object go without an event. While the webhooks run, nobody but chorister gives an
+   application, sandbox, membership, ChoNetwork, promotion request, scan report or the ChoCluster an
+   owner, because Kubernetes would then delete it in that person's place.
 8. **Nobody publishes an image of chorister.** `chorister setup` has everything else in the
    binary, but the image of the controller has to be built from the repository and named
    with `--image`.

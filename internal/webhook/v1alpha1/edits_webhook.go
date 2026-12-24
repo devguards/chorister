@@ -124,6 +124,17 @@ func (r *editRecorder) Handle(_ context.Context, req admission.Request) admissio
 	user := req.UserInfo.Username
 	own := byController(r.controllerUser, req.UserInfo)
 
+	// Kubernetes deletes an object when its owners are gone, or never were. The audit log would
+	// name the garbage collector then, and not who wrote the owner. chorister gives none of these an owner.
+	if !own {
+		for _, owner := range after.Metadata.OwnerReferences {
+			if !slices.ContainsFunc(before.Metadata.OwnerReferences, func(o metav1.OwnerReference) bool { return equality.Semantic.DeepEqual(o, owner) }) {
+				return admission.Denied(fmt.Sprintf("only chorister gives a %s an owner, because Kubernetes deletes it when that owner is gone. "+
+					"To delete it, delete it yourself: then the audit log names you", req.Kind.Kind))
+			}
+		}
+	}
+
 	if report := req.Kind.Kind == "ChoVulnerabilityReport"; report || req.SubResource == "status" {
 		// chorister compares the cluster with what it says there: which changes the log has,
 		// which network policies it wrote, what was scanned. Whoever changes it can hide some.
