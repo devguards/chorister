@@ -63,6 +63,11 @@ type ChoSandboxStatus struct {
 	// +optional
 	Namespace string `json:"namespace,omitempty"`
 
+	// namespaceUID is the UID of that namespace. Somebody who deletes it, and everything in
+	// it, can't hide that by making another one.
+	// +optional
+	NamespaceUID string `json:"namespaceUID,omitempty"`
+
 	// lastApplyTime is when somebody last made, changed or deleted a component in the
 	// sandbox, with whatever tool. chorister's webhook writes it, to the minute.
 	// +optional

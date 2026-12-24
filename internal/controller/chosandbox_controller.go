@@ -112,6 +112,9 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			if err != nil { // Its namespace would stay there, and nobody would know.
 				return r.notConnected(ctx, sandbox, err)
 			}
+			if err := checkSandboxNamespace(ctx, r.Client, targetClient, sandbox, nsName); err != nil {
+				return ctrl.Result{}, err
+			}
 			// Until the log has the deletion, the namespace stays, and what others open in it is undone.
 			var closeErr error
 			if sandbox.Status.Namespace == nsName {
@@ -122,7 +125,10 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			if err := auditSandboxEnd(ctx, r.Client, r.AuditLogger, sandbox); err != nil {
 				return ctrl.Result{}, goerrors.Join(closeErr, err)
 			}
-			recorded := func(*corev1.Namespace) error { return nil }
+			recorded := func(*corev1.Namespace) error {
+				sandbox.Status.NamespaceUID = "" // From here on, chorister deletes it.
+				return r.Status().Update(ctx, sandbox)
+			}
 			if err := deleteClaimed(ctx, targetClient, ownership.ForSandbox(sandbox), recorded); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -159,6 +165,10 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	targetClient, targetClusterName, err := r.resolveTargetClient(ctx, sandbox)
 	if err != nil {
 		return r.notConnected(ctx, sandbox, err)
+	}
+
+	if err := checkSandboxNamespace(ctx, r.Client, targetClient, sandbox, nsName); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// Refused before it is recorded as created, because it won't be.
@@ -242,6 +252,9 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Update status
 	sandbox.Status.Namespace = nsName
 	sandbox.Status.Phase = "Active"
+	if err := noteSandboxNamespace(ctx, targetClient, sandbox, nsName); err != nil {
+		return ctrl.Result{}, err
+	}
 	ready, err := r.readyCondition(ctx, sandbox, nsName, targetClient)
 	if err != nil {
 		return ctrl.Result{}, err

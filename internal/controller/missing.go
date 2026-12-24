@@ -27,6 +27,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -46,6 +48,7 @@ const (
 	actionSettled        = "PromotedComponentSettled"
 	actionArchiveDeleted = "ArchivedComponentDeleted"
 	actionNamespaceGone  = "DomainNamespaceGone"
+	actionSandboxGone    = "SandboxNamespaceGone"
 
 	missingGone     = "is gone"
 	missingReplaced = "was deleted, and another one has its name"
@@ -337,19 +340,10 @@ func (r *ChoApplicationReconciler) checkNamespaces(ctx context.Context, app *cho
 		if err := r.live().Get(ctx, client.ObjectKey{Name: name}, ns); client.IgnoreNotFound(err) != nil {
 			return nil, err
 		}
-		one := loss{state: missingGone}
-		switch {
-		case ns.UID == "":
-		case string(ns.UID) != known[domain]:
-			created := ns.CreationTimestamp
-			one.state, one.replaced = missingReplaced, &created
-		case !ns.DeletionTimestamp.IsZero():
-			one.deleted = ns.DeletionTimestamp
-		default:
+		details := lostNamespace(name, known[domain], ns, r.lastComplete(app))
+		if details == nil {
 			continue
 		}
-		details := goneDetails(r.lastComplete(app), one.deleted, one.replaced)
-		details["namespace"], details["uid"], details["state"] = name, known[domain], one.state
 		event := newAuditEvent(app, actionNamespaceGone, auditActorUnknown, auditResultSuccess, details, known[domain])
 		event.Domain = domain
 		events = append(events, event)
@@ -376,6 +370,79 @@ func (r *ChoApplicationReconciler) checkNamespaces(ctx context.Context, app *cho
 	}
 	app.Status.NamespaceUIDs = known
 	return events, nil
+}
+
+// lostNamespace describes for an event what became of the namespace that had the UID known.
+// It returns nil if ns, which is empty if there is none, is that namespace.
+func lostNamespace(name, known string, ns *corev1.Namespace, after *metav1.Time) map[string]string {
+	one := loss{state: missingGone}
+	switch {
+	case ns.UID == "":
+	case string(ns.UID) != known:
+		created := ns.CreationTimestamp
+		one.state, one.replaced = missingReplaced, &created
+	case !ns.DeletionTimestamp.IsZero():
+		one.deleted = ns.DeletionTimestamp
+	default:
+		return nil
+	}
+	details := goneDetails(after, one.deleted, one.replaced)
+	details["namespace"], details["uid"], details["state"] = name, known, one.state
+	return details
+}
+
+// checkSandboxNamespace puts on record that somebody else deleted the namespace of a sandbox.
+// The event waits in the status for the log, so nothing else has to.
+func checkSandboxNamespace(ctx context.Context, home, target client.Client, sandbox *choristerv1alpha1.ChoSandbox, name string) error {
+	known := sandbox.Status.NamespaceUID
+	if known == "" {
+		return nil
+	}
+	ns := &corev1.Namespace{}
+	if err := target.Get(ctx, client.ObjectKey{Name: name}, ns); client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	if lostNamespace(name, known, ns, nil) == nil {
+		return nil
+	}
+	ns, err := liveNamespace(ctx, target, name)
+	if err != nil {
+		return err
+	}
+	details := lostNamespace(name, known, ns, nil)
+	if details == nil {
+		return nil
+	}
+	details["name"], details["owner"] = sandbox.Spec.Name, sandbox.Spec.Owner
+	sandbox.Status.NamespaceUID = ""
+	var next choristerv1alpha1.AuditedState
+	if audited := sandbox.Status.Audited; audited != nil {
+		next = *audited.DeepCopy()
+	}
+	return saveChange(ctx, home, sandbox, next, newAuditEvent(sandbox, actionSandboxGone, auditActorUnknown, auditResultSuccess, details, known))
+}
+
+// noteSandboxNamespace keeps the UID of the namespace, once there is one. The caller saves it.
+func noteSandboxNamespace(ctx context.Context, target client.Client, sandbox *choristerv1alpha1.ChoSandbox, name string) error {
+	if sandbox.Status.NamespaceUID != "" {
+		return nil
+	}
+	ns, err := liveNamespace(ctx, target, name)
+	if err == nil && ns.UID != "" && ns.DeletionTimestamp.IsZero() && ownership.ForSandbox(sandbox).Check(ns) == nil {
+		sandbox.Status.NamespaceUID = string(ns.UID)
+	}
+	return err
+}
+
+// liveNamespace reads a namespace past the cache, see liveReader. It is empty if there is none.
+func liveNamespace(ctx context.Context, c client.Client, name string) (*corev1.Namespace, error) {
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Namespace"))
+	ns := &corev1.Namespace{}
+	if err := c.Get(ctx, client.ObjectKey{Name: name}, live); err != nil {
+		return ns, client.IgnoreNotFound(err)
+	}
+	return ns, runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, ns)
 }
 
 // live reads past the cache.

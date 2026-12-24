@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -257,4 +259,74 @@ var _ = Describe("What promotions put into production", func() {
 			"PromotedComponentMissing ChoQueue " + production + "/jobs: is gone",
 			"PromotedComponentMissing ChoQueue " + production + "/mail: is gone"}))
 	})
+})
+
+var _ = Describe("The namespace of a sandbox", func() {
+	ctx := context.Background()
+
+	DescribeTable("gets an event when somebody else deletes it, and only then", func(name string, happens func(sandbox *choristerv1alpha1.ChoSandbox, ns *corev1.Namespace), state string) {
+		log, refusals := &switchLogger{}, 1
+		base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme(), Mapper: k8sClient.RESTMapper()})
+		Expect(err).NotTo(HaveOccurred())
+		sandboxes := &ChoSandboxReconciler{Scheme: k8sClient.Scheme(), AuditLogger: log, Client: interceptor.NewClient(base, interceptor.Funcs{
+			// Letting the sandbox go fails once, so chorister looks again at what it deletes.
+			Update: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.UpdateOption) error {
+				if _, ok := o.(*choristerv1alpha1.ChoSandbox); ok && o.GetDeletionTimestamp() != nil && refusals > 0 {
+					refusals--
+					return errors.New("not now")
+				}
+				return c.Update(ctx, o, options...)
+			},
+		})}
+		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: name, Domain: "api", Name: "dana", Owner: "dana@example.com"}}
+		Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
+		settle := func() {
+			for range 4 {
+				_, _ = sandboxes.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(sandbox)})
+			}
+		}
+		settle()
+		ns := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: name + "-api-sandbox-dana"}, ns)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox)).To(Succeed())
+		Expect(sandbox.Status.NamespaceUID).To(Equal(string(ns.UID)))
+
+		happens(sandbox, ns)
+		settle()
+		var said []string
+		for _, e := range log.GetEvents() {
+			if e.Action == actionSandboxGone {
+				Expect(e.Actor).To(Equal(auditActorUnknown))
+				Expect(e.Domain).To(Equal("api"))
+				Expect(e.Details).To(And(HaveKeyWithValue("namespace", ns.Name), HaveKeyWithValue("owner", "dana@example.com"), HaveKey(actorUnknownDetail)))
+				said = append(said, e.Details["state"])
+			}
+		}
+		if state == "" {
+			Expect(refusals).To(BeZero())
+			Expect(said).To(BeEmpty())
+			Expect(client.IgnoreNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox))).To(Succeed())
+			return
+		}
+		Expect(said).To(Equal([]string{state}))
+		if state == missingReplaced {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox)).To(Succeed())
+			Expect(sandbox.Status.NamespaceUID).To(Equal(string(ns.UID)))
+		}
+	},
+		Entry("another one has its name", "gone-a", func(sandbox *choristerv1alpha1.ChoSandbox, _ *corev1.Namespace) {
+			sandbox.Status.NamespaceUID = "before"
+			Expect(k8sClient.Status().Update(ctx, sandbox)).To(Succeed())
+		}, missingReplaced),
+		Entry("it is being deleted", "gone-b", func(_ *choristerv1alpha1.ChoSandbox, ns *corev1.Namespace) {
+			Expect(k8sClient.Delete(ctx, ns)).To(Succeed())
+		}, missingGone),
+		Entry("it is being deleted, and then the sandbox too", "gone-c", func(sandbox *choristerv1alpha1.ChoSandbox, ns *corev1.Namespace) {
+			Expect(k8sClient.Delete(ctx, ns)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, sandbox)).To(Succeed())
+		}, missingGone),
+		Entry("chorister deletes it with the sandbox", "gone-d", func(sandbox *choristerv1alpha1.ChoSandbox, _ *corev1.Namespace) {
+			Expect(k8sClient.Delete(ctx, sandbox)).To(Succeed())
+		}, ""))
 })

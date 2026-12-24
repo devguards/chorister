@@ -227,6 +227,11 @@ spec:
               namespace:
                 description: namespace is the created sandbox namespace name.
                 type: string
+              namespaceUID:
+                description: |-
+                  namespaceUID is the UID of that namespace. Somebody who deletes it, and everything in
+                  it, can't hide that by making another one.
+                type: string
               phase:
                 description: phase is the sandbox lifecycle state.
                 type: string
