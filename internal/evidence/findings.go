@@ -56,6 +56,8 @@ const (
 type finding struct {
 	rank          rank
 	title, detail string
+	// wide is higher the more can get in, for an open path.
+	wide int
 	// from is when it began, if that is known. until is only set if it ended.
 	from, until time.Time
 	look        []string
@@ -193,7 +195,9 @@ func (s *summary) find() *findings {
 		}
 	}
 	f.ended = slices.DeleteFunc(f.ended, func(f finding) bool { return f.until.Before(s.m.Period.From) })
-	bad := func(a, b finding) int { return cmp.Or(cmp.Compare(a.rank, b.rank), a.from.Compare(b.from)) }
+	bad := func(a, b finding) int {
+		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(b.wide, a.wide), a.from.Compare(b.from))
+	}
 	slices.SortStableFunc(f.holds, bad)
 	slices.SortStableFunc(f.ended, bad)
 	f.holds, f.ended = fold(f.holds), fold(f.ended)
@@ -382,7 +386,7 @@ func (s *summary) findDifferences(f *findings) {
 		switch d.verdict {
 		case access.NotDeclared:
 			paths := strings.ReplaceAll(d.detail("paths"), " -> ", " to ")
-			f.add(d.finding(pathOpen, notDeclaredTitle, some(strings.Split(paths, "; "), 2)+". Because of "+d.cause))
+			f.add(d.finding(pathOpen, notDeclaredTitle, some(strings.Split(paths, "; "), 2)+". The reason: "+d.cause))
 		case access.Unknown:
 			f.unknown = append(f.unknown, d.finding(pathOpen, "Open or not", strings.TrimPrefix(d.cause, "Not checked: ")))
 		}
@@ -835,16 +839,22 @@ func (g *pathGroup) add(r *access.Row) {
 
 // widest puts the names first that stand for the most people.
 func widest(names []string) []string {
-	weight := func(name string) int {
-		switch {
-		case strings.HasPrefix(name, "the internet"):
-			return 0
-		case strings.HasPrefix(name, "any other namespace"):
-			return 1
-		}
+	return slices.SortedStableFunc(slices.Values(names), func(a, b string) int { return cmp.Compare(weight(a), weight(b)) })
+}
+
+// narrowest is the weight of a single place.
+const narrowest = 3
+
+func weight(name string) int {
+	switch {
+	case name == "anywhere":
+		return 0
+	case strings.HasPrefix(name, "the internet"):
+		return 1
+	case strings.HasPrefix(name, "any other namespace"):
 		return 2
 	}
-	return slices.SortedStableFunc(slices.Values(names), func(a, b string) int { return cmp.Compare(weight(a), weight(b)) })
+	return narrowest
 }
 
 func (g *pathGroup) words(verb string) string {
@@ -907,9 +917,9 @@ func (s *summary) findPaths(f *findings, strays []stray) {
 		}
 	}
 	for _, g := range open {
-		found := finding{rank: pathOpen, title: notDeclaredTitle, detail: g.words("can reach"), look: []string{"part 2"}}
+		found := finding{rank: pathOpen, title: notDeclaredTitle, wide: narrowest - weight(widest(g.from)[0]), detail: g.words("can reach"), look: []string{"part 2"}}
 		if g.cause != "" {
-			found.detail += ". Because of " + g.cause
+			found.detail += ". The reason: " + g.cause
 		}
 		if i := slices.IndexFunc(strays, func(s stray) bool { return s.policy == g.cause }); i >= 0 {
 			found.from, found.events = strays[i].from, strays[i].events
@@ -938,7 +948,7 @@ func (s *summary) findPaths(f *findings, strays []stray) {
 		f.doubt("Access", reason, "part 2")
 	}
 	for _, g := range closed {
-		f.stricter = append(f.stricter, text(strings.TrimSuffix(g.words("to")+". "+g.cause, ". "))+" (see part 2)")
+		f.stricter = append(f.stricter, text(strings.TrimSuffix(g.words("to")+". The reason: "+g.cause, ". The reason: "))+" (see part 2)")
 	}
 }
 

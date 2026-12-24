@@ -379,7 +379,7 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		}}, CheckUnknown, "ledger (no volume found)"},
 		{"no storage", "volumes-encrypted", []client.Object{ns}, CheckNotApplicable, ""},
 		{"storage without namespace", "volumes-encrypted", nil, CheckUnknown, "not found"},
-		{"benchmark only scheduled", "kube-bench-result", []client.Object{clusterWith("kube-bench scheduled weekly", "")}, CheckUnknown, "no benchmark result"},
+		{"benchmark only scheduled", "kube-bench-result", []client.Object{clusterWith("kube-bench scheduled weekly", "")}, CheckUnknown, "No benchmark result"},
 		{"no cluster", "kube-bench-result", nil, CheckUnknown, "no cluster resource found"},
 		{"tetragon runs", "runtime-monitoring", []client.Object{clusterWith("", choristerv1alpha1.RequirementWorks)}, CheckUnknown, "not checked"},
 		{"tetragon not there", "runtime-monitoring", []client.Object{clusterWith("", choristerv1alpha1.RequirementMissing)}, CheckFail, "Missing"},

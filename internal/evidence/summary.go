@@ -281,7 +281,11 @@ func (s *summary) promotionSection() {
 			decided = append(decided, fmt.Sprintf("approved by %s (%s) at %s%s", text(a.Approver), text(a.Role), when(&a.ApprovedAt), s.d.event(p, approved, a.Approver)))
 		}
 		if r := p.Status.Rejection; r != nil {
-			decided = append(decided, fmt.Sprintf("rejected by %s at %s%s", text(r.RejectedBy), when(&r.RejectedAt), s.d.event(p, rejected, r.RejectedBy)))
+			verb := "rejected"
+			if r.RejectedBy == p.Spec.RequestedBy {
+				verb = "withdrawn"
+			}
+			decided = append(decided, fmt.Sprintf("%s by %s at %s%s", verb, text(r.RejectedBy), when(&r.RejectedAt), s.d.event(p, rejected, r.RejectedBy)))
 		}
 		what := []string{}
 		if p.Status.Content != nil {
@@ -460,7 +464,7 @@ func details(e *audit.Event) string {
 	var all []string
 	size := 0
 	for _, key := range slices.Sorted(maps.Keys(e.Details)) {
-		if notShown.MatchString(key) || key == "reason" && e.Details["message"] != "" {
+		if notShown.MatchString(key) || e.Details[key] == "" || key == "reason" && e.Details["message"] != "" {
 			continue
 		}
 		value := short(e.Details[key])

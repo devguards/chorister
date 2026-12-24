@@ -73,9 +73,12 @@ type NotEnforced struct {
 
 func (n *NotEnforced) where() string {
 	if more := len(n.Nodes) - 5; more > 0 {
-		return fmt.Sprintf("%s and %d more nodes", strings.Join(n.Nodes[:5], ", "), more)
+		return fmt.Sprintf("the nodes %s and %d more", strings.Join(n.Nodes[:5], ", "), more)
 	}
-	return strings.Join(n.Nodes, ", ")
+	if len(n.Nodes) == 1 {
+		return "the node " + n.Nodes[0]
+	}
+	return "the nodes " + strings.Join(n.Nodes, ", ")
 }
 
 // readPolicies brings the policies of all kinds into one form.

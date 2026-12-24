@@ -19,7 +19,7 @@ In names of places, `store-x` is the domain x of this application, `store-x-sand
 
 Wrong now, the worst first:
 
-- **Open, but nobody declared it**: outside (all pods) can reach store-auth (all pods), any port. Because of NetworkPolicy store-auth/emergency, which lets in namespace outside, any port. Since 2026-12-24 13:52:52 (see part 2, event 22)
+- **Open, but nobody declared it**: outside (all pods) can reach store-auth (all pods), any port. The reason: NetworkPolicy store-auth/emergency, which lets in namespace outside, any port. Since 2026-12-24 13:52:52 (see part 2, event 22)
 - **Rights that no membership gives**: RoleBinding store-payments/helper in domain payments gives eve@example.com the role edit. Since 2026-12-24 13:52:59 (see event 26)
 - **Check failed: Audit events stored in Loki, with a retention set**: auditRetention is not set in the application policy (see part 6, audit-log-stored)
 
@@ -37,7 +37,7 @@ Not checked, so it may be right or wrong:
 
 Declared, but closed. This gives nobody more access than declared, but something may not work:
 
-- store-web (all pods) to kube-system/kube-dns, TCP 53, UDP 53. domain web of application store is isolated (see part 2)
+- store-web (all pods) to kube-system/kube-dns, TCP 53, UDP 53. The reason: domain web of application store is isolated (see part 2)
 
 ## 2. Who can reach what
 

@@ -110,8 +110,11 @@ func (s *summary) decisions() *decisions {
 		delete(events, key)
 	}
 	if len(older) > 0 {
-		d.unknown = append(d.unknown, remark{"Requests from before the audit log of this bundle were not compared with it",
-			fmt.Sprintf("the log begins at %s. Whether somebody really asked for or approved these then is not shown: %s", at(from), strings.Join(older, ", "))})
+		text := fmt.Sprintf("the log begins at %s. Whether somebody really asked for or approved these then is not shown: %s", at(from), strings.Join(older, ", "))
+		if head := s.c.log.Head; head != nil && head.Began.Before(from) {
+			text += ". A bundle over a longer period may show it"
+		}
+		d.unknown = append(d.unknown, remark{"Requests from before the audit log of this bundle were not compared with it", text})
 	}
 	for _, key := range slices.Sorted(maps.Keys(events)) {
 		first := events[key][0]

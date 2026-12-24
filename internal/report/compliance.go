@@ -711,7 +711,7 @@ func checkCISBenchmark(cluster *choristerv1alpha1.ChoCluster, clusterErr error) 
 		check.Status = CheckFail
 	default:
 		// The controller writes "scheduled": a plan, not a result.
-		check.Evidence += "; no benchmark result was collected"
+		check.Evidence = "No benchmark result was collected: chorister starts this check of the cluster's own settings, but doesn't read the result yet. " + check.Evidence
 	}
 	return check
 }

@@ -347,32 +347,36 @@ func TestFindingsFromEvents(t *testing.T) {
 		unknown      string
 	}{
 		"a policy with its path": {rows: []access.Row{path}, events: []audit.Event{stray, stray}, holds: []string{
-			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. Because of " + policy +
+			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. The reason: " + policy +
 				", which lets in namespace outside, any port. Since 2026-01-01 01:00:00 (see part 2, events 1 and 2)"}},
 		"many paths with one cause": {rows: []access.Row{from("a"), from("b"), from("any other namespace (all pods)"), from("the internet through the gateway")}, holds: []string{
-			"**Open, but nobody declared it**: the internet through the gateway, any other namespace (all pods) and 2 others can reach shop-web (all pods), any port. Because of " + policy + " (see part 2)"}},
+			"**Open, but nobody declared it**: the internet through the gateway, any other namespace (all pods) and 2 others can reach shop-web (all pods), any port. The reason: " + policy + " (see part 2)"}},
 		"a policy that opens nothing now": {events: []audit.Event{event("ForeignNetworkPolicyFound", "policy", policy, "found", "{\"spec\":... (cut off)")}, holds: []string{
 			"**A network policy that is not from chorister**: " + policy + ". Part 2 shows no undeclared path because of it. Since 2026-01-01 01:00:00 (see event 1)"}},
 		"a policy that is gone": {events: []audit.Event{stray, event("ForeignNetworkPolicyGone", "policy", policy)}, ended: []string{
 			"From 2026-01-01 01:00:00 to 02:00:00: **A network policy that is not from chorister**: " + policy + " lets in namespace outside, any port (see events 1 and 2)"}},
 		"a policy that is back": {rows: []access.Row{path}, events: []audit.Event{stray, event("ForeignNetworkPolicyGone", "policy", policy), stray}, holds: []string{
-			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. Because of " + policy +
+			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. The reason: " + policy +
 				", which lets in namespace outside, any port. Since 2026-01-01 03:00:00 (see part 2, event 3)"}, ended: []string{
 			"From 2026-01-01 01:00:00 to 02:00:00: **A network policy that is not from chorister**: " + policy + " lets in namespace outside, any port (see events 1 and 2)"}},
 		"another policy is gone": {rows: []access.Row{path}, events: []audit.Event{stray, event("ForeignNetworkPolicyGone", "policy", "NetworkPolicy shop-web/other")}, holds: []string{
-			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. Because of " + policy +
+			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. The reason: " + policy +
 				", which lets in namespace outside, any port. Since 2026-01-01 01:00:00 (see part 2, event 1)"}, ended: []string{
 			"Until 2026-01-01 02:00:00: **A network policy that is not from chorister**: NetworkPolicy shop-web/other (see event 2)"}},
 		"a policy and what it opened": {events: []audit.Event{stray, differs, event("AccessDifferenceGone", "difference", string(access.NotDeclared), "cause", policy),
 			event("ForeignNetworkPolicyGone", "policy", policy)}, ended: []string{
 			"From 2026-01-01 01:00:00 to 04:00:00: **A network policy that is not from chorister**: " + policy + " lets in namespace outside, any port (see 4 events from 1 to 4)"}},
 		"a policy and what it still opens": {rows: []access.Row{path}, events: []audit.Event{stray, differs}, holds: []string{
-			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. Because of " + policy +
+			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. The reason: " + policy +
 				", which lets in namespace outside, any port. Since 2026-01-01 01:00:00 (see part 2, events 1 and 2)"}},
 		"rules that count for nothing": {rows: []access.Row{off}, events: []audit.Event{offEvent("Found")}, holds: []string{
-			"**Open, but nobody declared it**: anywhere can reach every domain, any port. Because of policy-audit-mode is on. Since 2026-01-01 01:00:00 (see part 2, event 1)"}},
+			"**Open, but nobody declared it**: anywhere can reach every domain, any port. The reason: policy-audit-mode is on. Since 2026-01-01 01:00:00 (see part 2, event 1)"}},
+		"the widest path is first, also if it is newer": {rows: []access.Row{path, off}, events: []audit.Event{stray, offEvent("Found")}, holds: []string{
+			"**Open, but nobody declared it**: anywhere can reach every domain, any port. The reason: policy-audit-mode is on. Since 2026-01-01 02:00:00 (see part 2, event 2)",
+			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. The reason: " + policy +
+				", which lets in namespace outside, any port. Since 2026-01-01 01:00:00 (see part 2, event 1)"}},
 		"rules that counted for nothing": {events: []audit.Event{offEvent("Found"), offEvent("Gone")}, ended: []string{
-			"From 2026-01-01 01:00:00 to 02:00:00: **Open, but nobody declared it**: anywhere to every domain, everything. Because of policy-audit-mode is on (see events 1 and 2)"}},
+			"From 2026-01-01 01:00:00 to 02:00:00: **Open, but nobody declared it**: anywhere to every domain, everything. The reason: policy-audit-mode is on (see events 1 and 2)"}},
 		"what was unclear or closed": {events: []audit.Event{
 			event("AccessDifferenceFound", "difference", string(access.Unknown), "cause", "Not checked: a node"), event("AccessDifferenceGone", "difference", string(access.Unknown), "cause", "Not checked: a node"),
 			event("AccessDifferenceFound", "difference", string(access.Closed), "cause", "x"), event("AccessDifferenceGone", "difference", string(access.Closed), "cause", "x"),

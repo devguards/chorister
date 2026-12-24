@@ -355,7 +355,7 @@ func TestWhatNoPolicyStops(t *testing.T) {
 
 	in = shop(t, nil)
 	in.NotEnforced = []NotEnforced{{Why: "it is turned off", Nodes: []string{"n1"}}}
-	expect(t, "not declared", rows(Compare(in), NotDeclared), "anywhere -> every domain's pods on n1 everything")
+	expect(t, "not declared", rows(Compare(in), NotDeclared), "anywhere -> every domain's pods on the node n1 everything")
 
 	in = shop(t, nil)
 	in.Namespaces = slices.DeleteFunc(in.Namespaces, func(ns corev1.Namespace) bool { return ns.Name == web })
