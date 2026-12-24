@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -456,9 +457,13 @@ var _ = Describe("Changes by others", func() {
 		}
 		Expect(only()).To(Equal(metav1.ConditionTrue))
 		compute := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: app.Name + "-auth", Name: "api"},
-			Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "auth", Image: "evil:1"}}
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "auth", Image: "evil:1",
+				Command: []string{"run", "--token=hunter2"}, Args: []string{"hunter2"}, Env: []corev1.EnvVar{{Name: "DB_PASSWORD", Value: "hunter2"}}}}
 		Expect(k8sClient.Create(ctx, compute)).To(Succeed())
 		settle(app)
+		logged, err := json.Marshal(log.Events)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(logged)).To(And(ContainSubstring("evil:1"), ContainSubstring("DB_PASSWORD"), Not(ContainSubstring("hunter2"))))
 		Expect(only()).To(Equal(metav1.ConditionFalse))
 		Expect(said()).To(Equal([]string{"auth: UnpromotedComponentFound ChoCompute " + app.Name + "-auth/api"}))
 		Expect(k8sClient.Delete(ctx, compute)).To(Succeed())

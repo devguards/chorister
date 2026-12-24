@@ -425,7 +425,25 @@ func (k *ruleKeeper) newEvent(action, namespace string, details map[string]strin
 // maxFound is how much of a policy goes into an event.
 const maxFound = 2000
 
+const notLogged = "(not logged)"
+
+// foundSpec is what o says, for the audit log. Nobody can take anything out of there
+// again, so what often holds a password is only named.
 func foundSpec(o *unstructured.Unstructured) string {
+	o = o.DeepCopy()
+	if spec, ok := o.Object["spec"].(map[string]any); ok && o.GroupVersionKind().Group == choristerv1alpha1.GroupVersion.Group {
+		for _, field := range []string{"command", "args"} {
+			if _, set := spec[field]; set {
+				spec[field] = notLogged
+			}
+		}
+		variables, _ := spec["env"].([]any)
+		for _, variable := range variables {
+			if v, ok := variable.(map[string]any); ok && v["value"] != nil {
+				v["value"] = notLogged
+			}
+		}
+	}
 	content := map[string]any{"spec": o.Object["spec"]}
 	if specs := o.Object["specs"]; specs != nil {
 		content["specs"] = specs
