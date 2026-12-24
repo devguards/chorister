@@ -148,6 +148,23 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+func TestRunning(t *testing.T) {
+	digest, other := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	for _, tt := range [][3]string{ // image, what the node says it runs, want
+		{"nats:2", "docker.io/library/nats@" + digest, "nats:2@" + digest},
+		{"index.docker.io/library/nats", "docker.io/library/nats@" + digest, "index.docker.io/library/nats@" + digest},
+		{"nats:2@" + other, "docker.io/library/nats@" + digest, "nats:2@" + other},
+		{"nats:2", "docker.io/library/import-2026@" + digest, "nats:2"},
+		{"nats:2", "mirror.example.com/library/nats@" + digest, "nats:2"},
+		{"nats:2", digest, "nats:2"}, // of an image that was loaded by hand
+		{"nats:2", "", "nats:2"},
+	} {
+		if got := Running(tt[0], tt[1]); got != tt[2] {
+			t.Errorf("Running(%s, %s) = %s, want %s", tt[0], tt[1], got, tt[2])
+		}
+	}
+}
+
 func TestParse(t *testing.T) {
 	for image, want := range map[string]string{
 		"nginx":                         "https://registry-1.docker.io/v2/library/nginx/manifests/latest",

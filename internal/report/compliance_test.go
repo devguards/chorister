@@ -1005,6 +1005,11 @@ func TestComplianceReport_Scans(t *testing.T) {
 		{"the report of another domain", done, clean, []client.Object{ns, api, changed(func(s *choristerv1alpha1.ChoVulnerabilityReportSpec) { s.Domain = "auth" })}, CheckUnknown, "domain payments: runs images that no report is about: good:1"},
 		{"an image that isn't in the report", done, clean, []client.Object{ns, compute("evil:9"), scan(time.Hour)}, CheckUnknown, "no report is about: evil:9"},
 		{"a pod that no ChoCompute asked for", done, clean, []client.Object{ns, api, scan(time.Hour), pod(corev1.PodRunning, func(p *corev1.PodSpec) { p.Containers[0].Image = "nats:2" })}, CheckUnknown, "no report is about: nats:2"},
+		{"a hole in what comes with chorister", done, "False/CriticalFindings/CVE-3 in good:1", []client.Object{ns, api, func() client.Object {
+			r := scan(time.Hour, "CVE-3").(*choristerv1alpha1.ChoVulnerabilityReport)
+			r.Status.Findings[1].From = "chorister"
+			return r
+		}()}, CheckFail, "failed: domain payments: CVE-3 in good:1 (comes with chorister); What comes with chorister can only change"},
 		{"a container added to a pod", done, clean, []client.Object{ns, api, scan(time.Hour), pod(corev1.PodPending, func(p *corev1.PodSpec) {
 			p.InitContainers = []corev1.Container{{Image: "init:1"}}
 			p.EphemeralContainers = []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Image: "debug:1"}}}

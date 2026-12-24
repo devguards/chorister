@@ -63,6 +63,17 @@ func HasDigest(image string) bool {
 	return digestPattern.MatchString(digest)
 }
 
+// Running returns the image with the digest that a node says it runs, or as it is if the
+// node names none, or one from elsewhere: then nobody could fetch it under this name.
+func Running(image, imageID string) string {
+	_, digest, _ := strings.Cut(imageID, "@")
+	want, has := parse(image), parse(imageID)
+	if strings.Contains(image, "@") || !HasDigest(imageID) || want.host != has.host || want.repository != has.repository {
+		return image
+	}
+	return image + "@" + digest
+}
+
 // Resolve returns the image with the digest its tag has now, as name:tag@digest. The
 // tag has no effect then and is there for the reader. An image that has a digest is
 // returned as it is.

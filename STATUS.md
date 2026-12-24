@@ -468,8 +468,7 @@ Status fields only claim what the controller verified:
   `images-scanned` reads the conditions of the daily scans (below) and how old the last
   scans are, and compares their reports with the images of all pods and `ChoCompute`s in the domains. It
   fails for a critical finding or a scan that failed, and is `Unknown` with the address of each image
-  that runs and is in no report. That includes the images of databases, queues and caches, which
-  chorister doesn't scan.
+  that runs and is in no report.
 - **The scanner needs room**: trivy runs in the controller's container, one scan at
   a time, with up to 2 GiB of memory for both and an `emptyDir` for its database.
   It fetches images and its database over the internet.
@@ -482,10 +481,13 @@ Status fields only claim what the controller verified:
   at the last scan leaves the event `VulnerabilityFound`, and
   `NoCriticalVulnerabilities` is False for as long as such an image runs. Nothing
   is stopped because of it.
-- **Nothing to scan**: only the images of a `ChoCompute` are scanned. Without one,
-  there is no vulnerability report, neither for a domain nor for a promotion, and
-  the conditions `VulnerabilityScanningReady` and `SecurityScanReady` are Unknown
-  with the reason `NothingToScan`.
+- **Scanned is what the pods really run**, and what a `ChoCompute` is about to start: also the images of
+  databases, queues and caches, and of a pod that somebody started by hand. Where the node says
+  which digest it runs behind a tag, that one is scanned. A finding in an image that the application didn't
+  choose says with what it comes, chorister or StackGres, because only a newer version of that changes it.
+- **Nothing to scan**: a domain without pods and without a `ChoCompute` has no vulnerability report,
+  and the condition `VulnerabilityScanningReady` is Unknown with the reason `NothingToScan`. The scan before
+  a promotion only looks at the images of its `ChoCompute`s; without one, `SecurityScanReady` says the same.
 - A StorageClass counts as encrypted only when `encrypted: "true"`, with a driver that is
   known to act on it, or the `is-encrypted` annotation says so; a node-stage secret or
   `encrypted: "false"` no longer does.

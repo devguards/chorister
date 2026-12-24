@@ -47,6 +47,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/placeholder"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/requirements"
+	"github.com/chorister-dev/chorister/internal/scanning"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -240,30 +241,27 @@ const maxScanAge = 26 * time.Hour
 
 // checkScans reads what the controller says about its scans of the images that run, and
 // compares it with the reports of those scans and with what runs: a condition stays True
-// if the controller is gone, and the controller only scans the images of ChoComputes.
+// if the controller is gone.
 func checkScans(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
 		ControlID:   "images-scanned",
 		Description: "Images in production scanned every day, without critical vulnerabilities",
 	}
 	var f findings
-	scanning := meta.FindStatusCondition(app.Status.Conditions, "VulnerabilityScanningReady")
+	scans := meta.FindStatusCondition(app.Status.Conditions, "VulnerabilityScanningReady")
 	criticals := meta.FindStatusCondition(app.Status.Conditions, "NoCriticalVulnerabilities")
-	if criticals != nil && criticals.Status == metav1.ConditionFalse {
-		f.failed = append(f.failed, criticals.Message)
-	}
 	scanned := false
 	switch {
-	case scanning == nil:
+	case scans == nil:
 		f.unknown = append(f.unknown, "the controller hasn't said whether it scans images (no condition VulnerabilityScanningReady)")
-	case scanning.Status == metav1.ConditionFalse:
-		f.failed = append(f.failed, scanning.Message)
-	case scanning.Reason == "NothingToScan": // Not applicable, if nothing else comes up.
-	case scanning.Status != metav1.ConditionTrue:
-		f.unknown = append(f.unknown, scanning.Message)
+	case scans.Status == metav1.ConditionFalse:
+		f.failed = append(f.failed, scans.Message)
+	case scans.Reason == "NothingToScan": // Not applicable, if nothing else comes up.
+	case scans.Status != metav1.ConditionTrue:
+		f.unknown = append(f.unknown, scans.Message)
 	default:
 		scanned = true
-		f.passed = append(f.passed, scanning.Message)
+		f.passed = append(f.passed, scans.Message)
 		if criticals == nil || criticals.Status == metav1.ConditionUnknown {
 			f.unknown = append(f.unknown, "the controller hasn't said whether it found something critical (condition NoCriticalVulnerabilities)")
 		}
@@ -280,6 +278,7 @@ func checkScans(ctx context.Context, c client.Client, app *choristerv1alpha1.Cho
 	if scanned && len(reports.Items) == 0 {
 		f.unknown = append(f.unknown, "the controller says that it scanned images, but there is no report of a scan")
 	}
+	var holes []choristerv1alpha1.VulnerabilityFinding
 	for _, d := range app.Spec.Domains {
 		running, err := runningImages(ctx, c, app, d.Name)
 		if err != nil {
@@ -294,7 +293,8 @@ func checkScans(ctx context.Context, c client.Client, app *choristerv1alpha1.Cho
 			}
 			for _, hole := range r.Status.Findings {
 				if strings.EqualFold(hole.Severity, "critical") {
-					f.failed = append(f.failed, fmt.Sprintf("domain %s: %s in %s", d.Name, hole.ID, hole.Image))
+					holes = append(holes, hole)
+					f.failed = append(f.failed, fmt.Sprintf("domain %s: %s", d.Name, scanning.Describe(hole)))
 				}
 			}
 			running = slices.DeleteFunc(running, func(image string) bool { return slices.Contains(r.Spec.Images, image) })
@@ -303,40 +303,30 @@ func checkScans(ctx context.Context, c client.Client, app *choristerv1alpha1.Cho
 			f.unknown = append(f.unknown, fmt.Sprintf("domain %s: runs images that no report is about: %s", d.Name, strings.Join(running, ", ")))
 		}
 	}
+	if who := scanning.WhoUpdates(holes); who != "" {
+		f.failed = append(f.failed, who)
+	}
+	if len(holes) == 0 && criticals != nil && criticals.Status == metav1.ConditionFalse {
+		f.failed = append(f.failed, criticals.Message)
+	}
 	f.apply(&check, "Read the conditions VulnerabilityScanningReady and NoCriticalVulnerabilities, the report of the last scan of each domain, and the images of the pods and "+
-		"ChoComputes in its namespace in this cluster. Images are compared by address: what a tag means can have changed since the scan. chorister only scans the images of ChoComputes. "+
+		"ChoComputes in its namespace in this cluster. Images are compared by address: where the node doesn't say which digest it runs behind a tag, that tag can have changed since the scan. "+
 		"Compliance "+app.Spec.Policy.Compliance+" also asks for a scan before every promotion")
 	return check
 }
 
-// runningImages returns the images of the pods in the namespace of a domain that haven't
-// ended, whoever started them, and those that a ChoCompute is going to start.
+// runningImages returns the addresses of the images in the namespace of a domain.
 func runningImages(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, domain string) ([]string, error) {
-	pods, computes := &corev1.PodList{}, &choristerv1alpha1.ChoComputeList{}
 	ns, err := namespaceOf(ctx, c, app, domain)
 	if err != nil {
 		return nil, err
 	}
-	if err := cmp.Or(c.List(ctx, pods, client.InNamespace(ns.Name)), c.List(ctx, computes, client.InNamespace(ns.Name))); err != nil {
-		return nil, err
+	running, err := scanning.RunningImages(ctx, c, ns.Name)
+	addresses := make([]string, 0, len(running))
+	for _, image := range running {
+		addresses = append(addresses, image.Address)
 	}
-	var images []string
-	for _, compute := range computes.Items {
-		images = append(images, compute.Spec.Image)
-	}
-	for _, pod := range pods.Items {
-		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
-			continue
-		}
-		for _, container := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
-			images = append(images, container.Image)
-		}
-		for _, container := range pod.Spec.EphemeralContainers {
-			images = append(images, container.Image)
-		}
-	}
-	slices.Sort(images)
-	return slices.Compact(images), nil
+	return addresses, err
 }
 
 // maxAuditCheckAge is how old the controller's last check of Loki may be. It makes
