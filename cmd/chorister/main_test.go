@@ -2857,7 +2857,10 @@ spec:
 	for _, allowed := range []bool{false, true} {
 		app := testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments"}}, "Active", "essential")
 		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{
-			Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: allowed},
+			Ingress: &choristerv1alpha1.IngressPolicy{
+				AllowAnonymousRoutes: allowed,
+				AllowedIdPs:          []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}},
+			},
 		}
 		fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(app).Build()
 		out, err := executeCmdWithClient(fc, "apply", "-d", "payments", "-s", "alice", "-f", file)

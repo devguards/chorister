@@ -48,7 +48,7 @@ func shop(t *testing.T, change func(shop *choristerv1alpha1.ChoApplication)) *In
 		Spec: choristerv1alpha1.ChoApplicationSpec{
 			Policy: choristerv1alpha1.ApplicationPolicy{Network: &choristerv1alpha1.AppNetworkPolicy{
 				Egress:  &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.example.com", Port: 443}}},
-				Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true},
+				Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://i.example.com"}}},
 			}},
 			Domains: []choristerv1alpha1.DomainSpec{
 				{Name: "payments", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},

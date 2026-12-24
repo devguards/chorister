@@ -98,7 +98,7 @@ var _ = Describe("Changes by others", func() {
 					Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}},
 					Network: &choristerv1alpha1.AppNetworkPolicy{
 						Egress:  &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.example.com", Port: 443}}},
-						Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true},
+						Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://i.example.com"}}},
 					},
 				},
 				Domains: []choristerv1alpha1.DomainSpec{

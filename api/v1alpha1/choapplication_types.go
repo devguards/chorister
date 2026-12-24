@@ -174,8 +174,9 @@ type EgressTarget struct {
 
 // IngressPolicy defines ingress identity requirements.
 type IngressPolicy struct {
-	// allowedIdPs lists approved identity providers.
-	// Not enforced yet: a ChoNetwork can name no other, but nobody checks a login.
+	// allowedIdPs lists approved identity providers. A ChoNetwork can name no other, so
+	// without any it can't ask for a login, and the internet can't be let in.
+	// Not enforced yet: nobody checks a login.
 	// +optional
 	AllowedIdPs []IdPReference `json:"allowedIdPs,omitempty"`
 

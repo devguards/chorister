@@ -141,7 +141,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 					Policy: choristerv1alpha1.ApplicationPolicy{
 						Compliance: "essential",
 						Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}},
-						Network:    &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{}},
+						Network:    &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example.com"}}}},
 					},
 					Domains: []choristerv1alpha1.DomainSpec{{Name: "payments"}},
 				},

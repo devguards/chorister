@@ -426,7 +426,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 					Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}},
 					Network: &choristerv1alpha1.AppNetworkPolicy{
 						Egress:  &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.stripe.com", Port: 443}}},
-						Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true},
+						Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}},
 					},
 				},
 				Domains: []choristerv1alpha1.DomainSpec{{Name: "pay"}},
@@ -622,7 +622,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 					Policy: choristerv1alpha1.ApplicationPolicy{
 						Compliance: "essential",
 						Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}},
-						Network:    &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true}},
+						Network:    &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://auth.example.com"}}}},
 					},
 					Domains: []choristerv1alpha1.DomainSpec{{Name: "payments"}},
 				},

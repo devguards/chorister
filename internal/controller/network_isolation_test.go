@@ -301,7 +301,7 @@ var _ = Describe("Application isolation", func() {
 		Expect(meta.FindStatusCondition(shop.Status.Conditions, "TrafficEncrypted")).To(BeNil())
 
 		By("closing internet ingress that moves to the port of the declared consumers")
-		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true}}
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
 		putOnRecord(app)
 		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "l7-auth"}, Spec: choristerv1alpha1.ChoNetworkSpec{

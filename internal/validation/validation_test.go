@@ -299,6 +299,17 @@ func TestValidateIngressAllowedIdP(t *testing.T) {
 	if !contains(errs[0], "https://approved.idp.com") {
 		t.Fatalf("expected error to include allowed IdPs, got: %v", errs)
 	}
+
+	for name, policy := range map[string]*choristerv1alpha1.AppNetworkPolicy{
+		"no network policy": nil,
+		"no ingress policy": {},
+		"an empty list":     {Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true}},
+	} {
+		appPolicy.Network = policy
+		if errs := ValidateIngressAllowedIdP(network, appPolicy); len(errs) != 1 || !contains(errs[0], "names no identity provider") {
+			t.Errorf("%s allows no provider, got: %v", name, errs)
+		}
+	}
 }
 
 func TestValidateIngressAllowedIdP_Approved(t *testing.T) {
@@ -433,22 +444,23 @@ func TestValidateEgressUnapprovedDestination(t *testing.T) {
 
 func TestValidateIngressAnonymous(t *testing.T) {
 	network := &choristerv1alpha1.ChoNetwork{Spec: choristerv1alpha1.ChoNetworkSpec{Ingress: &choristerv1alpha1.NetworkIngressSpec{
-		From: "internet", Port: 8080, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{}},
+		From: "internet", Port: 8080, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{Issuer: "https://i.example"}},
 		Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/healthz", Auth: "none"}, {Path: "/api"}},
 	}}}
 	app := &choristerv1alpha1.ChoApplication{}
+	providers := []choristerv1alpha1.IdPReference{{Issuer: "https://i.example"}}
 	// An application that says nothing doesn't allow it, and neither does a missing one.
-	for _, silent := range []*choristerv1alpha1.AppNetworkPolicy{nil, {}, {Ingress: &choristerv1alpha1.IngressPolicy{}}} {
+	for _, silent := range []*choristerv1alpha1.AppNetworkPolicy{nil, {}, {Ingress: &choristerv1alpha1.IngressPolicy{AllowedIdPs: providers}}} {
 		app.Spec.Policy.Network = silent
 		objects, problems := CompileNetwork(network, app)
-		if len(objects) != 0 || len(problems) != 1 || !contains(problems[0], `path "/healthz"`) {
+		if len(objects) != 0 || len(problems) == 0 || !contains(problems[0], `path "/healthz"`) {
 			t.Errorf("with policy %v want /healthz refused, got %v and %v", silent, objects, problems)
 		}
 	}
 	if objects, problems := CompileNetwork(network, nil); len(objects) != 0 || len(problems) != 1 {
 		t.Errorf("without an application want nothing open and one problem, got %v and %v", objects, problems)
 	}
-	app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true}}
+	app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: providers}}
 	if objects, problems := CompileNetwork(network, app); len(objects) != 2 || len(problems) != 0 {
 		t.Errorf("when allowed want a route and a policy, got %v and %v", objects, problems)
 	}

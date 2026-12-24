@@ -205,24 +205,26 @@ func ValidateIngressAuth(network *choristerv1alpha1.ChoNetwork) []string {
 }
 
 // ValidateIngressAllowedIdP checks that the ingress JWT issuer is in the application's allowed IdP list.
+// An application that lists none allows none, like an empty egress allowlist.
 func ValidateIngressAllowedIdP(network *choristerv1alpha1.ChoNetwork, appPolicy choristerv1alpha1.ApplicationPolicy) []string {
 	if network.Spec.Ingress == nil || network.Spec.Ingress.Auth == nil || network.Spec.Ingress.Auth.JWT == nil {
 		return nil
 	}
-	if appPolicy.Network == nil || appPolicy.Network.Ingress == nil || len(appPolicy.Network.Ingress.AllowedIdPs) == 0 {
-		return nil // no IdP restrictions
-	}
-
 	issuer := network.Spec.Ingress.Auth.JWT.Issuer
-	for _, idp := range appPolicy.Network.Ingress.AllowedIdPs {
-		if idp.Issuer == issuer {
-			return nil
+	var allowed []string
+	if appPolicy.Network != nil && appPolicy.Network.Ingress != nil {
+		for _, idp := range appPolicy.Network.Ingress.AllowedIdPs {
+			allowed = append(allowed, idp.Issuer)
 		}
 	}
-
-	var allowed []string
-	for _, idp := range appPolicy.Network.Ingress.AllowedIdPs {
-		allowed = append(allowed, idp.Issuer)
+	if len(allowed) == 0 {
+		return []string{fmt.Sprintf(
+			"ChoNetwork %q: JWT issuer %q isn't allowed, because the application names no identity provider (spec.policy.network.ingress.allowedIdPs)",
+			network.Name, issuer,
+		)}
+	}
+	if slices.Contains(allowed, issuer) {
+		return nil
 	}
 	return []string{fmt.Sprintf(
 		"ChoNetwork %q: JWT issuer %q is not in the application's allowed IdP list. Allowed: %s",
