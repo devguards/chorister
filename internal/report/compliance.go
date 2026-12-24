@@ -29,6 +29,8 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -150,22 +152,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 		}
 		result.Checks = append(result.Checks, check5)
 
-		// SOC 2 / CC-6.1: Audit logging
-		auditRetention := app.Spec.Policy.AuditRetention
-		check6 := ComplianceCheck{
-			Framework:   "SOC 2",
-			ControlID:   "CC-6.1",
-			Description: "Audit log retention configured",
-			Evidence: fmt.Sprintf("Read from the application policy: auditRetention=%s; "+
-				"how long the log store really keeps events was not checked", auditRetention),
-		}
-		if auditRetention != "" {
-			check6.Status = CheckPass
-		} else {
-			check6.Status = CheckFail
-			check6.Evidence = "AuditRetention not set in application policy"
-		}
-		result.Checks = append(result.Checks, check6)
+		result.Checks = append(result.Checks, checkAuditLogging(app))
 	}
 
 	if result.Profile == "regulated" {
@@ -176,6 +163,35 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 	}
 
 	return result, nil
+}
+
+// checkAuditLogging reads where the controller says the audit events go. A
+// retention in the policy says nothing about that.
+func checkAuditLogging(app *choristerv1alpha1.ChoApplication) ComplianceCheck {
+	check := ComplianceCheck{
+		Framework:   "SOC 2",
+		ControlID:   "CC-6.1",
+		Description: "Audit events stored in Loki, with a retention set",
+	}
+	var f findings
+	switch ready := meta.FindStatusCondition(app.Status.Conditions, "AuditReady"); {
+	case ready == nil:
+		f.unknown = append(f.unknown, "the controller hasn't said where audit events go (no condition AuditReady)")
+	case ready.Status == metav1.ConditionTrue && ready.Reason == string(audit.StateLoki):
+		f.passed = append(f.passed, "events are stored in Loki")
+	case ready.Status == metav1.ConditionFalse:
+		f.failed = append(f.failed, fmt.Sprintf("events are not stored: %s (%s)", ready.Reason, ready.Message))
+	default:
+		f.unknown = append(f.unknown, fmt.Sprintf("AuditReady is %s with reason %q", ready.Status, ready.Reason))
+	}
+	if retention := app.Spec.Policy.AuditRetention; retention != "" {
+		f.passed = append(f.passed, "auditRetention="+retention)
+	} else {
+		f.failed = append(f.failed, "auditRetention is not set in the application policy")
+	}
+	f.apply(&check, "Read the application's condition AuditReady, as the controller last wrote it, and its policy; "+
+		"how long the log store really keeps events was not checked")
+	return check
 }
 
 // findings collects what a check saw, one line per thing it looked at.

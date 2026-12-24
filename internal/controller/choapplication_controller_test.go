@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -253,6 +254,10 @@ var _ = Describe("ChoApplication Controller", func() {
 			Expect(app.Status.DomainNamespaces).To(HaveKeyWithValue("payments", "ns-test-app-payments"))
 			Expect(app.Status.DomainNamespaces).To(HaveKeyWithValue("auth", "ns-test-app-auth"))
 			Expect(app.Status.Phase).To(Equal("Active"))
+			auditReady := meta.FindStatusCondition(app.Status.Conditions, "AuditReady")
+			Expect(auditReady).NotTo(BeNil(), "it must say that the events are discarded")
+			Expect(auditReady.Status).To(Equal(metav1.ConditionFalse))
+			Expect(auditReady.Reason).To(Equal("Disabled"))
 		})
 
 		It("should delete namespaces when application is deleted", func() {

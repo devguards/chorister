@@ -519,6 +519,37 @@ func TestComplianceReport_DefaultDenyExceptions(t *testing.T) {
 	}
 }
 
+// TestComplianceReport_AuditLogging verifies that a retention in the policy is
+// not enough: the controller has to say that events reach Loki.
+func TestComplianceReport_AuditLogging(t *testing.T) {
+	for _, tt := range []struct {
+		reason    string
+		ready     metav1.ConditionStatus
+		retention string
+		status    string
+		evidence  string
+	}{
+		{"Loki", metav1.ConditionTrue, "2y", CheckPass, "auditRetention=2y"},
+		{"Loki", metav1.ConditionTrue, "", CheckFail, "auditRetention is not set"},
+		{"Disabled", metav1.ConditionFalse, "2y", CheckFail, "not stored: Disabled"},
+		{"StdoutOnly", metav1.ConditionFalse, "2y", CheckFail, "not stored: StdoutOnly"},
+		{"AuditWriteFailed", metav1.ConditionFalse, "2y", CheckFail, "not stored: AuditWriteFailed"},
+		{"SomethingElse", metav1.ConditionTrue, "2y", CheckUnknown, "SomethingElse"},
+		{"Loki", metav1.ConditionUnknown, "2y", CheckUnknown, "AuditReady is Unknown"},
+		{"", "", "2y", CheckUnknown, "hasn't said"},
+	} {
+		app := testReportApp("myproduct", "standard", nil)
+		app.Spec.Policy.AuditRetention = tt.retention
+		if tt.ready != "" {
+			app.Status.Conditions = []metav1.Condition{{Type: "AuditReady", Status: tt.ready, Reason: tt.reason}}
+		}
+		fc := fake.NewClientBuilder().WithScheme(testReportScheme()).Build()
+		if got := findCheck(t, fc, app, "CC-6.1"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
+			t.Errorf("%s %s: got %s %q, want %s with %q", tt.ready, tt.reason, got.Status, got.Evidence, tt.status, tt.evidence)
+		}
+	}
+}
+
 // TestComplianceReport_ErrorIsUnknown verifies that a check that couldn't read
 // the cluster says so, with the error, for every check that reads it.
 func TestComplianceReport_ErrorIsUnknown(t *testing.T) {
@@ -542,6 +573,11 @@ func TestComplianceReport_ErrorIsUnknown(t *testing.T) {
 func complianceCheck(t *testing.T, c client.Client, control string) ComplianceCheck {
 	t.Helper()
 	app := testReportApp("myproduct", "regulated", []choristerv1alpha1.DomainSpec{{Name: "payments", Sensitivity: "restricted"}})
+	return findCheck(t, c, app, control)
+}
+
+func findCheck(t *testing.T, c client.Client, app *choristerv1alpha1.ChoApplication, control string) ComplianceCheck {
+	t.Helper()
 	result, err := ComplianceReport(context.Background(), query.NewQuerier(c), app)
 	if err != nil {
 		t.Fatalf("ComplianceReport error: %v", err)

@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -36,6 +37,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/audit/lokitest"
 )
 
 var _ = Describe("ChoCluster Controller", func() {
@@ -168,6 +170,72 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(auditCondition).NotTo(BeNil())
 			Expect(auditCondition.Status).To(Equal(metav1.ConditionFalse))
 			Expect(auditCondition.Reason).To(Equal("AuditWriteFailed"))
+		})
+
+		It("should repair Loki while the audit log is broken, but do nothing else", func() {
+			cluster := &choristerv1alpha1.ChoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "audit-repair-cluster"},
+				Spec: choristerv1alpha1.ChoClusterSpec{
+					Operators: &choristerv1alpha1.OperatorVersions{Kro: "v0.2.0"},
+					Observability: &choristerv1alpha1.ObservabilitySpec{
+						MonitoringNamespace: "audit-repair-mon",
+						Versions:            &choristerv1alpha1.ObservabilityVersions{Loki: "3.0.0"},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+
+			reconciler := &ChoClusterReconciler{
+				Client:      k8sClient,
+				Scheme:      k8sClient.Scheme(),
+				AuditLogger: audit.NewFailingLogger(fmt.Errorf("loki unavailable")),
+			}
+			request := reconcile.Request{NamespacedName: types.NamespacedName{Name: cluster.Name}}
+			_, err := reconciler.Reconcile(ctx, request)
+			Expect(err).To(MatchError(ContainSubstring("audit write failed")))
+
+			By("deploying a new version of it, too")
+			Expect(k8sClient.Get(ctx, request.NamespacedName, cluster)).To(Succeed())
+			Expect(cluster.Status.OperatorStatus).To(BeEmpty())
+			cluster.Spec.Observability.Versions.Loki = "3.0.1"
+			Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
+			_, err = reconciler.Reconcile(ctx, request)
+			Expect(err).To(MatchError(ContainSubstring("audit write failed")))
+			loki := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loki", Namespace: "audit-repair-mon"}, loki)).To(Succeed())
+			Expect(loki.Spec.Template.Spec.Containers[0].Image).To(Equal("grafana/loki:3.0.1"))
+		})
+
+		It("should deploy Loki first and say where the audit events go", func() {
+			fakeLoki := lokitest.New(GinkgoTB())
+			fakeLoki.Refuse(503)
+			cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "audit-state-cluster"}}
+			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, cluster) }()
+			head := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "chorister-audit-head"}}
+			defer func() { _ = k8sClient.Delete(ctx, head) }()
+
+			auditReady := func() string {
+				reconciler := &ChoClusterReconciler{
+					Client:      k8sClient,
+					Scheme:      k8sClient.Scheme(),
+					AuditLogger: audit.NewAutoLogger(k8sClient, fakeLoki.URL, GinkgoWriter),
+				}
+				key := types.NamespacedName{Name: cluster.Name}
+				result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.RequeueAfter).NotTo(BeZero())
+				Expect(k8sClient.Get(ctx, key, cluster)).To(Succeed())
+				c := meta.FindStatusCondition(cluster.Status.Conditions, "AuditReady")
+				Expect(c).NotTo(BeNil())
+				return string(c.Status) + " " + c.Reason
+			}
+			Expect(auditReady()).To(Equal("False StdoutOnly"))
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loki", Namespace: "cho-monitoring"}, &appsv1.Deployment{})).To(Succeed())
+			fakeLoki.Refuse(0)
+			Expect(auditReady()).To(Equal("True Loki"))
+			Expect(fakeLoki.Texts()).To(HaveLen(2))
 		})
 
 		It("should create Grafana dashboard ConfigMaps for applications (11.3)", func() {

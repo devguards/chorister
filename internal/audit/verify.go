@@ -226,7 +226,10 @@ func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bo
 
 // checkStart checks that the log is there from event 1 on, or says that it can't.
 func (r *ChainReport) checkStart(events map[uint64][]link, changed map[uint64]bool, head *Head, from time.Time, whole bool) {
-	first := uint64(1)
+	if head.StdoutOnly > 0 {
+		r.note("events 1 to %d were written only to the controller's output, because there was no Loki yet", head.StdoutOnly)
+	}
+	first := head.StdoutOnly + 1
 	seqs := sortedKeys(events)
 	if len(seqs) == 0 || seqs[0] <= first {
 		return // with no event at all, checkEnd has something to say

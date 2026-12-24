@@ -262,12 +262,37 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		Message:            "All domain namespaces reconciled",
 		ObservedGeneration: app.Generation,
 	})
+	setCondition(&app.Status.Conditions, auditCondition(r.AuditLogger))
 
 	if err := r.Status().Update(ctx, app); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: auditRequeue(r.AuditLogger)}, nil
+}
+
+// auditCondition says where the audit events of this reconciliation went.
+func auditCondition(logger audit.Logger) metav1.Condition {
+	c := metav1.Condition{Type: "AuditReady", Status: metav1.ConditionFalse, Reason: string(audit.StateOf(logger))}
+	switch audit.StateOf(logger) {
+	case audit.StateLoki:
+		c.Status = metav1.ConditionTrue
+		c.Message = "Audit events are stored in Loki"
+	case audit.StateStdout:
+		c.Message = "Audit events only go to the controller's output: no Loki has taken one yet"
+	default:
+		c.Message = "Audit events are discarded (--audit-sink=none)"
+	}
+	return c
+}
+
+// auditRequeue returns when to look again whether Loki is up, or 0 if there is
+// nothing to wait for.
+func auditRequeue(logger audit.Logger) time.Duration {
+	if audit.StateOf(logger) == audit.StateStdout {
+		return 5 * time.Minute
+	}
+	return 0
 }
 
 func (r *ChoApplicationReconciler) ensurePeriodicVulnerabilityScanning(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, nsName string) error {

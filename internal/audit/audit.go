@@ -20,11 +20,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -49,6 +54,42 @@ type Event struct {
 // Logger defines the interface for audit event logging.
 type Logger interface {
 	Log(ctx context.Context, event Event) error
+}
+
+// State says where audit events end up.
+type State string
+
+const (
+	StateLoki     State = "Loki"
+	StateStdout   State = "StdoutOnly"
+	StateDisabled State = "Disabled"
+)
+
+// StateOf returns where the events go that the logger took. A logger that
+// can't tell is taken to be disabled: nothing may claim more than is known.
+func StateOf(l Logger) State {
+	if s, ok := l.(interface{ State() State }); ok && s.State() != "" {
+		return s.State()
+	}
+	return StateDisabled
+}
+
+// NewLogger creates the logger for the --audit-sink flag. The client must not
+// read from a cache.
+func NewLogger(sink, lokiURL string, c client.Client) (Logger, error) {
+	switch sink {
+	case "auto":
+		return NewAutoLogger(c, lokiURL, os.Stdout), nil
+	case "loki":
+		if lokiURL == "" {
+			return nil, errors.New("--loki-url is required when --audit-sink=loki")
+		}
+		return NewChainLogger(c, NewLokiLogger(lokiURL)), nil
+	case "none", "noop":
+		return NewNoopLogger(), nil
+	default:
+		return nil, fmt.Errorf("unknown --audit-sink %q: use auto, loki or none", sink)
+	}
 }
 
 // --- NoopLogger ---
@@ -92,7 +133,7 @@ type LokiLogger struct {
 // NewLokiLogger creates a LokiLogger targeting the given Loki base URL.
 func NewLokiLogger(endpoint string) *LokiLogger {
 	return &LokiLogger{
-		endpoint: endpoint,
+		endpoint: strings.TrimRight(endpoint, "/"),
 		client:   &http.Client{Timeout: 5 * time.Second},
 	}
 }

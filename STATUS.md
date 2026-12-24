@@ -44,8 +44,9 @@ means:
   compliance escalation rules, dependency cycles, retention floor).
 - **CLI**: ~70 commands including a real OIDC device-code `login`, and
   `serve`, which hosts the local web dashboard (`internal/web`).
-- **Audit**: synchronous Loki sink, fail-closed (reconciliation blocked when
-  the audit write fails), `--audit-sink=auto` default.
+- **Audit**: events go to Loki synchronously, fail-closed once Loki has taken
+  a first one; until then to stdout, delivered later (`--audit-sink=auto`).
+  `AuditReady` says which.
   Events are chained by hash; `admin audit verify` finds changes, a missing
   start and events the cluster never wrote. It can't tell Loki's retention from
   somebody who removes the oldest events, so that fails until it is accepted.
@@ -64,7 +65,8 @@ Status fields only claim what the controller verified:
 - The compliance report reads the cluster: Pod Security level and
   NetworkPolicies of every domain namespace, every volume and the StorageClass
   it was made from, the memberships of restricted domains and the RoleBindings
-  of expired ones. The evidence says what was looked at. What can't be checked (kube-bench results, loaded Tetragon
+  of expired ones, and the condition `AuditReady`. The evidence says what was
+  looked at. What can't be checked (kube-bench results, loaded Tetragon
   policies, a StorageClass that doesn't mention encryption, a volume made by
   hand, a network rule for an address range or for namespaces chosen by labels
   other than their name, an API error) is `Unknown`, and an application with
@@ -72,7 +74,7 @@ Status fields only claim what the controller verified:
   Default-deny (CC-2) fails if a rule is open to anybody, also on one port. Two
   exceptions pass: outgoing DNS, and an internet ingress declared by a
   `ChoNetwork`, which the evidence names.
-  It does not read Cilium policies, and CC-7.1 and CC-6.1 only read settings.
+  It does not read Cilium policies, and CC-7.1 only reads a setting.
 - A StorageClass counts as encrypted only when `encrypted: "true"` or the
   `is-encrypted` annotation says so; a node-stage secret or
   `encrypted: "false"` no longer does.

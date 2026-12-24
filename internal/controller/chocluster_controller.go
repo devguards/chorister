@@ -100,6 +100,11 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			Reason:  "AuditWriteFailed",
 			Message: fmt.Sprintf("Audit sink write failed: %v", err),
 		})
+		// This controller is what deploys and repairs Loki, so that has to go on
+		// without an audit log. Nothing else does.
+		if obsErr := r.reconcileObservability(ctx, cluster); obsErr != nil {
+			err = fmt.Errorf("%w; Loki could not be repaired either: %w", err, obsErr)
+		}
 		_ = r.Status().Update(ctx, cluster)
 		return ctrl.Result{}, fmt.Errorf("audit write failed, blocking reconciliation: %w", err)
 	}
@@ -164,6 +169,7 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		Reason:  "Reconciled",
 		Message: "ChoCluster reconciliation completed",
 	})
+	setCondition(&cluster.Status.Conditions, auditCondition(r.AuditLogger))
 	if err := r.Status().Update(ctx, cluster); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -175,7 +181,7 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if !operatorsReady || !cluster.Status.ObservabilityReady {
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: auditRequeue(r.AuditLogger)}, nil
 }
 
 func (r *ChoClusterReconciler) reconcileKubeBench(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {

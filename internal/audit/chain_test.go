@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -31,11 +32,14 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
 )
@@ -44,7 +48,10 @@ import (
 const missing = "missing"
 
 func newCluster(uid string) client.WithWatch {
-	return fake.NewClientBuilder().WithObjects(
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(choristerv1alpha1.AddToScheme(scheme))
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: types.UID(uid)}}).Build()
 }
 
@@ -465,11 +472,141 @@ func TestChainLogger_HugeEvents(t *testing.T) {
 	mustLog(t, logger,
 		audit.Event{Action: "one", Actor: strings.Repeat("ä", 200_000)},
 		audit.Event{Action: "many", Details: many})
+	// Six bytes each in JSON, so 8 KB of them in every field are too much for Loki.
+	long := strings.Repeat("\x01", 8<<10)
+	mustLog(t, logger, audit.Event{Actor: long, Action: long, Resource: long, Namespace: long,
+		Application: long, Domain: long, Result: long}, audit.Event{Action: "next"})
 	texts := loki.Texts()
+	if len(texts) != 4 {
+		t.Fatalf("want 4 events in Loki, got %d", len(texts))
+	}
 	if !strings.Contains(texts[0], "[cut, was 400000 bytes]") || !strings.Contains(texts[1], "too long for the audit log") {
 		t.Errorf("cut texts must say so")
 	}
 	if r := verify(t, cluster, loki); len(r.Problems) != 0 {
 		t.Errorf("got %+v", r)
+	}
+}
+
+// From an empty cluster to a running Loki, and to one that breaks later.
+func TestAutoLogger_Bootstrap(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	loki.Refuse(http.StatusServiceUnavailable)
+	var stdout strings.Builder
+	start := func() *audit.ChainLogger { return audit.NewAutoLogger(cluster, loki.URL, &stdout) }
+
+	logger := start()
+	mustLog(t, logger, audit.Event{Action: "a"}, audit.Event{ID: "b", Action: "b"}, audit.Event{ID: "b", Action: "b"})
+	if got := strings.Count(stdout.String(), "\n"); got != 2 || audit.StateOf(logger) != audit.StateStdout {
+		t.Fatalf("want 2 events on stdout and state StdoutOnly, got %d and %s", got, audit.StateOf(logger))
+	}
+
+	loki.Refuse(0)
+	logger = start() // also skips the pause before the next attempt
+	mustLog(t, logger, audit.Event{Action: "c"})
+	if audit.StateOf(logger) != audit.StateLoki {
+		t.Errorf("want state Loki, got %s", audit.StateOf(logger))
+	}
+	if r := verify(t, cluster, loki); len(r.Problems) != 0 || r.Verified != 3 {
+		t.Errorf("the events from before Loki must arrive too, got %+v", r)
+	}
+
+	loki.Refuse(http.StatusServiceUnavailable)
+	if err := start().Log(context.Background(), audit.Event{Action: "d"}); err == nil {
+		t.Error("once Loki has taken events, stdout is not enough, not even after a restart")
+	}
+}
+
+// Without --loki-url the address comes from the ChoCluster, whenever that appears.
+func TestAutoLogger_FindsLokiLater(t *testing.T) {
+	cluster := newCluster("prod")
+	var asked []string
+	stop := errors.New("stop")
+	transport := http.DefaultTransport
+	http.DefaultTransport = roundTripper(func(r *http.Request) (*http.Response, error) {
+		asked = append(asked, r.URL.Host)
+		return nil, stop
+	})
+	t.Cleanup(func() { http.DefaultTransport = transport })
+
+	mustLog(t, audit.NewAutoLogger(cluster, "", io.Discard), audit.Event{Action: "a"})
+	if err := cluster.Create(context.Background(), &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}); err != nil {
+		t.Fatal(err)
+	}
+	mustLog(t, audit.NewAutoLogger(cluster, "", io.Discard), audit.Event{Action: "b"})
+	if !slices.Equal(asked, []string{"loki.cho-monitoring.svc.cluster.local:3100"}) {
+		t.Errorf("asked %v", asked)
+	}
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// Loki never came up for a long time: the oldest events are given up for Loki,
+// and the check says which.
+func TestAutoLogger_LongWait(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	loki.Refuse(http.StatusServiceUnavailable)
+	var stdout strings.Builder
+	logger := audit.NewAutoLogger(cluster, loki.URL, &stdout)
+	const total = 100
+	for range total {
+		mustLog(t, logger, audit.Event{Action: "a", Actor: strings.Repeat("x", 4000)})
+	}
+	if got := strings.Count(stdout.String(), "\n"); got != total {
+		t.Errorf("want all %d events on stdout, got %d", total, got)
+	}
+	loki.Refuse(0)
+	mustLog(t, audit.NewAutoLogger(cluster, loki.URL, &stdout), audit.Event{Action: "b"})
+	r := verify(t, cluster, loki)
+	if len(r.Problems) != 0 || r.Verified < 20 || r.Verified >= total {
+		t.Errorf("want the newest events intact, got %+v", r)
+	}
+	want := fmt.Sprintf("events 1 to %d were written only", total+1-r.Verified)
+	if !strings.Contains(strings.Join(r.Notes, "\n"), want) {
+		t.Errorf("want note %q, got %q", want, r.Notes)
+	}
+
+	loki.Edit(func(l []lokitest.Line) []lokitest.Line { return append(l, forge("prod", 1, 1, "")...) })
+	if r := verify(t, cluster, loki); kinds(r) != missing {
+		t.Errorf("nothing ties an event to the log that should be on stdout only, got %+v", r)
+	}
+}
+
+// Only events that wait for a first Loki may be given up. Once Loki has taken
+// one, Log must not report success for an event that nobody has.
+func TestAutoLogger_GivesUpNothingAfterFirstDelivery(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	logger := audit.NewAutoLogger(cluster, loki.URL, io.Discard)
+	mustLog(t, logger, audit.Event{Action: "first"})
+
+	audit.SetMaxPending(t, 1) // now every event is too long to wait
+	mustLog(t, logger, audit.Event{Action: "second"})
+	if r := verify(t, cluster, loki); len(r.Problems) != 0 || r.Verified != 2 {
+		t.Errorf("want both events in Loki, got %+v", r)
+	}
+}
+
+// A push to a path that begins with two slashes ends in 405.
+func TestNewLogger_TrailingSlash(t *testing.T) {
+	loki := lokitest.New(t)
+	for _, sink := range []string{"loki", "auto"} {
+		logger, err := audit.NewLogger(sink, loki.URL+"/", newCluster("prod"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustLog(t, logger, audit.Event{Action: "a"})
+		if state := audit.StateOf(logger); state != audit.StateLoki {
+			t.Errorf("--audit-sink=%s: got state %s", sink, state)
+		}
+	}
+}
+
+func TestNewLogger(t *testing.T) {
+	for sink, ok := range map[string]bool{"auto": true, "none": true, "noop": true, "loki": false, "lokii": false, "": false} {
+		if _, err := audit.NewLogger(sink, "", newCluster("prod")); (err == nil) != ok {
+			t.Errorf("--audit-sink=%q without a URL: got error %v", sink, err)
+		}
 	}
 }

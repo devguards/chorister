@@ -236,22 +236,33 @@ chorister promote payments --sandbox alice
 
 ## Audit Logging
 
-The controller supports structured audit logging to [Loki](https://grafana.com/oss/loki/). Audit events are emitted synchronously — if the audit sink fails, reconciliation is blocked to prevent unaudited changes.
+The controller writes structured audit events to [Loki](https://grafana.com/oss/loki/) and waits until Loki has each one. If that fails, reconciliation stops, so that nothing changes without a record. The one exception: the `ChoCluster` controller keeps deploying and repairing Loki itself.
 
 ### Configuration
 
 | Flag | Default | Description |
 |---|---|---|
-| `--audit-sink` | `auto` | Audit sink: `auto` (detect from ChoCluster), `loki` (push to Loki), or `noop` (discard — development only) |
-| `--loki-url` | `$LOKI_URL` | Loki base URL (required when `--audit-sink=loki`) |
+| `--audit-sink` | `auto` | `auto` (the Loki the ChoCluster runs), `loki` (the one at `--loki-url`), or `none` (discard, development only; `noop` means the same). Anything else is refused at startup |
+| `--loki-url` | `$LOKI_URL` | Loki base URL. Required for `loki`; with `auto` it replaces the detected address |
 
-### Auto-detection
+### While Loki isn't there yet
 
-When `--audit-sink=auto`, the controller reads the `ChoCluster` resource. If observability is enabled (the default), it automatically targets `http://loki.<monitoring-namespace>.svc.cluster.local:3100`. No manual URL configuration needed.
+chorister deploys Loki, so at first there is none. With `--audit-sink=auto`, the controller looks for it again as events come in, at `http://loki.<monitoring-namespace>.svc.cluster.local:3100`. Until Loki has taken a first event, events go to the controller's standard output (its logs go to standard error), and the newest 128 KB are kept in the cluster and delivered as soon as Loki is up. After that first delivery, a missing Loki stops reconciliation, also after a restart.
 
-### Health check
+With `--audit-sink=loki`, a missing Loki stops reconciliation from the start.
 
-When Loki is configured, the controller registers a `/healthz/loki` endpoint that verifies Loki connectivity. If Loki becomes unreachable, the health check fails and Kubernetes can restart the controller pod.
+### Where the events go
+
+The condition `AuditReady` on `ChoApplication` and `ChoCluster` says so:
+
+| Status | Reason | Meaning |
+|---|---|---|
+| `True` | `Loki` | Loki has the events |
+| `False` | `StdoutOnly` | No Loki has taken an event yet |
+| `False` | `Disabled` | `--audit-sink=none` |
+| `False` | `AuditWriteFailed` | An event could not be written, reconciliation is stopped |
+
+There is no health check for Loki: Kubernetes would restart the controller for as long as Loki is down, and the controller is what repairs it.
 
 ### Detecting changes
 
