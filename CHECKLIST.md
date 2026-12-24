@@ -50,6 +50,13 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 - [ ] **The egress allowlist ignores the approved port**, always opening 443, and lacks the DNS rule Cilium
       needs to match names.
 - [ ] **`admin isolate` doesn't isolate.** It freezes promotions but leaves the network open.
+- [ ] **Encryption in transit is claimed, not enforced.** The "wireguard" policy is a placeholder: a label that nothing
+      reads. A confidential or restricted domain is Ready only when Cilium really encrypts between nodes, and the
+      report says Fail when it doesn't. Cilium doesn't encrypt between pods on the same node; say so in the evidence.
+- [ ] **Sensitive data can land on an unencrypted disk.** A database picks an encrypted StorageClass if there is one
+      and silently uses the default otherwise. Caches and storage take what the spec says. Refuse this for
+      confidential and restricted domains, warn for the others. Disks and keys stay the platform's job; document how
+      an admin marks a class whose provider always encrypts.
 
 ## 4. Evidence that is easy to hand over
 
@@ -58,6 +65,9 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 - [ ] **`chorister admin evidence collect`.** One command that writes a dated bundle: access matrix, policies,
       promotions with approvers, memberships, scans, compliance checks and audit events, each with a checksum.
 - [ ] **`chorister admin evidence verify`.** Checks a bundle offline, so an auditor needn't trust who sent it.
+- [ ] **Placeholders look finished.** chorister is early and parts of it only write an annotation or an object that
+      nothing acts on. Go through every spec field and status: what isn't built says "NotEnforced" in the status and
+      "Unknown" in the report, never Ready or Pass. `STATUS.md` lists them.
 - [ ] **Map each piece of evidence to its control** (SOC 2, ISO 27001:2022, CIS), and correct
       `SECURITY_COMPLIANCE.md` where it claims what isn't built.
 
