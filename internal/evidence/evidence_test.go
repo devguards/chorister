@@ -328,8 +328,9 @@ func TestFindingsFromEvents(t *testing.T) {
 	const (
 		meanwhile = ". An administrator could change things in that time without a record. Look at "
 		ofShop    = "the application shop, its memberships, sandboxes, ChoNetworks and promotion requests, with their status"
+		compare   = ". Also compare production with the promotions in the audit log: the status of the application says what has to be there, so whoever changed that could hide that something is missing"
 		rights    = "these in the namespaces of shop: Roles, RoleBindings, Secrets and pods with a service account"
-		itself    = ". By itself, chorister only reports network policies, RoleBindings and components that differ there now, not the rest, and not what was undone before it looked"
+		itself    = ". By itself, chorister only reports network policies, RoleBindings, components, their volumes and database clusters that differ there now, and namespaces that were deleted, not the rest, and not what was undone before it looked"
 	)
 	everything := ". Also at these in the namespaces of shop"
 	for i, p := range protected[:len(protected)-1] {
@@ -409,6 +410,9 @@ func TestFindingsFromEvents(t *testing.T) {
 				"It went between 2026-01-01 00:30:00 and 2026-01-01 02:00:00. chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 02:00:00 (see event 2)"},
 			ended: []string{"At 2026-01-01 01:00:00: **The namespace of a domain was deleted, and not by chorister**: shop-web, with everything in it. " +
 				"Somebody deleted it at 2026-01-01 00:59:00. chorister can't tell who did it, only the log of the Kubernetes API server can (see event 1)"}},
+		"a sandbox without its namespace": {events: []audit.Event{event("SandboxNamespaceGone", "namespace", "shop-web-sandbox-dana", "name", "dana", "owner", "dana@x", "goneAfter", "2026-01-01T00:30:00Z", "goneBefore", "2026-01-01T01:00:00Z")}, ended: []string{
+			"At 2026-01-01 01:00:00: **The namespace of a sandbox was deleted, and not by chorister**: shop-web-sandbox-dana of dana@x, with everything in it. " +
+				"It went between 2026-01-01 00:30:00 and 2026-01-01 01:00:00. chorister can't tell who did it, only the log of the Kubernetes API server can (see event 1)"}},
 		"what has no seal": {events: []audit.Event{event("PromotionApprovalRefused", "named", "olga@x", "reason", "no seal fits"),
 			event("AuditEventsRefused", "claimed", "PromotionApprovalGiven by olga@x", "reason", "no seal fits")}, ended: []string{
 			"At 2026-01-01 01:00:00: **An approval that chorister did not count**: in the name of olga@x in request shop. The reason: no seal fits (see event 1)",
@@ -427,22 +431,22 @@ func TestFindingsFromEvents(t *testing.T) {
 		"webhooks that were off for a moment": {events: []audit.Event{event("ApplicationCreated"),
 			cluster("WebhooksMissing", "ValidatingWebhookConfiguration chorister-validating-webhook-configuration was deleted and made again", "from", "2026-01-01T01:59:58Z"),
 			cluster("WebhooksRestored", "", "until", "2026-01-01T02:00:00Z")}, ended: []string{
-			"From 2026-01-01 01:59:58 to 02:00:00: **The webhooks that check every change of applications, memberships and requests were not all in force**: chorister-validating-webhook-configuration" + meanwhile + ofShop + " (see events 2 and 3)"}},
+			"From 2026-01-01 01:59:58 to 02:00:00: **The webhooks that check every change of applications, memberships and requests were not all in force**: chorister-validating-webhook-configuration" + meanwhile + ofShop + compare + " (see events 2 and 3)"}},
 		"rules that were off while chorister was": {events: []audit.Event{event("ApplicationCreated"), cluster("AdmissionRulesMissing", missing, "notBefore", "2026-01-01T00:30:00Z"),
 			cluster("AdmissionRulesRestored", "", "until", "2026-01-01T01:10:00Z")}, ended: []string{
 			"At 2026-01-01 01:10:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-rights. " +
 				"Nobody knows since when: chorister was not running then. It had last put them on record as right at 2026-01-01 00:30:00" + meanwhile + rights + itself + " (see events 2 and 3)"}},
 		"a rule that nobody can place": {events: []audit.Event{event("ApplicationCreated"), cluster("AdmissionRulesMissing", "ValidatingAdmissionPolicy chorister-new is missing"),
 			cluster("AdmissionRulesRestored", "")}, ended: []string{
-			"From 2026-01-01 02:00:00 to 03:00:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-new" + meanwhile + ofShop + everything + itself + " (see events 2 and 3)"}},
+			"From 2026-01-01 02:00:00 to 03:00:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-new" + meanwhile + ofShop + everything + compare + itself + " (see events 2 and 3)"}},
 		"the rule for its own namespace": {events: []audit.Event{event("ApplicationCreated"), cluster("AdmissionRulesMissing", "ValidatingAdmissionPolicyBinding chorister-own-namespace is missing"),
 			cluster("AdmissionRulesRestored", "")}, ended: []string{
 			"From 2026-01-01 02:00:00 to 03:00:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-own-namespace" + meanwhile + "everything in chorister's own namespace" + itself + " (see events 2 and 3)"}},
 		"a record that isn't chorister's": {events: []audit.Event{event("ApplicationCreated"), cluster("ClusterRecordRefused", "", "reason", "no seal", "notBefore", "2026-01-01T01:30:00Z"), cluster("WebhooksRecorded", ""), cluster("ClusterRecordMissing", "", "reason", "none")}, ended: []string{
 			"**What chorister had on record about its rules and webhooks can't be relied on**: 2 times, the first at 2026-01-01 02:00:00, the last until 04:00:00. " +
-				"Nobody knows since when, for all of them" + meanwhile + ofShop + everything + itself + " (see part 8)"}},
+				"Nobody knows since when, for all of them" + meanwhile + ofShop + everything + compare + itself + " (see part 8)"}},
 		"an old record from before the rules were in it": {events: []audit.Event{cluster("ClusterCreated", ""), cluster("WebhooksRecorded", ""), event("ApplicationCreated"), cluster("WebhooksRecorded", "", "reason", "none")}, ended: []string{
-			"At 2026-01-01 04:00:00: **chorister had its webhooks on record only from then on**: in ChoCluster/cluster. The reason: none. So nobody can tell whether they were off before that" + meanwhile + ofShop + " (see event 4)"}},
+			"At 2026-01-01 04:00:00: **chorister had its webhooks on record only from then on**: in ChoCluster/cluster. The reason: none. So nobody can tell whether they were off before that" + meanwhile + ofShop + compare + " (see event 4)"}},
 		"a record that began before there was anything": {events: []audit.Event{cluster("ClusterCreated", ""), cluster("ClusterRecordRefused", ""), cluster("AdmissionRulesRecorded", ""), event("ApplicationCreated")}},
 		"changes within a minute": {events: []audit.Event{
 			changed(web, time.Hour, "NetworkPolicy shop-web/a was changed. chorister put it back; NetworkPolicy shop-web/b was deleted. chorister put it back"),

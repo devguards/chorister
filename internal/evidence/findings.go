@@ -902,6 +902,15 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			found.title = "The namespace of a domain was deleted, and not by chorister"
 			found.detail = e.Details["namespace"] + ", with everything in it" + lost(func(name string) string { return e.Details[name] })
 			found.about, found.advice = []string{e.Details["namespace"]}, whoDidIt
+		case "SandboxNamespaceGone":
+			found.rank = changeFailed // It is no production, and nobody has more access by that.
+			found.title = "The namespace of a sandbox was deleted, and not by chorister"
+			found.detail = e.Details["namespace"] + ", with everything in it"
+			if owner := e.Details["owner"]; owner != "" {
+				found.detail = e.Details["namespace"] + " of " + owner + ", with everything in it"
+			}
+			found.detail += lost(func(name string) string { return e.Details[name] })
+			found.about, found.advice = []string{e.Details["namespace"]}, whoDidIt
 		case "CiliumSettingsRefused":
 			found.rank = pathOpen // Without policies in force everything is open.
 			found.title = "A note about the settings of Cilium that chorister did not go by"
@@ -1041,8 +1050,9 @@ func (g *gap) advice(over bool) string {
 		text = "Until they are all back, an administrator can change things without a record"
 	}
 	own := fmt.Sprintf("the application %s, its memberships, sandboxes, ChoNetworks and promotion requests, with their status", g.application)
+	const compare = ". Also compare production with the promotions in the audit log: the status of the application says what has to be there, so whoever changed that could hide that something is missing"
 	if g.webhooks {
-		return text + ". Look at " + own
+		return text + ". Look at " + own + compare
 	}
 	var places, objects []string
 	for _, p := range protected {
@@ -1061,7 +1071,11 @@ func (g *gap) advice(over bool) string {
 	if len(g.rules) == 0 {
 		places = slices.Insert(places, 0, own)
 	}
-	return text + ". Look at " + strings.Join(places, ". Also at ") + ". By itself, chorister only reports network policies, RoleBindings and components that differ there now, not the rest, and not what was undone before it looked"
+	text += ". Look at " + strings.Join(places, ". Also at ")
+	if len(g.rules) == 0 {
+		text += compare
+	}
+	return text + ". By itself, chorister only reports network policies, RoleBindings, components, their volumes and database clusters that differ there now, and namespaces that were deleted, not the rest, and not what was undone before it looked"
 }
 
 // findRulesOff tells the rules that somebody took away from those that weren't there yet.

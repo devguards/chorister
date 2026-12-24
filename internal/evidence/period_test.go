@@ -48,7 +48,7 @@ func periodLog(from, to time.Time, all []audit.Event, memberships ...choristerv1
 // linesAbout are the lines of part 1 with a text in them.
 func linesAbout(title string, found []finding) (lines []string) {
 	for i := range found {
-		if line := found[i].markdown(); strings.Contains(line, title) && !strings.Contains(line, "udit log") {
+		if line := found[i].markdown(); strings.Contains(line, title) && !strings.Contains(found[i].title, "udit log") {
 			lines = append(lines, line)
 		}
 	}

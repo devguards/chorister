@@ -175,7 +175,7 @@ means:
   took it: only the audit log of the Kubernetes API server says that. One that was deleted and made again counts as missing,
   because its UID differs and its data is gone. An archived component counts until its time is over; after that its deletion
   is `ArchivedComponentDeleted`. If somebody else deletes the namespace of a domain, that is `DomainNamespaceGone`,
-  and for the namespace of a sandbox `SandboxNamespaceGone`. All of
+  and for the namespace of a sandbox `SandboxNamespaceGone`. Part 1 of the evidence has both. All of
   this shows also if chorister wasn't running or the rules were off. What promotions put there, with the UIDs, is in
   `status.promoted` of the application, so a request can be deleted. Whoever may write there while the webhooks are off can hide a loss. Ordinary pods that somebody
   started then aren't reported. If production is in a cluster of its own, `AsPromoted` is Unknown, because nobody looks there.
