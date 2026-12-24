@@ -223,7 +223,7 @@ means:
     `chorister-seal-key` in chorister's namespace; the controller makes it. What somebody writes into
     the status while the webhooks are off has no seal: the controller takes it out, says so in the
     condition `DecisionsAdmitted=False` and records `PromotionApprovalRefused` or
-    `PromotionRejectionRefused` with the name that was used. The person named can then still decide.
+    `PromotionRejectionRefused` with the name that was used, which part 1 of the evidence shows. The person named can then still decide.
     A request marked as rejected like that ends as failed. If the Secret is lost, open requests need
     their approvals again. Without webhooks (`ENABLE_WEBHOOKS=false`) no approval counts.
   - A membership that is being removed or isn't valid no longer allows

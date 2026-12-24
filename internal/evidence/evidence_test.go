@@ -378,6 +378,10 @@ func TestFindingsFromEvents(t *testing.T) {
 		}, holds: []string{
 			"**Rights that no membership gives**: RoleBinding shop-web/x in domain web gives eve the role admin. Since 2026-01-01 02:00:00 (see event 2)",
 			"**Something in production that no promotion put there like this**: ChoCompute shop-web/api in domain web. Since 2026-01-01 01:00:00 (see event 1)"}},
+		"what somebody forged": {events: []audit.Event{event("PromotionApprovalRefused", "named", "olga@x"),
+			event("AuditEventsRefused", "claimed", "PromotionApprovalGiven by olga@x")}, ended: []string{
+			"At 2026-01-01 01:00:00: **Somebody forged an approval**: in the name of olga@x in request shop. chorister did not count it (see event 1)",
+			"At 2026-01-01 02:00:00: **Somebody forged events for the audit log**: in ChoApplication/shop: PromotionApprovalGiven by olga@x. chorister did not write them (see event 2)"}},
 		"rules that are off": {events: []audit.Event{cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesMissing", "ValidatingAdmissionPolicy chorister-promotions is missing")}, holds: []string{
 			"**The rules that let only chorister change the network, access and production are not all in force**: chorister-rights and chorister-promotions. Since 2026-01-01 01:00:00 (see events 1 and 2)"}},
 		"rules that were off": {events: []audit.Event{cluster("ClusterCreated", ""), event("ApplicationCreated"), cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesRestored", "")}, ended: []string{

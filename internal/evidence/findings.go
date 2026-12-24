@@ -396,7 +396,32 @@ func (s *summary) findInLog(f *findings) (strays []stray) {
 		}
 	}
 	s.findChanges(f, events)
+	findForged(f, events)
 	return strays
+}
+
+// findForged adds what somebody wrote in the name of others, past the webhooks. chorister
+// counted none of it, but who did it could write where only chorister may.
+func findForged(f *findings, events []audit.Record) {
+	for i := range events {
+		e := &events[i]
+		found := finding{rank: notApproved, from: e.Timestamp, until: e.Timestamp, events: []uint64{e.Seq}}
+		_, name, _ := strings.Cut(e.Resource, "/")
+		switch e.Action {
+		case "PromotionApprovalRefused":
+			found.title = "Somebody forged an approval"
+			found.detail = fmt.Sprintf("in the name of %s in request %s. chorister did not count it", e.Details["named"], name)
+		case "PromotionRejectionRefused":
+			found.title = "Somebody forged a rejection"
+			found.detail = fmt.Sprintf("in the name of %s in request %s. chorister ended the request as failed", e.Details["named"], name)
+		case "AuditEventsRefused":
+			found.title = "Somebody forged events for the audit log"
+			found.detail = fmt.Sprintf("in %s: %s. chorister did not write them", e.Resource, e.Details["claimed"])
+		default:
+			continue
+		}
+		f.add(found)
+	}
 }
 
 // findRulesOff tells the rules that somebody took away from those that weren't there yet.
