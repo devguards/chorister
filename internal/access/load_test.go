@@ -104,6 +104,33 @@ func agentPod(n int) *corev1.Pod {
 				State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Time{Time: agentStart}}}}}}}
 }
 
+// Whoever asks once hears that it is too early to tell. What the monitor puts on record for
+// every application doesn't change because a node joined.
+func TestAgentThatJustStarted(t *testing.T) {
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "cho-system"}}
+	for age, want := range map[time.Duration]bool{time.Minute: true, time.Hour: false} {
+		agent := agentPod(1)
+		agent.Status.ContainerStatuses[0].State.Running.StartedAt = metav1.NewTime(time.Now().Add(-age))
+		c := clientOf(t, agent, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}}, app)
+		logs := &AgentLogs{Read: func(context.Context, string, string, string) (string, error) { return "", nil }}
+		early := func(unchecked []string) bool {
+			return slices.ContainsFunc(unchecked, func(s string) bool { return strings.HasSuffix(s, "Ask again later: n1") })
+		}
+		in, err := Load(context.Background(), c, logs, app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cluster, err := ReadCluster(context.Background(), c, logs, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, recorded := cluster.Compare(app)
+		if early(in.Unchecked) != want || slices.ContainsFunc(recorded, func(c Cause) bool { return early([]string{c.Reason}) }) {
+			t.Errorf("started %s ago: asked %q, on record %v", age, in.Unchecked, recorded)
+		}
+	}
+}
+
 func clientOf(t *testing.T, objects ...client.Object) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()

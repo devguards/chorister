@@ -460,7 +460,8 @@ Status fields only claim what the controller verified:
   open to anybody fails, and any other that allows something is `Unknown`.
   Policies that nobody enforces close nothing: like `admin access`, the check asks the Cilium agents
   with which settings they started. It fails if they enforce nothing, and is `Unknown` without
-  Cilium, without an agent on every node, or for a pod that Cilium doesn't know.
+  Cilium, without an agent on every node, for an agent that started less than five minutes ago, or
+  for a pod that Cilium doesn't know.
   Every check of what is in the domains asks first whether the namespace of that name belongs to the
   application, and is `Unknown` if not. `pod-security-restricted` is `Unknown` if the namespace pins
   the rules to a version of Kubernetes other than `latest`.

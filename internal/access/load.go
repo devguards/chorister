@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -50,7 +51,9 @@ func Load(ctx context.Context, c client.Reader, logs *AgentLogs, app *choristerv
 	if err != nil {
 		return nil, err
 	}
-	return cluster.Input(app), nil
+	in := cluster.Input(app)
+	in.Unchecked = append(in.Unchecked, cluster.settling()...)
+	return in, nil
 }
 
 // Cluster is what a cluster looked like at one moment. Whoever compares many applications
@@ -63,6 +66,7 @@ type Cluster struct {
 	// onNodes are the services that are open on the nodes, if that matters.
 	onNodes []corev1.Service
 	noProxy bool            // see Enforcement
+	started []string        // the nodes whose agent of Cilium started a moment ago, see settling
 	ours    map[string]bool // see written
 }
 
@@ -169,7 +173,7 @@ func (c *Cluster) Enforced(namespace string, selector labels.Selector) (not, unc
 		n := &c.shared.NotEnforced[i]
 		not = append(not, n.Why+", on "+n.where())
 	}
-	unchecked = slices.Clone(c.shared.Unchecked)
+	unchecked = append(slices.Clone(c.shared.Unchecked), c.settling()...)
 	var pods []*corev1.Pod
 	for i := range c.shared.Pods {
 		pod := &c.shared.Pods[i]
@@ -192,6 +196,22 @@ func (c *Cluster) Enforced(namespace string, selector labels.Selector) (not, unc
 		}
 	}
 	return not, unchecked
+}
+
+// settlingTime is how long after its start an agent of Cilium counts as busy. Paths that
+// were open before a restart stayed open for up to two minutes after it, while the agent was
+// ready and said that it enforces the policies.
+const settlingTime = 5 * time.Minute
+
+// settling says for which nodes it is too early to tell. It is for whoever asks once, now.
+// Compare leaves it out: the monitor would put it on record for every application each time
+// that a node joins.
+func (c *Cluster) settling() []string {
+	if len(c.started) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("whether these nodes enforce the network policies already, because their agent of Cilium started less than %d minutes ago, "+
+		"and paths can stay open for a while after that. Ask again later: %s", int(settlingTime.Minutes()), strings.Join(c.started, ", "))}
 }
 
 // Policies returns the policies that m is about, for whoever wants to check it: those in
@@ -303,6 +323,11 @@ func (cluster *Cluster) checkEnforcement(ctx context.Context, c client.Reader, l
 		unchecked(uncheckedNodes+"%s", strings.Join(without, ", "))
 	}
 	slices.SortFunc(agents, func(a, b *corev1.Pod) int { return strings.Compare(a.Spec.NodeName, b.Spec.NodeName) })
+	for _, agent := range agents {
+		if at := runOf(agent).started; at != 0 && time.Since(time.Unix(at, 0)) < settlingTime {
+			cluster.started = append(cluster.started, agent.Spec.NodeName)
+		}
+	}
 	running = len(agents) > 0
 	if running {
 		if err := cluster.checkSettings(ctx, c, logs, agents, unchecked); err != nil {

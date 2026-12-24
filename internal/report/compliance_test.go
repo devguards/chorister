@@ -742,6 +742,24 @@ func TestComplianceReport_NetworkNotEnforced(t *testing.T) {
 			}
 		}
 	}
+	for age, want := range map[time.Duration]string{time.Minute: CheckUnknown, 6 * time.Minute: CheckPass} {
+		c := testCluster(objects...).Build()
+		agent := &corev1.Pod{}
+		if err := c.Get(context.Background(), client.ObjectKey{Namespace: "kube-system", Name: "agent"}, agent); err != nil {
+			t.Fatal(err)
+		}
+		agent.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "cilium-agent", ContainerID: "containerd://1",
+			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(time.Now().Add(-age))}}}}
+		if err := c.Status().Update(context.Background(), agent); err != nil {
+			t.Fatal(err)
+		}
+		for _, control := range []string{"network-default-deny", "audit-log-access"} {
+			got := findCheck(t, c, app, control)
+			if got.Status != want || strings.Contains(got.Evidence, "started less than 5 minutes ago") != (want == CheckUnknown) {
+				t.Errorf("%s, agent started %s ago: got %s %q, want %s", control, age, got.Status, got.Evidence, want)
+			}
+		}
+	}
 	for _, tt := range []struct {
 		pod              client.Object
 		status, evidence string
