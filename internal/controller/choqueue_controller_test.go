@@ -286,6 +286,7 @@ var _ = Describe("ChoQueue Controller", func() {
 			Expect(container.Args).To(ContainElement("-c"))
 			Expect(container.Args).To(ContainElement("/etc/nats/jetstream.conf"))
 			Expect(container.VolumeMounts).To(HaveLen(2)) // data + js-config
+			Expect(container.Args).NotTo(ContainElement("-sd"), "the file has the directory, and NATS refuses it twice")
 
 			// NATS reads the file only when it starts, so another content must be another pod.
 			before := sts.Spec.Template

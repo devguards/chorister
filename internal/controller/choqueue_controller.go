@@ -276,13 +276,16 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *ch
 	replicas := int32(1)
 
 	// Build NATS args: enable JetStream with persistent data directory.
-	natsArgs := []string{"-js", "-sd", "/data"}
+	natsArgs := []string{"-js"}
 
 	// Build JetStream config file content if custom settings are provided.
 	var configVolumeSource *corev1.VolumeSource
 	var configVolumeMount *corev1.VolumeMount
 	var annotations map[string]string
-	if jsConfig != "" {
+	if jsConfig == "" {
+		natsArgs = append(natsArgs, "-sd", "/data")
+	} else {
+		// The file says it too, and NATS doesn't start when it is told twice.
 		natsArgs = append(natsArgs, "-c", "/etc/nats/jetstream.conf")
 		configVolumeSource = &corev1.VolumeSource{
 			ConfigMap: &corev1.ConfigMapVolumeSource{
