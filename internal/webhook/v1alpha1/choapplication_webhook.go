@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	"context"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -65,6 +66,11 @@ func (v *ChoApplicationCustomValidator) ValidateCreate(_ context.Context, obj *c
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ChoApplication.
 func (v *ChoApplicationCustomValidator) ValidateUpdate(_ context.Context, oldObj, newObj *choristerv1alpha1.ChoApplication) (admission.Warnings, error) {
 	choapplicationlog.Info("Validation for ChoApplication upon update", "name", newObj.GetName())
+	// An application from before a rule existed must still be able to lose its
+	// finalizer, or it could never be deleted.
+	if equality.Semantic.DeepEqual(oldObj.Spec, newObj.Spec) {
+		return nil, nil
+	}
 	return nil, validateChoApplication(newObj)
 }
 

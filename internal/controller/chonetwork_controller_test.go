@@ -144,7 +144,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			// Assert ingress allow policy in auth namespace
 			ingressPolicy := &networkingv1.NetworkPolicy{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
-				Name: "allow-ingress-from-consumers-8080", Namespace: "netpol-consumes-auth",
+				Name: "allow-ingress-from-payments-8080", Namespace: "netpol-consumes-auth",
 			}, ingressPolicy)).To(Succeed())
 			Expect(ingressPolicy.Spec.Ingress).To(HaveLen(1))
 			Expect(ingressPolicy.Spec.Ingress[0].From).To(HaveLen(1))
@@ -156,6 +156,14 @@ var _ = Describe("ChoNetwork Controller", func() {
 				map[string]string{"kubernetes.io/metadata.name": "netpol-consumes-auth"}))
 			Expect(ingressPolicy.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels).To(Equal(
 				map[string]string{"kubernetes.io/metadata.name": "netpol-consumes-payments"}))
+
+			// Only the pods of the declared service, not the database next to them.
+			services := metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "app", Operator: metav1.LabelSelectorOpIn, Values: []string{"auth-svc"}},
+			}}
+			Expect(egressPolicy.Spec.Egress[0].To).To(HaveLen(1))
+			Expect(*egressPolicy.Spec.Egress[0].To[0].PodSelector).To(Equal(services))
+			Expect(ingressPolicy.Spec.PodSelector).To(Equal(services))
 		})
 
 		It("should not generate allow-rule when no consumes declared", func() {

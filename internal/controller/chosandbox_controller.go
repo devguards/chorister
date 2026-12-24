@@ -289,10 +289,11 @@ func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandb
 	}, psaLevel); err != nil {
 		return err
 	}
-	return ensureObject(ctx, targetClient, compiler.CompileDefaultDeny(nsName, map[string]string{
-		labelApplication: sandbox.Spec.Application,
-		labelSandbox:     sandbox.Spec.Name,
-	}))
+	labels := map[string]string{labelApplication: sandbox.Spec.Application, labelSandbox: sandbox.Spec.Name}
+	if err := ensureObject(ctx, targetClient, compiler.CompileDefaultDeny(nsName, labels)); err != nil {
+		return err
+	}
+	return ensureObject(ctx, targetClient, compiler.CompileAllowSameNamespace(nsName, labels))
 }
 
 // readyCondition reports the sandbox as ready unless something in it gets around

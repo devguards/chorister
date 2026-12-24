@@ -34,29 +34,8 @@ import (
 
 // ValidateConsumesSupplies checks that every consumes reference has a matching supplies declaration.
 func ValidateConsumesSupplies(app *choristerv1alpha1.ChoApplication) []string {
-	domainMap := make(map[string]*choristerv1alpha1.DomainSpec, len(app.Spec.Domains))
-	for i := range app.Spec.Domains {
-		domainMap[app.Spec.Domains[i].Name] = &app.Spec.Domains[i]
-	}
-
-	var errs []string
-	for _, domain := range app.Spec.Domains {
-		for _, consume := range domain.Consumes {
-			supplier, exists := domainMap[consume.Domain]
-			if !exists {
-				errs = append(errs, fmt.Sprintf("domain %q consumes %q but domain %q does not exist", domain.Name, consume.Domain, consume.Domain))
-				continue
-			}
-			if supplier.Supplies == nil {
-				errs = append(errs, fmt.Sprintf("domain %q consumes %q but %q does not declare supplies", domain.Name, consume.Domain, consume.Domain))
-				continue
-			}
-			if supplier.Supplies.Port != consume.Port {
-				errs = append(errs, fmt.Sprintf("domain %q consumes %q on port %d but %q supplies on port %d", domain.Name, consume.Domain, consume.Port, consume.Domain, supplier.Supplies.Port))
-			}
-		}
-	}
-	return errs
+	_, problems := compiler.ResolvePaths(app)
+	return problems
 }
 
 // ValidateCycleDetection checks for circular dependencies in the consumes graph.

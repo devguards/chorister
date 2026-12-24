@@ -22,12 +22,16 @@ import (
 	"maps"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 )
 
 // ensureObject creates the object or overwrites the one in the cluster. It goes
@@ -39,6 +43,37 @@ func ensureObject(ctx context.Context, c client.Client, desired client.Object) e
 		return err
 	}
 	return ensureUnstructured(ctx, c, &unstructured.Unstructured{Object: content})
+}
+
+// ensureDomainPolicies closes the paths that are no longer declared, then writes
+// the policies the domain should have.
+func ensureDomainPolicies(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, domain, namespace string) error {
+	desired := compiler.CompileDomainPolicies(app, domain)
+	names := make(map[string]bool, len(desired))
+	for _, policy := range desired {
+		names[policy.Name] = true
+	}
+
+	// Unstructured, to read from the API server: see ensureObject.
+	existing := &unstructured.UnstructuredList{}
+	existing.SetGroupVersionKind(networkingv1.SchemeGroupVersion.WithKind("NetworkPolicyList"))
+	if err := c.List(ctx, existing, client.InNamespace(namespace), client.HasLabels{compiler.LabelNetpolType}); err != nil {
+		return err
+	}
+	for i := range existing.Items {
+		if names[existing.Items[i].GetName()] {
+			continue
+		}
+		if err := c.Delete(ctx, &existing.Items[i]); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	for _, policy := range desired {
+		if err := ensureObject(ctx, c, policy); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ensureIsolatedNamespace creates the namespace, or puts back labels that are

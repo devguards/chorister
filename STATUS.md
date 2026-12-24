@@ -13,11 +13,13 @@ the component stack (Cilium, StackGres, Gateway API) pre-installed by other
 means:
 
 - **ChoApplication** → per-domain namespaces with PSA labels, default-deny
-  NetworkPolicy, allow-policies compiled from the `consumes`/`supplies`
-  dependency graph (with cycle detection), ResourceQuota/LimitRange, Cilium L7
+  NetworkPolicy, free traffic inside a domain, allow-policies compiled from the
+  `consumes`/`supplies` dependency graph (with cycle detection). They open the
+  declared port on the pods of the declared services only; a `consumes` the
+  supplier doesn't match stays closed and sets `Valid` to False. ResourceQuota/LimitRange, Cilium L7
   policy, Tetragon TracingPolicy, cert-manager Certificates, WireGuard
   encryption policy.
-- **ChoSandbox** → own namespace with default-deny and the Pod Security level of
+- **ChoSandbox** → own namespace, closed except for traffic within it, and the Pod Security level of
   the application's production namespaces ("restricted" when the application is
   unknown). Both are put back on every reconcile (hourly, or when the sandbox
   changes). `Ready` is False while a pod uses the network of its node, because no

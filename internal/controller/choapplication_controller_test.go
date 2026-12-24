@@ -403,13 +403,8 @@ var _ = Describe("ChoApplication Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// Assert deny-all NetworkPolicy + DNS-allow exists
-			npList := &networkingv1.NetworkPolicyList{}
-			nsName := app.Name + "-payments"
-			Expect(k8sClient.List(ctx, npList, client.InNamespace(nsName))).To(Succeed())
-			Expect(npList.Items).NotTo(BeEmpty())
-
-			np := npList.Items[0]
-			Expect(np.Name).To(Equal("default-deny"))
+			np := &networkingv1.NetworkPolicy{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "default-deny", Namespace: app.Name + "-payments"}, np)).To(Succeed())
 			Expect(np.Spec.PolicyTypes).To(ContainElements(
 				networkingv1.PolicyTypeIngress,
 				networkingv1.PolicyTypeEgress,

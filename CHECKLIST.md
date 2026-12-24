@@ -18,8 +18,6 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
       rejected, so any app with a link fails to reconcile forever. The target app is never asked for consent.
 - [ ] **Removing a declaration doesn't close the path (seen).** Policies, routes and grants of removed links,
       consumers, ports and sensitivity levels stay behind.
-- [ ] **`services` is ignored (seen).** Declaring `services: [api]` opens the port on every pod in the domain,
-      the database included. Traffic inside a domain, which the design allows, is blocked.
 - [ ] **The policies for confidential and restricted domains don't do what they say.** The L7 policy only
       selects the domain's own namespace, so callers from other domains are never filtered.
 - [ ] **No test would notice.** Scenario 04 calls `kubectl exec -l`, which doesn't exist, so every "is blocked"

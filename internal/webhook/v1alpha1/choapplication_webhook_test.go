@@ -20,6 +20,8 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
 
@@ -187,6 +189,24 @@ var _ = Describe("ChoApplication Webhook", func() {
 			_, err := validator.ValidateUpdate(ctx, oldObj, newObj)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("weaker than application compliance"))
+		})
+
+		It("Should admit an update that leaves an invalid spec as it is", func() {
+			oldObj := &choristerv1alpha1.ChoApplication{
+				ObjectMeta: metav1.ObjectMeta{Finalizers: []string{"chorister.dev/application-cleanup"}},
+				Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{
+					{Name: "payments", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"db"}, Port: 8080}}},
+					{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}},
+				}},
+			}
+			newObj := oldObj.DeepCopy()
+			newObj.Finalizers = nil
+			_, err := validator.ValidateUpdate(ctx, oldObj, newObj)
+			Expect(err).NotTo(HaveOccurred())
+
+			newObj.Spec.Owners = []string{"owner@example.com"}
+			_, err = validator.ValidateUpdate(ctx, oldObj, newObj)
+			Expect(err).To(MatchError(ContainSubstring("supplies only [api]")))
 		})
 	})
 })

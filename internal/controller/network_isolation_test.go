@@ -32,6 +32,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
 )
 
 func keyOf(namespace, name string) types.NamespacedName {
@@ -77,6 +78,10 @@ var _ = Describe("Sandbox isolation", func() {
 
 		sandbox := newSandbox("sbrep", "al")
 		Expect(reconcileSandbox(sandbox)).To(Succeed())
+
+		same := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, keyOf(ns.Name, "allow-same-namespace"), same)).To(Succeed())
+		Expect(same.Spec.Ingress[0].From).To(Equal([]networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}))
 
 		deny := &networkingv1.NetworkPolicy{}
 		Expect(k8sClient.Get(ctx, keyOf(ns.Name, "default-deny"), deny)).To(Succeed())
@@ -124,5 +129,65 @@ var _ = Describe("Sandbox isolation", func() {
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: ns.Name}, ns)).To(Succeed())
 		Expect(ns.DeletionTimestamp).To(BeNil())
 		Expect(ns.Labels).NotTo(HaveKey(labelSandbox))
+	})
+})
+
+var _ = Describe("Application isolation", func() {
+	newApp := func(name string, domains ...choristerv1alpha1.DomainSpec) *choristerv1alpha1.ChoApplication {
+		app := &choristerv1alpha1.ChoApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec: choristerv1alpha1.ChoApplicationSpec{
+				Owners: []string{"a@example.com"},
+				Policy: choristerv1alpha1.ApplicationPolicy{
+					Compliance: "essential",
+					Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}},
+				},
+				Domains: domains,
+			},
+		}
+		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		return app
+	}
+	reconcileApp := func(app *choristerv1alpha1.ChoApplication) error {
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		if getErr := k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app); getErr != nil {
+			return getErr
+		}
+		return err
+	}
+	policyNames := func(namespace string) []string {
+		list := &networkingv1.NetworkPolicyList{}
+		Expect(k8sClient.List(ctx, list, client.InNamespace(namespace))).To(Succeed())
+		names := make([]string, 0, len(list.Items))
+		for i := range list.Items {
+			names = append(names, list.Items[i].Name)
+		}
+		return names
+	}
+
+	It("closes the path of an undeclared service and keeps the others open", func() {
+		// An earlier version opened every pod of the supplier with this policy.
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "svc-auth"}})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+			Name: "allow-ingress-from-consumers-8080", Namespace: "svc-auth",
+			Labels: map[string]string{labelApplication: "svc", compiler.LabelNetpolType: "supplies-ingress"},
+		}})).To(Succeed())
+
+		app := newApp("svc",
+			choristerv1alpha1.DomainSpec{Name: "pay", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},
+			choristerv1alpha1.DomainSpec{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"db"}, Port: 8080}}},
+			choristerv1alpha1.DomainSpec{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}},
+		)
+		Expect(reconcileApp(app)).To(Succeed())
+
+		Expect(policyNames("svc-pay")).To(ConsistOf("default-deny", "allow-same-namespace", "allow-egress-to-auth-8080"))
+		Expect(policyNames("svc-web")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		Expect(policyNames("svc-auth")).To(ConsistOf("default-deny", "allow-same-namespace", "allow-ingress-from-pay-8080"))
+
+		valid := meta.FindStatusCondition(app.Status.Conditions, "Valid")
+		Expect(valid).NotTo(BeNil())
+		Expect(valid.Status).To(Equal(metav1.ConditionFalse))
+		Expect(valid.Message).To(ContainSubstring(`add "db" to the supplies of "auth" or remove it from the consumes of "web"`))
 	})
 })
