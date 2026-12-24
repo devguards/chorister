@@ -791,7 +791,11 @@ func (f *findings) addVolume(ctx context.Context, c client.Client, claim *corev1
 		unknown("%v", err)
 		return
 	}
-	if pv.Spec.CSI == nil || pv.Spec.CSI.Driver != sc.Provisioner || pv.Annotations[annotationProvisionedBy] != sc.Provisioner {
+	if pv.Spec.CSI == nil {
+		unknown("volume %s has no CSI driver, so nothing certain says that StorageClass %s made it as it says", pv.Name, sc.Name)
+		return
+	}
+	if pv.Spec.CSI.Driver != sc.Provisioner || pv.Annotations[annotationProvisionedBy] != sc.Provisioner {
 		unknown("volume %s was not made by the driver of StorageClass %s", pv.Name, sc.Name)
 		return
 	}

@@ -425,7 +425,7 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		})}, CheckUnknown, "no StorageClass"},
 		{"directory on a node under an encrypted class", "volumes-encrypted", []client.Object{ns, claim, encrypted, volume(func(pv *corev1.PersistentVolume) {
 			pv.Spec.CSI, pv.Spec.HostPath = nil, &corev1.HostPathVolumeSource{Path: "/data"}
-		})}, CheckUnknown, "not made by the driver"},
+		})}, CheckUnknown, "has no CSI driver"},
 		{"disk registered by hand", "volumes-encrypted", []client.Object{ns, claim, encrypted, volume(func(pv *corev1.PersistentVolume) {
 			pv.Annotations = nil
 		})}, CheckUnknown, "not made by the driver"},
