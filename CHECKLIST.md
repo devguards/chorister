@@ -52,10 +52,9 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       chorister's own controller. It also needs a checkout of this repository.
 - [ ] **The real-cluster tests don't run in CI.** Neither the e2e nor the scenario suite can pass as set up.
       All workflows are manual for now; turn on push and pull request triggers again before the first user.
-      On an existing cluster with Cilium (`run.sh --context`) 03, 04 and 09 pass. What's in the way of the rest:
-      09 needs the webhooks off, because they refuse its impostor before the controller can.
-      `run-all.sh` makes a cluster without Cilium. In 05, 07, 08, 10 and 11 fixtures have fields the API doesn't know
-      (05 then takes that error for "route without login refused"), in 06 the application has.
+      On an existing cluster with Cilium (`run.sh --context`) 03, 04, 05, 09, 12, 14, 15 and 16 pass. What's in the way of the rest:
+      `run-all.sh` makes a cluster without Cilium. In 07, 08, 10 and 11 fixtures have fields the API doesn't know,
+      in 06 the application has.
       A missing requirement prints `[SKIP]` and counts as passed. `run.sh` of the others leaves the cluster behind when a check fails.
 - [ ] **Operators and monitoring can't reach domain pods.** Default-deny also blocks StackGres and metrics
       scraping. Allow them by name so they show up in the access matrix.

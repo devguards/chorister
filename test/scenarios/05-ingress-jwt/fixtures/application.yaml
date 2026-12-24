@@ -1,0 +1,20 @@
+# "scen05-outside" is a namespace chorister knows nothing about. It stands in for the internet.
+apiVersion: v1
+kind: Namespace
+metadata: {name: scen05}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: scen05-outside}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoApplication
+metadata: {name: scen05-shop, namespace: scen05}
+spec:
+  owners: [platform-admin@example.com]
+  policy:
+    compliance: essential
+    promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}
+    network:
+      ingress: {allowAnonymousRoutes: true, allowedIdPs: [{issuer: "https://idp.example.com", jwksUri: "https://idp.example.com/keys"}]}
+  domains: [{name: payments}]

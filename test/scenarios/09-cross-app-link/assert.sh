@@ -25,6 +25,11 @@ kctl create -f "${SCRIPT_DIR}/fixtures/applications.yaml"
 wait_for_namespace scen09-capital-pricing 30
 pricing_uid="$(kctl get namespace scen09-capital-pricing -o jsonpath='{.metadata.uid}')"
 kctl create -f "${SCRIPT_DIR}/fixtures/impostor.yaml"
+refusal="$(kctl patch choapplication scen09-capital -n scen09-team --type=merge -p '{"spec": {"domains": [
+  {"name": "evil", "consumes": [{"domain": "pricing", "services": ["api"], "port": 8080}]},
+  {"name": "pricing", "supplies": {"services": ["api"], "port": 8080}}]}}' 2>&1 || true)"
+assert_contains "$refusal" "already belongs to ChoApplication/scen09/scen09-capital" \
+  "an application of the same name in another namespace can't take the domain"
 traffic_pods "${NAMESPACES[@]}"
 
 traffic_expect opening "a link stays closed until the other application agrees" "${SCRIPT_DIR}/expected-no-consent.txt" "${NAMESPACES[@]}"
@@ -40,9 +45,6 @@ consent '[]'
 traffic_expect closing "withdrawing consent closes the link" "${SCRIPT_DIR}/expected-no-consent.txt" "${NAMESPACES[@]}"
 traffic_expect_cut control link
 
-assert_eq "False NamespaceRefused" \
-  "$(kctl get choapplication scen09-capital -n scen09-team -o jsonpath='{.status.conditions[?(@.type=="Ready")].status} {.status.conditions[?(@.type=="Ready")].reason}')" \
-  "an application of the same name in another namespace is refused"
 kctl delete choapplication scen09-capital -n scen09-team --timeout=60s
 assert_eq "${pricing_uid} Active" \
   "$(kctl get namespace scen09-capital-pricing -o jsonpath='{.metadata.uid} {.status.phase}')" \

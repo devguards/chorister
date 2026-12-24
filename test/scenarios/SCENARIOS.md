@@ -30,14 +30,22 @@ The existing make targets need new names to distinguish the two Go-based test la
 
 ---
 
+## Which Ones Pass
+
+On a Kind cluster with Cilium 1.18, chorister running in it under its own account with the webhooks and all admission
+rules on, 03, 04, 05, 09, 12, 14, 15 and 16 pass, also several at the same time. The others don't yet: section 5 of
+`CHECKLIST.md` says why. A tick below means that the check is written, for those eight also that it passes.
+
+What only chorister may do in production, such as writing a ChoCompute there without a promotion, the scenarios do with
+`chorister_kctl` (`lib/kubectl.sh`). That works for cluster administrators only.
+
 ## Cluster Requirements Per Scenario
 
 | Requirement | Scenarios that need it |
 |---|---|
 | Kind cluster with Cilium | All |
-| Gateway API CRDs | 05 |
+| Cilium's Gateway API | 05, 12, 14 |
 | NATS operator | 02, 03, 07, 08 |
-| cert-manager | 05 |
 | Dragonfly operator (or plain Deployment) | 02, 03, 07 |
 | StackGres (or stub DB) | 02, 03, 06, 07, 08 |
 | Tetragon | 08 (security events) |
@@ -278,39 +286,18 @@ Not covered: traffic to the internet (the API server and the unknown namespace s
 
 **Location:** `test/scenarios/05-ingress-jwt/`
 
-**Requires:** Cilium, Gateway API, a test OIDC token (can be a self-signed JWT for testing).
+**Requires:** Cilium with its Gateway API. On an existing cluster: `run.sh --context NAME`.
 
-- [x] **05-run** — `run.sh`
+Nothing in chorister can check a login yet. The scenario tests what has to hold until then. When a gateway can check
+a JWT, a path that asks for one has to answer 401 without a token and with a wrong one, and 200 with a right one.
 
-- [x] **05-setup** — Create `ChoApplication` with an internet-facing `ChoNetwork` resource:
-  ```yaml
-  ingress:
-    from: internet
-    port: 443
-    auth:
-      jwt:
-        issuer: https://test.chorister.dev
-        jwksUri: http://mock-jwks.cho-system.svc.cluster.local/jwks
-    routes:
-      /api/*: {}
-      /healthz: { auth: none }
-  ```
-  Also deploy a mock JWKS server in `cho-system`.
-
-- [x] **05-assert-no-auth-rejected** — Applying a `ChoNetwork` with internet ingress but NO auth block
-  - Assert controller rejects with validation error (or CRD webhook rejects it)
-
-- [x] **05-assert-healthz-anonymous** — `curl /healthz` without JWT
-  - Assert HTTP 200 (anonymous route declared)
-
-- [x] **05-assert-api-requires-jwt** — `curl /api/users` without JWT
-  - Assert HTTP 401
-
-- [x] **05-assert-api-with-valid-jwt** — `curl /api/users` with a valid JWT signed by the test issuer
-  - Assert HTTP 200
-
-- [x] **05-assert-api-with-invalid-jwt** — `curl /api/users` with a tampered JWT
-  - Assert HTTP 401
+- [x] **05-refused** — A ChoNetwork open to the internet that names no login, or an identity provider the application
+  doesn't allow, is refused
+- [x] **05-anonymous** — A path with `auth: none` answers through the gateway. The component is a ChoCompute with the
+  Service that chorister makes
+- [x] **05-login** — A path that asks for a login is open to nobody (404), with a token or without
+- [x] **05-status** — `JWTEnforced` and `Ready` are False
+- [ ] **05-valid-jwt** — A right token gets in and a wrong one doesn't
 
 ---
 
@@ -415,12 +402,12 @@ Not covered: traffic to the internet (the API server and the unknown namespace s
 **Requires:** Cilium in cluster. Runs and checks like scenario 04.
 
 - [x] **09-setup** — `retail` (`payments`, `web`) links to `pricing` of `capital`. Another team has an application
-  that is also called `capital`, with a domain that consumes `pricing`.
+  that is also called `capital`, with a domain of its own.
 - [x] **09-no-consent** — `capital` hasn't agreed: closed, `expected-no-consent.txt`
 - [x] **09-consent** — `capital` names retail's `payments` in `supplies.consumers`: open for that domain only, `expected-consent.txt`
 - [x] **09-withdrawn** — Consent withdrawn: closed again, and a connection that was open is cut
-- [x] **09-same-name** — The other `capital` never gets a path, is refused with `NamespaceRefused`, and deleting it
-  leaves the real `pricing` namespace alone
+- [x] **09-same-name** — The other `capital` can't add the domain `pricing`: the webhook refuses it. It never gets a
+  path, and deleting it leaves the real `pricing` namespace alone
 
 ---
 
@@ -528,7 +515,7 @@ or at `SCENARIO_OUTSIDE_IP`. A namespace chorister doesn't know does the same re
 - [x] **14-status** — `JWTEnforced` is False
 - [x] **14-ingress-removed** — The way in closes, the way out stays
 - [x] **14-approval-withdrawn** — The way out closes when the application no longer approves the host, the way in stays
-- [ ] **14-anonymous-forbidden** — The way in closes when the application no longer allows paths without a login (not run yet)
+- [x] **14-anonymous-forbidden** — The way in closes when the application no longer allows paths without a login
 - [x] **14-deleted** — Deleting the ChoNetwork closes both
 
 Not covered: a real gateway address and TLS, real hosts on the internet, IPv6, connections that are open when a path closes.
@@ -602,7 +589,6 @@ test/scenarios/
 │   └── assert.sh
 ├── 05-ingress-jwt/
 │   ├── run.sh
-│   ├── mock-jwks/           ← simple Go HTTP server serving a static JWKS
 │   └── assert.sh
 ├── 06-archive-safety/
 │   ├── run.sh

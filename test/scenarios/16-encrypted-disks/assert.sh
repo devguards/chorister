@@ -54,10 +54,10 @@ metadata: {name: alice, namespace: scen16}
 spec: {application: scen16-app, domain: secret, name: alice, owner: alice@example.com}
 Y
 
-# components <namespace> <domain>: everything that keeps data
+# components <namespace> <domain>: everything that keeps data. In production only chorister may.
 components() {
   wait_for_namespace "$1" 60
-  kctl apply -n "$1" -f - >/dev/null <<Y
+  chorister_kctl apply -n "$1" -f - >/dev/null <<Y
 apiVersion: chorister.dev/v1alpha1
 kind: ChoQueue
 metadata: {name: queue}
@@ -113,7 +113,7 @@ kctl annotate storageclass scen16-safe "$MARK=true" >/dev/null
 expect "Bound scen16-safe" "the queue, which asks for none, gets a volume of the encrypted class" bound "$SECRET" data-queue-0
 expect "DiskNotEncrypted" "an encrypted class doesn't help a cache that asks for another one" \
   kctl get chocache cache -n "$SECRET" -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'
-kctl patch chocache cache -n "$SECRET" --type=merge -p '{"spec":{"persistence":{"storageClass":"scen16-safe"}}}' >/dev/null
+chorister_kctl patch chocache cache -n "$SECRET" --type=merge -p '{"spec":{"persistence":{"storageClass":"scen16-safe"}}}' >/dev/null
 expect "Bound scen16-safe" "so does the cache once it asks for that" bound "$SECRET" data-cache-0
 expect "$(four True)" "all four say that their disk is encrypted" conditions "$SECRET" DiskEncrypted status
 

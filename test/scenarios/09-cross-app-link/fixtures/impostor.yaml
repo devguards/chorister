@@ -1,5 +1,5 @@
-# Another team makes an application of the same name in its own namespace, and lets a
-# domain of its own consume "pricing", hoping to get at the real one.
+# Another team makes an application of the same name in its own namespace. The scenario then
+# tries to add the domain "pricing" of the real one to it, for a domain "evil" that consumes it.
 apiVersion: v1
 kind: Namespace
 metadata: {name: scen09-team}
@@ -11,5 +11,4 @@ spec:
   owners: [mallory@example.com]
   policy: {compliance: essential, promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}}
   domains:
-  - {name: evil, consumes: [{domain: pricing, services: [api], port: 8080}]}
-  - {name: pricing, supplies: {services: [api], port: 8080}}
+  - {name: evil}

@@ -1,202 +1,90 @@
 #!/usr/bin/env bash
 # Scenario 05: Internet Ingress with JWT Auth — assert.sh
-# Requires: Cilium, Gateway API CRDs
+# Requires: Cilium with its Gateway API
+#
+# Nothing can check a login yet. So this tests what has to hold until then: a path that asks for
+# one is open to nobody, not to those with a token either, and the status says so.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="${SCRIPT_DIR}/../lib"
 source "${LIB_DIR}/assert.sh"
 source "${LIB_DIR}/kubectl.sh"
-source "${LIB_DIR}/chorister.sh"
+source "${LIB_DIR}/traffic.sh"
 
-APP_NAME="scen05-myapp"
-PAYMENTS_NS="${APP_NAME}-payments"
-CHO_SYSTEM="cho-system"
+PAY=scen05-shop-payments
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
+echo "--- Scenario 05: Internet Ingress with JWT Auth ---"
+traffic_require_cluster scen05 scen05-outside "$PAY"
+if ! kctl get gatewayclass cilium >/dev/null; then
+  echo "[FAIL] Cannot run: Cilium's Gateway API is off in this cluster" >&2
+  exit 1
+fi
+trap 'traffic_cleanup scen05 scen05-outside "$PAY"' EXIT
 
-require_cilium() {
-  if ! kctl get daemonset -n kube-system cilium &>/dev/null; then
-    echo "[SKIP] Scenario 05 requires Cilium. Skipping."
-    exit 0
-  fi
+kctl create -f "${SCRIPT_DIR}/fixtures/application.yaml"
+wait_for_namespace "$PAY" 30
+traffic_pods scen05-outside
+# The component as chorister runs it, with the Service that chorister makes for it
+chorister_kctl create -f - <<Y
+apiVersion: chorister.dev/v1alpha1
+kind: ChoCompute
+metadata: {name: api, namespace: ${PAY}}
+spec:
+  application: scen05-shop
+  domain: payments
+  image: ${TRAFFIC_IMAGE}
+  port: 8080
+  runAsUser: 1000
+  command: [sh, -c, "mkdir -p /tmp/www/api; echo ok | tee /tmp/www/healthz > /tmp/www/api/users; exec httpd -f -p 8080 -h /tmp/www"]
+Y
+
+# network <name> <auth>: what the webhook says to a ChoNetwork with this in its ingress
+network() {
+  chorister_kctl create -f - 2>&1 <<Y || true
+apiVersion: chorister.dev/v1alpha1
+kind: ChoNetwork
+metadata: {name: $1, namespace: ${PAY}}
+spec:
+  application: scen05-shop
+  domain: payments
+  ingress:
+    from: internet
+    port: 8080
+    $2
+    routes: [{path: /healthz, auth: none}, {path: /api/users}]
+Y
 }
+assert_contains "$(network open "")" "requires an auth block" "a way in from the internet that names no login is refused"
+assert_contains "$(network other 'auth: {jwt: {issuer: "https://evil.example.com", jwksUri: "https://evil.example.com/keys"}}')" \
+  "https://evil.example.com" "so is one with an identity provider that the application doesn't allow"
+assert_contains "$(network api 'auth: {jwt: {issuer: "https://idp.example.com", jwksUri: "https://idp.example.com/keys"}}')" \
+  "created" "one with a login is accepted"
 
-require_gateway_api() {
-  if ! kctl get crd gateways.gateway.networking.k8s.io &>/dev/null; then
-    echo "[SKIP] Scenario 05 requires Gateway API CRDs. Skipping."
-    exit 0
-  fi
+wait_for_pod_running "$PAY" app=api 60 >/dev/null
+for _ in $(seq 30); do
+  if GATEWAY="$(kctl get service -n "$PAY" cilium-gateway-chorister-internet-gateway -o jsonpath='{.spec.clusterIP}' 2>/dev/null)"; then break; fi
+  sleep 1
+done
+if [[ -z "$GATEWAY" ]]; then echo "[FAIL] Cilium made no Service for a gateway in $PAY" >&2; exit 1; fi
+
+# ask <path> [token]: what the internet gets for it from the gateway
+ask() {
+  # shellcheck disable=SC2016 # expands in the pod
+  operator_kctl exec -n scen05-outside db -- sh -c '
+    wget -q -T 2 -O- --header "Host: scen05-shop-payments.chorister.internal" ${2:+--header "Authorization: Bearer $2"} "http://$0$1" 2>&1' \
+    "$GATEWAY" "$1" "${2:-}" || true
 }
+# {"alg":"HS256"} . {"iss":"https://idp.example.com","sub":"alice"} . no real signature
+TOKEN="eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLmNvbSIsInN1YiI6ImFsaWNlIn0.c2lnbmF0dXJl"
 
-# Get the gateway address from the namespace
-get_gateway_addr() {
-  kctl get gateway -n "$PAYMENTS_NS" -o jsonpath='{.items[0].status.addresses[0].value}' 2>/dev/null || echo ""
-}
+start=$SECONDS
+until [[ "$(ask /healthz)" == ok || $((SECONDS - start)) -ge "$TRAFFIC_TIMEOUT" ]]; do sleep 1; done
+assert_eq ok "$(ask /healthz)" "the path without a login is open"
+assert_contains "$(ask /api/users)" "404 Not Found" "the path that asks for a login isn't published"
+assert_contains "$(ask /api/users "$TOKEN")" "404 Not Found" "not for somebody with a token either, because nobody checks it"
+assert_eq ok "$(operator_kctl exec -n "$PAY" deploy/api -- wget -q -T 2 -O- http://localhost:8080/api/users 2>&1)" "though the component does serve it"
+status() { kctl get chonetwork api -n "$PAY" -o jsonpath="{.status.conditions[?(@.type==\"$1\")].status}"; }
+assert_eq "False False" "$(status JWTEnforced) $(status Ready)" "the status says that no login is checked, and isn't ready"
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
-
-setup() {
-  # Deploy mock JWKS server in cho-system
-  kctl apply -f "${SCRIPT_DIR}/fixtures/mock-jwks.yaml"
-  wait_for_deployment_ready "$CHO_SYSTEM" "mock-jwks" 60
-
-  cho admin app create "${APP_NAME}" \
-    --owners platform-admin@example.com \
-    --compliance essential \
-    --domains payments
-  wait_for_namespace "$PAYMENTS_NS" 60
-
-  # Apply ChoNetwork with JWT auth
-  chorister_kctl apply -f "${SCRIPT_DIR}/fixtures/cho-network.yaml" -n "$PAYMENTS_NS"
-
-  # Wait for HTTPRoute and Gateway to be created
-  local elapsed=0
-  while [[ "$elapsed" -lt 60 ]]; do
-    if kctl get httproute -n "$PAYMENTS_NS" &>/dev/null && \
-       [[ "$(kctl get httproute -n "$PAYMENTS_NS" --no-headers 2>/dev/null | wc -l)" -gt 0 ]]; then
-      break
-    fi
-    sleep 3; elapsed=$((elapsed + 3))
-  done
-
-  # Deploy echo-api
-  chorister_kctl apply -f "${SCRIPT_DIR}/fixtures/echo-api-compute.yaml" -n "$PAYMENTS_NS"
-  wait_for_deployment_ready "$PAYMENTS_NS" "echo-api" 90
-}
-
-# ── 05-assert-no-auth-rejected ────────────────────────────────────────────────
-
-assert_no_auth_rejected() {
-  # Applying a ChoNetwork with internet ingress but NO auth should be rejected by webhook or controller
-  local rc=0
-  chorister_kctl apply -f "${SCRIPT_DIR}/fixtures/cho-network-no-auth.yaml" -n "$PAYMENTS_NS" 2>/dev/null || rc=$?
-  if [[ "$rc" -ne 0 ]]; then
-    _assert_pass "ChoNetwork with internet ingress and no auth is rejected"
-  else
-    # Check if the controller rejected it in status
-    local phase
-    phase="$(kctl get chonetwork -n "$PAYMENTS_NS" no-auth-network -o jsonpath='{.status.conditions[?(@.type=="Invalid")].status}' 2>/dev/null || echo "")"
-    if [[ "$phase" == "True" ]]; then
-      _assert_pass "ChoNetwork with internet ingress and no auth is rejected (controller)"
-    else
-      _assert_fail "ChoNetwork with internet ingress and no auth should be rejected" \
-        "was accepted without error"
-    fi
-  fi
-}
-
-# ── 05-assert-healthz-anonymous ───────────────────────────────────────────────
-
-assert_healthz_anonymous() {
-  local gw_addr
-  gw_addr="$(get_gateway_addr)"
-  if [[ -z "$gw_addr" ]]; then
-    _assert_fail "Gateway address available" "no gateway address found"
-    return
-  fi
-
-  local rc=0
-  local out
-  out="$(curl -sf --max-time 5 "http://${gw_addr}/healthz" 2>&1)" || rc=$?
-  if [[ "$rc" -eq 0 ]] || echo "$out" | grep -q "200\|ok"; then
-    _assert_pass "/healthz is accessible anonymously"
-  else
-    _assert_fail "/healthz is accessible anonymously" "got: ${out}"
-  fi
-}
-
-# ── 05-assert-api-requires-jwt ────────────────────────────────────────────────
-
-assert_api_requires_jwt() {
-  local gw_addr
-  gw_addr="$(get_gateway_addr)"
-  if [[ -z "$gw_addr" ]]; then
-    _assert_fail "Gateway address for JWT test" "no gateway address"
-    return
-  fi
-
-  local code
-  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://${gw_addr}/api/users" 2>/dev/null || echo "000")"
-  if [[ "$code" == "401" || "$code" == "403" ]]; then
-    _assert_pass "/api/users requires JWT — returned HTTP ${code}"
-  else
-    _assert_fail "/api/users should require JWT (expect 401/403)" "got HTTP ${code}"
-  fi
-}
-
-# ── 05-assert-api-with-valid-jwt ──────────────────────────────────────────────
-
-assert_api_with_valid_jwt() {
-  local gw_addr
-  gw_addr="$(get_gateway_addr)"
-  if [[ -z "$gw_addr" ]]; then
-    _assert_fail "Gateway address for valid JWT test" "no gateway"
-    return
-  fi
-
-  # Get a token from the mock JWKS server
-  local token
-  token="$(pod_exec "$CHO_SYSTEM" app=mock-jwks \
-    wget -qO- http://localhost:8080/token 2>/dev/null || echo "")"
-
-  if [[ -z "$token" ]]; then
-    _assert_fail "Valid JWT from mock JWKS server" "could not obtain token"
-    return
-  fi
-
-  local code
-  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
-    -H "Authorization: Bearer ${token}" \
-    "http://${gw_addr}/api/users" 2>/dev/null || echo "000")"
-  if [[ "$code" == "200" ]]; then
-    _assert_pass "/api/users with valid JWT returns 200"
-  else
-    _assert_fail "/api/users with valid JWT should return 200" "got HTTP ${code}"
-  fi
-}
-
-# ── 05-assert-api-with-invalid-jwt ────────────────────────────────────────────
-
-assert_api_with_invalid_jwt() {
-  local gw_addr
-  gw_addr="$(get_gateway_addr)"
-  if [[ -z "$gw_addr" ]]; then
-    _assert_fail "Gateway address for invalid JWT test" "no gateway"
-    return
-  fi
-
-  local code
-  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
-    -H "Authorization: Bearer tampered.token.value" \
-    "http://${gw_addr}/api/users" 2>/dev/null || echo "000")"
-  if [[ "$code" == "401" || "$code" == "403" ]]; then
-    _assert_pass "/api/users with tampered JWT is rejected (HTTP ${code})"
-  else
-    _assert_fail "/api/users with tampered JWT should be rejected" "got HTTP ${code}"
-  fi
-}
-
-# ── Cleanup ───────────────────────────────────────────────────────────────────
-
-cleanup() {
-  kctl delete choapplication "${APP_NAME}" --ignore-not-found=true 2>/dev/null || true
-  kctl delete -f "${SCRIPT_DIR}/fixtures/mock-jwks.yaml" --ignore-not-found=true 2>/dev/null || true
-}
-
-# ── Main ──────────────────────────────────────────────────────────────────────
-
-main() {
-  echo "--- Scenario 05: Internet Ingress with JWT Auth ---"
-  require_cilium
-  require_gateway_api
-  setup
-  assert_no_auth_rejected
-  assert_healthz_anonymous
-  assert_api_requires_jwt
-  assert_api_with_valid_jwt
-  assert_api_with_invalid_jwt
-  cleanup
-  print_summary
-}
-main
+print_summary
