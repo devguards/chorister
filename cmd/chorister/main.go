@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -2727,7 +2728,8 @@ Without it, the Loki that the ChoCluster runs is used, by default
 http://loki.cho-monitoring.svc.cluster.local:3100, which only resolves inside the cluster.`,
 		Example: `  chorister admin audit --since 24h
   chorister admin audit --domain payments --actor alice@corp.com
-  chorister admin audit --action promote --since 7d`,
+  chorister admin audit --action promote --since 7d
+  chorister admin audit verify`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := getClient(cmd)
 			if err != nil {
@@ -2775,6 +2777,72 @@ http://loki.cho-monitoring.svc.cluster.local:3100, which only resolves inside th
 	cmd.Flags().String("actor", "", "Filter by actor email")
 	cmd.Flags().String("since", "24h", "Show events since (e.g. 24h, 7d)")
 	cmd.Flags().Int("limit", 100, "Maximum number of audit entries to return, newest first")
+	addOutputFlag(cmd)
+	cmd.AddCommand(newAdminAuditVerifyCmd())
+	return cmd
+}
+
+func newAdminAuditVerifyCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "verify",
+		Short: "Check that nobody changed or removed audit events",
+		Long: `Checks the audit log in Loki for events that were changed, removed, swapped or added by hand.
+
+Each event has a number, a hash over its content and the hash of the event before it. The cluster keeps the number
+and hash of the last event in ConfigMap cho-system/chorister-audit-head, so events cut off at the end show too.
+Fails if anything is wrong.
+
+Without --since, the log has to be there from event 1 on. If the oldest events are missing, Loki's retention may have
+removed them, or somebody did. The command fails, unless --accept-expired says that it was the retention. It accepts
+nothing else, and not if the log is younger than a day, which Loki always keeps. With --since, the log may begin in the
+middle, and the output says where. Events that were written while the command ran are named, but not checked.
+
+Someone who can change both Loki and that ConfigMap can write a new log that passes. To notice that, keep the last
+event's number and hash, which this command prints, in a place they can't reach, and compare.`,
+		Example: `  chorister admin audit verify
+  chorister admin audit verify --accept-expired
+  chorister admin audit verify --since 30d --output json`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := getClient(cmd)
+			if err != nil {
+				return err
+			}
+			q := query.NewQuerier(c)
+			var since time.Duration // the whole log
+			if cmd.Flags().Changed("since") {
+				if since, err = auditSince(cmd); err != nil {
+					return err
+				}
+			}
+			lokiURL, err := auditLokiURL(cmd.Context(), q)
+			if err != nil {
+				return err
+			}
+			result, err := q.VerifyAuditLog(cmd.Context(), lokiURL, since)
+			if err != nil {
+				return err
+			}
+			if accept, _ := cmd.Flags().GetBool("accept-expired"); accept {
+				result.AcceptExpired()
+			}
+
+			td := report.AuditChainReport(result)
+			if err := renderOutput(cmd.OutOrStdout(), getOutputFormat(cmd), result, &td); err != nil {
+				return err
+			}
+			if len(result.Problems) > 0 {
+				hint := ""
+				if slices.ContainsFunc(result.Problems, func(p audit.ChainProblem) bool { return p.Kind == audit.KindExpired }) {
+					hint = ". If you know that Loki's retention removed the oldest events, --accept-expired accepts that"
+				}
+				return fmt.Errorf("the audit log did not pass: %d problem(s)%s", len(result.Problems), hint)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().String("since", "", "Check only events since (e.g. 30d, 1y) instead of the whole log")
+	cmd.Flags().Bool("accept-expired", false,
+		"Accept that the oldest events are missing, because Loki's retention removed them")
 	addOutputFlag(cmd)
 	return cmd
 }

@@ -43,6 +43,9 @@ const (
 	lokiClockSkew  = 10 * time.Minute
 	lokiQueryRange = "loki/api/v1/query_range"
 	lokiSeries     = "loki/api/v1/series"
+	// beforeChain is how long before its first hashed event the whole log is
+	// checked for events without a hash.
+	beforeChain = 365 * 24 * time.Hour
 	// unreadable marks a log line that is not an audit event.
 	unreadable = "unreadable"
 )
@@ -113,6 +116,37 @@ func (q *Querier) QueryAuditLog(ctx context.Context, lokiURL string, filters Aud
 		entries = append(entries, parseAuditLine(line))
 	}
 	return entries, more, nil
+}
+
+// VerifyAuditLog checks that no audit event since the given time was changed,
+// removed or added in Loki. Zero means the whole log, from event 1.
+func (q *Querier) VerifyAuditLog(ctx context.Context, lokiURL string, since time.Duration) (*audit.ChainReport, error) {
+	head, err := audit.ReadHead(ctx, q.client) // before and after the lines, see VerifyChain
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	from := now.Add(-since)
+	if since == 0 {
+		// Go back further than event 1, to count the events from before the chain.
+		from = now.Add(-beforeChain)
+		if head != nil {
+			from = head.Began.Add(-beforeChain)
+		}
+	}
+	found, _, err := fetchAuditLines(ctx, lokiURL, fmt.Sprintf("{job=%q}", audit.LokiJob), from, now.Add(lokiClockSkew), 0)
+	if err != nil {
+		return nil, err
+	}
+	after, err := audit.ReadHead(ctx, q.client)
+	if err != nil {
+		return nil, err
+	}
+	lines := make([]audit.Line, 0, len(found))
+	for _, line := range found {
+		lines = append(lines, audit.Line{Time: time.Unix(0, line.time), Text: line.text})
+	}
+	return audit.VerifyChain(lines, head, after, from, since == 0), nil
 }
 
 // fetchAuditLines reads the lines filed in [start, end), newest first, up to

@@ -1,0 +1,475 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package audit_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/audit/lokitest"
+)
+
+// missing is the kind of problem most tests look for.
+const missing = "missing"
+
+func newCluster(uid string) client.WithWatch {
+	return fake.NewClientBuilder().WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: types.UID(uid)}}).Build()
+}
+
+func mustLog(t *testing.T, l audit.Logger, events ...audit.Event) {
+	t.Helper()
+	for _, e := range events {
+		if err := l.Log(context.Background(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// verify checks the whole log.
+func verify(t *testing.T, c client.Client, loki *lokitest.Server) *audit.ChainReport {
+	t.Helper()
+	return verifySince(t, c, loki, time.Time{})
+}
+
+// verifySince checks the events filed since start, or all if it is zero.
+func verifySince(t *testing.T, c client.Client, loki *lokitest.Server, start time.Time) *audit.ChainReport {
+	t.Helper()
+	head, err := audit.ReadHead(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []audit.Line
+	loki.Edit(func(stored []lokitest.Line) []lokitest.Line {
+		for _, l := range stored {
+			if l.Time >= start.UnixNano() {
+				lines = append(lines, audit.Line{Time: time.Unix(0, l.Time), Text: l.Text})
+			}
+		}
+		return stored
+	})
+	if start.IsZero() {
+		return audit.VerifyChain(lines, head, head, time.Now().Add(-time.Hour), true)
+	}
+	return audit.VerifyChain(lines, head, head, start, false)
+}
+
+// editHead changes what the cluster remembers, to make time pass.
+func editHead(t *testing.T, c client.Client, edit func(*audit.Head)) {
+	t.Helper()
+	cm := &corev1.ConfigMap{}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: "cho-system", Name: "chorister-audit-head"}, cm); err != nil {
+		t.Fatal(err)
+	}
+	head := &audit.Head{}
+	if err := json.Unmarshal([]byte(cm.Data["head"]), head); err != nil {
+		t.Fatal(err)
+	}
+	edit(head)
+	data, err := json.Marshal(head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.Data["head"] = string(data)
+	if err := c.Update(context.Background(), cm); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sealed adds a correct hash to a line, which anyone can compute.
+func sealed(body string) (line, hash string) {
+	sum := sha256.Sum256([]byte(body))
+	hash = hex.EncodeToString(sum[:])
+	return strings.TrimSuffix(body, "}") + `,"hash":"` + hash + `"}`, hash
+}
+
+// forge returns n lines with correct hashes that go on after the given line.
+func forge(chain string, seq, n int, prev string) []lokitest.Line {
+	lines := make([]lokitest.Line, 0, n)
+	for i := range n {
+		var text string
+		text, prev = sealed(fmt.Sprintf(`{"timestamp":"%s","actor":"ceo","action":"approve","resource":"evil","result":"ok","chain":"%s","seq":%d,"prev":"%s"}`,
+			time.Now().Format(time.RFC3339), chain, seq+i, prev))
+		lines = append(lines, auditLine(time.Now(), text))
+	}
+	return lines
+}
+
+func auditLine(at time.Time, text string) lokitest.Line {
+	return lokitest.Line{Time: at.UnixNano(), Labels: map[string]string{"job": "chorister-audit"}, Text: text}
+}
+
+func hashOf(l lokitest.Line) string {
+	_, hash, _ := strings.Cut(l.Text, `"hash":"`)
+	return strings.TrimSuffix(hash, `"}`)
+}
+
+func kinds(r *audit.ChainReport) string {
+	all := make([]string, 0, len(r.Problems))
+	for _, p := range r.Problems {
+		all = append(all, p.Kind)
+	}
+	slices.Sort(all)
+	return strings.Join(slices.Compact(all), ",")
+}
+
+func TestVerifyChain_FindsTampering(t *testing.T) {
+	replace := func(i int, old, with string) func([]lokitest.Line) []lokitest.Line {
+		return func(l []lokitest.Line) []lokitest.Line {
+			if !strings.Contains(l[i].Text, old) {
+				panic("the edit changes nothing")
+			}
+			l[i].Text = strings.Replace(l[i].Text, old, with, 1)
+			return l
+		}
+	}
+	remove := func(from, to int) func([]lokitest.Line) []lokitest.Line {
+		return func(l []lokitest.Line) []lokitest.Line { return slices.Delete(l, from, to) }
+	}
+	for name, tc := range map[string]struct {
+		edit func([]lokitest.Line) []lokitest.Line
+		want string
+	}{
+		"untouched":       {func(l []lokitest.Line) []lokitest.Line { return l }, ""},
+		"an event twice":  {func(l []lokitest.Line) []lokitest.Line { return append(l, l[1]) }, ""},
+		"other order":     {func(l []lokitest.Line) []lokitest.Line { slices.Reverse(l); return l }, ""},
+		"oldest removed":  {remove(0, 2), missing},
+		"only last left":  {remove(0, 4), missing},
+		"content changed": {replace(2, "alice", "mallory"), "changed"},
+		"field added":     {replace(2, `{`, `{"x":1,`), "changed"},
+		"number changed":  {replace(2, `"seq":3`, `"seq":9`), "changed,missing"},
+		"one removed":     {remove(2, 3), missing},
+		"newest removed":  {remove(3, 5), missing},
+		"all removed":     {remove(0, 5), missing},
+		"hash stripped":   {replace(4, `"seq":5,`, ``), "changed,missing"},
+		"line replaced": {func(l []lokitest.Line) []lokitest.Line {
+			l[2].Text = `{"action":"promote","result":"success"}`
+			return l
+		}, "missing,unchained"},
+		"garbage added": {func(l []lokitest.Line) []lokitest.Line {
+			return append(l, auditLine(time.Now(), "hello"))
+		}, "unreadable"},
+		"one event added at the end": {func(l []lokitest.Line) []lokitest.Line {
+			return append(l, forge("prod", 6, 1, hashOf(l[4]))...)
+		}, "added"},
+		"ten events added at the end": {func(l []lokitest.Line) []lokitest.Line {
+			return append(l, forge("prod", 6, 10, hashOf(l[4]))...)
+		}, "added"},
+		"added under another chain": {func(l []lokitest.Line) []lokitest.Line {
+			return append(l, forge("invented", 1, 1, "")...)
+		}, "foreign"},
+		"added as event 0": {func(l []lokitest.Line) []lokitest.Line {
+			return append(l, forge("prod", 0, 1, "")...)
+		}, "order"},
+		"added without a hash, filed in the past": {func(l []lokitest.Line) []lokitest.Line {
+			return append(l, auditLine(time.Now().Add(-time.Minute),
+				`{"timestamp":"`+time.Now().Add(time.Second).Format(time.RFC3339)+`","action":"approve","actor":"ceo"}`))
+		}, "unchained"},
+		"middle replaced, hash fits": {func(l []lokitest.Line) []lokitest.Line {
+			l[2] = forge("prod", 3, 1, hashOf(l[1]))[0]
+			return l
+		}, "order"},
+		"first replaced, claims one before": {func(l []lokitest.Line) []lokitest.Line {
+			l[0] = forge("prod", 1, 1, "x")[0]
+			return l
+		}, "order"},
+		"tail rewritten": {func(l []lokitest.Line) []lokitest.Line {
+			// The attacker computes correct hashes, as chorister would.
+			other, forger := lokitest.New(t), newCluster("prod")
+			logger := audit.NewChainLogger(forger, audit.NewLokiLogger(other.URL))
+			for range l {
+				mustLog(t, logger, audit.Event{Action: "forged", Result: "success"})
+			}
+			for i, text := range other.Texts() {
+				l[i].Text = text
+			}
+			return l
+		}, "conflict"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			loki, cluster := lokitest.New(t), newCluster("prod")
+			logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+			for range 5 {
+				mustLog(t, logger, audit.Event{Action: "promote", Actor: "alice", Result: "success",
+					Details: map[string]string{"b": "<&>", "a": "bad \xff utf-8"}})
+			}
+			loki.Edit(tc.edit)
+			if r := verify(t, cluster, loki); kinds(r) != tc.want {
+				t.Errorf("want problems %q, got %+v", tc.want, r)
+			}
+		})
+	}
+}
+
+// The head is deleted, and chorister starts again at 1.
+func TestVerifyChain_LostHead(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	mustLog(t, logger, audit.Event{Action: "a"}, audit.Event{Action: "b"})
+	head := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "chorister-audit-head"}}
+	if err := cluster.Delete(context.Background(), head); err != nil {
+		t.Fatal(err)
+	}
+	if r := verify(t, cluster, loki); kinds(r) != missing {
+		t.Errorf("a log without a head must not pass, got %+v", r)
+	}
+	mustLog(t, logger, audit.Event{Action: "c"})
+	if r := verify(t, cluster, loki); !strings.Contains(kinds(r), "conflict") {
+		t.Errorf("a second event 1 must show, got %+v", r)
+	}
+
+	// Emptied instead of deleted.
+	editHead(t, cluster, func(h *audit.Head) { *h = audit.Head{} })
+	if _, err := audit.ReadHead(context.Background(), cluster); err == nil {
+		t.Error("an empty end of the chain must be an error")
+	}
+	if err := logger.Log(context.Background(), audit.Event{Action: "d"}); err == nil {
+		t.Error("the chain must not start again from an empty end")
+	}
+}
+
+func TestVerifyChain_OldEventsAndOtherClusters(t *testing.T) {
+	loki, one, two := lokitest.New(t), newCluster("one"), newCluster("two")
+	loki.Add(time.Now(), `{"action":"Reconcile","result":"started"}`) // from an older chorister
+	mustLog(t, audit.NewChainLogger(one, audit.NewLokiLogger(loki.URL)), audit.Event{Action: "a"}, audit.Event{Action: "b"})
+	r := verify(t, one, loki)
+	if len(r.Problems) != 0 || r.Verified != 2 || len(r.Notes) != 1 || !strings.Contains(r.Notes[0], "1 event(s) without a hash") {
+		t.Errorf("want no problems, 2 intact events and the old one counted, got %+v", r)
+	}
+
+	mustLog(t, audit.NewChainLogger(two, audit.NewLokiLogger(loki.URL)), audit.Event{Action: "a"})
+	if r := verify(t, one, loki); kinds(r) != "foreign" || r.Verified != 2 {
+		t.Errorf("events of another cluster prove nothing here, got %+v", r)
+	}
+}
+
+// Loki was not there when the chain began, so event 1 is filed a day later. An
+// event without a hash that is filed in between is not from before the chain.
+func TestVerifyChain_UnhashedBeforeLateEventOne(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	mustLog(t, audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL)), audit.Event{Action: "a"})
+	editHead(t, cluster, func(h *audit.Head) { h.Began = h.Began.Add(-24 * time.Hour) })
+	loki.Add(time.Now().Add(-time.Minute), `{"action":"approve","actor":"ceo"}`)
+	if r := verify(t, cluster, loki); kinds(r) != "unchained" {
+		t.Errorf("got %+v", r)
+	}
+}
+
+func TestVerifyChain_MissingStart(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	for range 5 {
+		mustLog(t, logger, audit.Event{Action: "a"})
+	}
+	loki.Edit(func(l []lokitest.Line) []lokitest.Line { return l[2:] })
+
+	r := verify(t, cluster, loki)
+	r.AcceptExpired()
+	if kinds(r) != missing {
+		t.Errorf("Loki keeps everything for a day, so retention can't explain a gap in a log from today, got %+v", r)
+	}
+	if r := verifySince(t, cluster, loki, time.Now().Add(-time.Hour)); kinds(r) != missing {
+		t.Errorf("the period begins before event 1 was written, so that has to be there, got %+v", r)
+	}
+
+	editHead(t, cluster, func(h *audit.Head) { h.Began = h.Began.Add(-48 * time.Hour) })
+	if r := verifySince(t, cluster, loki, time.Now().Add(-time.Hour)); len(r.Problems) != 0 ||
+		!strings.Contains(strings.Join(r.Notes, "\n"), "before 3") {
+		t.Errorf("a period may begin in the middle, and the output has to say so, got %+v", r)
+	}
+	r = verify(t, cluster, loki)
+	if kinds(r) != "expired" || !strings.Contains(r.Problems[0].Detail, "events 1 to 2 ") {
+		t.Errorf("a missing start that retention can explain is a problem of its own kind, got %+v", r)
+	}
+	r.AcceptExpired()
+	if len(r.Problems) != 0 || !strings.Contains(strings.Join(r.Notes, "\n"), "events 1 to 2 ") {
+		t.Errorf("once accepted it stays visible as a note, got %+v", r)
+	}
+
+	loki.Edit(func(l []lokitest.Line) []lokitest.Line { return slices.Delete(l, 1, 2) }) // event 4
+	r = verify(t, cluster, loki)
+	r.AcceptExpired()
+	if kinds(r) != missing {
+		t.Errorf("retention doesn't remove an event from the middle, got %+v", r)
+	}
+	loki.Edit(func(l []lokitest.Line) []lokitest.Line { return nil })
+	r = verify(t, cluster, loki)
+	r.AcceptExpired()
+	if kinds(r) != missing || !strings.Contains(r.Problems[0].Detail, "none of its events") {
+		t.Errorf("an empty log can't be accepted, got %+v", r)
+	}
+}
+
+func TestVerifyChain_QuietPeriod(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	mustLog(t, logger, audit.Event{Action: "a"}, audit.Event{Action: "b"}, audit.Event{Action: "c"})
+	time.Sleep(time.Millisecond)
+	start := time.Now()
+	r := verifySince(t, cluster, loki, start)
+	if len(r.Problems) != 0 || r.Verified != 0 || !strings.Contains(strings.Join(r.Notes, "\n"), "event 3") {
+		t.Errorf("nothing happened, which is no problem but has to be said, got %+v", r)
+	}
+
+	loki.Edit(func(l []lokitest.Line) []lokitest.Line { return append(l, forge("prod", 2, 1, hashOf(l[0]))...) })
+	if r := verifySince(t, cluster, loki, start); kinds(r) != missing {
+		t.Errorf("event 2 can't come after event 3, got %+v", r)
+	}
+}
+
+// The log is read while chorister writes to it.
+func TestVerifyChain_WrittenMeanwhile(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	heads := make([]*audit.Head, 3)
+	lines := make([]audit.Line, 0, len(heads))
+	for i := range heads {
+		mustLog(t, logger, audit.Event{Action: "a"})
+		head, err := audit.ReadHead(context.Background(), cluster)
+		if err != nil {
+			t.Fatal(err)
+		}
+		heads[i] = head
+		lines = append(lines, audit.Line{Time: time.Now(), Text: loki.Texts()[i]})
+	}
+	from := time.Now().Add(-time.Hour)
+	r := audit.VerifyChain(lines[:2], heads[0], heads[1], from, true)
+	if len(r.Problems) != 0 || r.Verified != 1 || !strings.Contains(strings.Join(r.Notes, "\n"), "event 2 ") {
+		t.Errorf("a new event is no problem, but isn't checked either, got %+v", r)
+	}
+	if r := audit.VerifyChain(lines, heads[0], heads[1], from, true); kinds(r) != "added" {
+		t.Errorf("event 3 is one the cluster doesn't know, got %+v", r)
+	}
+	for name, after := range map[string]*audit.Head{"removed": nil, "set back": heads[0]} {
+		if r := audit.VerifyChain(lines, heads[2], after, from, true); !strings.Contains(kinds(r), "conflict") {
+			t.Errorf("end of the chain %s: got %+v", name, r)
+		}
+	}
+}
+
+// Whatever fails between two steps, the log ends up complete.
+func TestChainLogger_SurvivesFailures(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	mustLog(t, logger, audit.Event{Action: "a"})
+
+	loki.Refuse(http.StatusServiceUnavailable)
+	event := audit.Event{ID: "delete-1", Action: "delete"}
+	if err := logger.Log(context.Background(), event); err == nil {
+		t.Fatal("an event Loki refused must be an error")
+	}
+	if r := verify(t, cluster, loki); len(r.Problems) != 0 || r.Verified != 2 {
+		t.Errorf("an event that waits for Loki is not a missing one, got %+v", r)
+	}
+
+	// 260 is what Loki answers when an administrator blocks writes.
+	loki.Refuse(260)
+	if err := logger.Log(context.Background(), event); err == nil {
+		t.Fatal("status 260 means the event was not stored")
+	}
+
+	// The controller restarts and tries again.
+	loki.Refuse(0)
+	mustLog(t, audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL)), event, event, audit.Event{Action: "b"})
+	if n := len(loki.Texts()); n != 3 {
+		t.Errorf("want 3 events, the retried one only once, got %d", n)
+	}
+	if r := verify(t, cluster, loki); len(r.Problems) != 0 || r.Verified != 3 {
+		t.Errorf("want 3 intact events, got %+v", r)
+	}
+}
+
+// Two controllers run at once while one takes over from the other.
+func TestChainLogger_ConcurrentWriters(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	other := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	raced := false
+	racing := interceptor.NewClient(cluster, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*corev1.ConfigMap); ok && !raced {
+				raced = true
+				mustLog(t, other, audit.Event{Action: "from the other"})
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if !raced {
+				raced = true
+				mustLog(t, other, audit.Event{Action: "from the other"})
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+	logger := audit.NewChainLogger(racing, audit.NewLokiLogger(loki.URL))
+	for range 3 {
+		raced = false
+		mustLog(t, logger, audit.Event{Action: "mine"})
+	}
+	if r := verify(t, cluster, loki); len(r.Problems) != 0 || r.Verified != 6 {
+		t.Errorf("want one chain of 6 events, got %+v", r)
+	}
+}
+
+func TestChainLogger_NoSendWithoutSave(t *testing.T) {
+	loki := lokitest.New(t)
+	broken := interceptor.NewClient(newCluster("prod"), interceptor.Funcs{
+		Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error {
+			return errors.New("API server is down")
+		},
+	})
+	err := audit.NewChainLogger(broken, audit.NewLokiLogger(loki.URL)).Log(context.Background(), audit.Event{Action: "a"})
+	if err == nil || len(loki.Texts()) != 0 {
+		t.Errorf("an event whose number can't be saved must not be sent: err=%v, sent %d", err, len(loki.Texts()))
+	}
+}
+
+// One event Loki can't take would block every later one.
+func TestChainLogger_HugeEvents(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	many := map[string]string{}
+	for i := range 40 {
+		many[strings.Repeat("k", i+1)] = strings.Repeat("ä", 200_000)
+	}
+	mustLog(t, logger,
+		audit.Event{Action: "one", Actor: strings.Repeat("ä", 200_000)},
+		audit.Event{Action: "many", Details: many})
+	texts := loki.Texts()
+	if !strings.Contains(texts[0], "[cut, was 400000 bytes]") || !strings.Contains(texts[1], "too long for the audit log") {
+		t.Errorf("cut texts must say so")
+	}
+	if r := verify(t, cluster, loki); len(r.Problems) != 0 {
+		t.Errorf("got %+v", r)
+	}
+}

@@ -1,0 +1,322 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package audit
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+)
+
+// minRetention is the shortest retention period Loki accepts.
+const minRetention = 24 * time.Hour
+
+// Line is one line of the log and the time Loki filed it under.
+type Line struct {
+	Time time.Time
+	Text string
+}
+
+// ChainReport is the result of checking a log against itself and its head.
+type ChainReport struct {
+	// Verified counts the events that carry an intact hash and that the cluster
+	// knows of.
+	Verified int `json:"verified"`
+	// Problems are signs that the log is not what chorister wrote.
+	Problems []ChainProblem `json:"problems"`
+	// Notes say what the check could not see.
+	Notes []string `json:"notes"`
+	// Head is the last event the cluster knows of, if it knows any.
+	HeadSeq  uint64 `json:"headSeq,omitempty"`
+	HeadHash string `json:"headHash,omitempty"`
+}
+
+// ChainProblem is one place where the log is wrong.
+type ChainProblem struct {
+	// Kind is one of
+	//   - changed: an event doesn't match its hash
+	//   - missing: an event is not in the log
+	//   - expired: the oldest events are not in the log, and Loki's retention may
+	//     be the reason
+	//   - added: an event the cluster never wrote
+	//   - foreign: events that carry the ID of another cluster
+	//   - conflict: two different events have the same number, or the cluster
+	//     remembers another one
+	//   - order: an event doesn't follow the one before it
+	//   - unchained: an event without a hash from a time when all had one
+	//   - unreadable: a line that isn't an event
+	Kind   string `json:"kind"`
+	Detail string `json:"detail"`
+}
+
+// KindExpired is the one kind of problem that can be accepted.
+const KindExpired = "expired"
+
+// AcceptExpired turns the problem that the oldest events are gone into a note,
+// for a caller who knows that Loki's retention removed them.
+func (r *ChainReport) AcceptExpired() {
+	r.Problems = slices.DeleteFunc(r.Problems, func(p ChainProblem) bool {
+		if p.Kind != KindExpired {
+			return false
+		}
+		r.note("accepted: %s", p.Detail)
+		return true
+	})
+}
+
+func (r *ChainReport) problem(kind, format string, args ...any) {
+	r.Problems = append(r.Problems, ChainProblem{Kind: kind, Detail: fmt.Sprintf(format, args...)})
+}
+
+func (r *ChainReport) note(format string, args ...any) {
+	r.Notes = append(r.Notes, fmt.Sprintf(format, args...))
+}
+
+// link is an event with an intact hash.
+type link struct {
+	chained
+	hash string
+}
+
+// VerifyChain checks the lines filed since from. head must have been read before
+// the lines, and after once they were read: what the first knows must be in the
+// log, and what the second doesn't know must not be. whole says that event 1 has
+// to be there too, however old it is.
+//
+// It finds events that were changed, removed, added or swapped in Loki. It can't
+// find a rewrite by someone who also changed the head in the cluster.
+func VerifyChain(lines []Line, head, after *Head, from time.Time, whole bool) *ChainReport {
+	r := &ChainReport{Problems: []ChainProblem{}, Notes: []string{}}
+	if head != nil {
+		r.HeadSeq, r.HeadHash = head.Seq, head.Hash
+		if len(head.Pending) > 0 {
+			r.note("%d event(s) are stored in the cluster and not confirmed by Loki yet", len(head.Pending))
+			for _, text := range head.Pending {
+				lines = append(lines, Line{Time: head.Time, Text: text})
+			}
+		}
+	}
+
+	chains := map[string]map[uint64][]link{} // by cluster, then number
+	changed := map[string]map[uint64]bool{}
+	var plain []Line // events from before chorister chained them, or added by hand
+	for _, line := range lines {
+		var e chained
+		err := json.Unmarshal([]byte(line.Text), &e)
+		hash, intact := unseal(line.Text)
+		switch {
+		case err != nil:
+			r.problem("unreadable", "line filed at %s is not an audit event", stamp(line.Time))
+			continue
+		case e.Seq == 0 && e.Chain == "":
+			plain = append(plain, line)
+			continue
+		case !intact:
+			r.problem("changed", "event %d (%q on %q, %s) does not match its hash", e.Seq, e.Action, e.Resource, stamp(e.Timestamp))
+			if changed[e.Chain] == nil {
+				changed[e.Chain] = map[uint64]bool{}
+			}
+			changed[e.Chain][e.Seq] = true
+			continue
+		}
+		if chains[e.Chain] == nil {
+			chains[e.Chain] = map[uint64][]link{}
+		}
+		same := func(l link) bool { return l.hash == hash }
+		if !slices.ContainsFunc(chains[e.Chain][e.Seq], same) { // the same event twice is fine
+			chains[e.Chain][e.Seq] = append(chains[e.Chain][e.Seq], link{e, hash})
+		}
+	}
+
+	if head == nil {
+		r.problem("missing", "the cluster has no ConfigMap %s/%s, so nothing shows which events belong in the log",
+			headNamespace, headName)
+		for _, id := range sortedKeys(chains) {
+			r.checkLinks(chains[id], changed[id])
+		}
+		if len(plain) > 0 {
+			r.note("%d event(s) have no hash", len(plain))
+		}
+		return r
+	}
+
+	for _, id := range sortedKeys(chains) {
+		if id != head.Chain {
+			r.problem("foreign", "%d event(s) carry the ID of another cluster (%s, this one is %s): they were added by hand, "+
+				"or two clusters write to the same Loki", len(chains[id]), id, head.Chain)
+		}
+	}
+	own := chains[head.Chain]
+	r.checkNewer(own, head, after)
+	r.checkLinks(own, changed[head.Chain])
+	r.checkStart(own, changed[head.Chain], head, from, whole)
+	r.checkEnd(own, changed[head.Chain], head, from)
+	r.checkPlain(plain, head.Began, from)
+	return r
+}
+
+// checkNewer judges the events that are newer than head, and takes them out:
+// nothing shows yet whether they are the ones the cluster wrote.
+func (r *ChainReport) checkNewer(events map[uint64][]link, head, after *Head) {
+	if after == nil || after.Chain != head.Chain || after.Seq < head.Seq {
+		r.problem("conflict", "ConfigMap %s/%s was removed or set back while the log was being read", headNamespace, headName)
+		after = head
+	}
+	var meanwhile, added []uint64
+	for _, seq := range sortedKeys(events) {
+		if seq <= head.Seq {
+			continue
+		}
+		if seq <= after.Seq {
+			meanwhile = append(meanwhile, seq)
+		} else {
+			added = append(added, seq)
+		}
+		delete(events, seq)
+	}
+	if n := len(meanwhile); n > 0 {
+		r.note("%s written while the log was being read, and not checked yet", eventRange(meanwhile[0], meanwhile[n-1], "was", "were"))
+	}
+	if n := len(added); n > 0 {
+		r.problem("added", "%s in the log, but the last one the cluster wrote is event %d", eventRange(added[0], added[n-1], "is", "are"), after.Seq)
+	}
+}
+
+// checkLinks checks that each event follows the one before.
+func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bool) {
+	seqs := sortedKeys(events)
+	for i, seq := range seqs {
+		r.Verified += len(events[seq])
+		if len(events[seq]) > 1 {
+			r.problem("conflict", "there are %d different events with number %d", len(events[seq]), seq)
+		}
+		if seq == 1 && events[seq][0].Prev != "" {
+			r.problem("order", "event 1 claims an event before it")
+		}
+		if i == 0 {
+			continue
+		}
+		before := seqs[i-1]
+		if seq != before+1 {
+			r.missing(before+1, seq-1, changed)
+			continue
+		}
+		for _, e := range events[seq] {
+			if !slices.ContainsFunc(events[before], func(l link) bool { return l.hash == e.Prev }) {
+				r.problem("order", "event %d does not follow the event %d that is in the log", seq, before)
+			}
+		}
+	}
+}
+
+// checkStart checks that the log is there from event 1 on, or says that it can't.
+func (r *ChainReport) checkStart(events map[uint64][]link, changed map[uint64]bool, head *Head, from time.Time, whole bool) {
+	first := uint64(1)
+	seqs := sortedKeys(events)
+	if len(seqs) == 0 || seqs[0] <= first {
+		return // with no event at all, checkEnd has something to say
+	}
+	if !whole && head.Began.Before(from) {
+		r.note("events before %d were not checked: they are older than %s or were removed, this check can't tell which", seqs[0], stamp(from))
+		return
+	}
+	// Retention removes the oldest events only, and none of the last day.
+	end := first
+	for end < seqs[0] && !changed[end] {
+		end++
+	}
+	if end > first && time.Since(head.Began) > minRetention {
+		r.problem(KindExpired, "%s in the log. Loki's retention may have removed them, or somebody did: this check can't tell",
+			eventRange(first, end-1, "is not", "are not"))
+		first = end
+	}
+	r.missing(first, seqs[0]-1, changed)
+}
+
+// checkEnd checks that the last event the cluster knows of is there.
+func (r *ChainReport) checkEnd(events map[uint64][]link, changed map[uint64]bool, head *Head, from time.Time) {
+	seqs := sortedKeys(events)
+	at, found := events[head.Seq]
+	switch {
+	case found && !slices.ContainsFunc(at, func(l link) bool { return l.hash == head.Hash }):
+		r.problem("conflict", "event %d in the log is not the one the cluster wrote", head.Seq)
+	case found:
+	case len(seqs) > 0:
+		// Also if the last event is older than the period: then those before it
+		// have no place in the period either.
+		r.missing(seqs[len(seqs)-1]+1, head.Seq, changed)
+	case head.Time.Before(from):
+		r.note("nothing to check since %s: the last event the cluster wrote, event %d, is from %s", stamp(from), head.Seq, stamp(head.Time))
+	default:
+		r.problem("missing", "the cluster wrote event %d at %s, but the log has none of its events", head.Seq, stamp(head.Time))
+	}
+}
+
+// missing reports events first to last, unless a changed event stands in their place.
+func (r *ChainReport) missing(first, last uint64, changed map[uint64]bool) {
+	for _, seq := range sortedKeys(changed) {
+		if seq < first || seq > last {
+			continue
+		}
+		if seq > first {
+			r.problem("missing", "%s in the log", eventRange(first, seq-1, "is not", "are not"))
+		}
+		first = seq + 1
+	}
+	if first <= last {
+		r.problem("missing", "%s in the log", eventRange(first, last, "is not", "are not"))
+	}
+}
+
+// checkPlain judges events without a hash. Older versions of chorister wrote
+// them, but none since the chain began.
+func (r *ChainReport) checkPlain(plain []Line, began, from time.Time) {
+	old := 0
+	for _, line := range plain {
+		var e Event
+		_ = json.Unmarshal([]byte(line.Text), &e) // it could be read before
+		if line.Time.Before(began) && e.Timestamp.Before(began) {
+			old++
+			continue
+		}
+		r.problem("unchained", "line filed at %s (%q, dated %s) has no hash, although chorister adds them since %s",
+			stamp(line.Time), e.Action, stamp(e.Timestamp), stamp(began))
+	}
+	if old > 0 {
+		r.note("%d event(s) without a hash are filed between %s and %s, when chorister began to add them. They can't be verified: "+
+			"anyone who can write to Loki could have added or changed them", old, stamp(from), stamp(began))
+	}
+}
+
+func eventRange(first, last uint64, one, many string) string {
+	if first == last {
+		return fmt.Sprintf("event %d %s", first, one)
+	}
+	return fmt.Sprintf("events %d to %d %s", first, last, many)
+}
+
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+func sortedKeys[K interface{ ~string | ~uint64 }, V any](m map[K]V) []K {
+	keys := make([]K, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}

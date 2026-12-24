@@ -46,6 +46,9 @@ means:
   `serve`, which hosts the local web dashboard (`internal/web`).
 - **Audit**: synchronous Loki sink, fail-closed (reconciliation blocked when
   the audit write fails), `--audit-sink=auto` default.
+  Events are chained by hash; `admin audit verify` finds changes, a missing
+  start and events the cluster never wrote. It can't tell Loki's retention from
+  somebody who removes the oldest events, so that fails until it is accepted.
 
 ## Honest-status rules now enforced
 

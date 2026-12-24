@@ -24,11 +24,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
 	"github.com/chorister-dev/chorister/internal/query"
 	batchv1 "k8s.io/api/batch/v1"
@@ -1650,6 +1652,58 @@ func TestCLI_AdminAudit(t *testing.T) {
 	}
 	if strings.Contains(out, " old ") || !strings.Contains(out, "Only the newest 1 events") {
 		t.Errorf("want one event and a notice, got:\n%s", out)
+	}
+}
+
+func TestCLI_AdminAuditVerify(t *testing.T) {
+	loki := lokitest.New(t)
+	t.Setenv("CHORISTER_LOKI_URL", loki.URL)
+	s := testScheme()
+	if err := corev1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
+	logger := audit.NewChainLogger(fc, audit.NewLokiLogger(loki.URL))
+	for range 3 {
+		if err := logger.Log(context.Background(), audit.Event{Action: "promote"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := executeCmdWithClient(fc, "admin", "audit", "verify")
+	if err != nil || !strings.Contains(out, "3 event(s) match") {
+		t.Errorf("an untouched log must pass, got %v:\n%s", err, out)
+	}
+
+	loki.Edit(func(l []lokitest.Line) []lokitest.Line { return append(l[:1], l[2]) })
+	out, err = executeCmdWithClient(fc, "admin", "audit", "verify")
+	if err == nil || !strings.Contains(out, "event 2 is not in the log") {
+		t.Errorf("a removed event must fail the command, got %v:\n%s", err, out)
+	}
+
+	// The chain began two days ago, and its first two events are gone.
+	cm := &corev1.ConfigMap{}
+	key := client.ObjectKey{Namespace: "cho-system", Name: "chorister-audit-head"}
+	if err := fc.Get(context.Background(), key, cm); err != nil {
+		t.Fatal(err)
+	}
+	cm.Data["head"] = regexp.MustCompile(`"began":"[^"]*"`).ReplaceAllString(cm.Data["head"],
+		`"began":"`+time.Now().Add(-48*time.Hour).Format(time.RFC3339)+`"`)
+	if err := fc.Update(context.Background(), cm); err != nil {
+		t.Fatal(err)
+	}
+	loki.Edit(func(l []lokitest.Line) []lokitest.Line { return l[1:] })
+	for _, tc := range []struct {
+		flags []string
+		ok    bool
+	}{
+		{nil, false}, {[]string{"--accept-expired"}, true},
+		{[]string{"--since", "1h"}, true}, {[]string{"--since", "0h"}, false},
+	} {
+		out, err := executeCmdWithClient(fc, append([]string{"admin", "audit", "verify"}, tc.flags...)...)
+		if (err == nil) != tc.ok {
+			t.Errorf("events 1 and 2 are missing, flags %v: got %v\n%s", tc.flags, err, out)
+		}
 	}
 }
 

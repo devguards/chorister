@@ -34,6 +34,7 @@ const LokiJob = "chorister-audit"
 
 // Event represents a structured audit event.
 type Event struct {
+	ID          string            `json:"id,omitempty"`
 	Timestamp   time.Time         `json:"timestamp"`
 	Actor       string            `json:"actor,omitempty"`
 	Action      string            `json:"action"`
@@ -117,22 +118,21 @@ func (l *LokiLogger) Log(ctx context.Context, event Event) error {
 		return fmt.Errorf("marshal audit event: %w", err)
 	}
 
-	ts := event.Timestamp
-	if ts.IsZero() {
-		ts = time.Now()
-	}
+	return l.send(ctx, []string{string(eventJSON)})
+}
 
+// send delivers the lines in one request, stamped with the current time: Loki
+// refuses old timestamps, and the event carries its own.
+func (l *LokiLogger) send(ctx context.Context, lines []string) error {
+	now := time.Now().UnixNano()
+	values := make([][]string, 0, len(lines))
+	for i, line := range lines {
+		values = append(values, []string{strconv.FormatInt(now+int64(i), 10), line})
+	}
+	// One label only: Loki limits the number of streams, so a label per
+	// resource would end in refused events.
 	payload := lokiPushRequest{
-		Streams: []lokiStream{
-			{
-				// One label only: Loki limits the number of streams, so a label
-				// per resource would end in refused events.
-				Stream: map[string]string{"job": LokiJob},
-				Values: [][]string{
-					{strconv.FormatInt(ts.UnixNano(), 10), string(eventJSON)},
-				},
-			},
-		},
+		Streams: []lokiStream{{Stream: map[string]string{"job": LokiJob}, Values: values}},
 	}
 
 	body, err := json.Marshal(payload)
@@ -152,7 +152,8 @@ func (l *LokiLogger) Log(ctx context.Context, event Event) error {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	// Loki confirms with 204. A blocked tenant gets 260, which is no success.
+	if resp.StatusCode != http.StatusNoContent {
 		return fmt.Errorf("loki returned status %d", resp.StatusCode)
 	}
 

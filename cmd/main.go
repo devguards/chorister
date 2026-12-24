@@ -198,18 +198,19 @@ func main() {
 	// Initialize audit logger based on --audit-sink flag.
 	// When audit-sink is "auto", detect Loki from ChoCluster observability config.
 	var auditLogger audit.Logger
+	var auditLokiURL string
 	switch auditSink {
 	case "loki":
 		if lokiURL == "" {
 			setupLog.Error(nil, "--loki-url is required when --audit-sink=loki")
 			os.Exit(1)
 		}
-		auditLogger = audit.NewLokiLogger(lokiURL)
+		auditLokiURL = lokiURL
 		setupLog.Info("Audit logging enabled", "sink", "loki", "url", lokiURL)
 	case "auto":
 		detectedURL := detectLokiURL(mgr.GetClient(), lokiURL)
 		if detectedURL != "" {
-			auditLogger = audit.NewLokiLogger(detectedURL)
+			auditLokiURL = detectedURL
 			setupLog.Info("Audit logging auto-detected", "sink", "loki", "url", detectedURL)
 		} else {
 			auditLogger = audit.NewNoopLogger()
@@ -218,6 +219,15 @@ func main() {
 	default:
 		auditLogger = audit.NewNoopLogger()
 		setupLog.Info("Audit logging disabled (noop)")
+	}
+	if auditLokiURL != "" {
+		// Not the manager's client, that one reads from a cache.
+		auditClient, err := client.New(mgr.GetConfig(), client.Options{Scheme: scheme})
+		if err != nil {
+			setupLog.Error(err, "Failed to create the client for the audit log")
+			os.Exit(1)
+		}
+		auditLogger = audit.NewChainLogger(auditClient, audit.NewLokiLogger(auditLokiURL))
 	}
 
 	// Initialize multi-cluster client factory.
@@ -410,8 +420,8 @@ func main() {
 	}
 
 	// E.4: Add Loki health check when audit sink is loki
-	if lokiLogger, ok := auditLogger.(*audit.LokiLogger); ok {
-		if err := mgr.AddHealthzCheck("loki", lokiHealthCheck(lokiLogger.Endpoint())); err != nil {
+	if auditLokiURL != "" {
+		if err := mgr.AddHealthzCheck("loki", lokiHealthCheck(auditLokiURL)); err != nil {
 			setupLog.Error(err, "Failed to set up Loki health check")
 			os.Exit(1)
 		}

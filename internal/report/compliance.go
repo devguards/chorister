@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -92,6 +93,22 @@ func AuditReport(entries []query.AuditEntry) TableData {
 			e.Result,
 			strings.Join(details, " "),
 		})
+	}
+	return td
+}
+
+// AuditChainReport produces a table from a check of the audit log.
+func AuditChainReport(r *audit.ChainReport) TableData {
+	td := TableData{Headers: []string{"RESULT", "DETAIL"}}
+	for _, p := range r.Problems {
+		td.Rows = append(td.Rows, []string{p.Kind, p.Detail})
+	}
+	for _, note := range r.Notes {
+		td.Rows = append(td.Rows, []string{"note", note})
+	}
+	td.Rows = append(td.Rows, []string{"intact", fmt.Sprintf("%d event(s) match their hash", r.Verified)})
+	if r.HeadSeq > 0 {
+		td.Rows = append(td.Rows, []string{"last", fmt.Sprintf("event %d, hash %s", r.HeadSeq, r.HeadHash)})
 	}
 	return td
 }

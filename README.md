@@ -253,6 +253,16 @@ When `--audit-sink=auto`, the controller reads the `ChoCluster` resource. If obs
 
 When Loki is configured, the controller registers a `/healthz/loki` endpoint that verifies Loki connectivity. If Loki becomes unreachable, the health check fails and Kubernetes can restart the controller pod.
 
+### Detecting changes
+
+Every event has a number, a hash over its content and the hash of the event before it. The cluster keeps the number and hash of the last one in ConfigMap `cho-system/chorister-audit-head`. `chorister admin audit verify` reads the log back and fails if an event was changed, removed, swapped or added by hand. An event also counts as added by hand if the cluster doesn't know its number yet, if it carries the ID of another cluster, or if it has no hash although it is newer than the chain. Give each cluster a Loki of its own, since events of a second one fail the check.
+
+Without `--since` the whole log is checked, and it has to start at event 1. Loki's retention removes old events, and nobody can tell that from someone removing them by hand. So the check fails when the start is missing, unless you say with `--accept-expired` that it was the retention. That accepts nothing but a missing start, and only in a log older than a day, because Loki keeps everything for at least that long. The output still names the missing events: check that they are as old as the retention period says. With `--since 30d` the check may start in the middle of the log, and the output says where it did. A period in which nothing happened is not a failure.
+
+Upgrading from a version without hashes: events from before the upgrade are counted in the output, not verified. If the old controller still writes while the new one already runs, as in a blue-green upgrade, its events have no hash and the check reports them. That is correct, because nothing tells them from forged ones.
+
+What it can't tell: whether someone who can change both Loki and the ConfigMap rewrote everything. Against that, limit who can write to `cho-system` and keep the last event's number and hash, which the command prints, outside the cluster.
+
 ### Examples
 
 ```bash
