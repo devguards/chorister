@@ -84,9 +84,9 @@ func TestCompileNetwork_EgressCiliumPolicy(t *testing.T) {
 	}
 	policy := CompileEgressCiliumPolicy(network, []choristerv1alpha1.EgressTarget{
 		{Host: "api.stripe.com", Port: 8443}, {Host: "unused.example.com", Port: 443}, {Host: "api.stripe.com", Port: 443},
-	})
+	}, UsualDNS())
 	name := map[string]any{"matchName": "api.stripe.com"}
-	want := []any{dnsRule([]any{name}), map[string]any{
+	want := []any{dnsRules([]any{name}, UsualDNS().Servers)[0], map[string]any{
 		"toFQDNs": []any{name},
 		"toPorts": []any{map[string]any{"ports": []any{
 			map[string]any{"port": "8443", "protocol": "TCP"}, map[string]any{"port": "443", "protocol": "TCP"},
@@ -95,7 +95,7 @@ func TestCompileNetwork_EgressCiliumPolicy(t *testing.T) {
 	if got := getSpec(t, policy)["egress"]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
-	if policy := CompileEgressCiliumPolicy(network, nil); policy != nil {
+	if policy := CompileEgressCiliumPolicy(network, nil, UsualDNS()); policy != nil {
 		t.Fatalf("nothing is approved, got %v", policy)
 	}
 }

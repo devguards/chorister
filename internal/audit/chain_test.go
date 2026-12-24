@@ -688,7 +688,7 @@ func TestAutoLogger_FindsLokiLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustLog(t, audit.NewAutoLogger(cluster, "", io.Discard), audit.Event{Action: "b"})
-	if !slices.Equal(asked, []string{"loki.cho-monitoring.svc.cluster.local:3100"}) {
+	if !slices.Equal(asked, []string{"loki.cho-monitoring.svc:3100"}) {
 		t.Errorf("asked %v", asked)
 	}
 }

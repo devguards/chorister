@@ -79,8 +79,6 @@ Nothing left here.
 - [ ] **What is published to the internet isn't encrypted, under a name that nobody can look up.** The gateway listens on
       port 80 for `<application>-<domain>.chorister.internal`. HTTPS needs a decision: which public host names, and who
       issues the certificates. Before that, a path with a login may not be published.
-- [ ] **DNS works only with the usual setup**: `k8s-app: kube-dns` in `kube-system` on port 53, names in `cluster.local`.
-      OpenShift and node-local DNS caches differ, and domains can't look up anything there. Make it a setting.
 - [ ] **`Ready` of a database doesn't mean that it runs**, only that StackGres took the request. Read the state of its cluster.
 - [ ] **The password of a database opens nothing.** chorister writes one into a Secret, but StackGres is never told about
       it and makes its own. An application that uses the Secret can't log in.

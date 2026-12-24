@@ -130,7 +130,7 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 			what = "same sandbox"
 		}
 		declared = append(declared, declaration{from: pods(name), to: pods(name), by: what})
-		lookups[name] = []string{lookupOf("*.cluster.local")}
+		lookups[name] = []string{lookupOf("*." + in.DNS.ClusterDomain)}
 	}
 
 	paths, problems := compiler.ResolvePaths(app)
@@ -160,7 +160,7 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 		}
 		// That also closes the ChoNetworks in the sandboxes of an isolated domain.
 		suspended := isolated(app, network.Spec.Domain)
-		objects, problems := validation.CompileNetwork(network, withoutIsolation(app))
+		objects, problems := validation.CompileNetwork(network, withoutIsolation(app), in.DNS)
 		notAgreed = append(notAgreed, problems...)
 		for _, object := range objects {
 			if object.GetKind() == kindCiliumPolicy && network.Spec.Ingress != nil && object.GetName() == network.Name+"-ingress" {
@@ -184,15 +184,19 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 		}
 	}
 
-	dns := pods("kube-system")
-	dns.selector.add("k8s-app", metav1.LabelSelectorOpIn, "kube-dns")
 	for _, name := range sortedKeys(mine) {
 		suspended := ""
 		if name == app.Name+"-"+mine[name] {
 			suspended = isolated(app, mine[name])
 		}
-		declared = append(declared, declaration{from: pods(name), to: dns, ports: []portRange{port("UDP", 53), port("TCP", 53)},
-			only: lookups[name], by: "dns", suspended: suspended})
+		for _, server := range in.DNS.Servers {
+			to := pods(server.Namespace)
+			for _, key := range sortedKeys(server.PodLabels) {
+				to.selector.add(key, metav1.LabelSelectorOpIn, server.PodLabels[key])
+			}
+			declared = append(declared, declaration{from: pods(name), to: to, ports: []portRange{port("UDP", int(server.Port)), port("TCP", int(server.Port))},
+				only: lookups[name], by: "dns", suspended: suspended})
+		}
 	}
 	return declared, notAgreed
 }

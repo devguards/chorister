@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 )
 
 // Check reads the cluster and compares. It returns an error if it can't read what it needs.
@@ -93,6 +94,10 @@ func ReadCluster(ctx context.Context, c client.Reader, logs *AgentLogs, namespac
 		return nil, err
 	}
 	if err := read("pods", pods); err != nil {
+		return nil, err
+	}
+	var err error
+	if in.DNS, err = compiler.ClusterDNS(ctx, c); err != nil {
 		return nil, err
 	}
 	in.Applications, in.Sandboxes, in.Networks, in.Namespaces, in.Pods = apps.Items, sandboxes.Items, networks.Items, namespaces.Items, pods.Items

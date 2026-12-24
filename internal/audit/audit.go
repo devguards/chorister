@@ -145,7 +145,7 @@ func ClusterLokiURL(cluster *choristerv1alpha1.ChoCluster) string {
 	if namespace == "" {
 		return ""
 	}
-	return fmt.Sprintf("http://loki.%s.svc.cluster.local:3100", namespace)
+	return fmt.Sprintf("http://loki.%s.svc:3100", namespace)
 }
 
 // LokiLogger sends structured audit events to a Loki push API endpoint.

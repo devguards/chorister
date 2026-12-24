@@ -324,7 +324,7 @@ func (r *ChoCacheReconciler) ensureCredentialSecret(ctx context.Context, cache *
 		return err
 	}
 
-	host := fmt.Sprintf("%s.%s.svc.cluster.local", cache.Name, cache.Namespace)
+	host := fmt.Sprintf("%s.%s.svc", cache.Name, cache.Namespace)
 	port := "6379"
 	uri := fmt.Sprintf("redis://%s:%s", host, port)
 

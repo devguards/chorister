@@ -526,7 +526,7 @@ func (r *ChoQueueReconciler) ensureCredentialSecret(ctx context.Context, queue *
 		return err
 	}
 
-	host := fmt.Sprintf("%s.%s.svc.cluster.local", queue.Name, queue.Namespace)
+	host := fmt.Sprintf("%s.%s.svc", queue.Name, queue.Namespace)
 	port := "4222"
 	uri := fmt.Sprintf("nats://%s:%s", host, port)
 

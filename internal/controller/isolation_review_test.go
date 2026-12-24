@@ -544,6 +544,38 @@ var _ = Describe("Isolation in unusual states", func() {
 		sandboxLog.Unlock()
 		Eventually(access, soon, often).WithArguments("wshop-web-sandbox-al").Should(Equal(1))
 
+		By("asking the DNS servers that the ChoCluster names")
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "own-dns"}, Spec: choristerv1alpha1.ChoClusterSpec{DNS: &choristerv1alpha1.DNSSpec{
+			ClusterDomain: "corp.example", Servers: []choristerv1alpha1.DNSServer{{Namespace: "openshift-dns", PodLabels: map[string]string{"dns": "default"}, Port: 5353}}}}}
+		rules := func() string {
+			GinkgoHelper()
+			var all []string
+			for _, policy := range []client.ObjectKey{keyOf("wshop-web", "allow-dns"), keyOf("wshop-web-sandbox-al", "allow-dns"), keyOf("wshop-web-sandbox-al", "out-egress")} {
+				found := &unstructured.Unstructured{}
+				found.SetAPIVersion("cilium.io/v2")
+				found.SetKind("CiliumNetworkPolicy")
+				Expect(client.IgnoreNotFound(k8sClient.Get(ctx, policy, found))).To(Succeed())
+				if found.Object["spec"] == nil {
+					continue
+				}
+				text := fmt.Sprint(found.Object["spec"])
+				one := policy.Name
+				for _, word := range []string{"*.cluster.local", "*.corp.example", "kube-dns", "k8s:dns:default", "openshift-dns", "port:53 ", "port:5353 "} {
+					if strings.Contains(text, word) {
+						one += " " + strings.TrimSpace(word)
+					}
+				}
+				all = append(all, one)
+			}
+			return strings.Join(all, ", ")
+		}
+		const usual = "allow-dns *.cluster.local kube-dns port:53, allow-dns *.cluster.local kube-dns port:53"
+		const own = "allow-dns *.corp.example k8s:dns:default openshift-dns port:5353, allow-dns *.corp.example k8s:dns:default openshift-dns port:5353"
+		Expect(rules()).To(Equal(usual))
+		settle()
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		Eventually(rules, soon, often).Should(Equal(own))
+
 		By("closing what a ChoNetwork opens in a sandbox that is being deleted, before the audit log knows")
 		shop := &application{}
 		Expect(k8sClient.Get(ctx, keyOf(home, "wshop"), shop)).To(Succeed())
@@ -552,6 +584,12 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: "wshop-web-sandbox-al"}, Spec: choristerv1alpha1.ChoNetworkSpec{
 			Application: "wshop", Domain: "web", Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"a.example"}}}})).To(Succeed())
 		Eventually(ciliumPolicyNames, soon, often).WithArguments("wshop-web-sandbox-al").Should(ContainElement("out-egress"))
+		settle()
+		Expect(rules()).To(Equal(own + ", out-egress k8s:dns:default openshift-dns port:5353"))
+
+		By("asking the usual DNS servers again without the ChoCluster")
+		Expect(k8sClient.Delete(ctx, cluster)).To(Succeed())
+		Eventually(rules, soon, often).Should(Equal(usual + ", out-egress kube-dns port:53"))
 		settle()
 		sandboxLog.Lock()
 		Expect(k8sClient.Delete(ctx, sandbox)).To(Succeed())

@@ -299,7 +299,7 @@ func (r *ChoDatabaseReconciler) ensureCredentialSecret(ctx context.Context, db *
 	}
 
 	username := db.Spec.Domain + "_" + db.Name
-	host := fmt.Sprintf("%s.%s.svc.cluster.local", db.Name, db.Namespace)
+	host := fmt.Sprintf("%s.%s.svc", db.Name, db.Namespace)
 	port := "5432"
 	uri := fmt.Sprintf("postgresql://%s:%s@%s:%s/%s", username, password, host, port, db.Name)
 

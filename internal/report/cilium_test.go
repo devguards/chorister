@@ -59,7 +59,7 @@ func ciliumFixture(t *testing.T) (app *choristerv1alpha1.ChoApplication, objects
 	others := map[string]*choristerv1alpha1.ChoApplication{"partner": partner}
 	cilium := 0
 	for _, domain := range []string{"payments", "shop"} {
-		for _, policy := range append(compiler.CompileDomainPolicies(app, domain, owners), compiler.CompileLinkPolicies(app, domain, others, owners)...) {
+		for _, policy := range append(compiler.CompileDomainPolicies(app, domain, owners, compiler.UsualDNS()), compiler.CompileLinkPolicies(app, domain, others, owners)...) {
 			objects = append(objects, policy)
 			if _, ok := policy.(*unstructured.Unstructured); ok {
 				cilium++
@@ -233,7 +233,7 @@ func TestComplianceReport_CiliumDeclaredNetwork(t *testing.T) {
 					Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/healthz", Auth: "none"}, {Path: "/api/*"}}},
 				Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"api.stripe.com"}}},
 		}
-		objects = append(objects, network.DeepCopy(), compiler.CompileIngressCiliumPolicy(network), compiler.CompileEgressCiliumPolicy(network, approved))
+		objects = append(objects, network.DeepCopy(), compiler.CompileIngressCiliumPolicy(network), compiler.CompileEgressCiliumPolicy(network, approved, compiler.UsualDNS()))
 		tt.change(objects[len(objects)-3].(*choristerv1alpha1.ChoNetwork))
 		fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(objects...).Build()
 		if got := findCheck(t, fc, app, "network-default-deny"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {

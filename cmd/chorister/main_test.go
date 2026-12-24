@@ -1886,7 +1886,7 @@ func TestAuditLokiURL(t *testing.T) {
 	cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{MonitoringNamespace: "mon"}
 	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(cluster).Build()
 	got, err := auditLokiURL(context.Background(), query.NewQuerier(fc))
-	if err != nil || got != "http://loki.mon.svc.cluster.local:3100" {
+	if err != nil || got != "http://loki.mon.svc:3100" {
 		t.Errorf("want the Loki of the ChoCluster, got %q, %v", got, err)
 	}
 }

@@ -102,6 +102,57 @@ spec:
                 description: controllerRevision is the current stable controller revision
                   name.
                 type: string
+              dns:
+                description: |-
+                  dns says who answers when a pod looks up a name, and what names of this cluster end in.
+                  The network policies let domains ask only these servers, and only for such names. It
+                  counts for the clusters under clusters too. Without it, the usual setup: port 53 of
+                  the pods k8s-app=kube-dns in kube-system, and cluster.local.
+                properties:
+                  clusterDomain:
+                    description: |-
+                      clusterDomain is what the names of services end in. Every domain may look up all names
+                      that end in it, so it must belong to nobody outside. Without it, cluster.local.
+                    maxLength: 253
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                    type: string
+                  servers:
+                    description: |-
+                      servers are the pods that answer. More than one entry is for a cache in front of the
+                      DNS servers. A cache on the network of the nodes can't be named here: for the network
+                      policies it is the node itself, with everything that runs there.
+                    items:
+                      description: DNSServer names pods that answer questions about
+                        names.
+                      properties:
+                        namespace:
+                          description: namespace is the one of the pods.
+                          minLength: 1
+                          type: string
+                        podLabels:
+                          additionalProperties:
+                            type: string
+                          description: podLabels are labels that these pods have,
+                            and no others in the namespace.
+                          minProperties: 1
+                          type: object
+                        port:
+                          default: 53
+                          description: |-
+                            port is the one that the pods listen on, for UDP and TCP. The port of their Service
+                            can be another one.
+                          format: int32
+                          maximum: 65535
+                          minimum: 1
+                          type: integer
+                      required:
+                      - namespace
+                      - podLabels
+                      type: object
+                    maxItems: 5
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
               externalSecretBackend:
                 description: |-
                   externalSecretBackend configures the external secret backend for production environments.

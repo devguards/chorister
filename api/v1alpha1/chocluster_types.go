@@ -33,6 +33,13 @@ type ChoClusterSpec struct {
 	// +optional
 	GatewayClassName string `json:"gatewayClassName,omitempty"`
 
+	// dns says who answers when a pod looks up a name, and what names of this cluster end in.
+	// The network policies let domains ask only these servers, and only for such names. It
+	// counts for the clusters under clusters too. Without it, the usual setup: port 53 of
+	// the pods k8s-app=kube-dns in kube-system, and cluster.local.
+	// +optional
+	DNS *DNSSpec `json:"dns,omitempty"`
+
 	// controllerRevision is the current stable controller revision name.
 	// +optional
 	ControllerRevision string `json:"controllerRevision,omitempty"`
@@ -61,6 +68,43 @@ type ChoClusterSpec struct {
 	// When empty, the controller operates in single-cluster mode (all resources on the home cluster).
 	// +optional
 	Clusters []ClusterRegistryEntry `json:"clusters,omitempty"`
+}
+
+// DNSSpec says how a cluster looks up names.
+type DNSSpec struct {
+	// clusterDomain is what the names of services end in. Every domain may look up all names
+	// that end in it, so it must belong to nobody outside. Without it, cluster.local.
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	// +optional
+	ClusterDomain string `json:"clusterDomain,omitempty"`
+
+	// servers are the pods that answer. More than one entry is for a cache in front of the
+	// DNS servers. A cache on the network of the nodes can't be named here: for the network
+	// policies it is the node itself, with everything that runs there.
+	// +kubebuilder:validation:MaxItems=5
+	// +listType=atomic
+	// +optional
+	Servers []DNSServer `json:"servers,omitempty"`
+}
+
+// DNSServer names pods that answer questions about names.
+type DNSServer struct {
+	// namespace is the one of the pods.
+	// +kubebuilder:validation:MinLength=1
+	Namespace string `json:"namespace"`
+
+	// podLabels are labels that these pods have, and no others in the namespace.
+	// +kubebuilder:validation:MinProperties=1
+	PodLabels map[string]string `json:"podLabels"`
+
+	// port is the one that the pods listen on, for UDP and TCP. The port of their Service
+	// can be another one.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	// +kubebuilder:default=53
+	// +optional
+	Port int32 `json:"port,omitempty"`
 }
 
 // ClusterRegistryEntry defines a registered remote cluster for multi-cluster deployments.

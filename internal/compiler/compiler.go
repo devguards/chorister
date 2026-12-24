@@ -134,8 +134,8 @@ func CompileGateway(app, domain, class string) *unstructured.Unstructured {
 // CompileEgressCiliumPolicy lets a domain out to the hosts it names, on the ports that the
 // application approved for each. Hosts nobody approved are left out. Without any other it
 // returns nil.
-func CompileEgressCiliumPolicy(network *choristerv1alpha1.ChoNetwork, approved []choristerv1alpha1.EgressTarget) *unstructured.Unstructured {
-	rules := compileEgressRules(network.Spec.Egress.Allowlist, approved)
+func CompileEgressCiliumPolicy(network *choristerv1alpha1.ChoNetwork, approved []choristerv1alpha1.EgressTarget, dns choristerv1alpha1.DNSSpec) *unstructured.Unstructured {
+	rules := compileEgressRules(network.Spec.Egress.Allowlist, approved, dns)
 	if rules == nil {
 		return nil
 	}
@@ -197,7 +197,7 @@ func CompileTetragonTracingPolicy(app *choristerv1alpha1.ChoApplication, domain 
 
 // compileEgressRules lets a domain look up the hosts and connect to them. Cilium only
 // knows the addresses of a host from the answers it has seen pass by.
-func compileEgressRules(hosts []string, approved []choristerv1alpha1.EgressTarget) []any {
+func compileEgressRules(hosts []string, approved []choristerv1alpha1.EgressTarget, dns choristerv1alpha1.DNSSpec) []any {
 	var names, connect []any
 	for _, host := range hosts {
 		var ports []any
@@ -219,5 +219,5 @@ func compileEgressRules(hosts []string, approved []choristerv1alpha1.EgressTarge
 	if names == nil {
 		return nil
 	}
-	return append([]any{dnsRule(names)}, connect...)
+	return append(dnsRules(names, dns.Servers), connect...)
 }

@@ -332,7 +332,7 @@ The controller writes structured audit events to [Loki](https://grafana.com/oss/
 
 ### While Loki isn't there yet
 
-chorister deploys Loki, so at first there is none. With `--audit-sink=auto`, the controller looks for it again every minute and as events come in, at `http://loki.<monitoring-namespace>.svc.cluster.local:3100`. Until Loki has taken a first event, events go to the controller's standard output (its logs go to standard error), and the newest 128 KB are kept in the cluster and delivered as soon as Loki is up. After that first delivery, a missing Loki stops reconciliation, also after a restart.
+chorister deploys Loki, so at first there is none. With `--audit-sink=auto`, the controller looks for it again every minute and as events come in, at `http://loki.<monitoring-namespace>.svc:3100`. Until Loki has taken a first event, events go to the controller's standard output (its logs go to standard error), and the newest 128 KB are kept in the cluster and delivered as soon as Loki is up. After that first delivery, a missing Loki stops reconciliation, also after a restart.
 
 With `--audit-sink=loki`, a missing Loki stops reconciliation from the start.
 
@@ -387,7 +387,7 @@ This still leaves a way in for whoever may create pods or policies in the monito
 
 ```bash
 # Explicit Loki endpoint
-manager --audit-sink=loki --loki-url=http://loki.cho-monitoring.svc.cluster.local:3100
+manager --audit-sink=loki --loki-url=http://loki.cho-monitoring.svc:3100
 
 # Auto-detect from ChoCluster observability config
 manager --audit-sink=auto

@@ -44,10 +44,16 @@ means:
   except after a service accepts a WebSocket (see "Known gaps").
   gRPC through the proxy is untested. Internet ingress on the same port is refused.
 - **DNS** → pods of a domain or sandbox can ask the DNS server of the cluster, and only for
-  names in `cluster.local`. Any other question is refused, because the server would pass it on
+  names that end in the domain of the cluster. Any other question is refused, because the server would pass it on
   to the internet. It takes Cilium, whose agent reads the questions: while the agent of a node
-  restarts, pods there can't look up names, and without Cilium not at all. The server has
-  to be the pods labelled `k8s-app: kube-dns` in `kube-system`, on port 53. Nodes that
+  restarts, pods there can't look up names, and without Cilium not at all. Which pods answer and
+  what the domain is, is `spec.dns` of the ChoCluster. Without it: the pods labelled
+  `k8s-app: kube-dns` in `kube-system`, on port 53, and `cluster.local`. `chorister setup` asks
+  a node and writes into a new ChoCluster what differs (OpenShift's servers, for example; not tried
+  on a real cluster). There is one setting, also if other clusters are registered. A DNS cache on
+  the nodes works only as pods with a network of their own (Cilium's local redirect policy; not
+  tried). One on the network of the node stays closed, because a policy can only open the whole
+  node, and setup says so. Nodes that
   add a search domain of their own (AWS does) make pods ask for names that are refused. A
   program with glibc goes on to the next name (tried); if one with musl (Alpine) gives up, set
   `dnsProxy.dnsRejectResponseCode=nameError` in Cilium (not tried).
@@ -485,7 +491,7 @@ application). `Ready` doesn't depend on that condition. The list is
 |---|---|---|---|
 | **ChoApplication** | `domains` (`name`, `sensitivity`, `consumes`, `supplies`), `links` (`name`, `target`, `targetDomain`, `port`, `consumers`), `policy`: `auditRetention`, `archiveRetention`, `quotas`, `promotion` (`requiredApprovers`, `allowedRoles`, `requireSecurityScan`), `network.egress.allowlist` (`host`, `port`), `network.ingress.allowAnonymousRoutes`, `sandbox.maxIdleDays` | `owners`, `domains[].owners`: shown, give no access. `policy.compliance`: `standard` and `regulated` ask for scans, `regulated` also makes Tetragon policies; the rest is the same in all. `policy.network.ingress.allowedIdPs`*: limits what a ChoNetwork can name (none listed, none allowed), but nobody checks a login. `policy.sandbox.defaultBudgetPerDomain`: only with rates in the ChoCluster. Over budget no new sandbox is made; those that are there keep running | `policy.ha`*, `policy.promotion.requireTicketRef`*, `policy.network.egress.allowlist[]`: `criticality`*, `expectedLatency`*, `alertOnErrorRate`*, `policy.sandbox.budgetAlertThreshold`*, `domains[].sandbox`*, `links[]`: `auth`* (the link stays closed), `rateLimit`*, `circuitBreaker`* |
 | its status | `domainNamespaces`, `audited`, `rules`, `access`, conditions `Ready`, `Valid`, `LinksReady`, `TrafficEncrypted`, `NetworkIsolated`, `AccessAsDeclared`, `AuditReady`, `VulnerabilityScanningReady`, `NoCriticalVulnerabilities`, `SpecEnforced` | `phase`: always `Active`. `DomainHealthy-*`: whether the pods are ready, at any time; Unknown without pods. A pod that failed counts until it is deleted, also if its job went well at the second try | `egressHealth`: always Unknown. `sandboxSummary`: always empty |
-| **ChoCluster** | `gatewayClassName`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `cloudProvider`: says where the buckets for logs, metrics and traces are; chorister doesn't make them. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
+| **ChoCluster** | `gatewayClassName`, `dns`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `cloudProvider`: says where the buckets for logs, metrics and traces are; chorister doesn't make them. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
 | its status | `audited`, `observabilityReady`, `requirements`, conditions `AuditReady`, `RequirementsMet`, `AdmissionRulesInstalled`, `WebhooksInstalled`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied and what it requires is there; the message says if the monitoring stack doesn't run. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
 | **ChoDatabase** | `application`, `domain`, `engine` (only postgres), `size` small, medium or large | `ha`: asks StackGres for two instances. Daily and final backups: they need an `SGObjectStorage` named `default-backup-storage`, and the cluster an `sgpoolingconfig1`; chorister makes neither | `resources`*, any other `size`* |
 | its status | `lifecycle`, `archivedAt`, `deletableAfter`, condition `DiskEncrypted` | `Ready`: StackGres took the request. `instances`: how many were asked for. `finalSnapshotRef`: see backups | `credentialsSecretRef`*: nobody gives StackGres this password |

@@ -113,7 +113,7 @@ func ResolvePaths(app *choristerv1alpha1.ChoApplication) (paths []Path, problems
 // CompileDomainPolicies returns every network policy the application puts in the
 // namespace of one of its domains. A path to a namespace that isn't the
 // application's own (yet) stays closed.
-func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string, owners ownership.Owners) []client.Object {
+func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string, owners ownership.Owners, dns choristerv1alpha1.DNSSpec) []client.Object {
 	namespaceOf := func(domain string) string { return app.Name + "-" + domain }
 	namespace := namespaceOf(domain)
 	labels := func(kind string) map[string]string {
@@ -127,7 +127,7 @@ func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string,
 	if app.IsIsolated(domain) {
 		return append(policies, CompileIsolated(app, domain))
 	}
-	policies = append(policies, CompileAllowDNS(namespace, map[string]string{"chorister.dev/application": app.Name}))
+	policies = append(policies, CompileAllowDNS(namespace, map[string]string{"chorister.dev/application": app.Name}, dns))
 	paths, _ := ResolvePaths(app)
 	for _, path := range paths {
 		if app.IsIsolated(path.Consumer) || app.IsIsolated(path.Supplier) {
@@ -425,37 +425,43 @@ func CompileMonitoringPolicies(namespace string, labels map[string]string) []*ne
 // cluster: the server passes a question about any other name on to the internet, to
 // whoever owns that name. Cilium reads the question. Policies add up, so there must be
 // no plain rule for this port next to it.
-func CompileAllowDNS(namespace string, labels map[string]string) client.Object {
+func CompileAllowDNS(namespace string, labels map[string]string, dns choristerv1alpha1.DNSSpec) client.Object {
 	// A * stands for one part of a name. The search list of a pod makes long ones: it
 	// looks for api.example.com as api.example.com.<namespace>.svc.cluster.local first.
 	var names []any
-	for pattern := "*.cluster.local"; len(names) < 10; pattern = "*." + pattern {
+	for pattern := "*." + dns.ClusterDomain; len(names) < 10; pattern = "*." + pattern {
 		names = append(names, map[string]any{"matchPattern": pattern})
 	}
 	policy := newUnstructured(ciliumNetworkPolicyGVK, namespace, "allow-dns")
 	policy.SetLabels(labels)
 	policy.Object["spec"] = map[string]any{
 		"endpointSelector": map[string]any{},
-		"egress":           []any{dnsRule(names)},
+		"egress":           dnsRules(names, dns.Servers),
 	}
 	return policy
 }
 
-// dnsRule allows questions about these names to the DNS server of the cluster.
-func dnsRule(names []any) map[string]any {
-	return map[string]any{
-		"toEndpoints": []any{map[string]any{"matchLabels": map[string]any{
-			"k8s:io.kubernetes.pod.namespace": "kube-system",
-			"k8s:k8s-app":                     "kube-dns",
-		}}},
-		"toPorts": []any{map[string]any{
-			"ports": []any{
-				map[string]any{"port": "53", "protocol": "UDP"},
-				map[string]any{"port": "53", "protocol": "TCP"},
-			},
-			"rules": map[string]any{"dns": names},
-		}},
+// dnsRules allow questions about these names to the DNS servers of the cluster.
+func dnsRules(names []any, servers []choristerv1alpha1.DNSServer) []any {
+	rules := make([]any, 0, len(servers))
+	for _, server := range servers {
+		labels := map[string]any{"k8s:io.kubernetes.pod.namespace": server.Namespace}
+		for key, value := range server.PodLabels {
+			labels["k8s:"+key] = value
+		}
+		port := strconv.Itoa(int(server.Port))
+		rules = append(rules, map[string]any{
+			"toEndpoints": []any{map[string]any{"matchLabels": labels}},
+			"toPorts": []any{map[string]any{
+				"ports": []any{
+					map[string]any{"port": port, "protocol": "UDP"},
+					map[string]any{"port": port, "protocol": "TCP"},
+				},
+				"rules": map[string]any{"dns": names},
+			}},
+		})
 	}
+	return rules
 }
 
 // CompileAllowSameNamespace lets the pods of one namespace talk to each other: a

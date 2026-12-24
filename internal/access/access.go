@@ -47,6 +47,7 @@ type Input struct {
 	Applications []choristerv1alpha1.ChoApplication
 	Sandboxes    []choristerv1alpha1.ChoSandbox
 	Networks     []choristerv1alpha1.ChoNetwork
+	DNS          choristerv1alpha1.DNSSpec
 
 	Namespaces      []corev1.Namespace
 	Pods            []corev1.Pod

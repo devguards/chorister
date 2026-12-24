@@ -155,7 +155,7 @@ func ValidateNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alph
 
 // CompileNetwork returns the objects for what is valid in a ChoNetwork, and the problems
 // with the rest. The compiler itself can't tell, because this package builds on it.
-func CompileNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoApplication) (objects []*unstructured.Unstructured, problems []string) {
+func CompileNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoApplication, dns choristerv1alpha1.DNSSpec) (objects []*unstructured.Unstructured, problems []string) {
 	if app != nil && app.IsIsolated(network.Spec.Domain) {
 		return nil, []string{fmt.Sprintf("domain %q is isolated, so nothing of this ChoNetwork is open", network.Spec.Domain)}
 	}
@@ -168,7 +168,7 @@ func CompileNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha
 	}
 	// The approved hosts stay open when another one isn't approved.
 	if network.Spec.Egress != nil && app != nil && app.Spec.Policy.Network != nil && app.Spec.Policy.Network.Egress != nil {
-		if policy := compiler.CompileEgressCiliumPolicy(network, app.Spec.Policy.Network.Egress.Allowlist); policy != nil {
+		if policy := compiler.CompileEgressCiliumPolicy(network, app.Spec.Policy.Network.Egress.Allowlist, dns); policy != nil {
 			objects = append(objects, policy)
 		}
 	}

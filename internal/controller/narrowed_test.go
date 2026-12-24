@@ -39,7 +39,7 @@ func TestNarrowedOpensNothing(t *testing.T) {
 				{Name: "auth", Sensitivity: sensitivity, Supplies: &choristerv1alpha1.SupplySpec{Port: port, Services: services}},
 			}}}
 		owners := ownership.Owners{"shop-pay": ownership.ApplicationOwner(app), "shop-auth": ownership.ApplicationOwner(app)}
-		for _, object := range compiler.CompileDomainPolicies(app, "auth", owners) {
+		for _, object := range compiler.CompileDomainPolicies(app, "auth", owners, compiler.UsualDNS()) {
 			if object.GetLabels()[compiler.LabelNetpolType] == "supplies-ingress" {
 				return toUnstructured(object)
 			}

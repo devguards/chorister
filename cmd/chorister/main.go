@@ -2583,7 +2583,7 @@ func newAdminAuditCmd() *cobra.Command {
 
 The Loki URL is read from the CHORISTER_LOKI_URL environment variable.
 Without it, the Loki that the ChoCluster runs is used, by default
-http://loki.cho-monitoring.svc.cluster.local:3100, which only resolves inside the cluster.`,
+http://loki.cho-monitoring.svc:3100, which only resolves inside the cluster.`,
 		Example: `  chorister admin audit --since 24h
   chorister admin audit --domain payments --actor alice@corp.com
   chorister admin audit --action promote --since 7d

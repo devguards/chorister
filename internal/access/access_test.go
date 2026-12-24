@@ -70,7 +70,7 @@ func shop(t *testing.T, change func(shop *choristerv1alpha1.ChoApplication)) *In
 	if change != nil {
 		change(app)
 	}
-	in := &Input{App: app, Applications: []choristerv1alpha1.ChoApplication{*app, *bank}, Networks: []choristerv1alpha1.ChoNetwork{*network}}
+	in := &Input{App: app, DNS: compiler.UsualDNS(), Applications: []choristerv1alpha1.ChoApplication{*app, *bank}, Networks: []choristerv1alpha1.ChoNetwork{*network}}
 
 	addNamespace := func(name, owner string, labels map[string]string) {
 		all := map[string]string{corev1.LabelMetadataName: name}
@@ -108,7 +108,7 @@ func shop(t *testing.T, change func(shop *choristerv1alpha1.ChoApplication)) *In
 	apps := map[string]*choristerv1alpha1.ChoApplication{"shop": app, "bank": bank}
 	for _, a := range apps {
 		for _, domain := range a.Spec.Domains {
-			for _, o := range slices.Concat(compiler.CompileDomainPolicies(a, domain.Name, owners(in)), compiler.CompileLinkPolicies(a, domain.Name, apps, owners(in))) {
+			for _, o := range slices.Concat(compiler.CompileDomainPolicies(a, domain.Name, owners(in), in.DNS), compiler.CompileLinkPolicies(a, domain.Name, apps, owners(in))) {
 				switch o := o.(type) {
 				case *networkingv1.NetworkPolicy:
 					in.NetworkPolicies = append(in.NetworkPolicies, *o)
@@ -118,7 +118,7 @@ func shop(t *testing.T, change func(shop *choristerv1alpha1.ChoApplication)) *In
 			}
 		}
 	}
-	objects, problems := validation.CompileNetwork(network, app)
+	objects, problems := validation.CompileNetwork(network, app, compiler.UsualDNS())
 	if len(problems) > 0 && len(app.Annotations) == 0 {
 		t.Fatal(problems)
 	}
@@ -167,6 +167,37 @@ func expect(t *testing.T, what string, got []string, want ...string) {
 	if !slices.Equal(got, want) {
 		t.Errorf("%s:\n got %s\nwant %s", what, strings.Join(got, "\n     "), strings.Join(want, "\n     "))
 	}
+}
+
+// A cluster can have its DNS servers somewhere else, and a cache in front of them.
+func TestDNSOfTheClusterIsDeclared(t *testing.T) {
+	in := shop(t, nil)
+	in.DNS = choristerv1alpha1.DNSSpec{ClusterDomain: "corp.example", Servers: []choristerv1alpha1.DNSServer{
+		{Namespace: "kube-system", PodLabels: map[string]string{"k8s-app": "node-local-dns"}, Port: 53},
+		{Namespace: "openshift-dns", PodLabels: map[string]string{"dns": "default"}, Port: 5353}}}
+	in.Namespaces = append(in.Namespaces, corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "openshift-dns"}})
+	in.Pods = append(in.Pods, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "openshift-dns", Labels: map[string]string{"dns": "default"}}})
+	const namespace = "shop-web"
+	var closed []string
+	for _, line := range rows(Compare(in), Closed) {
+		if strings.HasPrefix(line, namespace) {
+			closed = append(closed, line)
+		}
+	}
+	expect(t, "closed with the usual policy", closed,
+		"shop-web (all pods) -> kube-system/node-local-dns TCP 53, UDP 53",
+		"shop-web (all pods) -> openshift-dns (other pods) TCP 5353, UDP 5353")
+	for i := range in.CiliumPolicies {
+		if p := &in.CiliumPolicies[i]; p.GetName() == "allow-dns" {
+			p.Object["spec"] = compiler.CompileAllowDNS(p.GetNamespace(), nil, in.DNS).(*unstructured.Unstructured).Object["spec"]
+		}
+	}
+	for _, line := range rows(Compare(in), Open) {
+		if strings.HasPrefix(line, namespace) && strings.Contains(line, "lookups") {
+			closed = slices.DeleteFunc(closed, func(c string) bool { return line == c+" only lookups of names in corp.example" })
+		}
+	}
+	expect(t, "closed with the policy for these servers", closed)
 }
 
 func TestWhatChoristerWritesIsAsDeclared(t *testing.T) {

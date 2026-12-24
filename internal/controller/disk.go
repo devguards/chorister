@@ -264,7 +264,7 @@ func enqueueAll(c client.Client, kind client.ObjectList) handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
 		list := kind.DeepCopyObject().(client.ObjectList)
 		if err := c.List(ctx, list); err != nil {
-			logf.FromContext(ctx).Error(err, "Failed to list what may use a changed disk")
+			logf.FromContext(ctx).Error(err, "Failed to list what depends on a changed object")
 			return nil
 		}
 		var requests []reconcile.Request

@@ -365,3 +365,16 @@ func TestLoadChecksThatPoliciesCount(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadReadsTheDNSSetting(t *testing.T) {
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "home"}}
+	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "default"},
+		Spec: choristerv1alpha1.ChoClusterSpec{DNS: &choristerv1alpha1.DNSSpec{ClusterDomain: "corp.example"}}}
+	in, err := Load(t.Context(), clientOf(t, app, cluster), nil, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.DNS.ClusterDomain != "corp.example" || len(in.DNS.Servers) != 1 {
+		t.Errorf("got %v", in.DNS)
+	}
+}

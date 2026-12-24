@@ -34,10 +34,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -420,11 +422,15 @@ func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandb
 // keepSandboxClosed creates the policies of a sandbox, or puts back what is missing or
 // changed. Events about what others changed are saved for the next deliverAudit.
 func (r *ChoSandboxReconciler) keepSandboxClosed(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, nsName string, targetClient client.Client) error {
+	dns, err := compiler.ClusterDNS(ctx, r.Client)
+	if err != nil {
+		return err
+	}
 	labels := map[string]string{labelApplication: sandbox.Spec.Application, labelSandbox: sandbox.Spec.Name}
 	wanted := []*unstructured.Unstructured{
 		toUnstructured(compiler.CompileDefaultDeny(nsName, labels)),
 		toUnstructured(compiler.CompileAllowSameNamespace(nsName, labels)),
-		toUnstructured(compiler.CompileAllowDNS(nsName, labels)),
+		toUnstructured(compiler.CompileAllowDNS(nsName, labels, dns)),
 	}
 	keeper := &ruleKeeper{home: r.Client, target: targetClient, obj: sandbox}
 	keeper.checks = []foreignCheck{{onlyMemberships, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
@@ -644,6 +650,8 @@ func (r *ChoSandboxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		WithOptions(closesOnTime()).
 		For(&choristerv1alpha1.ChoSandbox{}).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesOf)).
+		Watches(&choristerv1alpha1.ChoCluster{}, enqueueAll(r.Client, &choristerv1alpha1.ChoSandboxList{}), // for its DNS setting
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("chosandbox").
 		Build(r)
 	if err != nil {

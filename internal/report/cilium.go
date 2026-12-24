@@ -77,6 +77,10 @@ func declaredPolicies(ctx context.Context, c client.Client, app *choristerv1alph
 	if err != nil {
 		return nil, err
 	}
+	dns, err := compiler.ClusterDNS(ctx, c)
+	if err != nil {
+		return nil, err
+	}
 	apps := &choristerv1alpha1.ChoApplicationList{}
 	if err := c.List(ctx, apps, client.InNamespace(app.Namespace)); err != nil {
 		return nil, err
@@ -93,7 +97,7 @@ func declaredPolicies(ctx context.Context, c client.Client, app *choristerv1alph
 		if network.Spec.Application != app.Name || network.Spec.Domain != domain {
 			continue // chorister refuses it
 		}
-		objects, _ := validation.CompileNetwork(network, app)
+		objects, _ := validation.CompileNetwork(network, app, dns)
 		for _, object := range objects {
 			if object.GetKind() != kindCiliumPolicy {
 				continue
@@ -105,7 +109,7 @@ func declaredPolicies(ctx context.Context, c client.Client, app *choristerv1alph
 			declared[kindCiliumPolicy+"/"+object.GetName()] = policy
 		}
 	}
-	for _, policy := range append(compiler.CompileDomainPolicies(app, domain, owners), compiler.CompileLinkPolicies(app, domain, others, owners)...) {
+	for _, policy := range append(compiler.CompileDomainPolicies(app, domain, owners, dns), compiler.CompileLinkPolicies(app, domain, others, owners)...) {
 		switch policy := policy.(type) {
 		case *unstructured.Unstructured:
 			declared[kindCiliumPolicy+"/"+policy.GetName()] = declaredPolicy{spec: policy.Object["spec"]}

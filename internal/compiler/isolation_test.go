@@ -34,7 +34,7 @@ import (
 // Any name of the cluster may be looked up, also one that the search list of a pod made
 // longer, and no other. Only the cluster's own DNS server is asked.
 func TestCompileAllowDNS(t *testing.T) {
-	spec := getSpec(t, CompileAllowDNS("shop-pay", nil).(*unstructured.Unstructured))
+	spec := getSpec(t, CompileAllowDNS("shop-pay", nil, UsualDNS()).(*unstructured.Unstructured))
 	rules := spec["egress"].([]any)
 	if len(rules) != 1 {
 		t.Fatalf("want one rule, got %v", rules)
@@ -66,6 +66,27 @@ func TestCompileAllowDNS(t *testing.T) {
 		if allowed(name) != want {
 			t.Errorf("%s: allowed is %v", name, !want)
 		}
+	}
+}
+
+func TestCompileAllowDNS_OtherServers(t *testing.T) {
+	dns := DNSOrUsual(choristerv1alpha1.DNSSpec{ClusterDomain: "corp.example"})
+	if !reflect.DeepEqual(dns.Servers, UsualDNS().Servers) {
+		t.Errorf("want the usual servers if none are named, got %v", dns.Servers)
+	}
+	dns.Servers = append(dns.Servers, choristerv1alpha1.DNSServer{Namespace: "openshift-dns", PodLabels: map[string]string{"dns": "default"}, Port: 5353})
+	rules := getSpec(t, CompileAllowDNS("shop-pay", nil, dns).(*unstructured.Unstructured))["egress"].([]any)
+	if len(rules) != 2 {
+		t.Fatalf("want a rule for each server, because their ports differ, got %v", rules)
+	}
+	text := fmt.Sprint(rules[1])
+	for _, want := range []string{"k8s:dns:default", "k8s:io.kubernetes.pod.namespace:openshift-dns", "port:5353 protocol:UDP", "port:5353 protocol:TCP", "matchPattern:*.corp.example]"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("%s isn't in %s", want, text)
+		}
+	}
+	if strings.Contains(text, "cluster.local") || strings.Contains(text, "port:53 ") {
+		t.Errorf("the usual setup is still in %s", text)
 	}
 }
 

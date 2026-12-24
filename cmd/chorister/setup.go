@@ -69,8 +69,8 @@ func newSetupCmd() *cobra.Command {
 		Short: "Install or update chorister in the cluster",
 		Long: `Installs everything that belongs to chorister: its kinds, rights, admission rules, webhooks and
 the controller in the namespace cho-system. All of it but the image of the controller is in this
-program. Then it creates the ChoCluster "default" if there is none, and waits until the controller
-runs and the audit log takes events.
+program. Then it creates the ChoCluster "default" if there is none, with the DNS servers and the
+domain that this cluster uses, and waits until the controller runs and the audit log takes events.
 
 It first looks whether you have the rights and whether the cluster has what chorister needs, such as
 Cilium and Kubernetes ` + kubeversion.Oldest + ` or later,
@@ -104,9 +104,11 @@ type installer struct {
 	client.Client
 	version       discovery.ServerVersionInterface
 	agentLogs     *access.AgentLogs
+	nodeConfig    func(ctx context.Context, node string) ([]byte, error)
 	out           io.Writer
 	objects       []*unstructured.Unstructured // in the order in which they are made
 	image         string
+	dns           *choristerv1alpha1.DNSSpec // for a new ChoCluster, nil if it is as usual
 	dryRun, force bool
 }
 
@@ -123,7 +125,7 @@ func newInstaller(cmd *cobra.Command) (*installer, error) {
 	if err != nil {
 		return nil, err
 	}
-	i := &installer{Client: c, version: kube.Discovery(), agentLogs: agentLogs(kube), out: cmd.OutOrStdout()}
+	i := &installer{Client: c, version: kube.Discovery(), agentLogs: agentLogs(kube), nodeConfig: nodeConfig(kube), out: cmd.OutOrStdout()}
 	if where, err := loadConfig(cmd); err == nil {
 		i.say("Cluster %s, as %s", where.Host, user)
 	}
@@ -168,6 +170,9 @@ func (i *installer) setup(ctx context.Context) error {
 		return fmt.Errorf("%w. Nothing was changed", err)
 	}
 	if err := i.checkRequirements(ctx); err != nil {
+		return err
+	}
+	if err := i.checkDNS(ctx); err != nil {
 		return err
 	}
 	if err := i.prepareController(ctx); err != nil {
@@ -559,7 +564,7 @@ func (i *installer) ensureCluster(ctx context.Context) error {
 		if err != nil || cluster != nil {
 			return "", err
 		}
-		err = i.Create(ctx, &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "default"}})
+		err = i.Create(ctx, &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "default"}, Spec: choristerv1alpha1.ChoClusterSpec{DNS: i.dns}})
 		// It takes the API server a moment to notice the webhooks and their certificate.
 		if apierrors.IsInternalError(err) {
 			return err.Error(), nil

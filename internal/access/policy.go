@@ -531,15 +531,16 @@ func (r *rule) readLimit(ports map[string]any) []string {
 	return limit
 }
 
-var clusterName = regexp.MustCompile(`^(\*\.)+cluster\.local$`)
+var namesIn = regexp.MustCompile(`^(\*\.)+([^*]+)$`)
 
 // lookupOf names the limit to DNS questions about a host. A * stands for one part of a
 // name, so chorister has to list the names in the cluster by their length: that is one limit.
 func lookupOf(name string) string {
-	if clusterName.MatchString(name) {
-		return "lookups of names in cluster.local"
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	if parts := namesIn.FindStringSubmatch(name); parts != nil {
+		return "lookups of names in " + parts[2]
 	}
-	return "lookups of " + strings.ToLower(strings.TrimSuffix(name, "."))
+	return "lookups of " + name
 }
 
 // describe says what a limit asks for, without the values of headers: those can be secret.

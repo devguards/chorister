@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -437,7 +438,7 @@ func TestValidateEgressUnapprovedDestination(t *testing.T) {
 			t.Errorf("without an allowlist (%v) want both hosts refused, got: %v", empty, errs)
 		}
 	}
-	if objects, problems := CompileNetwork(network, nil); len(objects) != 0 || len(problems) != 2 {
+	if objects, problems := CompileNetwork(network, nil, compiler.UsualDNS()); len(objects) != 0 || len(problems) != 2 {
 		t.Errorf("without an application want nothing open and two problems, got %v and %v", objects, problems)
 	}
 }
@@ -452,16 +453,16 @@ func TestValidateIngressAnonymous(t *testing.T) {
 	// An application that says nothing doesn't allow it, and neither does a missing one.
 	for _, silent := range []*choristerv1alpha1.AppNetworkPolicy{nil, {}, {Ingress: &choristerv1alpha1.IngressPolicy{AllowedIdPs: providers}}} {
 		app.Spec.Policy.Network = silent
-		objects, problems := CompileNetwork(network, app)
+		objects, problems := CompileNetwork(network, app, compiler.UsualDNS())
 		if len(objects) != 0 || len(problems) == 0 || !contains(problems[0], `path "/healthz"`) {
 			t.Errorf("with policy %v want /healthz refused, got %v and %v", silent, objects, problems)
 		}
 	}
-	if objects, problems := CompileNetwork(network, nil); len(objects) != 0 || len(problems) != 1 {
+	if objects, problems := CompileNetwork(network, nil, compiler.UsualDNS()); len(objects) != 0 || len(problems) != 1 {
 		t.Errorf("without an application want nothing open and one problem, got %v and %v", objects, problems)
 	}
 	app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: providers}}
-	if objects, problems := CompileNetwork(network, app); len(objects) != 2 || len(problems) != 0 {
+	if objects, problems := CompileNetwork(network, app, compiler.UsualDNS()); len(objects) != 2 || len(problems) != 0 {
 		t.Errorf("when allowed want a route and a policy, got %v and %v", objects, problems)
 	}
 }

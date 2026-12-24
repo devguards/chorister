@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	apiversion "k8s.io/apimachinery/pkg/version"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/client-go/kubernetes"
@@ -141,6 +142,9 @@ func TestSetup(t *testing.T) {
 	nothingInstalled()
 
 	pretendCilium(t, cfg, c)
+	must(c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "openshift-dns"}}))
+	must(c.Create(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "openshift-dns", Name: "dns-default"}, Spec: corev1.ServiceSpec{
+		Selector: map[string]string{"dns": "default"}, Ports: []corev1.ServicePort{{Port: 53, Protocol: corev1.ProtocolUDP, TargetPort: intstr.FromInt(5353)}}}}))
 	refused(c, "which one to run: --image", "setup")
 	says(run("setup", "--dry-run", "--image", image), "cilium works", "stackgres (optional)",
 		"create Namespace cho-system", "create Deployment cho-system/"+controllerName, " 0 updated, 0 unchanged")
@@ -163,6 +167,9 @@ func TestSetup(t *testing.T) {
 	// What people configured stays.
 	cluster := &choristerv1alpha1.ChoCluster{}
 	must(c.Get(ctx, client.ObjectKey{Name: "default"}, cluster))
+	if dns := cluster.Spec.DNS; dns == nil || len(dns.Servers) != 1 || dns.Servers[0].Namespace != "openshift-dns" || dns.Servers[0].Port != 5353 {
+		t.Errorf("the ChoCluster has the DNS setting %v", dns)
+	}
 	cluster.Spec.GatewayClassName = "ours"
 	must(c.Update(ctx, cluster))
 	d := controller()

@@ -108,6 +108,10 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 
+	dns, err := compiler.ClusterDNS(ctx, r.Client)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	app, err := ownership.ApplicationOf(ctx, r.Client, network)
 	refused := ownership.IsRefused(err)
 	if err != nil && !refused {
@@ -123,15 +127,15 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if refused {
 		validationErrors = []string{err.Error()}
 	} else {
-		wanted, validationErrors = validation.CompileNetwork(network, app)
+		wanted, validationErrors = validation.CompileNetwork(network, app, dns)
 		// What is still declared of the paths that the audit log has.
 		known, knownApp := onlyPaths(network, app, pathsOnRecord(network))
-		left, _ = validation.CompileNetwork(known, knownApp)
+		left, _ = validation.CompileNetwork(known, knownApp, dns)
 		if app != nil && !onRecord(app) {
 			// The latest change of the application may be what allows the others.
 			declared := openedBy(network, app, wanted)
 			open, app = known, knownApp
-			wanted, _ = validation.CompileNetwork(open, app)
+			wanted, _ = validation.CompileNetwork(open, app, dns)
 			paths := openedBy(open, app, wanted)
 			waiting = slices.DeleteFunc(declared, func(path string) bool { return slices.Contains(paths, path) })
 		}
@@ -355,6 +359,8 @@ func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, getsOnRecord))).
 		// The paths of a sandbox close when it is being deleted, which counts as a new generation.
 		Watches(&choristerv1alpha1.ChoSandbox{}, handler.EnqueueRequestsFromMapFunc(r.networksOfSandbox),
+															builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&choristerv1alpha1.ChoCluster{}, enqueueAll(r.Client, &choristerv1alpha1.ChoNetworkList{}), // for its DNS setting
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("chonetwork").
 		Build(r)
