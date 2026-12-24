@@ -621,7 +621,7 @@ For `restricted` domains or `regulated` applications, `expiresAt` is required on
 | chorister intent log | Who promoted, who approved, what DSL was compiled | Loki (object storage, default 2y retention) |
 | K8s audit log | Actual API calls, resource mutations | K8s-native |
 
-Intent log is **controller-driven and synchronous** — if Loki rejects the write, reconciliation fails. No client can bypass the audit trail.
+Intent log is **controller-driven and synchronous** — if Loki rejects the write, reconciliation fails. No client can bypass the audit trail. Only closing doesn't wait for the write: a person's access is taken away and undeclared network paths are closed first, and recorded as soon as Loki takes it.
 
 ### Security scanning: aggregate, don't build
 

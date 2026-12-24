@@ -16,7 +16,9 @@ means:
   NetworkPolicy, free traffic inside a domain, allow-policies compiled from the
   `consumes`/`supplies` dependency graph (with cycle detection). They open the
   declared port on the pods of the declared services only; a `consumes` the
-  supplier doesn't match stays closed and sets `Valid` to False. ResourceQuota/LimitRange, Cilium L7
+  supplier doesn't match stays closed and sets `Valid` to False. Removing a
+  declaration removes its policies, certificate and namespace. `Ready` is False
+  when a reconcile fails or the spec has problems. ResourceQuota/LimitRange, Cilium L7
   policy, Tetragon TracingPolicy, cert-manager Certificates, WireGuard
   encryption policy.
 - **ChoSandbox** → own namespace, closed except for traffic within it, and the Pod Security level of
@@ -77,8 +79,9 @@ means:
   sandboxes (created, changed, destroyed, auto-destroyed), application and
   cluster specs, domains isolated or restored, domain namespaces deleted. An
   event is written before its status is saved. If the write fails, the change
-  waits, except that people's access is taken away first and Loki itself is
-  still deployed and repaired. What existed before this was recorded gets one
+  waits and `Ready` is False. Three things don't wait: people's access is taken
+  away, network paths nobody declares any more are closed, and Loki itself is
+  deployed and repaired. What existed before this was recorded gets one
   `...Baseline` event.
 - **`AuditReady`** on applications and clusters rests on a check every minute: a
   test line that Loki has to take, in a stream of its own. The same check

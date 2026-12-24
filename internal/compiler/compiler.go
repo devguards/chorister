@@ -21,32 +21,19 @@ import (
 	"fmt"
 	"strings"
 
-	networkingv1 "k8s.io/api/networking/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/util/intstr"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
 
 var (
 	httpRouteGVK              = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"}
-	referenceGrantGVK         = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1beta1", Kind: "ReferenceGrant"}
 	ciliumNetworkPolicyGVK    = schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"}
-	ciliumEnvoyConfigGVK      = schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumEnvoyConfig"}
 	tetragonTracingPolicyGVK  = schema.GroupVersionKind{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicy"}
 	certManagerCertificateGVK = schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"}
 	kroRGDGVK                 = schema.GroupVersionKind{Group: "kro.run", Version: "v1alpha1", Kind: "ResourceGraphDefinition"}
 )
-
-type LinkArtifacts struct {
-	HTTPRoute         *unstructured.Unstructured
-	ReferenceGrant    *unstructured.Unstructured
-	CiliumPolicy      *unstructured.Unstructured
-	CiliumEnvoyConfig *unstructured.Unstructured
-	DirectDenyPolicy  *networkingv1.NetworkPolicy
-}
 
 func CompileIngressHTTPRoute(network *choristerv1alpha1.ChoNetwork) *unstructured.Unstructured {
 	route := newUnstructured(httpRouteGVK, network.Namespace, network.Name+"-ingress")
@@ -96,137 +83,6 @@ func CompileEgressCiliumPolicy(network *choristerv1alpha1.ChoNetwork) *unstructu
 		"egress": compileEgressRules(network.Spec.Egress),
 	}
 	return policy
-}
-
-func CompileCrossApplicationLink(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.LinkSpec, consumerDomain string) LinkArtifacts {
-	consumerNamespace := fmt.Sprintf("%s-%s", app.Name, consumerDomain)
-	targetNamespace := fmt.Sprintf("%s-%s", link.Target, link.TargetDomain)
-	baseName := fmt.Sprintf("link-%s-%s", link.Name, consumerDomain)
-
-	httpRoute := newUnstructured(httpRouteGVK, consumerNamespace, baseName)
-	httpRoute.Object["spec"] = map[string]any{
-		"parentRefs": []any{map[string]any{"name": "chorister-internal-gateway"}},
-		"rules": []any{
-			map[string]any{
-				"backendRefs": []any{
-					map[string]any{
-						"name":      link.TargetDomain,
-						"namespace": targetNamespace,
-						"port":      link.Port,
-					},
-				},
-			},
-		},
-	}
-
-	referenceGrant := newUnstructured(referenceGrantGVK, targetNamespace, baseName)
-	referenceGrant.Object["spec"] = map[string]any{
-		"from": []any{
-			map[string]any{
-				"group":     "gateway.networking.k8s.io",
-				"kind":      "HTTPRoute",
-				"namespace": consumerNamespace,
-			},
-		},
-		"to": []any{
-			map[string]any{
-				"group": "",
-				"kind":  "Service",
-				"name":  link.TargetDomain,
-			},
-		},
-	}
-
-	ciliumPolicy := newUnstructured(ciliumNetworkPolicyGVK, consumerNamespace, baseName)
-	ciliumPolicy.Object["spec"] = map[string]any{
-		"endpointSelector": map[string]any{
-			"matchLabels": map[string]any{
-				"chorister.dev/application": app.Name,
-				"chorister.dev/domain":      consumerDomain,
-			},
-		},
-		"egress": []any{
-			map[string]any{
-				"toEndpoints": []any{
-					map[string]any{
-						"matchLabels": map[string]any{
-							"k8s:io.kubernetes.pod.namespace": targetNamespace,
-						},
-					},
-				},
-				"toPorts": []any{
-					map[string]any{
-						"ports": []any{
-							map[string]any{"port": fmt.Sprintf("%d", link.Port), "protocol": "TCP"},
-						},
-					},
-				},
-			},
-		},
-	}
-
-	envoyConfig := newUnstructured(ciliumEnvoyConfigGVK, consumerNamespace, baseName)
-	envoyConfig.Object["spec"] = map[string]any{
-		"services": []any{
-			map[string]any{
-				"name":      link.TargetDomain,
-				"namespace": targetNamespace,
-			},
-		},
-		"backendServices": []any{
-			map[string]any{
-				"name":      link.TargetDomain,
-				"namespace": targetNamespace,
-			},
-		},
-		"rateLimit": map[string]any{},
-	}
-	if link.RateLimit != nil {
-		envoyConfig.Object["spec"].(map[string]any)["rateLimit"] = map[string]any{
-			"requestsPerMinute": link.RateLimit.RequestsPerMinute,
-		}
-	}
-	if link.CircuitBreaker != nil {
-		envoyConfig.Object["spec"].(map[string]any)["circuitBreaker"] = map[string]any{
-			"consecutiveErrors": link.CircuitBreaker.ConsecutiveErrors,
-		}
-	}
-	if link.Auth != nil {
-		annotations := envoyConfig.GetAnnotations()
-		if annotations == nil {
-			annotations = map[string]string{}
-		}
-		annotations["chorister.dev/link-auth-type"] = link.Auth.Type
-		envoyConfig.SetAnnotations(annotations)
-	}
-
-	tcp := intstr.FromInt(link.Port)
-	directDenyPolicy := &networkingv1.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      baseName + "-deny-direct",
-			Namespace: consumerNamespace,
-			Labels: map[string]string{
-				"chorister.dev/link-name": link.Name,
-			},
-		},
-		Spec: networkingv1.NetworkPolicySpec{
-			PodSelector: metav1.LabelSelector{},
-			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
-			Egress: []networkingv1.NetworkPolicyEgressRule{
-				{
-					Ports: []networkingv1.NetworkPolicyPort{{Port: &tcp}},
-				},
-			},
-		},
-	}
-
-	return LinkArtifacts{
-		HTTPRoute:         httpRoute,
-		ReferenceGrant:    referenceGrant,
-		CiliumPolicy:      ciliumPolicy,
-		CiliumEnvoyConfig: envoyConfig,
-		DirectDenyPolicy:  directDenyPolicy,
-	}
 }
 
 func newUnstructured(gvk schema.GroupVersionKind, namespace, name string) *unstructured.Unstructured {

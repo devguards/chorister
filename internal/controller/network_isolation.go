@@ -18,17 +18,24 @@ package controller
 
 import (
 	"context"
+	goerrors "errors"
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
@@ -38,39 +45,349 @@ import (
 // through an unstructured object because controller-runtime reads those straight
 // from the API server: a cached copy could make a changed policy look right.
 func ensureObject(ctx context.Context, c client.Client, desired client.Object) error {
-	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(desired)
-	if err != nil {
-		return err
-	}
-	return ensureUnstructured(ctx, c, &unstructured.Unstructured{Object: content})
+	return ensureUnstructured(ctx, c, toUnstructured(desired))
 }
 
-// ensureDomainPolicies closes the paths that are no longer declared, then writes
-// the policies the domain should have.
-func ensureDomainPolicies(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, domain, namespace string) error {
-	desired := compiler.CompileDomainPolicies(app, domain)
-	names := make(map[string]bool, len(desired))
-	for _, policy := range desired {
-		names[policy.Name] = true
+func toUnstructured(object client.Object) *unstructured.Unstructured {
+	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(object)
+	if err != nil {
+		panic(err) // Only for a Go type that can't be written as JSON.
 	}
+	return &unstructured.Unstructured{Object: content}
+}
 
-	// Unstructured, to read from the API server: see ensureObject.
-	existing := &unstructured.UnstructuredList{}
-	existing.SetGroupVersionKind(networkingv1.SchemeGroupVersion.WithKind("NetworkPolicyList"))
-	if err := c.List(ctx, existing, client.InNamespace(namespace), client.HasLabels{compiler.LabelNetpolType}); err != nil {
+const (
+	labelManagedBy       = "chorister.dev/managed-by"
+	managedByApplication = "choapplication-controller"
+)
+
+// isolationKinds are the kinds an application puts in the namespaces of its
+// domains to control or watch their traffic. Earlier versions also made routes
+// and grants for links; those are only ever removed.
+var isolationKinds = []schema.GroupVersionKind{
+	networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
+	{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"},
+	{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicy"},
+	{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"},
+	{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"},
+	{Group: "gateway.networking.k8s.io", Version: "v1beta1", Kind: "ReferenceGrant"},
+}
+
+// pathKinds are the isolationKinds that open paths.
+var pathKinds = isolationKinds[:2]
+
+// closePaths closes what the spec no longer declares and opens nothing, so it can go
+// ahead of the audit log. A domain that left the spec keeps its namespace for now,
+// because deleting that destroys data; only the paths in and out of it go.
+func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
+	if !app.DeletionTimestamp.IsZero() {
+		app = app.DeepCopy()
+		app.Spec.Domains, app.Spec.Links = nil, nil
+	}
+	domains := slices.Clone(app.Spec.Domains)
+	for name := range app.Status.DomainNamespaces {
+		if !slices.ContainsFunc(domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == name }) {
+			domains = append(domains, choristerv1alpha1.DomainSpec{Name: name})
+		}
+	}
+	var errs []error
+	for _, domain := range domains {
+		errs = append(errs, r.pruneDomain(ctx, app, domain, pathKinds))
+	}
+	return goerrors.Join(errs...)
+}
+
+// narrowed returns the policy that opens what both the existing and the wanted policy
+// open, or nil if that is nothing. Two policies of ours with the same name differ only
+// in the services they name. In anything else, somebody changed the existing one.
+func narrowed(existing, wanted *unstructured.Unstructured) *unstructured.Unstructured {
+	narrow := wanted.DeepCopy()
+	have, want := serviceSelector(existing.Object["spec"]), serviceSelector(narrow.Object["spec"])
+	if want == nil {
+		return narrow // It opens nothing to other namespaces.
+	}
+	if have == nil {
+		return nil
+	}
+	open, _ := have["values"].([]any)
+	same := existing.DeepCopy()
+	serviceSelector(same.Object["spec"])["values"] = want["values"]
+	if !equality.Semantic.DeepEqual(same.Object["spec"], narrow.Object["spec"]) {
+		return nil
+	}
+	values, _ := want["values"].([]any)
+	values = slices.DeleteFunc(slices.Clone(values), func(v any) bool { return !slices.Contains(open, v) })
+	if len(values) == 0 {
+		return nil
+	}
+	want["values"] = values
+	return narrow
+}
+
+// serviceSelector finds the requirement in the spec of a policy that names services.
+func serviceSelector(node any) map[string]any {
+	switch n := node.(type) {
+	case map[string]any:
+		if n["key"] == "app" && n["operator"] == "In" {
+			return n
+		}
+		for _, child := range n {
+			if found := serviceSelector(child); found != nil {
+				return found
+			}
+		}
+	case []any:
+		for _, child := range n {
+			if found := serviceSelector(child); found != nil {
+				return found
+			}
+		}
+	}
+	return nil
+}
+
+// reconcileNetworkIsolation makes the paths in the cluster equal to the paths in
+// the spec. It writes only in the application's own namespaces.
+//
+// It closes before it opens, and a problem in one domain doesn't stop the work on
+// the others: a path needs both sides, so closing either one is enough.
+func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context, app *choristerv1alpha1.ChoApplication, namespaces map[string]string) error {
+	if err := r.recordNamespaces(ctx, app, namespaces); err != nil {
 		return err
 	}
-	for i := range existing.Items {
-		if names[existing.Items[i].GetName()] {
-			continue
-		}
-		if err := c.Delete(ctx, &existing.Items[i]); client.IgnoreNotFound(err) != nil {
-			return err
+
+	var errs []error
+	for domain, namespace := range app.Status.DomainNamespaces {
+		if _, declared := namespaces[domain]; !declared {
+			errs = append(errs, r.deleteNamespace(ctx, app, domain, namespace))
 		}
 	}
-	for _, policy := range desired {
-		if err := ensureObject(ctx, c, policy); err != nil {
-			return err
+	for _, domain := range app.Spec.Domains {
+		errs = append(errs, r.pruneDomain(ctx, app, domain, isolationKinds))
+	}
+	for _, domain := range app.Spec.Domains {
+		if err := ensureIsolatedNamespace(ctx, r.Client, namespaces[domain.Name], domainIdentity(app, domain.Name),
+			psaLevelForCompliance(app.Spec.Policy.Compliance)); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, object := range domainObjects(app, domain) {
+			if err := ensureUnstructured(ctx, r.Client, object); err != nil {
+				errs = append(errs, fmt.Errorf("%s %s/%s: %w", object.GetKind(), object.GetNamespace(), object.GetName(), err))
+			}
+		}
+	}
+	return goerrors.Join(errs...)
+}
+
+// recordNamespaces writes the namespaces to the status before they are created.
+// Afterwards is too late: if something fails in between and the domain is then
+// removed, nobody remembers the namespace and it stays, with its open paths.
+func (r *ChoApplicationReconciler) recordNamespaces(ctx context.Context, app *choristerv1alpha1.ChoApplication, namespaces map[string]string) error {
+	all := maps.Clone(app.Status.DomainNamespaces)
+	if all == nil {
+		all = map[string]string{}
+	}
+	maps.Copy(all, namespaces)
+	if maps.Equal(all, app.Status.DomainNamespaces) {
+		return nil
+	}
+	app.Status.DomainNamespaces = all
+	return r.Status().Update(ctx, app)
+}
+
+// domainObjects returns everything the application wants in the namespace of a domain.
+func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec) []*unstructured.Unstructured {
+	var objects []*unstructured.Unstructured
+	for _, policy := range compiler.CompileDomainPolicies(app, domain.Name) {
+		objects = append(objects, toUnstructured(policy))
+	}
+
+	restricted := domain.Sensitivity == "restricted"
+	sensitive := restricted || domain.Sensitivity == "confidential"
+	if restricted {
+		objects = append(objects, compiler.CompileRestrictedDomainL7Policy(app, domain))
+	}
+	if sensitive && (domain.Consumes != nil || domain.Supplies != nil) {
+		objects = append(objects, compiler.CompileCiliumEncryptionPolicy(app, domain))
+	}
+	if restricted || app.Spec.Policy.Compliance == "regulated" {
+		objects = append(objects, compiler.CompileTetragonTracingPolicy(app, domain))
+	}
+	if sensitive {
+		objects = append(objects, compiler.CompileCertManagerCertificate(app, domain))
+	}
+
+	for _, object := range objects {
+		labels := object.GetLabels()
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		maps.Copy(labels, domainIdentity(app, domain.Name))
+		labels[labelManagedBy] = managedByApplication
+		object.SetLabels(labels)
+	}
+	return objects
+}
+
+// pruneDomain deletes what the application made in the namespace of a domain and
+// no longer wants there, and takes out of its policies what they open too much.
+func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, kinds []schema.GroupVersionKind) error {
+	namespace := app.Name + "-" + domain.Name
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, types.NamespacedName{Name: namespace}, ns); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if err := checkNamespaceOwner(ns, domainIdentity(app, domain.Name)); err != nil {
+		return nil // Not ours. Creating the policies reports it.
+	}
+
+	wanted := map[string]*unstructured.Unstructured{}
+	for _, object := range domainObjects(app, domain) {
+		wanted[object.GetKind()+"/"+object.GetName()] = object
+	}
+	var errs []error
+	for _, gvk := range kinds {
+		// Unstructured, to read from the API server: a cached list can miss a
+		// policy that was just created, and that path would stay open.
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+		err := r.List(ctx, list, client.InNamespace(namespace))
+		if meta.IsNoMatchError(err) || errors.IsNotFound(err) {
+			continue // The kind isn't installed, so there is nothing to delete.
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for i := range list.Items {
+			object := &list.Items[i]
+			if want := wanted[object.GetKind()+"/"+object.GetName()]; want != nil {
+				if !slices.Contains(pathKinds, gvk) {
+					continue
+				}
+				if narrow := narrowed(object, want); narrow != nil {
+					if !equality.Semantic.DeepEqual(object.Object["spec"], narrow.Object["spec"]) {
+						narrow.SetResourceVersion(object.GetResourceVersion())
+						errs = append(errs, r.Update(ctx, narrow))
+					}
+					continue
+				}
+			} else if !madeForDomain(object, app.Name, domain.Name) {
+				continue
+			}
+			if err := r.Delete(ctx, object); client.IgnoreNotFound(err) != nil {
+				errs = append(errs, err)
+				continue
+			}
+			logf.FromContext(ctx).Info("Deleted what is no longer declared", "kind", object.GetKind(), "namespace", namespace, "name", object.GetName())
+		}
+	}
+	return goerrors.Join(errs...)
+}
+
+// madeForDomain tells whether the application controller made an object. Earlier
+// versions didn't label their objects, so those are known by name and content.
+// Close enough is not enough here: "public-egress" of a ChoNetwork, or a policy
+// somebody wrote by hand, is not ours to delete.
+func madeForDomain(object *unstructured.Unstructured, app, domain string) bool {
+	name, labels := object.GetName(), object.GetLabels()
+	identified := labels[labelApplication] == app && labels[labelDomain] == domain
+	if identified && labels[labelManagedBy] == managedByApplication {
+		return true
+	}
+
+	ofLink := strings.HasPrefix(name, "link-") && strings.HasSuffix(name, "-"+domain)
+	first := func(fields ...string) map[string]any {
+		items, _, _ := unstructured.NestedSlice(object.Object, fields...)
+		if len(items) != 1 {
+			return nil
+		}
+		item, _ := items[0].(map[string]any)
+		return item
+	}
+	switch object.GetKind() {
+	case "NetworkPolicy":
+		return labels[compiler.LabelNetpolType] != "" ||
+			labels["chorister.dev/link-name"] != "" && strings.HasSuffix(name, "-deny-direct")
+	case "CiliumNetworkPolicy":
+		rule := first("spec", "egress")
+		return name == domain+"-l7-restricted" || name == domain+"-encryption-policy" ||
+			ofLink && rule["toEndpoints"] != nil && rule["toFQDNs"] == nil
+	case "TracingPolicy":
+		return identified && name == domain+"-runtime-tracing"
+	case "Certificate":
+		return identified && name == domain+"-tls"
+	case "HTTPRoute":
+		return ofLink && first("spec", "parentRefs")["name"] == "chorister-internal-gateway"
+	case "ReferenceGrant":
+		// These are in the namespace of the target: link-<name>-<consumer>.
+		return strings.HasPrefix(name, "link-") && first("spec", "to")["name"] == domain && first("spec", "from")["kind"] == "HTTPRoute"
+	}
+	return false
+}
+
+// setLinksCondition says what happens to the links of an application.
+func setLinksCondition(app *choristerv1alpha1.ChoApplication) {
+	if len(app.Spec.Links) == 0 {
+		meta.RemoveStatusCondition(&app.Status.Conditions, "LinksReady")
+		return
+	}
+	setCondition(&app.Status.Conditions, metav1.Condition{
+		Type:               "LinksReady",
+		Status:             metav1.ConditionFalse,
+		Reason:             "NotImplemented",
+		Message:            "Links to other applications are closed: this version doesn't open them",
+		ObservedGeneration: app.Generation,
+	})
+}
+
+// notRecorded reports what couldn't be closed when the audit log is down too. The
+// next attempt closes it, but nobody can tell when that is.
+func (r *ChoApplicationReconciler) notRecorded(ctx context.Context, app *choristerv1alpha1.ChoApplication, closeErr, auditErr error) error {
+	if closeErr == nil {
+		return auditErr
+	}
+	// writeAudit has saved a copy of its own.
+	if err := r.Get(ctx, client.ObjectKeyFromObject(app), app); err != nil {
+		return goerrors.Join(closeErr, auditErr, err)
+	}
+	r.reportFailure(ctx, app, closeErr)
+	return goerrors.Join(closeErr, auditErr)
+}
+
+// reportFailure sets Ready to False when a reconcile ends in an error.
+func (r *ChoApplicationReconciler) reportFailure(ctx context.Context, app *choristerv1alpha1.ChoApplication, err error) {
+	if err == nil || errors.IsConflict(err) {
+		return // A conflict means somebody else changed the object; the retry sorts it out.
+	}
+	if waits := (*auditWriteError)(nil); goerrors.As(err, &waits) {
+		return // writeAudit has reported it.
+	}
+	setCondition(&app.Status.Conditions, metav1.Condition{
+		Type:               "Ready",
+		Status:             metav1.ConditionFalse,
+		Reason:             "ReconcileFailed",
+		Message:            err.Error(),
+		ObservedGeneration: app.Generation,
+	})
+	if updateErr := r.Status().Update(ctx, app); updateErr != nil {
+		logf.FromContext(ctx).Error(updateErr, "Failed to report the error in the status")
+	}
+}
+
+func domainIdentity(app *choristerv1alpha1.ChoApplication, domain string) map[string]string {
+	return map[string]string{labelApplication: app.Name, labelDomain: domain}
+}
+
+// checkNamespaceOwner refuses a namespace whose chorister.dev labels name another
+// owner. A label that is missing altogether was removed, and is put back.
+func checkNamespaceOwner(ns *corev1.Namespace, identity map[string]string) error {
+	for _, k := range []string{labelApplication, labelDomain, labelSandbox} {
+		current, labelled := ns.Labels[k]
+		wanted, expected := identity[k]
+		if labelled && (!expected || current != wanted) {
+			return fmt.Errorf("namespace %s already belongs to something else: label %s is %q", ns.Name, k, current)
 		}
 	}
 	return nil
@@ -100,13 +417,8 @@ func ensureIsolatedNamespace(ctx context.Context, c client.Client, name string, 
 		return err
 	}
 
-	for _, k := range []string{labelApplication, labelDomain, labelSandbox} {
-		current, labelled := ns.Labels[k]
-		wanted, expected := identity[k]
-		// A label that was removed is put back; one that names another owner is not ours to change.
-		if labelled && (!expected || current != wanted) {
-			return fmt.Errorf("namespace %s already belongs to something else: label %s is %q", name, k, current)
-		}
+	if err := checkNamespaceOwner(ns, identity); err != nil {
+		return err
 	}
 	changed := false
 	if ns.Labels == nil {

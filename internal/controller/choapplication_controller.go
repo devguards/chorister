@@ -24,12 +24,10 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -39,7 +37,6 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
-	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/scanning"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -70,10 +67,11 @@ type ChoApplicationReconciler struct {
 // +kubebuilder:rbac:groups=chorister.dev,resources=chovulnerabilityreports,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=chorister.dev,resources=chovulnerabilityreports/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes;referencegrants,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies;ciliumenvoyconfigs,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies;tracingpolicies,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile moves the cluster state to match the desired ChoApplication spec.
-func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
 	log := logf.FromContext(ctx)
 
 	// Fetch the ChoApplication
@@ -92,8 +90,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Handle deletion via finalizer
 	if !app.DeletionTimestamp.IsZero() {
 		if controllerutil.ContainsFinalizer(app, applicationFinalizerName) {
+			closeErr := r.closePaths(ctx, app)
 			if err := r.cleanupDomainNamespaces(ctx, app); err != nil {
-				return ctrl.Result{}, err
+				return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 			}
 			controllerutil.RemoveFinalizer(app, applicationFinalizerName)
 			if err := r.Update(ctx, app); err != nil {
@@ -115,6 +114,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}
 
+	// Without this, Ready would keep the value of an earlier generation.
+	defer func() { r.reportFailure(ctx, app, err) }()
+
 	// Build desired domain namespace set
 	desiredDomains := make(map[string]string, len(app.Spec.Domains))
 	for _, d := range app.Spec.Domains {
@@ -132,30 +134,25 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Validate compliance escalation (domain sensitivity vs app compliance)
 	validationErrors = append(validationErrors, validation.ValidateComplianceEscalation(app)...)
 
-	// Closing network paths belongs here, before the audit write: it must not wait
-	// for a broken audit log. For now, removed links are pruned further down, in
-	// ensureConsumesNetworkPolicies, and do wait.
-
 	// Below, paths are opened and things are created. That is not done before it is
-	// on record.
+	// on record. Closing doesn't wait: a path nobody declares any more would stay
+	// open for as long as the audit log is down.
+	closeErr := r.closePaths(ctx, app)
 	if err := auditSpec(ctx, r.Client, r.AuditLogger, app, app.Spec, app.Status.DomainNamespaces != nil); err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 	}
 	if err := auditIsolation(ctx, r.Client, r.AuditLogger, app); err != nil {
+		return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
+	}
+
+	// The network first: a problem further down must not keep a path open.
+	if err := r.reconcileNetworkIsolation(ctx, app, desiredDomains); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	// Reconcile namespaces and their resources
 	for _, domain := range app.Spec.Domains {
 		nsName := desiredDomains[domain.Name]
-
-		if err := r.ensureNamespace(ctx, app, domain.Name, nsName); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		if err := ensureDomainPolicies(ctx, r.Client, app, domain.Name, nsName); err != nil {
-			return ctrl.Result{}, err
-		}
 
 		if err := r.ensureResourceQuota(ctx, app, nsName); err != nil {
 			return ctrl.Result{}, err
@@ -169,46 +166,10 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{}, err
 		}
 
-		// Phase 15.1: L7 CiliumNetworkPolicy for restricted domains
-		if err := r.ensureRestrictedDomainL7Policy(ctx, app, domain); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		// Phase 15.2: Tetragon TracingPolicy for restricted/regulated domains
-		if err := r.ensureTetragonTracingPolicy(ctx, app, domain); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		// Phase 16.1: cert-manager Certificate for confidential/restricted domains
-		if err := r.ensureDomainCertificate(ctx, app, domain); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		// Phase 16.2: Cilium encryption policy for confidential/restricted cross-domain traffic
-		if err := r.ensureCiliumEncryptionPolicy(ctx, app, domain); err != nil {
-			return ctrl.Result{}, err
-		}
-
 		// Phase 15.3: Domain health monitoring
 		r.updateDomainHealthStatus(ctx, app, domain, nsName)
 
 		log.Info("Reconciled domain namespace", "namespace", nsName, "domain", domain.Name)
-	}
-
-	if err := r.ensureCrossApplicationLinks(ctx, app); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	// Remove namespaces for domains that no longer exist
-	if app.Status.DomainNamespaces != nil {
-		for domainName, nsName := range app.Status.DomainNamespaces {
-			if _, exists := desiredDomains[domainName]; !exists {
-				if err := r.deleteNamespace(ctx, app, domainName, nsName); err != nil {
-					return ctrl.Result{}, err
-				}
-				log.Info("Deleted removed domain namespace", "namespace", nsName, "domain", domainName)
-			}
-		}
 	}
 
 	// Update status
@@ -236,13 +197,19 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		})
 	}
 
-	setCondition(&app.Status.Conditions, metav1.Condition{
+	setLinksCondition(app)
+	ready := metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionTrue,
 		Reason:             "Reconciled",
 		Message:            "All domain namespaces reconciled",
 		ObservedGeneration: app.Generation,
-	})
+	}
+	if len(validationErrors) > 0 {
+		ready.Status, ready.Reason = metav1.ConditionFalse, "ValidationFailed"
+		ready.Message = "The spec has problems, see condition Valid. What is right in it is in place"
+	}
+	setCondition(&app.Status.Conditions, ready)
 	setCondition(&app.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
 
 	if err := r.Status().Update(ctx, app); err != nil {
@@ -382,37 +349,6 @@ func (r *ChoApplicationReconciler) ensurePeriodicVulnerabilityScanning(ctx conte
 	return r.Status().Update(ctx, report)
 }
 
-func (r *ChoApplicationReconciler) ensureCrossApplicationLinks(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
-	for _, link := range app.Spec.Links {
-		for _, consumer := range link.Consumers {
-			artifacts := compiler.CompileCrossApplicationLink(app, link, consumer)
-			for _, obj := range []*unstructured.Unstructured{artifacts.HTTPRoute, artifacts.ReferenceGrant, artifacts.CiliumPolicy, artifacts.CiliumEnvoyConfig} {
-				if err := ensureUnstructured(ctx, r.Client, obj); err != nil {
-					return err
-				}
-			}
-
-			existingPolicy := &networkingv1.NetworkPolicy{}
-			key := types.NamespacedName{Name: artifacts.DirectDenyPolicy.Name, Namespace: artifacts.DirectDenyPolicy.Namespace}
-			if err := r.Get(ctx, key, existingPolicy); err != nil {
-				if errors.IsNotFound(err) {
-					if err := r.Create(ctx, artifacts.DirectDenyPolicy); err != nil {
-						return err
-					}
-					continue
-				}
-				return err
-			}
-			existingPolicy.Spec = artifacts.DirectDenyPolicy.Spec
-			existingPolicy.Labels = artifacts.DirectDenyPolicy.Labels
-			if err := r.Update(ctx, existingPolicy); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 func (r *ChoApplicationReconciler) getScanner() scanning.Scanner {
 	if r.Scanner != nil {
 		return r.Scanner
@@ -434,14 +370,6 @@ func uniqueImagesFromComputes(computes []choristerv1alpha1.ChoCompute) []string 
 		images = append(images, compute.Spec.Image)
 	}
 	return images
-}
-
-// ensureNamespace creates or updates a domain namespace with the correct labels.
-func (r *ChoApplicationReconciler) ensureNamespace(ctx context.Context, app *choristerv1alpha1.ChoApplication, domainName, nsName string) error {
-	return ensureIsolatedNamespace(ctx, r.Client, nsName, map[string]string{
-		labelApplication: app.Name,
-		labelDomain:      domainName,
-	}, psaLevelForCompliance(app.Spec.Policy.Compliance))
 }
 
 // psaLevelForCompliance maps a compliance profile to a Pod Security Admission level.
@@ -582,7 +510,8 @@ func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, 
 	return nil
 }
 
-// deleteNamespace records and deletes the namespace of a domain if it exists.
+// deleteNamespace records and deletes the namespace of a domain if it exists and
+// belongs to it.
 func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *choristerv1alpha1.ChoApplication, domainName, nsName string) error {
 	ns := &corev1.Namespace{}
 	err := r.Get(ctx, types.NamespacedName{Name: nsName}, ns)
@@ -595,6 +524,10 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 	if !ns.DeletionTimestamp.IsZero() {
 		return nil // already recorded
 	}
+	if err := checkNamespaceOwner(ns, domainIdentity(app, domainName)); err != nil {
+		logf.FromContext(ctx).Info("Left a namespace alone", "namespace", nsName, "reason", err.Error())
+		return nil
+	}
 	reason := "domain removed from the application"
 	if !app.DeletionTimestamp.IsZero() {
 		reason = "application deleted"
@@ -605,7 +538,7 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 	if err := writeAudit(ctx, r.Client, r.AuditLogger, app, event); err != nil {
 		return err
 	}
-	return r.Delete(ctx, ns)
+	return client.IgnoreNotFound(r.Delete(ctx, ns))
 }
 
 // setCondition updates or adds a condition in the conditions slice.
@@ -625,32 +558,6 @@ func setCondition(conditions *[]metav1.Condition, condition metav1.Condition) {
 		}
 	}
 	*conditions = append(*conditions, condition)
-}
-
-// ---------------------------------------------------------------------------
-// Phase 15.1: Restricted domain L7 CiliumNetworkPolicy
-// ---------------------------------------------------------------------------
-
-func (r *ChoApplicationReconciler) ensureRestrictedDomainL7Policy(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec) error {
-	if domain.Sensitivity != "restricted" {
-		return nil
-	}
-	policy := compiler.CompileRestrictedDomainL7Policy(app, domain)
-	return ensureUnstructured(ctx, r.Client, policy)
-}
-
-// ---------------------------------------------------------------------------
-// Phase 15.2: Tetragon TracingPolicy for runtime detection
-// ---------------------------------------------------------------------------
-
-func (r *ChoApplicationReconciler) ensureTetragonTracingPolicy(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec) error {
-	isRegulated := app.Spec.Policy.Compliance == "regulated"
-	isRestricted := domain.Sensitivity == "restricted"
-	if !isRegulated && !isRestricted {
-		return nil
-	}
-	policy := compiler.CompileTetragonTracingPolicy(app, domain)
-	return ensureUnstructured(ctx, r.Client, policy)
 }
 
 // ---------------------------------------------------------------------------
@@ -723,34 +630,6 @@ func (r *ChoApplicationReconciler) updateEgressHealthStatus(app *choristerv1alph
 			}
 		}
 	}
-}
-
-// ---------------------------------------------------------------------------
-// Phase 16.1: cert-manager Certificate per domain
-// ---------------------------------------------------------------------------
-
-func (r *ChoApplicationReconciler) ensureDomainCertificate(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec) error {
-	if domain.Sensitivity != "confidential" && domain.Sensitivity != "restricted" {
-		return nil
-	}
-	cert := compiler.CompileCertManagerCertificate(app, domain)
-	return ensureUnstructured(ctx, r.Client, cert)
-}
-
-// ---------------------------------------------------------------------------
-// Phase 16.2: Cilium encryption for cross-domain traffic
-// ---------------------------------------------------------------------------
-
-func (r *ChoApplicationReconciler) ensureCiliumEncryptionPolicy(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec) error {
-	if domain.Sensitivity != "confidential" && domain.Sensitivity != "restricted" {
-		return nil
-	}
-	// Only enforce if the domain has cross-domain traffic (consumes or supplies)
-	if domain.Consumes == nil && domain.Supplies == nil {
-		return nil
-	}
-	policy := compiler.CompileCiliumEncryptionPolicy(app, domain)
-	return ensureUnstructured(ctx, r.Client, policy)
 }
 
 // SetupWithManager sets up the controller with the Manager.

@@ -16,8 +16,6 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 - [ ] **Links open more than they declare, and don't work (seen).** The policy named `-deny-direct` is an
       allow rule to *every* destination on the link's port. On real Cilium the generated CiliumEnvoyConfig is
       rejected, so any app with a link fails to reconcile forever. The target app is never asked for consent.
-- [ ] **Removing a declaration doesn't close the path (seen).** Policies, routes and grants of removed links,
-      consumers, ports and sensitivity levels stay behind.
 - [ ] **The policies for confidential and restricted domains don't do what they say.** The L7 policy only
       selects the domain's own namespace, so callers from other domains are never filtered.
 - [ ] **No test would notice.** Scenario 04 calls `kubectl exec -l`, which doesn't exist, so every "is blocked"

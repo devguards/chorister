@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"errors"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -24,10 +25,13 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -148,13 +152,16 @@ var _ = Describe("Application isolation", func() {
 		Expect(k8sClient.Create(ctx, app)).To(Succeed())
 		return app
 	}
-	reconcileApp := func(app *choristerv1alpha1.ChoApplication) error {
-		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
+	reconcileWith := func(logger audit.Logger, app *choristerv1alpha1.ChoApplication) error {
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: logger}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
 		if getErr := k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app); getErr != nil {
 			return getErr
 		}
 		return err
+	}
+	reconcileApp := func(app *choristerv1alpha1.ChoApplication) error {
+		return reconcileWith(audit.NewNoopLogger(), app)
 	}
 	policyNames := func(namespace string) []string {
 		list := &networkingv1.NetworkPolicyList{}
@@ -165,6 +172,123 @@ var _ = Describe("Application isolation", func() {
 		}
 		return names
 	}
+
+	unstructuredObject := func(apiVersion, kind, namespace, name string, spec map[string]any) *unstructured.Unstructured {
+		object := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
+		object.SetAPIVersion(apiVersion)
+		object.SetKind(kind)
+		object.SetNamespace(namespace)
+		object.SetName(name)
+		return object
+	}
+	exists := func(object client.Object) bool {
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(object), object.DeepCopyObject().(client.Object))
+		Expect(client.IgnoreNotFound(err)).To(Succeed())
+		return err == nil
+	}
+
+	It("removes what a declaration made when the declaration goes", func() {
+		app := newApp("prune",
+			choristerv1alpha1.DomainSpec{Name: "pay", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},
+			choristerv1alpha1.DomainSpec{Name: "auth", Sensitivity: "restricted", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}},
+			choristerv1alpha1.DomainSpec{Name: "gone"},
+		)
+		Expect(reconcileApp(app)).To(Succeed())
+
+		l7 := unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "prune-auth", "auth-l7-restricted", nil)
+		encryption := unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "prune-auth", "auth-encryption-policy", nil)
+		certificate := unstructuredObject("cert-manager.io/v1", "Certificate", "prune-auth", "auth-tls", nil)
+		tracing := unstructuredObject("cilium.io/v1alpha1", "TracingPolicy", "prune-auth", "auth-runtime-tracing", nil)
+		for _, object := range []client.Object{l7, encryption, certificate, tracing} {
+			Expect(exists(object)).To(BeTrue(), object.GetName())
+		}
+
+		app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "pay"}, {Name: "auth", Supplies: app.Spec.Domains[1].Supplies}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(reconcileApp(app)).To(Succeed())
+
+		Expect(policyNames("prune-pay")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		Expect(policyNames("prune-auth")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		for _, object := range []client.Object{l7, encryption, certificate, tracing} {
+			Expect(exists(object)).To(BeFalse(), object.GetName())
+		}
+		gone := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, keyOf("", "prune-gone"), gone)).To(Succeed())
+		Expect(gone.DeletionTimestamp).NotTo(BeNil())
+	})
+
+	It("removes what earlier versions made for links and nothing else", func() {
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "oldlink-web"}})).To(Succeed())
+		const ns = "oldlink-web"
+		toEndpoints := map[string]any{"egress": []any{map[string]any{"toEndpoints": []any{map[string]any{}}}}}
+		toFQDNs := map[string]any{"egress": []any{map[string]any{"toEndpoints": []any{map[string]any{}}}, map[string]any{"toFQDNs": []any{map[string]any{"matchName": "a.example"}}}}}
+		route := func(gateway string) map[string]any {
+			return map[string]any{"parentRefs": []any{map[string]any{"name": gateway}}}
+		}
+		directPolicy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+			Name: "link-x-web-deny-direct", Namespace: ns, Labels: map[string]string{"chorister.dev/link-name": "x"},
+		}}
+		byHand := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "link-by-hand-web", Namespace: ns}}
+		old := []client.Object{
+			directPolicy,
+			unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", ns, "link-x-web", toEndpoints),
+			unstructuredObject("gateway.networking.k8s.io/v1", "HTTPRoute", ns, "link-x-web", route("chorister-internal-gateway")),
+			unstructuredObject("gateway.networking.k8s.io/v1beta1", "ReferenceGrant", ns, "link-y-other", map[string]any{
+				"from": []any{map[string]any{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "namespace": "b-other"}},
+				"to":   []any{map[string]any{"group": "", "kind": "Service", "name": "web"}},
+			}),
+		}
+		// Made by a ChoNetwork or by a person, with names that look alike.
+		others := []client.Object{
+			byHand,
+			unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", ns, "link-z-web", toFQDNs),
+			unstructuredObject("gateway.networking.k8s.io/v1", "HTTPRoute", ns, "link-z-web", route("chorister-internet-gateway")),
+		}
+		for _, object := range append(old, others...) {
+			Expect(k8sClient.Create(ctx, object)).To(Succeed())
+		}
+
+		Expect(reconcileApp(newApp("oldlink", choristerv1alpha1.DomainSpec{Name: "web"}))).To(Succeed())
+		for _, object := range old {
+			Expect(exists(object)).To(BeFalse(), "%T %s", object, object.GetName())
+		}
+		for _, object := range others {
+			Expect(exists(object)).To(BeTrue(), "%T %s", object, object.GetName())
+		}
+	})
+
+	It("closes paths in one domain when another domain fails, and says so", func() {
+		app := newApp("joint",
+			choristerv1alpha1.DomainSpec{Name: "a-b"},
+			choristerv1alpha1.DomainSpec{Name: "pay", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},
+			choristerv1alpha1.DomainSpec{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}},
+		)
+		// Application "joint-a" with domain "b" has the same namespace name.
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "joint-a-b", Labels: map[string]string{labelApplication: "joint-a", labelDomain: "b"}}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		Expect(reconcileApp(app)).To(MatchError(ContainSubstring("already belongs to something else")))
+		Expect(policyNames("joint-pay")).To(ContainElement("allow-egress-to-auth-8080"))
+		ready := meta.FindStatusCondition(app.Status.Conditions, "Ready")
+		Expect(ready).NotTo(BeNil())
+		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+		Expect(ready.Message).To(ContainSubstring("already belongs to something else"))
+
+		app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "a-b"}, {Name: "pay"}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(reconcileApp(app)).NotTo(Succeed())
+		Expect(policyNames("joint-pay")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		// Never reached a successful reconcile, and still not forgotten.
+		auth := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, keyOf("", "joint-auth"), auth)).To(Succeed())
+		Expect(auth.DeletionTimestamp).NotTo(BeNil())
+
+		// The application never owned that namespace, so it must not delete it either.
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		_ = reconcileApp(app)
+		Expect(k8sClient.Get(ctx, keyOf("", "joint-a-b"), ns)).To(Succeed())
+		Expect(ns.DeletionTimestamp).To(BeNil())
+		Expect(policyNames("joint-a-b")).To(BeEmpty())
+	})
 
 	It("closes the path of an undeclared service and keeps the others open", func() {
 		// An earlier version opened every pod of the supplier with this policy.
@@ -189,5 +313,85 @@ var _ = Describe("Application isolation", func() {
 		Expect(valid).NotTo(BeNil())
 		Expect(valid.Status).To(Equal(metav1.ConditionFalse))
 		Expect(valid.Message).To(ContainSubstring(`add "db" to the supplies of "auth" or remove it from the consumes of "web"`))
+	})
+
+	It("closes paths while the audit log is down, and opens none", func() {
+		consume := func(services ...string) []choristerv1alpha1.ConsumeRef {
+			return []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: services, Port: 8080}}
+		}
+		auth := choristerv1alpha1.DomainSpec{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api", "db", "cache"}, Port: 8080}}
+		app := newApp("sink", auth,
+			choristerv1alpha1.DomainSpec{Name: "pay", Consumes: consume("api", "db")},
+			choristerv1alpha1.DomainSpec{Name: "web", Consumes: consume("api")},
+			choristerv1alpha1.DomainSpec{Name: "old", Consumes: consume("api")},
+		)
+		openToPay := func() []string {
+			policy := &networkingv1.NetworkPolicy{}
+			Expect(k8sClient.Get(ctx, keyOf("sink-auth", "allow-ingress-from-pay-8080"), policy)).To(Succeed())
+			return policy.Spec.PodSelector.MatchExpressions[0].Values
+		}
+		uids := func() map[string]types.UID {
+			list := &networkingv1.NetworkPolicyList{}
+			Expect(k8sClient.List(ctx, list, client.MatchingLabels{labelApplication: "sink"})).To(Succeed())
+			found := map[string]types.UID{}
+			for i := range list.Items {
+				found[list.Items[i].Namespace+"/"+list.Items[i].Name] = list.Items[i].UID
+			}
+			return found
+		}
+		Expect(reconcileApp(app)).To(Succeed())
+		before := uids()
+		Expect(before).To(HaveLen(4*2 + 3*2))
+		Expect(reconcileApp(app)).To(Succeed())
+		Expect(uids()).To(Equal(before), "a path that stays declared must not blink")
+
+		app.Spec.Domains = []choristerv1alpha1.DomainSpec{auth,
+			{Name: "pay", Consumes: consume("api", "cache")}, {Name: "web"}, {Name: "new", Consumes: consume("api")}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		down := audit.NewFailingLogger(errors.New("loki is down"))
+		for range 2 {
+			Expect(reconcileWith(down, app)).To(MatchError(ContainSubstring("audit write failed")))
+			Expect(policyNames("sink-auth")).To(ConsistOf("default-deny", "allow-same-namespace", "allow-ingress-from-pay-8080"))
+			Expect(openToPay()).To(ConsistOf("api"), "db is closed, cache is not open yet")
+			Expect(policyNames("sink-web")).To(ConsistOf("default-deny", "allow-same-namespace"))
+			Expect(policyNames("sink-old")).To(ConsistOf("default-deny", "allow-same-namespace"))
+			ready := meta.FindStatusCondition(app.Status.Conditions, "Ready")
+			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			Expect(ready.Reason).To(Equal("AuditWriteFailed"))
+			Expect(ready.ObservedGeneration).To(Equal(app.Generation))
+		}
+
+		By("saying so when a path can't be closed either")
+		app.Spec.Domains[1].Consumes = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		stuck := &ChoApplicationReconciler{Scheme: k8sClient.Scheme(), AuditLogger: down, Client: interceptor.NewClient(base, interceptor.Funcs{
+			Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+				return errors.New("no right to delete")
+			}})}
+		_, err = stuck.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(err).To(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		Expect(meta.FindStatusCondition(app.Status.Conditions, "Ready").Message).To(ContainSubstring("no right to delete"))
+		Expect(meta.FindStatusCondition(app.Status.Conditions, "AuditReady").Reason).To(Equal("AuditWriteFailed"))
+		app.Spec.Domains[1].Consumes = consume("api", "cache")
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+
+		By("waiting with everything else")
+		old := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, keyOf("", "sink-old"), old)).To(Succeed())
+		Expect(old.DeletionTimestamp).To(BeNil(), "deleting data waits for the log")
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, keyOf("", "sink-new"), &corev1.Namespace{}))).To(BeTrue())
+		Expect(app.Status.DomainNamespaces).NotTo(HaveKey("new"))
+
+		Expect(reconcileApp(app)).To(Succeed())
+		Expect(openToPay()).To(ConsistOf("api", "cache"))
+		Expect(policyNames("sink-new")).To(ContainElement("allow-egress-to-auth-8080"))
+		Expect(meta.IsStatusConditionTrue(app.Status.Conditions, "Ready")).To(BeTrue())
+
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		Expect(reconcileWith(down, app)).To(MatchError(ContainSubstring("audit write failed")))
+		Expect(policyNames("sink-auth")).To(ConsistOf("default-deny", "allow-same-namespace"))
 	})
 })

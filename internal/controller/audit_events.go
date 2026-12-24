@@ -42,8 +42,9 @@ import (
 //     status.audited (or, for promotions, follows from the phase).
 //   - The event is written before the status that marks the change as done, so
 //     a crash in between repeats an event, with the same ID, and never loses one.
-//   - A failed write stops the change. The exception is taking access away from
-//     people: that happens first, and only its status waits for the event.
+//   - A failed write stops the change, and Ready is False while it waits. The
+//     exception is taking access away from people and closing network paths: that
+//     happens first, and only its status waits for the event.
 //   - The actor is a person only where the webhook verified the name.
 
 const (
@@ -61,6 +62,15 @@ const (
 
 // errNoAuditLogger stops a reconciler that would work without leaving a trace.
 var errNoAuditLogger = goerrors.New("audit write failed, blocking reconciliation: AuditLogger not configured")
+
+// auditWriteError says that a change waits because it can't be recorded.
+type auditWriteError struct{ cause error }
+
+func (e *auditWriteError) Error() string {
+	return "audit write failed, blocking reconciliation: " + e.cause.Error()
+}
+
+func (e *auditWriteError) Unwrap() error { return e.cause }
 
 // auditSubject is the part of an object that audit events need.
 type auditSubject struct {
@@ -113,18 +123,20 @@ func writeAudit(ctx context.Context, c client.Client, logger audit.Logger, obj c
 	for _, event := range events {
 		if err := logger.Log(ctx, event); err != nil {
 			reportAuditFailure(ctx, c, obj, err)
-			return fmt.Errorf("audit write failed, blocking reconciliation: %w", err)
+			return &auditWriteError{err}
 		}
 	}
 	conditions := auditSubjectOf(obj).conditions
-	if cond := meta.FindStatusCondition(*conditions, conditionAuditReady); cond != nil && cond.Reason == reasonAuditWriteFailed {
-		meta.RemoveStatusCondition(conditions, conditionAuditReady)
+	for _, kind := range []string{conditionAuditReady, "Ready"} {
+		if cond := meta.FindStatusCondition(*conditions, kind); cond != nil && cond.Reason == reasonAuditWriteFailed {
+			meta.RemoveStatusCondition(conditions, kind)
+		}
 	}
 	return nil
 }
 
-// reportAuditFailure sets AuditReady=False on a fresh copy, so that nothing the
-// caller has already changed in memory is saved along with it.
+// reportAuditFailure sets AuditReady and Ready to False on a fresh copy, so that
+// nothing the caller has already changed in memory is saved along with it.
 func reportAuditFailure(ctx context.Context, c client.Client, obj client.Object, cause error) {
 	log := logf.FromContext(ctx)
 	log.Error(cause, "Audit write failed, blocking reconciliation")
@@ -137,7 +149,9 @@ func reportAuditFailure(ctx context.Context, c client.Client, obj client.Object,
 	conditions := auditSubjectOf(fresh).conditions
 	// Error texts can differ on every try; updating each time would wake the
 	// controller again at once.
-	if cond := meta.FindStatusCondition(*conditions, conditionAuditReady); cond != nil && cond.Reason == reasonAuditWriteFailed {
+	ready := meta.FindStatusCondition(*conditions, "Ready")
+	waiting := ready != nil && ready.Status == metav1.ConditionFalse && ready.ObservedGeneration == fresh.GetGeneration()
+	if cond := meta.FindStatusCondition(*conditions, conditionAuditReady); cond != nil && cond.Reason == reasonAuditWriteFailed && waiting {
 		return
 	}
 	setCondition(conditions, metav1.Condition{
@@ -145,6 +159,13 @@ func reportAuditFailure(ctx context.Context, c client.Client, obj client.Object,
 		Status:  metav1.ConditionFalse,
 		Reason:  reasonAuditWriteFailed,
 		Message: fmt.Sprintf("Audit sink write failed: %s", stableText(cause)),
+	})
+	setCondition(conditions, metav1.Condition{
+		Type:               "Ready",
+		Status:             metav1.ConditionFalse,
+		Reason:             reasonAuditWriteFailed,
+		Message:            "The latest change waits until the audit log can be written, see condition AuditReady",
+		ObservedGeneration: fresh.GetGeneration(),
 	})
 	if err := c.Status().Update(ctx, fresh); err != nil {
 		log.Error(err, "Failed to report the audit failure")
