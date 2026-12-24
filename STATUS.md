@@ -144,7 +144,7 @@ Status fields only claim what the controller verified:
 - FinOps reports say **"not estimated"** for production cost instead of a
   fabricated flat rate; totals are labeled "(sandboxes only)".
 - The compliance report reads the cluster: Pod Security level and
-  NetworkPolicies of every domain namespace, every volume and the StorageClass
+  network policies of every domain namespace, every volume and the StorageClass
   it was made from, the memberships of restricted domains and the RoleBindings
   of expired ones, and the condition `AuditReady`. The evidence says what was
   looked at. What can't be checked (kube-bench results, loaded Tetragon
@@ -155,7 +155,10 @@ Status fields only claim what the controller verified:
   Default-deny (CC-2) fails if a rule is open to anybody, also on one port. Two
   exceptions pass: outgoing DNS, and an internet ingress declared by a
   `ChoNetwork`, which the evidence names.
-  It does not read Cilium policies, and CC-7.1 only reads a setting.
+  It also reads Cilium's policies, those for the whole cluster too. One that is
+  exactly what the application or a `ChoNetwork` declares now passes, one that is
+  open to anybody fails, and any other that allows something is `Unknown`.
+  CC-7.1 only reads a setting.
 - A StorageClass counts as encrypted only when `encrypted: "true"` or the
   `is-encrypted` annotation says so; a node-stage secret or
   `encrypted: "false"` no longer does.

@@ -258,7 +258,8 @@ func checkNonRoot(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 	return check
 }
 
-// checkDefaultDeny reads the NetworkPolicies in every domain namespace.
+// checkDefaultDeny reads the NetworkPolicies and the Cilium policies that apply to
+// every domain namespace.
 func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
 		Framework:   "CIS Controls",
@@ -266,10 +267,15 @@ func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alph
 		Description: "NetworkPolicy default-deny on all domain namespaces",
 	}
 	var f findings
+	clusterWide, hasCilium, err := listCilium(ctx, c, kindCiliumClusterPolicy)
+	if err != nil && len(app.Spec.Domains) > 0 {
+		f.unknown = append(f.unknown, fmt.Sprintf("cluster-wide Cilium policies (%v)", err))
+	}
 	for _, d := range app.Spec.Domains {
 		name := domainNamespace(app, d.Name)
 		// An empty list also means "no such namespace", so look for that first.
-		if err := c.Get(ctx, client.ObjectKey{Name: name}, &corev1.Namespace{}); err != nil {
+		ns := &corev1.Namespace{}
+		if err := c.Get(ctx, client.ObjectKey{Name: name}, ns); err != nil {
 			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", name, err))
 			continue
 		}
@@ -284,6 +290,18 @@ func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alph
 			continue
 		}
 		seen := judgePolicies(policies.Items, networks.Items)
+		cilium, installed, err := listCilium(ctx, c, kindCiliumPolicy, client.InNamespace(name))
+		if err != nil {
+			seen.unclear = append(seen.unclear, fmt.Sprintf("Cilium policies: %v", err))
+		}
+		hasCilium = hasCilium || installed
+		var declared map[string]any
+		if len(cilium) > 0 {
+			if declared, err = declaredCilium(ctx, c, app, d.Name, networks.Items); err != nil {
+				seen.unclear = append(seen.unclear, fmt.Sprintf("which Cilium policies are declared: %v", err))
+			}
+		}
+		seen.addCilium(slices.Concat(cilium, clusterWide), declared, ns)
 		if len(seen.broken) > 0 {
 			f.failed = append(f.failed, fmt.Sprintf("%s (%s)", name, strings.Join(seen.broken, ", ")))
 		}
@@ -297,8 +315,11 @@ func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alph
 			f.passed = append(f.passed, name)
 		}
 	}
-	f.apply(&check, "Read the NetworkPolicies of each domain namespace in this cluster. "+
-		"Rules for DNS only (port 53, outgoing) were not counted. Cilium policies were not read and no traffic was sent")
+	looked := "Read the NetworkPolicies and Cilium policies that apply to each domain namespace in this cluster. "
+	if !hasCilium {
+		looked = "Read the NetworkPolicies of each domain namespace in this cluster, which has no Cilium policies installed. "
+	}
+	f.apply(&check, looked+"Rules for DNS only (port 53, outgoing) were not counted. No traffic was sent")
 	return check
 }
 

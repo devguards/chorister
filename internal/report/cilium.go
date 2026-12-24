@@ -1,0 +1,276 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package report
+
+import (
+	"context"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/ownership"
+)
+
+const (
+	kindCiliumPolicy        = "CiliumNetworkPolicy"
+	kindCiliumClusterPolicy = "CiliumClusterwideNetworkPolicy"
+
+	// The labels Cilium gives a pod to say which namespace it is in, and what
+	// labels that namespace has.
+	ciliumNamespace       = "io.kubernetes.pod.namespace"
+	ciliumNamespaceLabels = "io.cilium.k8s.namespace.labels."
+)
+
+// listCilium lists Cilium's policies of one kind. Without Cilium the kind doesn't
+// exist and there is nothing to read; installed is false then.
+func listCilium(ctx context.Context, c client.Client, kind string, opts ...client.ListOption) (items []unstructured.Unstructured, installed bool, err error) {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: kind + "List"})
+	err = c.List(ctx, list, opts...)
+	if meta.IsNoMatchError(err) || errors.IsNotFound(err) {
+		return nil, false, nil
+	}
+	return list.Items, true, err
+}
+
+// declaredCilium returns the specs of the Cilium policies that chorister writes for
+// a domain and its ChoNetworks, by name. They are compiled anew from what is declared now: a label on a
+// policy proves nothing, because whoever writes the policy also writes its labels.
+func declaredCilium(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, domain string, networks []choristerv1alpha1.ChoNetwork) (map[string]any, error) {
+	owners, err := ownership.ListOwners(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	apps := &choristerv1alpha1.ChoApplicationList{}
+	if err := c.List(ctx, apps, client.InNamespace(app.Namespace)); err != nil {
+		return nil, err
+	}
+	others := map[string]*choristerv1alpha1.ChoApplication{}
+	for i := range apps.Items {
+		if apps.Items[i].Name != app.Name {
+			others[apps.Items[i].Name] = &apps.Items[i]
+		}
+	}
+	declared := map[string]any{}
+	for i := range networks {
+		if networks[i].Status.Ready && networks[i].Spec.Egress != nil {
+			policy := compiler.CompileEgressCiliumPolicy(&networks[i])
+			declared[policy.GetName()] = policy.Object["spec"]
+		}
+	}
+	for _, policy := range append(compiler.CompileDomainPolicies(app, domain, owners), compiler.CompileLinkPolicies(app, domain, others, owners)...) {
+		if cilium, ok := policy.(*unstructured.Unstructured); ok {
+			declared[cilium.GetName()] = cilium.Object["spec"]
+		}
+	}
+	return declared, nil
+}
+
+// addCilium judges the Cilium policies that can apply to the pods of a namespace.
+// They add access like NetworkPolicies do. One that is open to anybody undoes the
+// default deny. Of any other that allows something and isn't declared, the check
+// doesn't say whether it is all right.
+func (j *denyJudgement) addCilium(policies []unstructured.Unstructured, declared map[string]any, ns *corev1.Namespace) {
+	for i := range policies {
+		policy := &policies[i]
+		clusterWide := policy.GetKind() == kindCiliumClusterPolicy
+		specs, _ := policy.Object["specs"].([]any)
+		spec := policy.Object["spec"]
+		if want, ok := declared[policy.GetName()]; spec != nil && (clusterWide || !ok || !equality.Semantic.DeepEqual(spec, want)) {
+			specs = append(slices.Clone(specs), spec)
+		}
+		name := "Cilium policy " + policy.GetName()
+		if clusterWide {
+			name = "cluster-wide " + name
+		}
+		for _, raw := range specs {
+			spec, ok := raw.(map[string]any)
+			if !ok {
+				j.unclear = addOnce(j.unclear, name+" can't be read")
+				continue
+			}
+			if clusterWide && !concernsNamespace(spec, ns) {
+				continue
+			}
+			for _, d := range []struct{ direction, peers string }{{"ingress", "from"}, {"egress", "to"}} {
+				rules, _ := spec[d.direction].([]any)
+				ranges := make([]addressRange, 0, len(rules))
+				for _, rule := range rules {
+					content, _ := rule.(map[string]any)
+					ranges = append(ranges, j.addCiliumRule(name, d.direction, d.peers, clusterWide, content)...)
+				}
+				j.addRanges(d.direction, ranges)
+			}
+		}
+	}
+}
+
+// addCiliumRule judges one rule. It returns the address ranges in it, see addRule.
+func (j *denyJudgement) addCiliumRule(policy, direction, peers string, clusterWide bool, rule map[string]any) []addressRange {
+	list := func(key string) []any {
+		items, _ := rule[key].([]any)
+		return items
+	}
+	limited := len(list("toPorts")) > 0
+	if len(rule) == 0 || direction == "egress" && onlyCiliumDNS(list("toPorts")) {
+		return nil // Cilium takes a rule without content for "nothing".
+	}
+
+	named := false // Whether the rule says who it is for.
+	for key := range rule {
+		named = named || strings.HasPrefix(key, peers) && key != "toPorts"
+	}
+	open := !named && (limited || len(list("icmps")) > 0)
+	for _, entity := range list(peers + "Entities") {
+		name, _ := entity.(string)
+		open = open || name == "all" || name == "cluster" || strings.HasPrefix(name, "world")
+	}
+	for _, selector := range list(peers + "Endpoints") {
+		open = open || selectsAnyPod(selector, clusterWide)
+	}
+	var ranges []addressRange
+	for _, item := range append(slices.Clone(list(peers+"CIDR")), list(peers+"CIDRSet")...) {
+		if set, ok := item.(map[string]any); ok {
+			item = set["cidr"]
+		}
+		cidr, _ := item.(string)
+		if prefix, err := netip.ParsePrefix(cidr); err == nil {
+			ranges = append(ranges, addressRange{prefix.Masked(), policy})
+		}
+	}
+
+	switch {
+	case open && limited:
+		j.broken = addOnce(j.broken, policy+" allows "+direction+" with anybody, limited only by port")
+	case open:
+		j.broken = addOnce(j.broken, policy+" allows all "+direction)
+	default:
+		j.unclear = addOnce(j.unclear, policy+" allows some "+direction+" that chorister didn't declare")
+	}
+	return ranges
+}
+
+// onlyCiliumDNS tells whether a rule is only for DNS, which chorister lets out itself.
+func onlyCiliumDNS(toPorts []any) bool {
+	for _, item := range toPorts {
+		content, _ := item.(map[string]any)
+		ports, _ := content["ports"].([]any)
+		for _, p := range ports {
+			port, _ := p.(map[string]any)
+			if port["port"] != "53" || port["endPort"] != nil {
+				return false
+			}
+		}
+		if len(ports) == 0 {
+			return false
+		}
+	}
+	return len(toPorts) > 0
+}
+
+// readCiliumSelector reads a selector without the "k8s:" or "any:" that Cilium
+// allows in front of a label to say where it comes from.
+func readCiliumSelector(raw any) (*metav1.LabelSelector, error) {
+	content, ok := raw.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("not a selector: %v", raw)
+	}
+	read := &metav1.LabelSelector{}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(content, read); err != nil {
+		return nil, err
+	}
+	plain := func(key string) string {
+		return strings.TrimPrefix(strings.TrimPrefix(key, "k8s:"), "any:")
+	}
+	selector := &metav1.LabelSelector{MatchLabels: map[string]string{}}
+	for key, value := range read.MatchLabels {
+		selector.MatchLabels[plain(key)] = value
+	}
+	for _, r := range read.MatchExpressions {
+		r.Key = plain(r.Key)
+		selector.MatchExpressions = append(selector.MatchExpressions, r)
+	}
+	return selector, nil
+}
+
+// aboutNamespace returns the part of a selector that is about the pod's namespace.
+func aboutNamespace(s *metav1.LabelSelector) *metav1.LabelSelector {
+	about := func(key string) bool {
+		return key == ciliumNamespace || strings.HasPrefix(key, ciliumNamespaceLabels)
+	}
+	part := &metav1.LabelSelector{MatchLabels: map[string]string{}}
+	for key, value := range s.MatchLabels {
+		if about(key) {
+			part.MatchLabels[key] = value
+		}
+	}
+	for _, r := range s.MatchExpressions {
+		if about(r.Key) {
+			part.MatchExpressions = append(part.MatchExpressions, r)
+		}
+	}
+	return part
+}
+
+// selectsAnyPod tells whether a peer is every pod, also one without labels in a
+// namespace nobody thought of. See judgeSelectors.
+func selectsAnyPod(raw any, clusterWide bool) bool {
+	selector, err := readCiliumSelector(raw)
+	if err != nil || !clusterWide && selectsAll(aboutNamespace(selector)) {
+		return false // Without a word about namespaces it means the policy's own.
+	}
+	parsed, err := metav1.LabelSelectorAsSelector(selector)
+	return err == nil && parsed.Matches(labels.Set{
+		ciliumNamespace: "a-namespace-nobody-declared",
+		ciliumNamespaceLabels + corev1.LabelMetadataName: "a-namespace-nobody-declared",
+	})
+}
+
+// concernsNamespace tells whether a cluster-wide policy can apply to pods in a
+// namespace. When in doubt it does.
+func concernsNamespace(spec map[string]any, ns *corev1.Namespace) bool {
+	if spec["endpointSelector"] == nil {
+		return spec["nodeSelector"] == nil // One for nodes says nothing about pods.
+	}
+	selector, err := readCiliumSelector(spec["endpointSelector"])
+	if err != nil {
+		return true
+	}
+	parsed, err := metav1.LabelSelectorAsSelector(aboutNamespace(selector))
+	if err != nil {
+		return true
+	}
+	set := labels.Set{ciliumNamespace: ns.Name}
+	for key, value := range ns.Labels {
+		set[ciliumNamespaceLabels+key] = value
+	}
+	return parsed.Matches(set)
+}
