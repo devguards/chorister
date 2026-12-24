@@ -5,7 +5,9 @@
 #
 # "cho-system" is the namespace of the controller. kustomize writes the real one there.
 
-# Policies only ever add access, so one more policy is one more way in or out.
+# Policies only ever add access, so one more policy is one more way in or out. An Ingress or
+# a route doesn't get past the policies by itself, but a ChoNetwork lets the ingress proxy
+# in on a port, and then another route leads to all the paths that it doesn't publish.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -20,11 +22,15 @@ spec:
     - apiGroups: [networking.k8s.io]
       apiVersions: ["*"]
       operations: [CREATE, UPDATE, DELETE]
-      resources: [networkpolicies]
+      resources: [networkpolicies, ingresses]
     - apiGroups: [cilium.io]
       apiVersions: ["*"]
       operations: [CREATE, UPDATE, DELETE]
       resources: [ciliumnetworkpolicies]
+    - apiGroups: [gateway.networking.k8s.io]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: ["*"] # routes, and ReferenceGrants for routes in other namespaces
   variables:
   - name: chorister
     expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
@@ -38,7 +44,7 @@ spec:
   - expression: variables.chorister || variables.cleanup
     reason: Forbidden
     message: >-
-      only chorister changes network policies here. Declare the path instead:
+      only chorister changes network policies, ingresses and routes here. Declare the path instead:
       consumes and supplies between domains, links between applications, a ChoNetwork for the internet
 ---
 apiVersion: admissionregistration.k8s.io/v1

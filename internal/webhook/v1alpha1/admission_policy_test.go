@@ -60,6 +60,17 @@ var _ = Describe("Admission policies", Ordered, func() {
 			"spec":     map[string]any{"endpointSelector": map[string]any{}},
 		}}
 	}
+	ingress := func(namespace, name string) *networkingv1.Ingress {
+		return &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}, Spec: networkingv1.IngressSpec{
+			DefaultBackend: &networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{Name: "api", Port: networkingv1.ServiceBackendPort{Number: 8080}}}}}
+	}
+	route := func(namespace, name string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "gateway.networking.k8s.io/v1", "kind": "HTTPRoute",
+			"metadata": map[string]any{"namespace": namespace, "name": name},
+			"spec":     map[string]any{},
+		}}
+	}
 	template := func(app string) corev1.PodTemplateSpec {
 		return corev1.PodTemplateSpec{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": app, "own": "x"}},
@@ -75,8 +86,9 @@ var _ = Describe("Admission policies", Ordered, func() {
 		beRefused("may name only service accounts"), beRefused("only chorister runs pods with the label")
 
 	BeforeAll(func() {
+		crds := filepath.Join("..", "..", "controller", "testdata", "crds")
 		_, err := envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{
-			Paths: []string{filepath.Join("..", "..", "controller", "testdata", "crds", "cilium.io_ciliumnetworkpolicies.yaml")}})
+			Paths: []string{filepath.Join(crds, "cilium.io_ciliumnetworkpolicies.yaml"), filepath.Join(crds, "gateway.networking.k8s.io_httproutes.yaml")}})
 		Expect(err).NotTo(HaveOccurred())
 		for name, labels := range map[string]map[string]string{
 			production: {"chorister.dev/application": "guard"},
@@ -120,11 +132,13 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(3), "the policies name the namespace, their bindings don't")
 	})
 
-	It("let only the controller change network policies", func() {
+	It("let only the controller change network policies, ingresses and routes", func() {
 		for _, namespace := range []string{production, sandbox} {
 			for _, build := range []func() client.Object{
 				func() client.Object { return policy(namespace, "allow") },
 				func() client.Object { return ciliumPolicy(namespace, "allow") },
+				func() client.Object { return ingress(namespace, "allow") },
+				func() client.Object { return route(namespace, "allow") },
 			} {
 				Expect(person.Create(ctx, build())).To(refusedPolicy)
 				Expect(controller.Create(ctx, build())).To(Succeed())
@@ -137,6 +151,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 			}
 		}
 		Expect(person.Create(ctx, policy(outside, "allow"))).To(Succeed())
+		Expect(person.Create(ctx, ingress(outside, "allow"))).To(Succeed())
 	})
 
 	It("let people in only through a membership", func() {

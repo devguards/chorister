@@ -82,7 +82,8 @@ means:
   `chorister setup`, Kubernetes 1.30 or later) → checked by the API server itself, also while
   chorister is down, for everybody including cluster administrators, in the namespaces of
   domains and sandboxes:
-  only chorister changes NetworkPolicies and CiliumNetworkPolicies; a RoleBinding may name
+  only chorister changes NetworkPolicies, CiliumNetworkPolicies, Ingresses and the routes
+  of the Gateway API, so the way in from the internet is a ChoNetwork; a RoleBinding may name
   only service accounts of its own namespace, because people get access through a
   membership; and in production only chorister runs pods with the label `app` of a
   component, because declared paths lead to that label.
@@ -97,7 +98,8 @@ means:
   cluster (`CiliumClusterwideNetworkPolicy`) that can open something there, and the audit
   log has each once. Missing or changed admission policies show in the condition
   `AdmissionRulesInstalled` of the ChoCluster, the audit log and the report (CC-2.1).
-  A sandbox in another cluster is only looked at once an hour. A policy that poses as
+  An Ingress or route that somebody made while the admission policies were off isn't
+  reported. A sandbox in another cluster is only looked at once an hour. A policy that poses as
   the rule of a ChoNetwork that doesn't exist is deleted without an event.
 - **ChoDatabase** → StackGres `SGCluster` + instance profile, crypto-rand
   credential Secret, encrypted StorageClass selection, final `SGBackup` on
