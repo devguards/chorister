@@ -528,6 +528,7 @@ var _ = Describe("ChoApplication Controller", func() {
 					Policy: choristerv1alpha1.ApplicationPolicy{
 						Compliance: "regulated",
 						Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 2, AllowedRoles: []string{"sre"}},
+						Quotas:     &choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("4")}},
 					},
 					Domains: []choristerv1alpha1.DomainSpec{
 						{
@@ -560,6 +561,9 @@ var _ = Describe("ChoApplication Controller", func() {
 			Expect(err).To(MatchError(ContainSubstring("no matches for kind")))
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
 			Expect(meta.FindStatusCondition(app.Status.Conditions, conditionAuditReady)).To(HaveField("Reason", string(audit.StateDisabled)))
+			By("limiting what the domain can use all the same")
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "tetragon-app-pci", Name: "domain-quota"}, &corev1.ResourceQuota{})).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "tetragon-app-pci", Name: "domain-limit-range"}, &corev1.LimitRange{})).To(Succeed())
 
 			reconciler.Client = k8sClient
 			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})

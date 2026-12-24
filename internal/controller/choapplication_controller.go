@@ -204,6 +204,13 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	err = goerrors.Join(inspectErr, err, waitingErr)
 	// Here, for the same reason.
 	setLinksCondition(app, neighbours, owners, waiting, err != nil)
+	// Also after an error above: Tetragon can be missing for good, and then nothing would limit a domain.
+	for _, domain := range app.Spec.Domains {
+		if owners.HasDomain(app, domain.Name) {
+			err = goerrors.Join(err, r.ensureResourceQuota(ctx, app, desiredDomains[domain.Name]),
+				r.ensureLimitRange(ctx, app, desiredDomains[domain.Name]))
+		}
+	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -214,17 +221,8 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	validationErrors = append(validationErrors, unreachable...)
 
-	// Reconcile namespaces and their resources
 	for _, domain := range app.Spec.Domains {
 		nsName := desiredDomains[domain.Name]
-
-		if err := r.ensureResourceQuota(ctx, app, nsName); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		if err := r.ensureLimitRange(ctx, app, nsName); err != nil {
-			return ctrl.Result{}, err
-		}
 
 		// Phase 15.3: Domain health monitoring
 		r.updateDomainHealthStatus(ctx, app, domain, nsName)
