@@ -164,6 +164,8 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
 		Expect(reconcileApp(target)).To(Succeed())
 		Expect(reconcileApp(app)).To(Succeed())
+		Expect(reconcileApp(target)).To(Succeed()) // It opens its side once the consumer has a namespace.
+		Expect(reconcileApp(app)).To(Succeed())
 
 		Expect(condition(app, "LinksReady").ObservedGeneration).To(Equal(app.Generation))
 		Expect(condition(app, "LinksReady").Message).To(HavePrefix(`link "link-1" from web`))
@@ -174,6 +176,33 @@ var _ = Describe("Isolation in unusual states", func() {
 		setCondition(&app.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "Long", Message: strings.Repeat("é", 40000)})
 		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 		Expect(condition(app, "Ready").Message).To(HaveSuffix("characters more)"))
+	})
+
+	It("doesn't call a link open before the target has opened its side", func() {
+		for _, sensitivity := range []string{"internal", "restricted"} { // They get different kinds of policy.
+			name := "wait" + sensitivity
+			pricing := pricingFor(name + "shop")
+			pricing.Sensitivity = sensitivity
+			target := newApp(name+"bank", nil, pricing)
+			app := newApp(name+"shop", linkTo(name+"bank"), domainSpec{Name: "web"})
+			Expect(reconcileApp(target)).To(Succeed()) // The consumer has no namespace yet.
+			r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
+			request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)}
+
+			result, err := r.Reconcile(ctx, request)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(Equal(linkCheckInterval))
+			Expect(k8sClient.Get(ctx, request.NamespacedName, app)).To(Succeed())
+			Expect(condition(app, "LinksReady").Status).To(Equal(metav1.ConditionFalse))
+			Expect(condition(app, "LinksReady").Message).To(ContainSubstring("waiting for application %q to open its side", target.Name))
+
+			Expect(reconcileApp(target)).To(Succeed())
+			result, err = r.Reconcile(ctx, request)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(BeZero())
+			Expect(k8sClient.Get(ctx, request.NamespacedName, app)).To(Succeed())
+			Expect(condition(app, "LinksReady").Status).To(Equal(metav1.ConditionTrue), condition(app, "LinksReady").Message)
+		}
 	})
 
 	It("reports the links even when the reconcile fails", func() {

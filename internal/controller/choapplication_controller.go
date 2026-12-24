@@ -157,8 +157,10 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// The network first: a problem further down must not keep a path open.
 	owners, err := r.reconcileNetworkIsolation(ctx, app, neighbours)
+	waiting, waitingErr := r.waitingLinks(ctx, app, neighbours, owners)
+	err = goerrors.Join(err, waitingErr)
 	// Here, so that a failure can't leave behind what was true before it.
-	setLinksCondition(app, neighbours, owners, err != nil)
+	setLinksCondition(app, neighbours, owners, waiting, err != nil)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -237,6 +239,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
+	if len(waiting) > 0 {
+		return ctrl.Result{RequeueAfter: linkCheckInterval}, nil // Nothing wakes us when the target writes its policy.
+	}
 	return ctrl.Result{}, nil
 }
 

@@ -23,6 +23,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -445,9 +446,54 @@ func (r *ChoApplicationReconciler) applicationsOfNamespace(ctx context.Context, 
 	return requests
 }
 
+// linkCheckInterval is how soon to look again whether the target of a link is ready.
+const linkCheckInterval = 5 * time.Second
+
+// waitingLinks returns the paths that both applications declare, but whose target
+// hasn't written its policy yet. The target does that in its own time: it can be
+// waiting for the audit log, or fail.
+func (r *ChoApplicationReconciler) waitingLinks(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) (map[string]bool, error) {
+	waiting := map[string]bool{}
+	for _, link := range app.Spec.Links {
+		for _, consumer := range link.Consumers {
+			target := neighbours[link.Target]
+			if owners == nil || compiler.LinkProblem(app, link, consumer, target, owners) != "" {
+				continue
+			}
+			// With this path as the only link, what the target has to write is its policy.
+			from, to := app.DeepCopy(), target.DeepCopy()
+			only := link
+			only.Consumers = []string{consumer}
+			from.Spec.Links, to.Spec.Links = []choristerv1alpha1.LinkSpec{only}, nil
+			for _, policy := range compiler.CompileLinkPolicies(to, link.TargetDomain, map[string]*choristerv1alpha1.ChoApplication{app.Name: from}, owners) {
+				want := toUnstructured(policy)
+				have := &unstructured.Unstructured{}
+				have.SetGroupVersionKind(want.GroupVersionKind())
+				err := r.Get(ctx, client.ObjectKeyFromObject(want), have)
+				if err != nil && !errors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+					return waiting, err
+				}
+				var narrow *unstructured.Unstructured
+				if err == nil {
+					narrow = narrowed(have, want)
+				}
+				if narrow == nil || !equality.Semantic.DeepEqual(narrow.Object["spec"], want.Object["spec"]) {
+					waiting[linkPath(link, consumer)] = true
+				}
+			}
+		}
+	}
+	return waiting, nil
+}
+
+func linkPath(link choristerv1alpha1.LinkSpec, consumer string) string {
+	return fmt.Sprintf("link %q from %s to %s/%s:%d", link.Name, consumer, link.Target, link.TargetDomain, link.Port)
+}
+
 // setLinksCondition says for each link whether it is open, and if not, what to do.
-// failed tells that the policies may not be in place, so no link counts as open.
-func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, failed bool) {
+// waiting comes from waitingLinks. failed tells that the policies may not be in place,
+// so no link counts as open.
+func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, waiting map[string]bool, failed bool) {
 	if len(app.Spec.Links) == 0 {
 		meta.RemoveStatusCondition(&app.Status.Conditions, "LinksReady")
 		return
@@ -469,11 +515,14 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 	}
 	for _, link := range links {
 		for _, consumer := range link.Consumers {
-			path := fmt.Sprintf("link %q from %s to %s/%s:%d", link.Name, consumer, link.Target, link.TargetDomain, link.Port)
+			path := linkPath(link, consumer)
 			switch problem := compiler.LinkProblem(app, link, consumer, neighbours[link.Target], owners); {
 			case problem != "":
 				condition.Status, condition.Reason = metav1.ConditionFalse, "Closed"
 				closed = append(closed, path+" is closed: "+problem)
+			case waiting[path]:
+				condition.Status, condition.Reason = metav1.ConditionFalse, "Closed"
+				closed = append(closed, fmt.Sprintf("%s is closed: waiting for application %q to open its side, see its status", path, link.Target))
 			case link.RateLimit != nil || link.CircuitBreaker != nil:
 				open = append(open, path+" is open, but its rateLimit and circuitBreaker are not enforced")
 			default:
@@ -540,11 +589,15 @@ func (r *ChoApplicationReconciler) reportWaitingLinks(ctx context.Context, app *
 	if err == nil {
 		owners, err = ownership.ListOwners(ctx, r.Client)
 	}
+	var waiting map[string]bool
+	if err == nil {
+		waiting, err = r.waitingLinks(ctx, fresh, neighbours, owners)
+	}
 	if err != nil {
 		log.Error(err, "Failed to look up the links of ChoApplication")
 	}
 	before := fresh.DeepCopy()
-	setLinksCondition(fresh, neighbours, owners, true)
+	setLinksCondition(fresh, neighbours, owners, waiting, true)
 	if equality.Semantic.DeepEqual(before.Status, fresh.Status) {
 		return
 	}
