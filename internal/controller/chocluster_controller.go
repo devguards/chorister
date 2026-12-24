@@ -21,6 +21,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os"
+	"slices"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -28,7 +31,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -47,9 +52,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/multicluster"
+	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -80,6 +87,7 @@ type ChoClusterReconciler struct {
 // +kubebuilder:rbac:groups=chorister.dev,resources=choapplications,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,verbs=get;list;watch
 
 // Reconcile moves the cluster state to match the desired ChoCluster spec.
 func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -111,6 +119,13 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 		return auditSpec(ctx, r.Client, r.AuditLogger, cluster, cluster.Spec)
 	}
+	// The first thing on record is that the cluster was created.
+	isNew := cluster.Status.Audited == nil
+	if !deleting && !isNew {
+		if err := r.checkAdmissionRules(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	// Nothing is acted on before it is on record, with one exception: this
 	// controller is what deploys and repairs Loki, so that has to go on without an
 	// audit log.
@@ -131,6 +146,15 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if deleting {
 		controllerutil.RemoveFinalizer(cluster, clusterFinalizerName)
 		return ctrl.Result{}, r.Update(ctx, cluster)
+	}
+
+	if isNew {
+		if err := r.checkAdmissionRules(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := deliverAudit(ctx, r.Client, r.AuditLogger, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	// Initialize status maps
@@ -202,10 +226,83 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	// Components whose availability has not been observed yet keep the
 	// cluster requeueing until statuses converge to their real state.
-	if !operatorsReady || !cluster.Status.ObservabilityReady {
+	if !operatorsReady || !cluster.Status.ObservabilityReady || meta.IsStatusConditionPresentAndEqual(cluster.Status.Conditions, conditionAdmissionRules, metav1.ConditionUnknown) {
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+const (
+	conditionAdmissionRules = "AdmissionRulesInstalled"
+	// admissionFact marks what is wrong with the admission rules in status.audited.
+	admissionFact = "admission="
+)
+
+// checkAdmissionRules says in the status whether the rules are there that keep everybody
+// else from changing network policies. It doesn't put them back: an administrator may
+// have taken them away on purpose, see "Break-glass" in SECURITY_COMPLIANCE.md. Events
+// about a change are saved for the next deliverAudit.
+func (r *ChoClusterReconciler) checkAdmissionRules(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
+	problems, err := admission.Problems(ctx, r.Client, controllerNamespace())
+	condition := metav1.Condition{
+		Type: conditionAdmissionRules, Status: metav1.ConditionTrue, Reason: "Installed",
+		Message: "The API server refuses changes to network policies, role bindings and components by anybody but chorister",
+	}
+	switch {
+	case err != nil:
+		condition.Status, condition.Reason = metav1.ConditionUnknown, "NotChecked"
+		condition.Message = "The admission rules could not be read: " + stableText(err)
+	case len(problems) > 0:
+		condition.Status, condition.Reason = metav1.ConditionFalse, "Missing"
+		condition.Message = "Others may be able to open network paths now. Run \"chorister setup\" or apply config/admission again: " + joinMessages(problems)
+	}
+	before := cluster.Status.DeepCopy()
+	setCondition(&cluster.Status.Conditions, condition)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to read the admission rules")
+		if equality.Semantic.DeepEqual(before.Conditions, cluster.Status.Conditions) {
+			return nil
+		}
+		return r.Status().Update(ctx, cluster)
+	}
+
+	var facts, recorded []string
+	for _, fact := range auditedFacts(cluster.Status.Audited) {
+		if problem, ok := strings.CutPrefix(fact, admissionFact); ok {
+			recorded = append(recorded, problem)
+		} else {
+			facts = append(facts, fact)
+		}
+	}
+	if slices.Equal(recorded, problems) {
+		if equality.Semantic.DeepEqual(before.Conditions, cluster.Status.Conditions) {
+			return nil
+		}
+		return r.Status().Update(ctx, cluster)
+	}
+	for _, problem := range problems {
+		facts = append(facts, admissionFact+problem)
+	}
+	details := map[string]string{actorUnknownDetail: actorNotSeenReason}
+	action := "AdmissionRulesRestored"
+	if len(problems) > 0 {
+		action = "AdmissionRulesMissing"
+		details["problems"] = strings.Join(problems, "; ")
+	}
+	if len(recorded) > 0 {
+		details["previous.problems"] = strings.Join(recorded, "; ")
+	}
+	next := *cluster.Status.Audited.DeepCopy()
+	next.Facts = facts
+	return saveChange(ctx, r.Client, cluster, next, newAuditEvent(cluster, action, auditActorUnknown, auditResultSuccess, details))
+}
+
+// controllerNamespace is where this controller runs. The admission rules know it by that.
+func controllerNamespace() string {
+	if data, err := os.ReadFile("/var/run/secrets/kubernetes.io/serviceaccount/namespace"); err == nil {
+		return strings.TrimSpace(string(data))
+	}
+	return query.ControlPlaneNamespace
 }
 
 func (r *ChoClusterReconciler) reconcileKubeBench(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
@@ -472,7 +569,7 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 	for _, policy := range compiler.CompileMonitoringPolicies(monNs, map[string]string{
 		clusterLabelManagedBy: "chocluster", clusterLabelComponent: "monitoring",
 	}) {
-		if err := ensureObject(ctx, r.Client, policy); err != nil {
+		if err := ensureUnstructured(ctx, r.Client, toUnstructured(policy)); err != nil {
 			return fmt.Errorf("close the monitoring stack: %w", err)
 		}
 	}
@@ -1002,7 +1099,7 @@ func (r *ChoClusterReconciler) allClusters(ctx context.Context, _ client.Object)
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	c, err := ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoCluster{}).
 		// Loki has to keep audit events as long as the applications ask for.
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.allClusters),
@@ -1015,5 +1112,9 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// For the condition EncryptedStorageAvailable.
 		Watches(&storagev1.StorageClass{}, handler.EnqueueRequestsFromMapFunc(r.allClusters)).
 		Named("chocluster").
-		Complete(r)
+		Build(r)
+	if err != nil {
+		return err
+	}
+	return watchRules(mgr, c, r.allClusters, admission.Kinds...)
 }

@@ -94,6 +94,8 @@ func auditSubjectOf(obj client.Object) auditSubject {
 		return auditSubject{"ChoDomainMembership", o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, &o.Status.Audited}
 	case *choristerv1alpha1.ChoPromotionRequest:
 		return auditSubject{"ChoPromotionRequest", o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, &o.Status.Audited}
+	case *choristerv1alpha1.ChoNetwork:
+		return auditSubject{"ChoNetwork", o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, &o.Status.Audited}
 	case *choristerv1alpha1.ChoSandbox:
 		return auditSubject{"ChoSandbox", o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, &o.Status.Audited}
 	}
@@ -178,6 +180,9 @@ func reportAuditFailure(ctx context.Context, c client.Client, obj client.Object,
 		Message:            "The latest change waits until the audit log can be written, see condition AuditReady",
 		ObservedGeneration: fresh.GetGeneration(),
 	})
+	if network, ok := fresh.(*choristerv1alpha1.ChoNetwork); ok {
+		network.Status.Ready = false
+	}
 	if err := c.Status().Update(ctx, fresh); err != nil {
 		log.Error(err, "Failed to report the audit failure")
 	}
@@ -187,10 +192,21 @@ func reportAuditFailure(ctx context.Context, c client.Client, obj client.Object,
 // obj after events. It also saves what the caller changed in the status, so that
 // this and the events come together or not at all.
 func recordChange(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object, next choristerv1alpha1.AuditedState, events ...audit.Event) error {
+	if err := saveChange(ctx, c, obj, next, events...); err != nil {
+		return err
+	}
+	return deliverAudit(ctx, c, logger, obj)
+}
+
+// saveChange is recordChange without writing to the log yet. Events that still wait
+// there come first.
+func saveChange(ctx context.Context, c client.Client, obj client.Object, next choristerv1alpha1.AuditedState, events ...audit.Event) error {
 	audited := auditSubjectOf(obj).audited
 	next.Revision = 1
+	next.Pending = nil
 	if *audited != nil {
 		next.Revision = (*audited).Revision + 1
+		next.Pending = slices.Clone((*audited).Pending)
 	}
 	if next.SpecParts == nil && *audited != nil {
 		next.SpecParts = (*audited).SpecParts // unchanged, as only auditSpec sets it
@@ -198,7 +214,6 @@ func recordChange(ctx context.Context, c client.Client, logger audit.Logger, obj
 	if next.Edits == 0 && *audited != nil {
 		next.Edits = (*audited).Edits
 	}
-	next.Pending = nil
 	for _, event := range events {
 		data, err := json.Marshal(audit.Shorten(event))
 		if err != nil {
@@ -207,10 +222,7 @@ func recordChange(ctx context.Context, c client.Client, logger audit.Logger, obj
 		next.Pending = append(next.Pending, string(data))
 	}
 	*audited = &next
-	if err := c.Status().Update(ctx, obj); err != nil {
-		return err
-	}
-	return deliverAudit(ctx, c, logger, obj)
+	return c.Status().Update(ctx, obj)
 }
 
 // deliverAudit writes the events that recordChange saved, if they are not marked

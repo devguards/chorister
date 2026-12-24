@@ -50,3 +50,19 @@ type AuditedState struct {
 	// +optional
 	Pending []string `json:"pending,omitempty"`
 }
+
+// NetworkRules is what a controller remembers about the network policies and routes in
+// the namespaces of an object, to notice what others do to them. The keys are
+// kind/namespace/name.
+type NetworkRules struct {
+	// written are the rules chorister wrote. The value is a hash of what was declared, a
+	// slash, and a hash of the state the API server gave it. While chorister changes a
+	// rule the value is empty.
+	// +optional
+	Written map[string]string `json:"written,omitempty"`
+
+	// foreign are the policies of others that the audit log knows about, with a hash of
+	// the state they were in.
+	// +optional
+	Foreign map[string]string `json:"foreign,omitempty"`
+}

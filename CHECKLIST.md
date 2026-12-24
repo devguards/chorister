@@ -22,9 +22,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 
 ## 3. Keeping it closed
 
-- [ ] **Drift isn't noticed.** Deleting or editing a policy by hand isn't repaired until the app next changes.
-      Policies the controller didn't write aren't reported. The admission policies prevent both, but an administrator
-      can switch them off, and nothing in chorister says so then.
 - [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
       chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
 

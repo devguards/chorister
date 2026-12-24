@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	goerrors "errors"
 	"fmt"
 	"math"
 	"strings"
@@ -26,12 +27,16 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
@@ -142,6 +147,16 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, refused
 	}
 
+	// A sandbox that is on record is closed again first, if somebody opened it: that
+	// doesn't wait for the audit log, and it goes for one over budget too, because that
+	// stays running. Creating one waits.
+	onRecord := sandbox.Status.Namespace == nsName
+	if onRecord {
+		if err := r.ensureSandboxIsolation(ctx, sandbox, app, nsName, targetClient); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// Phase 20.3: Budget enforcement — check before creating namespace
 	if app != nil && app.Spec.Policy.Sandbox != nil && app.Spec.Policy.Sandbox.DefaultBudgetPerDomain != nil {
 		exceeded, totalCost, budget, err := r.checkDomainBudget(ctx, sandbox, app)
@@ -156,12 +171,6 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 				Message:            fmt.Sprintf("Domain sandbox budget exceeded: total $%.2f exceeds budget $%.2f", totalCost, budget),
 				ObservedGeneration: sandbox.Generation,
 			})
-			// A sandbox that was already running stays running, so it stays isolated too.
-			if sandbox.Status.Namespace != "" {
-				if err := r.ensureSandboxIsolation(ctx, sandbox, app, nsName, targetClient); err != nil {
-					return ctrl.Result{}, err
-				}
-			}
 			if err := r.Status().Update(ctx, sandbox); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -169,20 +178,18 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	// A sandbox that is on record is closed again first, if somebody opened it: that
-	// doesn't wait for the audit log. Creating one does.
-	if sandbox.Status.Namespace == nsName {
-		if err := r.ensureSandboxIsolation(ctx, sandbox, app, nsName, targetClient); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
 	if err := auditSandbox(ctx, r.Client, r.AuditLogger, sandbox, nil); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	// Ensure the sandbox namespace and its policies on the target cluster.
-	if err := r.ensureSandboxIsolation(ctx, sandbox, app, nsName, targetClient); err != nil {
-		return ctrl.Result{}, err
+	if !onRecord {
+		if err := r.ensureSandboxIsolation(ctx, sandbox, app, nsName, targetClient); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := deliverAudit(ctx, r.Client, r.AuditLogger, sandbox); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	// Initialize lastApplyTime if not set
@@ -323,7 +330,8 @@ func (r *ChoSandboxReconciler) checkNamespace(ctx context.Context, sandbox *chor
 }
 
 // ensureSandboxIsolation creates the sandbox namespace and its policies, or puts
-// back what is missing or changed. app is nil when the application is unknown.
+// back what is missing or changed. app is nil when the application is unknown. Events
+// about what others changed are saved for the next deliverAudit.
 func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, app *choristerv1alpha1.ChoApplication, nsName string, targetClient client.Client) error {
 	psaLevel := "restricted"
 	if app != nil {
@@ -333,13 +341,17 @@ func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandb
 		return err
 	}
 	labels := map[string]string{labelApplication: sandbox.Spec.Application, labelSandbox: sandbox.Spec.Name}
-	if err := ensureObject(ctx, targetClient, compiler.CompileDefaultDeny(nsName, labels)); err != nil {
-		return err
+	wanted := []*unstructured.Unstructured{
+		toUnstructured(compiler.CompileDefaultDeny(nsName, labels)),
+		toUnstructured(compiler.CompileAllowSameNamespace(nsName, labels)),
+		toUnstructured(compiler.CompileAllowDNS(nsName, labels)),
 	}
-	if err := ensureObject(ctx, targetClient, compiler.CompileAllowSameNamespace(nsName, labels)); err != nil {
-		return err
+	keeper := &ruleKeeper{home: r.Client, target: targetClient, obj: sandbox}
+	inspectErr := keeper.inspect(ctx, wanted, []string{nsName})
+	if errors.IsConflict(inspectErr) {
+		return inspectErr
 	}
-	return ensureObject(ctx, targetClient, compiler.CompileAllowDNS(nsName, labels))
+	return goerrors.Join(inspectErr, keeper.write(ctx, wanted))
 }
 
 // readyCondition reports the sandbox as ready unless something in it gets around
@@ -521,8 +533,35 @@ func extractStorageGB(resources *corev1.ResourceRequirements) float64 {
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoSandboxReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	c, err := ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoSandbox{}).
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesOf)).
 		Named("chosandbox").
-		Complete(r)
+		Build(r)
+	if err != nil {
+		return err
+	}
+	return watchRules(mgr, c, r.sandboxesOf, append([]schema.GroupVersionKind{clusterPolicyKind}, pathKinds...)...)
+}
+
+// sandboxesOf maps a namespace, or an object in it, to its sandbox, and a cluster-wide
+// policy to all sandboxes. It hears nothing from other clusters: a sandbox there is looked
+// at every sandboxRequeueInterval.
+func (r *ChoSandboxReconciler) sandboxesOf(ctx context.Context, object client.Object) []reconcile.Request {
+	namespace := object.GetNamespace()
+	if _, ok := object.(*corev1.Namespace); ok {
+		namespace = object.GetName()
+	}
+	list := &choristerv1alpha1.ChoSandboxList{}
+	if err := r.List(ctx, list); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list sandboxes for a namespace")
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range list.Items {
+		if namespace == "" || ownership.ForSandbox(&list.Items[i]).Namespace == namespace {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return requests
 }

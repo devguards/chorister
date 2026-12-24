@@ -105,6 +105,14 @@ type ChoNetworkStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
+	// audited is what the audit log already says about this object.
+	// +optional
+	Audited *AuditedState `json:"audited,omitempty"`
+
+	// rules is what chorister knows about the network rules it looks after here.
+	// +optional
+	Rules *NetworkRules `json:"rules,omitempty"`
+
 	// ready indicates whether the network configuration is applied.
 	// +optional
 	Ready bool `json:"ready,omitempty"`

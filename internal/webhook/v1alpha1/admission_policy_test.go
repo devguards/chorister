@@ -115,6 +115,11 @@ var _ = Describe("Admission policies", Ordered, func() {
 		}
 	})
 
+	It("are recognised as those chorister ships, also after the API server stored them", func() {
+		Expect(admission.Problems(ctx, k8sClient, "controller-home")).To(BeEmpty())
+		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(3), "the policies name the namespace, their bindings don't")
+	})
+
 	It("let only the controller change network policies", func() {
 		for _, namespace := range []string{production, sandbox} {
 			for _, build := range []func() client.Object{

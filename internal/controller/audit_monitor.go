@@ -62,6 +62,7 @@ func (m *AuditMonitor) check(ctx context.Context) {
 	for _, list := range []client.ObjectList{
 		&choristerv1alpha1.ChoApplicationList{}, &choristerv1alpha1.ChoClusterList{},
 		&choristerv1alpha1.ChoDomainMembershipList{}, &choristerv1alpha1.ChoPromotionRequestList{}, &choristerv1alpha1.ChoSandboxList{},
+		&choristerv1alpha1.ChoNetworkList{},
 	} {
 		if err := m.List(ctx, list); err != nil {
 			log.Error(err, "Failed to list objects to update AuditReady")

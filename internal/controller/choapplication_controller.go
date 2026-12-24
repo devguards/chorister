@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -72,6 +73,7 @@ type ChoApplicationReconciler struct {
 // +kubebuilder:rbac:groups=chorister.dev,resources=chovulnerabilityreports/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies;tracingpoliciesnamespaced,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=cilium.io,resources=ciliumclusterwidenetworkpolicies,verbs=get;list;watch
 
 // Reconcile moves the cluster state to match the desired ChoApplication spec.
 func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
@@ -96,7 +98,11 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// Handle deletion via finalizer
 	if !app.DeletionTimestamp.IsZero() {
 		if controllerutil.ContainsFinalizer(app, applicationFinalizerName) {
-			closeErr := r.closePaths(ctx, app, nil)
+			owners, err := ownership.ListOwners(ctx, r.Client)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			closeErr := r.closePaths(ctx, app, nil, owners)
 			if err := r.cleanupDomainNamespaces(ctx, app); err != nil {
 				return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 			}
@@ -142,10 +148,20 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
+	owners, err := ownership.ListOwners(ctx, r.Client)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Below, paths are opened and things are created. That is not done before it is
 	// on record. Closing doesn't wait: a path nobody declares any more would stay
-	// open for as long as the audit log is down.
-	closeErr := r.closePaths(ctx, app, neighbours)
+	// open for as long as the audit log is down. Putting back what is on record already
+	// doesn't wait either.
+	inspectErr := r.inspectRules(ctx, app, neighbours, owners)
+	if errors.IsConflict(inspectErr) {
+		return ctrl.Result{}, inspectErr
+	}
+	closeErr := goerrors.Join(inspectErr, r.closePaths(ctx, app, neighbours, owners))
 	if err := auditSpec(ctx, r.Client, r.AuditLogger, app, app.Spec); err != nil {
 		return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 	}
@@ -154,9 +170,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	encrypted := r.checkTrafficEncrypted(ctx, app)
 
 	// The network first: a problem further down must not keep a path open.
-	owners, err := r.reconcileNetworkIsolation(ctx, app, neighbours)
+	owners, err = r.reconcileNetworkIsolation(ctx, app, neighbours)
 	waiting, waitingErr := r.waitingLinks(ctx, app, neighbours, owners)
-	err = goerrors.Join(err, waitingErr)
+	err = goerrors.Join(inspectErr, err, waitingErr)
 	// Here, for the same reason.
 	setLinksCondition(app, neighbours, owners, waiting, err != nil)
 	if err != nil {
@@ -545,7 +561,7 @@ func (r *ChoApplicationReconciler) updateEgressHealthStatus(app *choristerv1alph
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	specChanges := builder.WithPredicates(predicate.GenerationChangedPredicate{})
-	return ctrl.NewControllerManagedBy(mgr).
+	c, err := ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoApplication{}).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.linkedApplications),
 			// Isolating a domain is an annotation, and it closes the links to it.
@@ -555,5 +571,9 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&choristerv1alpha1.ChoCache{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoQueue{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Named("choapplication").
-		Complete(r)
+		Build(r)
+	if err != nil {
+		return err
+	}
+	return watchRules(mgr, c, r.applicationsOfRule, append([]schema.GroupVersionKind{clusterPolicyKind}, pathKinds...)...)
 }

@@ -42,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
@@ -52,6 +53,7 @@ type ChoNetworkReconciler struct {
 	client.Client
 	Scheme             *runtime.Scheme
 	ControllerRevision string
+	AuditLogger        audit.Logger
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=chonetworks,verbs=get;list;watch;create;update;patch;delete
@@ -72,8 +74,14 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if errors.IsNotFound(err) {
 			// Kubernetes deletes what a ChoNetwork owns, but not if somebody asks it to leave
 			// that behind (--cascade=orphan).
-			return ctrl.Result{}, r.closePaths(ctx, req.NamespacedName, nil)
+			_, err := r.closePaths(ctx, req.NamespacedName, nil, true)
+			return ctrl.Result{}, err
 		}
+		return ctrl.Result{}, err
+	}
+	if !network.DeletionTimestamp.IsZero() {
+		// It is still here because Kubernetes deletes or releases its rules first.
+		_, err := r.closePaths(ctx, req.NamespacedName, nil, true)
 		return ctrl.Result{}, err
 	}
 
@@ -102,9 +110,6 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	} else {
 		wanted, validationErrors = validation.CompileNetwork(network, app)
 	}
-	if err := r.closePaths(ctx, req.NamespacedName, wanted); err != nil {
-		return ctrl.Result{}, err
-	}
 	for _, object := range wanted {
 		object.SetLabels(map[string]string{
 			labelApplication: network.Spec.Application,
@@ -114,9 +119,9 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if err := controllerutil.SetControllerReference(network, object, r.Scheme); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := ensureUnstructured(ctx, r.Client, object); err != nil {
-			return ctrl.Result{}, err
-		}
+	}
+	if err := r.reconcileRules(ctx, network, wanted); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	ready := metav1.Condition{
@@ -137,10 +142,6 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		ready.Reason = "DomainIsolated"
 	}
 
-	// Re-fetch before status update
-	if err := r.Get(ctx, req.NamespacedName, network); err != nil {
-		return ctrl.Result{}, err
-	}
 	network.Status.Ready = ready.Status == metav1.ConditionTrue
 	setCondition(&network.Status.Conditions, ready)
 	if jwt != nil {
@@ -180,18 +181,48 @@ func jwtCondition(network *choristerv1alpha1.ChoNetwork, opened []*unstructured.
 
 const managedByNetwork = "chonetwork-controller"
 
-// closePaths deletes what the ChoNetwork with this name made and doesn't want any more.
-// It leaves alone what somebody else made under the same name.
-func (r *ChoNetworkReconciler) closePaths(ctx context.Context, name types.NamespacedName, wanted []*unstructured.Unstructured) error {
+// reconcileRules makes the rules of the ChoNetwork in the cluster the wanted ones. What
+// others did to them is put back and closed before the audit log is asked, and nothing is
+// opened before it has taken that.
+func (r *ChoNetworkReconciler) reconcileRules(ctx context.Context, network *choristerv1alpha1.ChoNetwork, wanted []*unstructured.Unstructured) error {
+	name := client.ObjectKeyFromObject(network)
+	keeper := &ruleKeeper{home: r.Client, target: r.Client, obj: network, managedBy: managedByNetwork}
+	leftover, err := r.closePaths(ctx, name, wanted, false)
+	if err != nil {
+		return err
+	}
+	var posing []ruleChange
+	for _, object := range leftover {
+		if _, written := keeper.rules().Written[ruleKey(object)]; !written {
+			posing = append(posing, ruleChange{key: ruleKey(object), what: "was added under the label of chorister", then: "chorister removes it", found: object})
+		}
+	}
+	if err := keeper.inspect(ctx, wanted, nil, posing...); err != nil {
+		return err
+	}
+	if _, err := r.closePaths(ctx, name, wanted, true); err != nil {
+		return err
+	}
+	if err := deliverAudit(ctx, r.Client, r.AuditLogger, network); err != nil {
+		return err
+	}
+	return keeper.write(ctx, wanted)
+}
+
+// closePaths returns, and with remove deletes, what is there under the names of the rules
+// of this ChoNetwork, and that it doesn't want any more. It leaves alone what somebody
+// else made under the same name.
+func (r *ChoNetworkReconciler) closePaths(ctx context.Context, name types.NamespacedName, wanted []*unstructured.Unstructured, remove bool) ([]*unstructured.Unstructured, error) {
 	policy := schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"}
 	made := map[string]schema.GroupVersionKind{
-		"HTTPRoute/" + name.Name + "-ingress":           {Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"},
+		"HTTPRoute/" + name.Name + "-ingress":           httpRouteKind,
 		"CiliumNetworkPolicy/" + name.Name + "-ingress": policy,
 		"CiliumNetworkPolicy/" + name.Name + "-egress":  policy,
 	}
 	for _, object := range wanted {
 		delete(made, object.GetKind()+"/"+object.GetName())
 	}
+	var leftover []*unstructured.Unstructured
 	var errs []error
 	for key, gvk := range made {
 		object := &unstructured.Unstructured{}
@@ -200,12 +231,15 @@ func (r *ChoNetworkReconciler) closePaths(ctx context.Context, name types.Namesp
 		if errors.IsNotFound(err) || meta.IsNoMatchError(err) {
 			continue
 		}
-		if err == nil && object.GetLabels()[labelManagedBy] == managedByNetwork {
-			err = client.IgnoreNotFound(r.Delete(ctx, object))
+		if err == nil && isNetworkRule(object) {
+			leftover = append(leftover, object)
+			if remove {
+				err = client.IgnoreNotFound(r.Delete(ctx, object))
+			}
 		}
 		errs = append(errs, err)
 	}
-	return goerrors.Join(errs...)
+	return leftover, goerrors.Join(errs...)
 }
 
 // lookupApplication finds the application whose policy limits a ChoNetwork. That is
@@ -274,11 +308,24 @@ func (r *ChoNetworkReconciler) networksOfApplication(ctx context.Context, app cl
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	c, err := ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoNetwork{}).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.networksOfApplication),
 			// Isolating a domain is an annotation.
 			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
 		Named("chonetwork").
-		Complete(r)
+		Build(r)
+	if err != nil {
+		return err
+	}
+	return watchRules(mgr, c, networkOf, httpRouteKind, pathKinds[1])
+}
+
+// networkOf maps a rule to the ChoNetwork that its name says it is for. That one may not
+// exist: then nothing declares the rule, and it goes.
+func networkOf(_ context.Context, object client.Object) []reconcile.Request {
+	if name := networkOfRule(object.GetName()); name != "" {
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: object.GetNamespace(), Name: name}}}
+	}
+	return nil
 }

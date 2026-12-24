@@ -439,11 +439,12 @@ var _ = Describe("Isolation in unusual states", func() {
 		noName := true // Another test may have used the names of these controllers.
 		options := ctrl.Options{Scheme: k8sClient.Scheme(), Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0"}
 		options.Controller.SkipNameValidation = &noName
-		options.Cache = cache.Options{DefaultNamespaces: map[string]cache.Config{home: {}, "wshop-web": {}, "wbank-pricing": {}}}
+		options.Cache = cache.Options{DefaultNamespaces: map[string]cache.Config{home: {}, "wshop-web": {}, "wbank-pricing": {}, "wshop-web-sandbox-al": {}}}
 		mgr, err := ctrl.NewManager(cfg, options)
 		Expect(err).NotTo(HaveOccurred())
 		Expect((&ChoApplicationReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), AuditLogger: audit.NewNoopLogger()}).SetupWithManager(mgr)).To(Succeed())
-		Expect((&ChoNetworkReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager(mgr)).To(Succeed())
+		Expect((&ChoNetworkReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), AuditLogger: audit.NewNoopLogger()}).SetupWithManager(mgr)).To(Succeed())
+		Expect((&ChoSandboxReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), AuditLogger: audit.NewNoopLogger()}).SetupWithManager(mgr)).To(Succeed())
 		running, stop := context.WithCancel(ctx)
 		stopped := make(chan error, 1)
 		go func() { stopped <- mgr.Start(running) }()
@@ -478,6 +479,25 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(k8sClient.Update(ctx, bank)).To(Succeed())
 		Eventually(policyNames, soon, often).WithArguments("wshop-web").Should(ConsistOf("default-deny", "allow-same-namespace"))
 
+		By("putting back policies that somebody deleted")
+		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "al", Namespace: home},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: "wshop", Domain: "web", Name: "al", Owner: "a@example.com"}}
+		Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
+		for _, namespace := range []string{"wshop-web", "wshop-web-sandbox-al"} {
+			Eventually(ciliumPolicyNames, soon, often).WithArguments(namespace).Should(ContainElement("allow-dns"))
+			settle()
+			Expect(k8sClient.Delete(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "default-deny", Namespace: namespace}})).To(Succeed())
+			Eventually(policyNames, soon, often).WithArguments(namespace).Should(ContainElement("default-deny"))
+			settle()
+			dns := &unstructured.Unstructured{}
+			dns.SetAPIVersion("cilium.io/v2")
+			dns.SetKind("CiliumNetworkPolicy")
+			dns.SetName("allow-dns")
+			dns.SetNamespace(namespace)
+			Expect(k8sClient.Delete(ctx, dns)).To(Succeed())
+			Eventually(ciliumPolicyNames, soon, often).WithArguments(namespace).Should(ContainElement("allow-dns"))
+		}
+
 		By("closing internet ingress when the application restricts the domain")
 		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "wbank-pricing"}, Spec: choristerv1alpha1.ChoNetworkSpec{
 			Application: "wbank", Domain: "pricing",
@@ -491,6 +511,16 @@ var _ = Describe("Isolation in unusual states", func() {
 		bank.Spec.Domains[0].Sensitivity = "restricted"
 		Expect(k8sClient.Update(ctx, bank)).To(Succeed())
 		Eventually(ciliumPolicyNames, soon, often).WithArguments("wbank-pricing").ShouldNot(ContainElement("public-ingress"))
+
+		By("removing what poses as the rule of a ChoNetwork that doesn't exist")
+		posing := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}
+		posing.SetAPIVersion("cilium.io/v2")
+		posing.SetKind("CiliumNetworkPolicy")
+		posing.SetName("ghost-egress")
+		posing.SetNamespace("wbank-pricing")
+		posing.SetLabels(map[string]string{labelManagedBy: managedByNetwork})
+		Expect(k8sClient.Create(ctx, posing)).To(Succeed())
+		Eventually(ciliumPolicyNames, soon, often).WithArguments("wbank-pricing").ShouldNot(ContainElement("ghost-egress"))
 
 		By("noticing a database that is supplied")
 		settle()

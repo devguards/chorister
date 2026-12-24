@@ -519,11 +519,11 @@ func TestComplianceReport_DefaultDenyExceptions(t *testing.T) {
 		{"DNS and more", out, nil, append([]networkingv1.NetworkPolicyPort{port(&tcp, 443)}, dns...), CheckFail, "with anybody"},
 		{"DNS and up", out, nil, []networkingv1.NetworkPolicyPort{port(&udp, 53, 65535)}, CheckFail, "with anybody"},
 
-		{"one address", out, cidrs("203.0.113.7/32"), web, CheckPass, ""},
-		// What chorister writes itself.
-		{"same namespace", in, from(nil, all), nil, CheckPass, ""},
-		{"declared path out", out, from(named, api), web, CheckPass, ""},
-		{"declared path in", in, from(named, nil), web, CheckPass, ""},
+		// These say who they are for, but nobody declared them.
+		{"one address", out, cidrs("203.0.113.7/32"), web, CheckUnknown, "allows some egress that chorister didn't declare"},
+		{"same namespace", in, from(nil, all), nil, CheckUnknown, "allows some ingress that chorister didn't declare"},
+		{"one namespace out", out, from(named, api), web, CheckUnknown, "allows some egress that chorister didn't declare"},
+		{"one namespace in", in, from(named, nil), web, CheckUnknown, "allows some ingress that chorister didn't declare"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			spec := networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{tt.direction}}

@@ -51,6 +51,10 @@ type ChoSandboxStatus struct {
 	// +optional
 	Audited *AuditedState `json:"audited,omitempty"`
 
+	// rules is what chorister knows about the network rules it looks after here.
+	// +optional
+	Rules *NetworkRules `json:"rules,omitempty"`
+
 	// phase is the sandbox lifecycle state.
 	// +optional
 	Phase string `json:"phase,omitempty"`

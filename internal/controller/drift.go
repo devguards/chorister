@@ -1,0 +1,556 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	goerrors "errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/wait"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
+	"sigs.k8s.io/controller-runtime/pkg/source"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/report"
+)
+
+// How chorister notices what others do to its network rules:
+//   - status.rules.written says for each rule what was declared when chorister wrote it,
+//     and which state the API server gave it (UID and generation). A state that differs
+//     is a change by somebody else, also after a restart. Comparing the content instead
+//     would mistake defaults that the server fills in for changes.
+//   - Before chorister changes a rule itself it empties the entry, and saves that. So a
+//     crash in between, or a status that couldn't be saved, never becomes an event that
+//     blames somebody.
+//   - A rule that was declared and on record when it was written is put back at once.
+//     The event is saved with the object and follows when the log takes it.
+
+const (
+	conditionNetworkIsolated = "NetworkIsolated"
+
+	actionRulesChanged = "NetworkRulesChanged"
+	actionForeignFound = "ForeignNetworkPolicyFound"
+	actionForeignGone  = "ForeignNetworkPolicyGone"
+
+	actorNotSeenReason = "chorister sees the change but not who made it. The audit log of the Kubernetes API server says that, if it is turned on"
+)
+
+var (
+	clusterPolicyKind = schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumClusterwideNetworkPolicy"}
+	httpRouteKind     = schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"}
+)
+
+// ruleKeeper looks after the network rules that chorister writes for one object.
+type ruleKeeper struct {
+	home   client.Client // the cluster of the object
+	target client.Client // the cluster of its rules
+	obj    client.Object
+	// managedBy is the label on rules of this kind of object, if they have one.
+	managedBy string
+	// domainOf tells for which domain a namespace is.
+	domainOf func(namespace string) string
+}
+
+// ruleChange is what somebody else did to one rule.
+type ruleChange struct {
+	key, what, then string
+	found           *unstructured.Unstructured
+}
+
+func (k *ruleKeeper) rules() *choristerv1alpha1.NetworkRules {
+	var field **choristerv1alpha1.NetworkRules
+	switch o := k.obj.(type) {
+	case *choristerv1alpha1.ChoApplication:
+		field = &o.Status.Rules
+	case *choristerv1alpha1.ChoSandbox:
+		field = &o.Status.Rules
+	case *choristerv1alpha1.ChoNetwork:
+		field = &o.Status.Rules
+	default:
+		panic(fmt.Sprintf("no network rules for %T", o))
+	}
+	if *field == nil {
+		*field = &choristerv1alpha1.NetworkRules{}
+	}
+	if (*field).Written == nil {
+		(*field).Written = map[string]string{}
+	}
+	return *field
+}
+
+func ruleKey(o *unstructured.Unstructured) string {
+	return o.GetKind() + "/" + o.GetNamespace() + "/" + o.GetName()
+}
+
+func shortHash(parts ...any) string {
+	data, err := json.Marshal(parts)
+	if err != nil {
+		panic(err) // Only for a Go type that can't be written as JSON.
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:8])
+}
+
+// declaredHash tells one declaration of a rule from another.
+func declaredHash(o *unstructured.Unstructured) string {
+	return shortHash(o.GetLabels(), o.GetOwnerReferences(), o.Object["spec"])
+}
+
+// ruleState changes when anybody changes the rule, or deletes and creates it again.
+func ruleState(o *unstructured.Unstructured) string {
+	return shortHash(o.GetUID(), o.GetGeneration(), o.GetLabels(), o.GetOwnerReferences())
+}
+
+// readRule reads a rule from the API server, not from a cache: a reader of unstructured
+// objects does that. It returns nil if there is none.
+func (k *ruleKeeper) readRule(ctx context.Context, key string) (*unstructured.Unstructured, error) {
+	kind, name, _ := strings.Cut(key, "/")
+	namespace, name, _ := strings.Cut(name, "/")
+	o := &unstructured.Unstructured{}
+	for _, gvk := range append([]schema.GroupVersionKind{httpRouteKind}, pathKinds...) {
+		if gvk.Kind == kind {
+			o.SetGroupVersionKind(gvk)
+		}
+	}
+	err := k.target.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, o)
+	if errors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return nil, nil
+	}
+	return o, err
+}
+
+// upToDate returns a conflict if obj isn't the latest version. What is on record in an
+// old one says nothing about who wrote a rule since.
+func (k *ruleKeeper) upToDate(ctx context.Context) error {
+	gvk, err := apiutil.GVKForObject(k.obj, k.home.Scheme())
+	if err != nil {
+		return err
+	}
+	latest := &unstructured.Unstructured{}
+	latest.SetGroupVersionKind(gvk)
+	if err := k.home.Get(ctx, client.ObjectKeyFromObject(k.obj), latest); err != nil {
+		return err
+	}
+	if latest.GetResourceVersion() != k.obj.GetResourceVersion() {
+		return errors.NewConflict(schema.GroupResource{Group: gvk.Group, Resource: gvk.Kind}, k.obj.GetName(), goerrors.New("the cache has an older version"))
+	}
+	return nil
+}
+
+// inspect compares the rules in the cluster with what chorister wrote, and puts back what
+// others changed if it is still declared. For namespaces it also looks for policies that
+// others made. What it finds is saved in the status before it returns, as events to
+// deliver, along with the changes the caller found. Afterwards the rules may be changed
+// to the wanted ones.
+func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstructured, namespaces []string, changes ...ruleChange) error {
+	rules := k.rules()
+	if err := k.forget(ctx, wanted); err != nil {
+		return err
+	}
+	before := k.obj.DeepCopyObject()
+	repaired, err := k.repair(ctx, wanted)
+	if errors.IsConflict(err) {
+		return err
+	}
+	changes = append(changes, repaired...)
+	var found map[string]*unstructured.Unstructured
+	var where map[string][]string
+	if len(namespaces) > 0 {
+		var posing []ruleChange
+		var foreignErr error
+		found, where, posing, foreignErr = k.foreign(ctx, wanted, namespaces)
+		k.setIsolatedCondition(found, foreignErr)
+		if foreignErr != nil {
+			err, found = goerrors.Join(err, foreignErr), nil
+		}
+		changes = append(changes, posing...)
+	}
+
+	events := k.changeEvents(changes)
+	if found != nil {
+		events = append(events, k.foreignEvents(rules, found, where)...)
+	}
+	if len(events) > 0 {
+		if err := k.upToDate(ctx); err != nil {
+			return err
+		}
+	}
+	k.mark(wanted)
+	if len(events) == 0 {
+		if equality.Semantic.DeepEqual(before, k.obj) {
+			return err
+		}
+		return goerrors.Join(err, k.home.Status().Update(ctx, k.obj))
+	}
+	var next choristerv1alpha1.AuditedState
+	if audited := *auditSubjectOf(k.obj).audited; audited != nil {
+		next = *audited.DeepCopy()
+	}
+	return goerrors.Join(err, saveChange(ctx, k.home, k.obj, next, events...))
+}
+
+// forget drops the entries of rules that chorister was about to remove and that are gone,
+// or that don't carry its label any more: from now on they are somebody else's. Saving
+// that can wait for the next change.
+func (k *ruleKeeper) forget(ctx context.Context, wanted []*unstructured.Unstructured) error {
+	written := k.rules().Written
+	for key, entry := range written {
+		if entry != "" || slices.ContainsFunc(wanted, func(o *unstructured.Unstructured) bool { return ruleKey(o) == key }) {
+			continue
+		}
+		found, err := k.readRule(ctx, key)
+		if err != nil {
+			return err
+		}
+		if found == nil || k.managedBy == "" || found.GetLabels()[labelManagedBy] != k.managedBy {
+			delete(written, key)
+		}
+	}
+	return nil
+}
+
+// repair puts back rules that are declared as they were when chorister wrote them.
+func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstructured) (changes []ruleChange, err error) {
+	want := map[string]*unstructured.Unstructured{}
+	for _, o := range wanted {
+		want[ruleKey(o)] = o
+	}
+	var errs []error
+	written := k.rules().Written
+	for _, key := range slices.Sorted(maps.Keys(written)) {
+		found, err := k.readRule(ctx, key)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		declared, state, known := strings.Cut(written[key], "/")
+		if !known {
+			continue
+		}
+		if found != nil && ruleState(found) == state {
+			continue
+		}
+		change := ruleChange{key: key, what: "was deleted", then: "It wasn't declared like this any more", found: found}
+		if found != nil {
+			change.what = "was changed"
+		}
+		if len(changes) == 0 {
+			if err := k.upToDate(ctx); err != nil {
+				return nil, err
+			}
+		}
+		written[key] = ""
+		if object := want[key]; object != nil && declaredHash(object) == declared {
+			object = object.DeepCopy()
+			switch err := ensureUnstructured(ctx, k.target, object); {
+			case err == nil:
+				written[key] = declared + "/" + ruleState(object)
+				change.then = "chorister put it back"
+			case errors.HasStatusCause(err, corev1.NamespaceTerminatingCause) || errors.IsNotFound(err):
+				continue // The whole namespace goes.
+			default:
+				errs = append(errs, fmt.Errorf("put back %s: %w", key, err))
+				change.then = "chorister could not put it back at once: " + err.Error()
+			}
+		}
+		changes = append(changes, change)
+	}
+	return changes, goerrors.Join(errs...)
+}
+
+// mark empties the entries of the rules that are about to change.
+func (k *ruleKeeper) mark(wanted []*unstructured.Unstructured) {
+	written := k.rules().Written
+	keep := map[string]bool{}
+	for _, o := range wanted {
+		key := ruleKey(o)
+		keep[key] = true
+		if declared, _, known := strings.Cut(written[key], "/"); !known || declared != declaredHash(o) {
+			written[key] = ""
+		}
+	}
+	for key := range written {
+		if !keep[key] {
+			written[key] = ""
+		}
+	}
+}
+
+// prepare is mark and saving it, for rules that weren't known yet at the time of inspect.
+func (k *ruleKeeper) prepare(ctx context.Context, wanted []*unstructured.Unstructured) error {
+	before := maps.Clone(k.rules().Written)
+	k.mark(wanted)
+	if maps.Equal(before, k.rules().Written) {
+		return nil
+	}
+	return k.home.Status().Update(ctx, k.obj)
+}
+
+// write writes the rules that differ from what is in the cluster, which are those with
+// an empty entry. The caller saves the status afterwards.
+func (k *ruleKeeper) write(ctx context.Context, wanted []*unstructured.Unstructured) error {
+	var errs []error
+	for _, o := range wanted {
+		key, declared := ruleKey(o), declaredHash(o)
+		if k.rules().Written[key] != "" {
+			continue
+		}
+		if err := ensureUnstructured(ctx, k.target, o); err != nil {
+			errs = append(errs, fmt.Errorf("%s %s/%s: %w", o.GetKind(), o.GetNamespace(), o.GetName(), err))
+			continue
+		}
+		k.rules().Written[key] = declared + "/" + ruleState(o)
+	}
+	return goerrors.Join(errs...)
+}
+
+// foreign finds the policies in namespaces, and the cluster-wide ones that open paths
+// there, that chorister didn't write. where tells for which namespaces each counts. Those
+// under the label of chorister are posing: the caller removes them.
+func (k *ruleKeeper) foreign(ctx context.Context, wanted []*unstructured.Unstructured, namespaces []string) (found map[string]*unstructured.Unstructured, where map[string][]string, posing []ruleChange, err error) {
+	ours := map[string]bool{}
+	for _, o := range wanted {
+		ours[ruleKey(o)] = true
+	}
+	written := k.rules().Written
+	found, where = map[string]*unstructured.Unstructured{}, map[string][]string{}
+	clusterWide, err := k.list(ctx, clusterPolicyKind, "")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for _, name := range namespaces {
+		ns := &corev1.Namespace{}
+		if err := k.target.Get(ctx, client.ObjectKey{Name: name}, ns); errors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return nil, nil, nil, err
+		}
+		for i := range clusterWide {
+			if report.OpensPaths(&clusterWide[i], ns) {
+				key := ruleKey(&clusterWide[i])
+				found[key], where[key] = &clusterWide[i], append(where[key], name)
+			}
+		}
+		for _, gvk := range pathKinds {
+			items, err := k.list(ctx, gvk, name)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			for i := range items {
+				o := &items[i]
+				key := ruleKey(o)
+				_, isWritten := written[key]
+				switch {
+				case isWritten || ours[key] || o.GetDeletionTimestamp() != nil:
+				case k.managedBy != "" && o.GetLabels()[labelManagedBy] == k.managedBy:
+					posing = append(posing, ruleChange{key: key, what: "was added under the label of chorister", then: "chorister removes it", found: o})
+				case isNetworkRule(o): // The controller of ChoNetworks looks after it.
+				default:
+					found[key], where[key] = o, []string{name}
+				}
+			}
+		}
+	}
+	return found, where, posing, nil
+}
+
+// list lists the objects of a kind from the API server. Without the kind there are none.
+func (k *ruleKeeper) list(ctx context.Context, gvk schema.GroupVersionKind, namespace string) ([]unstructured.Unstructured, error) {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+	err := k.target.List(ctx, list, client.InNamespace(namespace))
+	if meta.IsNoMatchError(err) || errors.IsNotFound(err) {
+		return nil, nil
+	}
+	return list.Items, err
+}
+
+// newEvent is an event about something that chorister sees but doesn't know the author of.
+func (k *ruleKeeper) newEvent(action, namespace string, details map[string]string, idParts ...string) audit.Event {
+	details[actorUnknownDetail] = actorNotSeenReason
+	event := newAuditEvent(k.obj, action, auditActorUnknown, auditResultSuccess, details, idParts...)
+	if k.domainOf != nil && namespace != "" {
+		event.Domain = k.domainOf(namespace)
+	}
+	return event
+}
+
+// maxFound is how much of a policy goes into an event.
+const maxFound = 2000
+
+func foundSpec(o *unstructured.Unstructured) string {
+	content := map[string]any{"spec": o.Object["spec"]}
+	if specs := o.Object["specs"]; specs != nil {
+		content["specs"] = specs
+	}
+	data, err := json.Marshal(content)
+	if err != nil {
+		return err.Error()
+	}
+	if text := []rune(string(data)); len(text) > maxFound {
+		return string(text[:maxFound]) + "... (cut off)"
+	}
+	return string(data)
+}
+
+// ruleName is a key for people.
+func ruleName(key string) string {
+	kind, name, _ := strings.Cut(key, "/")
+	return kind + " " + strings.TrimPrefix(name, "/")
+}
+
+// changeEvents returns one event for each namespace in which rules were changed.
+func (k *ruleKeeper) changeEvents(changes []ruleChange) []audit.Event {
+	byNamespace := map[string]map[string]string{}
+	for _, change := range changes {
+		namespace := strings.Split(change.key, "/")[1]
+		details := byNamespace[namespace]
+		if details == nil {
+			details = map[string]string{"namespace": namespace}
+			byNamespace[namespace] = details
+		}
+		if details["changed"] != "" {
+			details["changed"] += "; "
+		}
+		details["changed"] += fmt.Sprintf("%s %s. %s", ruleName(change.key), change.what, change.then)
+		if change.found != nil {
+			details["found."+change.found.GetKind()+"."+change.found.GetName()] = foundSpec(change.found)
+		}
+	}
+	events := make([]audit.Event, 0, len(byNamespace))
+	for _, namespace := range slices.Sorted(maps.Keys(byNamespace)) {
+		events = append(events, k.newEvent(actionRulesChanged, namespace, byNamespace[namespace], namespace))
+	}
+	return events
+}
+
+// foreignEvents returns an event for each policy of others that is new, was changed or
+// is gone since the last time, and remembers what is there now.
+func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found map[string]*unstructured.Unstructured, where map[string][]string) []audit.Event {
+	var events []audit.Event
+	now := map[string]string{}
+	for _, key := range slices.Sorted(maps.Keys(found)) {
+		now[key] = ruleState(found[key])
+		if rules.Foreign[key] == now[key] {
+			continue
+		}
+		details := map[string]string{"policy": ruleName(key), "appliesTo": strings.Join(where[key], ", "), "found": foundSpec(found[key])}
+		if rules.Foreign[key] != "" {
+			details["changed"] = strconv.FormatBool(true)
+		}
+		events = append(events, k.newEvent(actionForeignFound, found[key].GetNamespace(), details, key))
+	}
+	for _, key := range slices.Sorted(maps.Keys(rules.Foreign)) {
+		if found[key] == nil {
+			events = append(events, k.newEvent(actionForeignGone, strings.Split(key, "/")[1], map[string]string{"policy": ruleName(key)}, key))
+		}
+	}
+	rules.Foreign = now
+	return events
+}
+
+// setIsolatedCondition names the policies that chorister didn't write.
+func (k *ruleKeeper) setIsolatedCondition(found map[string]*unstructured.Unstructured, err error) {
+	condition := metav1.Condition{
+		Type: conditionNetworkIsolated, Status: metav1.ConditionTrue, Reason: "OnlyDeclared",
+		Message:            "chorister wrote every network policy that applies here",
+		ObservedGeneration: k.obj.GetGeneration(),
+	}
+	switch {
+	case err != nil:
+		condition.Status, condition.Reason = metav1.ConditionUnknown, "NotChecked"
+		condition.Message = "The network policies could not be read: " + stableText(err)
+	case len(found) > 0:
+		names := make([]string, 0, len(found))
+		for _, key := range slices.Sorted(maps.Keys(found)) {
+			names = append(names, ruleName(key))
+		}
+		condition.Status, condition.Reason = metav1.ConditionFalse, "ForeignPolicies"
+		condition.Message = "chorister didn't write these policies, which can open paths that nobody declared. Delete them, or declare the path: " + joinMessages(names)
+	}
+	setCondition(auditSubjectOf(k.obj).conditions, condition)
+}
+
+// isNetworkRule tells whether a rule says that it belongs to a ChoNetwork. The controller
+// of ChoNetworks replaces or removes it if that isn't so.
+func isNetworkRule(o *unstructured.Unstructured) bool {
+	if o.GetKind() == "NetworkPolicy" || networkOfRule(o.GetName()) == "" {
+		return false
+	}
+	owner := metav1.GetControllerOf(o)
+	return o.GetLabels()[labelManagedBy] == managedByNetwork || owner != nil && owner.Kind == "ChoNetwork"
+}
+
+// networkOfRule returns the name of the ChoNetwork that a rule with this name is for, or "".
+func networkOfRule(name string) string {
+	for _, suffix := range []string{"-ingress", "-egress"} {
+		if network, ok := strings.CutSuffix(name, suffix); ok {
+			return network
+		}
+	}
+	return ""
+}
+
+// watchRules wakes a controller when something happens to objects of these kinds. A watch
+// on a kind that isn't installed would stop the manager, so this waits for each of them.
+func watchRules(mgr ctrl.Manager, c controller.Controller, wake handler.MapFunc, kinds ...schema.GroupVersionKind) error {
+	for _, kind := range kinds {
+		err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+			_ = wait.PollUntilContextCancel(ctx, time.Minute, true, func(ctx context.Context) (bool, error) {
+				if _, err := mgr.GetRESTMapper().RESTMapping(kind.GroupKind(), kind.Version); err != nil {
+					return false, nil
+				}
+				// Its metadata is enough to know that something happened.
+				object := &metav1.PartialObjectMetadata{}
+				object.SetGroupVersionKind(kind)
+				err := c.Watch(source.Kind[client.Object](mgr.GetCache(), object, handler.EnqueueRequestsFromMapFunc(wake)))
+				if err != nil {
+					logf.FromContext(ctx).Error(err, "Failed to watch network rules, trying again", "kind", kind.Kind)
+				}
+				return err == nil, nil
+			})
+			return nil
+		}))
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

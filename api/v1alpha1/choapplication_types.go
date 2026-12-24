@@ -322,6 +322,10 @@ type ChoApplicationStatus struct {
 	// +optional
 	Audited *AuditedState `json:"audited,omitempty"`
 
+	// rules is what chorister knows about the network rules it looks after here.
+	// +optional
+	Rules *NetworkRules `json:"rules,omitempty"`
+
 	// phase is the high-level phase of the application.
 	// +optional
 	Phase string `json:"phase,omitempty"`

@@ -87,7 +87,13 @@ kubectl delete validatingadmissionpolicybinding chorister-network-policies
 kubectl create -f binding.yaml   # remove resourceVersion and uid from the file first; or run "chorister setup" again
 ```
 
-The deletion is in the audit log of the Kubernetes API server, if that is turned on. chorister doesn't record it yet. The compliance report fails CC-2 if a policy lets in or out anybody, but doesn't name every policy that chorister didn't write. The binding takes a few seconds to start and to stop working.
+The binding takes a few seconds to start and to stop working. While it is gone, or differs from the one chorister ships:
+
+- the ChoCluster has the condition `AdmissionRulesInstalled=False` that names it, the audit log has `AdmissionRulesMissing` and later `AdmissionRulesRestored`, and the compliance report fails CC-2.1. chorister doesn't put the rules back itself.
+- chorister still puts back its own policies within seconds, so an emergency change has to be a policy of its own, not an edit of one of chorister's. The audit log says what was changed: `NetworkRulesChanged`.
+- a policy that chorister didn't write stays, but the application or sandbox has the condition `NetworkIsolated=False` that names it, the audit log has `ForeignNetworkPolicyFound` with its content and later `ForeignNetworkPolicyGone`, and CC-2 doesn't pass.
+
+chorister sees what was changed, not by whom. Only the audit log of the Kubernetes API server says that, so turn it on.
 
 ### `standard`
 

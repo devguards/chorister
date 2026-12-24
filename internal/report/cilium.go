@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -67,10 +68,11 @@ type declaredPolicy struct {
 	internet string // what it opens to the internet, in words
 }
 
-// declaredCilium returns the specs of the Cilium policies that chorister writes for
-// a domain and its ChoNetworks, by name. They are compiled anew from what is declared now: a label on a
-// policy proves nothing, because whoever writes the policy also writes its labels.
-func declaredCilium(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, domain string, networks []choristerv1alpha1.ChoNetwork) (map[string]declaredPolicy, error) {
+// declaredPolicies returns the specs of the policies that chorister writes for a domain
+// and its ChoNetworks, by kind and name. They are compiled anew from what is declared
+// now: a label on a policy proves nothing, because whoever writes the policy also writes
+// its labels.
+func declaredPolicies(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, domain string, networks []choristerv1alpha1.ChoNetwork) (map[string]declaredPolicy, error) {
 	owners, err := ownership.ListOwners(ctx, c)
 	if err != nil {
 		return nil, err
@@ -100,15 +102,35 @@ func declaredCilium(ctx context.Context, c client.Client, app *choristerv1alpha1
 			if network.Spec.Ingress != nil && object.GetName() == network.Name+"-ingress" {
 				policy.internet = fmt.Sprintf("open to the internet through the gateway on TCP port %d, declared by ChoNetwork %s", network.Spec.Ingress.Port, network.Name)
 			}
-			declared[object.GetName()] = policy
+			declared[kindCiliumPolicy+"/"+object.GetName()] = policy
 		}
 	}
 	for _, policy := range append(compiler.CompileDomainPolicies(app, domain, owners), compiler.CompileLinkPolicies(app, domain, others, owners)...) {
-		if cilium, ok := policy.(*unstructured.Unstructured); ok {
-			declared[cilium.GetName()] = declaredPolicy{spec: cilium.Object["spec"]}
+		switch policy := policy.(type) {
+		case *unstructured.Unstructured:
+			declared[kindCiliumPolicy+"/"+policy.GetName()] = declaredPolicy{spec: policy.Object["spec"]}
+		case *networkingv1.NetworkPolicy:
+			declared["NetworkPolicy/"+policy.Name] = declaredPolicy{spec: policy.Spec}
 		}
 	}
 	return declared, nil
+}
+
+// addUndeclared names the NetworkPolicies that allow something and aren't declared, also
+// if they say who it is for. judgePolicies has looked at what they allow.
+func (j *denyJudgement) addUndeclared(policies []networkingv1.NetworkPolicy, declared map[string]declaredPolicy) {
+	for i := range policies {
+		spec := policies[i].Spec
+		if want, ok := declared["NetworkPolicy/"+policies[i].Name]; ok && equality.Semantic.DeepEqual(want.spec, spec) {
+			continue
+		}
+		if len(spec.Ingress) > 0 {
+			j.unclear = addOnce(j.unclear, "policy "+policies[i].Name+" allows some ingress that chorister didn't declare")
+		}
+		if len(spec.Egress) > 0 {
+			j.unclear = addOnce(j.unclear, "policy "+policies[i].Name+" allows some egress that chorister didn't declare")
+		}
+	}
 }
 
 // addCilium judges the Cilium policies that can apply to the pods of a namespace.
@@ -121,7 +143,7 @@ func (j *denyJudgement) addCilium(policies []unstructured.Unstructured, declared
 		clusterWide := policy.GetKind() == kindCiliumClusterPolicy
 		specs, _ := policy.Object["specs"].([]any)
 		spec := policy.Object["spec"]
-		if want, ok := declared[policy.GetName()]; spec != nil && (clusterWide || !ok || !equality.Semantic.DeepEqual(spec, want.spec)) {
+		if want, ok := declared[kindCiliumPolicy+"/"+policy.GetName()]; spec != nil && (clusterWide || !ok || !equality.Semantic.DeepEqual(spec, want.spec)) {
 			specs = append(slices.Clone(specs), spec)
 		} else if spec != nil && want.internet != "" {
 			j.declared = append(j.declared, want.internet)
@@ -274,4 +296,23 @@ func concernsNamespace(spec map[string]any, ns *corev1.Namespace) bool {
 		set[ciliumNamespaceLabels+key] = value
 	}
 	return parsed.Matches(set)
+}
+
+// OpensPaths tells whether a cluster-wide Cilium policy can allow traffic of the pods in
+// a namespace. One that only denies opens nothing.
+func OpensPaths(policy *unstructured.Unstructured, ns *corev1.Namespace) bool {
+	specs, _ := policy.Object["specs"].([]any)
+	for _, raw := range append(slices.Clone(specs), policy.Object["spec"]) {
+		spec, ok := raw.(map[string]any)
+		if !ok || !concernsNamespace(spec, ns) {
+			continue
+		}
+		for _, direction := range []string{"ingress", "egress"} {
+			rules, _ := spec[direction].([]any)
+			if slices.ContainsFunc(rules, func(rule any) bool { content, _ := rule.(map[string]any); return len(content) > 0 }) {
+				return true
+			}
+		}
+	}
+	return false
 }

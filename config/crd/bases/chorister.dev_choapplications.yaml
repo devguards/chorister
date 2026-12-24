@@ -549,6 +549,26 @@ spec:
               phase:
                 description: phase is the high-level phase of the application.
                 type: string
+              rules:
+                description: rules is what chorister knows about the network rules
+                  it looks after here.
+                properties:
+                  foreign:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      foreign are the policies of others that the audit log knows about, with a hash of
+                      the state they were in.
+                    type: object
+                  written:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      written are the rules chorister wrote. The value is a hash of what was declared, a
+                      slash, and a hash of the state the API server gave it. While chorister changes a
+                      rule the value is empty.
+                    type: object
+                type: object
               sandboxSummary:
                 additionalProperties:
                   description: DomainSandboxSummary contains aggregated sandbox budget

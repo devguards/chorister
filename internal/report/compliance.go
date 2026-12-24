@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/encryption"
@@ -137,6 +138,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 	result.Checks = append(result.Checks,
 		checkNonRoot(ctx, q.Client(), app),
 		checkDefaultDeny(ctx, q.Client(), app),
+		checkAdmissionRules(ctx, q.Client()),
 		checkEncryptionAtRest(ctx, q.Client(), app),
 		checkCISBenchmark(cluster, clusterErr),
 		checkEncryptionInTransit(ctx, q.Client(), app),
@@ -418,18 +420,18 @@ func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alph
 			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", name, err))
 			continue
 		}
+		declared, err := declaredPolicies(ctx, c, app, d.Name, networks.Items)
+		if err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (which policies are declared: %v)", name, err))
+			continue
+		}
 		seen := judgePolicies(policies.Items)
+		seen.addUndeclared(policies.Items, declared)
 		cilium, installed, err := listCilium(ctx, c, kindCiliumPolicy, client.InNamespace(name))
 		if err != nil {
 			seen.unclear = append(seen.unclear, fmt.Sprintf("Cilium policies: %v", err))
 		}
 		hasCilium = hasCilium || installed
-		var declared map[string]declaredPolicy
-		if len(cilium) > 0 {
-			if declared, err = declaredCilium(ctx, c, app, d.Name, networks.Items); err != nil {
-				seen.unclear = append(seen.unclear, fmt.Sprintf("which Cilium policies are declared: %v", err))
-			}
-		}
 		seen.addCilium(slices.Concat(cilium, clusterWide), declared, ns)
 		if len(seen.broken) > 0 {
 			f.failed = append(f.failed, fmt.Sprintf("%s (%s)", name, strings.Join(seen.broken, ", ")))
@@ -482,6 +484,29 @@ func checkEncryptionInTransit(ctx context.Context, c client.Client, app *chorist
 	}
 	f.apply(&check, "Read which encryption the Cilium agent of each node says it runs, and whether that agent is ready, for the domains "+
 		strings.Join(names, ", ")+". No traffic was captured. "+encryption.NotCovered)
+	return check
+}
+
+// checkAdmissionRules reads the rules that keep everybody but chorister from changing
+// the network policies.
+func checkAdmissionRules(ctx context.Context, c client.Client) ComplianceCheck {
+	check := ComplianceCheck{
+		Framework:   "CIS Controls",
+		ControlID:   "CC-2.1",
+		Description: "Only chorister can change network policies in domain namespaces",
+	}
+	var f findings
+	problems, err := admission.Problems(ctx, c, query.ControlPlaneNamespace)
+	switch {
+	case err != nil:
+		f.unknown = append(f.unknown, fmt.Sprintf("admission policies (%v)", err))
+	case len(problems) > 0:
+		f.failed = problems
+	default:
+		f.passed = append(f.passed, "all policies and bindings are there, unchanged")
+	}
+	f.apply(&check, "Compared the admission policies and bindings in this cluster with those chorister ships. "+
+		"Whether they were missing before is in the audit log: AdmissionRulesMissing")
 	return check
 }
 

@@ -75,8 +75,7 @@ means:
   Between pods on one node nothing is encrypted.
 - **ChoSandbox** → own namespace, closed except for traffic within it, and the Pod Security level of
   the application's production namespaces ("restricted" when the application is
-  unknown). Both are put back on every reconcile (hourly, or when the sandbox
-  changes). `Ready` is False while a pod uses the network of its node, because no
+  unknown). `Ready` is False while a pod uses the network of its node, because no
   network policy applies to such a pod. Its application, domain and name can't be
   changed later, because its namespace is named after them.
 - **Admission policies** (`config/admission`, installed by `config/default` and
@@ -87,9 +86,19 @@ means:
   only service accounts of its own namespace, because people get access through a
   membership; and in production only chorister runs pods with the label `app` of a
   component, because declared paths lead to that label.
-  Not covered: policies for the whole cluster, and what somebody with rights in the whole
+  Not covered: policies for the whole cluster (they are reported, see below), and what somebody with rights in the whole
   cluster can do in production without that label, such as starting an ordinary pod
   in a domain that consumes something, or `kubectl exec` into a running one.
+- **Changes by others are noticed**, if somebody gets round or switches off the
+  admission policies. A network policy or route of chorister that was edited or deleted
+  is back within seconds, also while the audit log is down, and the audit log says what
+  was changed (`NetworkRulesChanged`). Policies of others aren't deleted: the condition
+  `NetworkIsolated` of the application or sandbox names them, also those for the whole
+  cluster (`CiliumClusterwideNetworkPolicy`) that can open something there, and the audit
+  log has each once. Missing or changed admission policies show in the condition
+  `AdmissionRulesInstalled` of the ChoCluster, the audit log and the report (CC-2.1).
+  A sandbox in another cluster is only looked at once an hour. A policy that poses as
+  the rule of a ChoNetwork that doesn't exist is deleted without an event.
 - **ChoDatabase** → StackGres `SGCluster` + instance profile, crypto-rand
   credential Secret, encrypted StorageClass selection, final `SGBackup` on
   deletion (blocks until complete).
@@ -246,7 +255,7 @@ Status fields only claim what the controller verified:
   unknowns is `Unverified`, not `Compliant`.
   Default-deny (CC-2) fails if a rule is open to anybody, also on one port. Internet
   ingress declared by a `ChoNetwork` passes and the evidence names it.
-  It also reads Cilium's policies, those for the whole cluster too. One that is
+  It also reads Cilium's policies, those for the whole cluster too. A policy that is
   exactly what the application or a `ChoNetwork` declares now passes, one that is
   open to anybody fails, and any other that allows something is `Unknown`.
   CC-7.1 reads the conditions of the daily scans (below) and how old the last

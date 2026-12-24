@@ -291,7 +291,7 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loki", Namespace: "cho-monitoring"}, &appsv1.Deployment{})).To(Succeed())
 			fakeLoki.Refuse(0)
 			Expect(auditReady()).To(Equal("True Loki"))
-			Expect(fakeLoki.Texts()).To(HaveLen(2), "created, then changed by its own default sizing templates")
+			Expect(fakeLoki.Texts()).To(HaveLen(3), "created, without admission rules in this test, then changed by its own default sizing templates")
 		})
 
 		It("should create Grafana dashboard ConfigMaps for applications (11.3)", func() {

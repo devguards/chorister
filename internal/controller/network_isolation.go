@@ -45,13 +45,9 @@ import (
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
-// ensureObject creates the object or overwrites the one in the cluster. It goes
-// through an unstructured object because controller-runtime reads those straight
-// from the API server: a cached copy could make a changed policy look right.
-func ensureObject(ctx context.Context, c client.Client, desired client.Object) error {
-	return ensureUnstructured(ctx, c, toUnstructured(desired))
-}
-
+// toUnstructured is for network rules because controller-runtime reads unstructured
+// objects straight from the API server: a cached copy could make a changed policy look
+// right.
 func toUnstructured(object client.Object) *unstructured.Unstructured {
 	content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(object)
 	if err != nil {
@@ -80,7 +76,7 @@ var pathKinds = isolationKinds[:2]
 // closePaths closes what the spec no longer declares and opens nothing, so it can go
 // ahead of the audit log. A domain that left the spec keeps its namespace for now,
 // because deleting that destroys data; only the paths in and out of it go.
-func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication) error {
+func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) error {
 	if !app.DeletionTimestamp.IsZero() {
 		app = app.DeepCopy()
 		app.Spec.Domains, app.Spec.Links, neighbours = nil, nil, nil
@@ -91,10 +87,6 @@ func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choriste
 			domains = append(domains, choristerv1alpha1.DomainSpec{Name: name})
 		}
 	}
-	owners, err := ownership.ListOwners(ctx, r.Client)
-	if err != nil {
-		return err
-	}
 	var errs []error
 	for _, domain := range domains {
 		if !owners.HasDomain(app, domain.Name) {
@@ -103,7 +95,9 @@ func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choriste
 		if app.IsIsolated(domain.Name) {
 			isolated := toUnstructured(compiler.CompileIsolated(app, domain.Name))
 			setDomainLabels(app, domain.Name, isolated)
-			errs = append(errs, ensureUnstructured(ctx, r.Client, isolated))
+			if r.keeper(app).rules().Written[ruleKey(isolated)] == "" {
+				errs = append(errs, ensureUnstructured(ctx, r.Client, isolated))
+			}
 		}
 		errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, true))
 	}
@@ -208,22 +202,60 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 		}
 		owners[namespace] = ownership.ApplicationOwner(app) // The cache may not know yet.
 	}
+	keeper := r.keeper(app)
+	rules, others := wantedRules(app, neighbours, owners)
+	if err := keeper.prepare(ctx, rules); err != nil {
+		return owners, goerrors.Join(append(errs, err)...)
+	}
 	for _, domain := range app.Spec.Domains {
 		if owners.HasDomain(app, domain.Name) {
 			errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, false))
 		}
 	}
-	for _, domain := range app.Spec.Domains {
-		if mine[domain.Name] == "" {
-			continue
-		}
-		for _, object := range domainObjects(app, domain, neighbours, owners) {
-			if err := ensureUnstructured(ctx, r.Client, object); err != nil {
-				errs = append(errs, fmt.Errorf("%s %s/%s: %w", object.GetKind(), object.GetNamespace(), object.GetName(), err))
-			}
+	errs = append(errs, keeper.write(ctx, rules))
+	for _, object := range others {
+		if err := ensureUnstructured(ctx, r.Client, object); err != nil {
+			errs = append(errs, fmt.Errorf("%s %s/%s: %w", object.GetKind(), object.GetNamespace(), object.GetName(), err))
 		}
 	}
 	return owners, goerrors.Join(errs...)
+}
+
+// keeper looks after the network policies in the namespaces of the domains.
+func (r *ChoApplicationReconciler) keeper(app *choristerv1alpha1.ChoApplication) *ruleKeeper {
+	return &ruleKeeper{home: r.Client, target: r.Client, obj: app, managedBy: managedByApplication,
+		domainOf: func(namespace string) string { return strings.TrimPrefix(namespace, app.Name+"-") }}
+}
+
+// wantedRules returns what the application wants in the namespaces it owns: the policies
+// that open or close paths, and the others.
+func wantedRules(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) (rules, others []*unstructured.Unstructured) {
+	for _, domain := range app.Spec.Domains {
+		if !owners.HasDomain(app, domain.Name) {
+			continue
+		}
+		for _, object := range domainObjects(app, domain, neighbours, owners) {
+			if slices.Contains(pathKinds, object.GroupVersionKind()) {
+				rules = append(rules, object)
+			} else {
+				others = append(others, object)
+			}
+		}
+	}
+	return rules, others
+}
+
+// inspectRules puts back what others changed in the policies of the domains, and looks
+// for policies that chorister didn't write.
+func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) error {
+	var namespaces []string
+	for _, domain := range app.Spec.Domains {
+		if owners.HasDomain(app, domain.Name) {
+			namespaces = append(namespaces, app.Name+"-"+domain.Name)
+		}
+	}
+	rules, _ := wantedRules(app, neighbours, owners)
+	return r.keeper(app).inspect(ctx, rules, namespaces)
 }
 
 // recordNamespaces writes the namespaces to the status before they are created.
@@ -451,6 +483,24 @@ func (r *ChoApplicationReconciler) linkedApplications(ctx context.Context, objec
 		if targets(app, name) || targets(other, app.Name) {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(other)})
 		}
+	}
+	return requests
+}
+
+// applicationsOfRule maps a network policy to the applications it can matter to. Every
+// application looks at the cluster-wide ones.
+func (r *ChoApplicationReconciler) applicationsOfRule(ctx context.Context, object client.Object) []reconcile.Request {
+	if object.GetNamespace() != "" {
+		return r.applicationsOfNamespace(ctx, object)
+	}
+	list := &choristerv1alpha1.ChoApplicationList{}
+	if err := r.List(ctx, list); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list applications for a cluster-wide policy")
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(list.Items))
+	for i := range list.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 	}
 	return requests
 }

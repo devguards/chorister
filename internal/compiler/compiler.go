@@ -97,7 +97,7 @@ func CompileIngressHTTPRoute(network *choristerv1alpha1.ChoNetwork) *unstructure
 				"backendRefs": []any{
 					map[string]any{
 						"name": network.Name,
-						"port": network.Spec.Ingress.Port,
+						"port": int64(network.Spec.Ingress.Port), // An int can't be copied by DeepCopy.
 					},
 				},
 			},

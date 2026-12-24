@@ -1,0 +1,427 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/config/admission"
+)
+
+var _ = Describe("Changes by others", func() {
+	var (
+		log    *switchLogger
+		writes []string // of network rules, by chorister
+		c      client.Client
+		run    int
+	)
+	BeforeEach(func() {
+		run++
+		log, writes = &switchLogger{}, nil
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		note := func(verb string, o client.Object) {
+			if u, ok := o.(*unstructured.Unstructured); ok && strings.HasSuffix(u.GetKind(), "NetworkPolicy") {
+				writes = append(writes, verb+" "+u.GetKind()+"/"+u.GetName())
+			}
+		}
+		c = interceptor.NewClient(direct, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.CreateOption) error {
+				note("create", o)
+				return c.Create(ctx, o, options...)
+			},
+			Update: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.UpdateOption) error {
+				note("update", o)
+				return c.Update(ctx, o, options...)
+			},
+		})
+	})
+
+	newApp := func() *choristerv1alpha1.ChoApplication {
+		app := &choristerv1alpha1.ChoApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("drift%d", run), Namespace: "default"},
+			Spec: choristerv1alpha1.ChoApplicationSpec{
+				Owners: []string{"a@example.com"},
+				Policy: choristerv1alpha1.ApplicationPolicy{
+					Compliance: "essential",
+					Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}},
+					Network:    &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.example.com", Port: 443}}}},
+				},
+				Domains: []choristerv1alpha1.DomainSpec{
+					{Name: "pay", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},
+					{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		return app
+	}
+	newSandbox := func(app string) *choristerv1alpha1.ChoSandbox {
+		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: app + "-al", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: app, Domain: "pay", Name: "al", Owner: "a@example.com"}}
+		Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
+		return sandbox
+	}
+	newNetwork := func(app string) *choristerv1alpha1.ChoNetwork {
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: app + "-pay"}, Spec: choristerv1alpha1.ChoNetworkSpec{
+			Application: app, Domain: "pay", Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"api.example.com"}},
+			Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://i.example.com/k", Issuer: "https://i.example.com"}},
+				Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/open", Auth: "none"}, {Path: "/closed"}}}}}
+		Expect(k8sClient.Create(ctx, network)).To(Succeed())
+		return network
+	}
+	reconcileOnce := func(obj client.Object) error {
+		var r reconcile.Reconciler
+		switch obj.(type) {
+		case *choristerv1alpha1.ChoApplication:
+			r = &ChoApplicationReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log}
+		case *choristerv1alpha1.ChoSandbox:
+			r = &ChoSandboxReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log}
+		case *choristerv1alpha1.ChoNetwork:
+			r = &ChoNetworkReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log}
+		case *choristerv1alpha1.ChoCluster:
+			r = &ChoClusterReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log}
+		}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
+		ExpectWithOffset(2, k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+		return err
+	}
+	// settle reconciles until everything is done, and once more to see that it is: a
+	// version that still changes would wake the controller for ever.
+	settle := func(obj client.Object) {
+		for range 3 {
+			ExpectWithOffset(1, reconcileOnce(obj)).To(Succeed())
+		}
+		version, before := obj.GetResourceVersion(), len(writes)
+		ExpectWithOffset(1, reconcileOnce(obj)).To(Succeed())
+		ExpectWithOffset(1, obj.GetResourceVersion()).To(Equal(version))
+		ExpectWithOffset(1, writes[before:]).To(BeEmpty())
+	}
+	// said returns "action: what" of the events about the network since the last call.
+	said := func() []string {
+		out := []string{}
+		for _, e := range log.GetEvents() {
+			switch e.Action {
+			case actionRulesChanged:
+				Expect(e.Actor).To(Equal(auditActorUnknown))
+				out = append(out, e.Domain+": "+e.Details["changed"])
+			case actionForeignFound, actionForeignGone:
+				out = append(out, e.Domain+": "+e.Action+" "+e.Details["policy"])
+			case "AdmissionRulesMissing", "AdmissionRulesRestored":
+				out = append(out, e.Action+" "+e.Details["problems"])
+			}
+		}
+		log.Events = nil
+		return out
+	}
+	deny := func(namespace string) *networkingv1.NetworkPolicy {
+		policy := &networkingv1.NetworkPolicy{}
+		ExpectWithOffset(1, k8sClient.Get(ctx, keyOf(namespace, "default-deny"), policy)).To(Succeed())
+		return policy
+	}
+	cilium := func(kind, namespace, name string) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{}
+		o.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: kind})
+		o.SetNamespace(namespace)
+		o.SetName(name)
+		o.Object["spec"] = map[string]any{"endpointSelector": map[string]any{}, "egress": []any{map[string]any{"toEntities": []any{"all"}}}}
+		return o
+	}
+	isolated := func(conditions []metav1.Condition) metav1.Condition {
+		found := meta.FindStatusCondition(conditions, conditionNetworkIsolated)
+		ExpectWithOffset(1, found).NotTo(BeNil())
+		return *found
+	}
+	open := func(policy *networkingv1.NetworkPolicy) {
+		policy.Spec.Egress = []networkingv1.NetworkPolicyEgressRule{{}}
+		ExpectWithOffset(1, k8sClient.Update(ctx, policy)).To(Succeed())
+	}
+
+	It("are undone in the policies of domains and sandboxes, and recorded once", func() {
+		app := newApp()
+		settle(app)
+		sandbox := newSandbox(app.Name)
+		settle(sandbox)
+		Expect(said()).To(BeEmpty(), "what chorister writes itself is no change by others")
+
+		for namespace, obj := range map[string]client.Object{app.Name + "-pay": app, app.Name + "-pay-sandbox-al": sandbox} {
+			By("one that was opened, and one that is gone")
+			open(deny(namespace))
+			Expect(k8sClient.Delete(ctx, cilium("CiliumNetworkPolicy", namespace, "allow-dns"))).To(Succeed())
+			Expect(reconcileOnce(obj)).To(Succeed())
+			Expect(deny(namespace).Spec.Egress).To(BeEmpty())
+			Expect(k8sClient.Get(ctx, keyOf(namespace, "allow-dns"), cilium("CiliumNetworkPolicy", "", ""))).To(Succeed())
+			Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(HaveKeyWithValue("found.NetworkPolicy.default-deny", ContainSubstring(`"egress":[{}]`)))
+			settle(obj)
+			Expect(said()).To(Equal([]string{fmt.Sprintf("pay: CiliumNetworkPolicy %[1]s/allow-dns was deleted. chorister put it back; "+
+				"NetworkPolicy %[1]s/default-deny was changed. chorister put it back", namespace)}))
+
+			By("the same again is another event, also if only the labels change")
+			policy := deny(namespace)
+			policy.Labels = nil
+			Expect(k8sClient.Update(ctx, policy)).To(Succeed())
+			settle(obj)
+			Expect(deny(namespace).Labels).To(HaveKey(labelApplication))
+			Expect(said()).To(HaveLen(1))
+
+			By("without waiting for the audit log, which gets the events later, in order")
+			log.broken = true
+			open(deny(namespace))
+			Expect(reconcileOnce(obj)).To(MatchError(ContainSubstring("audit write failed")))
+			Expect(deny(namespace).Spec.Egress).To(BeEmpty())
+			Expect(k8sClient.Delete(ctx, deny(namespace))).To(Succeed())
+			Expect(reconcileOnce(obj)).To(MatchError(ContainSubstring("audit write failed")))
+			Expect(deny(namespace).Spec.Egress).To(BeEmpty())
+			log.broken = false
+			settle(obj)
+			Expect(said()).To(Equal([]string{fmt.Sprintf("pay: NetworkPolicy %s/default-deny was changed. chorister put it back", namespace),
+				fmt.Sprintf("pay: NetworkPolicy %s/default-deny was deleted. chorister put it back", namespace)}))
+		}
+	})
+
+	It("are not made up when chorister itself changes the policies", func() {
+		app := newApp()
+		settle(app)
+		app.Spec.Domains[0].Consumes = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(app)
+		app.Annotations = map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + "pay": "true"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(app)
+		app.Annotations = nil
+		app.Spec.Domains = app.Spec.Domains[1:]
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(app)
+		Expect(said()).To(BeEmpty())
+
+		By("not even when it was stopped before it could save what it wrote")
+		app.Spec.Domains[0].Sensitivity = "restricted"
+		app.Spec.Domains = append(app.Spec.Domains, choristerv1alpha1.DomainSpec{Name: "web",
+			Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}})
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		whole := c
+		killed := 0
+		for lives := range 12 {
+			writesLeft := lives
+			c = interceptor.NewClient(whole.(client.WithWatch), interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, o client.Object, options ...client.SubResourceUpdateOption) error {
+				if writesLeft--; writesLeft < 0 {
+					return fmt.Errorf("killed")
+				}
+				return c.SubResource(sub).Update(ctx, o, options...)
+			}})
+			if reconcileOnce(app) != nil {
+				killed++
+			}
+		}
+		Expect(killed).To(BeNumerically(">", 1))
+		c = whole
+		settle(app)
+		Expect(said()).To(BeEmpty())
+	})
+
+	It("don't count when the cache is behind", func() {
+		app := newApp()
+		settle(app)
+		old := app.DeepCopy()
+		app.Spec.Domains[0].Consumes = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(app)
+		open(deny(app.Name + "-pay")) // The old version would explain this, but not only this.
+
+		stale := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+			if cached, ok := o.(*choristerv1alpha1.ChoApplication); ok {
+				old.DeepCopyInto(cached)
+				return nil
+			}
+			return c.Get(ctx, key, o, options...)
+		}})
+		_, err := (&ChoApplicationReconciler{Client: stale, Scheme: c.Scheme(), AuditLogger: log}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(err).To(MatchError(ContainSubstring("the cache has an older version")))
+		Expect(said()).To(BeEmpty())
+		Expect(k8sClient.Get(ctx, keyOf(app.Name+"-pay", "allow-egress-to-auth-8080"), &networkingv1.NetworkPolicy{})).NotTo(Succeed())
+		settle(app)
+		Expect(said()).To(HaveLen(1))
+	})
+
+	It("are named when they are policies of their own, and not deleted", func() {
+		app := newApp()
+		settle(app)
+		sandbox := newSandbox(app.Name)
+		settle(sandbox)
+		Expect(isolated(app.Status.Conditions).Status).To(Equal(metav1.ConditionTrue))
+
+		namespace := app.Name + "-pay"
+		mine := cilium("CiliumNetworkPolicy", namespace, "mine")
+		wide := cilium("CiliumClusterwideNetworkPolicy", "", app.Name)
+		wide.Object["spec"].(map[string]any)["endpointSelector"] = map[string]any{"matchLabels": map[string]any{"k8s:io.cilium.k8s.namespace.labels.chorister.dev/application": app.Name}}
+		denies := cilium("CiliumClusterwideNetworkPolicy", "", app.Name+"-denies")
+		denies.Object["spec"] = map[string]any{"endpointSelector": map[string]any{}, "egressDeny": []any{map[string]any{"toEntities": []any{"world"}}}}
+		for _, policy := range []client.Object{mine, wide, denies} {
+			Expect(k8sClient.Create(ctx, policy)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, policy))).To(Succeed()) })
+		}
+
+		By("also while the audit log is down")
+		log.broken = true
+		Expect(reconcileOnce(app)).To(MatchError(ContainSubstring("audit write failed")))
+		Expect(isolated(app.Status.Conditions)).To(And(HaveField("Status", metav1.ConditionFalse),
+			HaveField("Message", HaveSuffix("CiliumClusterwideNetworkPolicy "+app.Name+"; CiliumNetworkPolicy "+namespace+"/mine"))))
+		log.broken = false
+		settle(app)
+		Expect(said()).To(Equal([]string{": ForeignNetworkPolicyFound CiliumClusterwideNetworkPolicy " + app.Name,
+			"pay: ForeignNetworkPolicyFound CiliumNetworkPolicy " + namespace + "/mine"}))
+		settle(sandbox)
+		Expect(isolated(sandbox.Status.Conditions).Message).To(HaveSuffix("declare the path: CiliumClusterwideNetworkPolicy " + app.Name))
+		said()
+
+		By("telling when one is changed, and when it is gone")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(mine), mine)).To(Succeed())
+		mine.Object["spec"].(map[string]any)["ingress"] = []any{map[string]any{"fromEntities": []any{"all"}}}
+		Expect(k8sClient.Update(ctx, mine)).To(Succeed())
+		settle(app)
+		Expect(said()).To(Equal([]string{"pay: ForeignNetworkPolicyFound CiliumNetworkPolicy " + namespace + "/mine"}))
+		Expect(k8sClient.Delete(ctx, mine)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, wide)).To(Succeed())
+		settle(app)
+		Expect(said()).To(Equal([]string{": ForeignNetworkPolicyGone CiliumClusterwideNetworkPolicy " + app.Name,
+			"pay: ForeignNetworkPolicyGone CiliumNetworkPolicy " + namespace + "/mine"}))
+		Expect(isolated(app.Status.Conditions).Status).To(Equal(metav1.ConditionTrue))
+
+		By("removing one that carries the label of chorister")
+		posing := cilium("CiliumNetworkPolicy", namespace, "posing")
+		posing.SetLabels(map[string]string{labelManagedBy: managedByApplication})
+		Expect(k8sClient.Create(ctx, posing)).To(Succeed())
+		settle(app)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(posing), posing)).NotTo(Succeed())
+		Expect(said()).To(Equal([]string{"pay: CiliumNetworkPolicy " + namespace + "/posing was added under the label of chorister. chorister removes it"}))
+	})
+
+	It("are undone in what a ChoNetwork opens", func() {
+		app := newApp()
+		settle(app)
+		network := newNetwork(app.Name)
+		settle(network)
+		settle(app)
+		Expect(said()).To(BeEmpty())
+		Expect(isolated(app.Status.Conditions).Status).To(Equal(metav1.ConditionTrue), "the policy of a ChoNetwork is declared")
+
+		egress := cilium("CiliumNetworkPolicy", network.Namespace, "out-egress")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(egress), egress)).To(Succeed())
+		declared := egress.DeepCopy().Object["spec"]
+		egress.Object["spec"].(map[string]any)["egress"] = []any{map[string]any{"toEntities": []any{"all"}}}
+		Expect(k8sClient.Update(ctx, egress)).To(Succeed())
+		route := &unstructured.Unstructured{}
+		route.SetGroupVersionKind(httpRouteKind)
+		Expect(k8sClient.Get(ctx, keyOf(network.Namespace, "out-ingress"), route)).To(Succeed())
+		declaredRoute := route.DeepCopy().Object["spec"]
+		route.Object["spec"].(map[string]any)["hostnames"] = []any{"evil.example.com"}
+		Expect(k8sClient.Update(ctx, route)).To(Succeed())
+		log.broken = true
+		Expect(reconcileOnce(network)).To(MatchError(ContainSubstring("audit write failed")))
+		Expect(meta.FindStatusCondition(network.Status.Conditions, "Ready").Reason).To(Equal("AuditWriteFailed"))
+		log.broken = false
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(egress), egress)).To(Succeed())
+		Expect(egress.Object["spec"]).To(Equal(declared))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(route), route)).To(Succeed())
+		Expect(route.Object["spec"]).To(Equal(declaredRoute))
+		settle(network)
+		Expect(said()).To(Equal([]string{"pay: CiliumNetworkPolicy " + network.Namespace + "/out-egress was changed. chorister put it back; " +
+			"HTTPRoute " + network.Namespace + "/out-ingress was changed. chorister put it back"}))
+
+		By("saying nothing about what chorister changes and closes itself")
+		network.Spec.Ingress.Port = 9090
+		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		settle(network)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(route), route)).To(Succeed())
+		Expect(route.Object["spec"]).NotTo(Equal(declaredRoute))
+		network.Spec.Egress = nil
+		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		settle(network)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(egress), egress)).NotTo(Succeed())
+		Expect(said()).To(BeEmpty())
+
+		By("removing what poses as its rule")
+		posing := cilium("CiliumNetworkPolicy", network.Namespace, "out-egress")
+		posing.SetLabels(map[string]string{labelManagedBy: managedByNetwork})
+		Expect(k8sClient.Create(ctx, posing)).To(Succeed())
+		settle(network)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(posing), posing)).NotTo(Succeed())
+		Expect(said()).To(HaveLen(1))
+	})
+
+	It("show in the cluster when they are to the admission rules", func() {
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("drift%d", run), Namespace: "default"}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { deleteCluster(cluster) })
+		rules, err := admission.Objects("cho-system")
+		Expect(err).NotTo(HaveOccurred())
+		app := newApp()
+		settle(app)
+		DeferCleanup(func() { // The API server applies the rules a little longer, and the other tests aren't exempt.
+			policy := deny(app.Name + "-pay")
+			Eventually(func() error { return k8sClient.Update(ctx, policy, client.DryRunAll) }, "20s").Should(Succeed())
+			time.Sleep(time.Second)
+		})
+		for _, rule := range rules {
+			Expect(k8sClient.Create(ctx, rule)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, rule))).To(Succeed()) })
+		}
+		check := func(status metav1.ConditionStatus, text string, events ...string) {
+			for range 3 {
+				ExpectWithOffset(1, reconcileOnce(cluster)).To(Succeed())
+			}
+			condition := meta.FindStatusCondition(cluster.Status.Conditions, conditionAdmissionRules)
+			ExpectWithOffset(1, condition).NotTo(BeNil())
+			ExpectWithOffset(1, condition.Status).To(Equal(status), condition.Message)
+			ExpectWithOffset(1, condition.Message).To(ContainSubstring(text))
+			ExpectWithOffset(1, said()).To(ConsistOf(events))
+		}
+		check(metav1.ConditionTrue, "refuses changes")
+
+		const binding = "ValidatingAdmissionPolicyBinding chorister-network-policies"
+		Expect(k8sClient.Delete(ctx, rules[1])).To(Succeed())
+		check(metav1.ConditionFalse, binding+" is missing", "AdmissionRulesMissing "+binding+" is missing")
+
+		By("noticing one that doesn't refuse anything any more, although it is there")
+		audit := rules[1].DeepCopy()
+		audit.SetResourceVersion("")
+		audit.SetUID("")
+		Expect(unstructured.SetNestedStringSlice(audit.Object, []string{"Audit"}, "spec", "validationActions")).To(Succeed())
+		Expect(k8sClient.Create(ctx, audit)).To(Succeed())
+		check(metav1.ConditionFalse, binding+" is not the one", "AdmissionRulesMissing "+binding+" is not the one of this version of chorister")
+
+		Expect(unstructured.SetNestedStringSlice(audit.Object, []string{"Deny"}, "spec", "validationActions")).To(Succeed())
+		Expect(k8sClient.Update(ctx, audit)).To(Succeed())
+		check(metav1.ConditionTrue, "refuses changes", "AdmissionRulesRestored ")
+		Expect(strings.Join(cluster.Status.Audited.Facts, " ")).NotTo(ContainSubstring(admissionFact))
+	})
+})
