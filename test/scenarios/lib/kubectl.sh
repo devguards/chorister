@@ -17,12 +17,24 @@ kctl() {
   fi
 }
 
-# chorister_kctl <args...>: kubectl as a service account of chorister. In production nobody else
-# may write components or start pods. A scenario that isn't about promotions says with it that
-# chorister put them there.
+# chorister_kctl <args...>: kubectl as a pod of chorister. In production nobody else may write
+# components or start pods. A scenario that isn't about promotions says with it that chorister
+# put them there. The rules want the name of a pod (as-user-extra), which only a cluster
+# administrator can add, and kubectl takes it only from a file.
 chorister_kctl() {
-  kctl --as=system:serviceaccount:cho-system:scenario --as-group=system:serviceaccounts:cho-system \
-    --as-group=system:masters "$@"
+  local config rc=0
+  config="$(mktemp)"
+  kctl config view --raw --minify --flatten -o json | python3 -c '
+import json, sys
+config = json.load(sys.stdin)
+config["users"][0]["user"].update({
+    "as": "system:serviceaccount:cho-system:scenario",
+    "as-groups": ["system:serviceaccounts:cho-system", "system:masters"],
+    "as-user-extra": {"authentication.kubernetes.io/pod-name": ["scenario"]}})
+json.dump(config, sys.stdout)' >"$config" || rc=$?
+  [[ $rc != 0 ]] || KUBECONFIG="$config" kubectl "$@" || rc=$?
+  rm -f "$config"
+  return "$rc"
 }
 
 # operator_kctl <args...>: kubectl as a service account outside the applications, like that of

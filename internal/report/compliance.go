@@ -144,6 +144,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 		checkNonRoot(ctx, q.Client(), app),
 		checkDefaultDeny(ctx, q.Client(), app),
 		checkAdmissionRules(ctx, q.Client()),
+		checkBypass(ctx, q.Client()),
 		checkEncryptionAtRest(ctx, q.Client(), app),
 		checkCISBenchmark(cluster, clusterErr),
 		checkEncryptionInTransit(ctx, q.Client(), app),

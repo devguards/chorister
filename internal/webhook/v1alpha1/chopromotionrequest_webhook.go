@@ -114,7 +114,7 @@ func (v *ChoPromotionRequestCustomValidator) validateFinalizer(ctx context.Conte
 	if err != nil {
 		return fmt.Errorf("removing a finalizer requires admission context: %w", err)
 	}
-	if v.ControllerUser == "" || req.UserInfo.Username != v.ControllerUser {
+	if !byController(v.ControllerUser, req.UserInfo) {
 		return forbidPromotion(newPR, "only the controller may remove the finalizer %s: it records the deletion first", choristerv1alpha1.PromotionFinalizer)
 	}
 	return nil
@@ -146,7 +146,7 @@ func (v *ChoPromotionRequestCustomValidator) validateStatusOwnership(ctx context
 		return fmt.Errorf("status writes require admission context: %w", err)
 	}
 	username := req.UserInfo.Username
-	if v.ControllerUser != "" && username == v.ControllerUser {
+	if byController(v.ControllerUser, req.UserInfo) {
 		return nil
 	}
 

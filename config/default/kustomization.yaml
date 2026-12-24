@@ -72,6 +72,11 @@ replacements:
        options: # "system:serviceaccounts:" + "cho-system" in ...
          delimiter: '"'
          index: 3
+     - select:
+         kind: ValidatingAdmissionPolicy
+         name: own-namespace
+       fieldPaths:
+         - .spec.matchConstraints.namespaceSelector.matchLabels.[kubernetes.io/metadata.name]
 # - source: # Uncomment the following block to enable certificates for metrics
 #     kind: Service
 #     version: v1

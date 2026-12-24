@@ -107,8 +107,21 @@ means:
   Not covered: in the own sandbox a member can read the token of a database with `kubectl exec`. It
   works while that pod lives, for what StackGres lets the pod do in the sandbox.
   Nor: policies for the whole cluster (they are reported, see below), a way in through the node of
-  a pod (`nodes/proxy`, `kubectl debug node`), and somebody who may act as a service account of chorister, `kube-system` or an operator. The Kubernetes role `edit`, given for the
-  whole cluster, includes that.
+  a pod (`nodes/proxy`, `kubectl debug node`), and somebody who may act as a service account of
+  `kube-system` or an operator. The Kubernetes role `edit`, given for the whole cluster, includes that.
+- **Nobody poses as chorister**: the rules and the webhooks take a request for chorister's only if it
+  comes with the token of a pod in chorister's namespace. Impersonating its account isn't enough, and
+  only a cluster administrator could add a pod to that. In that namespace only cluster
+  administrators (whoever may delete a `ValidatingAdmissionPolicyBinding`) and Kubernetes itself
+  change pods, Deployments, Services, Secrets, ConfigMaps and service accounts, take tokens or get
+  into a pod; operators may write Secrets, because cert-manager renews the certificate there. chorister's
+  own kinds (applications, memberships, promotion requests) aren't affected. The report names everybody
+  whose rights lead past the rules and fails for people who aren't administrators
+  (`only-admins-bypass-rules`).
+  To run the controller outside the cluster with the rules on, start a pod with its
+  account as an administrator and give the controller a token that belongs to that pod:
+  `kubectl create token chorister-controller-manager -n cho-system --bound-object-kind Pod --bound-object-name POD`.
+  It ends with the pod.
 - **Changes by others are noticed**, if somebody gets round or switches off the
   admission policies. A network policy or route of chorister that was edited or deleted
   is back within seconds, also while the audit log is down, and the audit log says what
@@ -407,7 +420,9 @@ ChoPromotionRequest only.
    CLI. Re-add only together with a real controller implementation.
 5. **Multi-cluster degrades silently.** `ClientForRole` falls back to the
    local client when no remote is registered; remote sandboxes get only
-   namespace + NetworkPolicy. Treat multi-cluster as experimental.
+   namespace + NetworkPolicy. Treat multi-cluster as experimental. The admission
+   policies would refuse chorister itself in a registered cluster, because the token
+   in a kubeconfig belongs to no pod there: don't install them in that cluster.
 6. **OIDC group sync is inactive** — `OIDCGroupChecker` is nil in
    `cmd/main.go`; expiry-based deprovisioning works, group-removal does not.
 7. **The audit log says who only while the webhooks run.** With

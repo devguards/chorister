@@ -94,6 +94,7 @@ var supportedControls = map[string][]Control{
 	},
 	// The rules keep others from changing network policies, access and components.
 	"admission-rules-installed": {soc2CC61, soc2CC63, soc2CC81, isoAccessRights, isoConfiguration, isoChange},
+	"only-admins-bypass-rules":  {soc2CC61, soc2CC63, isoAccessRights, isoAccessRestricted},
 	// The benchmark's own controls on encryption at rest are about etcd, not volumes.
 	"volumes-encrypted": {soc2CC61, isoCryptography},
 	// Its result would be about the benchmark as a whole, which has no number.

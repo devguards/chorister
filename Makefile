@@ -136,7 +136,7 @@ build: manifests generate fmt vet ## Build manager and CLI binaries.
 	go build -o bin/chorister cmd/chorister/*.go
 
 .PHONY: run
-run: manifests generate fmt vet ## Run a controller from your host.
+run: manifests generate fmt vet ## Run a controller from your host. With the admission policies installed it needs the token of a pod, see STATUS.md.
 	go run ./cmd/main.go
 
 # If you wish to build the manager image targeting other platforms you can use the --platform flag.

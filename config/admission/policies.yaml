@@ -4,6 +4,9 @@
 # "Break-glass" in SECURITY_COMPLIANCE.md.
 #
 # "cho-system" is the namespace of the controller. kustomize writes the real one there.
+# The name of its account isn't enough, because whoever has the Kubernetes role "edit" may
+# impersonate that. The API server adds the name of the pod only for a token that belongs to a
+# pod, and own-namespace below keeps others from getting one.
 
 # Policies only ever add access, so one more policy is one more way in or out. An Ingress or
 # a route doesn't get past the policies by itself, but a ChoNetwork lets the ingress proxy
@@ -34,7 +37,9 @@ spec:
       scope: Namespaced # A selector for namespaces lets through what isn't in one, like a GatewayClass.
   variables:
   - name: chorister
-    expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
+    expression: >-
+      "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
+      request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
   - name: cleanup # Kubernetes, when a namespace or an owner goes
     expression: >-
       request.userInfo.username in [
@@ -89,7 +94,9 @@ spec:
       resources: [jobs, cronjobs]
   variables:
   - name: chorister
-    expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
+    expression: >-
+      "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
+      request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
   - name: serviceAccount
     expression: request.userInfo.username.startsWith("system:serviceaccount:")
   # Operators and Kubernetes itself. An account of this namespace has only what an operator
@@ -156,7 +163,9 @@ spec:
       resources: [namespaces, namespaces/status, namespaces/finalize] # each can change labels
   variables:
   - name: chorister
-    expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
+    expression: >-
+      "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
+      request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
   - name: labels
     expression: object.metadata.?labels.orValue({})
   - name: oldLabels
@@ -215,7 +224,9 @@ spec:
       scope: Namespaced # not the ChoCluster
   variables:
   - name: chorister
-    expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
+    expression: >-
+      "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
+      request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
   - name: cleanup # Kubernetes, when a namespace or an owner goes
     expression: >-
       request.userInfo.username in [
@@ -270,7 +281,9 @@ spec:
       resources: [jobs, cronjobs]
   variables:
   - name: chorister
-    expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
+    expression: >-
+      "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
+      request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
   - name: kubernetes # makes pods from Deployments and the like, which were checked themselves
     expression: >-
       "system:serviceaccounts:kube-system" in request.userInfo.groups ||
@@ -328,7 +341,9 @@ spec:
       resources: [pods/exec, pods/attach, pods/portforward, pods/proxy, services/proxy]
   variables:
   - name: chorister
-    expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
+    expression: >-
+      "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
+      request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
   validations:
   - expression: variables.chorister || request.userInfo.username.startsWith("system:serviceaccount:")
     reason: Forbidden
@@ -342,4 +357,79 @@ metadata:
   name: connections
 spec:
   policyName: connections
+  validationActions: [Deny]
+---
+# Whoever starts a pod in chorister's own namespace, gets into its pod or gets a token for it
+# acts as chorister, and then no other rule holds. The Service leads to the webhooks, a
+# ConfigMap holds the end of the audit log. Only those may who could switch the rules off
+# anyway. Declarations of chorister (chorister.dev) aren't meant here.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: own-namespace
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: {kubernetes.io/metadata.name: "cho-system"} # Kubernetes sets it, nobody can change it.
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources:
+      - pods
+      - pods/ephemeralcontainers
+      - replicationcontrollers
+      - replicationcontrollers/scale
+      - serviceaccounts
+      - serviceaccounts/token
+      - secrets
+      - configmaps
+      - services
+      - endpoints
+    - apiGroups: [discovery.k8s.io]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [endpointslices]
+    - apiGroups: [apps]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [deployments, replicasets, statefulsets, daemonsets, "*/scale"]
+    - apiGroups: [batch]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [jobs, cronjobs]
+    - apiGroups: [""]
+      apiVersions: ["*"]
+      operations: [CONNECT]
+      resources: [pods/exec, pods/attach, pods/portforward, pods/proxy, services/proxy]
+  variables:
+  - name: chorister
+    expression: >-
+      "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
+      request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
+  - name: administrator
+    expression: >-
+      authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicybindings").check("delete").allowed()
+  - name: kubernetes # Its controllers make pods and tokens, a kubelet gets the token for the pod on its node.
+    expression: >-
+      ["system:serviceaccounts:kube-system", "system:nodes"].exists(g, g in request.userInfo.groups) ||
+      request.userInfo.username == "system:kube-controller-manager"
+  - name: certificate # cert-manager writes the one of the webhooks
+    expression: >-
+      request.resource.resource == "secrets" && request.userInfo.username.startsWith("system:serviceaccount:") &&
+      (request.operation == "DELETE" || object.?type.orValue("") != "kubernetes.io/service-account-token")
+  validations:
+  - expression: variables.chorister || variables.kubernetes || variables.certificate || variables.administrator
+    reason: Forbidden
+    message: >-
+      only cluster administrators change what runs beside chorister, or get into it, because that is
+      as good as acting as chorister
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: own-namespace
+spec:
+  policyName: own-namespace
   validationActions: [Deny]

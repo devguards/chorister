@@ -19,6 +19,7 @@ package report
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -624,6 +625,61 @@ func TestComplianceReport_AdmissionRulesMissing(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(testReportScheme()).Build()
 	if got := findCheck(t, c, testReportApp("myproduct", "essential", nil), "admission-rules-installed"); got.Status != CheckFail || !strings.Contains(got.Evidence, "chorister-network-policies is missing") {
 		t.Errorf("got %s %q", got.Status, got.Evidence)
+	}
+}
+
+// Each way past the rules is a role of its own here, bound to one person or account.
+func TestComplianceReport_WhoGetsRoundTheRules(t *testing.T) {
+	binding := func(role, kind, namespace, name string) *rbacv1.ClusterRoleBinding {
+		return &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "b-" + role + "-" + strings.ReplaceAll(name, ":", ".")},
+			RoleRef: rbacv1.RoleRef{Kind: "ClusterRole", Name: role}, Subjects: []rbacv1.Subject{{Kind: kind, Namespace: namespace, Name: name}}}
+	}
+	inNamespace := func(namespace, role, name string) *rbacv1.RoleBinding {
+		return &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "b-" + name}, RoleRef: rbacv1.RoleRef{Kind: "ClusterRole", Name: role},
+			Subjects: []rbacv1.Subject{{Kind: "User", Name: name}}}
+	}
+	role := func(name, group, resource, verb string) *rbacv1.ClusterRole {
+		return &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{group}, Resources: []string{resource}, Verbs: []string{verb}}}}
+	}
+	view := role("view", "", "pods", "get")
+	base := []client.Object{role("cluster-admin", "*", "*", "*"), view, binding("cluster-admin", "Group", "", "system:masters"),
+		binding("cluster-admin", "ServiceAccount", "cho-system", "chorister"), binding("cluster-admin", "User", "", "system:kube-controller-manager"),
+		binding("view", "User", "", "reader")}
+	for name, tt := range map[string]struct {
+		objects  []client.Object
+		status   string
+		evidence string
+	}{
+		"administrators only": {nil, CheckPass, "switch the rules off: group system:masters through"},
+		"accounts of kube-system, tokens": {[]client.Object{role("r", "", "serviceaccounts/token", "create"), binding("r", "User", "", "eddie")},
+			CheckFail, "user eddie through ClusterRoleBinding b-r-eddie (r) may take tokens"},
+		"impersonation":        {[]client.Object{role("r", "", "serviceaccounts", "impersonate"), binding("r", "Group", "", "devs")}, CheckFail, "group devs through ClusterRoleBinding b-r-devs (r) may impersonate"},
+		"everybody":            {[]client.Object{role("r", "apps", "deployments", "create"), binding("r", "Group", "", "system:authenticated")}, CheckFail, "group system:authenticated through"},
+		"shells":               {[]client.Object{role("r", "", "*/exec", "create"), binding("r", "User", "", "eddie")}, CheckFail, "may get into pods"},
+		"nodes":                {[]client.Object{role("r", "", "nodes/proxy", "get"), binding("r", "User", "", "eddie")}, CheckFail, "through their node"},
+		"roles":                {[]client.Object{role("r", rbacv1.GroupName, "clusterroles", "bind"), binding("r", "User", "", "eddie")}, CheckFail, "give out any right"},
+		"an operator is named": {[]client.Object{role("r", "", "pods", "create"), binding("r", "ServiceAccount", "cert-manager", "cm")}, CheckPass, "for you to judge: cert-manager/cm through"},
+		"in kube-system":       {[]client.Object{role("r", "", "pods", "create"), inNamespace("kube-system", "r", "eddie")}, CheckFail, "RoleBinding kube-system/b-eddie"},
+		"beside an operator": {[]client.Object{role("r", "", "pods", "create"), binding("r", "ServiceAccount", "cert-manager", "cm"), inNamespace("cert-manager", "r", "eddie")},
+			CheckFail, "RoleBinding cert-manager/b-eddie"},
+		"in a namespace of no account": {[]client.Object{role("r", "", "pods", "create"), inNamespace("elsewhere", "r", "eddie")}, CheckPass, "nobody else"},
+		"in chorister's own":           {[]client.Object{role("r", "", "pods", "create"), inNamespace("cho-system", "r", "eddie")}, CheckPass, "nobody else"},
+	} {
+		c := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(append(tt.objects, base...)...).Build()
+		got := findCheck(t, c, testReportApp("myproduct", "essential", nil), "only-admins-bypass-rules")
+		if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) || strings.Contains(got.Evidence, "reader") {
+			t.Errorf("%s: got %s %q", name, got.Status, got.Evidence)
+		}
+	}
+	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(testReportScheme()).Build(), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*rbacv1.ClusterRoleList); ok {
+				return errors.New("forbidden")
+			}
+			return c.List(ctx, list, opts...)
+		}})
+	if got := findCheck(t, c, testReportApp("myproduct", "essential", nil), "only-admins-bypass-rules"); got.Status != CheckUnknown {
+		t.Errorf("not readable: got %s %q", got.Status, got.Evidence)
 	}
 }
 

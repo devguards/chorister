@@ -19,14 +19,20 @@ package v1alpha1
 import (
 	"fmt"
 	"slices"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	admissionv1 "k8s.io/api/admission/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/edits"
@@ -217,3 +223,39 @@ var _ = Describe("The notes about who changed an object", func() {
 		}
 	})
 })
+
+// Whoever has the role "edit" may impersonate chorister's account, but not add a pod to it.
+func TestEditsWebhooksKnowTheControllerByItsPod(t *testing.T) {
+	const account = "system:serviceaccount:cho-system:chorister"
+	impostor := authenticationv1.UserInfo{Username: account}
+	own := authenticationv1.UserInfo{Username: account, Extra: map[string]authenticationv1.ExtraValue{podOfToken: {"chorister-0"}}}
+	stored := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "x", Finalizers: []string{"x/y"}}}
+	known := runtime.NewScheme()
+	if err := choristerv1alpha1.AddToScheme(known); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(known).WithObjects(stored).Build()
+	for _, tt := range []struct {
+		user    authenticationv1.UserInfo
+		allowed bool
+		name    string
+	}{{impostor, false, account}, {own, true, edits.Controller}} {
+		status := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Update, SubResource: "status", UserInfo: tt.user,
+			OldObject: runtime.RawExtension{Raw: []byte(`{}`)}, Object: runtime.RawExtension{Raw: []byte(`{"status":{"audited":{"edits":9}}}`)}}}
+		if got := (&editRecorder{controllerUser: account}).Handle(t.Context(), status); got.Allowed != tt.allowed {
+			t.Errorf("%s: status.audited changed: %v, want %v", tt.name, got.Allowed, tt.allowed)
+		}
+		deletion := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Delete, UserInfo: tt.user, Namespace: "x",
+			Kind:      metav1.GroupVersionKind{Group: "chorister.dev", Version: "v1alpha1", Kind: "ChoApplication"},
+			OldObject: runtime.RawExtension{Raw: []byte(`{"metadata":{"name":"a","namespace":"x"}}`)}}}
+		if got := (&deletionRecorder{controllerUser: account, reader: c, writer: c}).Handle(t.Context(), deletion); !got.Allowed {
+			t.Fatalf("%s: %v", tt.name, got.Result)
+		}
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(stored), stored); err != nil {
+			t.Fatal(err)
+		}
+		if notes := edits.Of(stored); len(notes) == 0 || notes[len(notes)-1].User != tt.name {
+			t.Errorf("deleted by %s, but the notes say %v", tt.name, notes)
+		}
+	}
+}

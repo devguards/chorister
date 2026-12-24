@@ -81,7 +81,25 @@ func controllerUser(mgr ctrl.Manager) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve the controller's own identity: %w", err)
 	}
-	return self.Status.UserInfo.Username, nil
+	name := self.Status.UserInfo.Username
+	if !byController(name, self.Status.UserInfo) {
+		return "", fmt.Errorf("the token of %s belongs to no pod, so nobody could tell chorister from somebody who "+
+			"impersonates it. Outside the cluster, use one of its pod: "+
+			"kubectl create token ACCOUNT -n NAMESPACE --bound-object-kind Pod --bound-object-name POD", name)
+	}
+	return name, nil
+}
+
+// podOfToken is what the API server knows about the token of a pod.
+const podOfToken = "authentication.kubernetes.io/pod-name"
+
+// byController reports whether the controller, whose user name is self, sent a request. Many
+// may impersonate a service account, but only cluster administrators can add the name of a
+// pod to that. The admission policies tell chorister the same way (config/admission). A
+// developer's own user has no pod, and the role "edit" can't impersonate it.
+func byController(self string, user authenticationv1.UserInfo) bool {
+	return self != "" && user.Username == self &&
+		(!strings.HasPrefix(self, "system:serviceaccount:") || len(user.Extra[podOfToken]) > 0)
 }
 
 // +kubebuilder:webhook:path=/mutate-chorister-dev-v1alpha1-edits,mutating=true,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=choapplications;choapplications/status;choclusters;choclusters/status;chodomainmemberships;chodomainmemberships/status;chosandboxes;chosandboxes/status;chonetworks;chonetworks/status;chopromotionrequests,verbs=create;update,versions=v1alpha1,name=medits-v1alpha1.kb.io,admissionReviewVersions=v1,reinvocationPolicy=IfNeeded
@@ -103,11 +121,11 @@ func (r *editRecorder) Handle(_ context.Context, req admission.Request) admissio
 		return admission.Errored(http.StatusBadRequest, err)
 	}
 	user := req.UserInfo.Username
-	byController := r.controllerUser != "" && user == r.controllerUser
+	own := byController(r.controllerUser, req.UserInfo)
 
 	if req.SubResource == "status" {
 		// It says which changes the log tells of. Whoever changes it can hide some.
-		if !byController && !equality.Semantic.DeepEqual(before.status["audited"], after.status["audited"]) {
+		if !own && !equality.Semantic.DeepEqual(before.status["audited"], after.status["audited"]) {
 			return admission.Denied("status.audited belongs to the controller")
 		}
 		return admission.Allowed("")
@@ -116,7 +134,7 @@ func (r *editRecorder) Handle(_ context.Context, req admission.Request) admissio
 	// What the author of the request sends as the notes doesn't count. Only the
 	// controller writes them itself, see deletionRecorder.
 	notes := edits.Of(&before.Metadata)
-	if byController && req.Operation == admissionv1.Update {
+	if own && req.Operation == admissionv1.Update {
 		notes = edits.Of(&after.Metadata)
 	}
 	recorded := before.recordedEdits()
@@ -128,7 +146,7 @@ func (r *editRecorder) Handle(_ context.Context, req admission.Request) admissio
 		return e.Seq <= recorded && (e.What != edits.Deletion || after.Metadata.DeletionTimestamp.IsZero())
 	})
 
-	if byController {
+	if own {
 		user = edits.Controller
 	}
 	generation := before.Metadata.Generation
@@ -272,7 +290,7 @@ func (r *deletionRecorder) Handle(ctx context.Context, req admission.Request) ad
 		return admission.Errored(http.StatusBadRequest, err)
 	}
 	user, name := req.UserInfo.Username, old.Metadata.Name
-	if r.controllerUser != "" && user == r.controllerUser {
+	if byController(r.controllerUser, req.UserInfo) {
 		user = edits.Controller
 	}
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {

@@ -56,7 +56,8 @@ var _ = Describe("Changes by others", func() {
 		// As chorister itself: the admission rules refuse what it does to anybody else.
 		own := rest.CopyConfig(cfg)
 		own.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:cho-system:chorister-controller-manager",
-			Groups: []string{"system:serviceaccounts:cho-system", "system:masters"}}
+			Groups: []string{"system:serviceaccounts:cho-system", "system:masters"},
+			Extra:  map[string][]string{"authentication.kubernetes.io/pod-name": {"chorister-0"}}}
 		direct, err := client.NewWithWatch(own, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(err).NotTo(HaveOccurred())
 		note := func(verb string, o client.Object) {

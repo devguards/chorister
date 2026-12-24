@@ -39,9 +39,18 @@ import (
 const approvalTestNS = "cho-system"
 
 func approvalCtx(username string) context.Context {
+	return userCtx(authenticationv1.UserInfo{Username: username})
+}
+
+// controllerCtx is that of chorister's own pod.
+func controllerCtx(username string) context.Context {
+	return userCtx(authenticationv1.UserInfo{Username: username, Extra: map[string]authenticationv1.ExtraValue{podOfToken: {"chorister-0"}}})
+}
+
+func userCtx(user authenticationv1.UserInfo) context.Context {
 	return admission.NewContextWithRequest(context.Background(), admission.Request{
 		AdmissionRequest: admissionv1.AdmissionRequest{
-			UserInfo: authenticationv1.UserInfo{Username: username},
+			UserInfo: user,
 		},
 	})
 }
@@ -209,8 +218,11 @@ func TestApprovalWebhook_OnlyTheControllerMovesThePhase(t *testing.T) {
 	approved := approvalPR()
 	approved.Status.Phase = choristerv1alpha1.PromotionApproved
 
-	if _, err := v.ValidateUpdate(approvalCtx(controller), approvalPR(), approved); err != nil {
+	if _, err := v.ValidateUpdate(controllerCtx(controller), approvalPR(), approved); err != nil {
 		t.Fatalf("the controller must be able to approve, got: %v", err)
+	}
+	if _, err := v.ValidateUpdate(approvalCtx(controller), approvalPR(), approved); err == nil {
+		t.Fatal("whoever impersonates the controller's account isn't the controller")
 	}
 	if _, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), approvalPR(), approved); err == nil {
 		t.Fatal("an approver setting the phase skips the other approvals and the scan")
@@ -291,12 +303,14 @@ func TestPromotionWebhook_FinalizerBelongsToTheController(t *testing.T) {
 	with.Finalizers = []string{"example.com/other", choristerv1alpha1.PromotionFinalizer}
 	other := approvalPR()
 	other.Finalizers = with.Finalizers[1:]
+	alice, impostor, own := approvalCtx("alice"), approvalCtx(controller), controllerCtx(controller)
 	for _, tt := range []struct {
 		user string
+		ctx  context.Context
 		pr   *choristerv1alpha1.ChoPromotionRequest
 		ok   bool
-	}{{"alice", approvalPR(), false}, {"alice", other, true}, {controller, approvalPR(), true}} {
-		if _, err := v.ValidateUpdate(approvalCtx(tt.user), with, tt.pr); (err == nil) != tt.ok {
+	}{{"alice", alice, approvalPR(), false}, {"alice", alice, other, true}, {"impostor", impostor, approvalPR(), false}, {controller, own, approvalPR(), true}} {
+		if _, err := v.ValidateUpdate(tt.ctx, with, tt.pr); (err == nil) != tt.ok {
 			t.Errorf("%s leaves finalizers %v: accepted=%v, want %v: %v", tt.user, tt.pr.Finalizers, err == nil, tt.ok, err)
 		}
 	}

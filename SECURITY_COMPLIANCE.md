@@ -69,6 +69,8 @@ The other rules work the same way. To change production without a promotion, for
 
 To get a shell in a production pod, or a port of it, delete the binding `chorister-connections`: without it, who has the rights of Kubernetes may use `kubectl exec`, `attach`, `port-forward` and the proxy of the API server. chorister sees that the binding was gone, but not what somebody did in a pod.
 
+`chorister-own-namespace` protects chorister's own pod, its account and the end of the audit log. It lets cluster administrators through, so an emergency there doesn't need its binding gone. Give nobody else the Kubernetes role `edit` for the whole cluster: the report names who has it (`only-admins-bypass-rules`).
+
 chorister sees what was changed, not by whom. Only the audit log of the Kubernetes API server says that, so turn it on.
 
 ## 3. Checks and the controls they support
@@ -83,6 +85,7 @@ This section follows the code (`internal/report/controls.go`); a test fails when
 | `pod-security-restricted` | Pod Security level "restricted" enforced on all domain namespaces | all profiles | CC7.1 | A.8.9 | 5.2.1, 5.2.2, 5.2.3, 5.2.4, 5.2.5, 5.2.6, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12, 5.6.2 |
 | `network-default-deny` | NetworkPolicy default-deny on all domain namespaces | all profiles | CC6.1, CC6.6 | A.8.20, A.8.22 | 5.3.2 |
 | `admission-rules-installed` | Rules installed that let only chorister change network policies, people's access and production components | all profiles | CC6.1, CC6.3, CC8.1 | A.5.18, A.8.9, A.8.32 | — |
+| `only-admins-bypass-rules` | Only cluster administrators have rights that lead past the admission rules, no other people | all profiles | CC6.1, CC6.3 | A.5.18, A.8.3 | — |
 | `volumes-encrypted` | Encryption at rest for persistent storage | all profiles | CC6.1 | A.8.24 | — |
 | `kube-bench-result` | CIS Kubernetes Benchmark (kube-bench) | all profiles | CC7.1 | A.8.9 | — |
 | `traffic-encrypted` | Encryption between nodes for confidential and restricted domains | all profiles | CC6.7 | A.8.20, A.8.24 | — |
@@ -115,10 +118,10 @@ This section follows the code (`internal/report/controls.go`); a test fails when
 | A.8.22 | Segregation of networks |
 | A.5.18 | Access rights |
 | A.8.32 | Change management |
+| A.8.3 | Information access restriction |
 | A.8.24 | Use of cryptography |
 | A.8.8 | Management of technical vulnerabilities |
 | A.8.15 | Logging |
-| A.8.3 | Information access restriction |
 | A.8.16 | Monitoring activities |
 
 **CIS Kubernetes Benchmark v2.0.1**

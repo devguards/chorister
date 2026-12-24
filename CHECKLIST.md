@@ -37,9 +37,12 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
       chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
 
-- [ ] **Whoever has the Kubernetes role `edit` for the whole cluster can act as chorister (seen)**, by impersonating its
-      service account or asking for its token. The admission rules then let them do everything, also put something into
-      production without a promotion. The same goes for the accounts in `kube-system` and those of operators.
+- [ ] **Whoever has the Kubernetes role `edit` for the whole cluster gets round the admission rules (seen)**, by
+      acting as an account that they let through: one in `kube-system`, which may start a pod with chorister's own
+      account, or that of an operator. They can't act as chorister directly any more, and the report names them
+      (`only-admins-bypass-rules`). Refuse it in the whole cluster, or tell somebody when such a right is given.
+- [ ] **The admission rules can't protect a second cluster.** chorister gets there with a token that belongs to no pod, so
+      the rules would refuse chorister too.
 
 ## 4. Evidence that is easy to hand over
 

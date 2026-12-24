@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -47,15 +48,28 @@ import (
 
 var _ = Describe("Admission policies", Ordered, func() {
 	const production, sandbox, outside = "guard-pay", "guard-pay-sandbox-dana", "guard-outside"
-	// Everybody here has all rights, so whatever is refused is refused by the policies.
-	as := func(user string, groups ...string) client.Client {
-		who := rest.CopyConfig(cfg)
-		who.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: append(groups, "system:masters")}
-		c, err := client.New(who, client.Options{Scheme: scheme.Scheme})
+	connect := func(who rest.ImpersonationConfig) client.Client {
+		config := rest.CopyConfig(cfg)
+		config.Impersonate = who
+		c, err := client.New(config, client.Options{Scheme: scheme.Scheme})
 		Expect(err).NotTo(HaveOccurred())
 		return c
 	}
-	var person, member, controller, cleanup, replicaSets client.Client
+	// Everybody here has all rights, so whatever is refused is refused by the policies.
+	as := func(user string, groups ...string) client.Client {
+		return connect(rest.ImpersonationConfig{UserName: user, Groups: append(groups, "system:masters")})
+	}
+	// The API server tells the pod only of a token that belongs to one.
+	withPod := func(user string, groups ...string) client.Client {
+		return connect(rest.ImpersonationConfig{UserName: user, Groups: append(groups, "system:masters"),
+			Extra: map[string][]string{"authentication.kubernetes.io/pod-name": {"a-0"}}})
+	}
+	// Like the Kubernetes role "edit", given for the whole cluster. The real one is put together
+	// by a controller that doesn't run here.
+	editor := func(user string, groups ...string) rest.ImpersonationConfig {
+		return rest.ImpersonationConfig{UserName: user, Groups: append(groups, "guard-editors", "system:authenticated")}
+	}
+	var person, member, controller, impostor, cleanup, replicaSets client.Client
 
 	policy := func(namespace, name string) *networkingv1.NetworkPolicy {
 		return &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
@@ -139,6 +153,17 @@ var _ = Describe("Admission policies", Ordered, func() {
 			}
 			time.Sleep(time.Second)
 		})
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "controller-home"}})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: "controller-home", Name: "chorister"}})).To(Succeed())
+		role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "guard-editors"},
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{"", "apps", "batch"}, Resources: []string{"*"}, Verbs: []string{"*"}}}}
+		Expect(k8sClient.Create(ctx, role)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, role)).To(Succeed()) })
+		editors := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "guard-editors"},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "guard-editors"},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "guard-editors"}}}
+		Expect(k8sClient.Create(ctx, editors)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, editors)).To(Succeed()) })
 		guards, err := admission.Objects("controller-home")
 		Expect(err).NotTo(HaveOccurred())
 		for _, guard := range guards {
@@ -147,7 +172,8 @@ var _ = Describe("Admission policies", Ordered, func() {
 		}
 		person = as("dana@example.com", "system:serviceaccounts:"+sandbox)
 		member = as("system:serviceaccount:"+sandbox+":default", "system:serviceaccounts", "system:serviceaccounts:"+sandbox)
-		controller = as("system:serviceaccount:controller-home:any", "system:serviceaccounts:controller-home")
+		controller = withPod("system:serviceaccount:controller-home:any", "system:serviceaccounts:controller-home")
+		impostor = as("system:serviceaccount:controller-home:any", "system:serviceaccounts:controller-home")
 		cleanup = as("system:serviceaccount:kube-system:generic-garbage-collector")
 		replicaSets = as("system:serviceaccount:kube-system:replicaset-controller", "system:serviceaccounts:kube-system")
 
@@ -162,7 +188,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 
 	It("are recognised as those chorister ships, also after the API server stored them", func() {
 		Expect(admission.Problems(ctx, k8sClient, "controller-home")).To(BeEmpty())
-		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(6), "the policies name the namespace, their bindings don't")
+		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(7), "the policies name the namespace, their bindings don't")
 	})
 
 	It("are the same whether kustomize or chorister installs them", func() {
@@ -179,6 +205,96 @@ var _ = Describe("Admission policies", Ordered, func() {
 		for _, object := range shipped {
 			Expect(built[object.GetKind()+object.GetName()]).To(Equal(object.Object["spec"]), object.GetName())
 		}
+	})
+
+	It("don't take somebody for the controller who only has its name", func() {
+		Expect(impostor.Create(ctx, policy(production, "impostor"))).To(refusedPolicy)
+		Expect(impostor.Create(ctx, component(production, "impostor"))).To(refusedComponent)
+		Expect(impostor.Create(ctx, pod(production, "impostor", "api"))).To(refusedPod)
+		Expect(impostor.Create(ctx, &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "impostor"}})).To(Succeed(), "like an operator")
+		Expect(impostor.Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: production}},
+			client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"labels":{"chorister.dev/sandbox":"x"}}}`)))).To(refusedLabel)
+		Expect(withPod("system:serviceaccount:"+outside+":any", "system:serviceaccounts:"+outside).Create(ctx, policy(production, "impostor"))).To(refusedPolicy)
+	})
+
+	It("keep everybody but cluster administrators out of the controller's own namespace", func() {
+		const home = "controller-home"
+		refusedHome := beRefused("only cluster administrators change what runs beside chorister")
+		edit := func(user string, groups ...string) client.Client {
+			return connect(editor(user, groups...))
+		}
+		eddie := edit("eddie@example.com")
+		Eventually(func() error { return eddie.Create(ctx, pod(home, "early", "x"), client.DryRunAll) }, "20s").Should(refusedHome)
+		for _, build := range []func(namespace string) client.Object{
+			func(ns string) client.Object { return pod(ns, "home", "x") },
+			func(ns string) client.Object {
+				return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "home"}}
+			},
+			func(ns string) client.Object {
+				return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "home"}}
+			},
+			func(ns string) client.Object {
+				return &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "home"}}
+			},
+			func(ns string) client.Object {
+				return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "home"}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 443}}}}
+			},
+			func(ns string) client.Object {
+				return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "home"}, Spec: appsv1.DeploymentSpec{
+					Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"own": "x"}},
+					Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"own": "x"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "busybox"}}}}}}
+			},
+			func(ns string) client.Object {
+				t := template("x")
+				return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "home"}, Spec: batchv1.JobSpec{Template: t}}
+			},
+		} {
+			what := fmt.Sprintf("%T", build(home))
+			change := client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"labels":{"a":"b"}}}`))
+			Expect(eddie.Create(ctx, build(outside))).To(Succeed(), what)
+			Expect(eddie.Create(ctx, build(home))).To(refusedHome, what)
+			Expect(k8sClient.Create(ctx, build(home))).To(Succeed(), what)
+			Expect(eddie.Patch(ctx, build(home), change)).To(refusedHome, what)
+			Expect(eddie.Delete(ctx, build(home))).To(refusedHome, what)
+			Expect(edit("system:serviceaccount:kube-system:generic-garbage-collector", "system:serviceaccounts:kube-system").Patch(ctx, build(home), change)).To(Succeed(), what)
+		}
+		scale := client.RawPatch("application/merge-patch+json", []byte(`{"spec":{"replicas":0}}`))
+		Expect(eddie.SubResource("scale").Patch(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: home, Name: "home"}}, scale)).To(refusedHome)
+
+		By("tokens")
+		token := func(c client.Client) error {
+			return c.SubResource("token").Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: home, Name: "chorister"}}, &authenticationv1.TokenRequest{})
+		}
+		certManager := edit("system:serviceaccount:cert-manager:cert-manager", "system:serviceaccounts:cert-manager")
+		Expect(token(eddie)).To(refusedHome)
+		Expect(token(certManager)).To(refusedHome)
+		Expect(token(edit("system:node:a", "system:nodes"))).To(Succeed())
+		Expect(token(k8sClient)).To(Succeed())
+		secret := func(kind corev1.SecretType) *corev1.Secret {
+			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: home, GenerateName: "s-", Annotations: map[string]string{corev1.ServiceAccountNameKey: "chorister"}}, Type: kind}
+		}
+		Expect(certManager.Create(ctx, secret(corev1.SecretTypeOpaque))).To(Succeed(), "the certificate of the webhooks")
+		Expect(certManager.Create(ctx, secret(corev1.SecretTypeServiceAccountToken))).To(refusedHome)
+		Expect(certManager.Create(ctx, pod(home, "solver", "x"))).To(refusedHome)
+
+		By("ways into a pod")
+		config := rest.CopyConfig(cfg)
+		config.Impersonate = editor("eddie@example.com")
+		connections, err := kubernetes.NewForConfig(config)
+		Expect(err).NotTo(HaveOccurred())
+		for _, way := range []string{"exec", "attach", "portforward", "proxy"} {
+			into := func(ns string) error {
+				return connections.CoreV1().RESTClient().Post().Namespace(ns).Resource("pods").Name("home").SubResource(way).
+					VersionedParams(&corev1.PodExecOptions{Command: []string{"sh"}, Stdout: true}, scheme.ParameterCodec).Do(ctx).Error()
+			}
+			Expect(into(home)).To(refusedHome, way)
+			Expect(into(outside)).To(And(HaveOccurred(), Not(refusedHome)), way) // No node runs it.
+		}
+
+		By("declarations of chorister")
+		declared := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: home, Name: "declared"},
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: "guard", Domain: "pay", Image: "busybox:1"}}
+		Expect(as("somebody").Create(ctx, declared)).To(Succeed())
 	})
 
 	It("let only the controller change network policies, ingresses and routes", func() {
