@@ -616,6 +616,22 @@ var _ = Describe("Admission policies", Ordered, func() {
 		}
 	})
 
+	It("let nobody but chorister delete the namespace of a domain or a sandbox", func() {
+		refused := beRefused("only chorister deletes the namespace of a domain or a sandbox")
+		namespace := func(name string) *corev1.Namespace {
+			return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		}
+		for _, name := range []string{production, sandbox} {
+			// The garbage collector too: whoever may change a namespace can give it an owner that never was.
+			for who, someone := range map[string]client.Client{"a person": person, "an operator": stackGres, "an impostor": impostor, "the garbage collector": cleanup,
+				"the namespace controller": as("system:serviceaccount:kube-system:namespace-controller", "system:serviceaccounts:kube-system")} {
+				Expect(someone.Delete(ctx, namespace(name), client.DryRunAll)).To(refused, "%s, %s", name, who)
+			}
+			Expect(controller.Delete(ctx, namespace(name), client.DryRunAll)).To(Succeed(), name)
+		}
+		Expect(person.Delete(ctx, namespace(outside), client.DryRunAll)).To(Succeed())
+	})
+
 	It("let nobody change what kind of namespace it is", func() {
 		patch := func(c client.Client, name, text string) error {
 			return c.Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{`+text+`}}`)))

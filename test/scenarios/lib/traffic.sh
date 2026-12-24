@@ -307,6 +307,6 @@ traffic_cleanup() {
   for ns in "$@"; do
     kctl delete chosandbox,choapplication -n "$ns" --all --timeout=60s >/dev/null || true
   done
-  kctl delete namespace "$@" --ignore-not-found --timeout=60s >/dev/null ||
+  chorister_kctl delete namespace "$@" --ignore-not-found --timeout=60s >/dev/null ||
     echo "[WARN] Could not delete everything. Look at the namespaces: $*" >&2
 }

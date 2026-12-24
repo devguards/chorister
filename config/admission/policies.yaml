@@ -148,7 +148,9 @@ spec:
 ---
 # Which rules apply follows from the labels of a namespace: with the label of a sandbox,
 # production would be open to its members, and without any label no rule would be left.
-# So these labels, the owner, and the Pod Security level belong to chorister.
+# So these labels, the owner, and the Pod Security level belong to chorister. A namespace
+# also takes everything in it along, databases too, whatever the rules for those say, and
+# Kubernetes deletes it when its owner is gone. So nobody else deletes one, not even Kubernetes.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -161,6 +163,10 @@ spec:
       apiVersions: ["*"]
       operations: [CREATE, UPDATE]
       resources: [namespaces, namespaces/status, namespaces/finalize] # each can change labels
+    - apiGroups: [""]
+      apiVersions: ["*"]
+      operations: [DELETE]
+      resources: [namespaces]
   variables:
   - name: chorister
     expression: >-
@@ -175,9 +181,16 @@ spec:
   - name: oldAnnotations
     expression: 'request.operation == "CREATE" ? {} : oldObject.metadata.?annotations.orValue({})'
   validations:
+  - expression: >-
+      variables.chorister || request.operation != "DELETE" || !("chorister.dev/application" in variables.oldLabels)
+    reason: Forbidden
+    message: >-
+      only chorister deletes the namespace of a domain or a sandbox, because everything in it goes
+      too. Delete the sandbox or the application, or take the domain out of the application, and
+      chorister does it on record. In an emergency, see "Break-glass" in SECURITY_COMPLIANCE.md
   # chorister.dev/rev says which of two controllers does the work: administrators set it.
   - expression: >-
-      variables.chorister || (
+      variables.chorister || request.operation == "DELETE" || (
       (variables.labels.map(k, k) + variables.oldLabels.map(k, k)).all(k,
       !k.startsWith("chorister.dev/") || k == "chorister.dev/rev" || variables.labels[?k] == variables.oldLabels[?k]) &&
       (variables.annotations.map(k, k) + variables.oldAnnotations.map(k, k)).all(k,
@@ -187,7 +200,7 @@ spec:
       only chorister changes the labels and annotations chorister.dev/... of a namespace, because
       they decide who may do what there
   - expression: >-
-      variables.chorister || !("chorister.dev/application" in variables.oldLabels) ||
+      variables.chorister || request.operation == "DELETE" || !("chorister.dev/application" in variables.oldLabels) ||
       (variables.labels.map(k, k) + variables.oldLabels.map(k, k)).all(k,
       !k.startsWith("pod-security.kubernetes.io/enforce") || variables.labels[?k] == variables.oldLabels[?k])
     reason: Forbidden

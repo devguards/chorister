@@ -28,7 +28,7 @@ if [[ -n "$(kctl get storageclass -o json | grep -E "\"(${MARK}|encrypted)\": \"
   exit 1
 fi
 cleanup() {
-  kctl delete namespace scen16 "$OPEN" "$SECRET" "$SANDBOX" --ignore-not-found --wait=false >/dev/null || true
+  chorister_kctl delete namespace scen16 "$OPEN" "$SECRET" "$SANDBOX" --ignore-not-found --wait=false >/dev/null || true
   kctl delete storageclass scen16-plain scen16-safe --ignore-not-found >/dev/null || true
 }
 trap cleanup EXIT

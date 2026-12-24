@@ -737,7 +737,7 @@ func (s *summary) neverKnown(e *audit.Record, webhooks bool) string {
 var protected = []struct{ rule, objects string }{
 	{"chorister-network-policies", "network policies, Ingresses and routes"},
 	{"chorister-rights", "Roles, RoleBindings, Secrets and pods with a service account"},
-	{"chorister-namespaces", "labels of the namespaces themselves"},
+	{"chorister-namespaces", "the namespaces themselves, with their labels, and whether one was deleted and made again"},
 	{"chorister-promotions", "components, such as ChoCompute and ChoDatabase"},
 	{"chorister-components", "Deployments, jobs and pods"},
 	{"chorister-services", "Services and their endpoints"},

@@ -122,6 +122,8 @@ means:
   names its Secret or address. The
   labels and annotations `chorister.dev/...` of a namespace, which decide which rules apply,
   belong to chorister, except `chorister.dev/rev`; so does the Pod Security level of its namespaces.
+  Only chorister deletes these namespaces, when a sandbox, a domain or an application goes: not an
+  administrator, and not Kubernetes for an owner that somebody wrote on one.
   Not covered: in the own sandbox a member can read the token of a database with `kubectl exec`. It
   works while that pod lives, for what StackGres lets the pod do in the sandbox.
   Nor: policies for the whole cluster (they are reported, see below), a way in through the node of
