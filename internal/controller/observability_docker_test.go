@@ -317,28 +317,34 @@ func TestLokiImageWithBucket(t *testing.T) {
 	r := deployStack(t, choristerv1alpha1.ChoClusterSpec{
 		CloudProvider: &choristerv1alpha1.CloudProviderSpec{Provider: "aws", Region: "eu-west-1"},
 	})
-	s3 := containerPrefix + "s3"
-	docker(t, "run", "-d", "--name", s3, "-p", "127.0.0.1:13213:9090",
-		"-e", "COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=cho-observability-c-logs", s3MockImage)
-	t.Cleanup(func() { removePod(s3) })
-	eventually(t, time.Minute, "S3 stand-in", answers("http://127.0.0.1:13213/cho-observability-c-logs?list-type=2"))
-	ip := docker(t, "inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", s3)
-
+	address := startS3(t, 13213, "cho-observability-c-logs")
 	url := startPod(t, r, lokiDeployment(t, r), 13212, podVolumes{},
 		[]string{"-e", "AWS_ACCESS_KEY_ID=test", "-e", "AWS_SECRET_ACCESS_KEY=test"},
-		[]string{"-common.storage.s3.endpoint=http://" + ip + ":9090", "-common.storage.s3.force-path-style=true"})
+		[]string{"-common.storage.s3.endpoint=http://" + address, "-common.storage.s3.force-path-style=true"})
 	eventually(t, time.Minute, "Loki ready", answers(url+"/ready"))
 	writeEvents(t, r, url, "First", "Second")
 	if _, err := http.Post(url+"/flush", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, 30*time.Second, "the events in the bucket", func() bool {
-		return bucketHas("http://127.0.0.1:13213/cho-observability-c-logs?list-type=2&prefix=fake/")
+		return bodyHas("http://127.0.0.1:13213/cho-observability-c-logs?list-type=2&prefix=fake/", "<Key>fake/")
 	})
 	checkEvents(t, r, url, 2)
 }
 
-func bucketHas(url string) bool {
+// startS3 runs a stand-in for S3 with one bucket and returns its address for
+// other containers.
+func startS3(t *testing.T, hostPort int, bucket string) string {
+	t.Helper()
+	s3 := containerPrefix + "s3"
+	docker(t, "run", "-d", "--name", s3, "-p", fmt.Sprintf("127.0.0.1:%d:9090", hostPort),
+		"-e", "COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS="+bucket, s3MockImage)
+	t.Cleanup(func() { removePod(s3) })
+	eventually(t, time.Minute, "S3 stand-in", answers(fmt.Sprintf("http://127.0.0.1:%d/%s?list-type=2", hostPort, bucket)))
+	return docker(t, "inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", s3) + ":9090"
+}
+
+func bodyHas(url, text string) bool {
 	resp, err := http.Get(url)
 	if err != nil {
 		return false
@@ -346,5 +352,51 @@ func bucketHas(url string) bool {
 	defer func() { _ = resp.Body.Close() }()
 	var body bytes.Buffer
 	_, _ = body.ReadFrom(resp.Body)
-	return strings.Contains(body.String(), "<Key>fake/")
+	return strings.Contains(body.String(), text)
+}
+
+// The rest of the stack has to start and answer on the port of its Service.
+func TestOtherImages(t *testing.T) {
+	r := deployStack(t, choristerv1alpha1.ChoClusterSpec{})
+	port := 13220
+	for name, ready := range map[string]string{
+		"mimir": "/ready", "tempo": "/ready", "alloy": "/-/ready", "grafana": "/api/health",
+	} {
+		port++
+		url := startPod(t, r, deployment(t, r, name), port, podVolumes{}, nil, nil)
+		t.Run(name, func(t *testing.T) {
+			eventually(t, 90*time.Second, name+" ready", answers(url+ready))
+			if name == "mimir" {
+				checkMetrics(t, url)
+			}
+		})
+	}
+}
+
+// Mimir's metrics go to a stand-in for S3 here. Tempo has no option for one
+// without encryption, so for Tempo a bucket is not tested.
+func TestMimirImageWithBucket(t *testing.T) {
+	r := deployStack(t, choristerv1alpha1.ChoClusterSpec{
+		CloudProvider: &choristerv1alpha1.CloudProviderSpec{Provider: "aws", Region: "eu-west-1"},
+	})
+	address := startS3(t, 13231, "cho-observability-c-metrics")
+	url := startPod(t, r, deployment(t, r, "mimir"), 13230, podVolumes{},
+		[]string{"-e", "AWS_ACCESS_KEY_ID=test", "-e", "AWS_SECRET_ACCESS_KEY=test"},
+		[]string{"-blocks-storage.s3.endpoint=" + address, "-blocks-storage.s3.insecure=true", "-blocks-storage.s3.bucket-lookup-type=path"})
+	eventually(t, 90*time.Second, "Mimir ready", answers(url+"/ready"))
+	checkMetrics(t, url)
+}
+
+// checkMetrics writes a value to Mimir and reads it back.
+func checkMetrics(t *testing.T, url string) {
+	t.Helper()
+	metric := fmt.Sprintf(`{"resourceMetrics":[{"scopeMetrics":[{"metrics":[{"name":"up_test","gauge":{"dataPoints":[{"timeUnixNano":"%d","asDouble":7}]}}]}]}]}`,
+		time.Now().UnixNano())
+	resp, err := http.Post(url+"/otlp/v1/metrics", "application/json", strings.NewReader(metric))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("write a metric: %v %v", resp, err)
+	}
+	eventually(t, 10*time.Second, "the metric read back", func() bool {
+		return bodyHas(url+"/prometheus/api/v1/query?query=up_test", `"7"`)
+	})
 }

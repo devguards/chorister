@@ -55,6 +55,8 @@ means:
   image (`go test -tags docker -run Image ./internal/controller`), not in CI.
   With a bucket, tested against a stand-in for S3 only: real credentials, GCS
   and a real cluster are untested.
+- **Mimir, Tempo, Alloy, Grafana**: start and answer, in fixed versions tested
+  the same way. Not connected to each other yet, see `CHECKLIST.md`.
 
 ## Honest-status rules now enforced
 

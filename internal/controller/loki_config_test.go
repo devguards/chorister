@@ -98,8 +98,13 @@ func reconcileLoki(t *testing.T, r *ChoClusterReconciler, cluster *choristerv1al
 
 func lokiDeployment(t *testing.T, r *ChoClusterReconciler) *appsv1.Deployment {
 	t.Helper()
+	return deployment(t, r, "loki")
+}
+
+func deployment(t *testing.T, r *ChoClusterReconciler, name string) *appsv1.Deployment {
+	t.Helper()
 	deploy := &appsv1.Deployment{}
-	if err := r.Get(context.Background(), types.NamespacedName{Name: "loki", Namespace: monitoringNS}, deploy); err != nil {
+	if err := r.Get(context.Background(), types.NamespacedName{Name: name, Namespace: monitoringNS}, deploy); err != nil {
 		t.Fatal(err)
 	}
 	return deploy

@@ -355,12 +355,12 @@ var _ = Describe("ChoCluster Controller", func() {
 			tempoDeploy := &appsv1.Deployment{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "tempo", Namespace: "cho-monitoring"}, tempoDeploy)).To(Succeed())
 			tempoArgs := tempoDeploy.Spec.Template.Spec.Containers[0].Args
-			Expect(tempoArgs).To(ContainElement("-compactor.compaction.block-retention=7d"))
+			Expect(tempoArgs).To(ContainElement("-backend-scheduler.provider.work.compaction.block-retention=168h0m0s"))
 
-			// Alloy and Grafana should NOT have args
+			// Alloy has to listen where its Service can reach it; Grafana needs no args
 			alloyDeploy := &appsv1.Deployment{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "alloy", Namespace: "cho-monitoring"}, alloyDeploy)).To(Succeed())
-			Expect(alloyDeploy.Spec.Template.Spec.Containers[0].Args).To(BeEmpty())
+			Expect(alloyDeploy.Spec.Template.Spec.Containers[0].Args).To(ContainElement("--server.http.listen-addr=0.0.0.0:12345"))
 
 			grafanaDeploy := &appsv1.Deployment{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "grafana", Namespace: "cho-monitoring"}, grafanaDeploy)).To(Succeed())
@@ -410,7 +410,7 @@ var _ = Describe("ChoCluster Controller", func() {
 
 			tempoDeploy := &appsv1.Deployment{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "tempo", Namespace: "cho-monitoring"}, tempoDeploy)).To(Succeed())
-			Expect(tempoDeploy.Spec.Template.Spec.Containers[0].Args).To(ContainElement("-compactor.compaction.block-retention=30d"))
+			Expect(tempoDeploy.Spec.Template.Spec.Containers[0].Args).To(ContainElement("-backend-scheduler.provider.work.compaction.block-retention=720h0m0s"))
 		})
 
 		It("should wire S3 storage backend when cloud provider is set (11.6)", func() {
@@ -453,21 +453,21 @@ var _ = Describe("ChoCluster Controller", func() {
 				ContainSubstring("bucketnames: "+expectedBucket+"-logs"),
 				ContainSubstring("region: eu-west-1")))
 
-			// Mimir: S3 storage backend args and env
+			// Mimir: S3 storage backend args
 			mimirDeploy := &appsv1.Deployment{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "mimir", Namespace: "cho-monitoring"}, mimirDeploy)).To(Succeed())
 			mimirContainer := mimirDeploy.Spec.Template.Spec.Containers[0]
 			Expect(mimirContainer.Args).To(ContainElement("-blocks-storage.backend=s3"))
 			Expect(mimirContainer.Args).To(ContainElement("-blocks-storage.s3.bucket-name=" + expectedBucket + "-metrics"))
-			Expect(mimirContainer.Env).To(ContainElement(corev1.EnvVar{Name: "MIMIR_S3_BUCKET", Value: expectedBucket + "-metrics"}))
+			Expect(mimirContainer.Args).To(ContainElement("-blocks-storage.s3.endpoint=s3.eu-west-1.amazonaws.com"))
 
-			// Tempo: S3 storage backend args and env
+			// Tempo: S3 storage backend args
 			tempoDeploy := &appsv1.Deployment{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "tempo", Namespace: "cho-monitoring"}, tempoDeploy)).To(Succeed())
 			tempoContainer := tempoDeploy.Spec.Template.Spec.Containers[0]
 			Expect(tempoContainer.Args).To(ContainElement("-storage.trace.backend=s3"))
 			Expect(tempoContainer.Args).To(ContainElement("-storage.trace.s3.bucket=" + expectedBucket + "-traces"))
-			Expect(tempoContainer.Env).To(ContainElement(corev1.EnvVar{Name: "TEMPO_S3_BUCKET", Value: expectedBucket + "-traces"}))
+			Expect(tempoContainer.Args).To(ContainElement("-storage.trace.s3.endpoint=s3.eu-west-1.amazonaws.com"))
 
 			// Alloy and Grafana should NOT have S3 env
 			alloyDeploy := &appsv1.Deployment{}

@@ -68,6 +68,12 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 - [ ] **The real-cluster tests don't run in CI.** Neither the e2e nor the scenario suite can pass as set up.
 - [ ] **Operators and monitoring can't reach domain pods.** Default-deny also blocks StackGres and metrics
       scraping. Allow them by name so they show up in the access matrix.
+- [ ] **The monitoring stack runs, but nothing is connected (seen).** Tempo takes traces only from inside its
+      own pod (127.0.0.1:4317). Alloy runs the example file of its image and sends only its own metrics, to itself.
+      Grafana has no data sources and doesn't load chorister's dashboards. Mimir and Tempo without a bucket, and
+      Grafana always, lose everything at a restart.
+- [ ] **Every pod can read and write the audit log.** Loki has no login and no network policy. `admin audit verify`
+      notices added events, but nothing stops them or hides the log. Let only the controller and Grafana in.
 - [ ] **People removed from an OIDC group keep access.** The group check is never configured.
 - [ ] **Multi-cluster falls back to the local cluster silently** when the remote one isn't registered.
 

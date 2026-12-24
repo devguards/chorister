@@ -60,34 +60,52 @@ const (
 	minAuditRetention = 2 * 365 * 24 * time.Hour
 
 	day = 24 * time.Hour
+
+	providerAWS = "aws"
+	providerGCP = "gcp"
 )
 
-// lokiStorage says where Loki keeps its data. The zero value is its own disk.
-type lokiStorage struct {
+// objectStorage says where Loki, Mimir or Tempo keeps its data. The zero value
+// is its own disk.
+type objectStorage struct {
 	provider, bucket, region string
 }
 
-// lokiStorageFor returns the bucket of the cloud provider. On Azure Loki needs
-// a storage account, which the ChoCluster doesn't name, so there it uses its disk.
-func lokiStorageFor(cp *choristerv1alpha1.CloudProviderSpec, bucket string) lokiStorage {
+// objectStorageFor returns the cluster's bucket for logs, metrics or traces. On
+// Azure that needs a storage account, which the ChoCluster doesn't name, so
+// there they use their disk.
+func objectStorageFor(cluster *choristerv1alpha1.ChoCluster, data string) objectStorage {
+	cp := cluster.Spec.CloudProvider
 	if cp == nil || cp.Provider == "azure" {
-		return lokiStorage{}
+		return objectStorage{}
 	}
-	return lokiStorage{provider: cp.Provider, bucket: bucket + "-logs", region: cp.Region}
+	return objectStorage{
+		provider: cp.Provider,
+		bucket:   fmt.Sprintf("cho-observability-%s-%s", cluster.Name, data),
+		region:   cp.Region,
+	}
+}
+
+// s3Endpoint returns the address of Amazon S3. Mimir and Tempo have no default.
+func (s objectStorage) s3Endpoint() string {
+	if s.region == "" {
+		return "s3.amazonaws.com"
+	}
+	return "s3." + s.region + ".amazonaws.com"
 }
 
 // lokiConfig renders Loki's configuration file for a single replica.
-func lokiConfig(storage lokiStorage, logs, auditEvents time.Duration) (string, error) {
+func lokiConfig(storage objectStorage, logs, auditEvents time.Duration) (string, error) {
 	store := "filesystem"
 	common := map[string]any{"filesystem": map[string]any{
 		"chunks_directory": lokiDataDir + "/chunks",
 		"rules_directory":  lokiDataDir + "/rules",
 	}}
 	switch storage.provider {
-	case "aws":
+	case providerAWS:
 		store = "s3"
 		common = map[string]any{"s3": map[string]any{"bucketnames": storage.bucket, "region": storage.region}}
-	case "gcp":
+	case providerGCP:
 		store = "gcs"
 		common = map[string]any{"gcs": map[string]any{"bucket_name": storage.bucket}}
 	}
@@ -168,7 +186,7 @@ func (r *ChoClusterReconciler) auditRetention(ctx context.Context, logs time.Dur
 }
 
 // reconcileLokiConfig writes Loki's configuration to its ConfigMap and returns it.
-func (r *ChoClusterReconciler) reconcileLokiConfig(ctx context.Context, namespace string, storage lokiStorage, logsRetention string) (string, error) {
+func (r *ChoClusterReconciler) reconcileLokiConfig(ctx context.Context, namespace string, storage objectStorage, logsRetention string) (string, error) {
 	logs, err := validation.ParseRetentionDuration(logsRetention)
 	if err != nil || logs < day {
 		return "", fmt.Errorf("observability.retention.logs %q: use a period of at least a day, such as 14d", logsRetention)
@@ -183,7 +201,7 @@ func (r *ChoClusterReconciler) reconcileLokiConfig(ctx context.Context, namespac
 	// Loki doesn't move its data. A cluster that gets a bucket later would lose
 	// sight of the audit log on the disk, so Loki stays there.
 	if strings.Contains(cm.Data[lokiConfigFile], "object_store: filesystem") {
-		storage = lokiStorage{}
+		storage = objectStorage{}
 	}
 
 	keep, err := r.auditRetention(ctx, logs, cm.Annotations[auditRetentionAnnotation])

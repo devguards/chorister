@@ -270,7 +270,7 @@ Loki deletes logs after `observability.retention.logs` (14 days by default). Aud
 
 ### Where Loki keeps its data
 
-- With `cloudProvider: aws` or `gcp`, in the bucket `cho-observability-<cluster>-logs`. chorister creates neither the bucket nor the access to it: create the bucket and let the `default` service account of the monitoring namespace use it (IRSA, EKS Pod Identity or GKE Workload Identity). Without access Loki doesn't start.
+- With `cloudProvider: aws` or `gcp`, in the bucket `cho-observability-<cluster>-logs`. chorister creates neither the bucket nor the access to it: create it, and `-metrics` and `-traces` for Mimir and Tempo, and let the `default` service account of the monitoring namespace use it (IRSA, EKS Pod Identity or GKE Workload Identity). Without access Loki and Tempo don't start.
 - Otherwise, and on Azure, on its disk: PersistentVolumeClaim `loki-data`, 10 GiB from the cluster's default StorageClass. Without a default one, Loki waits. chorister never changes or deletes the claim, so enlarge it there if you need more.
 
 With a bucket Loki still uses the claim, because events stay on the disk for up to two hours first. There is one Loki. While it restarts, reconciliation waits for it.

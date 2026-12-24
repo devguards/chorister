@@ -424,13 +424,15 @@ type resolvedVersions struct {
 	Alloy, Mimir, Loki, Tempo, Grafana string
 }
 
+// defaultVersions are the ones observability_docker_test.go ran with these
+// settings. Tempo has renamed settings between versions and then doesn't start.
 func defaultVersions() resolvedVersions {
 	return resolvedVersions{
-		Alloy:   "latest",
-		Mimir:   "latest",
-		Loki:    "3.5.5", // tested with the configuration in loki_config.go
-		Tempo:   "latest",
-		Grafana: "latest",
+		Alloy:   "v1.23.0",
+		Mimir:   "3.2.7",
+		Loki:    "3.5.5",
+		Tempo:   "3.0.0",
+		Grafana: "13.4.1",
 	}
 }
 
@@ -496,13 +498,12 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		}
 	}
 
-	// Resolve object storage bucket from cloud provider for LGTM storage backend
-	storageBucket := ""
-	if cluster.Spec.CloudProvider != nil {
-		storageBucket = fmt.Sprintf("cho-observability-%s", cluster.Name)
+	tracesRetention, err := validation.ParseRetentionDuration(retention.Traces)
+	if err != nil {
+		return fmt.Errorf("observability.retention.traces %q: %w", retention.Traces, err)
 	}
 
-	lokiConf, err := r.reconcileLokiConfig(ctx, monNs, lokiStorageFor(cluster.Spec.CloudProvider, storageBucket), retention.Logs)
+	lokiConf, err := r.reconcileLokiConfig(ctx, monNs, objectStorageFor(cluster, "logs"), retention.Logs)
 	if err != nil {
 		return err
 	}
@@ -516,11 +517,14 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		{name: "loki", port: 3100, config: lokiConf, pod: lokiPod("grafana/loki:" + versions.Loki),
 			strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}},
 		{name: "mimir", port: 9009, pod: componentPod("mimir", "grafana/mimir:"+versions.Mimir,
-			mimirArgs(storageBucket, retention.Metrics), mimirEnv(storageBucket))},
+			mimirArgs(objectStorageFor(cluster, "metrics"), retention.Metrics)...)},
 		{name: "tempo", port: 3200, pod: componentPod("tempo", "grafana/tempo:"+versions.Tempo,
-			tempoArgs(storageBucket, retention.Traces), tempoEnv(storageBucket))},
-		{name: "alloy", port: 12345, pod: componentPod("alloy", "grafana/alloy:"+versions.Alloy, nil, nil)},
-		{name: "grafana", port: 3000, pod: componentPod("grafana", "grafana/grafana:"+versions.Grafana, nil, nil)},
+			tempoArgs(objectStorageFor(cluster, "traces"), tracesRetention)...)},
+		{name: "alloy", port: 12345, pod: componentPod("alloy", "grafana/alloy:"+versions.Alloy,
+			// The image's own arguments, plus an address others can reach.
+			"run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data",
+			"--server.http.listen-addr=0.0.0.0:12345")},
+		{name: "grafana", port: 3000, pod: componentPod("grafana", "grafana/grafana:"+versions.Grafana)},
 	}
 
 	allAvailable := true
@@ -548,46 +552,46 @@ type resolvedRetention struct {
 	Metrics, Logs, Traces string
 }
 
-func mimirArgs(bucket, metricsRetention string) []string {
-	args := []string{"-config.expand-env=true"}
-	if bucket != "" {
+func mimirArgs(storage objectStorage, metricsRetention string) []string {
+	args := []string{
+		"-server.http-listen-port=9009", // the port of its Service
+		"-auth.multitenancy-enabled=false",
+		// The default, 3, refuses every write as long as there is one replica.
+		"-ingester.ring.replication-factor=1",
+		"-compactor.blocks-retention-period=" + metricsRetention,
+	}
+	switch storage.provider {
+	case providerAWS:
 		args = append(args,
 			"-blocks-storage.backend=s3",
-			"-blocks-storage.s3.bucket-name="+bucket+"-metrics",
+			"-blocks-storage.s3.bucket-name="+storage.bucket,
+			"-blocks-storage.s3.endpoint="+storage.s3Endpoint(),
 		)
-	}
-	args = append(args, "-compactor.blocks-retention-period="+metricsRetention)
-	return args
-}
-
-func mimirEnv(bucket string) []corev1.EnvVar {
-	if bucket == "" {
-		return nil
-	}
-	return []corev1.EnvVar{
-		{Name: "MIMIR_S3_BUCKET", Value: bucket + "-metrics"},
-	}
-}
-
-func tempoArgs(bucket, tracesRetention string) []string {
-	args := []string{"-config.expand-env=true"}
-	if bucket != "" {
+	case providerGCP:
 		args = append(args,
-			"-storage.trace.backend=s3",
-			"-storage.trace.s3.bucket="+bucket+"-traces",
+			"-blocks-storage.backend=gcs",
+			"-blocks-storage.gcs.bucket-name="+storage.bucket,
 		)
 	}
-	args = append(args, "-compactor.compaction.block-retention="+tracesRetention)
 	return args
 }
 
-func tempoEnv(bucket string) []corev1.EnvVar {
-	if bucket == "" {
-		return nil
+func tempoArgs(storage objectStorage, tracesRetention time.Duration) []string {
+	args := []string{"-backend-scheduler.provider.work.compaction.block-retention=" + tracesRetention.String()}
+	switch storage.provider {
+	case providerAWS:
+		return append(args,
+			"-storage.trace.backend=s3",
+			"-storage.trace.s3.bucket="+storage.bucket,
+			"-storage.trace.s3.endpoint="+storage.s3Endpoint(),
+		)
+	case providerGCP:
+		return append(args,
+			"-storage.trace.backend=gcs",
+			"-storage.trace.gcs.bucket="+storage.bucket,
+		)
 	}
-	return []corev1.EnvVar{
-		{Name: "TEMPO_S3_BUCKET", Value: bucket + "-traces"},
-	}
+	return append(args, "-storage.trace.backend=local", "-storage.trace.local.path=/var/tempo/blocks")
 }
 
 // observabilityComponent is one Deployment of the monitoring stack.
@@ -601,8 +605,8 @@ type observabilityComponent struct {
 	strategy appsv1.DeploymentStrategy
 }
 
-func componentPod(name, image string, args []string, env []corev1.EnvVar) corev1.PodSpec {
-	return corev1.PodSpec{Containers: []corev1.Container{{Name: name, Image: image, Args: args, Env: env}}}
+func componentPod(name, image string, args ...string) corev1.PodSpec {
+	return corev1.PodSpec{Containers: []corev1.Container{{Name: name, Image: image, Args: args}}}
 }
 
 // podHashAnnotation, on the pod template, is a hash of what the controller asked
