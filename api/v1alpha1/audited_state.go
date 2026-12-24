@@ -49,6 +49,12 @@ type AuditedState struct {
 	// +listType=atomic
 	// +optional
 	Pending []string `json:"pending,omitempty"`
+
+	// pendingSeals show, one for each of pending, that chorister itself wrote the event.
+	// One without a seal doesn't get into the log.
+	// +listType=atomic
+	// +optional
+	PendingSeals []string `json:"pendingSeals,omitempty"`
 }
 
 // Reasons of the condition Ready of an object that waits for the audit log.

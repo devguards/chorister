@@ -179,6 +179,30 @@ var _ = Describe("Audit events", func() {
 				"PromotionApproved" + byController, "PromotionExecuting" + byController, "PromotionCompleted" + byController}))
 		})
 
+		// With the webhooks off, anybody who may write the status can put events there.
+		It("lets nobody else write events", func() {
+			settle(r, pr)
+			events()
+			forged := `{"action":"PromotionApprovalGiven","actor":"olga@example.com"}`
+			forge := func(pending ...string) {
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+				pr.Status.Audited.Pending = append(pr.Status.Audited.Pending, pending...)
+				Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			}
+			forge(forged)
+			settle(r, pr)
+			Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(HaveKeyWithValue("claimed", "PromotionApprovalGiven by olga@example.com"))
+			Expect(events()).To(Equal([]string{"AuditEventsRefused by unknown"}))
+
+			By("adding one to those that chorister saved and hasn't written yet")
+			approve("bob@example.com")
+			refused(r, pr)
+			forge(forged)
+			settle(r, pr)
+			Expect(events()).To(HaveExactElements("PromotionApprovalGiven by bob@example.com", "AuditEventsRefused by unknown",
+				"PromotionApproved"+byController, "PromotionExecuting"+byController, "PromotionCompleted"+byController))
+		})
+
 		It("records a rejection the controller only sees when it is final", func() {
 			pr.Status.Phase = "Rejected"
 			pr.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "carol@example.com", Role: "viewer", RejectedAt: metav1.Now()}

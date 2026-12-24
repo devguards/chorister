@@ -39,6 +39,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // How audit events work here:
@@ -203,12 +204,15 @@ func recordChange(ctx context.Context, c client.Client, logger audit.Logger, obj
 // saveChange is recordChange without writing to the log yet. Events that still wait
 // there come first.
 func saveChange(ctx context.Context, c client.Client, obj client.Object, next choristerv1alpha1.AuditedState, events ...audit.Event) error {
+	if err := refusePending(obj); err != nil {
+		return err
+	}
 	audited := auditSubjectOf(obj).audited
 	next.Revision = 1
-	next.Pending = nil
+	next.Pending, next.PendingSeals = nil, nil
 	if *audited != nil {
 		next.Revision = (*audited).Revision + 1
-		next.Pending = slices.Clone((*audited).Pending)
+		next.Pending, next.PendingSeals = slices.Clone((*audited).Pending), slices.Clone((*audited).PendingSeals)
 	}
 	if next.SpecParts == nil && *audited != nil {
 		next.SpecParts = (*audited).SpecParts // unchanged, as only auditSpec sets it
@@ -216,20 +220,68 @@ func saveChange(ctx context.Context, c client.Client, obj client.Object, next ch
 	if next.Edits == 0 && *audited != nil {
 		next.Edits = (*audited).Edits
 	}
-	for _, event := range events {
-		data, err := json.Marshal(audit.Shorten(event))
-		if err != nil {
-			return fmt.Errorf("marshal audit event: %w", err)
-		}
-		next.Pending = append(next.Pending, string(data))
-	}
 	*audited = &next
+	for _, event := range events {
+		if err := addPending(obj, event); err != nil {
+			return err
+		}
+	}
 	return c.Status().Update(ctx, obj)
+}
+
+// addPending adds an event to those that wait in the status of obj, sealed.
+func addPending(obj client.Object, e audit.Event) error {
+	data, err := json.Marshal(audit.Shorten(e))
+	if err != nil {
+		return fmt.Errorf("marshal audit event: %w", err)
+	}
+	audited := *auditSubjectOf(obj).audited
+	audited.Pending = append(audited.Pending, string(data))
+	audited.PendingSeals = append(audited.PendingSeals, vouch.Seal(pendingParts(obj, string(data))...))
+	return nil
+}
+
+func pendingParts(obj client.Object, line string) []string {
+	return []string{"pending event", auditSubjectOf(obj).kind, string(obj.GetUID()), line}
+}
+
+// refusePending takes out the waiting events that chorister didn't write, and adds one that
+// says so. Whoever switches the webhooks off can write there what others are said to have
+// done, and the log would have it as an event like any other.
+func refusePending(obj client.Object) error {
+	audited := *auditSubjectOf(obj).audited
+	if audited == nil {
+		return nil
+	}
+	pending, seals := audited.Pending, audited.PendingSeals
+	audited.Pending, audited.PendingSeals = nil, nil
+	var refused []string
+	for i, line := range pending {
+		if i < len(seals) && vouch.Good(seals[i], pendingParts(obj, line)...) {
+			audited.Pending, audited.PendingSeals = append(audited.Pending, line), append(audited.PendingSeals, seals[i])
+			continue
+		}
+		var claimed audit.Event
+		_ = json.Unmarshal([]byte(line), &claimed) // What can't be read claims nothing.
+		refused = append(refused, fmt.Sprintf("%s by %s", claimed.Action, claimed.Actor))
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	claims := strings.Join(refused, "; ")
+	return addPending(obj, newAuditEvent(obj, "AuditEventsRefused", auditActorUnknown, auditResultFailure, map[string]string{
+		"claimed":          claims,
+		"reason":           "these events waited in the status of the object without the seal of chorister, so somebody else may have written them there",
+		actorUnknownDetail: actorNotSeenReason,
+	}, claims))
 }
 
 // deliverAudit writes the events that recordChange saved, if they are not marked
 // as written yet. It has to come before anything new about obj is recorded.
 func deliverAudit(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object) error {
+	if err := refusePending(obj); err != nil {
+		return err
+	}
 	audited := *auditSubjectOf(obj).audited
 	if audited == nil || len(audited.Pending) == 0 {
 		return nil
@@ -243,7 +295,7 @@ func deliverAudit(ctx context.Context, c client.Client, logger audit.Logger, obj
 	if err := writeAudit(ctx, c, logger, obj, events...); err != nil {
 		return err
 	}
-	audited.Pending = nil
+	audited.Pending, audited.PendingSeals = nil, nil
 	return c.Status().Update(ctx, obj)
 }
 

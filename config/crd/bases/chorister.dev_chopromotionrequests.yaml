@@ -159,6 +159,14 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: atomic
+                  pendingSeals:
+                    description: |-
+                      pendingSeals show, one for each of pending, that chorister itself wrote the event.
+                      One without a seal doesn't get into the log.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
                   revision:
                     description: |-
                       revision counts the recorded changes. It keeps the IDs of two events apart
