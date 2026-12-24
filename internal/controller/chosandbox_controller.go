@@ -131,6 +131,11 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Look up parent ChoApplication for sandbox policies
 	app := r.lookupApplication(ctx, sandbox)
 
+	// Before anything that can fail or wait: whoever has the sandbox loses it on time.
+	if ended, err := r.endIdle(ctx, sandbox, app); ended || err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Determine the target cluster client for workload resources.
 	targetClient, targetClusterName := r.resolveTargetClient(ctx)
 
@@ -206,46 +211,6 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	estimatedCost := r.estimateSandboxCost(ctx, sandbox, nsName)
 	sandbox.Status.EstimatedMonthlyCost = fmt.Sprintf("%.2f", estimatedCost)
 
-	// Phase 20.1: Idle detection and auto-destroy
-	if app != nil && app.Spec.Policy.Sandbox != nil && app.Spec.Policy.Sandbox.MaxIdleDays != nil {
-		maxIdleDays := *app.Spec.Policy.Sandbox.MaxIdleDays
-		if maxIdleDays > 0 && sandbox.Status.LastApplyTime != nil {
-			idleDuration := time.Since(sandbox.Status.LastApplyTime.Time)
-			threshold := time.Duration(maxIdleDays) * 24 * time.Hour
-			warningThreshold := threshold - 24*time.Hour
-
-			if idleDuration >= threshold {
-				// Auto-destroy: delete the sandbox
-				log.Info("Auto-destroying idle sandbox", "name", sandbox.Name, "idle", idleDuration.String())
-				sandbox.Status.Phase = "Destroying"
-				setCondition(&sandbox.Status.Conditions, metav1.Condition{
-					Type:               "IdleAutoDestroy",
-					Status:             metav1.ConditionTrue,
-					Reason:             "IdleThresholdExceeded",
-					Message:            fmt.Sprintf("Sandbox idle for %s, exceeds max idle of %d days", idleDuration.Truncate(time.Hour).String(), maxIdleDays),
-					ObservedGeneration: sandbox.Generation,
-				})
-				if err := r.Status().Update(ctx, sandbox); err != nil {
-					return ctrl.Result{}, err
-				}
-				// Trigger deletion
-				if err := r.Delete(ctx, sandbox); err != nil && !errors.IsNotFound(err) {
-					return ctrl.Result{}, err
-				}
-				return ctrl.Result{}, nil
-			} else if idleDuration >= warningThreshold {
-				// 24h warning
-				setCondition(&sandbox.Status.Conditions, metav1.Condition{
-					Type:               "IdleWarning",
-					Status:             metav1.ConditionTrue,
-					Reason:             "ApproachingIdleThreshold",
-					Message:            fmt.Sprintf("Sandbox idle for %s, will be auto-destroyed after %d days", idleDuration.Truncate(time.Hour).String(), maxIdleDays),
-					ObservedGeneration: sandbox.Generation,
-				})
-			}
-		}
-	}
-
 	// Update status
 	sandbox.Status.Namespace = nsName
 	sandbox.Status.Cluster = targetClusterName
@@ -266,6 +231,44 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{RequeueAfter: time.Minute}, nil
 	}
 	return ctrl.Result{RequeueAfter: sandboxRequeueInterval}, nil
+}
+
+// endIdle deletes a sandbox that nobody has applied anything to for longer than the
+// application allows, and warns a day before. The rights in it end with that, while its
+// namespace stays until the audit log has the reason, see auditSandboxEnd.
+func (r *ChoSandboxReconciler) endIdle(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, app *choristerv1alpha1.ChoApplication) (ended bool, err error) {
+	if sandbox.Status.LastApplyTime == nil || app == nil || app.Spec.Policy.Sandbox == nil || app.Spec.Policy.Sandbox.MaxIdleDays == nil {
+		return false, nil
+	}
+	maxIdleDays := *app.Spec.Policy.Sandbox.MaxIdleDays
+	idle := time.Since(sandbox.Status.LastApplyTime.Time)
+	threshold := time.Duration(maxIdleDays) * 24 * time.Hour
+	switch {
+	case maxIdleDays <= 0 || idle < threshold-24*time.Hour:
+		return false, nil
+	case idle < threshold:
+		setCondition(&sandbox.Status.Conditions, metav1.Condition{
+			Type:               "IdleWarning",
+			Status:             metav1.ConditionTrue,
+			Reason:             "ApproachingIdleThreshold",
+			Message:            fmt.Sprintf("Sandbox idle for %s, will be auto-destroyed after %d days", idle.Truncate(time.Hour).String(), maxIdleDays),
+			ObservedGeneration: sandbox.Generation,
+		})
+		return false, nil
+	}
+	logf.FromContext(ctx).Info("Auto-destroying idle sandbox", "name", sandbox.Name, "idle", idle.String())
+	sandbox.Status.Phase = "Destroying"
+	setCondition(&sandbox.Status.Conditions, metav1.Condition{
+		Type:               "IdleAutoDestroy",
+		Status:             metav1.ConditionTrue,
+		Reason:             "IdleThresholdExceeded",
+		Message:            fmt.Sprintf("Sandbox idle for %s, exceeds max idle of %d days", idle.Truncate(time.Hour).String(), maxIdleDays),
+		ObservedGeneration: sandbox.Generation,
+	})
+	if err := r.Status().Update(ctx, sandbox); err != nil {
+		return true, err
+	}
+	return true, client.IgnoreNotFound(r.Delete(ctx, sandbox))
 }
 
 // reportRefusal says in the status that the namespace belongs to somebody else.
@@ -547,6 +550,7 @@ func extractStorageGB(resources *corev1.ResourceRequirements) float64 {
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoSandboxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	c, err := ctrl.NewControllerManagedBy(mgr).
+		WithOptions(closesOnTime()).
 		For(&choristerv1alpha1.ChoSandbox{}).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesOf)).
 		Named("chosandbox").

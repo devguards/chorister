@@ -704,6 +704,13 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 				cleanup()
 			})
 
+			declare := func(domain string) {
+				app := &choristerv1alpha1.ChoApplication{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Name: appName, Namespace: "default"}, app)).To(Succeed())
+				app.Spec.Domains = append(app.Spec.Domains, choristerv1alpha1.DomainSpec{Name: domain})
+				Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			}
+
 			It("removes every binding of a deleted membership, even without its application", func() {
 				cleanup() // the application goes first
 				Expect(k8sClient.Delete(ctx, membership)).To(Succeed())
@@ -738,6 +745,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			})
 
 			It("takes the old access away even when the new domain has no namespace", func() {
+				declare("nowhere")
 				membership.Spec.Domain = "nowhere"
 				Expect(k8sClient.Update(ctx, membership)).To(Succeed())
 				Expect(run()).To(Succeed())
@@ -771,6 +779,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			})
 
 			It("doesn't touch a RoleBinding somebody else made under its name", func() {
+				declare("ops")
 				membership.Spec.Domain = "ops"
 				Expect(k8sClient.Update(ctx, membership)).To(Succeed())
 				ops := appName + "-ops"

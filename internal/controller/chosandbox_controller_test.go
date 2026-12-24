@@ -559,6 +559,18 @@ var _ = Describe("ChoSandbox Controller", func() {
 			Expect(log.GetEvents()).To(ConsistOf(HaveField("Details", HaveKeyWithValue("owner", "other@example.com"))))
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox1), sandbox1)).To(Succeed())
 			Expect(onRecord(sandbox1)).To(BeTrue())
+
+			// Being over budget doesn't keep it for good.
+			days := 1
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			app.Spec.Policy.Sandbox.MaxIdleDays = &days
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			sandbox1.Status.LastApplyTime = &metav1.Time{Time: time.Now().Add(-48 * time.Hour)}
+			Expect(k8sClient.Status().Update(ctx, sandbox1)).To(Succeed())
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(sandbox1)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox1), sandbox1)).To(Succeed())
+			Expect(sandbox1.DeletionTimestamp).NotTo(BeNil())
 		})
 	})
 })

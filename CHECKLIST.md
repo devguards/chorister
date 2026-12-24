@@ -20,7 +20,7 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **Nobody can tell who changed what runs in a sandbox.** Making, editing or deleting a ChoCompute, ChoDatabase,
       ChoQueue, ChoCache or ChoStorage there leaves no event in the audit log, and that matters because a sandbox can
       reach the internet and its content is what gets promoted.
-- [ ] **Moving the end of a membership works before the log has it.** While the log is down, the rights outlive the
+- [ ] **Moving the end of a membership to later works before the log has it.** While the log is down, the rights outlive the
       recorded end.
 - [ ] **An approval counts although the log doesn't have the approver's membership yet**, if another membership lets that
       person write approvals already.

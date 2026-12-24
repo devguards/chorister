@@ -233,9 +233,11 @@ means:
   Kubernetes roles `edit`, `admin` and `view`, so a developer can `chorister apply`
   to their sandbox and read production without a role made by hand.
 - **Access that ends**: when a membership is deleted, expires, changes identity,
-  role or domain, or stops being valid (its domain turned restricted, its
-  application is gone), its RoleBindings are deleted in every namespace. A
+  role or domain, or stops being valid (its domain turned restricted or was
+  removed, its application is deleted), its RoleBindings are deleted in every namespace. A
   finalizer keeps a deleted membership visible until that has happened.
+  None of it waits for the audit log, and an end is kept to the second also when the last try
+  failed. Rights in an idle sandbox end the same way; its namespace goes once that is on record.
   Each RoleBinding carries the namespace, name and UID of its membership, so one
   of the same name in another namespace isn't touched. New access waits until the audit log
   has the change it comes from, also one of the application (a role that counts, a domain that

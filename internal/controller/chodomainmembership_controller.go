@@ -31,9 +31,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -89,7 +91,7 @@ type ChoDomainMembershipReconciler struct {
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 
 // Reconcile creates or removes RoleBindings based on membership spec and expiry.
-func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ctrl.Result, err error) {
 	log := logf.FromContext(ctx)
 
 	membership := &choristerv1alpha1.ChoDomainMembership{}
@@ -121,6 +123,8 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, r.revokeMembership(ctx, membership, "Expired", "Expired",
 				"Membership has expired, RoleBindings removed")
 		}
+		// Whatever fails below, access ends on time.
+		defer func() { result, err = beforeEnd(ctx, membership.Spec.ExpiresAt.Time, result, err) }()
 	}
 
 	// OIDC group sync: verify identity still belongs to the group
@@ -147,17 +151,19 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{}, err
 	}
 
-	// Find domain and check sensitivity
-	var domainSensitivity string
-	for _, d := range app.Spec.Domains {
-		if d.Name == membership.Spec.Domain {
-			domainSensitivity = d.Sensitivity
-			break
-		}
+	// Both can take long to go, because that waits for the audit log. The access doesn't.
+	if !app.DeletionTimestamp.IsZero() {
+		return ctrl.Result{}, r.revokeMembership(ctx, membership, "", "ApplicationNotFound",
+			fmt.Sprintf("Application %q is being deleted", app.Name))
+	}
+	domain := slices.IndexFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == membership.Spec.Domain })
+	if domain < 0 {
+		return ctrl.Result{}, r.revokeMembership(ctx, membership, "", "DomainNotFound",
+			fmt.Sprintf("Application %q has no domain %q", app.Name, membership.Spec.Domain))
 	}
 
 	// Restricted domains require expiresAt
-	if domainSensitivity == "restricted" && membership.Spec.ExpiresAt == nil {
+	if app.Spec.Domains[domain].Sensitivity == "restricted" && membership.Spec.ExpiresAt == nil {
 		return ctrl.Result{}, r.revokeMembership(ctx, membership, "", "ExpiryRequired",
 			"Restricted domain membership requires expiresAt to be set")
 	}
@@ -165,7 +171,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	domainNs := fmt.Sprintf("%s-%s", membership.Spec.Application, membership.Spec.Domain)
 
 	// Another application of the same name may have this namespace.
-	err := ownership.RequireOwner(ctx, r.Client, domainNs, ownership.ApplicationOwner(app))
+	err = ownership.RequireOwner(ctx, r.Client, domainNs, ownership.ApplicationOwner(app))
 	var bindings membershipBindings
 	if err == nil {
 		bindings, err = r.reconcileMembershipBindings(ctx, membership, domainNs, app)
@@ -213,6 +219,27 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	log.Info("Reconciled ChoDomainMembership", "identity", membership.Spec.Identity, "role", membership.Spec.Role, "namespace", domainNs)
 
 	return ctrl.Result{RequeueAfter: nextCheck(membership)}, nil
+}
+
+// retryAtMost is how long a controller that takes something away waits before it tries again.
+// The default grows to 17 minutes. After a night without the audit log, one failure
+// of another kind would leave a path or a right in place for that long.
+const retryAtMost = time.Minute
+
+// closesOnTime returns the options of such a controller.
+func closesOnTime() controller.Options {
+	return controller.Options{RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](5*time.Millisecond, retryAtMost)}
+}
+
+// beforeEnd replaces an error by a next try at end, if the retry of the error could come
+// later than that.
+func beforeEnd(ctx context.Context, end time.Time, result ctrl.Result, err error) (ctrl.Result, error) {
+	left := time.Until(end)
+	if err == nil || left > retryAtMost {
+		return result, err
+	}
+	logf.FromContext(ctx).Error(err, "Failed to reconcile ChoDomainMembership, trying again when it ends", "end", end)
+	return ctrl.Result{RequeueAfter: max(left, time.Millisecond)}, nil
 }
 
 // nextCheck returns after what time a membership has to be looked at again, when it ends or
@@ -634,6 +661,7 @@ func (r *ChoDomainMembershipReconciler) membershipsFor(ctx context.Context, obj 
 func (r *ChoDomainMembershipReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	onChange := builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, getsOnRecord))
 	return ctrl.NewControllerManagedBy(mgr).
+		WithOptions(closesOnTime()).
 		For(&choristerv1alpha1.ChoDomainMembership{}).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor), onChange).
 		Watches(&choristerv1alpha1.ChoSandbox{}, handler.EnqueueRequestsFromMapFunc(r.membershipsFor), onChange).

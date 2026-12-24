@@ -347,6 +347,7 @@ func (r *ChoNetworkReconciler) networksOfApplication(ctx context.Context, app cl
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	c, err := ctrl.NewControllerManagedBy(mgr).
+		WithOptions(closesOnTime()).
 		For(&choristerv1alpha1.ChoNetwork{}).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.networksOfApplication),
 			// Isolating a domain is an annotation. What waits for the audit log goes on when

@@ -582,6 +582,7 @@ func applicationOfPromotion(_ context.Context, object client.Object) []reconcile
 func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	specChanges := builder.WithPredicates(predicate.GenerationChangedPredicate{})
 	c, err := ctrl.NewControllerManagedBy(mgr).
+		WithOptions(closesOnTime()).
 		For(&choristerv1alpha1.ChoApplication{}).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.linkedApplications),
 			// Isolating a domain is an annotation, and it closes the links to it.

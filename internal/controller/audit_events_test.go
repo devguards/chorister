@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -331,6 +332,65 @@ var _ = Describe("Audit events", func() {
 			Expect(bindings()).To(Equal(0))
 			settle(r, m)
 			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m))).To(BeTrue())
+		})
+
+		It("ends access on time, also when it retries because the log is down", func() {
+			run := func() (ctrl.Result, error) {
+				return r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(m)})
+			}
+			settle(r, m)
+			Expect(bindings()).To(Equal(2))
+			log.broken = true
+
+			By("an end that is moved closer")
+			m.Spec.ExpiresAt = &metav1.Time{Time: time.Now().Add(3 * time.Second).Truncate(time.Second)}
+			Expect(k8sClient.Update(ctx, m)).To(Succeed())
+			for range 2 { // before and after the event is saved for later
+				result, err := run()
+				Expect(err).NotTo(HaveOccurred(), "an error is retried after a delay that doesn't know the end")
+				Expect(result.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", 3*time.Second)))
+			}
+			Expect(bindings()).To(Equal(2))
+			time.Sleep(time.Until(m.Spec.ExpiresAt.Time) + 10*time.Millisecond)
+			_, err := run()
+			Expect(err).To(MatchError(ContainSubstring("audit write failed")), "there is no end to be on time for any more")
+			Expect(bindings()).To(Equal(0))
+
+			By("an end that is far away")
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+			m.Spec.ExpiresAt = &metav1.Time{Time: time.Now().Add(time.Hour)}
+			Expect(k8sClient.Update(ctx, m)).To(Succeed())
+			_, err = run()
+			Expect(err).To(HaveOccurred())
+			limiter := closesOnTime().RateLimiter
+			for range 30 {
+				Expect(limiter.When(reconcile.Request{})).To(BeNumerically("<=", time.Minute), "the retry comes well before it")
+			}
+		})
+
+		It("ends access with the domain and the application, also while the log is down", func() {
+			settle(r, m)
+			Expect(bindings()).To(Equal(2))
+			By("the domain is taken out, and its namespace waits for the log")
+			domains := app.Spec.Domains
+			app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "web"}}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			refused(r, m)
+			Expect(bindings()).To(Equal(0))
+
+			app.Spec.Domains = domains
+			app.Finalizers = []string{applicationFinalizerName}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			putOnRecord(app)
+			settle(r, m)
+			Expect(bindings()).To(Equal(2))
+			By("the application is deleted, and stays until that is on record")
+			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+			refused(r, m)
+			Expect(bindings()).To(Equal(0))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			app.Finalizers = nil
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
 		})
 
 		It("takes away what a smaller role may no longer do about promotions, also without a record", func() {
@@ -884,9 +944,23 @@ var _ = Describe("Audit events", func() {
 				Expect(log.Events).NotTo(BeEmpty())
 				Expect(log.Events[0].Action).To(Equal("SandboxChanged"))
 				log.Events = log.Events[1:]
-			} else {
+			} else { // the same, and the log is still down
+				sb.Spec.Owner = "bob"
+				Expect(k8sClient.Update(ctx, sb)).To(Succeed())
+				refused(r, sb)
 				sb.Status.LastApplyTime = &metav1.Time{Time: time.Now().Add(-48 * time.Hour)}
 				Expect(k8sClient.Status().Update(ctx, sb)).To(Succeed())
+				log.broken = true
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(sb)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sb), sb)).To(Succeed())
+				Expect(sb.DeletionTimestamp).NotTo(BeNil(), "this takes the rights in it away")
+				refused(r, sb)
+				Expect(k8sClient.Get(ctx, sbNs, &corev1.Namespace{})).To(Succeed(), "it is destroyed once that is on record")
+				settle(r, sb)
+				Expect(log.Events).NotTo(BeEmpty())
+				Expect(log.Events[0].Action).To(Equal("SandboxChanged"))
+				log.Events = log.Events[1:]
 			}
 			settle(r, sb)
 			Expect(events()).To(Equal([]string{end}))
