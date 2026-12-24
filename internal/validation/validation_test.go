@@ -692,58 +692,6 @@ func TestValidateExplicitResourcesVsQuota(t *testing.T) {
 	}
 }
 
-// --- Archive lifecycle ---
-
-func TestValidateArchivedResourceDependencies(t *testing.T) {
-	// Archived databases and queues should be flagged
-	databases := []choristerv1alpha1.ChoDatabase{
-		{
-			ObjectMeta: metav1.ObjectMeta{Name: "prod-db"},
-			Spec:       choristerv1alpha1.ChoDatabaseSpec{Application: "myapp", Domain: "payments", Engine: "postgres"},
-			Status:     choristerv1alpha1.ChoDatabaseStatus{Lifecycle: "Archived"},
-		},
-		{
-			ObjectMeta: metav1.ObjectMeta{Name: "active-db"},
-			Spec:       choristerv1alpha1.ChoDatabaseSpec{Application: "myapp", Domain: "payments", Engine: "postgres"},
-			Status:     choristerv1alpha1.ChoDatabaseStatus{Lifecycle: "Active"},
-		},
-	}
-	queues := []choristerv1alpha1.ChoQueue{
-		{
-			ObjectMeta: metav1.ObjectMeta{Name: "prod-queue"},
-			Spec:       choristerv1alpha1.ChoQueueSpec{Application: "myapp", Domain: "payments"},
-			Status:     choristerv1alpha1.ChoQueueStatus{Lifecycle: "Archived"},
-		},
-	}
-	storages := []choristerv1alpha1.ChoStorage{
-		{
-			ObjectMeta: metav1.ObjectMeta{Name: "active-storage"},
-			Spec:       choristerv1alpha1.ChoStorageSpec{Application: "myapp", Domain: "payments", Variant: "block"},
-			Status:     choristerv1alpha1.ChoStorageStatus{Lifecycle: "Active"},
-		},
-	}
-
-	errs := ValidateArchivedResourceDependencies(databases, queues, storages)
-	if len(errs) != 2 {
-		t.Fatalf("expected 2 errors (one archived db, one archived queue), got %d: %v", len(errs), errs)
-	}
-	if !contains(errs[0], "prod-db") {
-		t.Fatalf("expected error to mention prod-db, got: %s", errs[0])
-	}
-	if !contains(errs[1], "prod-queue") {
-		t.Fatalf("expected error to mention prod-queue, got: %s", errs[1])
-	}
-
-	// No archived resources → no errors
-	activeDbs := []choristerv1alpha1.ChoDatabase{databases[1]}
-	activeQueues := []choristerv1alpha1.ChoQueue{}
-	activeStorages := []choristerv1alpha1.ChoStorage{storages[0]}
-	errs = ValidateArchivedResourceDependencies(activeDbs, activeQueues, activeStorages)
-	if len(errs) != 0 {
-		t.Fatalf("expected no errors for all-active resources, got: %v", errs)
-	}
-}
-
 func TestValidateAuditRetention(t *testing.T) {
 	for value, valid := range map[string]bool{
 		"": true, "90d": true, "7y": true, "48h": true, "100y": true,

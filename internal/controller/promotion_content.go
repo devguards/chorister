@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -129,6 +130,75 @@ func (content promotionContent) leftovers(production promotionContent) promotion
 		}
 	}
 	return left
+}
+
+// archived returns what is archived in production.
+func (production promotionContent) archived() []choristerv1alpha1.ArchivedResource {
+	var archived []choristerv1alpha1.ArchivedResource
+	for _, r := range production {
+		if l := lifecycleOf(r.object); l != nil && l.archived() {
+			archived = append(archived, choristerv1alpha1.ArchivedResource{Kind: r.kind, Name: r.object.GetName(), DeletableAfter: *l.deletableAfter})
+		}
+	}
+	return archived
+}
+
+// usesArchived says which computes in content use something that is archived in production
+// and that the promotion doesn't bring back.
+func (content promotionContent) usesArchived(production promotionContent) []string {
+	var uses []string
+	for _, r := range production {
+		l := lifecycleOf(r.object)
+		if l == nil || !l.archived() || content.names(r.kind)[r.object.GetName()] {
+			continue
+		}
+		for _, compute := range content.computes() {
+			if where := refersTo(&compute, r); where != "" {
+				uses = append(uses, fmt.Sprintf("ChoCompute %s uses %s %s in its %s, and that is archived", compute.Name, r.kind, r.object.GetName(), where))
+			}
+		}
+	}
+	slices.Sort(uses)
+	return uses
+}
+
+// refersTo returns where compute names the Secret or the address of r, or nothing. An address
+// that comes from somewhere else, such as a ConfigMap or the image, can't be seen here.
+// Nothing can name a ChoStorage: chorister mounts none and writes no Secret for it.
+func refersTo(compute *choristerv1alpha1.ChoCompute, r promotedResource) string {
+	var domain string
+	switch o := r.object.(type) {
+	case *choristerv1alpha1.ChoDatabase:
+		domain = o.Spec.Domain
+	case *choristerv1alpha1.ChoQueue:
+		domain = o.Spec.Domain
+	case *choristerv1alpha1.ChoCache:
+		domain = o.Spec.Domain
+	default:
+		return ""
+	}
+	name := r.object.GetName()
+	secret := fmt.Sprintf("%s--%s--%s-credentials", domain, strings.ToLower(strings.TrimPrefix(r.kind, "Cho")), name)
+	// StackGres calls its services after the domain and the database. A name can be any word,
+	// so it only counts where a host stands: with a port, with the namespace, in a URL, or
+	// after something like HOST=.
+	host := fmt.Sprintf(`(%s-)?%s(-headless|-replicas)?`, regexp.QuoteMeta(domain), regexp.QuoteMeta(name))
+	address := regexp.MustCompile(`(^|[^\w.-])` + host + `(:\d|\.` + regexp.QuoteMeta(r.object.GetNamespace()) + `([^\w-]|$))` +
+		`|(//|@|(?i:host|addr|ur[il]|server|endpoint|broker|dsn)[^=\s]*=)` + host + `([/?,]|$)`)
+
+	for _, env := range compute.Spec.Env {
+		if address.MatchString(env.Name+"="+env.Value) ||
+			env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil && env.ValueFrom.SecretKeyRef.Name == secret {
+			return "variable " + env.Name
+		}
+	}
+	if slices.ContainsFunc(compute.Spec.Command, address.MatchString) {
+		return "command"
+	}
+	if slices.ContainsFunc(compute.Spec.Args, address.MatchString) {
+		return "args"
+	}
+	return ""
 }
 
 // removeLeftovers deletes from production what the approvers saw that the promotion removes.

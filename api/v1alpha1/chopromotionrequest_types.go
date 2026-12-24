@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"time"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -127,6 +129,33 @@ type PromotionContent struct {
 	// +listType=atomic
 	// +optional
 	Removes []PromotedResource `json:"removes,omitempty"`
+
+	// archived lists what was archived in production when the controller first saw the
+	// request. It only stops a promotion with a compute that still uses one of them.
+	// +listType=atomic
+	// +optional
+	Archived []ArchivedResource `json:"archived,omitempty"`
+}
+
+// ArchivedResource is a resource in production that an earlier promotion archived.
+type ArchivedResource struct {
+	// kind is the kind of the resource.
+	Kind string `json:"kind"`
+
+	// name is the name of the resource.
+	Name string `json:"name"`
+
+	// deletableAfter is when somebody may delete it, with its data.
+	// +optional
+	DeletableAfter *metav1.Time `json:"deletableAfter,omitempty"`
+}
+
+// String returns the resource as "Kind/name, kept at least until 2027-01-23".
+func (r ArchivedResource) String() string {
+	if r.DeletableAfter == nil {
+		return r.Kind + "/" + r.Name
+	}
+	return r.Kind + "/" + r.Name + ", kept at least until " + r.DeletableAfter.UTC().Format(time.DateOnly)
 }
 
 // PromotedResource is one resource that a promotion copies.

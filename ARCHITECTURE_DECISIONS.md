@@ -969,21 +969,21 @@ When a stateful resource is removed from the DSL, the controller does not delete
 
 ```
 Active → Archived (resource removed from DSL + promoted)
-  → Archived for 30 days (data intact, connections refused)
+  → Archived for 30 days (left running with its data, but nothing new may use it)
     → Deletable (after retention period, explicit delete required)
 ```
 
 | State | Data | Connections | Visible in status/UI | Billed/counted |
 |---|---|---|---|---|
 | `Active` | Read/write | Open | Yes, as active | Yes |
-| `Archived` | Read-only (backups continue) | Refused — dependents get compile error | Yes, marked `archived` | Yes |
-| `Deletable` | Read-only | Refused | Yes, marked `deletable` | Yes |
+| `Archived` | Left as it is | Open, but a promotion that uses it fails | Yes, marked `archived` | Yes |
+| `Deletable` | Left as it is | The same | Yes, marked `deletable` | Yes |
 | `Deleted` | Gone (final backup snapshot retained) | N/A | No | No |
 
 ### Rules
 
 1. **Promotion creates the archive.** Removing `database "ledger"` from the DSL and promoting transitions the production resource to `Archived`. The sandbox resource is deleted immediately (sandboxes are ephemeral).
-2. **Archived resources block dependents.** Any `compute` that references an archived database gets a compile error. This forces teams to explicitly clean up references, not silently lose a dependency.
+2. **An archived resource blocks only what still uses it.** A promotion with a compute that names an archived database, queue or cache fails, before anybody approves, and says which compute and where. It counts as naming if an environment variable takes the credentials Secret, or if a variable, the command or the args hold its address. Two ways out: put the resource into the sandbox again, which brings it back with its data, or take out what refers to it. All other promotions of the domain go through. What chorister can't see, such as an address in a ConfigMap or in the image, doesn't stop a promotion, so the request (`status.content.archived`), `chorister approve` and the web page tell the approvers what is archived and how long it is kept at least.
 3. **Bringing it back is a promotion.** One that has the resource again makes it `Active`, with its data and the new spec, also when it is `Deletable` already. It fails, before it copies anything, if the resource is being deleted or if there is no volume with its data: otherwise an empty database would start under the name of the old one.
 4. **30-day retention is mandatory.** The controller enforces a minimum 30-day archive period before the resource becomes `Deletable`. Configurable upward at the Application level (`policy.archiveRetention`), never downward.
 5. **Deletion is explicit.** After the retention period, the resource moves to `Deletable` but is NOT automatically deleted. A platform admin must run `chorister admin resource delete --archived <resource>` to finalize. This is an audited action.

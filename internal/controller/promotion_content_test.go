@@ -500,6 +500,38 @@ var _ = Describe("What was approved is what runs", func() {
 			})
 		}
 
+		It("goes through without them if nothing in it uses them, and shows them to the approvers", func() {
+			archive("Archived")
+			for _, obj := range kinds {
+				obj.SetResourceVersion("")
+				obj.SetNamespace(compute.Namespace)
+				Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
+				obj.SetNamespace(app.Name + "-api")
+			}
+			settle()
+			shown := make([]string, 0, len(pr.Status.Content.Archived))
+			for _, a := range pr.Status.Content.Archived {
+				shown = append(shown, a.String())
+			}
+			until := ", kept at least until " + time.Now().UTC().Format(time.DateOnly)
+			Expect(shown).To(ConsistOf("ChoDatabase/my-database"+until, "ChoQueue/my-queue"+until, "ChoCache/my-cache"+until, "ChoStorage/my-storage"+until))
+			promote()
+			Expect(pr.Status.Phase).To(Equal("Completed"), "%v", pr.Status.Conditions)
+			Expect(states()).To(Equal(all("Archived")))
+		})
+
+		It("fails before anybody approves if something in it uses one that it doesn't have", func() {
+			archive("Archived")
+			Expect(k8sClient.Delete(ctx, &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "my-queue", Namespace: compute.Namespace}})).To(Succeed())
+			compute.Spec.Env = []corev1.EnvVar{{Name: "DATABASE_HOST", Value: "my-database"}, {Name: "QUEUE", Value: "nats://my-queue:4222"}}
+			Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+			settle()
+			Expect(failure()).To(HavePrefix("Promotion blocked: ChoCompute web uses ChoQueue my-queue in its variable QUEUE, and that is archived. "))
+			Expect(failure()).NotTo(ContainSubstring("my-database"), "the promotion brings that back")
+			Expect(states()).To(Equal(all("Archived")))
+			Expect(inProduction()).To(BeEmpty())
+		})
+
 		DescribeTable("fails before it copies anything, if the data of one is gone", func(kind, claim string, deleting bool) {
 			claims := slices.DeleteFunc([]string{"pg", "data-my-queue-0", "data-my-cache-0", "my-storage"}, func(c string) bool { return c == claim && !deleting })
 			archive("Archived", claims...)
@@ -1145,3 +1177,38 @@ func TestPromotionContentHash(t *testing.T) {
 		differs("labels of "+content[i].kind, content)
 	}
 }
+
+var _ = Describe("What a compute refers to", func() {
+	from := func(secret string) corev1.EnvVar {
+		return corev1.EnvVar{Name: "X", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: secret}, Key: "uri"}}}
+	}
+	env := func(name, value string) choristerv1alpha1.ChoComputeSpec {
+		return choristerv1alpha1.ChoComputeSpec{Env: []corev1.EnvVar{{Name: name, Value: value}}}
+	}
+	meta := metav1.ObjectMeta{Name: "ledger", Namespace: "shop-pay"}
+	database := promotedResource{"ChoDatabase", &choristerv1alpha1.ChoDatabase{ObjectMeta: meta, Spec: choristerv1alpha1.ChoDatabaseSpec{Domain: "pay"}}}
+	queue := promotedResource{"ChoQueue", &choristerv1alpha1.ChoQueue{ObjectMeta: meta, Spec: choristerv1alpha1.ChoQueueSpec{Domain: "pay"}}}
+	cache := promotedResource{"ChoCache", &choristerv1alpha1.ChoCache{ObjectMeta: meta, Spec: choristerv1alpha1.ChoCacheSpec{Domain: "pay"}}}
+
+	DescribeTable("is found where it names the Secret or the address, and nowhere else", func(spec choristerv1alpha1.ChoComputeSpec, r promotedResource, where string) {
+		Expect(refersTo(&choristerv1alpha1.ChoCompute{Spec: spec}, r)).To(Equal(where))
+	},
+		Entry("Secret of a database", choristerv1alpha1.ChoComputeSpec{Env: []corev1.EnvVar{from("pay--database--ledger-credentials")}}, database, "variable X"),
+		Entry("Secret of a queue", choristerv1alpha1.ChoComputeSpec{Env: []corev1.EnvVar{from("pay--queue--ledger-credentials")}}, queue, "variable X"),
+		Entry("Secret of a cache", choristerv1alpha1.ChoComputeSpec{Env: []corev1.EnvVar{from("pay--cache--ledger-credentials")}}, cache, "variable X"),
+		Entry("Secret of another kind", choristerv1alpha1.ChoComputeSpec{Env: []corev1.EnvVar{from("pay--cache--ledger-credentials")}}, database, ""),
+		Entry("Secret of a longer name", choristerv1alpha1.ChoComputeSpec{Env: []corev1.EnvVar{from("pay--database--old-ledger-credentials")}}, database, ""),
+		Entry("host", env("DB_HOST", "ledger"), database, "variable DB_HOST"),
+		Entry("host and port", env("DB", "ledger:5432"), database, "variable DB"),
+		Entry("URL", env("X", "postgres://me:secret@ledger/books"), database, "variable X"),
+		Entry("full name", env("X", "ledger.shop-pay.svc.cluster.local"), database, "variable X"),
+		Entry("service of StackGres", env("X", "pay-ledger-replicas:5432"), database, "variable X"),
+		Entry("command", choristerv1alpha1.ChoComputeSpec{Command: []string{"run", "--server=ledger"}}, queue, "command"),
+		Entry("args", choristerv1alpha1.ChoComputeSpec{Args: []string{"nc ledger-headless:4222"}}, queue, "args"),
+		Entry("just a word", choristerv1alpha1.ChoComputeSpec{Env: []corev1.EnvVar{{Name: "APP", Value: "ledger"}}, Args: []string{"ledger", "--mode=ledger"}}, database, ""),
+		Entry("path in a URL", env("URL", "https://example.com/ledger"), database, ""),
+		Entry("another host", env("DB_HOST", "old-ledger:5432"), database, ""),
+		Entry("the same name in another domain", env("DB_HOST", "ledger.shop-auth.svc"), database, ""),
+	)
+})

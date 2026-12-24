@@ -1174,6 +1174,9 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 	for _, r := range pr.Status.Content.Removes {
 		fmt.Fprintf(&b, "  removes from production: %s\n", r)
 	}
+	for _, r := range pr.Status.Content.Archived {
+		fmt.Fprintf(&b, "  archived in production: %s\n", r)
+	}
 	if problem := approval.ImagesProblem(pr); problem != "" {
 		fmt.Fprintf(&b, "Warning: %s\n", problem)
 	}

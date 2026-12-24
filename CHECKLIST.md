@@ -75,9 +75,6 @@ Nothing left here.
       it and makes its own. An application that uses the Secret can't log in.
 - [ ] **Databases refer to objects that nobody creates**: the backup storage `default-backup-storage` and the pooling
       configuration `sgpoolingconfig1`. So no backup is made, not even the final one before a deletion.
-- [ ] **An archived database, queue or storage stops every promotion of its domain** until its time is over, 30 days at
-      least, also those that have nothing to do with it. Only a promotion that has it again goes through. chorister doesn't
-      know what uses it. Decide: let the others through, or say to the approvers what is archived.
 - [ ] **The cost of a sandbox is too low.** A database, queue or cache with a `size` instead of `resources` counts as
       nothing, so a budget doesn't stop it. The volumes of a ChoStorage and of a cache aren't counted at all.
 - [ ] **Two lists of sizes.** `sizingTemplates` of the ChoCluster is filled in with values that differ from those used,

@@ -138,6 +138,18 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{}, r.askAgain(ctx, pr, "SandboxChanged", "The sandbox changed after the request")
 	}
 
+	// Before anybody approves in vain, and again right before copying starts.
+	if pr.Status.Phase != choristerv1alpha1.PromotionExecuting {
+		production, err := r.productionContent(ctx, pr)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if uses := content.usesArchived(production); len(uses) > 0 {
+			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchivedDependency",
+				fmt.Sprintf("Promotion blocked: %s. Put what they use into the sandbox, or take out what refers to it, and ask again", strings.Join(uses, "; ")))
+		}
+	}
+
 	// Initial state: set to Pending
 	if pr.Status.Phase == "" {
 		pr.Status.Phase = "Pending"
@@ -205,14 +217,6 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	// If Approved, execute the promotion
 	if pr.Status.Phase == "Approved" {
-		// Check for archived dependencies in the production namespace
-		prodNs := fmt.Sprintf("%s-%s", pr.Spec.Application, pr.Spec.Domain)
-		if archivedErrs := r.checkArchivedDependencies(ctx, prodNs, content); len(archivedErrs) > 0 {
-			log.Info("Promotion blocked: archived dependencies found", "name", pr.Name, "errors", archivedErrs)
-			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchivedDependency",
-				fmt.Sprintf("Promotion blocked: %s", archivedErrs[0]))
-		}
-
 		if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionExecuting, "CopyingManifests",
 			"Copying sandbox resources to production namespace, by "+rulesOf(app)); err != nil {
 			return ctrl.Result{}, err
@@ -381,16 +385,22 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	if err != nil {
 		return nil, err
 	}
-	if summary.Removes, err = r.removes(ctx, pr, content); err != nil {
+	production, err := r.productionContent(ctx, pr)
+	if err != nil {
 		return nil, err
 	}
+	removes, err := content.leftovers(production).summary()
+	if err != nil {
+		return nil, err
+	}
+	summary.Removes, summary.Archived = removes.Resources, production.archived()
 	pr.Status.Content = summary
 	return content, r.Status().Update(ctx, pr)
 }
 
-// removes lists what the promotion would delete from production. It tells nothing about the
-// namespace of another application: the promotion fails for that later on.
-func (r *ChoPromotionRequestReconciler) removes(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, content promotionContent) ([]choristerv1alpha1.PromotedResource, error) {
+// productionContent reads what production has now. It returns nothing for the namespace
+// of another application: the promotion fails for that later on.
+func (r *ChoPromotionRequestReconciler) productionContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (promotionContent, error) {
 	namespace := pr.Spec.Application + "-" + pr.Spec.Domain
 	owner := ownership.ApplicationOwner(&choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: pr.Namespace, Name: pr.Spec.Application}})
 	if err := ownership.RequireOwner(ctx, r.Client, namespace, owner); ownership.IsRefused(err) {
@@ -399,15 +409,7 @@ func (r *ChoPromotionRequestReconciler) removes(ctx context.Context, pr *chorist
 		return nil, err
 	}
 	production, _ := r.resolveProductionClient(ctx)
-	there, err := readPromotionContent(ctx, production, namespace)
-	if err != nil {
-		return nil, err
-	}
-	summary, err := content.leftovers(there).summary()
-	if err != nil {
-		return nil, err
-	}
-	return summary.Resources, nil
+	return readPromotionContent(ctx, production, namespace)
 }
 
 // moveTo saves the next phase of a promotion request and records it. Until the
@@ -801,34 +803,6 @@ func (r *ChoPromotionRequestReconciler) archiveOrphanedCaches(
 		log.Info("Archived orphaned ChoCache", "name", c.Name, "namespace", prodNs)
 	}
 	return nil
-}
-
-// checkArchivedDependencies lists stateful resources in the production namespace
-// and returns validation errors if any are in the Archived lifecycle state, except those
-// that the promotion brings back.
-func (r *ChoPromotionRequestReconciler) checkArchivedDependencies(ctx context.Context, prodNs string, content promotionContent) []string {
-	databases := &choristerv1alpha1.ChoDatabaseList{}
-	if err := r.List(ctx, databases, client.InNamespace(prodNs)); err != nil {
-		return []string{fmt.Sprintf("listing production ChoDatabases: %v", err)}
-	}
-
-	queues := &choristerv1alpha1.ChoQueueList{}
-	if err := r.List(ctx, queues, client.InNamespace(prodNs)); err != nil {
-		return []string{fmt.Sprintf("listing production ChoQueues: %v", err)}
-	}
-
-	storages := &choristerv1alpha1.ChoStorageList{}
-	if err := r.List(ctx, storages, client.InNamespace(prodNs)); err != nil {
-		return []string{fmt.Sprintf("listing production ChoStorages: %v", err)}
-	}
-
-	back := content.names("ChoDatabase")
-	databases.Items = slices.DeleteFunc(databases.Items, func(o choristerv1alpha1.ChoDatabase) bool { return back[o.Name] })
-	back = content.names("ChoQueue")
-	queues.Items = slices.DeleteFunc(queues.Items, func(o choristerv1alpha1.ChoQueue) bool { return back[o.Name] })
-	back = content.names("ChoStorage")
-	storages.Items = slices.DeleteFunc(storages.Items, func(o choristerv1alpha1.ChoStorage) bool { return back[o.Name] })
-	return validation.ValidateArchivedResourceDependencies(databases.Items, queues.Items, storages.Items)
 }
 
 // getArchiveRetention returns the archive retention duration from the application policy.

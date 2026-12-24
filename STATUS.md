@@ -112,7 +112,8 @@ means:
   CiliumEnvoyConfig or CiliumLocalRedirectPolicy there, because these say where a name leads. No person gets into a pod there with `kubectl exec`, `attach`, `port-forward` or the
   proxy of the API server; service accounts do, for the backups of StackGres. What a promotion
   archived can be deleted by hand once its time is over, and a promotion that has it again
-  brings it back with its data. The
+  brings it back with its data. Until then it blocks only promotions with a compute that still
+  names its Secret or address. The
   labels and annotations `chorister.dev/...` of a namespace, which decide which rules apply,
   belong to chorister, except `chorister.dev/rev`; so does the Pod Security level of its namespaces.
   Not covered: in the own sandbox a member can read the token of a database with `kubectl exec`. It

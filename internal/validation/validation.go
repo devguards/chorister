@@ -424,41 +424,6 @@ func ValidateAuditRetention(app *choristerv1alpha1.ChoApplication) []string {
 	return nil
 }
 
-// ValidateArchivedResourceDependencies checks that no active compute resources
-// share a domain with archived stateful resources.
-func ValidateArchivedResourceDependencies(
-	databases []choristerv1alpha1.ChoDatabase,
-	queues []choristerv1alpha1.ChoQueue,
-	storages []choristerv1alpha1.ChoStorage,
-) []string {
-	var errs []string
-	for i := range databases {
-		if databases[i].Status.Lifecycle == "Archived" {
-			errs = append(errs, fmt.Sprintf(
-				"ChoDatabase %q in namespace %q is archived; remove references from dependent resources before promoting",
-				databases[i].Name, databases[i].Namespace,
-			))
-		}
-	}
-	for i := range queues {
-		if queues[i].Status.Lifecycle == "Archived" {
-			errs = append(errs, fmt.Sprintf(
-				"ChoQueue %q in namespace %q is archived; remove references from dependent resources before promoting",
-				queues[i].Name, queues[i].Namespace,
-			))
-		}
-	}
-	for i := range storages {
-		if storages[i].Status.Lifecycle == "Archived" {
-			errs = append(errs, fmt.Sprintf(
-				"ChoStorage %q in namespace %q is archived; remove references from dependent resources before promoting",
-				storages[i].Name, storages[i].Namespace,
-			))
-		}
-	}
-	return errs
-}
-
 // ParseRetentionDuration parses a retention duration string (e.g. "30d", "1y", "90d").
 func ParseRetentionDuration(s string) (time.Duration, error) {
 	const maxDays = int(math.MaxInt64 / (24 * time.Hour))

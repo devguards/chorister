@@ -100,6 +100,9 @@ templ promotionRow(pr query.PromotionInfo) {
 				for _, r := range pr.Content.Removes {
 					<div class="text-xs text-red-600">Removes { r.String() }</div>
 				}
+				for _, r := range pr.Content.Archived {
+					<div class="text-xs text-gray-400">Archived in production: { r.String() }</div>
+				}
 				<div class="text-xs text-gray-400" title={ pr.Content.Hash }>Hash: { shortName(pr.Content.Hash, 12) }</div>
 			}
 			if pr.ImagesProblem != "" {

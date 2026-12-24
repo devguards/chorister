@@ -941,6 +941,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 					Domain:      "payments",
 					Image:       "nginx:1.25",
 					Replicas:    int32Ptr(1),
+					Env:         []corev1.EnvVar{{Name: "DATABASE_HOST", Value: "archive-db"}},
 				},
 			}
 			Expect(k8sClient.Create(ctx, compute)).To(Succeed())
