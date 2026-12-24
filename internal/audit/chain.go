@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -112,11 +113,28 @@ type ChainLogger struct {
 
 	mu      sync.Mutex
 	nextTry time.Time
+	hangs   atomic.Pointer[hang]
 
 	// The outcome of the last contact with Loki, see Check.
 	state     State
 	stateErr  error
 	checkedAt time.Time
+}
+
+// hang is an attempt that Loki left without an answer.
+type hang struct {
+	err   error
+	until time.Time // until then nobody else tries
+}
+
+// hanging returns the error of a hang that is still fresh. The controllers write one after
+// the other. If each waited for its own timeout, the queue would be minutes long, and
+// closing a path would wait in it behind objects that only want to tell the log something.
+func (l *ChainLogger) hanging() error {
+	if h := l.hangs.Load(); h != nil && time.Now().Before(h.until) {
+		return h.err
+	}
+	return nil
 }
 
 // NewChainLogger creates a ChainLogger that writes to sink. The client must not
@@ -167,9 +185,18 @@ func (l *ChainLogger) Check(ctx context.Context, maxAge time.Duration) (State, e
 // Log adds the event to the chain and returns when Loki, or stdout as long as
 // that is allowed, has it. An event with the ID of a recent one is a retry of
 // it, and is not added again.
+//
+// While Loki hangs, most calls return the error of the last attempt at once. The caller
+// tries again later, as after any error.
 func (l *ChainLogger) Log(ctx context.Context, event Event) error {
+	if err := l.hanging(); err != nil {
+		return err
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if err := l.hanging(); err != nil { // found out while this one waited
+		return err
+	}
 	return l.run(ctx, &event)
 }
 
@@ -178,12 +205,21 @@ func (l *ChainLogger) run(ctx context.Context, event *Event) error {
 	// The error is kept here because RetryOnConflict returns nil for a timeout: it
 	// takes any context.DeadlineExceeded for the end of its own waiting.
 	var err error
+	start := time.Now()
+	if h := l.hangs.Load(); h != nil {
+		l.hangs.Store(&hang{h.err, start.Add(2 * lokiTimeout)}) // nobody has to wait for this attempt
+	}
 	_ = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		err = l.log(ctx, event)
 		return err
 	})
 	if err != nil {
 		l.setState(StateUnavailable, err)
+	}
+	if err != nil && time.Since(start) >= lokiTimeout {
+		l.hangs.Store(&hang{err, time.Now().Add(3 * lokiTimeout)})
+	} else {
+		l.hangs.Store(nil)
 	}
 	return err
 }

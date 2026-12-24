@@ -28,6 +28,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -461,7 +462,27 @@ func TestChainLogger_HangingLoki(t *testing.T) {
 		t.Error("an event nobody waited for must be an error")
 	}
 
+	// Many controllers ask at once. Each has more to do than wait, such as closing paths.
+	audit.SetLokiTimeout(t, 300*time.Millisecond)
+	_ = stateOf(logger, 0)
+	start := time.Now()
+	var controllers sync.WaitGroup
+	for range 20 {
+		controllers.Go(func() {
+			if err := logger.Log(context.Background(), audit.Event{ID: "b", Action: "b"}); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("want the timeout of the last attempt, got %v", err)
+			}
+		})
+	}
+	controllers.Wait()
+	if took := time.Since(start); took > 250*time.Millisecond {
+		t.Errorf("while Loki hangs, 20 events took %s, so they waited for it", took)
+	}
+
 	hangs.Store(false)
+	if got := stateOf(logger, 0); got != audit.StateLoki {
+		t.Errorf("a check has to ask Loki itself, got %s", got)
+	}
 	mustLog(t, logger, audit.Event{ID: "b", Action: "b"}, audit.Event{ID: "c", Action: "c"})
 	if r := verify(t, cluster, loki); len(r.Problems) != 0 || r.Verified != 3 {
 		t.Errorf("want 3 events after the retry, got %+v", r)
