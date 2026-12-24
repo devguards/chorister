@@ -201,8 +201,11 @@ var _ = Describe("Admission policies", Ordered, func() {
 	})
 
 	It("are recognised as those chorister ships, also after the API server stored them", func() {
-		Expect(admission.Problems(ctx, k8sClient, "controller-home")).To(BeEmpty())
-		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(8), "the policies name the namespace, their bindings don't")
+		// The webhooks are installed here under other names.
+		Expect(admission.Problems(ctx, k8sClient, "controller-home")).To(ConsistOf(
+			"MutatingWebhookConfiguration chorister-mutating-webhook-configuration is missing",
+			"ValidatingWebhookConfiguration chorister-validating-webhook-configuration is missing"))
+		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(8+2), "the policies name the namespace, their bindings don't")
 	})
 
 	It("are the same whether kustomize or chorister installs them", func() {

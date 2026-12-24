@@ -20,11 +20,9 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **Nobody can tell who changed what runs in a sandbox.** Making, editing or deleting a ChoCompute, ChoDatabase,
       ChoQueue, ChoCache or ChoStorage there leaves no event in the audit log, and that matters because a sandbox can
       reach the internet and its content is what gets promoted.
-- [ ] **Nothing says that chorister's webhooks were switched off (seen).** While their configurations are gone, everybody
-      with the rights can change applications, memberships and requests unchecked. chorister neither records that nor puts
-      them back. It has to see a gap of two seconds too: compare UID and generation, and allow for its own new certificate.
-      What was written in the meantime can still mislead the log: the notes about who edited an object, and what
-      `status.audited` says is on record.
+- [ ] **While the webhooks are off, the log can still be misled.** chorister puts them back at once and says that they were
+      off, but what somebody wrote in the meantime stays: the notes about who edited an object, and what `status.audited`
+      says is on record.
 - [ ] **An approval outlives the role of the approver** (found by reading). Whoever loses the role before the promotion is
       carried out still counts. Their approval must stop counting, and the request must say whose and why.
 

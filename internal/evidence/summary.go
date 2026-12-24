@@ -432,6 +432,9 @@ func (s *summary) logSection() {
 	if slices.ContainsFunc(shown, func(r audit.Record) bool { return strings.HasPrefix(r.Action, "AdmissionRules") }) {
 		s.line("Admission rules let only chorister change the network, access and production.\n")
 	}
+	if slices.ContainsFunc(shown, func(r audit.Record) bool { return strings.HasPrefix(r.Action, "Webhooks") }) {
+		s.line("The webhooks check and note who changes applications, memberships and requests.\n")
+	}
 	s.table([]string{"Nr", "Time", "What", "Who", "Domain", "Object", "Details"}, rows)
 }
 

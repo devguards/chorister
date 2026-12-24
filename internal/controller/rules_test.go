@@ -1,0 +1,303 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/config/admission"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/webhookcert"
+)
+
+var _ = Describe("Webhooks that somebody switched off", func() {
+	var (
+		c       client.Client
+		log     *audit.MemoryLogger
+		cluster *choristerv1alpha1.ChoCluster
+		guard   *WebhookGuard
+		r       *ChoClusterReconciler
+	)
+	// The API server of the tests has to store the configurations, with UID and generation,
+	// but nobody would answer it. So they are stored for objects that don't exist.
+	selector := map[string]any{"matchLabels": map[string]any{"in": "no-object"}}
+	mark := func(o client.Object, stored bool) {
+		u, ok := o.(*unstructured.Unstructured)
+		if !ok {
+			return
+		}
+		hooks, _ := u.Object["webhooks"].([]any)
+		for _, hook := range hooks {
+			hook.(map[string]any)["objectSelector"] = map[string]any{}
+			if stored {
+				hook.(map[string]any)["objectSelector"] = selector
+			}
+		}
+	}
+	bundle := func(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
+	// The API server refuses what isn't a certificate, so two real ones.
+	var certificates [2][]byte
+
+	restart := func() {
+		guard = &WebhookGuard{Client: c, OwnCertificate: true}
+		r = &ChoClusterReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log, Webhooks: guard}
+	}
+	hook := func(kind string) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{}
+		o.SetAPIVersion("admissionregistration.k8s.io/v1")
+		o.SetKind(kind + "WebhookConfiguration")
+		o.SetName("chorister-" + map[string]string{"Validating": "validating", "Mutating": "mutating"}[kind] + "-webhook-configuration")
+		return o
+	}
+	get := func(kind string) *unstructured.Unstructured {
+		o := hook(kind)
+		ExpectWithOffset(1, c.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+		mark(o, false)
+		return o
+	}
+	ignoreFailures := func(kind string) {
+		o := get(kind)
+		o.Object["webhooks"].([]any)[0].(map[string]any)["failurePolicy"] = "Ignore"
+		ExpectWithOffset(1, c.Update(ctx, o)).To(Succeed())
+	}
+	look := func() reconcile.Result {
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cluster)})
+		ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+		return result
+	}
+	events := func() []string {
+		out := []string{}
+		for _, e := range log.GetEvents() {
+			if len(e.Action) > 8 && e.Action[:8] == "Webhooks" {
+				ExpectWithOffset(1, e.Actor).To(Equal(auditActorUnknown))
+				out = append(out, e.Action+": "+e.Details["problems"]+e.Details["rules"])
+			}
+		}
+		log.Events = nil
+		return out
+	}
+	details := func(action, key string) string {
+		for _, e := range log.GetEvents() {
+			if e.Action == action {
+				return e.Details[key]
+			}
+		}
+		return "no " + action
+	}
+	state := func() metav1.Condition {
+		return *meta.FindStatusCondition(cluster.Status.Conditions, conditionWebhooks)
+	}
+	const (
+		validating = "ValidatingWebhookConfiguration chorister-validating-webhook-configuration"
+		mutating   = "MutatingWebhookConfiguration chorister-mutating-webhook-configuration"
+	)
+
+	BeforeEach(func() {
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		c = interceptor.NewClient(direct, interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+				err := c.List(ctx, list, options...)
+				if items, ok := list.(*unstructured.UnstructuredList); ok {
+					for i := range items.Items {
+						mark(&items.Items[i], false)
+					}
+				}
+				return err
+			},
+			Create: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.CreateOption) error {
+				mark(o, true)
+				return c.Create(ctx, o, options...)
+			},
+			Update: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.UpdateOption) error {
+				mark(o, true)
+				return c.Update(ctx, o, options...)
+			},
+		})
+		for i := range certificates {
+			// Each keeper makes its own.
+			namespace := fmt.Sprintf("webhooks-%d-%d", i, time.Now().UnixNano())
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
+			Expect((&webhookcert.Keeper{Client: k8sClient, Namespace: namespace}).Ensure(ctx)).To(Succeed())
+			made := &corev1.Secret{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: webhookcert.SecretName}, made)).To(Succeed())
+			certificates[i] = made.Data[webhookcert.CAKey]
+		}
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: Namespace()}}))).To(Succeed())
+		secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: webhookcert.SecretName}, Data: map[string][]byte{webhookcert.CAKey: certificates[0]}}
+		Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+		log = &audit.MemoryLogger{}
+		cluster = &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("webhooks%d", time.Now().UnixNano()), Namespace: "default"}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() {
+			deleteCluster(cluster)
+			Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
+			for _, kind := range []string{"Validating", "Mutating"} {
+				Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, hook(kind)))).To(Succeed())
+			}
+		})
+		restart()
+		Expect(guard.putBack(ctx)).To(Succeed()) // as setup would
+		for range 3 {
+			look()
+		}
+		Expect(state().Status).To(Equal(metav1.ConditionTrue), state().Message)
+		Expect(events()).To(BeEmpty())
+		version := cluster.ResourceVersion
+		look()
+		Expect(cluster.ResourceVersion).To(Equal(version), "each write wakes the controller again")
+	})
+
+	It("are put back, and that they were off is on record", func() {
+		Expect(c.Delete(ctx, hook("Validating"))).To(Succeed())
+		r.woken.Store(time.Now().Add(-time.Second).UnixNano())
+		look()
+		Expect(state().Status).To(Equal(metav1.ConditionFalse))
+		Expect(state().Message).To(ContainSubstring(validating + " is missing"))
+		Expect(events()).To(Equal([]string{"WebhooksMissing: " + validating + " is missing"}))
+		Expect(guard.putBack(ctx)).To(Succeed())
+		Expect(admission.Trusts(get("Validating"))).To(Equal(bundle(string(certificates[0]))))
+		look()
+		Expect(events()).To(Equal([]string{"WebhooksRestored: "}))
+		Expect(state().Status).To(Equal(metav1.ConditionTrue))
+		look()
+		Expect(events()).To(BeEmpty())
+	})
+
+	It("are on record too if they were back before anybody looked", func() {
+		Expect(c.Delete(ctx, hook("Mutating"))).To(Succeed())
+		noticed := time.Now()
+		r.woken.Store(noticed.UnixNano())
+		Expect(guard.putBack(ctx)).To(Succeed())
+		look()
+		Expect(details("WebhooksMissing", "from")).To(Equal(noticed.UTC().Format(time.RFC3339)))
+		Expect(details("WebhooksRestored", "until")).To(Equal(get("Mutating").GetCreationTimestamp().UTC().Format(time.RFC3339)))
+		Expect(events()).To(Equal([]string{"WebhooksMissing: " + mutating + " was deleted and made again", "WebhooksRestored: "}))
+		look()
+		Expect(events()).To(BeEmpty())
+	})
+
+	It("are on record too if chorister wasn't running", func() {
+		ignoreFailures("Validating")
+		Expect(guard.putBack(ctx)).To(Succeed())
+		restart()
+		look()
+		Expect(details("WebhooksMissing", "notBefore")).NotTo(BeEmpty())
+		Expect(details("WebhooksMissing", "from")).To(BeEmpty())
+		Expect(events()).To(Equal([]string{"WebhooksMissing: " + validating + " was changed 2 times, and is as it should be again", "WebhooksRestored: "}))
+	})
+
+	It("are put right at once when somebody changes them, and called a gap when no update explains it", func() {
+		ignoreFailures("Validating")
+		Expect(look().RequeueAfter).To(Equal(settlingTime / 3))
+		Expect(state().Status).To(Equal(metav1.ConditionFalse))
+		Expect(guard.putBack(ctx)).To(Succeed())
+		Expect(get("Validating").Object["webhooks"].([]any)[0].(map[string]any)["failurePolicy"]).To(Equal("Fail"))
+		look()
+		Expect(state().Status).To(Equal(metav1.ConditionUnknown), "it isn't clear yet what this was")
+		Expect(events()).To(BeEmpty())
+		later := func(by time.Duration) {
+			seen := r.seen[cluster.Name+"/"+conditionWebhooks]
+			seen.wrong = seen.wrong.Add(-by)
+			r.seen[cluster.Name+"/"+conditionWebhooks] = seen
+		}
+
+		By("waiting longer while a new controller is being started, but not for ever")
+		deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: "chorister-controller-manager"},
+			Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}},
+				Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"a": "b"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "a", Image: "a"}}}}}}
+		Expect(k8sClient.Create(ctx, deployment)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, deployment)).To(Succeed()) })
+		later(settlingTime)
+		look()
+		Expect(events()).To(BeEmpty())
+		later(rolloutTime)
+		look()
+		Expect(details("WebhooksMissing", "client")).To(MatchRegexp(`^\S+ at 20`))
+		Expect(events()).To(Equal([]string{"WebhooksMissing: " + validating + " was changed 2 times, and is as it should be again", "WebhooksRestored: "}))
+		Expect(state().Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("aren't mistaken for a new certificate or a new version of chorister", func() {
+		By("renewing the certificate")
+		secret := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: Namespace(), Name: webhookcert.SecretName}, secret)).To(Succeed())
+		secret.Data[webhookcert.CAKey] = certificates[1]
+		Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+		look() // between the Secret and the configurations
+		Expect(events()).To(BeEmpty())
+		Expect(guard.putBack(ctx)).To(Succeed())
+		look()
+		Expect(state().Status).To(Equal(metav1.ConditionTrue), state().Message)
+		restart()
+		look()
+		Expect(events()).To(BeEmpty())
+
+		By("trusting somebody else's certificate for a moment")
+		o := get("Validating")
+		admission.Trust(o, bundle(string(certificates[0])))
+		Expect(c.Update(ctx, o)).To(Succeed())
+		restart()
+		look()
+		Expect(events()).To(Equal([]string{"WebhooksMissing: " + validating + " trusts another certificate than that of chorister"}))
+		Expect(guard.putBack(ctx)).To(Succeed())
+		look()
+		Expect(events()).To(Equal([]string{"WebhooksRestored: "}))
+
+		By("starting a version of chorister that ships others")
+		_, record, _ := readRuleFact(ruleFact + "K n u 1 v t a")
+		for i, fact := range cluster.Status.Audited.Facts {
+			if name, was, ok := readRuleFact(fact); ok {
+				record = was
+				record.version = "older"
+				record.generation--
+				cluster.Status.Audited.Facts[i] = record.fact(name)
+			}
+		}
+		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+		restart()
+		look()
+		Expect(events()).To(Equal([]string{"WebhooksUpdated: " + mutating + " (once); " + validating + " (once)"}))
+		Expect(state().Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("count as off if this controller doesn't answer them", func() {
+		r = &ChoClusterReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log, WebhooksOff: true}
+		look()
+		Expect(state().Status).To(Equal(metav1.ConditionFalse))
+		Expect(events()).To(Equal([]string{"WebhooksMissing: this controller runs with ENABLE_WEBHOOKS=false and doesn't answer"}))
+		restart()
+		look()
+		Expect(events()).To(Equal([]string{"WebhooksRestored: "}))
+	})
+})

@@ -179,7 +179,7 @@ var _ = Describe("Changes by others", func() {
 					ExpectWithOffset(1, e.Details["found"]).To(And(ContainSubstring(`"roleRef":{`), ContainSubstring(`"subjects":[{`)))
 				}
 				out = append(out, e.Domain+": "+e.Action+" "+e.Details["binding"])
-			case "AdmissionRulesMissing", "AdmissionRulesRestored":
+			case "AdmissionRulesMissing", "AdmissionRulesRestored", "AdmissionRulesUpdated", "WebhooksMissing", "WebhooksRestored", "WebhooksUpdated":
 				out = append(out, e.Action+" "+e.Details["problems"])
 			}
 		}
@@ -622,7 +622,7 @@ var _ = Describe("Changes by others", func() {
 		Expect(unstructured.SetNestedStringSlice(audit.Object, []string{"Deny"}, "spec", "validationActions")).To(Succeed())
 		Expect(k8sClient.Update(ctx, audit)).To(Succeed())
 		check(metav1.ConditionTrue, "refuses changes", "AdmissionRulesRestored ")
-		Expect(strings.Join(cluster.Status.Audited.Facts, " ")).NotTo(ContainSubstring(admissionFact))
+		Expect(strings.Join(cluster.Status.Audited.Facts, " ")).NotTo(ContainSubstring(policyRules.fact))
 	})
 
 	It("show when they put a component into production", func() {

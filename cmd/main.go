@@ -355,8 +355,20 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoPromotionRequest")
 		os.Exit(1)
 	}
+	webhooksOff := os.Getenv("ENABLE_WEBHOOKS") == "false"
+	var webhookGuard *controller.WebhookGuard
+	if !webhooksOff {
+		webhookGuard = &controller.WebhookGuard{Client: directClient, Cache: mgr.GetCache(), OwnCertificate: ownCertificate}
+		if err := mgr.Add(webhookGuard); err != nil {
+			setupLog.Error(err, "Failed to set up the watch on the configurations of the webhooks")
+			os.Exit(1)
+		}
+	}
 	if err := (&controller.ChoClusterReconciler{
 		Client:         mgr.GetClient(),
+		APIReader:      mgr.GetAPIReader(),
+		Webhooks:       webhookGuard,
+		WebhooksOff:    webhooksOff,
 		Scheme:         mgr.GetScheme(),
 		AuditLogger:    auditLogger,
 		ClusterClients: clusterClients,
@@ -374,7 +386,7 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoSandbox")
 		os.Exit(1)
 	}
-	if os.Getenv("ENABLE_WEBHOOKS") == "false" {
+	if webhooksOff {
 		setupLog.Info("Webhooks are off, so no approval can be given and nothing gets promoted that needs one")
 	}
 	// nolint:goconst

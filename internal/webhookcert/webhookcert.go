@@ -50,9 +50,9 @@ const (
 	webhookService    = "chorister-webhook-service"
 	metricsService    = "chorister-controller-manager-metrics-service"
 
-	// caKey is where the Secret has the certificates to trust: the one in use, and the
+	// CAKey is where the Secret has the certificates to trust: the one in use, and the
 	// one before it for as long as somebody may still answer with that.
-	caKey = "ca.crt"
+	CAKey = "ca.crt"
 )
 
 const (
@@ -119,7 +119,7 @@ func (k *Keeper) Ensure(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read Secret %s/%s: %w", k.Namespace, SecretName, err)
 	}
-	changed, err := k.trust(ctx, secret.Data[caKey])
+	changed, err := k.trust(ctx, secret.Data[CAKey])
 	if err != nil {
 		return err
 	}
@@ -161,7 +161,7 @@ func (k *Keeper) secret(ctx context.Context) (*corev1.Secret, error) {
 	secret.Data = map[string][]byte{
 		corev1.TLSCertKey:       certificate,
 		corev1.TLSPrivateKeyKey: key,
-		caKey:                   append(bytes.Clone(certificate), old...),
+		CAKey:                   append(bytes.Clone(certificate), old...),
 	}
 	if missing {
 		err = k.Client.Create(ctx, secret)
@@ -195,7 +195,7 @@ func (k *Keeper) good(secret *corev1.Secret) bool {
 			return false
 		}
 	}
-	return bytes.Contains(secret.Data[caKey], secret.Data[corev1.TLSCertKey])
+	return bytes.Contains(secret.Data[CAKey], secret.Data[corev1.TLSCertKey])
 }
 
 func (k *Keeper) hosts() []string {

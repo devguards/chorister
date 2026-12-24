@@ -1,0 +1,403 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+package controller
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/config/admission"
+	"github.com/chorister-dev/chorister/internal/audit"
+)
+
+// The API server checks others by rules that chorister ships: admission policies, and the
+// configurations that make it ask chorister's webhooks. An administrator can take them away
+// for two seconds, do what they forbid, and put them back. So status.audited has the UID and
+// the generation of each. A new object has another UID, which nobody can choose, and every
+// change of the content raises the generation by one, so a gap shows whenever chorister
+// looks, also if it wasn't running.
+
+const (
+	conditionAdmissionRules = "AdmissionRulesInstalled"
+	conditionWebhooks       = "WebhooksInstalled"
+	// ruleFact marks which rules chorister saw, in status.audited.
+	ruleFact = "rule="
+
+	// settlingTime is how long chorister waits before it calls a changed rule a gap. A
+	// new version of chorister changes them a moment before it replaces this controller,
+	// and what it changed is then for the new one to say. The condition doesn't wait.
+	settlingTime = 30 * time.Second
+	// rolloutTime is how much longer it waits while a new controller is being started.
+	rolloutTime = 2 * time.Minute
+)
+
+// ruleGroup is a kind of rules, with what the status and the audit log call them.
+type ruleGroup struct {
+	condition, fact, events, good, bad string
+	kinds                              []string
+}
+
+var (
+	policyRules = ruleGroup{
+		condition: conditionAdmissionRules, fact: "admission=", events: "AdmissionRules",
+		good:  "The API server refuses changes to network policies, role bindings and components by anybody but chorister",
+		bad:   `Others may be able to open network paths now. Run "chorister setup" or apply config/admission again: `,
+		kinds: []string{"ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"},
+	}
+	webhookRules = ruleGroup{
+		condition: conditionWebhooks, fact: "webhooks=", events: "Webhooks",
+		good:  "The API server asks chorister before anybody changes an application, a membership, a request or a component",
+		bad:   "Others may be able to change applications, memberships and requests unchecked now, and the audit log can't say who did. chorister puts the configurations back: ",
+		kinds: []string{"MutatingWebhookConfiguration", "ValidatingWebhookConfiguration"},
+	}
+)
+
+// rulesSeen is what this process saw of the rules of a group.
+type rulesSeen struct {
+	right time.Time // when they were last as on record
+	wrong time.Time // when it first noticed that they aren't, zero if they are
+}
+
+// ruleRecord is what status.audited says about a rule.
+type ruleRecord struct {
+	uid, version, trusts string
+	generation           int64
+	at                   string
+}
+
+func (r ruleRecord) fact(name string) string {
+	return ruleFact + strings.Join([]string{name, r.uid, strconv.FormatInt(r.generation, 10), r.version, r.trusts, r.at}, " ")
+}
+
+func readRuleFact(fact string) (name string, r ruleRecord, ok bool) {
+	fields := strings.Fields(strings.TrimPrefix(fact, ruleFact))
+	if !strings.HasPrefix(fact, ruleFact) || len(fields) != 7 {
+		return "", r, false
+	}
+	generation, err := strconv.ParseInt(fields[3], 10, 64)
+	return fields[0] + " " + fields[1], ruleRecord{uid: fields[2], generation: generation, version: fields[4], trusts: fields[5], at: fields[6]}, err == nil
+}
+
+// checkRules says in the status whether the rules are there, and puts on record when they
+// weren't. Events are saved for the next deliverAudit. settling tells that it has to look
+// again soon.
+//
+// The policies stay as they are: an administrator may have taken them away on purpose, see
+// "Break-glass" in SECURITY_COMPLIANCE.md. WebhookGuard puts the webhooks back.
+func (r *ChoClusterReconciler) checkRules(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) (settling bool, err error) {
+	var woken time.Time
+	if at := r.woken.Swap(0); at != 0 {
+		woken = time.Unix(0, at)
+	}
+	policies, err := admission.Objects(Namespace())
+	if err != nil {
+		return false, err
+	}
+	if settling, err = r.checkRuleGroup(ctx, cluster, &policyRules, policies, "", woken); err != nil {
+		return false, err
+	}
+	if r.Webhooks == nil && !r.WebhooksOff {
+		return settling, nil
+	}
+	webhooks, err := admission.Webhooks(Namespace())
+	if err != nil {
+		return false, err
+	}
+	trusts := ""
+	if r.Webhooks != nil {
+		// What it can't read it can't compare: the certificate then counts as another one.
+		if trusts, err = r.Webhooks.trusted(ctx); err != nil {
+			logf.FromContext(ctx).Error(err, "Failed to read the certificate of the webhooks")
+			trusts = "unknown"
+		}
+	}
+	more, err := r.checkRuleGroup(ctx, cluster, &webhookRules, webhooks, trusts, woken)
+	return settling || more, err
+}
+
+func (r *ChoClusterReconciler) checkRuleGroup(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, group *ruleGroup, shipped []*unstructured.Unstructured, trusts string, woken time.Time) (settling bool, err error) {
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	rules, err := admission.Look(ctx, reader, shipped)
+	before := cluster.Status.DeepCopy()
+	save := func() error {
+		if equality.Semantic.DeepEqual(before.Conditions, cluster.Status.Conditions) {
+			return nil
+		}
+		return r.Status().Update(ctx, cluster)
+	}
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to read the admission rules", "condition", group.condition)
+		setCondition(&cluster.Status.Conditions, metav1.Condition{Type: group.condition, Status: metav1.ConditionUnknown, Reason: "NotChecked",
+			Message: "The rules of the API server could not be read: " + stableText(err)})
+		return false, save()
+	}
+
+	known := map[string]ruleRecord{}
+	var facts, recorded []string // recorded are the problems on record, facts are those that aren't about this group
+	for _, fact := range auditedFacts(cluster.Status.Audited) {
+		problem, isProblem := strings.CutPrefix(fact, group.fact)
+		name, record, isRule := readRuleFact(fact)
+		kind, _, _ := strings.Cut(name, " ")
+		switch {
+		case isProblem:
+			recorded = append(recorded, problem)
+		case isRule && slices.Contains(group.kinds, kind):
+			known[name] = record
+		default:
+			facts = append(facts, fact)
+		}
+	}
+
+	found := compareRules(rules, known, recorded, trusts)
+	if group == &webhookRules && r.WebhooksOff {
+		found.problems = append(found.problems, "this controller runs with ENABLE_WEBHOOKS=false and doesn't answer")
+	}
+	slices.Sort(found.problems) // as they are on record
+	condition := metav1.Condition{Type: group.condition, Status: metav1.ConditionTrue, Reason: "Installed", Message: group.good}
+	if len(found.problems) > 0 {
+		condition.Status, condition.Reason = metav1.ConditionFalse, "Missing"
+		condition.Message = group.bad + joinMessages(found.problems)
+	}
+
+	key := cluster.Name + "/" + group.condition
+	seen := r.seen[key]
+	if r.seen == nil {
+		r.seen = map[string]rulesSeen{}
+	}
+	now := time.Now()
+	news := len(found.gaps) > 0 || !slices.Equal(recorded, found.problems)
+	if !news {
+		r.seen[key] = rulesSeen{right: now}
+	} else {
+		if seen.wrong.IsZero() {
+			seen.wrong = now
+			if !woken.IsZero() && woken.After(seen.right) {
+				seen.wrong = woken
+			}
+		}
+		r.seen[key] = seen
+		// While an update runs there is an old controller, which saw the rules right, and a
+		// new one, which finds those of the old one. Any other has nothing to wait for.
+		if found.mayBeUpdate && len(recorded) == 0 && (!seen.right.IsZero() || found.otherVersion) && r.settling(ctx, reader, now.Sub(seen.wrong)) {
+			if len(found.problems) == 0 {
+				condition.Status, condition.Reason = metav1.ConditionUnknown, "Changed"
+				condition.Message = "All rules are there now. chorister waits a moment to see whether a new version of itself changed them: " + joinMessages(found.gaps)
+			}
+			setCondition(&cluster.Status.Conditions, condition)
+			return true, save()
+		}
+	}
+	setCondition(&cluster.Status.Conditions, condition)
+
+	facts = append(facts, found.facts...)
+	for _, problem := range found.problems {
+		facts = append(facts, group.fact+problem)
+	}
+	slices.Sort(facts) // or the two groups would take turns to put theirs last, for ever
+	events := ruleEvents(cluster, group, &found, recorded, seen, r.Webhooks)
+	if len(events) == 0 && slices.Equal(facts, auditedFacts(cluster.Status.Audited)) {
+		return false, save()
+	}
+	next := *cluster.Status.Audited.DeepCopy()
+	next.Facts = facts
+	if err := saveChange(ctx, r.Client, cluster, next, events...); err != nil {
+		return false, err
+	}
+	r.seen[key] = rulesSeen{right: now}
+	return false, nil
+}
+
+// settling tells whether to wait a little before a changed rule counts as a gap.
+func (r *ChoClusterReconciler) settling(ctx context.Context, reader client.Reader, since time.Duration) bool {
+	if since < settlingTime {
+		return true
+	}
+	if since > settlingTime+rolloutTime {
+		return false
+	}
+	deployment := &appsv1.Deployment{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: Namespace(), Name: "chorister-controller-manager"}, deployment); err != nil {
+		return false
+	}
+	return deployment.Status.ObservedGeneration < deployment.Generation || deployment.Status.UpdatedReplicas < deployment.Status.Replicas
+}
+
+// rulesFound is what differs between the rules in the cluster and those on record.
+type rulesFound struct {
+	facts    []string
+	problems []string
+	// gaps are rules that are right now and weren't for a while.
+	gaps []string
+	// updated are the rules that came with another version of chorister.
+	updated []string
+	// until is when the last gap ended, if the objects say so.
+	until time.Time
+	// mayBeUpdate says that all of it can come from a new version of chorister that this
+	// controller doesn't know. An update deletes nothing.
+	mayBeUpdate bool
+	// otherVersion says that another version of chorister made the record.
+	otherVersion bool
+}
+
+// compareRules compares the rules with what is on record about them. trusts are the
+// certificates that the API server should accept from the webhooks.
+func compareRules(rules []admission.Rule, known map[string]ruleRecord, recorded []string, trusts string) rulesFound {
+	found := rulesFound{mayBeUpdate: true}
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, rule := range rules {
+		kind, _, _ := strings.Cut(rule.Name, " ")
+		wasWrong := slices.ContainsFunc(recorded, func(problem string) bool { return strings.HasPrefix(problem, rule.Name+" ") })
+		if rule.Object == nil {
+			found.problems = append(found.problems, rule.Problem)
+			if !wasWrong {
+				found.mayBeUpdate = false
+			}
+			continue // The next one is another object, so there is nothing to remember.
+		}
+		have := ruleRecord{uid: string(rule.Object.GetUID()), generation: rule.Object.GetGeneration(), version: rule.Version, trusts: "-", at: now}
+		if slices.Contains(webhookRules.kinds, kind) {
+			sum := sha256.Sum256([]byte(admission.Trusts(rule.Object)))
+			have.trusts = hex.EncodeToString(sum[:4])
+			if rule.Problem == "" && trusts != "" && admission.Trusts(rule.Object) != trusts {
+				rule.Problem = rule.Name + " trusts another certificate than that of chorister"
+			}
+		}
+		was, isKnown := known[rule.Name]
+		found.otherVersion = found.otherVersion || isKnown && was.version != have.version
+		steps := have.generation - was.generation
+		if isKnown && was.trusts != have.trusts && rule.Problem == "" {
+			steps-- // chorister renewed its certificate
+		}
+		switch {
+		case rule.Problem != "":
+			found.problems = append(found.problems, rule.Problem)
+		case !isKnown || wasWrong:
+		case was.uid != have.uid:
+			found.mayBeUpdate = false
+			found.gaps = append(found.gaps, rule.Name+" was deleted and made again")
+			found.ended(rule.Object.GetCreationTimestamp().Time)
+		case was.version != have.version:
+			found.updated = append(found.updated, fmt.Sprintf("%s (%s)", rule.Name, times(have.generation-was.generation)))
+		case steps != 0:
+			found.gaps = append(found.gaps, fmt.Sprintf("%s was changed %s, and is as it should be again", rule.Name, times(steps)))
+			for _, field := range rule.Object.GetManagedFields() {
+				if field.Time != nil && field.Subresource == "" {
+					found.ended(field.Time.Time)
+				}
+			}
+		}
+		if isKnown {
+			have.at = was.at
+			if was != have {
+				have.at = now
+			}
+		}
+		found.facts = append(found.facts, have.fact(rule.Name))
+	}
+	return found
+}
+
+func (f *rulesFound) ended(at time.Time) {
+	if at.After(f.until) {
+		f.until = at
+	}
+}
+
+func times(n int64) string {
+	if n == 1 {
+		return "once"
+	}
+	return fmt.Sprintf("%d times", n)
+}
+
+// ruleEvents returns what the audit log should say. A gap that is over gets two events, as
+// if chorister had seen both ends, with the times as far as anybody knows them.
+func ruleEvents(cluster *choristerv1alpha1.ChoCluster, group *ruleGroup, found *rulesFound, recorded []string, seen rulesSeen, guard *WebhookGuard) []audit.Event {
+	var events []audit.Event
+	if len(found.updated) > 0 {
+		events = append(events, newAuditEvent(cluster, group.events+"Updated", auditActorUnknown, auditResultSuccess, map[string]string{
+			"rules":            strings.Join(found.updated, "; "),
+			"reason":           "this is another version of chorister, with other rules. If somebody changed a rule by hand before that, it isn't told apart from the update",
+			actorUnknownDetail: actorNotSeenReason,
+		}))
+	}
+	if len(found.gaps) == 0 && slices.Equal(recorded, found.problems) {
+		return events
+	}
+	details := map[string]string{actorUnknownDetail: actorNotSeenReason}
+	if len(recorded) > 0 {
+		details["previous.problems"] = strings.Join(recorded, "; ")
+	}
+	if problems := append(slices.Clone(found.gaps), found.problems...); len(problems) > 0 {
+		missing := map[string]string{"problems": strings.Join(problems, "; ")}
+		maps.Copy(missing, details)
+		if len(recorded) == 0 {
+			if seen.right.IsZero() {
+				missing["notBefore"] = found.lastRight(cluster)
+			} else {
+				missing["from"] = seen.wrong.UTC().Format(time.RFC3339)
+			}
+		}
+		if clients := guard.clients(); group == &webhookRules && clients != "" {
+			missing["client"] = clients
+		}
+		events = append(events, newAuditEvent(cluster, group.events+"Missing", auditActorUnknown, auditResultSuccess, missing))
+	}
+	if len(found.problems) == 0 {
+		if len(found.gaps) > 0 && !found.until.IsZero() {
+			details["until"] = found.until.UTC().Format(time.RFC3339)
+		}
+		events = append(events, newAuditEvent(cluster, group.events+"Restored", auditActorUnknown, auditResultSuccess, details))
+	}
+	return events
+}
+
+// lastRight is when chorister last put on record that the rules that differ were right.
+func (f *rulesFound) lastRight(cluster *choristerv1alpha1.ChoCluster) string {
+	last := ""
+	for _, fact := range auditedFacts(cluster.Status.Audited) {
+		name, record, ok := readRuleFact(fact)
+		if ok && record.at > last && slices.ContainsFunc(append(slices.Clone(f.gaps), f.problems...), func(text string) bool { return strings.HasPrefix(text, name+" ") }) {
+			last = record.at
+		}
+	}
+	return last
+}
+
+// rulesUnknown tells whether it is worth to look at the rules again soon.
+func rulesUnknown(cluster *choristerv1alpha1.ChoCluster) bool {
+	return meta.IsStatusConditionPresentAndEqual(cluster.Status.Conditions, conditionAdmissionRules, metav1.ConditionUnknown) ||
+		meta.IsStatusConditionPresentAndEqual(cluster.Status.Conditions, conditionWebhooks, metav1.ConditionUnknown)
+}

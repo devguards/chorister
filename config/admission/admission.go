@@ -20,23 +20,35 @@ package admission
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 
 	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
+
+	"github.com/chorister-dev/chorister/config"
 )
 
 // Kinds are the kinds of the rules.
 var Kinds = []schema.GroupVersionKind{
 	{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingAdmissionPolicy"},
 	{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingAdmissionPolicyBinding"},
+}
+
+// WebhookKinds are the kinds of what makes the API server ask chorister's webhooks.
+var WebhookKinds = []schema.GroupVersionKind{
+	{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "MutatingWebhookConfiguration"},
+	{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingWebhookConfiguration"},
 }
 
 //go:embed policies.yaml
@@ -64,27 +76,163 @@ func Objects(namespace string) ([]*unstructured.Unstructured, error) {
 	return objects, nil
 }
 
-// Problems says which rules are missing in the cluster, or differ from what Objects
-// returns. An empty answer means that they are installed, not that nobody got round them
-// before.
+// shipped is what chorister is installed with. To build it takes a moment, so that is done once.
+var shipped = sync.OnceValues(config.Objects)
+
+// Webhooks returns the configurations of the webhooks of a controller in namespace, as the
+// API server stores them. Only the certificate to trust is missing.
+func Webhooks(namespace string) ([]*unstructured.Unstructured, error) {
+	all, err := shipped()
+	if err != nil {
+		return nil, fmt.Errorf("read the configurations of the webhooks: %w", err)
+	}
+	var objects []*unstructured.Unstructured
+	for _, object := range all {
+		if !slices.Contains(WebhookKinds, object.GroupVersionKind()) {
+			continue
+		}
+		object = object.DeepCopy()
+		for _, hook := range hooksOf(object) {
+			service, _, err := unstructured.NestedMap(hook, "clientConfig", "service")
+			if err != nil {
+				return nil, err
+			}
+			service["namespace"], service["port"] = namespace, int64(443)
+			hook["clientConfig"] = map[string]any{"service": service}
+			defaults(hook, map[string]any{"matchPolicy": "Equivalent", "namespaceSelector": map[string]any{},
+				"objectSelector": map[string]any{}, "timeoutSeconds": int64(10)})
+			if object.GetKind() == "MutatingWebhookConfiguration" {
+				defaults(hook, map[string]any{"reinvocationPolicy": "Never"})
+			}
+			everyScope(hook["rules"])
+		}
+		objects = append(objects, object)
+	}
+	if len(objects) != len(WebhookKinds) {
+		return nil, fmt.Errorf("found %d configurations of the webhooks in this program instead of %d",
+			len(objects), len(WebhookKinds))
+	}
+	return objects, nil
+}
+
+// hooksOf returns the webhooks in a configuration, to change them in place.
+func hooksOf(object *unstructured.Unstructured) []map[string]any {
+	list, _ := object.Object["webhooks"].([]any)
+	hooks := make([]map[string]any, 0, len(list))
+	for _, item := range list {
+		if hook, ok := item.(map[string]any); ok {
+			hooks = append(hooks, hook)
+		}
+	}
+	return hooks
+}
+
+// Trusts returns the certificates that the API server accepts from the webhooks in a
+// configuration, as in the object. If they differ among them, that is no certificate.
+func Trusts(object *unstructured.Unstructured) string {
+	trusted := ""
+	for i, hook := range hooksOf(object) {
+		bundle, _, _ := unstructured.NestedString(hook, "clientConfig", "caBundle")
+		if i > 0 && bundle != trusted {
+			return "different ones"
+		}
+		trusted = bundle
+	}
+	return trusted
+}
+
+// Trust sets the certificates that the API server accepts from the webhooks.
+func Trust(object *unstructured.Unstructured, bundle string) {
+	for _, hook := range hooksOf(object) {
+		if caller, ok := hook["clientConfig"].(map[string]any); ok && bundle != "" {
+			caller["caBundle"] = bundle
+		}
+	}
+}
+
+// Rule is one of the objects that chorister ships for the API server to check others by.
+type Rule struct {
+	// Name is the kind and the name.
+	Name string
+	// Problem says what is wrong with the one in the cluster, or is empty.
+	Problem string
+	// Object is the one in the cluster, nil if there is none.
+	Object *unstructured.Unstructured
+	// Version is that of what chorister ships: a hash of the content.
+	Version string
+}
+
+// Look compares shipped objects with those in the cluster.
+func Look(ctx context.Context, reader client.Reader, shipped []*unstructured.Unstructured) ([]Rule, error) {
+	have := map[string]*unstructured.Unstructured{}
+	listed := map[schema.GroupVersionKind]bool{}
+	rules := make([]Rule, 0, len(shipped))
+	for _, object := range shipped {
+		kind := object.GroupVersionKind()
+		if !listed[kind] { // One request for all of a kind.
+			listed[kind] = true
+			list := &unstructured.UnstructuredList{}
+			list.SetGroupVersionKind(kind)
+			if err := reader.List(ctx, list); err != nil && !meta.IsNoMatchError(err) {
+				return nil, err
+			}
+			for i := range list.Items {
+				have[kind.Kind+" "+list.Items[i].GetName()] = &list.Items[i]
+			}
+		}
+		rule := Rule{Name: object.GetKind() + " " + object.GetName()}
+		rule.Object = have[rule.Name]
+		want := content(withDefaults(object))
+		text, err := json.Marshal(want)
+		if err != nil {
+			return nil, err
+		}
+		sum := sha256.Sum256(text)
+		rule.Version = hex.EncodeToString(sum[:4])
+		switch {
+		case rule.Object == nil:
+			rule.Problem = rule.Name + " is missing"
+		case !equality.Semantic.DeepEqual(want, content(rule.Object)):
+			rule.Problem = rule.Name + " is not the one of this version of chorister"
+		}
+		rules = append(rules, rule)
+	}
+	return rules, nil
+}
+
+// content is what counts in a rule. Which certificate the webhooks have is not part of it,
+// because chorister makes that itself.
+func content(object *unstructured.Unstructured) any {
+	if object.Object["webhooks"] == nil {
+		return object.Object["spec"]
+	}
+	object = object.DeepCopy()
+	for _, hook := range hooksOf(object) {
+		unstructured.RemoveNestedField(hook, "clientConfig", "caBundle")
+	}
+	return object.Object["webhooks"]
+}
+
+// Problems says which rules are missing in the cluster, or differ from what Objects and
+// Webhooks return. An empty answer means that they are installed, not that nobody got round
+// them before.
 func Problems(ctx context.Context, reader client.Reader, namespace string) ([]string, error) {
-	want, err := Objects(namespace)
+	policies, err := Objects(namespace)
+	if err != nil {
+		return nil, err
+	}
+	webhooks, err := Webhooks(namespace)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := Look(ctx, reader, append(policies, webhooks...))
 	if err != nil {
 		return nil, err
 	}
 	var problems []string
-	for _, object := range want {
-		name := object.GetKind() + " " + object.GetName()
-		have := &unstructured.Unstructured{}
-		have.SetGroupVersionKind(object.GroupVersionKind())
-		err := reader.Get(ctx, client.ObjectKeyFromObject(object), have)
-		switch {
-		case errors.IsNotFound(err) || meta.IsNoMatchError(err):
-			problems = append(problems, name+" is missing")
-		case err != nil:
-			return nil, err
-		case !equality.Semantic.DeepEqual(withDefaults(object).Object["spec"], have.Object["spec"]):
-			problems = append(problems, name+" is not the one of this version of chorister")
+	for _, rule := range rules {
+		if rule.Problem != "" {
+			problems = append(problems, rule.Problem)
 		}
 	}
 	return problems, nil
@@ -97,19 +245,28 @@ func withDefaults(object *unstructured.Unstructured) *unstructured.Unstructured 
 	if !found {
 		return object
 	}
-	for key, value := range map[string]any{
+	defaults(constraints, map[string]any{
 		"matchPolicy": "Equivalent", "namespaceSelector": map[string]any{}, "objectSelector": map[string]any{},
-	} {
-		if _, set := constraints[key]; !set {
-			constraints[key] = value
-		}
-	}
-	rules, _ := constraints["resourceRules"].([]any)
-	for _, rule := range rules {
-		if content, ok := rule.(map[string]any); ok && content["scope"] == nil {
-			content["scope"] = "*"
-		}
-	}
+	})
+	everyScope(constraints["resourceRules"])
 	object.Object["spec"].(map[string]any)["matchConstraints"] = constraints
 	return object
+}
+
+// defaults sets what isn't set.
+func defaults(object, values map[string]any) {
+	for key, value := range values {
+		if _, set := object[key]; !set {
+			object[key] = value
+		}
+	}
+}
+
+func everyScope(rules any) {
+	list, _ := rules.([]any)
+	for _, rule := range list {
+		if content, ok := rule.(map[string]any); ok {
+			defaults(content, map[string]any{"scope": "*"})
+		}
+	}
 }

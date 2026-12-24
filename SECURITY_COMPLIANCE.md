@@ -74,6 +74,18 @@ To get a shell in a production pod, or a port of it, delete the binding `chorist
 
 `chorister-own-namespace` protects chorister's own pod, its account and the end of the audit log. It lets cluster administrators through, so an emergency there doesn't need its binding gone. Give nobody else the Kubernetes role `edit` for the whole cluster, in `kube-system` or in the namespace of an operator: that is as good as administrator. It includes acting as the accounts there, which the rules let through, and one of those in `kube-system` may start a pod with chorister's own account. The report names every person who has such rights, and fails (`only-admins-bypass-rules`). Look at it before each audit, because nobody is told when somebody gets them.
 
+The webhooks are different: chorister puts their configurations back within a second. If they are in the way in an emergency, for instance because chorister doesn't answer, stop chorister first, and start it again afterwards:
+
+```bash
+kubectl scale -n cho-system deployment/chorister-controller-manager --replicas=0
+kubectl delete validatingwebhookconfiguration chorister-validating-webhook-configuration
+kubectl delete mutatingwebhookconfiguration chorister-mutating-webhook-configuration
+# ... the emergency change ...
+kubectl scale -n cho-system deployment/chorister-controller-manager --replicas=1
+```
+
+Until then nobody checks who changes applications, memberships and requests. Afterwards the audit log has `WebhooksMissing` and `WebhooksRestored`, and part 1 of the evidence says that the webhooks were off.
+
 chorister sees what was changed, not by whom. Only the audit log of the Kubernetes API server says that, so turn it on.
 
 **What an approval in the evidence proves:** chorister's webhook saw a request to the API server by the person named, who held the role then, and sealed the approval with a key that only chorister has. An administrator who switches the webhooks off can still write an approval in somebody else's name into a request, but it has no seal: it doesn't count, the audit log has `PromotionApprovalRefused` with that name, and the request says so. The seal doesn't hold against an administrator who reads the Secret `chorister-seal-key`, who impersonates the approver, or who gets the webhook to seal an approval by sending it a request that looks like one of the API server. The audit log of the Kubernetes API server shows the first two, and the calls through its proxy.
@@ -89,7 +101,7 @@ This section follows the code (`internal/report/controls.go`); a test fails when
 |---|---|---|---|---|---|
 | `pod-security-restricted` | Pod Security level "restricted" enforced on all domain namespaces | all profiles | CC7.1 | A.8.9 | 5.2.1, 5.2.2, 5.2.3, 5.2.4, 5.2.5, 5.2.6, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12, 5.6.2 |
 | `network-default-deny` | NetworkPolicy default-deny on all domain namespaces | all profiles | CC6.1, CC6.6 | A.8.20, A.8.22 | 5.3.2 |
-| `admission-rules-installed` | Rules installed that let only chorister change network policies, people's access and production components | all profiles | CC6.1, CC6.3, CC8.1 | A.5.18, A.8.9, A.8.32 | — |
+| `admission-rules-installed` | Rules and webhooks installed that let only chorister change network policies, people's access and production components | all profiles | CC6.1, CC6.3, CC8.1 | A.5.18, A.8.9, A.8.32 | — |
 | `only-admins-bypass-rules` | Only cluster administrators have rights that lead past the admission rules, no other people | all profiles | CC6.1, CC6.3 | A.5.18, A.8.3 | — |
 | `volumes-encrypted` | Encryption at rest for persistent storage | all profiles | CC6.1 | A.8.24 | — |
 | `kube-bench-result` | CIS Kubernetes Benchmark (kube-bench) | all profiles | CC7.1 | A.8.9 | — |

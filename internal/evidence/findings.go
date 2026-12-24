@@ -324,6 +324,7 @@ const (
 // by the detail that names it, and the events that say that it is gone.
 var remarkable = []struct{ found, gone, detail string }{
 	{"AdmissionRulesMissing", "AdmissionRulesRestored", ""},
+	{"WebhooksMissing", "WebhooksRestored", ""},
 	{"ForeignNetworkPolicyFound", "ForeignNetworkPolicyGone", ofPolicy},
 	{"ForeignRoleBindingFound", "ForeignRoleBindingGone", "binding"},
 	{"UnpromotedComponentFound", "UnpromotedComponentGone", "component"},
@@ -561,7 +562,7 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 			}
 			switch kind.detail {
 			case "":
-				s.findRulesOff(f, e)
+				s.findRulesOff(f, e, strings.HasPrefix(kind.found, "Webhooks"))
 			case ofPolicy:
 				for _, d := range s.differences {
 					if d.opened(name) && d.beganBefore(e.end) && e.beganBefore(d.end) {
@@ -646,8 +647,12 @@ func (s *summary) findUnsure(f *findings) {
 }
 
 // findRulesOff tells the rules that somebody took away from those that weren't there yet.
-func (s *summary) findRulesOff(f *findings, e *episode) {
-	const rules = "The rules that let only chorister change the network, access and production"
+func (s *summary) findRulesOff(f *findings, e *episode, webhooks bool) {
+	rules, meaning := "The rules that let only chorister change the network, access and production", ""
+	if webhooks {
+		rules = "The webhooks that check every change of applications, memberships and requests"
+		meaning = ". Whoever had the rights could change these unchecked, and the log may not know who did"
+	}
 	if e.end != nil && isSetup(s.c.log.Records(), e.end) {
 		f.setup = append(f.setup, fmt.Sprintf("%s were installed at %s, before there was any application (see %s). Until then everybody with rights in the cluster could change these",
 			rules, at(e.end.Timestamp), eventNumbers(e.events)))
@@ -656,7 +661,9 @@ func (s *summary) findRulesOff(f *findings, e *episode) {
 	names := []string{}
 	for _, problem := range e.problems {
 		// "ValidatingAdmissionPolicyBinding chorister-rights is missing"
-		if words := strings.Fields(problem); len(words) > 1 && !slices.Contains(names, words[1]) {
+		if words := strings.Fields(problem); strings.Contains(problem, "ENABLE_WEBHOOKS") {
+			names = append(names, "all of them, because chorister was started without them")
+		} else if len(words) > 1 && !slices.Contains(names, words[1]) {
 			names = append(names, words[1])
 		}
 	}
@@ -664,7 +671,28 @@ func (s *summary) findRulesOff(f *findings, e *episode) {
 	if e.ended() {
 		title = rules + " were not all in force"
 	}
-	f.add(e.finding(rulesOff, title, some(names, 3)))
+	found := e.finding(rulesOff, title, some(names, 3)+meaning)
+	// chorister can notice later, for instance because it wasn't running.
+	told := func(event *audit.Record, key string) time.Time {
+		if event == nil {
+			return time.Time{}
+		}
+		t, _ := time.Parse(time.RFC3339, event.Details[key])
+		return t
+	}
+	if until := told(e.end, "until"); !until.IsZero() {
+		found.until = until
+	}
+	if from := told(e.first, "from"); !from.IsZero() {
+		found.from = from
+	} else if right := told(e.first, "notBefore"); !right.IsZero() {
+		found.from = found.until
+		found.detail += ". Nobody knows since when: chorister was not running then. It had last put them on record as right at " + at(right)
+	}
+	if !found.until.IsZero() && found.from.After(found.until) {
+		found.from = found.until // Both are whole seconds.
+	}
+	f.add(found)
 }
 
 // isSetup says whether everything up to an event was about a cluster that chorister had

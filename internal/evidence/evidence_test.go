@@ -311,8 +311,12 @@ func TestFindingsFromEvents(t *testing.T) {
 		}
 		return e
 	}
-	cluster := func(action, problems string) audit.Event {
-		return audit.Event{Action: action, Resource: "ChoCluster/cluster", Details: map[string]string{"problems": problems}}
+	cluster := func(action, problems string, more ...string) audit.Event {
+		details := map[string]string{"problems": problems}
+		for i := 0; i < len(more); i += 2 {
+			details[more[i]] = more[i+1]
+		}
+		return audit.Event{Action: action, Resource: "ChoCluster/cluster", Details: details}
 	}
 	const (
 		policy  = "NetworkPolicy shop-web/emergency"
@@ -391,6 +395,15 @@ func TestFindingsFromEvents(t *testing.T) {
 			setup: "were installed at 2026-01-01 03:00:00, before there was any application (see events 2 and 3)"},
 		"a log that began again": {events: []audit.Event{cluster("AdmissionRulesMissing", missing), cluster("AdmissionRulesRestored", "")}, ended: []string{
 			"From 2026-01-01 01:00:00 to 02:00:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-rights (see events 1 and 2)"}},
+		"webhooks that were off for a moment": {events: []audit.Event{event("ApplicationCreated"),
+			cluster("WebhooksMissing", "ValidatingWebhookConfiguration chorister-validating-webhook-configuration was deleted and made again", "from", "2026-01-01T01:59:58Z"),
+			cluster("WebhooksRestored", "", "until", "2026-01-01T02:00:00Z")}, ended: []string{
+			"From 2026-01-01 01:59:58 to 02:00:00: **The webhooks that check every change of applications, memberships and requests were not all in force**: chorister-validating-webhook-configuration. " +
+				"Whoever had the rights could change these unchecked, and the log may not know who did (see events 2 and 3)"}},
+		"rules that were off while chorister was": {events: []audit.Event{event("ApplicationCreated"), cluster("AdmissionRulesMissing", missing, "notBefore", "2026-01-01T00:30:00Z"),
+			cluster("AdmissionRulesRestored", "", "until", "2026-01-01T01:10:00Z")}, ended: []string{
+			"At 2026-01-01 01:10:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-rights. " +
+				"Nobody knows since when: chorister was not running then. It had last put them on record as right at 2026-01-01 00:30:00 (see events 2 and 3)"}},
 		"changes within a minute": {events: []audit.Event{
 			changed(web, time.Hour, "NetworkPolicy shop-web/a was changed. chorister put it back; NetworkPolicy shop-web/b was deleted. chorister put it back"),
 			changed("auth", time.Hour+time.Second, "NetworkPolicy shop-auth/a was changed. chorister put it back"),

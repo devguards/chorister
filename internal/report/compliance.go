@@ -584,20 +584,20 @@ const AdmissionRulesControl = "admission-rules-installed"
 func checkAdmissionRules(ctx context.Context, c client.Client) ComplianceCheck {
 	check := ComplianceCheck{
 		ControlID:   AdmissionRulesControl,
-		Description: "Rules installed that let only chorister change network policies, people's access and production components",
+		Description: "Rules and webhooks installed that let only chorister change network policies, people's access and production components",
 	}
 	var f findings
 	problems, err := admission.Problems(ctx, c, query.ControlPlaneNamespace)
 	switch {
 	case err != nil:
-		f.unknown = append(f.unknown, fmt.Sprintf("admission policies (%v)", err))
+		f.unknown = append(f.unknown, fmt.Sprintf("admission policies and webhooks (%v)", err))
 	case len(problems) > 0:
 		f.failed = problems
 	default:
-		f.passed = append(f.passed, "all policies and bindings are there, unchanged")
+		f.passed = append(f.passed, "all policies, bindings and webhook configurations are there, unchanged")
 	}
-	f.apply(&check, "Compared the admission policies and bindings in this cluster with those chorister ships. "+
-		"Whether they were missing before is in the audit log: AdmissionRulesMissing")
+	f.apply(&check, "Compared the admission policies, their bindings and the webhook configurations in this cluster with those chorister ships. "+
+		"Whether they were missing before is in the audit log: AdmissionRulesMissing, WebhooksMissing")
 	return check
 }
 

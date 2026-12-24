@@ -24,6 +24,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -31,7 +32,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	storagev1 "k8s.io/api/storage/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -73,6 +73,19 @@ type ChoClusterReconciler struct {
 	AuditLogger    audit.Logger
 	ClusterClients multicluster.ClientFactory
 	AgentLogs      *access.AgentLogs
+
+	// APIReader reads the rules past the cache, which can be behind the event that
+	// somebody changed them. Without it Client does.
+	APIReader client.Reader
+	// Webhooks puts back the configurations of the webhooks. WebhooksOff says that this
+	// controller doesn't answer them. Without either nobody looks at them.
+	Webhooks    *WebhookGuard
+	WebhooksOff bool
+
+	// woken is when something first happened to the rules since the last look, in Unix
+	// nanoseconds. seen is what this process saw of them, by cluster and condition.
+	woken atomic.Int64
+	seen  map[string]rulesSeen
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=choclusters,verbs=get;list;watch;create;update;patch;delete
@@ -88,6 +101,7 @@ type ChoClusterReconciler struct {
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,verbs=get;list;watch
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=mutatingwebhookconfigurations;validatingwebhookconfigurations,verbs=list;watch;create
 
 // Reconcile moves the cluster state to match the desired ChoCluster spec.
 func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -121,8 +135,10 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	// The first thing on record is that the cluster was created.
 	isNew := cluster.Status.Audited == nil
+	settling := false
 	if !deleting && !isNew {
-		if err := r.checkAdmissionRules(ctx, cluster); err != nil {
+		var err error
+		if settling, err = r.checkRules(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -150,7 +166,8 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	if isNew {
-		if err := r.checkAdmissionRules(ctx, cluster); err != nil {
+		var err error
+		if settling, err = r.checkRules(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
 		if err := deliverAudit(ctx, r.Client, r.AuditLogger, cluster); err != nil {
@@ -202,9 +219,12 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	log.Info("Reconciliation completed", "cluster", cluster.Name)
 
+	if settling {
+		return ctrl.Result{RequeueAfter: settlingTime / 3}, nil
+	}
 	// Components whose availability has not been observed yet keep the
 	// cluster requeueing until statuses converge to their real state.
-	if ready.Status != metav1.ConditionTrue || !cluster.Status.ObservabilityReady || meta.IsStatusConditionPresentAndEqual(cluster.Status.Conditions, conditionAdmissionRules, metav1.ConditionUnknown) {
+	if ready.Status != metav1.ConditionTrue || !cluster.Status.ObservabilityReady || rulesUnknown(cluster) {
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	// Nothing tells the controller when somebody removes Cilium, or installs StackGres.
@@ -254,71 +274,6 @@ func requirementsCondition(found []choristerv1alpha1.RequirementStatus) metav1.C
 		condition.Message = "What chorister needs is there. Not everything it can use: " + joinMessages(optional)
 	}
 	return condition
-}
-
-const (
-	conditionAdmissionRules = "AdmissionRulesInstalled"
-	// admissionFact marks what is wrong with the admission rules in status.audited.
-	admissionFact = "admission="
-)
-
-// checkAdmissionRules says in the status whether the rules are there that keep everybody
-// else from changing network policies. It doesn't put them back: an administrator may
-// have taken them away on purpose, see "Break-glass" in SECURITY_COMPLIANCE.md. Events
-// about a change are saved for the next deliverAudit.
-func (r *ChoClusterReconciler) checkAdmissionRules(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
-	problems, err := admission.Problems(ctx, r.Client, Namespace())
-	condition := metav1.Condition{
-		Type: conditionAdmissionRules, Status: metav1.ConditionTrue, Reason: "Installed",
-		Message: "The API server refuses changes to network policies, role bindings and components by anybody but chorister",
-	}
-	switch {
-	case err != nil:
-		condition.Status, condition.Reason = metav1.ConditionUnknown, "NotChecked"
-		condition.Message = "The admission rules could not be read: " + stableText(err)
-	case len(problems) > 0:
-		condition.Status, condition.Reason = metav1.ConditionFalse, "Missing"
-		condition.Message = "Others may be able to open network paths now. Run \"chorister setup\" or apply config/admission again: " + joinMessages(problems)
-	}
-	before := cluster.Status.DeepCopy()
-	setCondition(&cluster.Status.Conditions, condition)
-	if err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to read the admission rules")
-		if equality.Semantic.DeepEqual(before.Conditions, cluster.Status.Conditions) {
-			return nil
-		}
-		return r.Status().Update(ctx, cluster)
-	}
-
-	var facts, recorded []string
-	for _, fact := range auditedFacts(cluster.Status.Audited) {
-		if problem, ok := strings.CutPrefix(fact, admissionFact); ok {
-			recorded = append(recorded, problem)
-		} else {
-			facts = append(facts, fact)
-		}
-	}
-	if slices.Equal(recorded, problems) {
-		if equality.Semantic.DeepEqual(before.Conditions, cluster.Status.Conditions) {
-			return nil
-		}
-		return r.Status().Update(ctx, cluster)
-	}
-	for _, problem := range problems {
-		facts = append(facts, admissionFact+problem)
-	}
-	details := map[string]string{actorUnknownDetail: actorNotSeenReason}
-	action := "AdmissionRulesRestored"
-	if len(problems) > 0 {
-		action = "AdmissionRulesMissing"
-		details["problems"] = strings.Join(problems, "; ")
-	}
-	if len(recorded) > 0 {
-		details["previous.problems"] = strings.Join(recorded, "; ")
-	}
-	next := *cluster.Status.Audited.DeepCopy()
-	next.Facts = facts
-	return saveChange(ctx, r.Client, cluster, next, newAuditEvent(cluster, action, auditActorUnknown, auditResultSuccess, details))
 }
 
 // Namespace is where this controller runs. The admission rules know it by that.
@@ -948,5 +903,9 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	return watchRules(mgr, c, r.allClusters, admission.Kinds...)
+	wake := func(ctx context.Context, obj client.Object) []reconcile.Request {
+		r.woken.CompareAndSwap(0, time.Now().UnixNano())
+		return r.allClusters(ctx, obj)
+	}
+	return watchRules(mgr, c, wake, append(slices.Clone(admission.Kinds), admission.WebhookKinds...)...)
 }
