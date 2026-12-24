@@ -17,7 +17,9 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 
 ## 2. Evidence that is true
 
-Nothing left here.
+- [ ] **Nobody can tell who changed what runs in a sandbox.** Making, editing or deleting a ChoCompute, ChoDatabase,
+      ChoQueue, ChoCache or ChoStorage there leaves no event in the audit log, and that matters because a sandbox can
+      reach the internet and its content is what gets promoted.
 
 ## 3. Keeping it closed
 
