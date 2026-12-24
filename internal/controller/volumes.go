@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -91,7 +92,8 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 			}
 			continue
 		}
-		if obj := content.get(component.Kind, component.Name); obj != nil {
+		obj := content.get(component.Kind, component.Name)
+		if obj != nil {
 			kept := lifecycleOf(obj)
 			if kept == nil || kept.isVolume == nil {
 				continue // A promotion can have changed that. What is on the old ones isn't used any more.
@@ -132,8 +134,8 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 					l.volumes[key] = *now
 					continue
 				}
-				if was.UID == "" {
-					continue // It has none yet.
+				if was.UID == "" || !usesClaim(obj, key) {
+					continue // It has no volume yet, or needs none under this name any more.
 				}
 			}
 			if one := volumeLoss(component, &was, claims[key], now); one != nil {
@@ -147,6 +149,17 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 		}
 	}
 	return nil
+}
+
+// usesClaim says whether obj, a component in production, keeps data on the claim with this
+// key. A cache that a promotion gave fewer replicas leaves the claims of the others behind.
+func usesClaim(obj client.Object, key string) bool {
+	cache, ok := obj.(*choristerv1alpha1.ChoCache)
+	if !ok {
+		return true
+	}
+	number, err := strconv.Atoi(key[strings.LastIndex(key, "-")+1:])
+	return err != nil || number < int(cacheReplicas(cache))
 }
 
 // clusterNow returns the SGCluster of a database, or nil if there is none. Like all that is
@@ -229,7 +242,7 @@ func volumeSettledEvent(app *choristerv1alpha1.ChoApplication, key string, was, 
 	case !there:
 		how = howSettled(app, was.Component)
 		if strings.HasPrefix(how, "it is there") {
-			how = "the component keeps nothing on a volume any more"
+			how = "the component doesn't use this volume any more"
 		}
 	}
 	settled := settledBy(app, key, how)

@@ -107,6 +107,32 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(pr.Status.Phase).To(Equal("Completed"), fmt.Sprint(pr.Status.Conditions))
 		return pr.Name
 	}
+	claimOf := func(name string) *corev1.PersistentVolumeClaim {
+		return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: production}, Spec: corev1.PersistentVolumeClaimSpec{
+			VolumeName: production + "-disk", AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
+	}
+	disk := func() *corev1.PersistentVolume {
+		return &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: production + "-disk"}, Spec: corev1.PersistentVolumeSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
+			PersistentVolumeSource: corev1.PersistentVolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/x"}}}}
+	}
+	// Nothing binds volumes here, and nothing lets go of deleted ones.
+	letGo := func(object client.Object) {
+		GinkgoHelper()
+		Expect(k8sClient.Delete(ctx, object)).To(Succeed())
+		Expect(client.IgnoreNotFound(k8sClient.Patch(ctx, object, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
+	}
+	bound := func(name string, phase corev1.PersistentVolumeClaimPhase) {
+		GinkgoHelper()
+		one := claimOf(name)
+		if err := k8sClient.Create(ctx, one); err != nil {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(one), one)).To(Succeed())
+		}
+		one.Status.Phase = phase
+		Expect(k8sClient.Status().Update(ctx, one)).To(Succeed())
+		reconcileApp()
+	}
 	inProduction := func(name string) *choristerv1alpha1.ChoQueue {
 		GinkgoHelper()
 		q := &choristerv1alpha1.ChoQueue{}
@@ -185,32 +211,8 @@ var _ = Describe("What promotions put into production", func() {
 	})
 
 	It("is reported when the volume with its data goes, although the component stays", func() {
-		claim := func() *corev1.PersistentVolumeClaim {
-			return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-jobs-0", Namespace: production}, Spec: corev1.PersistentVolumeClaimSpec{
-				VolumeName: production + "-disk", AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
-				Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
-		}
-		disk := func() *corev1.PersistentVolume {
-			return &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: production + "-disk"}, Spec: corev1.PersistentVolumeSpec{
-				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
-				PersistentVolumeSource: corev1.PersistentVolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/x"}}}}
-		}
-		// Nothing binds volumes here, and nothing lets go of deleted ones.
-		letGo := func(object client.Object) {
-			GinkgoHelper()
-			Expect(k8sClient.Delete(ctx, object)).To(Succeed())
-			Expect(client.IgnoreNotFound(k8sClient.Patch(ctx, object, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
-		}
-		bind := func(phase corev1.PersistentVolumeClaimPhase) {
-			GinkgoHelper()
-			one := claim()
-			if err := k8sClient.Create(ctx, one); err != nil {
-				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(one), one)).To(Succeed())
-			}
-			one.Status.Phase = phase
-			Expect(k8sClient.Status().Update(ctx, one)).To(Succeed())
-			reconcileApp()
-		}
+		claim := func() *corev1.PersistentVolumeClaim { return claimOf("data-jobs-0") }
+		bind := func(phase corev1.PersistentVolumeClaimPhase) { GinkgoHelper(); bound("data-jobs-0", phase) }
 		name := "PersistentVolumeClaim " + production + "/data-jobs-0"
 		// about returns the events about the claim since the last call.
 		about := func() (all []string) {
@@ -347,6 +349,34 @@ var _ = Describe("What promotions put into production", func() {
 		reconcileApp()
 		Expect(about()).To(Equal([]string{"ProductionDatabaseSettled promotion " + again + " put the component there since, with the SGCluster that is there now. chorister can't tell what is on it"}))
 		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("doesn't stay on record as lost when a promotion needs that volume no more", func() {
+		cache := &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "shards", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api", Replicas: ptr.To(int32(2)), Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true}}}
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		promote()
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		bound("data-shards-1", corev1.ClaimBound)
+		Expect(app.Status.Volumes).To(HaveLen(1))
+		letGo(claimOf("data-shards-1"))
+		reconcileApp()
+		Expect(condition().Status).To(Equal(metav1.ConditionFalse))
+		promote()
+		reconcileApp()
+		Expect(condition().Status).To(Equal(metav1.ConditionFalse), "the second instance still needs it")
+
+		cache.Spec.Replicas = ptr.To(int32(1))
+		Expect(k8sClient.Update(ctx, cache)).To(Succeed())
+		log.Events = nil
+		promote()
+		reconcileApp()
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue), condition().Message)
+		Expect(app.Status.Volumes).To(BeEmpty())
+		last := log.GetEvents()[len(log.GetEvents())-1]
+		Expect(last.Action).To(Equal(actionVolumeSettled))
+		Expect(last.Details).To(HaveKeyWithValue("how", "the component doesn't use this volume any more"))
 	})
 
 	It("lets others delete its volume only when its time in the archive is over", func() {
