@@ -33,6 +33,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
+	"github.com/chorister-dev/chorister/internal/evidence"
 )
 
 func evidenceClient(t *testing.T) client.Client {
@@ -126,6 +127,41 @@ func TestCLI_AdminEvidenceVerify(t *testing.T) {
 	}
 	out, err = verify()
 	if err == nil || !strings.Contains(out, "scans.json is not the file the manifest lists") {
+		t.Errorf("got error %v:\n%s", err, out)
+	}
+}
+
+// A bundle that fits together, but nobody knows who made it, must not pass in a script.
+func TestCLI_AdminEvidenceVerify_UnknownOrigin(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), "bundle")
+	if err := os.CopyFS(folder, os.DirFS("../../internal/evidence/testdata/sample")); err != nil {
+		t.Fatal(err)
+	}
+	files, err := evidence.Read(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := func(args ...string) (string, error) {
+		return executeCmdWithClient(nil, append([]string{"admin", "evidence", "verify", folder}, args...)...)
+	}
+	out, err := verify()
+	if err == nil || !strings.Contains(err.Error(), "unverified") || !strings.Contains(out, "UNVERIFIED") ||
+		strings.Contains(out, "Passed") {
+		t.Errorf("got error %v:\n%s", err, out)
+	}
+	out, err = verify("--allow-unknown-origin")
+	if err != nil || !strings.Contains(out, "Nobody knows who made this bundle") || strings.Contains(out, "Passed") {
+		t.Errorf("got error %v:\n%s", err, out)
+	}
+	out, err = verify("--digest", (&evidence.Bundle{Files: files}).Digest())
+	if err != nil || !strings.Contains(out, "Passed. This shows:") {
+		t.Errorf("got error %v:\n%s", err, out)
+	}
+	// The flag is about who made it, not about what is in it.
+	if err := os.WriteFile(filepath.Join(folder, "scans.json"), []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = verify("--allow-unknown-origin"); err == nil || !strings.Contains(out, "DID NOT PASS") {
 		t.Errorf("got error %v:\n%s", err, out)
 	}
 }

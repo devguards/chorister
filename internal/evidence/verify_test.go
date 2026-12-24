@@ -58,7 +58,10 @@ func TestVerifyAcceptsWhatWasCollected(t *testing.T) {
 	if !strings.Contains(strings.Join(r.Shown, "\n"), "the digest you gave") || strings.Contains(strings.Join(r.NotShown, "\n"), "Who made it") {
 		t.Errorf("shown %q, not shown %q", r.Shown, r.NotShown)
 	}
-	if r := Verify(b.Files, Trust{}); !strings.Contains(strings.Join(r.NotShown, "\n"), "Who made it") {
+	if r.UnknownOrigin {
+		t.Error("the digest says where it is from")
+	}
+	if r := Verify(b.Files, Trust{}); !r.UnknownOrigin || !strings.Contains(strings.Join(r.NotShown, "\n"), "Who made it") {
 		t.Errorf("without a digest or a key it has to say that nobody knows who made it: %q", r.NotShown)
 	}
 }

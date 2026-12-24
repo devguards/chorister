@@ -45,6 +45,9 @@ type Result struct {
 	Problems []string
 	// Shown and NotShown say what a bundle without problems proves, and what it doesn't.
 	Shown, NotShown []string
+	// UnknownOrigin says that there was nothing to compare the bundle with. Then a bundle without
+	// problems fits together, and anybody may have made it.
+	UnknownOrigin bool
 }
 
 func (r *Result) problem(format string, args ...any) {
@@ -119,6 +122,7 @@ func (r *Result) checkOrigin(files map[string][]byte, trust Trust) {
 		r.NotShown = append(r.NotShown, "Who signed it. There is a signature, and it was not checked: that needs the public key.")
 	}
 	if trust.Digest == "" && trust.Key == nil {
+		r.UnknownOrigin = true
 		r.NotShown = append(r.NotShown, "Who made it. Everybody who can write files can make a bundle that fits together like this one. "+
 			"Ask whoever collected it for the digest or the public key, in another way than the one the bundle came, and check again with that.")
 	}

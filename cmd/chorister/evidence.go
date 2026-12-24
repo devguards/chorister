@@ -160,9 +160,11 @@ func newAdminEvidenceVerifyCmd() *cobra.Command {
 nobody: no cluster, no network. It fails if a file was changed, added, removed or swapped, if the summary says
 something else than the other files, or if the audit log has a gap or a changed event.
 
-Everybody who can write files can make a bundle that passes this. To know that it is the one that was collected,
+Everybody who can write files can make a bundle that fits together. To know that this is the one that was collected,
 ask whoever collected it for the digest that the command printed, or for their public key, in another way than
-the one the bundle came, and give it here. The output says what was shown and what was not.
+the one the bundle came, and give it here. Without either the result is "Unverified" and the command fails, unless
+--allow-unknown-origin says that you only want to know whether the files fit together. The output says what was
+shown and what was not.
 
 It also fails if the bundle says that something could not be collected, unless --allow-partial accepts that.
 With --accept-expired it accepts that the oldest events are missing because of Loki's retention.`,
@@ -189,22 +191,29 @@ With --accept-expired it accepts that the oldest events are missing because of L
 				return err
 			}
 			result := evidence.Verify(files, trust)
-			printVerified(cmd.OutOrStdout(), result)
+			allowed, _ := cmd.Flags().GetBool("allow-unknown-origin")
+			printVerified(cmd.OutOrStdout(), result, allowed)
 			if n := len(result.Problems); n > 0 {
 				return fmt.Errorf("the bundle did not pass: %d problem(s)", n)
+			}
+			if result.UnknownOrigin && !allowed {
+				return fmt.Errorf("unverified: nobody knows who made this bundle. Give --digest or --public-key, " +
+					"or --allow-unknown-origin if you only want to know whether the files fit together")
 			}
 			return nil
 		},
 	}
 	cmd.Flags().String("digest", "", "The digest that collect printed")
 	cmd.Flags().String("public-key", "", "File with the Ed25519 public key (PEM) of whoever signed the bundle")
+	cmd.Flags().Bool("allow-unknown-origin", false,
+		"Only check that the files fit together. Anybody may have made the bundle")
 	cmd.Flags().Bool("allow-partial", false, "Accept that something could not be collected")
 	cmd.Flags().Bool("accept-expired", false,
 		"Accept that the oldest events are missing, because Loki's retention removed them")
 	return cmd
 }
 
-func printVerified(w io.Writer, r *evidence.Result) {
+func printVerified(w io.Writer, r *evidence.Result, unknownOriginAllowed bool) {
 	if m := r.Manifest; m != nil {
 		_, _ = fmt.Fprintf(w, "Evidence about %s, collected at %s by %s from cluster %s.\n", safeText(m.Application),
 			m.CollectedAt.UTC().Format("2006-01-02 15:04:05 UTC"), safeText(m.CollectedBy), safeText(m.Cluster))
@@ -222,7 +231,14 @@ func printVerified(w io.Writer, r *evidence.Result) {
 		section("DID NOT PASS. Don't rely on this bundle:", r.Problems)
 		return
 	}
-	section("Passed. This shows:", r.Shown)
+	switch {
+	case !r.UnknownOrigin:
+		section("Passed. This shows:", r.Shown)
+	case unknownOriginAllowed:
+		section("The files fit together. Nobody knows who made this bundle. This shows:", r.Shown)
+	default:
+		section("UNVERIFIED: nobody knows who made this bundle. The files fit together, which shows:", r.Shown)
+	}
 	section("It does not show:", r.NotShown)
 	_, _ = fmt.Fprintln(w, "\nWhat is wrong in the cluster is at the top of SUMMARY.md: this only checks the bundle.")
 }

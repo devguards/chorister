@@ -361,9 +361,11 @@ chorister admin evidence verify myproduct.tar.gz --digest sha256:5c4c...
 
 This asks no cluster and no network. It fails if a file was changed, added, removed or swapped, if the summary says something else than the other files, or if the audit log has a gap or a changed event. It also fails if the bundle says that something is missing, unless you add `--allow-partial`.
 
+Without `--digest` or `--public-key` (below) the result is `Unverified` and the command fails: everybody can make a bundle that fits together. If you only want to know whether the files fit together, for example after copying them, add `--allow-unknown-origin`.
+
 | It shows | It doesn't show |
 |---|---|
-| With `--digest`: this is the bundle whose digest you were given | Without `--digest` or `--public-key`: who made it. Everybody can make a bundle that fits together |
+| With `--digest`: this is the bundle whose digest you were given | With `--allow-unknown-origin`: who made it |
 | With `--public-key`: whoever has the private key signed it | That whoever collected it is honest, or that the cluster told the truth |
 | The audit log has no gap from its first event in the period to the last one the cluster knew of | What happened before the first event, and whether somebody removed an older log. The output names the time |
 | The summary says what the files say | That everything is fine: findings are at the top of the summary |
