@@ -105,7 +105,8 @@ means:
   creates, changes or deletes chorister's own kinds, and no person starts a pod, changes or
   scales what makes pods, or adds a container to one. Operators (service accounts) may run
   pods there, but not with the label `app` of a component, because declared paths lead to
-  that label. No person gets into a pod there with `kubectl exec`, `attach`, `port-forward` or the
+  that label, and they can't take it off one. No person changes a Service, Endpoints, EndpointSlice,
+  CiliumEnvoyConfig or CiliumLocalRedirectPolicy there, because these say where a name leads. No person gets into a pod there with `kubectl exec`, `attach`, `port-forward` or the
   proxy of the API server; service accounts do, for the backups of StackGres. What a promotion
   archived can be deleted by hand once its time is over. The
   labels and annotations `chorister.dev/...` of a namespace, which decide which rules apply,

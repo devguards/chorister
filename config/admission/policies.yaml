@@ -254,7 +254,8 @@ spec:
 # The same for what runs: in production no person starts a pod, changes or scales what makes
 # pods, or adds a container to one. Operators run databases there, but not with the label
 # "app" of a component. Declared paths lead to that label: another pod with it would get the
-# traffic and the access of the real one. A sandbox is its owner's own business.
+# traffic and the access of the real one, and a component without it loses both. A sandbox is
+# its owner's own business.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -270,7 +271,8 @@ spec:
     - apiGroups: [""]
       apiVersions: ["*"]
       operations: [CREATE, UPDATE]
-      resources: [pods, pods/ephemeralcontainers, replicationcontrollers, replicationcontrollers/scale]
+      # A change of the status can change the labels too.
+      resources: [pods, pods/status, pods/ephemeralcontainers, replicationcontrollers, replicationcontrollers/scale]
     - apiGroups: [apps]
       apiVersions: ["*"]
       operations: [CREATE, UPDATE]
@@ -284,6 +286,8 @@ spec:
     expression: >-
       "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
       request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
+  - name: kubelet # It says how the pods on its node are.
+    expression: request.?subResource.orValue("") == "status" && "system:nodes" in request.userInfo.groups
   - name: kubernetes # makes pods from Deployments and the like, which were checked themselves
     expression: >-
       "system:serviceaccounts:kube-system" in request.userInfo.groups ||
@@ -296,8 +300,16 @@ spec:
     expression: >-
       request.kind.kind in ["Pod", "Scale"] ? object :
       request.kind.kind == "CronJob" ? object.spec.jobTemplate.spec.template : object.spec.template
+  - name: oldPod
+    expression: >-
+      request.operation == "CREATE" ? {} :
+      request.kind.kind in ["Pod", "Scale"] ? oldObject :
+      request.kind.kind == "CronJob" ? oldObject.spec.jobTemplate.spec.template : oldObject.spec.template
+  - name: apps # before and after
+    expression: >-
+      [variables.oldPod, variables.pod].map(p, p.?metadata.?labels[?"app"].orValue(""))
   validations:
-  - expression: variables.chorister || variables.kubernetes || variables.serviceAccount
+  - expression: variables.chorister || variables.kubernetes || variables.serviceAccount || variables.kubelet
     reason: Forbidden
     message: >-
       nobody runs or changes pods in production by hand. Declare a ChoCompute in a sandbox and
@@ -306,10 +318,11 @@ spec:
   # app=StackGresCluster, which their own operator writes.
   - expression: >-
       variables.chorister || variables.kubernetes ||
-      !variables.pod.?metadata.?labels[?"app"].orValue("").matches("^[a-z0-9]")
+      request.?subResource.orValue("") == "status" && variables.apps[0] == variables.apps[1] ||
+      !variables.apps.exists(a, a.matches("^[a-z0-9]"))
     reason: Forbidden
     message: >-
-      only chorister runs pods with the label "app" in production, because access follows
+      only chorister runs pods with the label "app" in production or changes it, because access follows
       that label. Declare a ChoCompute in a sandbox and promote it
 ---
 apiVersion: admissionregistration.k8s.io/v1
@@ -318,6 +331,58 @@ metadata:
   name: components
 spec:
   policyName: components
+  validationActions: [Deny]
+---
+# Where a name leads in production is part of what was promoted: with a Service of the name of a
+# component, or one that leads out of the cluster, the traffic for it ends up somewhere else.
+# Operators make Services for databases, Patroni says in Endpoints which one leads, and
+# Cilium's operator makes what belongs to the gateway.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: services
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+      - {key: chorister.dev/application, operator: Exists}
+      - {key: chorister.dev/sandbox, operator: DoesNotExist}
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [services, services/status, endpoints]
+    - apiGroups: [discovery.k8s.io]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [endpointslices]
+    - apiGroups: [cilium.io]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [ciliumenvoyconfigs, ciliumlocalredirectpolicies] # both take over the traffic of a Service
+  variables:
+  - name: chorister
+    expression: >-
+      "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
+      request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
+  validations:
+  # Service accounts are operators and Kubernetes' own controllers. An account of a domain has
+  # only the rights that an operator gave it.
+  - expression: >-
+      variables.chorister || request.userInfo.username == "system:kube-controller-manager" ||
+      request.userInfo.username.startsWith("system:serviceaccount:")
+    reason: Forbidden
+    message: >-
+      nobody changes by hand where a name in production leads. chorister makes the Services of
+      what is promoted: declare the port of the component in a sandbox and promote it
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: services
+spec:
+  policyName: services
   validationActions: [Deny]
 ---
 # Whoever gets into a pod has its data, its secrets and all paths that are declared for it.

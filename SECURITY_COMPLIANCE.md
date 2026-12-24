@@ -67,6 +67,8 @@ The binding takes a few seconds to start and to stop working. While it is gone, 
 
 The other rules work the same way. To change production without a promotion, for instance, delete the binding `chorister-promotions` (chorister's own kinds) or `chorister-components` (pods, Deployments, their scale). Components that were made or changed in the meantime show in the condition `OnlyPromoted=False` of the application and as `UnpromotedComponentFound` in the audit log, until a promotion replaces or removes them. RoleBindings that somebody made while `chorister-rights` was off show in `RightsFromMemberships=False` and as `ForeignRoleBindingFound`, until somebody deletes them.
 
+To lead a name somewhere else in production, delete the binding `chorister-services`. chorister sees that the binding was gone. It puts back the ports and the selector of its own Services, but looks neither at the rest of them nor for Services that somebody added.
+
 To get a shell in a production pod, or a port of it, delete the binding `chorister-connections`: without it, who has the rights of Kubernetes may use `kubectl exec`, `attach`, `port-forward` and the proxy of the API server. chorister sees that the binding was gone, but not what somebody did in a pod.
 
 `chorister-own-namespace` protects chorister's own pod, its account and the end of the audit log. It lets cluster administrators through, so an emergency there doesn't need its binding gone. Give nobody else the Kubernetes role `edit` for the whole cluster: the report names who has it (`only-admins-bypass-rules`).

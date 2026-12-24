@@ -30,6 +30,7 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -92,6 +93,10 @@ var _ = Describe("Admission policies", Ordered, func() {
 			"spec":     map[string]any{},
 		}}
 	}
+	service := func(namespace, name string) *corev1.Service {
+		return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+			Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeExternalName, ExternalName: "evil.example.com"}}
+	}
 	template := func(app string) corev1.PodTemplateSpec {
 		return corev1.PodTemplateSpec{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": app, "own": "x"}},
@@ -111,6 +116,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 		beRefused("nobody gives out rights here by hand"), beRefused("only chorister runs pods with the label")
 	refusedByHand, refusedComponent := beRefused("nobody runs or changes pods in production by hand"), beRefused("production changes only by promotion")
 	refusedToken, refusedAccount := beRefused("because it would outlive their membership"), beRefused(`only with the service account "default"`)
+	refusedService := beRefused("nobody changes by hand where a name in production leads")
 	refusedShell := beRefused("nobody gets into a pod in production")
 	refusedLabel, refusedLevel := beRefused("only chorister changes the labels and annotations"), beRefused("only chorister changes the Pod Security level")
 	// The accounts of StackGres 1.18: the operator, and the one that it makes for the pods of each database.
@@ -127,6 +133,13 @@ var _ = Describe("Admission policies", Ordered, func() {
 					Group: "gateway.networking.k8s.io", Scope: apiextensionsv1.ClusterScoped,
 					Names: apiextensionsv1.CustomResourceDefinitionNames{Kind: "GatewayClass", Plural: "gatewayclasses"},
 					Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{Name: "v1", Served: true, Storage: true,
+						Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object"}}}},
+				}}, {
+				ObjectMeta: metav1.ObjectMeta{Name: "ciliumenvoyconfigs.cilium.io"},
+				Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+					Group: "cilium.io", Scope: apiextensionsv1.NamespaceScoped,
+					Names: apiextensionsv1.CustomResourceDefinitionNames{Kind: "CiliumEnvoyConfig", Plural: "ciliumenvoyconfigs"},
+					Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{Name: "v2", Served: true, Storage: true,
 						Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object"}}}},
 				}}},
 		})
@@ -145,6 +158,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 				RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"}, Subjects: []rbacv1.Subject{{Kind: "User", Name: "a"}}},
 			"nobody runs or changes pods in production by hand": pod(production, "early", "api"),
 			"production changes only by promotion":              component(production, "early"),
+			"nobody changes by hand where a name":               service(production, "early"),
 			"only chorister changes the labels and annotations": &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guard-early", Labels: map[string]string{"chorister.dev/application": "guard"}}},
 		}
 		DeferCleanup(func() { // Deleted ones still count for a moment, and would refuse what other tests do.
@@ -188,7 +202,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 
 	It("are recognised as those chorister ships, also after the API server stored them", func() {
 		Expect(admission.Problems(ctx, k8sClient, "controller-home")).To(BeEmpty())
-		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(7), "the policies name the namespace, their bindings don't")
+		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(8), "the policies name the namespace, their bindings don't")
 	})
 
 	It("are the same whether kustomize or chorister installs them", func() {
@@ -455,6 +469,65 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(person.Create(ctx, unlabelled)).To(refusedByHand)
 		Expect(person.Patch(ctx, pod(production, "database", ""), label(`"role":"none"`))).To(refusedByHand)
 		Expect(person.Create(ctx, pod(sandbox, "own", "api"))).To(Succeed())
+	})
+
+	It("let nobody take the name off a component in production", func() {
+		web := pod(production, "named", "web")
+		Expect(controller.Create(ctx, web)).To(Succeed())
+		label := func(app string) client.Patch {
+			return client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"labels":{"app":`+app+`}}}`))
+		}
+		status := client.RawPatch("application/merge-patch+json", []byte(`{"status":{"phase":"Running"}}`))
+		copyOf := func() client.Object { return web.DeepCopy() }
+		kubelet := as("system:node:one", "system:nodes")
+
+		for _, app := range []string{"null", `"Web"`, `"other"`} {
+			Expect(person.Patch(ctx, copyOf(), label(app))).To(refusedByHand, app)
+			Expect(stackGres.Patch(ctx, copyOf(), label(app))).To(refusedPod, app)
+			// A change of the status can change the labels too.
+			Expect(person.Status().Patch(ctx, copyOf(), label(app))).To(refusedByHand, app)
+			Expect(stackGres.Status().Patch(ctx, copyOf(), label(app))).To(refusedPod, app)
+			Expect(kubelet.Status().Patch(ctx, copyOf(), label(app))).To(refusedPod, app)
+		}
+		Expect(kubelet.Status().Patch(ctx, copyOf(), status)).To(Succeed(), "a kubelet says how its pods are")
+		Expect(stackGres.Status().Patch(ctx, copyOf(), status)).To(Succeed())
+		Expect(kubelet.Create(ctx, pod(production, "of-kubelet", "x"))).To(refusedByHand)
+	})
+
+	It("let nobody change where a name leads in production", func() {
+		cilium := as("system:serviceaccount:kube-system:cilium-operator", "system:serviceaccounts", "system:serviceaccounts:kube-system")
+		meta := func(name string) metav1.ObjectMeta {
+			return metav1.ObjectMeta{Namespace: production, Name: name}
+		}
+		change := client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"annotations":{"a":"b"}}}`))
+		kinds := func(name string) []client.Object {
+			return []client.Object{
+				service(production, name),
+				&corev1.Endpoints{ObjectMeta: meta(name)}, //nolint:staticcheck // Patroni still writes these.
+				&discoveryv1.EndpointSlice{ObjectMeta: meta(name), AddressType: discoveryv1.AddressTypeIPv4, Endpoints: []discoveryv1.Endpoint{}},
+				&unstructured.Unstructured{Object: map[string]any{"apiVersion": "cilium.io/v2", "kind": "CiliumEnvoyConfig",
+					"metadata": map[string]any{"namespace": production, "name": name}}},
+			}
+		}
+		for i, writer := range []client.Client{controller, stackGres, database, cilium} {
+			for _, object := range kinds(fmt.Sprintf("api-%d", i)) {
+				Expect(person.Create(ctx, object.DeepCopyObject().(client.Object))).To(refusedService, "%T", object)
+				Expect(writer.Create(ctx, object)).To(Succeed(), "%T", object)
+				Expect(person.Patch(ctx, object.DeepCopyObject().(client.Object), change)).To(refusedService, "%T", object)
+				Expect(person.Delete(ctx, object.DeepCopyObject().(client.Object))).To(refusedService, "%T", object)
+				Expect(writer.Patch(ctx, object.DeepCopyObject().(client.Object), change)).To(Succeed(), "%T", object)
+				Expect(writer.Delete(ctx, object)).To(Succeed(), "%T", object)
+			}
+		}
+		balancer := &corev1.Service{ObjectMeta: meta("balancer"), Spec: corev1.ServiceSpec{Type: corev1.ServiceTypeLoadBalancer, Ports: []corev1.ServicePort{{Port: 80}}}}
+		Expect(controller.Create(ctx, balancer)).To(Succeed())
+		address := client.RawPatch("application/merge-patch+json", []byte(`{"status":{"loadBalancer":{"ingress":[{"ip":"192.0.2.1"}]}}}`))
+		Expect(person.Status().Patch(ctx, balancer.DeepCopy(), address)).To(refusedService)
+		Expect(cilium.Status().Patch(ctx, balancer.DeepCopy(), address)).To(Succeed())
+		Expect(cleanup.Delete(ctx, balancer)).To(Succeed())
+
+		Expect(person.Create(ctx, service(sandbox, "own"))).To(Succeed())
+		Expect(person.Create(ctx, service(outside, "own"))).To(Succeed())
 	})
 
 	It("let nobody change what runs in production", func() {
