@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -100,8 +101,9 @@ func Add(list []Edit, recorded int64, edit Edit) ([]Edit, error) {
 		edit.Count += list[i].Count
 		list = slices.Delete(list, i, i+1)
 	}
-	// A deletion always gets through. It is the last thing that can happen here.
-	if len(list) >= maxNotes && edit.What != Deletion {
+	// A deletion always gets through: it is the last thing that can happen here.
+	// Isolating a domain does too: an emergency can't wait for the log.
+	if len(list) >= maxNotes && edit.What != Deletion && !strings.HasPrefix(edit.What, Isolated) {
 		return nil, ErrTooMany
 	}
 	return append(list, edit), nil
