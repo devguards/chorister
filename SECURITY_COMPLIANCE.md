@@ -71,7 +71,7 @@ To lead a name somewhere else in production, delete the binding `chorister-servi
 
 To get a shell in a production pod, or a port of it, delete the binding `chorister-connections`: without it, who has the rights of Kubernetes may use `kubectl exec`, `attach`, `port-forward` and the proxy of the API server. chorister sees that the binding was gone, but not what somebody did in a pod.
 
-`chorister-own-namespace` protects chorister's own pod, its account and the end of the audit log. It lets cluster administrators through, so an emergency there doesn't need its binding gone. Give nobody else the Kubernetes role `edit` for the whole cluster: the report names who has it (`only-admins-bypass-rules`).
+`chorister-own-namespace` protects chorister's own pod, its account and the end of the audit log. It lets cluster administrators through, so an emergency there doesn't need its binding gone. Give nobody else the Kubernetes role `edit` for the whole cluster, in `kube-system` or in the namespace of an operator: that is as good as administrator. It includes acting as the accounts there, which the rules let through, and one of those in `kube-system` may start a pod with chorister's own account. The report names every person who has such rights, and fails (`only-admins-bypass-rules`). Look at it before each audit, because nobody is told when somebody gets them.
 
 chorister sees what was changed, not by whom. Only the audit log of the Kubernetes API server says that, so turn it on.
 
