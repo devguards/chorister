@@ -923,6 +923,16 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			found.rank = rulesOff
 			found.title = "What chorister had on record about its rules and webhooks can't be relied on"
 			found.detail, found.noStart, found.gap = neverKnown(e), true, s.gap(false, nil)
+			if end := s.clusterDeletedBefore(e); end != nil {
+				found.title = "The ChoCluster was deleted, and with it what chorister had on record about its rules and webhooks"
+				found.from, found.noStart = end.Timestamp, false
+				if asked, err := time.Parse(time.RFC3339, end.Details["deletedAt"]); err == nil {
+					found.from = asked // chorister may have been down when somebody deleted it.
+				}
+				found.events = append(found.events, end.Seq)
+				found.detail = fmt.Sprintf("%s by %s. chorister had none until there was a new one, %s. So nobody can tell whether the rules and webhooks were off in that time",
+					end.Resource, end.Actor, e.Resource)
+			}
 		case "AdmissionRulesRecorded", webhooksRecorded:
 			// A new record always comes with these.
 			if again := told[e.Action]; again || isSetup(s.c.log.Records(), e) {
@@ -940,6 +950,28 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 		}
 		f.add(found)
 	}
+}
+
+// clusterDeletedBefore returns the deletion of the ChoCluster if that is why a new one has no
+// record. "chorister uninstall" and "chorister setup" leave this.
+func (s *summary) clusterDeletedBefore(missing *audit.Record) *audit.Record {
+	if missing.Action != "ClusterRecordMissing" {
+		return nil
+	}
+	var last *audit.Record
+	records := s.c.log.Records()
+	for i := range records {
+		if records[i].Seq >= missing.Seq {
+			break
+		}
+		if strings.HasPrefix(records[i].Resource, "ChoCluster/") {
+			last = &records[i]
+		}
+	}
+	if last == nil || last.Action != "ClusterDeleted" {
+		return nil
+	}
+	return last
 }
 
 func (e *episode) beganBefore(end *audit.Record) bool {

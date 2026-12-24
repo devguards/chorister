@@ -445,6 +445,13 @@ func TestFindingsFromEvents(t *testing.T) {
 		"a record that isn't chorister's": {events: []audit.Event{event("ApplicationCreated"), cluster("ClusterRecordRefused", "", "reason", "no seal", "notBefore", "2026-01-01T01:30:00Z"), cluster("WebhooksRecorded", ""), cluster("ClusterRecordMissing", "", "reason", "none")}, ended: []string{
 			"**What chorister had on record about its rules and webhooks can't be relied on**: 2 times, the first at 2026-01-01 02:00:00, the last until 04:00:00. " +
 				"Nobody knows since when, for all of them" + meanwhile + ofShop + everything + compare + itself + " (see part 8)"}},
+		"chorister uninstalled and set up again": {events: []audit.Event{event("ApplicationCreated"), event("ApplicationDeleted"),
+			{Action: "ClusterDeleted", Resource: "ChoCluster/cluster", Actor: "ann", Details: map[string]string{"deletedAt": "2026-01-01T02:59:00Z"}},
+			{Action: "ClusterRecordMissing", Resource: "ChoCluster/default", Details: map[string]string{"reason": "none"}},
+			cluster("AdmissionRulesRecorded", ""), cluster("WebhooksRecorded", ""), cluster("ClusterCreated", ""), cluster("ClusterRecordMissing", "", "reason", "none")}, ended: []string{
+			"From 2026-01-01 02:59:00 to 04:00:00: **The ChoCluster was deleted, and with it what chorister had on record about its rules and webhooks**: ChoCluster/cluster by ann. " +
+				"chorister had none until there was a new one, ChoCluster/default. So nobody can tell whether the rules and webhooks were off in that time" + meanwhile + ofShop + everything + compare + itself + " (see events 3 and 4)",
+			"At 2026-01-01 08:00:00: **What chorister had on record about its rules and webhooks can't be relied on**: in ChoCluster/cluster. The reason: none. So nobody can tell whether they were off before that" + meanwhile + ofShop + everything + compare + itself + " (see event 8)"}},
 		"an old record from before the rules were in it": {events: []audit.Event{cluster("ClusterCreated", ""), cluster("WebhooksRecorded", ""), event("ApplicationCreated"), cluster("WebhooksRecorded", "", "reason", "none")}, ended: []string{
 			"At 2026-01-01 04:00:00: **chorister had its webhooks on record only from then on**: in ChoCluster/cluster. The reason: none. So nobody can tell whether they were off before that" + meanwhile + ofShop + compare + " (see event 4)"}},
 		"a record that began before there was anything": {events: []audit.Event{cluster("ClusterCreated", ""), cluster("ClusterRecordRefused", ""), cluster("AdmissionRulesRecorded", ""), event("ApplicationCreated")}},

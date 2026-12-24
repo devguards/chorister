@@ -163,6 +163,7 @@ means:
   update, the event comes after 30 seconds, or up to two and a half minutes while a new controller starts.
   This record is in `status.audited` of the ChoCluster and has a seal, `status.seal`. If somebody changes it, the audit log
   gets `ClusterRecordRefused`, or `ClusterRecordMissing` if it is gone, and chorister starts a new one.
+  After `chorister uninstall` and `setup` the evidence says who deleted the ChoCluster and from when to when there was no record.
   `WebhooksRecorded` and `AdmissionRulesRecorded` say when chorister first had them on record. Part 1 of the evidence names the objects that
   could have been changed during a gap, see `SECURITY_COMPLIANCE.md`. The records of other objects have no seal.
   An Ingress or route that somebody made while the admission policies were off isn't
