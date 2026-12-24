@@ -1014,6 +1014,18 @@ var _ = Describe("Audit events", func() {
 		Expect(changed["spec.domains[web]"]).To(Equal("removed"))
 		Expect(changed["specHash"]).NotTo(Equal(created["specHash"]))
 		Expect(changed).NotTo(HaveKey("spec.owners"))
+
+		By("not calling a change that was undone another order")
+		log.Events = nil
+		app.Spec.Policy.Promotion.AllowedRoles = []string{"org-admin"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		app.Spec.Policy.Promotion.AllowedRoles = []string{"viewer"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(r, app)
+		undone := log.Events[len(log.Events)-1]
+		Expect(undone.Action).To(Equal("ApplicationChanged"))
+		Expect(undone.Details).To(HaveKeyWithValue("undone", undoneReason))
+		Expect(undone.Details).NotTo(HaveKey("changed"))
 	})
 
 	It("notices without an event that Loki breaks and comes back", func() {

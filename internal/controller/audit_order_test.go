@@ -270,15 +270,14 @@ var _ = Describe("No change is missing from the audit log", func() {
 					for _, e := range stored(log) {
 						// The controller may have been gone while two edits were made.
 						// Then the log says that it didn't see them all.
+						unseen := e.Details[undoneDetail] != ""
 						if before, ok := e.Details["previous.generation"]; ok {
 							var from, to int
 							_, err := fmt.Sscan(before+" "+e.Details["generation"], &from, &to)
 							Expect(err).NotTo(HaveOccurred())
-							if to > from+1 {
-								said = append(said, "unseen")
-							}
+							unseen = unseen || to > from+1
 						}
-						if e.Details[undoneDetail] != "" {
+						if unseen {
 							said = append(said, "unseen")
 						}
 						if v := s.said(e); v != "" {

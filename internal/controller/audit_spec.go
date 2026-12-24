@@ -38,6 +38,10 @@ const (
 	// maxPartsLen limits all parts in one event, well below the length at which
 	// the audit package drops the details altogether.
 	maxPartsLen = 32 << 10
+
+	// wholeSpec is the name of the hash over the whole spec among those of its parts. No
+	// field has a space in its name.
+	wholeSpec = "whole spec"
 )
 
 // specParts splits a spec into its fields, and a list of things with names into
@@ -103,8 +107,9 @@ func specDetails(spec []byte, known map[string]string) (details, hashes map[stri
 			changed = append(changed, name)
 		}
 	}
+	hashes[wholeSpec] = hashText(string(spec))
 	for name := range known {
-		if _, ok := parts[name]; !ok {
+		if _, ok := parts[name]; !ok && name != wholeSpec {
 			changed = append(changed, name)
 		}
 	}
@@ -135,11 +140,14 @@ func specDetails(spec []byte, known map[string]string) (details, hashes map[stri
 	if left > 0 {
 		details["partsNotShown"] = fmt.Sprintf("%d of %d changed parts had no room", left, len(changed))
 	}
-	if known != nil {
+	switch {
+	case known == nil:
+	case len(changed) > 0:
 		details["changed"] = strings.Join(changed, ", ")
-		if len(changed) == 0 {
-			details["changed"] = "only the order of a list"
-		}
+	case known[wholeSpec] == hashes[wholeSpec]:
+		details[undoneDetail] = undoneReason
+	default:
+		details["changed"] = "only the order of a list"
 	}
 	return details, hashes, nil
 }

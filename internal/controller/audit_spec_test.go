@@ -42,6 +42,7 @@ func TestSpecDetails(t *testing.T) {
 			"l[z], l[y]", []string{"l[z]", "l[y]"}},
 		{"two items with one name", `{"l":[{"name":"x","v":1},{"name":"x","v":2}]}`, `{"l":[{"name":"x","v":3},{"name":"x","v":2}]}`, "l", []string{"l"}},
 		{"only the order", `{"l":[{"name":"x"},{"name":"y"}]}`, `{"l":[{"name":"y"},{"name":"x"}]}`, "only the order of a list", nil},
+		{"nothing", `{"l":[{"name":"x"},{"name":"y"}]}`, `{"l":[{"name":"x"},{"name":"y"}]}`, "", nil},
 		{"a short change next to long ones", `{"a":"","b":"","c":"","d":"","e":"","policy":1}`,
 			fmt.Sprintf(`{"a":%q,"b":%q,"c":%q,"d":%q,"e":%q,"policy":2}`, long, long, long, long, long), "policy, a, b, c, d, e", []string{"policy", "a"}},
 		{"a short change next to many", `{"policy":1}`, fmt.Sprintf(`{"l":[%s],"policy":2}`, strings.Join(many, ",")), "policy, l[d0], ", []string{"policy", "l[d0]"}},
@@ -57,6 +58,9 @@ func TestSpecDetails(t *testing.T) {
 			}
 			if !strings.HasPrefix(got["changed"], tt.changed) {
 				t.Errorf("changed: got %.200q, want %q", got["changed"], tt.changed)
+			}
+			if undone := got[undoneDetail] != ""; undone != (tt.changed == "") || undone && got["changed"] != "" {
+				t.Errorf("undone: got %q, changed: %q", got[undoneDetail], got["changed"])
 			}
 			for _, part := range tt.shown {
 				if got["spec."+part] == "" {
