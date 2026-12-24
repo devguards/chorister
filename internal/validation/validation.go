@@ -159,6 +159,9 @@ func CompileNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha
 	if app != nil && app.IsIsolated(network.Spec.Domain) {
 		return nil, []string{fmt.Sprintf("domain %q is isolated, so nothing of this ChoNetwork is open", network.Spec.Domain)}
 	}
+	if app != nil && !app.DeletionTimestamp.IsZero() {
+		return nil, []string{fmt.Sprintf("application %q is being deleted, so nothing of this ChoNetwork is open", app.Name)}
+	}
 	ingress, egress := ValidateNetwork(network, app)
 	if network.Spec.Ingress != nil && len(ingress) == 0 && len(compiler.PublicPaths(network.Spec.Ingress)) > 0 {
 		objects = append(objects, compiler.CompileIngressCiliumPolicy(network), compiler.CompileIngressHTTPRoute(network))

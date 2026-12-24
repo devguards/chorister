@@ -523,6 +523,20 @@ var _ = Describe("Isolation in unusual states", func() {
 		sandboxLog.Unlock()
 		Eventually(access, soon, often).WithArguments("wshop-web-sandbox-al").Should(Equal(1))
 
+		By("closing what a ChoNetwork opens in a sandbox that is being deleted, before the audit log knows")
+		shop := &application{}
+		Expect(k8sClient.Get(ctx, keyOf(home, "wshop"), shop)).To(Succeed())
+		shop.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "a.example", Port: 443}}}}
+		Expect(k8sClient.Update(ctx, shop)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: "wshop-web-sandbox-al"}, Spec: choristerv1alpha1.ChoNetworkSpec{
+			Application: "wshop", Domain: "web", Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"a.example"}}}})).To(Succeed())
+		Eventually(ciliumPolicyNames, soon, often).WithArguments("wshop-web-sandbox-al").Should(ContainElement("out-egress"))
+		settle()
+		sandboxLog.Lock()
+		Expect(k8sClient.Delete(ctx, sandbox)).To(Succeed())
+		Eventually(ciliumPolicyNames, soon, often).WithArguments("wshop-web-sandbox-al").Should(ConsistOf("allow-dns"))
+		sandboxLog.Unlock()
+
 		By("closing internet ingress when the application restricts the domain")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(bank), bank)).To(Succeed())
 		bank.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}

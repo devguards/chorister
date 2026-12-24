@@ -26,9 +26,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
       chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
 
-- [ ] **An application that is deleted while the audit log is down stays half open** (found by reading, not tried).
-      The paths between domains close at once, but its namespaces wait for the log, and what its ChoNetworks open to and
-      from the internet waits with them. chorister also doesn't put back a changed policy of an application that is being deleted.
 - [ ] **Before Kubernetes 1.33 a namespace can lose its policies before its pods** (not tried), when an application or
       sandbox is deleted: a pod that takes long to stop is open until then. On 1.33 the policies stayed until the last pod was gone (seen).
       Older versions have the switch `OrderedNamespaceDeletion`, off by default. Ask for it, or delete the pods first.

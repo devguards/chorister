@@ -149,6 +149,7 @@ func HomeOf(owner string) string {
 // the one the namespace belongs to. The spec names an application too, but anybody
 // can write a name there, for instance one with a wider allowlist or none at all.
 // Without an application it returns nil: chorister didn't make the namespace.
+// In a sandbox that is being deleted it returns a RefusedError.
 func ApplicationOf(ctx context.Context, reader client.Reader, network *choristerv1alpha1.ChoNetwork) (*choristerv1alpha1.ChoApplication, error) {
 	ns := &corev1.Namespace{}
 	if err := reader.Get(ctx, client.ObjectKey{Name: network.Namespace}, ns); err != nil {
@@ -165,6 +166,17 @@ func ApplicationOf(ctx context.Context, reader client.Reader, network *chorister
 				ns.Labels[LabelDomain], ns.Labels[LabelApplication], network.Spec.Domain, network.Spec.Application)}
 		}
 		places = []string{HomeOf(owner)}
+		// Between the deletion of a sandbox and that of its namespace, nothing in it may be open.
+		if name, ok := strings.CutPrefix(owner, "ChoSandbox/"+places[0]+"/"); ok {
+			sandbox := &choristerv1alpha1.ChoSandbox{}
+			err := reader.Get(ctx, client.ObjectKey{Name: name, Namespace: places[0]}, sandbox)
+			if client.IgnoreNotFound(err) != nil {
+				return nil, err
+			}
+			if !sandbox.DeletionTimestamp.IsZero() {
+				return nil, &RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("sandbox %q is being deleted", name)}
+			}
+		}
 	}
 	if network.Spec.Application == "" {
 		return nil, nil

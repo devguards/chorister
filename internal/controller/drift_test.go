@@ -199,6 +199,11 @@ var _ = Describe("Changes by others", func() {
 		o.Object["spec"] = map[string]any{"endpointSelector": map[string]any{}, "egress": []any{map[string]any{"toEntities": []any{"all"}}}}
 		return o
 	}
+	httpRoute := func() *unstructured.Unstructured {
+		route := &unstructured.Unstructured{}
+		route.SetGroupVersionKind(httpRouteKind)
+		return route
+	}
 	isolated := func(conditions []metav1.Condition) metav1.Condition {
 		found := meta.FindStatusCondition(conditions, conditionNetworkIsolated)
 		ExpectWithOffset(1, found).NotTo(BeNil())
@@ -415,8 +420,7 @@ var _ = Describe("Changes by others", func() {
 		declared := egress.DeepCopy().Object["spec"]
 		egress.Object["spec"].(map[string]any)["egress"] = []any{map[string]any{"toEntities": []any{"all"}}}
 		Expect(k8sClient.Update(ctx, egress)).To(Succeed())
-		route := &unstructured.Unstructured{}
-		route.SetGroupVersionKind(httpRouteKind)
+		route := httpRoute()
 		Expect(k8sClient.Get(ctx, keyOf(network.Namespace, "out-ingress"), route)).To(Succeed())
 		declaredRoute := route.DeepCopy().Object["spec"]
 		route.Object["spec"].(map[string]any)["hostnames"] = []any{"evil.example.com"}
@@ -484,6 +488,87 @@ var _ = Describe("Changes by others", func() {
 		Expect(said()).To(ConsistOf("pay: UnpromotedComponentFound ChoNetwork "+network.Namespace+"/out", // edited by hand
 			"pay: CiliumNetworkPolicy "+network.Namespace+"/out-egress was added under the label of chorister. chorister removes it",
 			"pay: NetworkPolicy "+network.Namespace+"/allow-egress-to-auth-8080 was added under the label of chorister. chorister removes it"))
+	})
+
+	It("are undone, and everything is closed, in what is being deleted while the audit log is down", func() {
+		app := newApp()
+		settle(app)
+		sandbox := newSandbox(app.Name)
+		settle(sandbox)
+		network := newNetwork(app.Name)
+		settle(network)
+		settle(app)
+		inSandbox := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: app.Name + "-pay-sandbox-al"}, Spec: *network.Spec.DeepCopy()}
+		Expect(k8sClient.Create(ctx, inSandbox)).To(Succeed())
+		settle(inSandbox)
+		open := func(namespace string) []string {
+			names, list := ciliumPolicyNames(namespace), &networkingv1.NetworkPolicyList{}
+			ExpectWithOffset(1, k8sClient.List(ctx, list, client.InNamespace(namespace))).To(Succeed())
+			for i := range list.Items {
+				names = append(names, list.Items[i].Name)
+			}
+			if k8sClient.Get(ctx, keyOf(namespace, "out-ingress"), httpRoute()) == nil {
+				names = append(names, "route")
+			}
+			return names
+		}
+		pay, box := app.Name+"-pay", inSandbox.Namespace
+		inside := []string{"default-deny", "allow-same-namespace", "allow-dns"}
+		Expect(open(pay)).To(ConsistOf(append(inside, "allow-egress-to-auth-8080", "out-ingress", "out-egress", "route")))
+		Expect(open(box)).To(ConsistOf(append(inside, "out-ingress", "out-egress", "route")))
+		Expect(said()).To(BeEmpty())
+
+		log.broken = true
+		for _, tt := range []struct {
+			obj       client.Object
+			network   *choristerv1alpha1.ChoNetwork
+			namespace string
+		}{{sandbox, inSandbox, box}, {app, network, pay}} {
+			Expect(k8sClient.Delete(ctx, tt.obj)).To(Succeed())
+			for range 2 {
+				Expect(reconcileOnce(tt.obj)).To(MatchError(ContainSubstring("audit write failed")))
+				Expect(reconcileOnce(tt.network)).To(MatchError(ContainSubstring("audit write failed")))
+				Expect(open(tt.namespace)).To(ConsistOf(inside))
+			}
+			By("putting back what is opened in the meantime")
+			loosened := deny(tt.namespace)
+			loosened.Spec.Egress = []networkingv1.NetworkPolicyEgressRule{{}}
+			Expect(k8sClient.Update(ctx, loosened)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, cilium("CiliumNetworkPolicy", tt.namespace, "allow-dns"))).To(Succeed())
+			posing := cilium("CiliumNetworkPolicy", tt.namespace, "out-egress")
+			posing.SetLabels(map[string]string{labelManagedBy: managedByNetwork})
+			Expect(k8sClient.Create(ctx, posing)).To(Succeed())
+			Expect(reconcileOnce(tt.obj)).To(MatchError(ContainSubstring("audit write failed")))
+			Expect(reconcileOnce(tt.network)).To(MatchError(ContainSubstring("audit write failed")))
+			Expect(deny(tt.namespace).Spec.Egress).To(BeEmpty())
+			Expect(open(tt.namespace)).To(ConsistOf(inside))
+			ns := &corev1.Namespace{}
+			Expect(k8sClient.Get(ctx, keyOf("", tt.namespace), ns)).To(Succeed())
+			Expect(ns.DeletionTimestamp).To(BeNil(), "deleting data waits for the log")
+		}
+
+		By("going on when the log is back, with each change on record once")
+		log.broken = false
+		for _, obj := range []client.Object{inSandbox, network} {
+			Expect(reconcileOnce(obj)).To(Succeed())
+		}
+		r := map[client.Object]reconcile.Reconciler{
+			sandbox: &ChoSandboxReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log},
+			app:     &ChoApplicationReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log},
+		}
+		for _, obj := range []client.Object{sandbox, app} {
+			_, err := r[obj].Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj))).To(BeTrue())
+		}
+		count := map[string]int{}
+		for _, e := range log.GetEvents() {
+			count[e.Action]++
+		}
+		Expect(count).To(And(HaveKeyWithValue("SandboxDestroyed", 1), HaveKeyWithValue("ApplicationDeleted", 1), HaveKeyWithValue("DomainNamespaceDeleted", 2)))
+		undone := "pay: CiliumNetworkPolicy %[1]s/allow-dns was deleted. chorister put it back; NetworkPolicy %[1]s/default-deny was changed. chorister put it back"
+		posed := "pay: CiliumNetworkPolicy %s/out-egress was added under the label of chorister. chorister removes it"
+		Expect(said()).To(ConsistOf(fmt.Sprintf(undone, pay), fmt.Sprintf(undone, box), fmt.Sprintf(posed, pay), fmt.Sprintf(posed, box)))
 	})
 
 	It("show in the cluster when they are to the admission rules", func() {

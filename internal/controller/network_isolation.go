@@ -72,14 +72,25 @@ var isolationKinds = []schema.GroupVersionKind{
 // pathKinds are the isolationKinds that open paths.
 var pathKinds = isolationKinds[:2]
 
+// stillDeclared returns the application as far as it may open anything. One that is being
+// deleted declares no path any more, only the domains whose namespaces are still there.
+func stillDeclared(app *choristerv1alpha1.ChoApplication) *choristerv1alpha1.ChoApplication {
+	if app.DeletionTimestamp.IsZero() {
+		return app
+	}
+	app = app.DeepCopy()
+	app.Spec.Domains, app.Spec.Links = nil, nil
+	for name := range app.Status.DomainNamespaces {
+		app.Spec.Domains = append(app.Spec.Domains, choristerv1alpha1.DomainSpec{Name: name})
+	}
+	return app
+}
+
 // closePaths closes what the spec no longer declares and opens nothing, so it can go
 // ahead of the audit log. A domain that left the spec keeps its namespace for now,
 // because deleting that destroys data; only the paths in and out of it go.
 func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) error {
-	if !app.DeletionTimestamp.IsZero() {
-		app = app.DeepCopy()
-		app.Spec.Domains, app.Spec.Links, neighbours = nil, nil, nil
-	}
+	app = stillDeclared(app)
 	domains := slices.Clone(app.Spec.Domains)
 	for name := range app.Status.DomainNamespaces {
 		if !slices.ContainsFunc(domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == name }) {
@@ -247,13 +258,14 @@ func wantedRules(app *choristerv1alpha1.ChoApplication, neighbours map[string]*c
 // inspectRules puts back what others changed in the policies of the domains, and looks
 // for policies that chorister didn't write.
 func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) error {
+	declared := stillDeclared(app)
 	var namespaces []string
-	for _, domain := range app.Spec.Domains {
+	for _, domain := range declared.Spec.Domains {
 		if owners.HasDomain(app, domain.Name) {
 			namespaces = append(namespaces, app.Name+"-"+domain.Name)
 		}
 	}
-	rules, _ := wantedRules(app, neighbours, owners)
+	rules, _ := wantedRules(declared, neighbours, owners)
 	keeper := r.keeper(app)
 	keeper.checks = []foreignCheck{
 		{onlyPromoted, func(ctx context.Context) ([]*unstructured.Unstructured, error) {

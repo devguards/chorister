@@ -99,10 +99,17 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Handle deletion via finalizer
 	if !sandbox.DeletionTimestamp.IsZero() {
 		if controllerutil.ContainsFinalizer(sandbox, sandboxFinalizerName) {
-			if err := auditSandboxEnd(ctx, r.Client, r.AuditLogger, sandbox); err != nil {
-				return ctrl.Result{}, err
-			}
 			targetClient, _ := r.resolveTargetClient(ctx)
+			// Until the log has the deletion, the namespace stays, and what others open in it is undone.
+			var closeErr error
+			if sandbox.Status.Namespace == nsName {
+				if closeErr = r.keepSandboxClosed(ctx, sandbox, nsName, targetClient); errors.IsConflict(closeErr) {
+					return ctrl.Result{}, closeErr
+				}
+			}
+			if err := auditSandboxEnd(ctx, r.Client, r.AuditLogger, sandbox); err != nil {
+				return ctrl.Result{}, goerrors.Join(closeErr, err)
+			}
 			recorded := func(*corev1.Namespace) error { return nil }
 			if err := deleteClaimed(ctx, targetClient, ownership.ForSandbox(sandbox), recorded); err != nil {
 				return ctrl.Result{}, err
@@ -337,8 +344,7 @@ func (r *ChoSandboxReconciler) checkNamespace(ctx context.Context, sandbox *chor
 }
 
 // ensureSandboxIsolation creates the sandbox namespace and its policies, or puts
-// back what is missing or changed. app is nil when the application is unknown. Events
-// about what others changed are saved for the next deliverAudit.
+// back what is missing or changed. app is nil when the application is unknown.
 func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, app *choristerv1alpha1.ChoApplication, nsName string, targetClient client.Client) error {
 	psaLevel := "restricted"
 	if app != nil {
@@ -347,6 +353,12 @@ func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandb
 	if err := ensureIsolatedNamespace(ctx, targetClient, ownership.ForSandbox(sandbox), psaLevel); err != nil {
 		return err
 	}
+	return r.keepSandboxClosed(ctx, sandbox, nsName, targetClient)
+}
+
+// keepSandboxClosed creates the policies of a sandbox, or puts back what is missing or
+// changed. Events about what others changed are saved for the next deliverAudit.
+func (r *ChoSandboxReconciler) keepSandboxClosed(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, nsName string, targetClient client.Client) error {
 	labels := map[string]string{labelApplication: sandbox.Spec.Application, labelSandbox: sandbox.Spec.Name}
 	wanted := []*unstructured.Unstructured{
 		toUnstructured(compiler.CompileDefaultDeny(nsName, labels)),

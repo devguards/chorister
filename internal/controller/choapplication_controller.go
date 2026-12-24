@@ -102,7 +102,12 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			if err != nil {
 				return ctrl.Result{}, err
 			}
-			closeErr := r.closePaths(ctx, app, nil, owners)
+			// Until the log has the deletion, the namespaces stay, and what others open in them is undone.
+			inspectErr := r.inspectRules(ctx, app, nil, owners)
+			if errors.IsConflict(inspectErr) {
+				return ctrl.Result{}, inspectErr
+			}
+			closeErr := goerrors.Join(inspectErr, r.closePaths(ctx, app, nil, owners))
 			if err := r.cleanupDomainNamespaces(ctx, app); err != nil {
 				return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 			}

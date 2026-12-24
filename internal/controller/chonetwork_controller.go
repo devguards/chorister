@@ -59,7 +59,7 @@ type ChoNetworkReconciler struct {
 // +kubebuilder:rbac:groups=chorister.dev,resources=chonetworks,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=chorister.dev,resources=chonetworks/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=chorister.dev,resources=chonetworks/finalizers,verbs=update
-// +kubebuilder:rbac:groups=chorister.dev,resources=choapplications,verbs=get;list;watch
+// +kubebuilder:rbac:groups=chorister.dev,resources=choapplications;chosandboxes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=chorister.dev,resources=choclusters,verbs=get;list;watch
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
@@ -353,6 +353,9 @@ func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			// Isolating a domain is an annotation. What waits for the audit log goes on when
 			// the application is on record.
 			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, getsOnRecord))).
+		// The paths of a sandbox close when it is being deleted, which counts as a new generation.
+		Watches(&choristerv1alpha1.ChoSandbox{}, handler.EnqueueRequestsFromMapFunc(r.networksOfSandbox),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("chonetwork").
 		Build(r)
 	if err != nil {
@@ -367,9 +370,20 @@ func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // networksOfGateway returns the ChoNetworks beside a gateway: whether they are Ready
 // depends on it.
 func (r *ChoNetworkReconciler) networksOfGateway(ctx context.Context, gateway client.Object) []reconcile.Request {
+	return r.networksIn(ctx, gateway.GetNamespace())
+}
+
+func (r *ChoNetworkReconciler) networksOfSandbox(ctx context.Context, sandbox client.Object) []reconcile.Request {
+	if sandbox, ok := sandbox.(*choristerv1alpha1.ChoSandbox); ok {
+		return r.networksIn(ctx, ownership.ForSandbox(sandbox).Namespace)
+	}
+	return nil
+}
+
+func (r *ChoNetworkReconciler) networksIn(ctx context.Context, namespace string) []reconcile.Request {
 	list := &choristerv1alpha1.ChoNetworkList{}
-	if err := r.List(ctx, list, client.InNamespace(gateway.GetNamespace())); err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to list ChoNetworks for a Gateway")
+	if err := r.List(ctx, list, client.InNamespace(namespace)); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list ChoNetworks", "namespace", namespace)
 		return nil
 	}
 	requests := make([]reconcile.Request, 0, len(list.Items))

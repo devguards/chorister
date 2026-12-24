@@ -299,7 +299,10 @@ means:
   between. If the write fails, the change waits and `Ready` is False. Three
   things don't wait: people's access is taken away, network paths nobody
   declares any more are closed, and Loki itself is deployed and repaired, also with a changed spec, as
-  that may be the repair (the rest of the monitoring stack waits). A promotion
+  that may be the repair (the rest of the monitoring stack waits). An
+  application or sandbox that is being deleted declares none: only the traffic inside
+  each of its namespaces goes on, and changes by others are undone, until the log has the
+  deletion and the namespaces go. A promotion
   request that is deleted before the controller has seen it leaves none either.
   A ChoDatabase, ChoCompute, ChoQueue, ChoCache or ChoStorage that somebody makes, edits
   or deletes leaves no event; what a promotion copies is in the event of the promotion.
