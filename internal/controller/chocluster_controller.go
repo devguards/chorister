@@ -789,8 +789,14 @@ func (r *ChoClusterReconciler) ensureClusterNamespace(ctx context.Context, name 
 // reason).
 func (r *ChoClusterReconciler) reconcileClusterConnectivity(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) {
 	if len(cluster.Spec.Clusters) == 0 {
-		// Single-cluster mode: clear connectivity map.
+		// Single-cluster mode: clear connectivity map, and drop the clients there were.
 		cluster.Status.ClusterConnectivity = nil
+		meta.RemoveStatusCondition(&cluster.Status.Conditions, "ClustersReady")
+		if r.ClusterClients != nil {
+			if err := r.ClusterClients.Refresh(ctx); err != nil {
+				logf.FromContext(ctx).Error(err, "Could not drop the clients of clusters that aren't registered any more")
+			}
+		}
 		return
 	}
 
@@ -807,21 +813,6 @@ func (r *ChoClusterReconciler) reconcileClusterConnectivity(ctx context.Context,
 	err := r.ClusterClients.Refresh(ctx)
 
 	connectivity := make(map[string]string, len(cluster.Spec.Clusters))
-	if err != nil {
-		// Refresh failed — mark all as Unreachable with the error.
-		for _, entry := range cluster.Spec.Clusters {
-			connectivity[entry.Name] = fmt.Sprintf("Unreachable: %v", err)
-		}
-		cluster.Status.ClusterConnectivity = connectivity
-		setCondition(&cluster.Status.Conditions, metav1.Condition{
-			Type:    "ClustersReady",
-			Status:  metav1.ConditionFalse,
-			Reason:  "RefreshFailed",
-			Message: fmt.Sprintf("Could not refresh cluster clients: %v", err),
-		})
-		return
-	}
-
 	for _, entry := range cluster.Spec.Clusters {
 		if _, cErr := r.ClusterClients.ClientFor(ctx, entry.Name); cErr != nil {
 			connectivity[entry.Name] = fmt.Sprintf("Unreachable: %v", cErr)
@@ -830,6 +821,15 @@ func (r *ChoClusterReconciler) reconcileClusterConnectivity(ctx context.Context,
 		}
 	}
 	cluster.Status.ClusterConnectivity = connectivity
+	if err != nil {
+		setCondition(&cluster.Status.Conditions, metav1.Condition{
+			Type:    "ClustersReady",
+			Status:  metav1.ConditionFalse,
+			Reason:  "RefreshFailed",
+			Message: fmt.Sprintf("Could not refresh cluster clients: %v", err),
+		})
+		return
+	}
 	setCondition(&cluster.Status.Conditions, metav1.Condition{
 		Type:    "ClustersReady",
 		Status:  metav1.ConditionUnknown,

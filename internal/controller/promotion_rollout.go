@@ -47,9 +47,8 @@ func isCopied(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 
 // waitForRollout ends a promotion whose resources are in production: as completed
 // once they run, as failed when they still don't after the limit.
-func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (ctrl.Result, error) {
+func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, production client.Client) (ctrl.Result, error) {
 	namespace := fmt.Sprintf("%s-%s", pr.Spec.Application, pr.Spec.Domain)
-	production, _ := r.resolveProductionClient(ctx)
 	waiting, unchecked, err := rolloutState(ctx, production, namespace, pr.Status.Content.Resources)
 	if err != nil {
 		return ctrl.Result{}, err

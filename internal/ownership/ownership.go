@@ -53,7 +53,10 @@ const (
 )
 
 // RefusedError says that a namespace belongs to somebody else.
-type RefusedError struct{ Namespace, Reason string }
+type RefusedError struct {
+	Namespace, Reason string
+	Missing           bool // It doesn't exist.
+}
 
 func (e *RefusedError) Error() string {
 	return fmt.Sprintf("namespace %s can't be used: %s", e.Namespace, e.Reason)
@@ -232,7 +235,7 @@ func RequireOwner(ctx context.Context, reader client.Reader, namespace, owner st
 		return err
 	}
 	if ns.Name == "" {
-		return &RefusedError{Namespace: namespace, Reason: "it doesn't exist yet"}
+		return &RefusedError{Namespace: namespace, Reason: "it doesn't exist yet", Missing: true}
 	}
 	if current := ns.Annotations[Annotation]; current != owner {
 		return &RefusedError{Namespace: namespace, Reason: fmt.Sprintf("it belongs to %q, not to %s", current, owner)}

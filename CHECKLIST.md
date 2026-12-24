@@ -40,8 +40,16 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **A policy that chorister fails to put back at the first try can stay open until the audit log is back** (found by
       reading, not tried). `repair` in `drift.go` then empties its entry, and only `keeper.write` writes it again, which comes
       after the log for an application. `closePaths` could do it, as it does with the policy of an isolated domain.
-- [ ] **The admission rules can't protect a second cluster.** chorister gets there with a token that belongs to no pod, so
-      the rules would refuse chorister too.
+
+- [ ] **A promotion can't get into a second cluster that has the admission rules** (found by reading). The chorister over
+      there makes the namespaces of the domains, and `chorister setup` installs it together with the rules. The rule
+      `promotions` lets only a pod of chorister in that cluster change production, and the chorister at home comes with a
+      token that belongs to no pod: its copy is refused, and the promotion fails. Without the rules the copy lands, but
+      nothing protects production there, and the chorister over there says that no promotion made it (`OnlyPromoted`),
+      because the record of what was promoted is in the application at home.
+
+- [ ] **Giving up a sandbox whose cluster is gone for good is clumsy.** An administrator has to take chorister's webhooks
+      away for a moment to remove the finalizer. A command that does only this, on record, would be better.
 
 ## 4. Evidence that is easy to hand over
 
@@ -65,8 +73,6 @@ Nothing left here.
       Grafana always, lose everything at a restart.
 - [ ] **A domain can't offer its database to another one.** The pods of a database don't carry the name that the
       policies look for, so a supplied database stays closed. The app's status says so; make it work.
-- [ ] **A promotion to a remote production cluster checks the wrong cluster.** Whether the target namespace belongs to
-      the application is looked up in the home cluster only, so the copy can land in somebody else's namespace.
 - [ ] **Internet ingress can't check a login.** Paths that ask for a JWT, a claim or a signature stay unpublished, so a
       ChoNetwork with ingress is never Ready. Cilium's Gateway API can't check them. Its Envoy has the filter
       (`jwt_authn`), but that takes a listener of our own (CiliumEnvoyConfig), or another gateway.
@@ -79,7 +85,6 @@ Nothing left here.
 - [ ] **Databases refer to objects that nobody creates**: the backup storage `default-backup-storage` and the pooling
       configuration `sgpoolingconfig1`. So no backup is made, not even the final one before a deletion.
 - [ ] **People removed from an OIDC group keep access.** The group check is never configured.
-- [ ] **Multi-cluster falls back to the local cluster silently** when the remote one isn't registered.
 
 ## Needs a decision
 

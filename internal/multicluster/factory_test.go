@@ -106,19 +106,6 @@ func TestFactory_ClientForEmptyNameReturnsLocal(t *testing.T) {
 	}
 }
 
-func TestFactory_ClientForLocalStringReturnsLocal(t *testing.T) {
-	local := fakeLocal(t)
-	f := NewFactory(FactoryConfig{Local: local})
-
-	got, err := f.ClientFor(context.Background(), "local")
-	if err != nil {
-		t.Fatalf("ClientFor local: %v", err)
-	}
-	if got != local {
-		t.Fatal("ClientFor('local') did not return the local client")
-	}
-}
-
 func TestFactory_ClientForUnknownClusterErrors(t *testing.T) {
 	f := NewFactory(FactoryConfig{Local: fakeLocal(t)})
 
@@ -131,30 +118,71 @@ func TestFactory_ClientForUnknownClusterErrors(t *testing.T) {
 	}
 }
 
-func TestFactory_ClientForRoleFallsBackToLocal(t *testing.T) {
-	local := fakeLocal(t)
-	f := NewFactory(FactoryConfig{Local: local})
-
-	// No clusters registered → should fall back to local
-	got, err := f.ClientForRole(context.Background(), ClusterRoleSandbox)
-	if err != nil {
-		t.Fatalf("ClientForRole: %v", err)
-	}
-	if got != local {
-		t.Fatal("expected fallback to local when no clusters registered")
+func TestFactory_ClientForRoleWithoutClusters(t *testing.T) {
+	local := fakeLocal(t, choClusterWithClusters("default", choristerv1alpha1.ClusterRegistryEntry{Name: "pool", Role: "sandbox", SecretRef: "pool"}))
+	got, name, err := NewFactory(FactoryConfig{Local: local}).ClientForRole(t.Context(), ClusterRoleProduction)
+	if err != nil || got != local || name != "" {
+		t.Errorf("no cluster is registered for production, so it is the home cluster: got %v, %q, %v", got, name, err)
 	}
 }
 
-func TestFactory_ClientForRoleProductionFallsBackToLocal(t *testing.T) {
-	local := fakeLocal(t)
-	f := NewFactory(FactoryConfig{Local: local})
-
-	got, err := f.ClientForRole(context.Background(), ClusterRoleProduction)
-	if err != nil {
-		t.Fatalf("ClientForRole: %v", err)
+// Work for another cluster must not land in the home cluster, whatever is wrong.
+func TestFactory_NeverFallsBackToLocal(t *testing.T) {
+	prod := choristerv1alpha1.ClusterRegistryEntry{Name: "prod", Role: "production", SecretRef: "prod"}
+	other := choristerv1alpha1.ClusterRegistryEntry{Name: "other", Role: "production", SecretRef: "other"}
+	cluster := choClusterWithClusters("default", prod, other)
+	local := fakeLocal(t, cluster, kubeconfigSecret("cho-system", "other"))
+	f := NewFactory(FactoryConfig{Local: local, Scheme: testScheme(t), ClientBuilder: fakeBuilder(fakeLocal(t))})
+	refused := func(when, want string) {
+		t.Helper()
+		byRole, _, err := f.ClientForRole(t.Context(), ClusterRoleProduction)
+		byName, err2 := f.ClientFor(t.Context(), "prod")
+		if byRole != nil || byName != nil || err == nil || err2 == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err2.Error(), want) {
+			t.Errorf("%s: got %v, %v and %v, %v", when, byRole, err, byName, err2)
+		}
 	}
-	if got != local {
-		t.Fatal("expected fallback to local when no production cluster registered")
+	refused("before the kubeconfig was read", "no connection to the production cluster prod")
+	if err := f.Refresh(t.Context()); err == nil {
+		t.Error("want an error without the Secret")
+	}
+	refused("without its Secret", `no connection to the production cluster prod: reading kubeconfig Secret "prod"`)
+	if _, err := f.ClientFor(t.Context(), "other"); err != nil {
+		t.Errorf("another cluster has its Secret: %v", err)
+	}
+
+	if err := local.Create(t.Context(), kubeconfigSecret("cho-system", "prod")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, name, err := f.ClientForRole(t.Context(), ClusterRoleProduction); err != nil || name != "prod" {
+		t.Errorf("got %q, %v", name, err)
+	}
+	if err := local.Delete(t.Context(), kubeconfigSecret("cho-system", "prod")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Refresh(t.Context()); err == nil {
+		t.Error("want an error once the Secret is gone")
+	}
+	refused("once its Secret is gone", "no connection to the production cluster prod")
+	if err := local.Create(t.Context(), kubeconfigSecret("cho-system", "prod")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	cluster.Spec.Clusters[0].SecretRef = "new"
+	if err := local.Update(t.Context(), cluster); err != nil {
+		t.Fatal(err)
+	}
+	refused("while only the old kubeconfig was read", "no connection to the production cluster prod")
+	cluster.Spec.Clusters = nil
+	if err := local.Update(t.Context(), cluster); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.ClientFor(t.Context(), "prod"); err == nil || !strings.Contains(err.Error(), `"prod" isn't registered`) {
+		t.Errorf("got %v", err)
 	}
 }
 
@@ -162,13 +190,6 @@ func TestFactory_DefaultNamespace(t *testing.T) {
 	f := NewFactory(FactoryConfig{Local: fakeLocal(t)}).(*factory)
 	if f.namespace != "cho-system" {
 		t.Fatalf("expected default namespace 'cho-system', got %q", f.namespace)
-	}
-}
-
-func TestFactory_DefaultChoClusterName(t *testing.T) {
-	f := NewFactory(FactoryConfig{Local: fakeLocal(t)}).(*factory)
-	if f.choClusterName != "cluster-config" {
-		t.Fatalf("expected default name 'cluster-config', got %q", f.choClusterName)
 	}
 }
 
@@ -185,7 +206,7 @@ func TestFactory_CustomNamespace(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestFactory_RefreshReadsChoCluster(t *testing.T) {
-	choCluster := choClusterWithClusters("cluster-config",
+	choCluster := choClusterWithClusters("default",
 		choristerv1alpha1.ClusterRegistryEntry{
 			Name:      "sandbox-pool",
 			Role:      "sandbox",
@@ -209,7 +230,7 @@ func TestFactory_RefreshReadsChoCluster(t *testing.T) {
 }
 
 func TestFactory_RefreshBuildsRemoteClients(t *testing.T) {
-	choCluster := choClusterWithClusters("cluster-config",
+	choCluster := choClusterWithClusters("default",
 		choristerv1alpha1.ClusterRegistryEntry{
 			Name:      "prod-cell-1",
 			Role:      "production",
@@ -241,7 +262,7 @@ func TestFactory_RefreshBuildsRemoteClients(t *testing.T) {
 }
 
 func TestFactory_ClientForRoleAfterRefresh(t *testing.T) {
-	choCluster := choClusterWithClusters("cluster-config",
+	choCluster := choClusterWithClusters("default",
 		choristerv1alpha1.ClusterRegistryEntry{
 			Name:      "sandbox-pool",
 			Role:      "sandbox",
@@ -279,7 +300,7 @@ func TestFactory_ClientForRoleAfterRefresh(t *testing.T) {
 		t.Fatalf("Refresh: %v", err)
 	}
 
-	got, err := f.ClientForRole(context.Background(), ClusterRoleSandbox)
+	got, _, err := f.ClientForRole(context.Background(), ClusterRoleSandbox)
 	if err != nil {
 		t.Fatalf("ClientForRole(sandbox): %v", err)
 	}
@@ -287,7 +308,7 @@ func TestFactory_ClientForRoleAfterRefresh(t *testing.T) {
 		t.Fatal("expected sandbox client from ClientForRole(sandbox)")
 	}
 
-	got, err = f.ClientForRole(context.Background(), ClusterRoleProduction)
+	got, _, err = f.ClientForRole(context.Background(), ClusterRoleProduction)
 	if err != nil {
 		t.Fatalf("ClientForRole(production): %v", err)
 	}
@@ -297,7 +318,7 @@ func TestFactory_ClientForRoleAfterRefresh(t *testing.T) {
 }
 
 func TestFactory_RefreshMultipleClusters(t *testing.T) {
-	choCluster := choClusterWithClusters("cluster-config",
+	choCluster := choClusterWithClusters("default",
 		choristerv1alpha1.ClusterRegistryEntry{Name: "a", Role: "sandbox", SecretRef: "a-kc"},
 		choristerv1alpha1.ClusterRegistryEntry{Name: "b", Role: "production", SecretRef: "b-kc"},
 		choristerv1alpha1.ClusterRegistryEntry{Name: "c", Role: "production", SecretRef: "c-kc"},
@@ -331,26 +352,8 @@ func TestFactory_RefreshMultipleClusters(t *testing.T) {
 // These tests WILL FAIL until Refresh() is implemented.
 // ---------------------------------------------------------------------------
 
-func TestFactory_RefreshMissingChoClusterErrors(t *testing.T) {
-	// No ChoCluster object in the fake client.
-	local := fakeLocal(t)
-
-	f := NewFactory(FactoryConfig{
-		Local:  local,
-		Scheme: testScheme(t),
-	})
-
-	err := f.Refresh(context.Background())
-	if err == nil {
-		t.Fatal("expected error when ChoCluster is missing")
-	}
-	if !strings.Contains(err.Error(), "cluster-config") {
-		t.Fatalf("error should mention ChoCluster name, got: %v", err)
-	}
-}
-
 func TestFactory_RefreshMissingSecretErrors(t *testing.T) {
-	choCluster := choClusterWithClusters("cluster-config",
+	choCluster := choClusterWithClusters("default",
 		choristerv1alpha1.ClusterRegistryEntry{
 			Name:      "sandbox-pool",
 			Role:      "sandbox",
@@ -375,7 +378,7 @@ func TestFactory_RefreshMissingSecretErrors(t *testing.T) {
 }
 
 func TestFactory_RefreshMissingKubeconfigKeyErrors(t *testing.T) {
-	choCluster := choClusterWithClusters("cluster-config",
+	choCluster := choClusterWithClusters("default",
 		choristerv1alpha1.ClusterRegistryEntry{
 			Name:      "sandbox-pool",
 			Role:      "sandbox",
@@ -405,7 +408,7 @@ func TestFactory_RefreshMissingKubeconfigKeyErrors(t *testing.T) {
 }
 
 func TestFactory_RefreshClientBuilderFailure(t *testing.T) {
-	choCluster := choClusterWithClusters("cluster-config",
+	choCluster := choClusterWithClusters("default",
 		choristerv1alpha1.ClusterRegistryEntry{
 			Name:      "bad-cluster",
 			Role:      "sandbox",
@@ -440,7 +443,7 @@ func TestFactory_RefreshClientBuilderFailure(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestFactory_RefreshReplacesStaleClients(t *testing.T) {
-	choCluster := choClusterWithClusters("cluster-config",
+	choCluster := choClusterWithClusters("default",
 		choristerv1alpha1.ClusterRegistryEntry{
 			Name:      "sandbox-pool",
 			Role:      "sandbox",
@@ -488,7 +491,7 @@ func TestFactory_RefreshReplacesStaleClients(t *testing.T) {
 
 func TestFactory_RefreshRemovesDeregisteredClusters(t *testing.T) {
 	// Start with one cluster registered.
-	choCluster := choClusterWithClusters("cluster-config",
+	choCluster := choClusterWithClusters("default",
 		choristerv1alpha1.ClusterRegistryEntry{
 			Name:      "temp-cluster",
 			Role:      "sandbox",
@@ -515,7 +518,7 @@ func TestFactory_RefreshRemovesDeregisteredClusters(t *testing.T) {
 	// Remove the cluster from ChoCluster by updating it.
 	// Re-fetch the object first to get the current resource version.
 	current := &choristerv1alpha1.ChoCluster{}
-	if err := local.Get(context.Background(), types.NamespacedName{Name: "cluster-config"}, current); err != nil {
+	if err := local.Get(context.Background(), types.NamespacedName{Name: "default"}, current); err != nil {
 		t.Fatalf("get ChoCluster: %v", err)
 	}
 	current.Spec.Clusters = nil
@@ -540,7 +543,7 @@ func TestFactory_RefreshRemovesDeregisteredClusters(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestFactory_ConcurrentRefreshAndClientFor(t *testing.T) {
-	choCluster := choClusterWithClusters("cluster-config",
+	choCluster := choClusterWithClusters("default",
 		choristerv1alpha1.ClusterRegistryEntry{
 			Name:      "sandbox-pool",
 			Role:      "sandbox",
@@ -570,7 +573,7 @@ func TestFactory_ConcurrentRefreshAndClientFor(t *testing.T) {
 	for range 20 {
 		wg.Go(func() {
 			_, _ = f.ClientFor(ctx, "sandbox-pool")
-			_, _ = f.ClientForRole(ctx, ClusterRoleSandbox)
+			_, _, _ = f.ClientForRole(ctx, ClusterRoleSandbox)
 			_ = f.Local()
 		})
 	}

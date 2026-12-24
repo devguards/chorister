@@ -101,7 +101,12 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, err
 		}
 	}
-	content, refusal := r.promotionContent(ctx, pr)
+	production, cluster, unconnected := r.resolveProductionClient(ctx, pr)
+	var content promotionContent
+	var refusal error
+	if unconnected == nil {
+		content, refusal = r.promotionContent(ctx, pr, production, cluster)
+	}
 	if unresolved := (*unresolvedError)(nil); goerrors.As(refusal, &unresolved) {
 		log.Info("Promotion request waits for the digests of its images", "name", pr.Name, "reason", unresolved.message)
 		return ctrl.Result{RequeueAfter: imageRetryInterval}, r.Status().Update(ctx, pr)
@@ -121,13 +126,29 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{}, nil
 	}
 
+	if unconnected != nil {
+		setCondition(&pr.Status.Conditions, clusterNotConnected(conditionClusterConnected, pr, unconnected))
+		return ctrl.Result{RequeueAfter: clusterRetryInterval}, r.Status().Update(ctx, pr)
+	}
+	if meta.RemoveStatusCondition(&pr.Status.Conditions, conditionClusterConnected) {
+		if err := r.Status().Update(ctx, pr); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	// From here on, the sandbox doesn't matter anymore.
 	if isCopied(pr) {
-		return r.waitForRollout(ctx, pr)
+		return r.waitForRollout(ctx, pr, production)
 	}
 
 	if refusal != nil {
 		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reasonNamespaceRefused, refusal.Error())
+	}
+
+	// They are for the cluster where production was then, too.
+	if cluster != pr.Status.TargetCluster {
+		return ctrl.Result{}, r.askAgain(ctx, pr, "ClusterChanged",
+			fmt.Sprintf("After the request, %s became the cluster of production. The request was for %s", clusterText(cluster), clusterText(pr.Status.TargetCluster)))
 	}
 
 	// Approvals are for what the sandbox held at the time of the request.
@@ -139,11 +160,11 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	// Before anybody approves in vain, and again right before copying starts.
 	if pr.Status.Phase != choristerv1alpha1.PromotionExecuting {
-		production, err := r.productionContent(ctx, pr)
+		there, err := r.productionContent(ctx, pr, production)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if uses := content.usesArchived(production, pr.Status.Content); len(uses) > 0 {
+		if uses := content.usesArchived(there, pr.Status.Content); len(uses) > 0 {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchivedDependency",
 				fmt.Sprintf("Promotion blocked: %s. Put what they use into the sandbox, or take out what refers to it, and ask again", strings.Join(uses, "; ")))
 		}
@@ -202,9 +223,18 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, err
 		}
 		// Another application of the same name may have this namespace.
-		err := ownership.RequireOwner(ctx, r.Client, app.Name+"-"+pr.Spec.Domain, ownership.ApplicationOwner(app))
+		err := ownership.RequireOwner(ctx, production, app.Name+"-"+pr.Spec.Domain, ownership.ApplicationOwner(app))
 		if ownership.IsRefused(err) {
-			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reasonNamespaceRefused, err.Error())
+			message := err.Error()
+			if cluster != "" {
+				message = fmt.Sprintf("In the cluster %s: %s", cluster, message)
+				// From here, nobody would write its network policies, so it would be open.
+				if refused := (*ownership.RefusedError)(nil); goerrors.As(err, &refused) && refused.Missing {
+					message += fmt.Sprintf(". The chorister over there makes it: create the ChoApplication %s/%s in the cluster %s first",
+						app.Namespace, app.Name, cluster)
+				}
+			}
+			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reasonNamespaceRefused, message)
 		}
 		if err != nil {
 			return ctrl.Result{}, err
@@ -232,9 +262,6 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		sandboxNs := SandboxNamespace(pr.Spec.Application, pr.Spec.Domain, pr.Spec.Sandbox)
 		prodNs := fmt.Sprintf("%s-%s", pr.Spec.Application, pr.Spec.Domain)
 
-		// Resolve the production cluster client.
-		prodClient, targetClusterName := r.resolveProductionClient(ctx)
-
 		// Somebody can isolate the domain while this goes on.
 		goOn := r.unlessIsolated(ctx, pr)
 		end := func(err error, reason, what string) error {
@@ -247,16 +274,16 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reason, fmt.Sprintf("Failed to %s: %v", what, err))
 		}
 
-		if err := content.copyTo(ctx, prodClient, prodNs, pr, goOn); err != nil {
+		if err := content.copyTo(ctx, production, prodNs, pr, goOn); err != nil {
 			return ctrl.Result{}, end(err, "ExecutionFailed", "copy resources")
 		}
 
-		if err := content.removeLeftovers(ctx, prodClient, prodNs, pr, goOn); err != nil {
+		if err := content.removeLeftovers(ctx, production, prodNs, pr, goOn); err != nil {
 			return ctrl.Result{}, end(err, "ExecutionFailed", "remove what the sandbox doesn't have")
 		}
 
 		// Archive stateful resources that exist in production but not in sandbox
-		if err := content.archiveOrphans(ctx, prodClient, prodNs, pr, archiveRetention(app), goOn); err != nil {
+		if err := content.archiveOrphans(ctx, production, prodNs, pr, archiveRetention(app), goOn); err != nil {
 			return ctrl.Result{}, end(err, "ArchiveFailed", "archive orphaned resources")
 		}
 
@@ -266,7 +293,6 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 
 		pr.Status.CompiledWithRevision = pr.Spec.CompiledWithRevision
-		pr.Status.TargetCluster = targetClusterName
 		setCondition(&pr.Status.Conditions, metav1.Condition{
 			Type:               choristerv1alpha1.PromotionCopied,
 			Status:             metav1.ConditionTrue,
@@ -277,8 +303,8 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		if err := r.Status().Update(ctx, pr); err != nil {
 			return ctrl.Result{}, err
 		}
-		log.Info("Copied promoted resources", "name", pr.Name, "sandbox", sandboxNs, "production", prodNs, "targetCluster", targetClusterName)
-		return r.waitForRollout(ctx, pr)
+		log.Info("Copied promoted resources", "name", pr.Name, "sandbox", sandboxNs, "production", prodNs, "targetCluster", cluster)
+		return r.waitForRollout(ctx, pr, production)
 	}
 
 	return ctrl.Result{}, nil
@@ -366,7 +392,7 @@ func (r *ChoPromotionRequestReconciler) askAgain(ctx context.Context, pr *choris
 // summary in the status, which the approvals then stand for. It returns a
 // RefusedError for somebody else's sandbox, before anything of it can be seen, and
 // an unresolvedError if the request has to wait for the digest of an image.
-func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (promotionContent, error) {
+func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, target client.Client, cluster string) (promotionContent, error) {
 	if isTerminalPromotion(pr) || isCopied(pr) {
 		return nil, nil
 	}
@@ -389,7 +415,7 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	if err != nil {
 		return nil, err
 	}
-	production, err := r.productionContent(ctx, pr)
+	production, err := r.productionContent(ctx, pr, target)
 	if err != nil {
 		return nil, err
 	}
@@ -406,22 +432,21 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	for _, orphan := range content.orphans(production) {
 		summary.Archives = append(summary.Archives, choristerv1alpha1.ArchivedResource{Kind: orphan.kind, Name: orphan.object.GetName(), DeletableAfter: &until})
 	}
-	pr.Status.Content = summary
+	pr.Status.Content, pr.Status.TargetCluster = summary, cluster
 	return content, r.Status().Update(ctx, pr)
 }
 
 // productionContent reads what production has now. It returns nothing for the namespace
 // of another application: the promotion fails for that later on.
-func (r *ChoPromotionRequestReconciler) productionContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (promotionContent, error) {
+func (r *ChoPromotionRequestReconciler) productionContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, target client.Client) (promotionContent, error) {
 	namespace := pr.Spec.Application + "-" + pr.Spec.Domain
 	owner := ownership.ApplicationOwner(&choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: pr.Namespace, Name: pr.Spec.Application}})
-	if err := ownership.RequireOwner(ctx, r.Client, namespace, owner); ownership.IsRefused(err) {
+	if err := ownership.RequireOwner(ctx, target, namespace, owner); ownership.IsRefused(err) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
-	production, _ := r.resolveProductionClient(ctx)
-	return readPromotionContent(ctx, production, namespace)
+	return readPromotionContent(ctx, target, namespace)
 }
 
 // moveTo saves the next phase of a promotion request and records it. Until the
@@ -468,6 +493,7 @@ func (r *ChoPromotionRequestReconciler) moveTo(ctx context.Context, pr *choriste
 // something waits. It returns whether one did.
 func endWaiting(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 	changed := meta.RemoveStatusCondition(&pr.Status.Conditions, conditionChangesRecorded)
+	changed = meta.RemoveStatusCondition(&pr.Status.Conditions, conditionClusterConnected) || changed
 	for _, c := range slices.Clone(pr.Status.Conditions) {
 		before := c
 		switch c.Type {
@@ -710,38 +736,23 @@ func archiveRetention(app *choristerv1alpha1.ChoApplication) time.Duration {
 	return max(duration, atLeast)
 }
 
-// resolveProductionClient returns the client for production workloads and the cluster name.
-// If a production-role cluster is registered, it returns that remote client.
-// Otherwise it falls back to the local (home) client with an empty cluster name.
-func (r *ChoPromotionRequestReconciler) resolveProductionClient(ctx context.Context) (client.Client, string) {
-	if r.ClusterClients == nil {
-		return r.Client, ""
-	}
-	c, err := r.ClusterClients.ClientForRole(ctx, multicluster.ClusterRoleProduction)
-	if err != nil {
-		return r.Client, ""
-	}
-	// If the returned client is the same as local, we're in single-cluster mode.
-	if c == r.ClusterClients.Local() {
-		return r.Client, ""
-	}
-	// Find the cluster name for the production role.
-	name := r.resolveClusterNameForRole(ctx, multicluster.ClusterRoleProduction)
-	return c, name
-}
-
-// resolveClusterNameForRole looks up the ChoCluster to find the first cluster name with the given role.
-func (r *ChoPromotionRequestReconciler) resolveClusterNameForRole(ctx context.Context, role multicluster.ClusterRole) string {
-	clusterList := &choristerv1alpha1.ChoClusterList{}
-	if err := r.List(ctx, clusterList); err != nil || len(clusterList.Items) == 0 {
-		return ""
-	}
-	for _, entry := range clusterList.Items[0].Spec.Clusters {
-		if entry.Role == string(role) {
-			return entry.Name
+// resolveProductionClient returns the client for production and the name of its cluster, which
+// is empty for the home cluster. It returns an error if chorister can't get to that cluster,
+// or if the cluster that a request was made for isn't there for production any more.
+func (r *ChoPromotionRequestReconciler) resolveProductionClient(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (c client.Client, cluster string, err error) {
+	switch {
+	case r.ClusterClients == nil || isTerminalPromotion(pr):
+		return r.Client, "", nil
+	case isCopied(pr): // What it copied is there, wherever production is now.
+		cluster = pr.Status.TargetCluster
+		c, err = r.ClusterClients.ClientFor(ctx, cluster)
+	default:
+		c, cluster, err = r.ClusterClients.ClientForRole(ctx, multicluster.ClusterRoleProduction)
+		if err == nil && cluster == "" && pr.Status.TargetCluster != "" {
+			err = fmt.Errorf("the request is for %s, which isn't registered for production any more", clusterText(pr.Status.TargetCluster))
 		}
 	}
-	return ""
+	return answering(ctx, r.Client, c, cluster, pr.Spec.Application+"-"+pr.Spec.Domain, err)
 }
 
 // SetupWithManager sets up the controller with the Manager.

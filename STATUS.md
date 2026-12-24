@@ -534,9 +534,17 @@ ChoPromotionRequest only.
    `pod-security-restricted` against the Pod Security level of the namespaces instead.
 4. **Rollback does not exist.** `promote --rollback` was removed from the
    CLI. Re-add only together with a real controller implementation.
-5. **Multi-cluster degrades silently.** `ClientForRole` falls back to the
-   local client when no remote is registered; remote sandboxes get only
-   namespace + NetworkPolicy. Treat multi-cluster as experimental. The admission
+5. **Multi-cluster is experimental.** Work for a registered cluster never lands in the home
+   cluster: without a connection, a promotion waits (`ClusterConnected` False) and a sandbox isn't
+   `Ready`, also when it is being deleted. An approval counts for the cluster that production was in
+   when chorister first saw the request (`status.targetCluster`), and a sandbox stays where it was
+   made. If no cluster is registered for a role, that is the home cluster. The rest is by hand or
+   missing: a sandbox whose cluster is gone for good can only be deleted by taking off its finalizer
+   while chorister's webhooks are away for a moment (its `Ready` says so). chorister doesn't make the namespace of a domain in another cluster, where
+   nobody would write its network policies: the chorister over there does, for the same
+   ChoApplication (same namespace and name). Until then, promotions fail with `NamespaceRefused`.
+   A promotion reads its sandbox in the home cluster only, so one from a sandbox elsewhere fails.
+   Remote sandboxes get only namespace + NetworkPolicy. Tried with two API servers without nodes. The admission
    policies would refuse chorister itself in a registered cluster, because the token
    in a kubeconfig belongs to no pod there: don't install them in that cluster.
    Nothing checks that a registered cluster runs Kubernetes 1.33 or later either.

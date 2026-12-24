@@ -626,13 +626,19 @@ func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb 
 		append(others, newAuditEvent(sb, action, actor, result, details))...)
 }
 
+// neverMade tells that a sandbox was over budget or refused from the start, or is new: there
+// never was a namespace.
+func neverMade(sb *choristerv1alpha1.ChoSandbox) bool {
+	return sb.Status.Namespace == "" && (sb.Status.Audited == nil || slices.Contains(sb.Status.Audited.Facts, sandboxRefusedFact))
+}
+
 // auditSandboxEnd records that a sandbox goes, before its namespace does.
 func auditSandboxEnd(ctx context.Context, c client.Client, logger audit.Logger, sb *choristerv1alpha1.ChoSandbox) error {
 	if err := auditLastEdits(ctx, c, logger, sb); err != nil {
 		return err
 	}
-	if sb.Status.Namespace == "" && (sb.Status.Audited == nil || slices.Contains(sb.Status.Audited.Facts, sandboxRefusedFact)) {
-		return nil // over budget or refused from the start: there never was a namespace
+	if neverMade(sb) {
+		return nil
 	}
 	details := map[string]string{"name": sb.Spec.Name, "owner": sb.Spec.Owner}
 	action := "SandboxDestroyed"

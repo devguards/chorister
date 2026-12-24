@@ -241,8 +241,9 @@ type ChoPromotionRequestStatus struct {
 	// +optional
 	CompiledWithRevision string `json:"compiledWithRevision,omitempty"`
 
-	// targetCluster is the name of the registered cluster where promoted resources were applied.
-	// Empty means the promotion targeted the home cluster (single-cluster mode).
+	// targetCluster is the name of the registered cluster that production was in when the
+	// controller first saw the request. The approvals are for that cluster only. Empty means
+	// the home cluster.
 	// +optional
 	TargetCluster string `json:"targetCluster,omitempty"`
 }

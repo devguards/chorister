@@ -108,7 +108,10 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Handle deletion via finalizer
 	if !sandbox.DeletionTimestamp.IsZero() {
 		if controllerutil.ContainsFinalizer(sandbox, sandboxFinalizerName) {
-			targetClient, _ := r.resolveTargetClient(ctx)
+			targetClient, _, err := r.resolveTargetClient(ctx, sandbox)
+			if err != nil { // Its namespace would stay there, and nobody would know.
+				return r.notConnected(ctx, sandbox, err)
+			}
 			// Until the log has the deletion, the namespace stays, and what others open in it is undone.
 			var closeErr error
 			if sandbox.Status.Namespace == nsName {
@@ -153,7 +156,10 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	// Determine the target cluster client for workload resources.
-	targetClient, targetClusterName := r.resolveTargetClient(ctx)
+	targetClient, targetClusterName, err := r.resolveTargetClient(ctx, sandbox)
+	if err != nil {
+		return r.notConnected(ctx, sandbox, err)
+	}
 
 	// Refused before it is recorded as created, because it won't be.
 	refused, err := r.checkNamespace(ctx, sandbox, targetClient)
@@ -210,6 +216,9 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	meta.RemoveStatusCondition(&sandbox.Status.Conditions, conditionBudgetExceeded)
 
+	// Saved with the record of the creation, so that the namespace can be found again if
+	// making it fails half way and the registered clusters change.
+	sandbox.Status.Cluster = targetClusterName
 	if err := auditSandbox(ctx, r.Client, r.AuditLogger, sandbox, nil); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -232,7 +241,6 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	// Update status
 	sandbox.Status.Namespace = nsName
-	sandbox.Status.Cluster = targetClusterName
 	sandbox.Status.Phase = "Active"
 	ready, err := r.readyCondition(ctx, sandbox, nsName, targetClient)
 	if err != nil {
@@ -322,7 +330,7 @@ func (r *ChoSandboxReconciler) endIdle(ctx context.Context, sandbox *choristerv1
 // seesActivitySince returns since when nobody can have used the sandbox without chorister
 // noting it in lastApplyTime, or why it can't know that.
 func (r *ChoSandboxReconciler) seesActivitySince(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox) (since time.Time, unknown string, err error) {
-	if target, _ := r.resolveTargetClient(ctx); target != r.Client || sandbox.Status.Cluster != "" {
+	if sandbox.Status.Cluster != "" {
 		return since, "it is on another cluster, which doesn't tell chorister who changes something", nil
 	}
 	clusters := &choristerv1alpha1.ChoClusterList{}
@@ -360,38 +368,33 @@ func (r *ChoSandboxReconciler) reportRefusal(ctx context.Context, sandbox *chori
 	}
 }
 
-// resolveTargetClient returns the client for sandbox workloads and the cluster name.
-// If a sandbox-role cluster is registered, it returns that remote client.
-// Otherwise it falls back to the local (home) client with an empty cluster name.
-func (r *ChoSandboxReconciler) resolveTargetClient(ctx context.Context) (client.Client, string) {
+// resolveTargetClient returns the client for the cluster of a sandbox and its name, which is
+// empty for the home cluster. A sandbox stays where it was made, also if a cluster for
+// sandboxes is registered later or not any more.
+func (r *ChoSandboxReconciler) resolveTargetClient(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox) (c client.Client, cluster string, err error) {
 	if r.ClusterClients == nil {
-		return r.Client, ""
+		return r.Client, "", nil
 	}
-	c, err := r.ClusterClients.ClientForRole(ctx, multicluster.ClusterRoleSandbox)
-	if err != nil {
-		return r.Client, ""
+	if neverMade(sandbox) && sandbox.DeletionTimestamp.IsZero() {
+		c, cluster, err = r.ClusterClients.ClientForRole(ctx, multicluster.ClusterRoleSandbox)
+	} else {
+		cluster = sandbox.Status.Cluster
+		c, err = r.ClusterClients.ClientFor(ctx, cluster)
 	}
-	// If the returned client is the same as local, we're in single-cluster mode.
-	if c == r.ClusterClients.Local() {
-		return r.Client, ""
-	}
-	// Find the cluster name for the sandbox role.
-	name := r.resolveClusterNameForRole(ctx, multicluster.ClusterRoleSandbox)
-	return c, name
+	return answering(ctx, r.Client, c, cluster, SandboxNamespace(sandbox.Spec.Application, sandbox.Spec.Domain, sandbox.Spec.Name), err)
 }
 
-// resolveClusterNameForRole looks up the ChoCluster to find the first cluster name with the given role.
-func (r *ChoSandboxReconciler) resolveClusterNameForRole(ctx context.Context, role multicluster.ClusterRole) string {
-	clusterList := &choristerv1alpha1.ChoClusterList{}
-	if err := r.List(ctx, clusterList); err != nil || len(clusterList.Items) == 0 {
-		return ""
+// notConnected says in the status that chorister can't get to the cluster of the sandbox.
+func (r *ChoSandboxReconciler) notConnected(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, err error) (ctrl.Result, error) {
+	cond := clusterNotConnected("Ready", sandbox, err)
+	if !sandbox.DeletionTimestamp.IsZero() {
+		cond.Message += fmt.Sprintf(". The namespace %s may still run in %s. The deletion goes on once chorister gets there: "+
+			"if it isn't registered any more, register it again under spec.clusters of the ChoCluster. If it is gone for good, an administrator "+
+			"takes chorister's webhooks away for a moment, which goes on record, and removes the finalizer of the sandbox. chorister puts the webhooks back",
+			SandboxNamespace(sandbox.Spec.Application, sandbox.Spec.Domain, sandbox.Spec.Name), clusterText(sandbox.Status.Cluster))
 	}
-	for _, entry := range clusterList.Items[0].Spec.Clusters {
-		if entry.Role == string(role) {
-			return entry.Name
-		}
-	}
-	return ""
+	setCondition(&sandbox.Status.Conditions, cond)
+	return ctrl.Result{RequeueAfter: clusterRetryInterval}, r.Status().Update(ctx, sandbox)
 }
 
 // checkNamespace tells why the sandbox can't have its namespace, or returns nil.
@@ -532,7 +535,13 @@ func (r *ChoSandboxReconciler) domainCost(ctx context.Context, target client.Rea
 		if s.Spec.Application != sandbox.Spec.Application || s.Spec.Domain != sandbox.Spec.Domain {
 			continue
 		}
-		cost, err := monthlyCost(ctx, target, SandboxNamespace(s.Spec.Application, s.Spec.Domain, s.Spec.Name), rates)
+		reader := target
+		if s.Status.Cluster != sandbox.Status.Cluster { // Then target may not have it, which would look like no cost.
+			if reader, _, err = r.resolveTargetClient(ctx, &s); err != nil {
+				return 0, fmt.Errorf("sandbox %s: %w", s.Name, err)
+			}
+		}
+		cost, err := monthlyCost(ctx, reader, SandboxNamespace(s.Spec.Application, s.Spec.Domain, s.Spec.Name), rates)
 		if err != nil {
 			return 0, err
 		}

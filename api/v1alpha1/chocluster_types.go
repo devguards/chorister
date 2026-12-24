@@ -66,6 +66,8 @@ type ChoClusterSpec struct {
 	// clusters defines remote clusters for multi-cluster deployments.
 	// Each entry registers a cluster with a role and a kubeconfig Secret reference.
 	// When empty, the controller operates in single-cluster mode (all resources on the home cluster).
+	// +listType=map
+	// +listMapKey=name
 	// +optional
 	Clusters []ClusterRegistryEntry `json:"clusters,omitempty"`
 }
@@ -110,6 +112,7 @@ type DNSServer struct {
 // ClusterRegistryEntry defines a registered remote cluster for multi-cluster deployments.
 type ClusterRegistryEntry struct {
 	// name is the cluster identifier (e.g. "sandbox-pool", "prod-cell-1").
+	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
 
 	// role is the cluster's purpose.

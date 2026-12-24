@@ -101,7 +101,10 @@ func (r *ChoPromotionRequestReconciler) leaveHalfway(ctx context.Context, pr *ch
 	if content == nil {
 		return "Nothing was copied", nil
 	}
-	target, _ := r.resolveProductionClient(ctx)
+	target, err := r.copiedInto(ctx, pr)
+	if err != nil {
+		return fmt.Sprintf("What was copied can't be said: %v", err), nil
+	}
 	// Live, because a cache may not have the last copy yet.
 	production, err := readPromotionContent(ctx, liveReader{target}, pr.Spec.Application+"-"+pr.Spec.Domain)
 	if err != nil {
@@ -155,6 +158,18 @@ func (r *ChoPromotionRequestReconciler) leaveHalfway(ctx context.Context, pr *ch
 		}
 	}
 	return strings.Join(state, ". "), r.recordHalfway(ctx, pr, production, copied)
+}
+
+// copiedInto returns the client for the cluster that a promotion copies into. That stays the
+// same when production moves to another one meanwhile.
+func (r *ChoPromotionRequestReconciler) copiedInto(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (client.Client, error) {
+	if r.ClusterClients == nil {
+		return r.Client, nil
+	}
+	cluster := pr.Status.TargetCluster
+	c, err := r.ClusterClients.ClientFor(ctx, cluster)
+	c, _, err = answering(ctx, r.Client, c, cluster, pr.Spec.Application+"-"+pr.Spec.Domain, err)
+	return c, err
 }
 
 // recordHalfway adds what was copied to what earlier promotions left in production.
