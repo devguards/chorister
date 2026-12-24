@@ -434,9 +434,7 @@ func checkAuditLogAccess(ctx context.Context, c client.Client, cluster *choriste
 			f.unknown = append(f.unknown, fmt.Sprintf("policy %s/%s isn't chorister's and lets somebody in", namespace, policy.Name))
 		}
 	}
-	if closed && enforced {
-		f.passed = append(f.passed, namespace+" (policy "+compiler.LokiPolicy+")")
-	} else if !closed {
+	if !closed {
 		f.failed = append(f.failed, namespace+" (no policy limits who reaches Loki to these two)")
 	}
 	for _, kind := range []string{kindCiliumPolicy, kindCiliumClusterPolicy} {
@@ -455,6 +453,9 @@ func checkAuditLogAccess(ctx context.Context, c client.Client, cluster *choriste
 			}
 			f.unknown = append(f.unknown, fmt.Sprintf("%s %s isn't chorister's and may let somebody in", kind, policy.GetName()))
 		}
+	}
+	if closed && enforced && len(f.unknown) == 0 {
+		f.passed = append(f.passed, namespace+" (policy "+compiler.LokiPolicy+")")
 	}
 	f.apply(&check, looked)
 	return check

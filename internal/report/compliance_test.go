@@ -703,6 +703,8 @@ func TestComplianceReport_AuditLogAccess(t *testing.T) {
 		fc := testCluster(tt.objects...).Build()
 		if got := findCheck(t, fc, app, "audit-log-access"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 			t.Errorf("%s: got %s %q, want %s with %q", name, got.Status, got.Evidence, tt.status, tt.evidence)
+		} else if got.Status != CheckPass && strings.Contains(got.Evidence, labelPassed) {
+			t.Errorf("%s: %s, but the evidence calls the only Loki ok: %q", name, got.Status, got.Evidence)
 		}
 	}
 }
