@@ -21,6 +21,7 @@ import (
 	goerrors "errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -193,7 +194,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			Type:               "Valid",
 			Status:             metav1.ConditionFalse,
 			Reason:             "ValidationFailed",
-			Message:            strings.Join(validationErrors, "; "),
+			Message:            joinMessages(validationErrors),
 			ObservedGeneration: app.Generation,
 		})
 	} else {
@@ -558,8 +559,29 @@ func deleteClaimed(ctx context.Context, c client.Client, claim ownership.Claim, 
 	return client.IgnoreNotFound(c.Delete(ctx, ns))
 }
 
+// maxMessage is how many characters the API accepts in the message of a condition.
+// It refuses the whole status if one message is longer.
+const maxMessage = 32768
+
+// joinMessages makes one message of several, and counts those that don't fit.
+func joinMessages(messages []string) string {
+	const room = len("; and 1000000 more")
+	length := 0
+	for i, message := range messages {
+		length += utf8.RuneCountInString(message) + len("; ")
+		if length > maxMessage-room && i > 0 {
+			return fmt.Sprintf("%s; and %d more", strings.Join(messages[:i], "; "), len(messages)-i)
+		}
+	}
+	return strings.Join(messages, "; ")
+}
+
 // setCondition updates or adds a condition in the conditions slice.
 func setCondition(conditions *[]metav1.Condition, condition metav1.Condition) {
+	if text := []rune(condition.Message); len(text) > maxMessage {
+		kept := maxMessage - 100
+		condition.Message = fmt.Sprintf("%s... (%d characters more)", string(text[:kept]), len(text)-kept)
+	}
 	now := metav1.Now()
 	condition.LastTransitionTime = now
 	for i, existing := range *conditions {

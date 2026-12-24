@@ -19,6 +19,8 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -138,6 +140,37 @@ var _ = Describe("Isolation in unusual states", func() {
 		r := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(sandbox)})
 		Expect(err).To(MatchError(ContainSubstring("without the annotation chorister.dev/owner=ChoSandbox/review/lab-al ")))
+	})
+
+	It("keeps the status within the size the API accepts", func() {
+		const links = 150
+		consumers := []string{"web", "shop"}
+		app := newApp("many", nil, domainSpec{Name: "web"}, domainSpec{Name: "shop"}, domainSpec{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}})
+		target := newApp("manybank", nil, domainSpec{Name: "pricing", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 1000,
+			Consumers: []choristerv1alpha1.SupplyConsumer{{Application: "many", Domain: "web"}, {Application: "many", Domain: "shop"}}}})
+		for i := range links {
+			app.Spec.Links = append(app.Spec.Links, choristerv1alpha1.LinkSpec{
+				Name: fmt.Sprintf("link-%d", i), Target: "manybank", TargetDomain: "pricing", Port: 1000 + i, Consumers: consumers})
+			app.Spec.Domains[2].Supplies.Services = append(app.Spec.Domains[2].Supplies.Services, fmt.Sprintf("supplied-%d", i))
+		}
+		services := make([]string, links)
+		for i := range services {
+			services[i] = fmt.Sprintf("missing-%d", i)
+		}
+		app.Spec.Domains[0].Consumes = []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: services, Port: 8080}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(reconcileApp(target)).To(Succeed())
+		Expect(reconcileApp(app)).To(Succeed())
+
+		Expect(condition(app, "LinksReady").ObservedGeneration).To(Equal(app.Generation))
+		Expect(condition(app, "LinksReady").Message).To(HavePrefix(`link "link-1" from web`))
+		Expect(condition(app, "LinksReady").Message).To(MatchRegexp(`; and \d+ more$`))
+		Expect(condition(app, "Valid").Message).To(ContainSubstring(`"missing-0"`))
+
+		By("cutting a single long message, which the API counts in characters")
+		setCondition(&app.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "Long", Message: strings.Repeat("é", 40000)})
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		Expect(condition(app, "Ready").Message).To(HaveSuffix("characters more)"))
 	})
 
 	It("finishes the other policies when one can't be written", func() {

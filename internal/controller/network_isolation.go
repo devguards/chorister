@@ -413,22 +413,23 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 		Reason:             "Open",
 		ObservedGeneration: app.Generation,
 	}
-	var messages []string
+	var closed, open []string
 	for _, link := range app.Spec.Links {
 		for _, consumer := range link.Consumers {
 			path := fmt.Sprintf("link %q from %s to %s/%s:%d", link.Name, consumer, link.Target, link.TargetDomain, link.Port)
 			switch problem := compiler.LinkProblem(app, link, consumer, neighbours[link.Target], owners); {
 			case problem != "":
 				condition.Status, condition.Reason = metav1.ConditionFalse, "Closed"
-				messages = append(messages, path+" is closed: "+problem)
+				closed = append(closed, path+" is closed: "+problem)
 			case link.RateLimit != nil || link.CircuitBreaker != nil:
-				messages = append(messages, path+" is open, but its rateLimit and circuitBreaker are not enforced")
+				open = append(open, path+" is open, but its rateLimit and circuitBreaker are not enforced")
 			default:
-				messages = append(messages, path+" is open")
+				open = append(open, path+" is open")
 			}
 		}
 	}
-	condition.Message = strings.Join(messages, "; ")
+	// Closed links are what somebody has to act on, so they come first.
+	condition.Message = joinMessages(append(closed, open...))
 	setCondition(&app.Status.Conditions, condition)
 }
 
