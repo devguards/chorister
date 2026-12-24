@@ -25,6 +25,12 @@ chorister_kctl() {
     --as-group=system:masters "$@"
 }
 
+# operator_kctl <args...>: kubectl as a service account outside the applications, like that of
+# an operator. Nobody else may use exec in a production pod.
+operator_kctl() {
+  kctl --as=system:serviceaccount:scenario-operator:probe --as-group=system:masters "$@"
+}
+
 # wait_for_condition <namespace> <resource> <name> <jsonpath> <expected_value> [timeout=120s]
 # Polls until the jsonpath field on the resource equals the expected value.
 wait_for_condition() {
@@ -165,7 +171,7 @@ pod_exec() {
   shift 2
   local pod
   pod="$(kctl get pod -n "$namespace" -l "$selector" -o jsonpath='{.items[0].metadata.name}')"
-  kctl exec -n "$namespace" "$pod" -- "$@"
+  operator_kctl exec -n "$namespace" "$pod" -- "$@"
 }
 
 # apply_yaml <file>

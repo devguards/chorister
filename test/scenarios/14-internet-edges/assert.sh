@@ -50,9 +50,9 @@ Y
 # The labels every workload of chorister has. Here also where they open nothing.
 TRAFFIC_LABELS=", chorister.dev/application: ${APP}, chorister.dev/domain: web"
 traffic_pods "${NAMESPACES[@]}"
-kctl exec -n "$WEB" api -- sh -c 'echo ok > /tmp/www/healthz; echo ok > /tmp/www/private'
+operator_kctl exec -n "$WEB" api -- sh -c 'echo ok > /tmp/www/healthz; echo ok > /tmp/www/private'
 # Something that answers on port 53 and isn't the DNS server of the cluster
-kctl exec -n scen14-outside api -- httpd -p 53 -h /tmp/www
+operator_kctl exec -n scen14-outside api -- httpd -p 53 -h /tmp/www
 chorister_kctl create -f "${SCRIPT_DIR}/fixtures/network.yaml"
 for _ in $(seq 30); do
   if kctl get service -n "$WEB" cilium-gateway-chorister-internet-gateway >/dev/null 2>&1; then break; fi
@@ -67,7 +67,7 @@ look() {
   dns53="$(traffic_ip scen14-outside/api)"
   for ns in "${NAMESPACES[@]}"; do
     # shellcheck disable=SC2016 # expands in the pod
-    kctl exec -n "$ns" db -- sh -c '
+    operator_kctl exec -n "$ns" db -- sh -c '
       get() { n=$1; shift; out=$(wget -q -T 2 -O- "$@" 2>&1)
         case $out in ok) r=open ;; *"timed out"*) r=closed ;; *"404 Not Found"*) r=404 ;; *"403 Forbidden"*) r=403 ;; *) r="answered:$out" ;; esac
         echo $me $n $r; }

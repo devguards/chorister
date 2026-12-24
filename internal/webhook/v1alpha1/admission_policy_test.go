@@ -34,6 +34,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -96,6 +97,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 		beRefused("nobody gives out rights here by hand"), beRefused("only chorister runs pods with the label")
 	refusedByHand, refusedComponent := beRefused("nobody runs or changes pods in production by hand"), beRefused("production changes only by promotion")
 	refusedToken, refusedAccount := beRefused("because it would outlive their membership"), beRefused(`only with the service account "default"`)
+	refusedShell := beRefused("nobody gets into a pod in production")
 	refusedLabel, refusedLevel := beRefused("only chorister changes the labels and annotations"), beRefused("only chorister changes the Pod Security level")
 	// The accounts of StackGres 1.18: the operator, and the one that it makes for the pods of each database.
 	var stackGres, database client.Client
@@ -160,7 +162,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 
 	It("are recognised as those chorister ships, also after the API server stored them", func() {
 		Expect(admission.Problems(ctx, k8sClient, "controller-home")).To(BeEmpty())
-		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(5), "the policies name the namespace, their bindings don't")
+		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(6), "the policies name the namespace, their bindings don't")
 	})
 
 	It("are the same whether kustomize or chorister installs them", func() {
@@ -392,6 +394,27 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(person.Status().Update(ctx, queue)).To(refusedComponent)
 		Expect(controller.Status().Update(ctx, queue)).To(Succeed())
 		Expect(person.Delete(ctx, queue)).To(Succeed())
+	})
+
+	It("keep people out of the pods in production", func() {
+		connect := func(namespace, resource, name, subresource, user string, groups ...string) error {
+			who := rest.CopyConfig(cfg)
+			who.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: append(groups, "system:masters")}
+			c, err := kubernetes.NewForConfig(who)
+			Expect(err).NotTo(HaveOccurred())
+			return c.CoreV1().RESTClient().Post().Namespace(namespace).Resource(resource).Name(name).SubResource(subresource).
+				VersionedParams(&corev1.PodExecOptions{Command: []string{"sh"}, Stdout: true}, scheme.ParameterCodec).Do(ctx).Error()
+		}
+		// No node runs these pods, so whoever is let through gets another error.
+		letIn := Not(refusedShell)
+		for _, namespace := range []string{production, sandbox} {
+			Expect(controller.Create(ctx, pod(namespace, "shell", "shell"))).To(Succeed())
+		}
+		for _, way := range [][3]string{{"pods", "shell", "exec"}, {"pods", "shell", "attach"}, {"pods", "shell", "portforward"}, {"pods", "shell", "proxy"}, {"services", "shell", "proxy"}} {
+			Expect(connect(production, way[0], way[1], way[2], "dana@example.com")).To(refusedShell, "%v", way)
+			Expect(connect(sandbox, way[0], way[1], way[2], "dana@example.com")).To(And(HaveOccurred(), letIn), "%v", way)
+			Expect(connect(production, way[0], way[1], way[2], "system:serviceaccount:"+production+":pay-main-patroni")).To(And(HaveOccurred(), letIn), "%v", way)
+		}
 	})
 
 	It("let nobody change what kind of namespace it is", func() {

@@ -126,7 +126,7 @@ traffic_probe() {
   for ns in "$@"; do
     for pod in api db; do
       # shellcheck disable=SC2086 # one argument per target
-      kctl exec -n "$ns" "$pod" -- sh -c "$TRAFFIC_PROBE" probe "${ns}/${pod}" $targets 2>>"${TRAFFIC_DIR}/errors" &
+      operator_kctl exec -n "$ns" "$pod" -- sh -c "$TRAFFIC_PROBE" probe "${ns}/${pod}" $targets 2>>"${TRAFFIC_DIR}/errors" &
       pids+=($!)
     done
   done
@@ -220,7 +220,7 @@ traffic_expect() {
 # traffic_raw <from> <to>: who refuses something that isn't HTTP on port 8080, "pod" or "proxy"
 traffic_raw() {
   local out
-  out="$(kctl exec -n "${1%/*}" "${1#*/}" -- sh -c \
+  out="$(operator_kctl exec -n "${1%/*}" "${1#*/}" -- sh -c \
     "(printf 'this is not http\r\n\r\n'; sleep 1) | nc -w 2 $(traffic_ip "$2") 8080" 2>&1 | tr -d '\r')" || true
   case "$out" in
     HTTP/1.1*"server: envoy"*) echo proxy ;;
@@ -236,7 +236,7 @@ traffic_hold() {
   local name="$1" from="$2" ip
   ip="$(traffic_ip "$3")"
   echo "$3" > "${TRAFFIC_DIR}/held.${name}.to"
-  kctl exec -n "${from%/*}" "${from#*/}" -- sh -c "
+  operator_kctl exec -n "${from%/*}" "${from#*/}" -- sh -c "
     ( printf 'POST /cgi-bin/hold?${name} HTTP/1.1\r\nHost: a\r\nContent-Length: 100000000\r\n\r\n'
       while echo line; do sleep 0.2; done ) | nc ${ip} 8080" > "${TRAFFIC_DIR}/held.${name}" 2>/dev/null &
   TRAFFIC_HELD_PIDS+=($!)
@@ -247,7 +247,7 @@ traffic_hold() {
 traffic_held() {
   local to
   to="$(cat "${TRAFFIC_DIR}/held.${1}.to")"
-  echo "$(grep -c tick "${TRAFFIC_DIR}/held.${1}" || true) $(kctl exec -n "${to%/*}" "${to#*/}" -- sh -c "wc -l < /tmp/arrived.${1}" 2>/dev/null || echo 0)"
+  echo "$(grep -c tick "${TRAFFIC_DIR}/held.${1}" || true) $(operator_kctl exec -n "${to%/*}" "${to#*/}" -- sh -c "wc -l < /tmp/arrived.${1}" 2>/dev/null || echo 0)"
 }
 
 # traffic_wait_held <name...>: all of them carry traffic both ways

@@ -306,3 +306,40 @@ metadata:
 spec:
   policyName: components
   validationActions: [Deny]
+---
+# Whoever gets into a pod has its data, its secrets and all paths that are declared for it.
+# And no network policy sees a port-forward or the proxy of the API server. Logs can still be
+# read. Service accounts may: jobs of StackGres make backups with exec.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: connections
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+      - {key: chorister.dev/application, operator: Exists}
+      - {key: chorister.dev/sandbox, operator: DoesNotExist}
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["*"]
+      operations: [CONNECT]
+      resources: [pods/exec, pods/attach, pods/portforward, pods/proxy, services/proxy]
+  variables:
+  - name: chorister
+    expression: '"system:serviceaccounts:" + "cho-system" in request.userInfo.groups'
+  validations:
+  - expression: variables.chorister || request.userInfo.username.startsWith("system:serviceaccount:")
+    reason: Forbidden
+    message: >-
+      nobody gets into a pod in production, or to its ports past the network policies. Look at its
+      logs, or try it in a sandbox. In an emergency, see "Break-glass" in SECURITY_COMPLIANCE.md
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: connections
+spec:
+  policyName: connections
+  validationActions: [Deny]

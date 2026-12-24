@@ -52,7 +52,7 @@ Y2
 # Egress is for pods with the labels every workload of chorister has
 TRAFFIC_LABELS=", chorister.dev/application: ${APP}, chorister.dev/domain: payments"
 traffic_pods "${NAMESPACES[@]}"
-kctl exec -n "$PAY" api -- sh -c 'echo ok > /tmp/www/healthz'
+operator_kctl exec -n "$PAY" api -- sh -c 'echo ok > /tmp/www/healthz'
 chorister_kctl create -f "${SCRIPT_DIR}/fixtures/network.yaml"
 for _ in $(seq 30); do
   if kctl get service -n "$PAY" cilium-gateway-chorister-internet-gateway >/dev/null 2>&1; then break; fi
@@ -65,9 +65,9 @@ GATEWAY="$(kctl get service -n "$PAY" cilium-gateway-chorister-internet-gateway 
 look() {
   # shellcheck disable=SC2016 # expands in the pod
   {
-    kctl exec -n scen12-outside db -- sh -c '
+    operator_kctl exec -n scen12-outside db -- sh -c '
       [ "$(wget -q -T 2 -O- --header "Host: '"$PAY"'.chorister.internal" "http://$0/healthz" 2>&1)" = ok ] && echo 1:open || echo 1:closed' "$GATEWAY" &
-    kctl exec -n "$PAY" db -- sh -c '
+    operator_kctl exec -n "$PAY" db -- sh -c '
       ( [ "$(wget -q -T 2 -O- http://$0:18445/ 2>&1)" = ok ] && echo 3:open-by-address || echo 3:closed ) &
       ( [ "$(timeout 4 wget -q -T 2 -O- http://partner.scen12-outside.svc.cluster.local:18445/ 2>&1)" = ok ] && echo 2:open || echo 2:closed ) &
       ( timeout 4 nslookup -type=a kubernetes.default.svc.cluster.local 2>&1 | grep -q Name: && echo 4:open || echo 4:closed ) &

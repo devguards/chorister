@@ -56,7 +56,7 @@ done)"
 # shellcheck disable=SC2016 # expands in the pod
 knock() {
   # shellcheck disable=SC2086 # one argument per target
-  kctl exec -n "$1" "$2" -- sh -c '
+  operator_kctl exec -n "$1" "$2" -- sh -c '
     loki=http://loki.$0.svc.cluster.local:3100
     for t; do
       a=${t#*=}
@@ -68,7 +68,7 @@ knock() {
     wait' "$MON" $TARGETS 2>/dev/null | sort | tr '\n' ' '
 }
 
-assert_eq ok "$(kctl exec -n "$OUT" api -- wget -q -T 2 -O- "http://$(traffic_ip "${OUT}/db"):8080/")" "the pod outside does reach its neighbour, so its network works"
+assert_eq ok "$(operator_kctl exec -n "$OUT" api -- wget -q -T 2 -O- "http://$(traffic_ip "${OUT}/db"):8080/")" "the pod outside does reach its neighbour, so its network works"
 # Twice: the first answer could be a lost packet
 for _ in 1 2; do
   assert_eq "" "$(knock "$OUT" api)" "a pod outside reaches no part of the monitoring stack and can't read or write the audit log"

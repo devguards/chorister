@@ -96,14 +96,15 @@ means:
   creates, changes or deletes chorister's own kinds, and no person starts a pod, changes or
   scales what makes pods, or adds a container to one. Operators (service accounts) may run
   pods there, but not with the label `app` of a component, because declared paths lead to
-  that label. What a promotion archived can be deleted by hand once its time is over. The
+  that label. No person gets into a pod there with `kubectl exec`, `attach`, `port-forward` or the
+  proxy of the API server; service accounts do, for the backups of StackGres. What a promotion
+  archived can be deleted by hand once its time is over. The
   labels and annotations `chorister.dev/...` of a namespace, which decide which rules apply,
   belong to chorister, except `chorister.dev/rev`; so does the Pod Security level of its namespaces.
   Not covered: in the own sandbox a member can read the token of a database with `kubectl exec`. It
   works while that pod lives, for what StackGres lets the pod do in the sandbox.
-  Nor: policies for the whole cluster (they are reported, see below), `kubectl exec`
-  into a running pod by somebody with rights in the whole cluster, and somebody who may
-  act as a service account of chorister, `kube-system` or an operator. The Kubernetes role `edit`, given for the
+  Nor: policies for the whole cluster (they are reported, see below), a way in through the node of
+  a pod (`nodes/proxy`, `kubectl debug node`), and somebody who may act as a service account of chorister, `kube-system` or an operator. The Kubernetes role `edit`, given for the
   whole cluster, includes that.
 - **Changes by others are noticed**, if somebody gets round or switches off the
   admission policies. A network policy or route of chorister that was edited or deleted
