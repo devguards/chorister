@@ -329,6 +329,62 @@ var _ = Describe("ChoCompute Controller", func() {
 			Expect(found).To(BeTrue(), "HPA not found")
 		})
 
+		It("lets the autoscaler decide how many pods run", func() {
+			compute := &choristerv1alpha1.ChoCompute{
+				ObjectMeta: metav1.ObjectMeta{Name: "scaled", Namespace: "default"},
+				Spec: choristerv1alpha1.ChoComputeSpec{
+					Application: "myapp", Domain: "payments", Image: "nginx:latest", Replicas: ptr.To(int32(3)),
+				},
+			}
+			key := client.ObjectKeyFromObject(compute)
+			Expect(k8sClient.Create(ctx, compute)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, compute) }()
+			reconciler := &ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconcileNow := func() *appsv1.Deployment {
+				GinkgoHelper()
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				Expect(err).NotTo(HaveOccurred())
+				deploy := &appsv1.Deployment{}
+				Expect(k8sClient.Get(ctx, key, deploy)).To(Succeed())
+				return deploy
+			}
+			setAutoscaling := func(as *choristerv1alpha1.AutoscalingSpec) {
+				GinkgoHelper()
+				Expect(k8sClient.Get(ctx, key, compute)).To(Succeed())
+				compute.Spec.Autoscaling = as
+				Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+			}
+			hpa, pdb := &autoscalingv2.HorizontalPodAutoscaler{}, &policyv1.PodDisruptionBudget{}
+			hpaKey := types.NamespacedName{Name: "scaled-hpa", Namespace: "default"}
+			pdbKey := types.NamespacedName{Name: "scaled-pdb", Namespace: "default"}
+
+			reconcileNow()
+			Expect(k8sClient.Get(ctx, pdbKey, pdb)).To(Succeed())
+
+			By("keeping the number that the autoscaler set")
+			setAutoscaling(&choristerv1alpha1.AutoscalingSpec{MinReplicas: 1, MaxReplicas: 9, TargetCPUPercent: ptr.To(int32(50))})
+			deploy := reconcileNow()
+			deploy.Spec.Replicas = ptr.To(int32(7)) // as the autoscaler does
+			Expect(k8sClient.Update(ctx, deploy)).To(Succeed())
+			Expect(*reconcileNow().Spec.Replicas).To(Equal(int32(7)))
+			Expect(errors.IsNotFound(k8sClient.Get(ctx, pdbKey, pdb))).To(BeTrue(), "with one pod allowed, two may not be demanded")
+
+			By("starting from replicas when nothing runs, which an autoscaler wouldn't change")
+			deploy = reconcileNow()
+			deploy.Spec.Replicas = ptr.To(int32(0))
+			Expect(k8sClient.Update(ctx, deploy)).To(Succeed())
+			Expect(*reconcileNow().Spec.Replicas).To(Equal(int32(3)))
+
+			By("going back to replicas without an autoscaler")
+			Expect(k8sClient.Get(ctx, hpaKey, hpa)).To(Succeed())
+			deploy = reconcileNow()
+			deploy.Spec.Replicas = ptr.To(int32(7))
+			Expect(k8sClient.Update(ctx, deploy)).To(Succeed())
+			setAutoscaling(nil)
+			Expect(*reconcileNow().Spec.Replicas).To(Equal(int32(3)))
+			Expect(errors.IsNotFound(k8sClient.Get(ctx, hpaKey, hpa))).To(BeTrue())
+		})
+
 		It("should create PDB when replicas > 1", func() {
 			replicas := int32(3)
 			port := int32(8080)

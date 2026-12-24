@@ -21,10 +21,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -78,8 +76,7 @@ var _ = Describe("Settings that nothing acts on", func() {
 		cache := &choristerv1alpha1.ChoCache{ObjectMeta: *where.DeepCopy(), Spec: choristerv1alpha1.ChoCacheSpec{Application: "a", Domain: "d", HA: true}}
 		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: *where.DeepCopy(), Spec: choristerv1alpha1.ChoQueueSpec{Application: "a", Domain: "d", Type: "nats", Size: "huge"}}
 		queue.Name = "honest-queue"
-		compute := &choristerv1alpha1.ChoCompute{ObjectMeta: *where.DeepCopy(), Spec: choristerv1alpha1.ChoComputeSpec{Application: "a", Domain: "d", Image: "x",
-			Autoscaling: &choristerv1alpha1.AutoscalingSpec{MinReplicas: 1, MaxReplicas: 5, TargetCPUPercent: ptr.To(int32(50))}}}
+		compute := &choristerv1alpha1.ChoCompute{ObjectMeta: *where.DeepCopy(), Spec: choristerv1alpha1.ChoComputeSpec{Application: "a", Domain: "d", Image: "x", Size: "large"}}
 		compute.Name = "honest-compute"
 		bucket := &choristerv1alpha1.ChoStorage{ObjectMeta: *where.DeepCopy(), Spec: choristerv1alpha1.ChoStorageSpec{Application: "a", Domain: "d", Variant: "object"}}
 		reconcilers := map[string]struct {
@@ -90,7 +87,7 @@ var _ = Describe("Settings that nothing acts on", func() {
 			"status.credentialsSecretRef": {&ChoDatabaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, db, func() []metav1.Condition { return db.Status.Conditions }},
 			"spec.ha":                     {&ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, cache, func() []metav1.Condition { return cache.Status.Conditions }},
 			"spec.size":                   {&ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, queue, func() []metav1.Condition { return queue.Status.Conditions }},
-			"spec.autoscaling":            {&ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, compute, func() []metav1.Condition { return compute.Status.Conditions }},
+			"spec.resources counts":       {&ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, compute, func() []metav1.Condition { return compute.Status.Conditions }},
 			"spec.variant":                {&ChoStorageReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, bucket, func() []metav1.Condition { return bucket.Status.Conditions }},
 		}
 		for field, tt := range reconcilers {
@@ -113,14 +110,5 @@ var _ = Describe("Settings that nothing acts on", func() {
 		Expect(ready.Reason).To(Equal(reasonNotEnforced))
 		Expect(bucket.Status.Ready).To(BeFalse())
 		Expect(bucket.Status.BucketName + bucket.Status.CredentialsSecretRef).To(BeEmpty())
-
-		By("being right about autoscaling")
-		deploy := &appsv1.Deployment{}
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(compute), deploy)).To(Succeed())
-		deploy.Spec.Replicas = ptr.To(int32(4)) // as the autoscaler does
-		Expect(k8sClient.Update(ctx, deploy)).To(Succeed())
-		_ = run(reconcilers["spec.autoscaling"].r, compute)
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(compute), deploy)).To(Succeed())
-		Expect(*deploy.Spec.Replicas).To(Equal(int32(1)), "if this scales now, take spec.autoscaling out of internal/placeholder")
 	})
 })

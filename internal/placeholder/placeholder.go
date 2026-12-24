@@ -66,7 +66,6 @@ func NotEnforced(obj client.Object) []string {
 
 	case *choristerv1alpha1.ChoCompute:
 		add(o.Spec.Size != "", "spec.size", "only spec.resources counts")
-		add(o.Spec.Autoscaling != nil, "spec.autoscaling", "chorister sets the number of pods back to spec.replicas")
 		if gpu := o.Spec.GPU; gpu != nil {
 			add(o.Spec.Variant == "job" || o.Spec.Variant == "cronjob", "spec.gpu", "a job gets no GPU")
 			add(gpu.Memory != nil, "spec.gpu.memory", "any GPU of the type will do")

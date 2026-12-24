@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -194,6 +195,12 @@ func (r *ChoComputeReconciler) reconcileDeployment(ctx context.Context, compute 
 	}
 	if err != nil {
 		return err
+	}
+
+	// The autoscaler decides how many run, once there is one. It leaves a Deployment
+	// with none alone.
+	if compute.Spec.Autoscaling != nil && ptr.Deref(existing.Spec.Replicas, 0) > 0 {
+		desired.Spec.Replicas = existing.Spec.Replicas
 	}
 
 	// Update if spec changed
@@ -363,12 +370,12 @@ func (r *ChoComputeReconciler) reconcileCronJob(ctx context.Context, compute *ch
 }
 
 func (r *ChoComputeReconciler) reconcileHPA(ctx context.Context, compute *choristerv1alpha1.ChoCompute) error {
+	hpaName := fmt.Sprintf("%s-hpa", compute.Name)
 	if compute.Spec.Autoscaling == nil {
-		return nil
+		return r.deleteOwned(ctx, compute, hpaName, &autoscalingv2.HorizontalPodAutoscaler{})
 	}
 
 	as := compute.Spec.Autoscaling
-	hpaName := fmt.Sprintf("%s-hpa", compute.Name)
 	labels := computeLabels(compute)
 
 	metrics := []autoscalingv2.MetricSpec{}
@@ -434,18 +441,30 @@ func (r *ChoComputeReconciler) reconcileHPA(ctx context.Context, compute *choris
 	return nil
 }
 
+// deleteOwned deletes what compute no longer asks for, if it made it.
+func (r *ChoComputeReconciler) deleteOwned(ctx context.Context, compute *choristerv1alpha1.ChoCompute, name string, obj client.Object) error {
+	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: compute.Namespace}, obj)
+	if err != nil || !metav1.IsControlledBy(obj, compute) {
+		return client.IgnoreNotFound(err)
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, obj))
+}
+
 func (r *ChoComputeReconciler) reconcilePDB(ctx context.Context, compute *choristerv1alpha1.ChoCompute) error {
 	replicas := int32(1)
 	if compute.Spec.Replicas != nil {
 		replicas = *compute.Spec.Replicas
 	}
-
-	// Only create PDB when replicas > 1
-	if replicas <= 1 {
-		return nil
+	if compute.Spec.Autoscaling != nil {
+		replicas = compute.Spec.Autoscaling.MinReplicas // Asking for more would keep nodes from being emptied.
 	}
 
+	// Only create PDB when replicas > 1
 	pdbName := fmt.Sprintf("%s-pdb", compute.Name)
+	if replicas <= 1 {
+		return r.deleteOwned(ctx, compute, pdbName, &policyv1.PodDisruptionBudget{})
+	}
+
 	labels := computeLabels(compute)
 	minAvailable := intstr.FromInt32(replicas - 1)
 
