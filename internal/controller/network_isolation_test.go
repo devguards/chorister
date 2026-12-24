@@ -295,6 +295,9 @@ var _ = Describe("Application isolation", func() {
 		encrypted := meta.FindStatusCondition(app.Status.Conditions, "TrafficEncrypted")
 		Expect(encrypted).NotTo(BeNil())
 		Expect(encrypted.Status).To(Equal(metav1.ConditionUnknown))
+		ready := meta.FindStatusCondition(app.Status.Conditions, "Ready") // This API server has no Cilium.
+		Expect(ready.Status).To(Equal(metav1.ConditionUnknown))
+		Expect(ready.Reason).To(Equal("CannotTell"))
 		Expect(meta.FindStatusCondition(shop.Status.Conditions, "TrafficEncrypted")).To(BeNil())
 
 		By("closing internet ingress that moves to the port of the declared consumers")

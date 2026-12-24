@@ -25,6 +25,7 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - nodes
   - pods
   verbs:
   - get
@@ -157,6 +158,13 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - cilium.io
+  resources:
+  - ciliumnodes
+  verbs:
+  - get
+  - list
 - apiGroups:
   - gateway.networking.k8s.io
   resources:

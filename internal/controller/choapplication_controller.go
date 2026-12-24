@@ -62,6 +62,8 @@ type ChoApplicationReconciler struct {
 // +kubebuilder:rbac:groups=chorister.dev,resources=choapplications/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=cilium.io,resources=ciliumnodes,verbs=get;list
 // +kubebuilder:rbac:groups=chorister.dev,resources=chodatabases;chocaches;choqueues,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=resourcequotas,verbs=get;list;watch;create;update;patch;delete
@@ -148,11 +150,14 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 	}
 
+	// Before anything that can fail, so that a failure can't leave behind what was true before it.
+	encrypted := r.checkTrafficEncrypted(ctx, app)
+
 	// The network first: a problem further down must not keep a path open.
 	owners, err := r.reconcileNetworkIsolation(ctx, app, neighbours)
 	waiting, waitingErr := r.waitingLinks(ctx, app, neighbours, owners)
 	err = goerrors.Join(err, waitingErr)
-	// Here, so that a failure can't leave behind what was true before it.
+	// Here, for the same reason.
 	setLinksCondition(app, neighbours, owners, waiting, err != nil)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -207,7 +212,6 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		})
 	}
 
-	setEncryptionCondition(app)
 	ready := metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionTrue,
@@ -218,6 +222,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if len(validationErrors) > 0 {
 		ready.Status, ready.Reason = metav1.ConditionFalse, "ValidationFailed"
 		ready.Message = "The spec has problems, see condition Valid. What is right in it is in place"
+	} else if encrypted != nil && encrypted.Status != metav1.ConditionTrue {
+		// Everything is in place, but sensitive traffic can be read on the way, or nobody knows.
+		ready.Status, ready.Reason, ready.Message = encrypted.Status, encrypted.Reason, encrypted.Message
 	}
 	setCondition(&app.Status.Conditions, ready)
 	setCondition(&app.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
@@ -228,6 +235,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	if len(waiting) > 0 {
 		return ctrl.Result{RequeueAfter: linkCheckInterval}, nil // Nothing wakes us when the target writes its policy.
+	}
+	if encrypted != nil {
+		return ctrl.Result{RequeueAfter: encryptionCheckInterval}, nil
 	}
 	return ctrl.Result{}, nil
 }

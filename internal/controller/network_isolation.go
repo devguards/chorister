@@ -41,6 +41,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/encryption"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -276,9 +277,13 @@ func isSensitive(domain choristerv1alpha1.DomainSpec) bool {
 	return domain.Sensitivity == "confidential" || domain.Sensitivity == "restricted"
 }
 
-// setEncryptionCondition says that nobody checks whether traffic is encrypted. That
-// is a setting of Cilium for the whole cluster, and chorister doesn't read it.
-func setEncryptionCondition(app *choristerv1alpha1.ChoApplication) {
+// encryptionCheckInterval is how old TrafficEncrypted can be. Nothing wakes the
+// controller when somebody changes Cilium.
+const encryptionCheckInterval = 5 * time.Minute
+
+// checkTrafficEncrypted sets the condition TrafficEncrypted of an application with
+// confidential or restricted domains, and returns it. Without such a domain it returns nil.
+func (r *ChoApplicationReconciler) checkTrafficEncrypted(ctx context.Context, app *choristerv1alpha1.ChoApplication) *metav1.Condition {
 	var names []string
 	for _, domain := range app.Spec.Domains {
 		if isSensitive(domain) {
@@ -287,16 +292,29 @@ func setEncryptionCondition(app *choristerv1alpha1.ChoApplication) {
 	}
 	if len(names) == 0 {
 		meta.RemoveStatusCondition(&app.Status.Conditions, "TrafficEncrypted")
-		return
+		return nil
 	}
-	setCondition(&app.Status.Conditions, metav1.Condition{
+	found := encryption.InTransit(ctx, r.Client)
+	condition := metav1.Condition{
 		Type:   "TrafficEncrypted",
-		Status: metav1.ConditionUnknown,
-		Reason: "NotChecked",
-		Message: fmt.Sprintf("chorister neither encrypts nor checks the traffic of the confidential and restricted domains (%s): "+
-			"turn on transparent encryption in Cilium, or use TLS in the services", strings.Join(names, ", ")),
+		Status: found.Status,
+		Message: fmt.Sprintf("Confidential and restricted domains (%s) need encryption between nodes, checked every %s: %s. ",
+			strings.Join(names, ", "), encryptionCheckInterval, found.Detail),
 		ObservedGeneration: app.Generation,
-	})
+	}
+	switch found.Status {
+	case metav1.ConditionTrue:
+		condition.Reason = "Encrypted"
+		condition.Message += encryption.NotCovered
+	case metav1.ConditionFalse:
+		condition.Reason = "NotEncrypted"
+		condition.Message += encryption.HowToTurnOn
+	default:
+		condition.Reason = "CannotTell"
+	}
+	condition.Message = strings.TrimSpace(condition.Message)
+	setCondition(&app.Status.Conditions, condition)
+	return &condition
 }
 
 // pruneDomain deletes what the application made in the namespace of a domain and

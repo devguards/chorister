@@ -231,7 +231,7 @@ Domain-level, not per-resource. The domain IS the sensitivity boundary.
 
 > **Encryption at rest is always on.** Every database gets encrypted volumes and encrypted backups regardless of sensitivity. Sensitivity levels control *additional* protections.
 
-> **Encryption between domains is not enforced.** It is a setting of Cilium for the whole cluster (WireGuard or IPsec), which chorister neither sets nor checks. An application with a confidential or restricted domain says so in the condition `TrafficEncrypted=Unknown`.
+> **Encryption between nodes is checked, not set.** It is a setting of Cilium for the whole cluster (WireGuard or IPsec), so it stays the platform's. An application with a confidential or restricted domain is `Ready` only while every node encrypts. The condition `TrafficEncrypted` says what the nodes run, and what to change. Traffic isn't stopped when encryption is off.
 
 Application compliance profile sets the org baseline. Domain `sensitivity` can only escalate above it, never weaken it.
 

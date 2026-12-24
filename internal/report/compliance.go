@@ -39,6 +39,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/encryption"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -138,6 +139,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 		checkDefaultDeny(ctx, q.Client(), app),
 		checkEncryptionAtRest(ctx, q.Client(), app),
 		checkCISBenchmark(cluster, clusterErr),
+		checkEncryptionInTransit(ctx, q.Client(), app),
 	)
 
 	if result.Profile == "standard" || result.Profile == "regulated" {
@@ -447,6 +449,39 @@ func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alph
 		looked = "Read the NetworkPolicies of each domain namespace in this cluster, which has no Cilium policies installed. "
 	}
 	f.apply(&check, looked+"No traffic was sent")
+	return check
+}
+
+// checkEncryptionInTransit asks the nodes whether they encrypt what the confidential
+// and restricted domains send over the network.
+func checkEncryptionInTransit(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
+	check := ComplianceCheck{
+		Framework:   "CIS Controls",
+		ControlID:   "CC-5",
+		Description: "Encryption between nodes for confidential and restricted domains",
+	}
+	var names []string
+	for _, d := range app.Spec.Domains {
+		if d.Sensitivity == "confidential" || d.Sensitivity == "restricted" {
+			names = append(names, d.Name)
+		}
+	}
+	var f findings
+	if len(names) == 0 {
+		f.apply(&check, "Read the sensitivity of each domain: none is confidential or restricted")
+		return check
+	}
+	found := encryption.InTransit(ctx, c)
+	switch found.Status {
+	case metav1.ConditionTrue:
+		f.passed = append(f.passed, found.Detail)
+	case metav1.ConditionFalse:
+		f.failed = append(f.failed, found.Detail+". "+encryption.HowToTurnOn)
+	default:
+		f.unknown = append(f.unknown, found.Detail)
+	}
+	f.apply(&check, "Read which encryption the Cilium agent of each node says it runs, and whether that agent is ready, for the domains "+
+		strings.Join(names, ", ")+". No traffic was captured. "+encryption.NotCovered)
 	return check
 }
 

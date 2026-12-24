@@ -27,9 +27,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       can switch them off, and nothing in chorister says so then.
 - [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
       chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
-- [ ] **Encryption in transit is claimed, not enforced.** The "wireguard" policy is a placeholder: a label that nothing
-      reads. A confidential or restricted domain is Ready only when Cilium really encrypts between nodes, and the
-      report says Fail when it doesn't. Cilium doesn't encrypt between pods on the same node; say so in the evidence.
 - [ ] **Sensitive data can land on an unencrypted disk.** A database picks an encrypted StorageClass if there is one
       and silently uses the default otherwise. Caches and storage take what the spec says. Refuse this for
       confidential and restricted domains, warn for the others. Disks and keys stay the platform's job; document how

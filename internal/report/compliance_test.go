@@ -645,6 +645,35 @@ func TestComplianceReport_AuditLogAccess(t *testing.T) {
 	}
 }
 
+func TestComplianceReport_EncryptionInTransit(t *testing.T) {
+	node := func(key int64) []client.Object {
+		cilium := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"encryption": map[string]any{"key": key}}}}
+		cilium.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNode"})
+		cilium.SetName("a")
+		return []client.Object{cilium, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a"}}, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "kube-system", Labels: map[string]string{"k8s-app": "cilium"}},
+			Spec:       corev1.PodSpec{NodeName: "a", HostNetwork: true},
+			Status:     corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+		}}
+	}
+	for _, tt := range []struct {
+		sensitivity      string
+		objects          []client.Object
+		status, evidence string
+	}{
+		{"restricted", node(3), CheckPass, "doesn't encrypt between pods on the same node"},
+		{"confidential", node(0), CheckFail, "encryption.enabled=true"},
+		{"restricted", nil, CheckUnknown, "no nodes found"},
+		{"internal", node(0), CheckNotApplicable, "none is confidential"},
+	} {
+		app := testReportApp("myproduct", "essential", []choristerv1alpha1.DomainSpec{{Name: "payments", Sensitivity: tt.sensitivity}})
+		c := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(tt.objects...).Build()
+		if got := findCheck(t, c, app, "CC-5"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
+			t.Errorf("%s: got %s %q, want %s with %q", tt.sensitivity, got.Status, got.Evidence, tt.status, tt.evidence)
+		}
+	}
+}
+
 func TestComplianceReport_Scans(t *testing.T) {
 	scan := func(age time.Duration) client.Object {
 		return &choristerv1alpha1.ChoVulnerabilityReport{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "cho-system"},
@@ -700,7 +729,7 @@ func TestComplianceReport_ErrorIsUnknown(t *testing.T) {
 			return denied
 		},
 	}).Build()
-	for _, control := range []string{"CC-1", "CC-2", "CC-3", "CC-4", "CC-6.6", "CC-7.1", "A.12.4.1", "A.9.4.1"} {
+	for _, control := range []string{"CC-1", "CC-2", "CC-3", "CC-4", "CC-5", "CC-6.6", "CC-7.1", "A.12.4.1", "A.9.4.1"} {
 		got := complianceCheck(t, fc, control)
 		if got.Status != CheckUnknown || !strings.Contains(got.Evidence, "access denied") {
 			t.Errorf("%s: got %s %q, want Unknown with the error", control, got.Status, got.Evidence)

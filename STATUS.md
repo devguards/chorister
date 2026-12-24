@@ -67,8 +67,12 @@ means:
   Cilium opens the addresses it saw in the DNS answer, so another site at the same address
   and port is reachable too. A name that leads to a pod in the cluster opens nothing.
 - **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicyNamespaced,
-  cert-manager Certificates. Traffic between domains is not encrypted by chorister:
-  `TrafficEncrypted` is Unknown for apps with confidential or restricted domains.
+  cert-manager Certificates. chorister doesn't encrypt traffic, Cilium does. For apps
+  with confidential or restricted domains it checks that: `TrafficEncrypted` and
+  `Ready` are True only while every node says that it encrypts, and `CC-5` in the
+  compliance report asks the nodes itself. Traffic goes on if it is off. Compared with
+  what is on the wire between two nodes: on and off, with WireGuard only.
+  Between pods on one node nothing is encrypted.
 - **ChoSandbox** → own namespace, closed except for traffic within it, and the Pod Security level of
   the application's production namespaces ("restricted" when the application is
   unknown). Both are put back on every reconcile (hourly, or when the sandbox

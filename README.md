@@ -308,6 +308,34 @@ manager --audit-sink=auto
 
 ---
 
+## Encryption
+
+chorister doesn't encrypt anything itself. For domains with `sensitivity: confidential` or `restricted` it checks that the platform does.
+
+### Between nodes
+
+Cilium can encrypt what pods send to pods on other nodes, for the whole cluster. The nodes need a kernel with WireGuard (Linux 5.6 or newer, nearly always there) and UDP port 51871 open between them. With Helm, using the version and values you installed Cilium with:
+
+```bash
+helm upgrade cilium cilium/cilium --version <version> -n kube-system --reuse-values \
+  --set encryption.enabled=true --set encryption.type=wireguard
+kubectl -n kube-system rollout restart daemonset/cilium
+```
+
+IPsec works too, see [Cilium's documentation](https://docs.cilium.io/en/stable/security/network/encryption/).
+
+Every five minutes the controller asks each node what it runs. An application with a sensitive domain is `Ready` only while all of them encrypt:
+
+| `TrafficEncrypted` | Reason | Meaning |
+|---|---|---|
+| `True` | `Encrypted` | Every node encrypts |
+| `False` | `NotEncrypted` | At least one node says that it doesn't. The message names it |
+| `Unknown` | `CannotTell` | A node has no Cilium agent that is ready, or this isn't Cilium |
+
+This is a check, not a lock: traffic goes on when encryption is off. Control CC-5 in `chorister admin compliance report` asks the nodes again, and fails when one doesn't encrypt.
+
+What Cilium leaves in clear: traffic between pods on the same node, to and from a node itself and pods on its network, and what enters or leaves the cluster. If that isn't enough for your data, use TLS in the services as well.
+
 ## Documentation
 
 - [Architecture Decisions](ARCHITECTURE_DECISIONS.md) — canonical command surface, safety model, target architecture, CRD schemas, component stack
