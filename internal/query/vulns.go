@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -77,7 +78,8 @@ func (q *Querier) ListVulnerabilityReports(ctx context.Context, filters VulnFilt
 		info := vulnInfoFromCR(&vr)
 
 		// Filter by minimum severity
-		if filters.MinSeverity == "critical" && info.CriticalCount == 0 {
+		if filters.MinSeverity == "critical" && info.CriticalCount == 0 ||
+			filters.MinSeverity == "high" && info.CriticalCount+info.HighCount == 0 {
 			continue
 		}
 
@@ -135,7 +137,7 @@ func vulnInfoFromCR(vr *choristerv1alpha1.ChoVulnerabilityReport) VulnReportInfo
 
 	// Count high severity findings
 	for _, f := range vr.Status.Findings {
-		if f.Severity == "High" {
+		if strings.EqualFold(f.Severity, "high") { // trivy writes HIGH
 			info.HighCount++
 		}
 	}

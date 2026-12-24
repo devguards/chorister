@@ -18,10 +18,12 @@ package query
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/scanning"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -158,4 +160,44 @@ func TestGetVulnerabilityReport_ShowsTheDailyScan(t *testing.T) {
 			t.Errorf("%s is said to be of promotion %q", want, got.Promotion)
 		}
 	}
+}
+
+// The findings are as trivy writes them, and as scanning saves them.
+func TestVulnerabilityCounts_FromTrivy(t *testing.T) {
+	out := `{"Results":[{"Vulnerabilities":[{"VulnerabilityID":"CVE-1","Severity":"HIGH"},{"VulnerabilityID":"CVE-2","Severity":"HIGH"},` +
+		`{"VulnerabilityID":"CVE-3","Severity":"CRITICAL"}]}]}`
+	found, err := (&scanning.TrivyScanner{Runner: trivy(out)}).ScanImages(context.Background(), []string{"api:1"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := func(domain string, criticals int, findings []choristerv1alpha1.VulnerabilityFinding) *choristerv1alpha1.ChoVulnerabilityReport {
+		return &choristerv1alpha1.ChoVulnerabilityReport{ObjectMeta: metav1.ObjectMeta{Name: "shop-" + domain, Namespace: "default"},
+			Spec:   choristerv1alpha1.ChoVulnerabilityReportSpec{Application: "shop", Domain: domain},
+			Status: choristerv1alpha1.ChoVulnerabilityReportStatus{CriticalCount: criticals, Findings: findings}}
+	}
+	q := NewQuerier(fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(
+		report("all", found.CriticalCount, found.Findings), report("clean", 0, nil), report("high", 0, found.Findings[:2])).Build())
+	for severity, want := range map[string]string{
+		"":         "all: 1 critical, 2 high; clean: 0 critical, 0 high; high: 0 critical, 2 high; ",
+		"high":     "all: 1 critical, 2 high; high: 0 critical, 2 high; ",
+		"critical": "all: 1 critical, 2 high; ",
+	} {
+		list, err := q.ListVulnerabilityReports(context.Background(), VulnFilter{MinSeverity: severity})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		for _, r := range list {
+			got += fmt.Sprintf("%s: %d critical, %d high; ", r.Domain, r.CriticalCount, r.HighCount)
+		}
+		if got != want {
+			t.Errorf("severity %q: got  %s\nwant %s", severity, got, want)
+		}
+	}
+}
+
+type trivy string
+
+func (out trivy) Run(context.Context, []byte, string, ...string) ([]byte, error) {
+	return []byte(out), nil
 }
