@@ -23,6 +23,17 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **While the webhooks are off, the log can still be misled.** chorister puts them back at once and says that they were
       off, but what somebody wrote in the meantime stays: the notes about who edited an object, and what `status.audited`
       says is on record.
+- [ ] **The weekly run of kube-bench measures nothing (seen, with the program alone).** Its pod sees neither the processes
+      nor the files of its node. Then kube-bench still ends with success and calls 47 of 60 checks of the control plane
+      failed, however it is set up. So reading the result as it is would put false findings into the evidence, and it stays Unknown.
+      Decide first: may chorister run a pod as root that sees the processes and settings of each node, once a week?
+      If so: a namespace of its own that nobody else may use, no token, no network, files read-only, image by digest,
+      the version of Kubernetes given by the controller. One Job for each node, with the control plane's checks only where that
+      runs. The controller may read logs in that namespace only, and only takes the pods of its own Jobs.
+      The status gets per node and section the counts, the failed checks by number and name, and the time.
+      Fail if a check failed that saw something (`actual_value`); Pass if every node has a complete result of the last two weeks
+      and nothing failed; else Unknown with the reason, also for checks that saw nothing. Name what kube-bench leaves
+      to a person (WARN), and that a managed control plane can't be looked at.
 
 ## 3. Keeping it closed
 

@@ -186,7 +186,7 @@ Earlier versions of this document claimed these. They don't exist, or do nothing
 | Network monitoring, anomaly detection, L7 rules between ordinary domains | No Hubble data is read, `egressHealth` is always Unknown. HTTP is checked only in front of restricted domains |
 | Alerts | Nobody is alerted. Grafana has no data sources |
 | Runtime detection | Policies for Tetragon are written; nobody reads what it finds, and the report never says Pass |
-| Results of kube-bench | It is scheduled every week, nobody collects the result, so the check is Unknown |
+| Results of kube-bench | It is scheduled every week, but its pod can't see the settings of the node, so the result would be wrong. Nobody collects it, and the check is Unknown |
 | Backups of databases | They need an object storage and settings for StackGres that chorister doesn't make. The rest has no backups |
 | High availability required by a profile | `policy.ha` has no effect |
 | Removing people who left an OIDC group | Access ends with the membership or its expiry date only |
