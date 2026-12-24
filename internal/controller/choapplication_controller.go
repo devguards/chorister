@@ -70,7 +70,6 @@ type ChoApplicationReconciler struct {
 // +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=chorister.dev,resources=chovulnerabilityreports,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=chorister.dev,resources=chovulnerabilityreports/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes;referencegrants,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies;tracingpolicies,verbs=get;list;watch;create;update;patch;delete
 
@@ -527,7 +526,7 @@ func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, 
 // deleteNamespace records and deletes the namespace of a domain if it exists and
 // belongs to it.
 func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *choristerv1alpha1.ChoApplication, domainName string) error {
-	return deleteClaimed(ctx, r.Client, r.Client, ownership.ForDomain(app, domainName), func(ns *corev1.Namespace) error {
+	return deleteClaimed(ctx, r.Client, ownership.ForDomain(app, domainName), func(ns *corev1.Namespace) error {
 		reason := "domain removed from the application"
 		if !app.DeletionTimestamp.IsZero() {
 			reason = "application deleted"
@@ -541,18 +540,14 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 
 // deleteClaimed deletes the namespace of a claim, unless it belongs to somebody else.
 // record is called first, once per deletion.
-func deleteClaimed(ctx context.Context, home, c client.Client, claim ownership.Claim, record func(*corev1.Namespace) error) error {
+func deleteClaimed(ctx context.Context, c client.Client, claim ownership.Claim, record func(*corev1.Namespace) error) error {
 	ns := &corev1.Namespace{}
 	if err := c.Get(ctx, types.NamespacedName{Name: claim.Namespace}, ns); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	err := claim.Check(ctx, home, ns)
-	if ownership.IsRefused(err) {
+	if err := claim.Check(ns); err != nil {
 		logf.FromContext(ctx).Info("Left a namespace alone", "namespace", claim.Namespace, "reason", err.Error())
 		return nil
-	}
-	if err != nil {
-		return err
 	}
 	if !ns.DeletionTimestamp.IsZero() {
 		return nil // already recorded

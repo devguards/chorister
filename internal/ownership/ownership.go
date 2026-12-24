@@ -19,16 +19,15 @@ limitations under the License.
 // Domains and sandboxes get a namespace each, named by joining names with "-".
 // Namespace names are global and applications are not: "bank" can exist twice, in
 // two namespaces, and "a-b" with domain "c" makes the same name as "a" with domain
-// "b-c". So the name of a namespace and its application label prove nothing. The
-// annotation chorister.dev/owner does: it names the one object that may use it.
+// "b-c". Labels prove nothing either: whoever may create a namespace can write them.
+// So only the annotation chorister.dev/owner counts. chorister writes it when it
+// creates a namespace, and it names the one object that may use it.
 package ownership
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -71,7 +70,6 @@ type Claim struct {
 	Namespace string
 	Owner     string
 	Labels    map[string]string
-	object    client.Object
 }
 
 // ApplicationOwner is the annotation value for the domains of an application.
@@ -85,7 +83,6 @@ func ForDomain(app *choristerv1alpha1.ChoApplication, domain string) Claim {
 		Namespace: app.Name + "-" + domain,
 		Owner:     ApplicationOwner(app),
 		Labels:    map[string]string{LabelApplication: app.Name, LabelDomain: domain},
-		object:    app,
 	}
 }
 
@@ -101,14 +98,12 @@ func ForSandbox(sandbox *choristerv1alpha1.ChoSandbox) Claim {
 		Namespace: SandboxNamespace(spec.Application, spec.Domain, spec.Name),
 		Owner:     "ChoSandbox/" + sandbox.Namespace + "/" + sandbox.Name,
 		Labels:    map[string]string{LabelApplication: spec.Application, LabelDomain: spec.Domain, LabelSandbox: spec.Name},
-		object:    sandbox,
 	}
 }
 
 // Check returns a RefusedError if the claim doesn't hold. ns is the namespace as it
-// is now, or nil if it doesn't exist. home reads the cluster with the applications
-// and sandboxes; the namespace may be in another one.
-func (c Claim) Check(ctx context.Context, home client.Reader, ns *corev1.Namespace) error {
+// is now, or nil if it doesn't exist.
+func (c Claim) Check(ns *corev1.Namespace) error {
 	refuse := func(format string, args ...any) error {
 		return &RefusedError{Namespace: c.Namespace, Reason: fmt.Sprintf(format, args...)}
 	}
@@ -118,29 +113,15 @@ func (c Claim) Check(ctx context.Context, home client.Reader, ns *corev1.Namespa
 	if ns == nil {
 		return nil
 	}
-	if owner, ok := ns.Annotations[Annotation]; ok {
-		if owner != c.Owner {
-			return refuse("it already belongs to %s: choose another name", owner)
-		}
+	switch owner := ns.Annotations[Annotation]; owner {
+	case c.Owner:
 		return nil
+	case "":
+		return refuse("it exists already, without the annotation %s=%s that chorister writes when it creates a namespace: "+
+			"choose another name, or delete the namespace if nobody needs it", Annotation, c.Owner)
+	default:
+		return refuse("it already belongs to %s: choose another name", owner)
 	}
-
-	// Earlier versions wrote labels only. Anything without them isn't chorister's.
-	labels := maps.Clone(ns.Labels)
-	maps.DeleteFunc(labels, func(key, _ string) bool {
-		return !slices.Contains([]string{LabelApplication, LabelDomain, LabelSandbox}, key)
-	})
-	if !maps.Equal(labels, c.Labels) {
-		return refuse("it exists already and was not made for %s: choose another name, or annotate it with %s=%s to hand it over", c.Owner, Annotation, c.Owner)
-	}
-	older, err := c.olderClaim(ctx, home)
-	if err != nil {
-		return err
-	}
-	if older != "" {
-		return refuse("%s is older and has the same claim to it: choose another name", older)
-	}
-	return nil
 }
 
 // Verify is Check for a namespace in the cluster of the application or sandbox.
@@ -148,55 +129,12 @@ func (c Claim) Verify(ctx context.Context, home client.Reader) error {
 	ns := &corev1.Namespace{}
 	err := home.Get(ctx, client.ObjectKey{Name: c.Namespace}, ns)
 	if apierrors.IsNotFound(err) {
-		return c.Check(ctx, home, nil)
+		return c.Check(nil)
 	}
 	if err != nil {
 		return err
 	}
-	return c.Check(ctx, home, ns)
-}
-
-// olderClaim finds an object from before this one that wants the same labels. An
-// earlier version let both use the namespace; from now on the first one has it.
-func (c Claim) olderClaim(ctx context.Context, home client.Reader) (string, error) {
-	var rivals []Claim
-	switch c.object.(type) {
-	case *choristerv1alpha1.ChoApplication:
-		list := &choristerv1alpha1.ChoApplicationList{}
-		if err := home.List(ctx, list); err != nil {
-			return "", err
-		}
-		for i := range list.Items {
-			app := &list.Items[i]
-			domain := c.Labels[LabelDomain]
-			_, had := app.Status.DomainNamespaces[domain]
-			if had || slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain }) {
-				rivals = append(rivals, ForDomain(app, domain))
-			}
-		}
-	case *choristerv1alpha1.ChoSandbox:
-		list := &choristerv1alpha1.ChoSandboxList{}
-		if err := home.List(ctx, list); err != nil {
-			return "", err
-		}
-		for i := range list.Items {
-			rivals = append(rivals, ForSandbox(&list.Items[i]))
-		}
-	}
-	for _, rival := range rivals {
-		if rival.Owner != c.Owner && maps.Equal(rival.Labels, c.Labels) && isOlder(rival, c) {
-			return rival.Owner, nil
-		}
-	}
-	return "", nil
-}
-
-func isOlder(a, b Claim) bool {
-	created, other := a.object.GetCreationTimestamp(), b.object.GetCreationTimestamp()
-	if created.Equal(&other) {
-		return a.Owner < b.Owner // Timestamps are in seconds. Any fixed order will do.
-	}
-	return created.Before(&other)
+	return c.Check(ns)
 }
 
 // HomeOf returns the namespace of the object in an owner annotation. An application

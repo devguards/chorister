@@ -64,15 +64,12 @@ const (
 )
 
 // isolationKinds are the kinds an application puts in the namespaces of its
-// domains to control or watch their traffic. Earlier versions also made routes
-// and grants for links; those are only ever removed.
+// domains to control or watch their traffic.
 var isolationKinds = []schema.GroupVersionKind{
 	networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
 	{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"},
 	{Group: "cilium.io", Version: "v1alpha1", Kind: "TracingPolicy"},
 	{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"},
-	{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"},
-	{Group: "gateway.networking.k8s.io", Version: "v1beta1", Kind: "ReferenceGrant"},
 }
 
 // pathKinds are the isolationKinds that open paths.
@@ -195,7 +192,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 		}
 	}
 	for domain, namespace := range mine {
-		if err := ensureIsolatedNamespace(ctx, r.Client, r.Client, ownership.ForDomain(app, domain),
+		if err := ensureIsolatedNamespace(ctx, r.Client, ownership.ForDomain(app, domain),
 			psaLevelForCompliance(app.Spec.Policy.Compliance)); err != nil {
 			errs = append(errs, err)
 			delete(mine, domain)
@@ -293,6 +290,8 @@ func setEncryptionCondition(app *choristerv1alpha1.ChoApplication) {
 
 // pruneDomain deletes what the application made in the namespace of a domain and
 // no longer wants there, and takes out of its policies what they open too much.
+// It knows its own objects by a label, so it leaves alone what a ChoNetwork or a
+// person made.
 func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, kinds []schema.GroupVersionKind) error {
 	namespace := app.Name + "-" + domain.Name
 	wanted := map[string]*unstructured.Unstructured{}
@@ -326,7 +325,7 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 					}
 					continue
 				}
-			} else if !madeForDomain(object, app.Name, domain.Name) {
+			} else if object.GetLabels()[labelManagedBy] != managedByApplication {
 				continue
 			}
 			if err := r.Delete(ctx, object); client.IgnoreNotFound(err) != nil {
@@ -337,47 +336,6 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 		}
 	}
 	return goerrors.Join(errs...)
-}
-
-// madeForDomain tells whether the application controller made an object. Earlier
-// versions didn't label their objects, so those are known by name and content.
-// Close enough is not enough here: "public-egress" of a ChoNetwork, or a policy
-// somebody wrote by hand, is not ours to delete.
-func madeForDomain(object *unstructured.Unstructured, app, domain string) bool {
-	name, labels := object.GetName(), object.GetLabels()
-	identified := labels[labelApplication] == app && labels[labelDomain] == domain
-	if identified && labels[labelManagedBy] == managedByApplication {
-		return true
-	}
-
-	ofLink := strings.HasPrefix(name, "link-") && strings.HasSuffix(name, "-"+domain)
-	first := func(fields ...string) map[string]any {
-		items, _, _ := unstructured.NestedSlice(object.Object, fields...)
-		if len(items) != 1 {
-			return nil
-		}
-		item, _ := items[0].(map[string]any)
-		return item
-	}
-	switch object.GetKind() {
-	case "NetworkPolicy":
-		return labels[compiler.LabelNetpolType] != "" ||
-			labels["chorister.dev/link-name"] != "" && strings.HasSuffix(name, "-deny-direct")
-	case "CiliumNetworkPolicy":
-		rule := first("spec", "egress")
-		return name == domain+"-l7-restricted" || name == domain+"-encryption-policy" ||
-			ofLink && rule["toEndpoints"] != nil && rule["toFQDNs"] == nil
-	case "TracingPolicy":
-		return identified && name == domain+"-runtime-tracing"
-	case "Certificate":
-		return identified && name == domain+"-tls"
-	case "HTTPRoute":
-		return ofLink && first("spec", "parentRefs")["name"] == "chorister-internal-gateway"
-	case "ReferenceGrant":
-		// These are in the namespace of the target: link-<name>-<consumer>.
-		return strings.HasPrefix(name, "link-") && first("spec", "to")["name"] == domain && first("spec", "from")["kind"] == "HTTPRoute"
-	}
-	return false
 }
 
 // neighbours returns the other applications in the namespace of an application, by
@@ -515,9 +473,7 @@ func (r *ChoApplicationReconciler) reportFailure(ctx context.Context, app *chori
 // ensureIsolatedNamespace creates the namespace of a claim, or puts back labels that
 // are missing or changed. The Pod Security labels matter for the network as well: a
 // pod on the network of its node is outside the reach of every network policy.
-//
-// home is the cluster with the application or sandbox, c the one with the namespace.
-func ensureIsolatedNamespace(ctx context.Context, home, c client.Client, claim ownership.Claim, psaLevel string) error {
+func ensureIsolatedNamespace(ctx context.Context, c client.Client, claim ownership.Claim, psaLevel string) error {
 	desired := map[string]string{
 		"pod-security.kubernetes.io/enforce": psaLevel,
 		"pod-security.kubernetes.io/audit":   psaLevel,
@@ -528,7 +484,7 @@ func ensureIsolatedNamespace(ctx context.Context, home, c client.Client, claim o
 	ns := &corev1.Namespace{}
 	err := c.Get(ctx, types.NamespacedName{Name: claim.Namespace}, ns)
 	if errors.IsNotFound(err) {
-		if err := claim.Check(ctx, home, nil); err != nil {
+		if err := claim.Check(nil); err != nil {
 			return err
 		}
 		return c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
@@ -539,10 +495,10 @@ func ensureIsolatedNamespace(ctx context.Context, home, c client.Client, claim o
 		return err
 	}
 
-	if err := claim.Check(ctx, home, ns); err != nil {
+	if err := claim.Check(ns); err != nil {
 		return err
 	}
-	changed := ns.Annotations[ownership.Annotation] != claim.Owner
+	changed := false
 	if ns.Labels == nil {
 		ns.Labels = map[string]string{}
 	}
@@ -555,10 +511,6 @@ func ensureIsolatedNamespace(ctx context.Context, home, c client.Client, claim o
 	if !changed {
 		return nil
 	}
-	if ns.Annotations == nil {
-		ns.Annotations = map[string]string{}
-	}
-	ns.Annotations[ownership.Annotation] = claim.Owner
 	return c.Update(ctx, ns)
 }
 

@@ -28,6 +28,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -114,6 +115,31 @@ var _ = Describe("Isolation in unusual states", func() {
 		}
 	})
 
+	It("doesn't take a namespace for its labels", func() {
+		createNamespace("lab-new", map[string]string{labelApplication: "lab", labelDomain: "new"})
+		app := newApp("lab", nil, domainSpec{Name: "new"}, domainSpec{Name: "late"})
+		Expect(reconcileApp(app)).To(MatchError(ContainSubstring("without the annotation chorister.dev/owner=ChoApplication/review/lab ")))
+		Expect(condition(app, "Ready").Reason).To(Equal("NamespaceRefused"))
+		Expect(policyNames("lab-new")).To(BeEmpty())
+		Expect(policyNames("lab-late")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		Expect(app.Status.DomainNamespaces).To(Equal(map[string]string{"late": "lab-late"}))
+
+		By("not even when the status lists it")
+		app.Status.DomainNamespaces["new"] = "lab-new"
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		Expect(reconcileApp(app)).To(MatchError(ContainSubstring("lab-new can't be used")))
+		Expect(app.Status.DomainNamespaces).NotTo(HaveKey("new"))
+
+		By("doing the same for sandboxes")
+		createNamespace("lab-new-sandbox-al", map[string]string{labelApplication: "lab", labelDomain: "new", labelSandbox: "al"})
+		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "lab-al", Namespace: team},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: "lab", Domain: "new", Name: "al", Owner: "a@example.com"}}
+		Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
+		r := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(sandbox)})
+		Expect(err).To(MatchError(ContainSubstring("without the annotation chorister.dev/owner=ChoSandbox/review/lab-al ")))
+	})
+
 	It("finishes the other policies when one can't be written", func() {
 		app := newApp("part", nil,
 			domainSpec{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},
@@ -144,6 +170,24 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(condition(app, "Valid").Status).To(Equal(metav1.ConditionFalse))
 		Expect(condition(app, "Valid").Message).To(ContainSubstring(`names consumer "nobody"`))
 		Expect(condition(app, "Ready").Status).To(Equal(metav1.ConditionFalse))
+	})
+
+	It("refuses a ChoNetwork in a namespace with labels and no owner", func() {
+		createNamespace("early-pay", map[string]string{labelApplication: "early", labelDomain: "pay"})
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: "early-pay"}, Spec: choristerv1alpha1.ChoNetworkSpec{
+			Application: "early", Domain: "pay", Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"any.example"}},
+		}}
+		Expect(k8sClient.Create(ctx, network)).To(Succeed())
+		r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
+		Expect(network.Status.Conditions[0].Message).To(ContainSubstring("no owner"))
+		list := &unstructured.UnstructuredList{}
+		list.SetAPIVersion("cilium.io/v2")
+		list.SetKind("CiliumNetworkPolicyList")
+		Expect(k8sClient.List(ctx, list, client.InNamespace("early-pay"))).To(Succeed())
+		Expect(list.Items).To(BeEmpty())
 	})
 
 	// The other tests call Reconcile. This one runs the controllers, to see that they

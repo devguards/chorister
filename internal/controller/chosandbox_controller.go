@@ -99,7 +99,7 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			}
 			targetClient, _ := r.resolveTargetClient(ctx)
 			recorded := func(*corev1.Namespace) error { return nil }
-			if err := deleteClaimed(ctx, r.Client, targetClient, ownership.ForSandbox(sandbox), recorded); err != nil {
+			if err := deleteClaimed(ctx, targetClient, ownership.ForSandbox(sandbox), recorded); err != nil {
 				return ctrl.Result{}, err
 			}
 			log.Info("Cleaned up sandbox namespace", "namespace", nsName)
@@ -319,11 +319,7 @@ func (r *ChoSandboxReconciler) checkNamespace(ctx context.Context, sandbox *chor
 	} else if err != nil {
 		return nil, err
 	}
-	err = claim.Check(ctx, r.Client, ns)
-	if ownership.IsRefused(err) {
-		return err, nil
-	}
-	return nil, err
+	return claim.Check(ns), nil
 }
 
 // ensureSandboxIsolation creates the sandbox namespace and its policies, or puts
@@ -333,7 +329,7 @@ func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandb
 	if app != nil {
 		psaLevel = psaLevelForCompliance(app.Spec.Policy.Compliance)
 	}
-	if err := ensureIsolatedNamespace(ctx, r.Client, targetClient, ownership.ForSandbox(sandbox), psaLevel); err != nil {
+	if err := ensureIsolatedNamespace(ctx, targetClient, ownership.ForSandbox(sandbox), psaLevel); err != nil {
 		return err
 	}
 	labels := map[string]string{labelApplication: sandbox.Spec.Application, labelSandbox: sandbox.Spec.Name}

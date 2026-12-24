@@ -238,7 +238,7 @@ func (r *ChoNetworkReconciler) lookupApplication(ctx context.Context, network *c
 	}
 	owner, owned := ns.Annotations[ownership.Annotation]
 	if !owned && ns.Labels[labelApplication] != "" {
-		return nil, false, fmt.Errorf("namespace %s has no owner yet", ns.Name) // Just after an upgrade.
+		return nil, false, &ownership.RefusedError{Namespace: ns.Name, Reason: "it has the labels of an application, but no owner: chorister didn't make it"}
 	}
 	places := []string{network.Namespace, "default"}
 	if owned {

@@ -739,7 +739,7 @@ Namespace: {application}-{domain}                 # myproduct-payments; one owne
 Sandbox:   {application}-{domain}-sandbox-{name}  # myproduct-payments-sandbox-alice
 ```
 
-Production has no suffix. Sandboxes always have `-sandbox-{name}`. Names alone can still collide (a domain may be called `pay-sandbox-x`, two applications may share a name), so the annotation `chorister.dev/owner` on the namespace decides who may use it. The first one has it, anybody else is refused.
+Production has no suffix. Sandboxes always have `-sandbox-{name}`. Names alone can still collide (a domain may be called `pay-sandbox-x`, two applications may share a name), so the annotation `chorister.dev/owner` on the namespace decides who may use it. chorister writes it when it creates the namespace. The first one has it, anybody else is refused, and so is a namespace without the annotation, whatever its labels say.
 
 ---
 

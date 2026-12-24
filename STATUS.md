@@ -17,8 +17,8 @@ means:
   object that arrives at the same name (an application of the same name in another
   namespace, `a-b` + `c` against `a` + `b-c`, a sandbox against a domain) is refused
   at admission and by the controller with Ready=False, reason `NamespaceRefused`, and
-  so are namespaces chorister didn't make and names starting with `kube-`. After an
-  upgrade the oldest object keeps the namespace.
+  so are names starting with `kube-` and namespaces without that annotation: labels
+  don't count, and chorister never takes over a namespace that is already there.
   Promotions and memberships also act only in namespaces of their own application.
   A promotion for another one ends as Failed; a membership loses the access it had
   and shows Ready=False, reason `NamespaceRefused`. Each refusal is one audit event.

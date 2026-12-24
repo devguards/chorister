@@ -68,11 +68,11 @@ var _ = Describe("Sandbox isolation", func() {
 		}
 	}
 
-	It("repairs a sandbox from an earlier version and names pods that get around it", func() {
-		// What earlier versions left behind: no Pod Security labels and a widened default-deny.
+	It("repairs a sandbox that somebody opened and names pods that get around it", func() {
+		// Without Pod Security labels, and with a widened default-deny.
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "sbrep-pay-sandbox-al", Labels: map[string]string{
 			labelApplication: "sbrep", labelDomain: "pay", labelSandbox: "al",
-		}}}
+		}, Annotations: map[string]string{ownership.Annotation: "ChoSandbox/default/sbrep-al"}}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 		Expect(k8sClient.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: ns.Name}})).To(Succeed())
 		Expect(k8sClient.Create(ctx, pod(ns.Name, true))).To(Succeed())
@@ -143,7 +143,7 @@ var _ = Describe("Sandbox isolation", func() {
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 
 		sandbox := newSandbox("sbcol", "x")
-		Expect(reconcileSandbox(sandbox)).To(MatchError(ContainSubstring("was not made for")))
+		Expect(reconcileSandbox(sandbox)).To(MatchError(ContainSubstring("without the annotation")))
 		Expect(k8sClient.Delete(ctx, sandbox)).To(Succeed())
 		Expect(reconcileSandbox(sandbox)).To(Succeed())
 
@@ -221,6 +221,9 @@ var _ = Describe("Application isolation", func() {
 		l7 := unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "prune-auth", "allow-ingress-from-pay-8080", nil)
 		certificate := unstructuredObject("cert-manager.io/v1", "Certificate", "prune-auth", "auth-tls", nil)
 		tracing := unstructuredObject("cilium.io/v1alpha1", "TracingPolicy", "prune-auth", "auth-runtime-tracing", nil)
+		byHand := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "allow-ingress-from-tools-8080", Namespace: "prune-auth",
+			Labels: map[string]string{labelApplication: "prune", labelDomain: "auth"}}}
+		Expect(k8sClient.Create(ctx, byHand)).To(Succeed())
 		for _, object := range []client.Object{l7, certificate, tracing} {
 			Expect(exists(object)).To(BeTrue(), object.GetName())
 		}
@@ -230,7 +233,7 @@ var _ = Describe("Application isolation", func() {
 		Expect(reconcileApp(app)).To(Succeed())
 
 		Expect(policyNames("prune-pay")).To(ConsistOf("default-deny", "allow-same-namespace"))
-		Expect(policyNames("prune-auth")).To(ConsistOf("default-deny", "allow-same-namespace"))
+		Expect(policyNames("prune-auth")).To(ConsistOf("default-deny", "allow-same-namespace", byHand.Name))
 		for _, object := range []client.Object{l7, certificate, tracing} {
 			Expect(exists(object)).To(BeFalse(), object.GetName())
 		}
@@ -243,7 +246,7 @@ var _ = Describe("Application isolation", func() {
 		consumes := []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}
 		app := newApp("l7",
 			choristerv1alpha1.DomainSpec{Name: "pay", Consumes: consumes},
-			choristerv1alpha1.DomainSpec{Name: "auth", Sensitivity: "restricted", Supplies: &choristerv1alpha1.SupplySpec{
+			choristerv1alpha1.DomainSpec{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{
 				Services: []string{"api"}, Port: 8080, Consumers: []choristerv1alpha1.SupplyConsumer{{Application: "l7shop", Domain: "web"}},
 			}},
 		)
@@ -251,22 +254,12 @@ var _ = Describe("Application isolation", func() {
 		shop.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "a", Target: "l7", TargetDomain: "auth", Port: 8080, Consumers: []string{"web"}}}
 		Expect(k8sClient.Update(ctx, shop)).To(Succeed())
 		Expect(reconcileApp(shop)).To(Succeed())
-		// Earlier versions made these. The first allowed every port, the second did nothing.
-		createNamespace("l7-auth", map[string]string{labelApplication: "l7", labelDomain: "auth"}, nil)
-		old := []client.Object{
-			unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "l7-auth", "auth-encryption-policy", nil),
-			unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "l7-auth", "auth-l7-restricted", nil),
-			&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "allow-ingress-from-pay-8080", Namespace: "l7-auth",
-				Labels: map[string]string{labelApplication: "l7", compiler.LabelNetpolType: "supplies-ingress"}}},
-		}
-		for _, object := range old {
-			Expect(k8sClient.Create(ctx, object)).To(Succeed())
-		}
-
 		Expect(reconcileApp(app)).To(Succeed())
-		for _, object := range old {
-			Expect(exists(object)).To(BeFalse(), "%T %s", object, object.GetName())
-		}
+		Expect(policyNames("l7-auth")).To(ConsistOf("default-deny", "allow-same-namespace", "allow-ingress-from-pay-8080", "link-ingress-from-l7shop-web-8080"))
+
+		app.Spec.Domains[1].Sensitivity = "restricted"
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(reconcileApp(app)).To(Succeed())
 		// A plain policy for a caller would cancel the HTTP rule for that caller.
 		Expect(policyNames("l7-auth")).To(ConsistOf("default-deny", "allow-same-namespace"))
 		for name, source := range map[string]string{"allow-ingress-from-pay-8080": "l7-pay", "link-ingress-from-l7shop-web-8080": "l7shop-web"} {
@@ -327,46 +320,6 @@ var _ = Describe("Application isolation", func() {
 		Expect(policyNames("l7-auth")).To(ConsistOf("default-deny", "allow-same-namespace", "public-ingress"))
 	})
 
-	It("removes what earlier versions made for links and nothing else", func() {
-		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "oldlink-web", Labels: map[string]string{labelApplication: "oldlink", labelDomain: "web"}}})).To(Succeed())
-		const ns = "oldlink-web"
-		toEndpoints := map[string]any{"egress": []any{map[string]any{"toEndpoints": []any{map[string]any{}}}}}
-		toFQDNs := map[string]any{"egress": []any{map[string]any{"toEndpoints": []any{map[string]any{}}}, map[string]any{"toFQDNs": []any{map[string]any{"matchName": "a.example"}}}}}
-		route := func(gateway string) map[string]any {
-			return map[string]any{"parentRefs": []any{map[string]any{"name": gateway}}}
-		}
-		directPolicy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
-			Name: "link-x-web-deny-direct", Namespace: ns, Labels: map[string]string{"chorister.dev/link-name": "x"},
-		}}
-		byHand := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "link-by-hand-web", Namespace: ns}}
-		old := []client.Object{
-			directPolicy,
-			unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", ns, "link-x-web", toEndpoints),
-			unstructuredObject("gateway.networking.k8s.io/v1", "HTTPRoute", ns, "link-x-web", route("chorister-internal-gateway")),
-			unstructuredObject("gateway.networking.k8s.io/v1beta1", "ReferenceGrant", ns, "link-y-other", map[string]any{
-				"from": []any{map[string]any{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "namespace": "b-other"}},
-				"to":   []any{map[string]any{"group": "", "kind": "Service", "name": "web"}},
-			}),
-		}
-		// Made by a ChoNetwork or by a person, with names that look alike.
-		others := []client.Object{
-			byHand,
-			unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", ns, "link-z-web", toFQDNs),
-			unstructuredObject("gateway.networking.k8s.io/v1", "HTTPRoute", ns, "link-z-web", route("chorister-internet-gateway")),
-		}
-		for _, object := range append(old, others...) {
-			Expect(k8sClient.Create(ctx, object)).To(Succeed())
-		}
-
-		Expect(reconcileApp(newApp("oldlink", choristerv1alpha1.DomainSpec{Name: "web"}))).To(Succeed())
-		for _, object := range old {
-			Expect(exists(object)).To(BeFalse(), "%T %s", object, object.GetName())
-		}
-		for _, object := range others {
-			Expect(exists(object)).To(BeTrue(), "%T %s", object, object.GetName())
-		}
-	})
-
 	It("closes paths in one domain when another domain fails, and says so", func() {
 		app := newApp("joint",
 			choristerv1alpha1.DomainSpec{Name: "a-b"},
@@ -376,12 +329,12 @@ var _ = Describe("Application isolation", func() {
 		// Application "joint-a" with domain "b" has the same namespace name.
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "joint-a-b", Labels: map[string]string{labelApplication: "joint-a", labelDomain: "b"}}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
-		Expect(reconcileApp(app)).To(MatchError(ContainSubstring("was not made for")))
+		Expect(reconcileApp(app)).To(MatchError(ContainSubstring("without the annotation")))
 		Expect(policyNames("joint-pay")).To(ContainElement("allow-egress-to-auth-8080"))
 		ready := meta.FindStatusCondition(app.Status.Conditions, "Ready")
 		Expect(ready).NotTo(BeNil())
 		Expect(ready.Status).To(Equal(metav1.ConditionFalse))
-		Expect(ready.Message).To(ContainSubstring("was not made for"))
+		Expect(ready.Message).To(ContainSubstring("without the annotation"))
 
 		app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "a-b"}, {Name: "pay"}}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
@@ -466,13 +419,6 @@ var _ = Describe("Application isolation", func() {
 	})
 
 	It("closes the path of an undeclared service and keeps the others open", func() {
-		// An earlier version opened every pod of the supplier with this policy.
-		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "svc-auth", Labels: map[string]string{labelApplication: "svc", labelDomain: "auth"}}})).To(Succeed())
-		Expect(k8sClient.Create(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
-			Name: "allow-ingress-from-consumers-8080", Namespace: "svc-auth",
-			Labels: map[string]string{labelApplication: "svc", compiler.LabelNetpolType: "supplies-ingress"},
-		}})).To(Succeed())
-
 		app := newApp("svc",
 			choristerv1alpha1.DomainSpec{Name: "pay", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},
 			choristerv1alpha1.DomainSpec{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"db"}, Port: 8080}}},
@@ -589,23 +535,8 @@ var _ = Describe("Application isolation", func() {
 		impostor.Spec.Domains = append(impostor.Spec.Domains, choristerv1alpha1.DomainSpec{Name: "evil", Consumes: consumesPricing})
 		Expect(k8sClient.Create(ctx, impostor)).To(Succeed())
 
-		By("adopting a namespace of an earlier version for the older application only")
-		createNamespace("same-pricing", map[string]string{labelApplication: "same", labelDomain: "pricing"}, nil)
-		for _, a := range []*choristerv1alpha1.ChoApplication{impostor, app} {
-			a.Status.DomainNamespaces = map[string]string{"pricing": "same-pricing"}
-			Expect(k8sClient.Status().Update(ctx, a)).To(Succeed())
-		}
-		// The path the impostor opened under the earlier version.
-		Expect(k8sClient.Create(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
-			Name: "allow-ingress-from-evil-8080", Namespace: "same-pricing",
-			Labels: map[string]string{labelApplication: "same", labelDomain: "pricing", labelManagedBy: managedByApplication},
-		}})).To(Succeed())
-		Expect(reconcileApp(impostor)).To(MatchError(ContainSubstring("ChoApplication/default/same is older")))
-		Expect(ownerOf("same-pricing")).To(BeEmpty())
-		Expect(policyNames("same-pricing")).To(ConsistOf("allow-ingress-from-evil-8080"))
 		Expect(reconcileApp(app)).To(Succeed())
 		Expect(ownerOf("same-pricing")).To(Equal("ChoApplication/default/same"))
-		Expect(policyNames("same-pricing")).To(ConsistOf("default-deny", "allow-same-namespace"))
 
 		By("telling the second one why, without touching anything")
 		Expect(reconcileApp(impostor)).To(MatchError(ContainSubstring("already belongs to ChoApplication/default/same")))
@@ -658,7 +589,7 @@ var _ = Describe("Application isolation", func() {
 	It("does not take over namespaces that chorister didn't make", func() {
 		Expect(reconcileApp(newApp("kube", choristerv1alpha1.DomainSpec{Name: "system"}))).To(MatchError(ContainSubstring("reserved for Kubernetes")))
 		ns := createNamespace("cho-tools", map[string]string{"team": "x"}, nil)
-		Expect(reconcileApp(newApp("cho", choristerv1alpha1.DomainSpec{Name: "tools"}))).To(MatchError(ContainSubstring("was not made for ChoApplication/default/cho")))
+		Expect(reconcileApp(newApp("cho", choristerv1alpha1.DomainSpec{Name: "tools"}))).To(MatchError(ContainSubstring("without the annotation chorister.dev/owner=ChoApplication/default/cho ")))
 		Expect(policyNames("kube-system")).To(BeEmpty())
 		Expect(policyNames(ns.Name)).To(BeEmpty())
 		version := ns.ResourceVersion
