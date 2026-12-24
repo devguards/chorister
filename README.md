@@ -509,20 +509,20 @@ What Cilium leaves in clear: traffic between pods on the same node, to and from 
 
 ### At rest
 
-chorister can't see whether a disk is encrypted, so it goes by what its StorageClass says. Either the class asks its driver for it, as with AWS EBS:
+chorister can't see whether a disk is encrypted, so it goes by what its StorageClass says. Either the class asks its driver for it, which counts for the drivers of AWS EBS, Ceph (also with Rook), Longhorn, Alibaba Cloud disks, Scaleway and IBM Cloud VPC:
 
 ```yaml
 parameters:
   encrypted: "true"
 ```
 
-or you declare it. Google Cloud and Azure encrypt every managed disk and their classes don't mention it. Do this only if it's true, because chorister and the compliance report take your word for it:
+or you declare it. Google Cloud and Azure encrypt every managed disk and their classes don't mention it. Any other driver needs this too, also with `encrypted: "true"`: a driver that doesn't know the parameter ignores it without a word and makes a plain disk. Do this only if it's true, because chorister and the compliance report take your word for it:
 
 ```bash
 kubectl annotate storageclass <name> storageclass.kubernetes.io/is-encrypted=true
 ```
 
-If both are there, the parameter counts. Making encrypted volumes and keeping their keys is up to the platform.
+If the parameter says `"false"`, or `"true"` with one of the drivers above, the annotation doesn't count. Making encrypted volumes and keeping their keys is up to the platform.
 
 | Domain | A database, queue, cache with persistence, or block and file storage |
 |---|---|

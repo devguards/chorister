@@ -104,7 +104,7 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			setCondition(&storage.Status.Conditions, invalidSize(storage, "size", err))
 			return ctrl.Result{}, r.Status().Update(ctx, storage)
 		}
-		chosen, err := chooseDisk(ctx, r.Client, storage, storage.Spec.StorageClass, false, claimOfStorage(storage))
+		chosen, err := chooseDisk(ctx, r.Client, storage, storage.Spec.StorageClass, false, validation.ClaimOfStorage(storage))
 		if err != nil {
 			return ctrl.Result{}, err
 		}

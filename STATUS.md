@@ -483,9 +483,11 @@ Status fields only claim what the controller verified:
   there is no vulnerability report, neither for a domain nor for a promotion, and
   the conditions `VulnerabilityScanningReady` and `SecurityScanReady` are Unknown
   with the reason `NothingToScan`.
-- A StorageClass counts as encrypted only when `encrypted: "true"` or the
-  `is-encrypted` annotation says so; a node-stage secret or
+- A StorageClass counts as encrypted only when `encrypted: "true"`, with a driver that is
+  known to act on it, or the `is-encrypted` annotation says so; a node-stage secret or
   `encrypted: "false"` no longer does.
+- `volumes-encrypted` is `Unknown` with the name of every database, queue, persistent cache, and block
+  or file storage that has no volume yet, and of every object storage.
 - **Sensitive data only on such a class**: in a confidential or restricted domain, and
   in a sandbox of one, a database, queue, persistent cache or block and file storage isn't
   created without it (`Ready` False, `DiskNotEncrypted`). Other domains get a warning

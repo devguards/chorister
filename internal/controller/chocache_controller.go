@@ -135,7 +135,7 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			setCondition(&cache.Status.Conditions, invalidSize(cache, "persistence.size", err))
 			return ctrl.Result{}, r.Status().Update(ctx, cache)
 		}
-		chosen, err := chooseDisk(ctx, r.Client, cache, cache.Spec.Persistence.StorageClass, false, claimOfStatefulSet(cache.Name))
+		chosen, err := chooseDisk(ctx, r.Client, cache, cache.Spec.Persistence.StorageClass, false, validation.ClaimOfStatefulSet(cache.Name))
 		if err != nil {
 			return ctrl.Result{}, err
 		}

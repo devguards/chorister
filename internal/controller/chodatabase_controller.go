@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 const dbFinalizerName = "chorister.dev/database-archive"
@@ -122,7 +123,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		instances = 2
 	}
 
-	where, err := chooseDisk(ctx, r.Client, db, "", true, claimOfDatabase(db))
+	where, err := chooseDisk(ctx, r.Client, db, "", true, validation.ClaimOfDatabase(db))
 	if err != nil {
 		return ctrl.Result{}, err
 	}

@@ -29,6 +29,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 const (
@@ -54,26 +55,26 @@ func lifecycleOf(obj client.Object) *lifecycle {
 	switch o := obj.(type) {
 	case *choristerv1alpha1.ChoDatabase:
 		s := &o.Status
-		return &lifecycle{"ChoDatabase", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, claimOfDatabase(o)}
+		return &lifecycle{"ChoDatabase", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, validation.ClaimOfDatabase(o)}
 	case *choristerv1alpha1.ChoQueue:
 		s := &o.Status
 		l := &lifecycle{"ChoQueue", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, nil}
 		if o.Spec.Type != "streaming" {
-			l.isVolume = claimOfStatefulSet(o.Name)
+			l.isVolume = validation.ClaimOfStatefulSet(o.Name)
 		}
 		return l
 	case *choristerv1alpha1.ChoCache:
 		s := &o.Status
 		l := &lifecycle{"ChoCache", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, nil}
 		if cachePersists(o) {
-			l.isVolume = claimOfStatefulSet(o.Name)
+			l.isVolume = validation.ClaimOfStatefulSet(o.Name)
 		}
 		return l
 	case *choristerv1alpha1.ChoStorage:
 		s := &o.Status
 		l := &lifecycle{"ChoStorage", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, nil}
 		if o.Spec.Variant != "object" {
-			l.isVolume = claimOfStorage(o)
+			l.isVolume = validation.ClaimOfStorage(o)
 		}
 		return l
 	}

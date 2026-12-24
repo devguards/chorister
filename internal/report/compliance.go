@@ -719,26 +719,45 @@ func checkEncryptionAtRest(ctx context.Context, c client.Client, app *choristerv
 			f.unknown = append(f.unknown, fmt.Sprintf("volumes in %s (%v)", ns, err))
 			continue
 		}
-		databases := &choristerv1alpha1.ChoDatabaseList{}
-		if err := c.List(ctx, databases, client.InNamespace(ns)); err != nil {
-			f.unknown = append(f.unknown, fmt.Sprintf("databases in %s (%v)", ns, err))
-			continue
-		}
-		hasVolume := map[string]bool{}
 		for i := range claims.Items {
-			claim := &claims.Items[i]
-			hasVolume[claim.Labels["stackgres.io/cluster-name"]] = true
-			f.addVolume(ctx, c, claim)
+			f.addVolume(ctx, c, &claims.Items[i])
 		}
-		for _, db := range databases.Items {
-			// The name the ChoDatabase controller gives its StackGres cluster.
-			if !hasVolume[db.Spec.Domain+"-"+db.Name] {
-				f.unknown = append(f.unknown, fmt.Sprintf("database %s/%s (no volume found)", ns, db.Name))
+		// Everything that keeps data has a volume. Without one there is nothing to judge yet.
+		needsVolume := func(kind, name string, isOwn func(*corev1.PersistentVolumeClaim) bool) {
+			if !slices.ContainsFunc(claims.Items, func(claim corev1.PersistentVolumeClaim) bool { return isOwn(&claim) }) {
+				f.unknown = append(f.unknown, fmt.Sprintf("%s %s/%s (no volume found)", kind, ns, name))
 			}
 		}
+		databases, queues := &choristerv1alpha1.ChoDatabaseList{}, &choristerv1alpha1.ChoQueueList{}
+		caches, storages := &choristerv1alpha1.ChoCacheList{}, &choristerv1alpha1.ChoStorageList{}
+		for _, list := range []client.ObjectList{databases, queues, caches, storages} {
+			if err := c.List(ctx, list, client.InNamespace(ns)); err != nil {
+				f.unknown = append(f.unknown, fmt.Sprintf("what keeps data in %s (%v)", ns, err))
+			}
+		}
+		for i := range databases.Items {
+			needsVolume("database", databases.Items[i].Name, validation.ClaimOfDatabase(&databases.Items[i]))
+		}
+		for _, queue := range queues.Items {
+			needsVolume("queue", queue.Name, validation.ClaimOfStatefulSet(queue.Name))
+		}
+		for _, cache := range caches.Items {
+			if cache.Spec.Persistence != nil && cache.Spec.Persistence.Enabled {
+				needsVolume("cache", cache.Name, validation.ClaimOfStatefulSet(cache.Name))
+			}
+		}
+		for i := range storages.Items {
+			storage := &storages.Items[i]
+			if storage.Spec.Variant == "object" {
+				f.unknown = append(f.unknown, fmt.Sprintf("object storage %s/%s (chorister doesn't look at buckets)", ns, storage.Name))
+				continue
+			}
+			needsVolume(storage.Spec.Variant+" storage", storage.Name, validation.ClaimOfStorage(storage))
+		}
 	}
-	f.apply(&check, "Read the volume claims in each domain namespace, the volume bound to each and the StorageClass it was made from; "+
-		"object storage and the disks themselves were not looked at")
+	f.apply(&check, "Read the volume claims in each domain namespace, the volume bound to each and the StorageClass it was made from, "+
+		"and whether every database, queue, cache and storage that keeps data has a volume. If an administrator declared with the annotation "+validation.EncryptedAnnotation+
+		" that a class encrypts, that was believed. Backups, buckets and the disks themselves were not looked at")
 	return check
 }
 
@@ -787,7 +806,7 @@ func (f *findings) addVolume(ctx context.Context, c client.Client, claim *corev1
 	case validation.EncryptionOff:
 		f.failed = append(f.failed, fmt.Sprintf("%s (StorageClass %s turns encryption off)", name, sc.Name))
 	default:
-		unknown("StorageClass %s doesn't say", sc.Name)
+		unknown("%s", validation.EncryptionDoubt(sc))
 	}
 }
 

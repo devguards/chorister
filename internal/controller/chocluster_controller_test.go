@@ -717,7 +717,7 @@ var _ = Describe("ChoCluster Controller", func() {
 			// unencrypted volumes. The "encrypted" parameter does.
 			sc := &storagev1.StorageClass{
 				ObjectMeta:  metav1.ObjectMeta{Name: "enc-csi-cluster-test"},
-				Provisioner: "csi.example.com",
+				Provisioner: "csi.scaleway.com",
 				Parameters: map[string]string{
 					"encrypted": "true",
 					"csi.storage.k8s.io/node-stage-secret-name": "enc-secret",

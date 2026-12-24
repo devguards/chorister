@@ -159,7 +159,7 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		setCondition(&queue.Status.Conditions, invalidSize(queue, "jetStream.maxBytes", err))
 		return ctrl.Result{}, r.Status().Update(ctx, queue)
 	}
-	where, err := chooseDisk(ctx, r.Client, queue, "", false, claimOfStatefulSet(queue.Name))
+	where, err := chooseDisk(ctx, r.Client, queue, "", false, validation.ClaimOfStatefulSet(queue.Name))
 	if err != nil {
 		return ctrl.Result{}, err
 	}

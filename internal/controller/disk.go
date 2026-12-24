@@ -21,7 +21,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -141,12 +140,11 @@ func chooseDisk(ctx context.Context, c client.Client, obj client.Object, asked s
 		condition.Message = fmt.Sprintf("StorageClass %s doesn't encrypt its volumes", name)
 	default:
 		condition.Status, condition.Reason = metav1.ConditionUnknown, "NotDeclared"
-		condition.Message = fmt.Sprintf("StorageClass %s doesn't say whether its volumes are encrypted. "+
-			"If its provider always encrypts, set the annotation %s=true on it", name, validation.EncryptedAnnotation)
+		condition.Message = fmt.Sprintf("StorageClass %s doesn't exist", name)
 		if name == "" {
 			condition.Message = "No StorageClass is named, and there is no default one"
-		} else if !slices.ContainsFunc(classes, func(sc storagev1.StorageClass) bool { return sc.Name == name }) {
-			condition.Message = fmt.Sprintf("StorageClass %s doesn't exist", name)
+		} else if i := slices.IndexFunc(classes, func(sc storagev1.StorageClass) bool { return sc.Name == name }); i >= 0 {
+			condition.Message = fmt.Sprintf("%s. If its volumes always are encrypted, set the annotation %s=true on it", validation.EncryptionDoubt(&classes[i]), validation.EncryptedAnnotation)
 		}
 	}
 	if sensitivity == "" {
@@ -237,25 +235,6 @@ func sensitivityOf(ctx context.Context, c client.Client, namespace string) (sens
 		}
 	}
 	return "", onRecord(app), nil
-}
-
-// claimOfStatefulSet recognizes the claims that a StatefulSet makes from its template "data".
-func claimOfStatefulSet(name string) func(*corev1.PersistentVolumeClaim) bool {
-	return func(claim *corev1.PersistentVolumeClaim) bool {
-		number, ok := strings.CutPrefix(claim.Name, "data-"+name+"-")
-		_, err := strconv.Atoi(number)
-		return ok && err == nil
-	}
-}
-
-func claimOfDatabase(db *choristerv1alpha1.ChoDatabase) func(*corev1.PersistentVolumeClaim) bool {
-	return func(claim *corev1.PersistentVolumeClaim) bool {
-		return claim.Labels["stackgres.io/cluster-name"] == db.Spec.Domain+"-"+db.Name
-	}
-}
-
-func claimOfStorage(storage *choristerv1alpha1.ChoStorage) func(*corev1.PersistentVolumeClaim) bool {
-	return func(claim *corev1.PersistentVolumeClaim) bool { return claim.Name == storage.Name }
 }
 
 // enqueueAll reconciles everything of one kind. It is for changes that can make any

@@ -292,6 +292,26 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		}
 	}
 	encrypted := class(map[string]string{"encrypted": "true"})
+	local := encrypted.DeepCopy() // Knows no parameter "encrypted".
+	local.Provisioner = "disk.example.com"
+	declared := local.DeepCopy()
+	declared.Annotations = map[string]string{"storageclass.kubernetes.io/is-encrypted": "true"}
+	localVolume := volume(func(pv *corev1.PersistentVolume) {
+		pv.Spec.CSI.Driver, pv.Annotations["pv.kubernetes.io/provisioned-by"] = local.Provisioner, local.Provisioner
+	})
+	inNamespace := metav1.ObjectMeta{Name: "x", Namespace: ns.Name}
+	queue, cache := &choristerv1alpha1.ChoQueue{ObjectMeta: inNamespace}, &choristerv1alpha1.ChoCache{ObjectMeta: inNamespace}
+	keeps := cache.DeepCopy()
+	keeps.Spec.Persistence = &choristerv1alpha1.CachePersistenceSpec{Enabled: true}
+	storage := func(variant string) client.Object {
+		return &choristerv1alpha1.ChoStorage{ObjectMeta: inNamespace, Spec: choristerv1alpha1.ChoStorageSpec{Variant: variant}}
+	}
+	// claimed is the encrypted volume of a claim with this name.
+	claimed := func(name string, more ...client.Object) []client.Object {
+		c := claim.DeepCopy()
+		c.Name = name
+		return append(more, ns, c, encrypted, volume(func(pv *corev1.PersistentVolume) { pv.Spec.ClaimRef.Name = name }))
+	}
 	replaced := encrypted.DeepCopy()
 	replaced.CreationTimestamp = metav1.NewTime(made.Add(time.Minute))
 	member := func(expires *metav1.Time) *choristerv1alpha1.ChoDomainMembership {
@@ -398,6 +418,16 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: "ledger", Namespace: ns.Name},
 			Spec:       choristerv1alpha1.ChoDatabaseSpec{Domain: "payments"},
 		}}, CheckUnknown, "ledger (no volume found)"},
+		{"driver that knows no parameter for it", "volumes-encrypted", []client.Object{ns, claim, localVolume, local}, CheckUnknown, "doesn't know whether its driver disk.example.com acts on that"},
+		{"such a driver, but an administrator vouches", "volumes-encrypted", []client.Object{ns, claim, localVolume, declared}, CheckPass, "myproduct-payments/data"},
+		{"queue without volume", "volumes-encrypted", []client.Object{ns, queue}, CheckUnknown, "queue myproduct-payments/x (no volume found)"},
+		{"queue beside a volume of something else", "volumes-encrypted", claimed("data-x-y-0", queue), CheckUnknown, "queue myproduct-payments/x (no volume found)"},
+		{"queue", "volumes-encrypted", claimed("data-x-0", queue), CheckPass, "myproduct-payments/data-x-0"},
+		{"cache that keeps nothing", "volumes-encrypted", []client.Object{ns, cache}, CheckNotApplicable, ""},
+		{"cache without volume", "volumes-encrypted", []client.Object{ns, keeps}, CheckUnknown, "cache myproduct-payments/x (no volume found)"},
+		{"file storage without volume", "volumes-encrypted", claimed("data", storage("file")), CheckUnknown, "file storage myproduct-payments/x (no volume found)"},
+		{"block storage", "volumes-encrypted", claimed("x", storage("block")), CheckPass, "myproduct-payments/x"},
+		{"object storage", "volumes-encrypted", claimed("x", storage("object")), CheckUnknown, "object storage myproduct-payments/x (chorister doesn't look at buckets)"},
 		{"no storage", "volumes-encrypted", []client.Object{ns}, CheckNotApplicable, ""},
 		{"storage without namespace", "volumes-encrypted", nil, CheckUnknown, "not found"},
 		{"benchmark only scheduled", "kube-bench-result", []client.Object{clusterWith("kube-bench scheduled weekly", "")}, CheckUnknown, "No benchmark result"},
