@@ -72,7 +72,7 @@ means:
 - **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicyNamespaced,
   cert-manager Certificates. chorister doesn't encrypt traffic, Cilium does. For apps
   with confidential or restricted domains it checks that: `TrafficEncrypted` and
-  `Ready` are True only while every node says that it encrypts, and `CC-5` in the
+  `Ready` are True only while every node says that it encrypts, and `traffic-encrypted` in the
   compliance report asks the nodes itself. Traffic goes on if it is off. Compared with
   what is on the wire between two nodes: on and off, with WireGuard only.
   Between pods on one node nothing is encrypted.
@@ -106,7 +106,7 @@ means:
   `NetworkIsolated` of the application or sandbox names them, also those for the whole
   cluster (`CiliumClusterwideNetworkPolicy`) that can open something there, and the audit
   log has each once. Missing or changed admission policies show in the condition
-  `AdmissionRulesInstalled` of the ChoCluster, the audit log and the report (CC-2.1).
+  `AdmissionRulesInstalled` of the ChoCluster, the audit log and the report (`admission-rules-installed`).
   An Ingress or route that somebody made while the admission policies were off isn't
   reported. A sandbox in another cluster is only looked at once an hour. A policy that poses as
   the rule of a ChoNetwork that doesn't exist is deleted without an event.
@@ -251,7 +251,7 @@ means:
   delivers events that are still waiting. Memberships, promotions and sandboxes
   have the condition only while a write of theirs fails; they try again within a
   minute of Loki coming back. The controller keeps the time of the last check
-  that worked; if that is older than 5 minutes, `CC-6.1` in the compliance report
+  that worked; if that is older than 5 minutes, `audit-log-stored` in the compliance report
   is Unknown.
 - **Loki**: runs 3.5.5 with a generated configuration. Audit events are kept as
   long as the longest `auditRetention`, at least 2 years. Tested with the real
@@ -261,7 +261,7 @@ means:
 - **Who reaches the audit log**: only the controller and Grafana, by NetworkPolicy;
   the other parts of the monitoring stack are open to their own namespace only.
   Tried with real requests in scenario 15. Whoever controls the monitoring
-  namespace can still get in. `CC-6.6` in the compliance report reads the policies.
+  namespace can still get in. `audit-log-access` in the compliance report reads the policies.
 - **Mimir, Tempo, Alloy, Grafana**: start and answer, in fixed versions tested
   the same way. Not connected to each other yet, see `CHECKLIST.md`.
 
@@ -289,13 +289,14 @@ Status fields only claim what the controller verified:
   results, loaded Tetragon policies, a StorageClass that doesn't mention
   encryption, a volume made by hand, a network rule for an address range or for namespaces chosen by labels
   other than their name, an API error) is `Unknown`, and an application with
-  unknowns is `Unverified`, not `Compliant`.
-  Default-deny (CC-2) fails if a rule is open to anybody, also on one port. Internet
+  unknowns is `Unverified`, not `Passed`. Each check names the controls of SOC 2, ISO/IEC 27001:2022
+  and the CIS Kubernetes Benchmark that it supports, and the report says that it doesn't satisfy them.
+  Default-deny (`network-default-deny`) fails if a rule is open to anybody, also on one port. Internet
   ingress declared by a `ChoNetwork` passes and the evidence names it.
   It also reads Cilium's policies, those for the whole cluster too. A policy that is
   exactly what the application or a `ChoNetwork` declares now passes, one that is
   open to anybody fails, and any other that allows something is `Unknown`.
-  CC-7.1 reads the conditions of the daily scans (below) and how old the last
+  `images-scanned` reads the conditions of the daily scans (below) and how old the last
   scans are. It fails for an image with a critical finding or without a scan.
 - **The scanner needs room**: trivy runs in the controller's container, one scan at
   a time, with up to 2 GiB of memory for both and an `emptyDir` for its database.
@@ -369,7 +370,7 @@ ChoPromotionRequest only.
    not "Ready").
 3. **No OPA constraints.** Gatekeeper is deployed (inert) but no
    ConstraintTemplates/Constraints are created. The compliance report checks
-   CC-1 against the Pod Security level of the namespaces instead.
+   `pod-security-restricted` against the Pod Security level of the namespaces instead.
 4. **Rollback does not exist.** `promote --rollback` was removed from the
    CLI. Re-add only together with a real controller implementation.
 5. **Multi-cluster degrades silently.** `ClientForRole` falls back to the

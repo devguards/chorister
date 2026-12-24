@@ -93,89 +93,53 @@ func TestComplianceReport_Essential(t *testing.T) {
 		t.Fatal("expected at least one compliance check")
 	}
 
-	// CC-1 passes because the namespace enforces it, not because Gatekeeper
+	// pod-security-restricted passes because the namespace enforces it, not because Gatekeeper
 	// runs: chorister gives Gatekeeper no constraints to enforce.
-	foundCC1 := false
+	found := false
 	for _, c := range result.Checks {
-		if c.ControlID == "CC-1" {
-			foundCC1 = true
+		if c.ControlID == "pod-security-restricted" {
+			found = true
 			if c.Status != "Pass" {
-				t.Errorf("CC-1 should Pass when the namespace enforces restricted, got %q", c.Status)
+				t.Errorf("pod-security-restricted should Pass when the namespace enforces restricted, got %q", c.Status)
 			}
 		}
 	}
-	if !foundCC1 {
-		t.Error("expected CC-1 check to be present")
+	if !found {
+		t.Error("expected pod-security-restricted check to be present")
 	}
 }
 
-// TestComplianceReport_Regulated verifies additional ISO 27001 checks for regulated profile.
-func TestComplianceReport_Regulated(t *testing.T) {
-	s := testReportScheme()
-	app := testReportApp("myproduct", "regulated", []choristerv1alpha1.DomainSpec{
-		{Name: "payments", Sensitivity: "restricted"},
-	})
-	app.Spec.Policy.Promotion.RequireSecurityScan = true
-	app.Spec.Policy.AuditRetention = "2y"
-	cluster := &choristerv1alpha1.ChoCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "chorister-cluster"},
-		Status: choristerv1alpha1.ChoClusterStatus{
-			CISBenchmark:   "Pass",
-			OperatorStatus: map[string]string{"gatekeeper": "Ready", "tetragon": "Ready"},
-		},
-	}
-	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app, cluster).Build()
-	q := query.NewQuerier(fc)
-
-	result, err := ComplianceReport(context.Background(), q, app)
-	if err != nil {
-		t.Fatalf("ComplianceReport error: %v", err)
-	}
-
-	// Regulated profile should include ISO 27001 checks
-	hasISO := false
-	for _, c := range result.Checks {
-		if c.Framework == "ISO 27001" {
-			hasISO = true
-			break
-		}
-	}
-	if !hasISO {
-		t.Error("regulated profile should include ISO 27001 checks")
-	}
-}
-
-// TestComplianceStatusSummary verifies compliant vs non-compliant classification.
-func TestComplianceStatusSummary_Compliant(t *testing.T) {
+// TestComplianceStatusSummary verifies what the summary says when checks pass or fail.
+func TestComplianceStatusSummary_Passed(t *testing.T) {
 	result := &ComplianceResult{
 		AppName: "myproduct",
 		Profile: "essential",
 		Checks: []ComplianceCheck{
-			{Framework: "CIS Controls", ControlID: "CC-1", Status: "Pass", Description: "test"},
-			{Framework: "CIS Controls", ControlID: "CC-2", Status: "Pass", Description: "test"},
+			{ControlID: "pod-security-restricted", Status: "Pass", Description: "test"},
+			{ControlID: "network-default-deny", Status: "Pass", Description: "test"},
 		},
 	}
 	ss := ComplianceStatusSummary(result)
-	if ss.Phase != "Compliant" {
-		t.Errorf("expected Compliant, got %q", ss.Phase)
+	if ss.Phase != "Passed" {
+		t.Errorf("expected Passed, got %q", ss.Phase)
 	}
 	if ss.Details["Fail"] != "0" {
 		t.Errorf("expected Fail=0, got %q", ss.Details["Fail"])
 	}
 }
 
-func TestComplianceStatusSummary_NonCompliant(t *testing.T) {
+func TestComplianceStatusSummary_Failed(t *testing.T) {
 	result := &ComplianceResult{
 		AppName: "myproduct",
 		Profile: "essential",
 		Checks: []ComplianceCheck{
-			{Framework: "CIS Controls", ControlID: "CC-1", Status: "Pass"},
-			{Framework: "CIS Controls", ControlID: "CC-2", Status: "Fail"},
+			{ControlID: "pod-security-restricted", Status: "Pass"},
+			{ControlID: "network-default-deny", Status: "Fail"},
 		},
 	}
 	ss := ComplianceStatusSummary(result)
-	if ss.Phase != "NonCompliant" {
-		t.Errorf("expected NonCompliant, got %q", ss.Phase)
+	if ss.Phase != "Failed" {
+		t.Errorf("expected Failed, got %q", ss.Phase)
 	}
 }
 
@@ -373,53 +337,53 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		status   string
 		evidence string
 	}{
-		{"non-root not enforced", "CC-1", []client.Object{testNamespace("baseline")}, CheckFail, "level baseline"},
-		{"non-root without namespace", "CC-1", nil, CheckUnknown, "not found"},
-		{"default-deny", "CC-2", []client.Object{ns, deny}, CheckPass, "ok: myproduct-payments"},
-		{"no policies", "CC-2", []client.Object{ns}, CheckFail, "no policy denies ingress for all pods"},
-		{"deny on some pods", "CC-2", []client.Object{ns, testPolicy("some", networkingv1.NetworkPolicySpec{
+		{"non-root not enforced", "pod-security-restricted", []client.Object{testNamespace("baseline")}, CheckFail, "level baseline"},
+		{"non-root without namespace", "pod-security-restricted", nil, CheckUnknown, "not found"},
+		{"default-deny", "network-default-deny", []client.Object{ns, deny}, CheckPass, "ok: myproduct-payments"},
+		{"no policies", "network-default-deny", []client.Object{ns}, CheckFail, "no policy denies ingress for all pods"},
+		{"deny on some pods", "network-default-deny", []client.Object{ns, testPolicy("some", networkingv1.NetworkPolicySpec{
 			PolicyTypes: both, PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}},
 		})}, CheckFail, "no policy denies egress for all pods"},
-		{"deny undone", "CC-2", []client.Object{ns, deny, testPolicy("open", networkingv1.NetworkPolicySpec{
+		{"deny undone", "network-default-deny", []client.Object{ns, deny, testPolicy("open", networkingv1.NetworkPolicySpec{
 			PolicyTypes: both[:1], Ingress: []networkingv1.NetworkPolicyIngressRule{{}},
 		})}, CheckFail, "policy open allows all ingress"},
-		{"deny undone to the internet", "CC-2", []client.Object{ns, deny, testPolicy("out", networkingv1.NetworkPolicySpec{
+		{"deny undone to the internet", "network-default-deny", []client.Object{ns, deny, testPolicy("out", networkingv1.NetworkPolicySpec{
 			PolicyTypes: both[1:], Egress: []networkingv1.NetworkPolicyEgressRule{{
 				To: []networkingv1.NetworkPolicyPeer{{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0"}}},
 			}},
 		})}, CheckFail, "policy out allows egress with 1 address range(s), the widest 0.0.0.0/0"},
-		{"no namespace", "CC-2", nil, CheckUnknown, "not found"},
-		{"encrypted volume", "CC-3", []client.Object{ns, claim, volume(), encrypted}, CheckPass, "myproduct-payments/data"},
-		{"encryption off", "CC-3", []client.Object{ns, claim, volume(), class(map[string]string{"encrypted": "false"})}, CheckFail, "turns encryption off"},
-		{"class doesn't say", "CC-3", []client.Object{ns, claim, volume(), class(nil)}, CheckUnknown, "doesn't say"},
-		{"mount secret proves nothing", "CC-3", []client.Object{ns, claim, volume(), class(map[string]string{
+		{"no namespace", "network-default-deny", nil, CheckUnknown, "not found"},
+		{"encrypted volume", "volumes-encrypted", []client.Object{ns, claim, volume(), encrypted}, CheckPass, "myproduct-payments/data"},
+		{"encryption off", "volumes-encrypted", []client.Object{ns, claim, volume(), class(map[string]string{"encrypted": "false"})}, CheckFail, "turns encryption off"},
+		{"class doesn't say", "volumes-encrypted", []client.Object{ns, claim, volume(), class(nil)}, CheckUnknown, "doesn't say"},
+		{"mount secret proves nothing", "volumes-encrypted", []client.Object{ns, claim, volume(), class(map[string]string{
 			"csi.storage.k8s.io/node-stage-secret-name": "ceph",
 		})}, CheckUnknown, "doesn't say"},
-		{"claim not bound", "CC-3", []client.Object{ns, unbound, encrypted}, CheckUnknown, "not bound"},
-		{"volume gone", "CC-3", []client.Object{ns, claim, encrypted}, CheckUnknown, "not found"},
-		{"volume of another claim", "CC-3", []client.Object{ns, claim, encrypted, volume(func(pv *corev1.PersistentVolume) {
+		{"claim not bound", "volumes-encrypted", []client.Object{ns, unbound, encrypted}, CheckUnknown, "not bound"},
+		{"volume gone", "volumes-encrypted", []client.Object{ns, claim, encrypted}, CheckUnknown, "not found"},
+		{"volume of another claim", "volumes-encrypted", []client.Object{ns, claim, encrypted, volume(func(pv *corev1.PersistentVolume) {
 			pv.Spec.ClaimRef.UID = "2"
 		})}, CheckUnknown, "not bound to this claim"},
-		{"volume without class", "CC-3", []client.Object{ns, claim, encrypted, volume(func(pv *corev1.PersistentVolume) {
+		{"volume without class", "volumes-encrypted", []client.Object{ns, claim, encrypted, volume(func(pv *corev1.PersistentVolume) {
 			pv.Spec.StorageClassName = ""
 		})}, CheckUnknown, "no StorageClass"},
-		{"directory on a node under an encrypted class", "CC-3", []client.Object{ns, claim, encrypted, volume(func(pv *corev1.PersistentVolume) {
+		{"directory on a node under an encrypted class", "volumes-encrypted", []client.Object{ns, claim, encrypted, volume(func(pv *corev1.PersistentVolume) {
 			pv.Spec.CSI, pv.Spec.HostPath = nil, &corev1.HostPathVolumeSource{Path: "/data"}
 		})}, CheckUnknown, "not made by the driver"},
-		{"disk registered by hand", "CC-3", []client.Object{ns, claim, encrypted, volume(func(pv *corev1.PersistentVolume) {
+		{"disk registered by hand", "volumes-encrypted", []client.Object{ns, claim, encrypted, volume(func(pv *corev1.PersistentVolume) {
 			pv.Annotations = nil
 		})}, CheckUnknown, "not made by the driver"},
-		{"class replaced after the volume was made", "CC-3", []client.Object{ns, claim, volume(), replaced}, CheckUnknown, "newer than volume"},
-		{"database without volume", "CC-3", []client.Object{ns, &choristerv1alpha1.ChoDatabase{
+		{"class replaced after the volume was made", "volumes-encrypted", []client.Object{ns, claim, volume(), replaced}, CheckUnknown, "newer than volume"},
+		{"database without volume", "volumes-encrypted", []client.Object{ns, &choristerv1alpha1.ChoDatabase{
 			ObjectMeta: metav1.ObjectMeta{Name: "ledger", Namespace: ns.Name},
 			Spec:       choristerv1alpha1.ChoDatabaseSpec{Domain: "payments"},
 		}}, CheckUnknown, "ledger (no volume found)"},
-		{"no storage", "CC-3", []client.Object{ns}, CheckNotApplicable, ""},
-		{"storage without namespace", "CC-3", nil, CheckUnknown, "not found"},
-		{"benchmark only scheduled", "CC-4", []client.Object{clusterWith("kube-bench scheduled weekly", "")}, CheckUnknown, "no benchmark result"},
-		{"no cluster", "CC-4", nil, CheckUnknown, "no cluster resource found"},
-		{"tetragon runs", "A.12.4.1", []client.Object{clusterWith("", "Ready")}, CheckUnknown, "not checked"},
-		{"tetragon not available", "A.12.4.1", []client.Object{clusterWith("", "Deployed")}, CheckFail, "Deployed"},
+		{"no storage", "volumes-encrypted", []client.Object{ns}, CheckNotApplicable, ""},
+		{"storage without namespace", "volumes-encrypted", nil, CheckUnknown, "not found"},
+		{"benchmark only scheduled", "kube-bench-result", []client.Object{clusterWith("kube-bench scheduled weekly", "")}, CheckUnknown, "no benchmark result"},
+		{"no cluster", "kube-bench-result", nil, CheckUnknown, "no cluster resource found"},
+		{"tetragon runs", "runtime-monitoring", []client.Object{clusterWith("", "Ready")}, CheckUnknown, "not checked"},
+		{"tetragon not available", "runtime-monitoring", []client.Object{clusterWith("", "Deployed")}, CheckFail, "Deployed"},
 		{"nothing unbuilt in use", "spec-enforced", []client.Object{ns}, CheckNotApplicable, "not looked at"},
 		{"a cache without copies", "spec-enforced", []client.Object{ns, &choristerv1alpha1.ChoCache{
 			ObjectMeta: metav1.ObjectMeta{Name: "sessions", Namespace: "myproduct-payments"}, Spec: choristerv1alpha1.ChoCacheSpec{HA: true},
@@ -429,31 +393,31 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 			Spec:       choristerv1alpha1.ChoDomainMembershipSpec{Application: "myproduct", Source: "oidc-group"},
 		}}, CheckUnknown, "/m1: spec.oidcGroup"},
 		{"settings without namespace", "spec-enforced", nil, CheckUnknown, "not found"},
-		{"membership expires", "A.9.4.1", []client.Object{member(&nextYear)}, CheckPass, "0 of 1"},
-		{"access ended with the membership", "A.9.4.1", []client.Object{member(&lastYear), binding("other", "myproduct-orders", "bob@co.com", "")}, CheckPass, "expired: 1"},
-		{"access of a current member", "A.9.4.1", []client.Object{member(&nextYear), prod("alice@co.com"), binding("membership-m1", "sandbox", "alice@co.com", "m1")}, CheckPass, "0 of 1"},
-		{"access of a removed member", "A.9.4.1", []client.Object{prod("bob@co.com")}, CheckFail, "bob@co.com through RoleBinding myproduct-payments/membership-m1-prod"},
-		{"access to a sandbox of a removed member", "A.9.4.1", []client.Object{binding("membership-m1", "sandbox", "bob@co.com", "m1")}, CheckFail, "bob@co.com through RoleBinding sandbox/membership-m1"},
-		{"access without any membership", "A.9.4.1", []client.Object{binding("mine", "myproduct-payments", "bob@co.com", "")}, CheckFail, "bob@co.com through RoleBinding myproduct-payments/mine"},
-		{"more access next to a membership", "A.9.4.1", []client.Object{member(&nextYear), prod("alice@co.com"), binding("mine", "myproduct-payments", "alice@co.com", "")}, CheckFail, "payments/mine"},
-		{"somebody else under the label of a member", "A.9.4.1", []client.Object{member(&nextYear), prod("bob@co.com")}, CheckFail, "bob@co.com through"},
-		{"a member who may write", "A.9.4.1", []client.Object{member(&nextYear), changed(prod("alice@co.com"), func(rb *rbacv1.RoleBinding) { rb.RoleRef.Name = "admin" })}, CheckFail, "(admin)"},
-		{"a member who left the company", "A.9.4.1", []client.Object{deprovisioned, prod("alice@co.com")}, CheckFail, "alice@co.com through"},
-		{"a member of another application of that name", "A.9.4.1", []client.Object{elsewhere, prod("alice@co.com")}, CheckFail, "alice@co.com through"},
-		{"a sandbox of another application of that name", "A.9.4.1", []client.Object{label(binding("membership-m1", "sandbox", "bob@co.com", "m1"), "namespace", "team")}, CheckPass, "0 of 0"},
-		{"access of another application's member in the domain", "A.9.4.1", []client.Object{member(&nextYear), label(prod("alice@co.com"), "namespace", "team")}, CheckFail, "alice@co.com through"},
-		{"left behind by an earlier membership of that name", "A.9.4.1", []client.Object{member(&nextYear), label(prod("alice@co.com"), "uid", "uid-0")}, CheckFail, "alice@co.com through"},
-		{"left behind in a sandbox by an earlier membership", "A.9.4.1", []client.Object{member(&nextYear), label(binding("membership-m1", "sandbox", "alice@co.com", "m1"), "uid", "uid-0")}, CheckFail, "sandbox/membership-m1"},
-		{"a member who was refused", "A.9.4.1", []client.Object{refused, prod("alice@co.com")}, CheckFail, "alice@co.com through"},
-		{"a group", "A.9.4.1", []client.Object{bySubject(rbacv1.GroupKind, "", "sre")}, CheckPass, "doesn't judge: group sre through RoleBinding myproduct-payments/ops"},
-		{"a service account", "A.9.4.1", []client.Object{bySubject(rbacv1.ServiceAccountKind, "cho-system", "chorister")}, CheckPass, "service account cho-system/chorister through"},
-		{"a part of Kubernetes", "A.9.4.1", []client.Object{bySubject(rbacv1.UserKind, "", "system:kube-scheduler")}, CheckPass, "user system:kube-scheduler through"},
-		{"expired an hour ago", "A.9.4.1", []client.Object{member(&anHourAgo), binding("membership-m1-prod", "myproduct-payments", "alice@co.com", "m1")},
+		{"membership expires", "restricted-access-expires", []client.Object{member(&nextYear)}, CheckPass, "0 of 1"},
+		{"access ended with the membership", "restricted-access-expires", []client.Object{member(&lastYear), binding("other", "myproduct-orders", "bob@co.com", "")}, CheckPass, "expired: 1"},
+		{"access of a current member", "restricted-access-expires", []client.Object{member(&nextYear), prod("alice@co.com"), binding("membership-m1", "sandbox", "alice@co.com", "m1")}, CheckPass, "0 of 1"},
+		{"access of a removed member", "restricted-access-expires", []client.Object{prod("bob@co.com")}, CheckFail, "bob@co.com through RoleBinding myproduct-payments/membership-m1-prod"},
+		{"access to a sandbox of a removed member", "restricted-access-expires", []client.Object{binding("membership-m1", "sandbox", "bob@co.com", "m1")}, CheckFail, "bob@co.com through RoleBinding sandbox/membership-m1"},
+		{"access without any membership", "restricted-access-expires", []client.Object{binding("mine", "myproduct-payments", "bob@co.com", "")}, CheckFail, "bob@co.com through RoleBinding myproduct-payments/mine"},
+		{"more access next to a membership", "restricted-access-expires", []client.Object{member(&nextYear), prod("alice@co.com"), binding("mine", "myproduct-payments", "alice@co.com", "")}, CheckFail, "payments/mine"},
+		{"somebody else under the label of a member", "restricted-access-expires", []client.Object{member(&nextYear), prod("bob@co.com")}, CheckFail, "bob@co.com through"},
+		{"a member who may write", "restricted-access-expires", []client.Object{member(&nextYear), changed(prod("alice@co.com"), func(rb *rbacv1.RoleBinding) { rb.RoleRef.Name = "admin" })}, CheckFail, "(admin)"},
+		{"a member who left the company", "restricted-access-expires", []client.Object{deprovisioned, prod("alice@co.com")}, CheckFail, "alice@co.com through"},
+		{"a member of another application of that name", "restricted-access-expires", []client.Object{elsewhere, prod("alice@co.com")}, CheckFail, "alice@co.com through"},
+		{"a sandbox of another application of that name", "restricted-access-expires", []client.Object{label(binding("membership-m1", "sandbox", "bob@co.com", "m1"), "namespace", "team")}, CheckPass, "0 of 0"},
+		{"access of another application's member in the domain", "restricted-access-expires", []client.Object{member(&nextYear), label(prod("alice@co.com"), "namespace", "team")}, CheckFail, "alice@co.com through"},
+		{"left behind by an earlier membership of that name", "restricted-access-expires", []client.Object{member(&nextYear), label(prod("alice@co.com"), "uid", "uid-0")}, CheckFail, "alice@co.com through"},
+		{"left behind in a sandbox by an earlier membership", "restricted-access-expires", []client.Object{member(&nextYear), label(binding("membership-m1", "sandbox", "alice@co.com", "m1"), "uid", "uid-0")}, CheckFail, "sandbox/membership-m1"},
+		{"a member who was refused", "restricted-access-expires", []client.Object{refused, prod("alice@co.com")}, CheckFail, "alice@co.com through"},
+		{"a group", "restricted-access-expires", []client.Object{bySubject(rbacv1.GroupKind, "", "sre")}, CheckPass, "doesn't judge: group sre through RoleBinding myproduct-payments/ops"},
+		{"a service account", "restricted-access-expires", []client.Object{bySubject(rbacv1.ServiceAccountKind, "cho-system", "chorister")}, CheckPass, "service account cho-system/chorister through"},
+		{"a part of Kubernetes", "restricted-access-expires", []client.Object{bySubject(rbacv1.UserKind, "", "system:kube-scheduler")}, CheckPass, "user system:kube-scheduler through"},
+		{"expired an hour ago", "restricted-access-expires", []client.Object{member(&anHourAgo), binding("membership-m1-prod", "myproduct-payments", "alice@co.com", "m1")},
 			CheckFail, "alice@co.com through RoleBinding myproduct-payments/membership-m1-prod"},
-		{"expired with access to a sandbox", "A.9.4.1", []client.Object{member(&lastYear), binding("membership-m1", "sandbox", "alice@co.com", "m1")}, CheckFail, "sandbox/membership-m1"},
-		{"expired with access given by hand", "A.9.4.1", []client.Object{member(&lastYear), binding("mine", "myproduct-payments", "alice@co.com", "")}, CheckFail, "myproduct-payments/mine"},
-		{"expired and renewed", "A.9.4.1", []client.Object{member(&lastYear), renewed, binding("membership-m2-prod", "myproduct-payments", "alice@co.com", "m2")}, CheckPass, "0 of 2"},
-		{"membership never expires", "A.9.4.1", []client.Object{member(nil)}, CheckFail, "alice@co.com as viewer"},
+		{"expired with access to a sandbox", "restricted-access-expires", []client.Object{member(&lastYear), binding("membership-m1", "sandbox", "alice@co.com", "m1")}, CheckFail, "sandbox/membership-m1"},
+		{"expired with access given by hand", "restricted-access-expires", []client.Object{member(&lastYear), binding("mine", "myproduct-payments", "alice@co.com", "")}, CheckFail, "myproduct-payments/mine"},
+		{"expired and renewed", "restricted-access-expires", []client.Object{member(&lastYear), renewed, binding("membership-m2-prod", "myproduct-payments", "alice@co.com", "m2")}, CheckPass, "0 of 2"},
+		{"membership never expires", "restricted-access-expires", []client.Object{member(nil)}, CheckFail, "alice@co.com as viewer"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -546,7 +510,7 @@ func TestComplianceReport_DefaultDenyExceptions(t *testing.T) {
 				testPolicy("default-deny", networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{in, out}}),
 			}
 			fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(objects...).Build()
-			got := complianceCheck(t, fc, "CC-2")
+			got := complianceCheck(t, fc, "network-default-deny")
 			if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 				t.Errorf("got %s %q, want %s with %q", got.Status, got.Evidence, tt.status, tt.evidence)
 			}
@@ -599,7 +563,7 @@ func TestComplianceReport_AuditLogging(t *testing.T) {
 				Data: map[string]string{"head": tt.head}})
 		}
 		fc := b.Build()
-		if got := findCheck(t, fc, app, "CC-6.1"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
+		if got := findCheck(t, fc, app, "audit-log-stored"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 			t.Errorf("%s %s: got %s %q, want %s with %q", tt.ready, tt.reason, got.Status, got.Evidence, tt.status, tt.evidence)
 		}
 	}
@@ -648,7 +612,7 @@ func TestComplianceReport_AuditLogAccess(t *testing.T) {
 	} {
 		app := testReportApp("myproduct", "standard", nil)
 		fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(tt.objects...).Build()
-		if got := findCheck(t, fc, app, "CC-6.6"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
+		if got := findCheck(t, fc, app, "audit-log-access"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 			t.Errorf("%s: got %s %q, want %s with %q", name, got.Status, got.Evidence, tt.status, tt.evidence)
 		}
 	}
@@ -658,7 +622,7 @@ func TestComplianceReport_AuditLogAccess(t *testing.T) {
 // defaults to them: see internal/webhook/v1alpha1/admission_policy_test.go.
 func TestComplianceReport_AdmissionRulesMissing(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(testReportScheme()).Build()
-	if got := findCheck(t, c, testReportApp("myproduct", "essential", nil), "CC-2.1"); got.Status != CheckFail || !strings.Contains(got.Evidence, "chorister-network-policies is missing") {
+	if got := findCheck(t, c, testReportApp("myproduct", "essential", nil), "admission-rules-installed"); got.Status != CheckFail || !strings.Contains(got.Evidence, "chorister-network-policies is missing") {
 		t.Errorf("got %s %q", got.Status, got.Evidence)
 	}
 }
@@ -686,7 +650,7 @@ func TestComplianceReport_EncryptionInTransit(t *testing.T) {
 	} {
 		app := testReportApp("myproduct", "essential", []choristerv1alpha1.DomainSpec{{Name: "payments", Sensitivity: tt.sensitivity}})
 		c := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(tt.objects...).Build()
-		if got := findCheck(t, c, app, "CC-5"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
+		if got := findCheck(t, c, app, "traffic-encrypted"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 			t.Errorf("%s: got %s %q, want %s with %q", tt.sensitivity, got.Status, got.Evidence, tt.status, tt.evidence)
 		}
 	}
@@ -727,7 +691,7 @@ func TestComplianceReport_Scans(t *testing.T) {
 			if tt.report != nil {
 				b = b.WithObjects(tt.report)
 			}
-			got := findCheck(t, b.Build(), app, "CC-7.1")
+			got := findCheck(t, b.Build(), app, "images-scanned")
 			if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 				t.Errorf("got %s %q, want %s with %q", got.Status, got.Evidence, tt.status, tt.evidence)
 			}
@@ -747,7 +711,7 @@ func TestComplianceReport_ErrorIsUnknown(t *testing.T) {
 			return denied
 		},
 	}).Build()
-	for _, control := range []string{"CC-1", "CC-2", "CC-3", "CC-4", "CC-5", "CC-6.6", "CC-7.1", "A.12.4.1", "A.9.4.1", "spec-enforced"} {
+	for _, control := range []string{"pod-security-restricted", "network-default-deny", "volumes-encrypted", "kube-bench-result", "traffic-encrypted", "audit-log-access", "images-scanned", "runtime-monitoring", "restricted-access-expires", "spec-enforced"} {
 		got := complianceCheck(t, fc, control)
 		if got.Status != CheckUnknown || !strings.Contains(got.Evidence, "access denied") {
 			t.Errorf("%s: got %s %q, want Unknown with the error", control, got.Status, got.Evidence)
@@ -777,7 +741,7 @@ func findCheck(t *testing.T, c client.Client, app *choristerv1alpha1.ChoApplicat
 	return ComplianceCheck{}
 }
 
-func TestComplianceStatusSummary_UnknownIsNotCompliant(t *testing.T) {
+func TestComplianceStatusSummary_UnknownIsNotPassed(t *testing.T) {
 	ss := ComplianceStatusSummary(&ComplianceResult{Checks: []ComplianceCheck{{Status: CheckPass}, {Status: CheckUnknown}}})
 	if ss.Phase != "Unverified" || ss.Details["Pass"] != "1" || ss.Details["Unknown"] != "1" || ss.Details["Total Checks"] != "2" {
 		t.Errorf("got phase %q, details %v", ss.Phase, ss.Details)

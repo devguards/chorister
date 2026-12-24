@@ -306,12 +306,12 @@ These are the most-used commands for day-to-day development.
   - `internal/report/compliance.go`:
     - `ComplianceReport(ctx, q *Querier, app *ChoApplication) (*ComplianceResult, error)`
     - `ComplianceResult` struct: AppName, Profile (essential/standard/regulated), Checks []ComplianceCheck
-    - `ComplianceCheck` struct: Framework (CIS Controls/SOC 2/ISO 27001), ControlID, Description, Status (Pass/Fail/NotApplicable), Evidence string
+    - `ComplianceCheck` struct: ControlID (chorister's own name of the check), Controls (what it supports, from `controls.go`), Description, Status (Pass/Fail/Unknown/NotApplicable), Evidence string
     - Aggregates: Gatekeeper constraint status, kube-bench results, Tetragon status, TLS enforcement status, encryption-at-rest validation
   - CLI: `admin compliance report [--app <app>] [--format table|json|yaml]`
   - Restructure existing `admin compliance` from flat stub to `admin compliance report` subcommand
   - **Test (report):** ComplianceReport with essential profile → checks non-root enforcement, NetworkPolicy default-deny, encrypted storage. Regulated → additional Tetragon check.
-  - **Test (CLI):** output includes framework/control/status columns
+  - **Test (CLI):** output includes check/status/supports columns
   - **Reuse:** web UI renders ComplianceResult as a dashboard with pass/fail indicators
 
 - [x] **CLI-6.3 — `admin compliance status`**

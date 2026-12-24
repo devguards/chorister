@@ -47,10 +47,11 @@ import (
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
-// ComplianceCheck represents a single compliance control evaluation.
+// ComplianceCheck is one check of chorister's and the controls it supports.
 type ComplianceCheck struct {
-	Framework   string // "CIS Controls", "SOC 2", "ISO 27001"
-	ControlID   string
+	Framework   string // Whose check it is: always "chorister"
+	ControlID   string // chorister's own name of the check, not the number of a control
+	Controls    []Control
 	Description string
 	Status      string // CheckPass, CheckFail, CheckUnknown or CheckNotApplicable
 	Evidence    string
@@ -75,6 +76,7 @@ const (
 type ComplianceResult struct {
 	AppName string
 	Profile string // essential / standard / regulated
+	Note    string // ControlsNote
 	Checks  []ComplianceCheck
 }
 
@@ -130,6 +132,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 	result := &ComplianceResult{
 		AppName: app.Name,
 		Profile: app.Spec.Policy.Compliance,
+		Note:    ControlsNote,
 	}
 	if result.Profile == "" {
 		result.Profile = "essential"
@@ -162,6 +165,11 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 		)
 	}
 
+	for i := range result.Checks {
+		check := &result.Checks[i]
+		check.Framework = "chorister"
+		check.Controls = supportedControls[check.ControlID]
+	}
 	return result, nil
 }
 
@@ -169,7 +177,6 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 // never passes: that no such setting is used says nothing about the others.
 func checkSpecEnforced(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
-		Framework:   "chorister",
 		ControlID:   "spec-enforced",
 		Description: "No setting in use that chorister doesn't act on",
 	}
@@ -233,8 +240,7 @@ const maxScanAge = 26 * time.Hour
 // control is reported for.
 func checkScans(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
-		Framework:   "SOC 2",
-		ControlID:   "CC-7.1",
+		ControlID:   "images-scanned",
 		Description: "Images in production scanned every day, without critical vulnerabilities",
 	}
 	var f findings
@@ -281,8 +287,7 @@ const maxAuditCheckAge = 5 * time.Minute
 // retention in the policy says nothing about that.
 func checkAuditLogging(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
-		Framework:   "SOC 2",
-		ControlID:   "CC-6.1",
+		ControlID:   "audit-log-stored",
 		Description: "Audit events stored in Loki, with a retention set",
 	}
 	var f findings
@@ -321,8 +326,7 @@ func checkAuditLogging(ctx context.Context, c client.Client, app *choristerv1alp
 // whether other policies let somebody else in: policies only add access.
 func checkAuditLogAccess(ctx context.Context, c client.Client, cluster *choristerv1alpha1.ChoCluster, clusterErr error) ComplianceCheck {
 	check := ComplianceCheck{
-		Framework:   "SOC 2",
-		ControlID:   "CC-6.6",
+		ControlID:   "audit-log-access",
 		Description: "Only the controller and Grafana reach the audit log",
 	}
 	var f findings
@@ -424,9 +428,8 @@ func domainNamespace(app *choristerv1alpha1.ChoApplication, domain string) strin
 // namespace: "restricted" refuses pods that may run as root.
 func checkNonRoot(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
-		Framework:   "CIS Controls",
-		ControlID:   "CC-1",
-		Description: "Non-root containers enforced by Pod Security admission",
+		ControlID:   "pod-security-restricted",
+		Description: "Pod Security level \"restricted\" enforced on all domain namespaces",
 	}
 	var f findings
 	for _, d := range app.Spec.Domains {
@@ -454,8 +457,7 @@ func checkNonRoot(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 // every domain namespace.
 func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
-		Framework:   "CIS Controls",
-		ControlID:   "CC-2",
+		ControlID:   "network-default-deny",
 		Description: "NetworkPolicy default-deny on all domain namespaces",
 	}
 	var f findings
@@ -519,8 +521,7 @@ func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alph
 // and restricted domains send over the network.
 func checkEncryptionInTransit(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
-		Framework:   "CIS Controls",
-		ControlID:   "CC-5",
+		ControlID:   "traffic-encrypted",
 		Description: "Encryption between nodes for confidential and restricted domains",
 	}
 	var names []string
@@ -549,12 +550,11 @@ func checkEncryptionInTransit(ctx context.Context, c client.Client, app *chorist
 }
 
 // checkAdmissionRules reads the rules that keep everybody but chorister from changing
-// the network policies.
+// the network policies, who has access, and what runs in production as a component.
 func checkAdmissionRules(ctx context.Context, c client.Client) ComplianceCheck {
 	check := ComplianceCheck{
-		Framework:   "CIS Controls",
-		ControlID:   "CC-2.1",
-		Description: "Only chorister can change network policies in domain namespaces",
+		ControlID:   "admission-rules-installed",
+		Description: "Rules installed that let only chorister change network policies, people's access and production components",
 	}
 	var f findings
 	problems, err := admission.Problems(ctx, c, query.ControlPlaneNamespace)
@@ -575,8 +575,7 @@ func checkAdmissionRules(ctx context.Context, c client.Client) ComplianceCheck {
 // StorageClass it was made from.
 func checkEncryptionAtRest(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
-		Framework:   "CIS Controls",
-		ControlID:   "CC-3",
+		ControlID:   "volumes-encrypted",
 		Description: "Encryption at rest for persistent storage",
 	}
 	var f findings
@@ -666,8 +665,7 @@ func (f *findings) addVolume(ctx context.Context, c client.Client, claim *corev1
 
 func checkCISBenchmark(cluster *choristerv1alpha1.ChoCluster, clusterErr error) ComplianceCheck {
 	check := ComplianceCheck{
-		Framework:   "CIS Controls",
-		ControlID:   "CC-4",
+		ControlID:   "kube-bench-result",
 		Description: "CIS Kubernetes Benchmark (kube-bench)",
 		Status:      CheckUnknown,
 	}
@@ -690,8 +688,7 @@ func checkCISBenchmark(cluster *choristerv1alpha1.ChoCluster, clusterErr error) 
 
 func checkRuntimeMonitoring(cluster *choristerv1alpha1.ChoCluster, clusterErr error) ComplianceCheck {
 	check := ComplianceCheck{
-		Framework:   "ISO 27001",
-		ControlID:   "A.12.4.1",
+		ControlID:   "runtime-monitoring",
 		Description: "Runtime security monitoring via Tetragon",
 		Status:      CheckUnknown,
 	}
@@ -716,8 +713,7 @@ func checkRuntimeMonitoring(cluster *choristerv1alpha1.ChoCluster, clusterErr er
 // who has access without one.
 func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
-		Framework:   "ISO 27001",
-		ControlID:   "A.9.4.1",
+		ControlID:   "restricted-access-expires",
 		Description: "Time-limited membership for restricted domains",
 	}
 	var f findings
@@ -819,18 +815,18 @@ func unexplainedAccess(ctx context.Context, c client.Client, app *choristerv1alp
 }
 
 // ComplianceCheckTableReport produces a table from compliance check results.
-// Columns: FRAMEWORK, CONTROL-ID, STATUS, DESCRIPTION, EVIDENCE
+// Columns: CHECK, STATUS, DESCRIPTION, SUPPORTS, EVIDENCE
 func ComplianceCheckTableReport(result *ComplianceResult) TableData {
 	td := TableData{
-		Headers: []string{"FRAMEWORK", "CONTROL-ID", "STATUS", "DESCRIPTION", "EVIDENCE"},
+		Headers: []string{"CHECK", "STATUS", "DESCRIPTION", "SUPPORTS", "EVIDENCE"},
 		Rows:    make([][]string, 0, len(result.Checks)),
 	}
 	for _, c := range result.Checks {
 		td.Rows = append(td.Rows, []string{
-			c.Framework,
 			c.ControlID,
 			c.Status,
 			c.Description,
+			controlNumbers(c.Controls),
 			c.Evidence,
 		})
 	}
@@ -848,7 +844,7 @@ func ComplianceStatusSummary(result *ComplianceResult) StatusSummary {
 		case CheckFail:
 			fail++
 			if worstFinding == "" {
-				worstFinding = fmt.Sprintf("[%s/%s] %s", c.Framework, c.ControlID, c.Description)
+				worstFinding = fmt.Sprintf("%s: %s", c.ControlID, c.Description)
 			}
 		case CheckNotApplicable:
 			na++
@@ -858,11 +854,12 @@ func ComplianceStatusSummary(result *ComplianceResult) StatusSummary {
 	}
 
 	// Without failures but with open questions the answer is "Unverified":
-	// only checks that were made and passed count as compliant.
-	phase := "Compliant"
+	// only checks that were made and passed count. That all of them passed doesn't
+	// make anybody compliant, so it doesn't say so.
+	phase := "Passed"
 	switch {
 	case fail > 0:
-		phase = "NonCompliant"
+		phase = "Failed"
 	case unknown > 0 || pass == 0:
 		phase = "Unverified"
 	}

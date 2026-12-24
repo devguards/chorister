@@ -34,6 +34,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
 	"github.com/chorister-dev/chorister/internal/query"
+	"github.com/chorister-dev/chorister/internal/report"
 	"github.com/chorister-dev/chorister/internal/scanning"
 	"github.com/chorister-dev/chorister/internal/web"
 	webhookv1alpha1 "github.com/chorister-dev/chorister/internal/webhook/v1alpha1"
@@ -1982,7 +1983,7 @@ func TestCLI_AdminComplianceReport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("admin compliance report error: %v", err)
 	}
-	for _, want := range []string{"CIS Controls", "CC-1", "Pass"} {
+	for _, want := range []string{report.ControlsNote, "pod-security-restricted", "CIS K8s 5.2.1", "Pass"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output should contain %q:\n%s", want, out)
 		}

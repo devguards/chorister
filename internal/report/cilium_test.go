@@ -154,7 +154,7 @@ func TestComplianceReport_CiliumPolicies(t *testing.T) {
 				objects = append(objects, extra)
 			}
 			fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(objects...).Build()
-			got := findCheck(t, fc, app, "CC-2")
+			got := findCheck(t, fc, app, "network-default-deny")
 			if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 				t.Errorf("got %s %q, want %s with %q", got.Status, got.Evidence, tt.status, tt.evidence)
 			}
@@ -171,7 +171,7 @@ func TestComplianceReport_CiliumSpecs(t *testing.T) {
 		}
 	}
 	fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(objects...).Build()
-	if got := findCheck(t, fc, app, "CC-2"); got.Status != CheckFail {
+	if got := findCheck(t, fc, app, "network-default-deny"); got.Status != CheckFail {
 		t.Errorf("got %s %q, want %s", got.Status, got.Evidence, CheckFail)
 	}
 }
@@ -198,7 +198,7 @@ func TestComplianceReport_CiliumNotReadable(t *testing.T) {
 				return c.List(ctx, list, opts...)
 			},
 		}).Build()
-		got := complianceCheck(t, fc, "CC-2")
+		got := complianceCheck(t, fc, "network-default-deny")
 		if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 			t.Errorf("%s: got %s %q, want %s with %q", tt.name, got.Status, got.Evidence, tt.status, tt.evidence)
 		}
@@ -236,7 +236,7 @@ func TestComplianceReport_CiliumDeclaredNetwork(t *testing.T) {
 		objects = append(objects, network.DeepCopy(), compiler.CompileIngressCiliumPolicy(network), compiler.CompileEgressCiliumPolicy(network, approved))
 		tt.change(objects[len(objects)-3].(*choristerv1alpha1.ChoNetwork))
 		fc := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(objects...).Build()
-		if got := findCheck(t, fc, app, "CC-2"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
+		if got := findCheck(t, fc, app, "network-default-deny"); got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 			t.Errorf("%s: got %s %q, want %s with %q", tt.name, got.Status, got.Evidence, tt.status, tt.evidence)
 		}
 	}

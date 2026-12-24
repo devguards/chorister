@@ -657,9 +657,9 @@ Write the full test suite **before** implementing reconciliation logic. Every im
   - **Test:** deploy controller with revision "1-0" → create namespace with `chorister.dev/rev: "1-0"` → assert reconciled. Create namespace with different rev → assert ignored.
 
 - [x] **19.2 — Blue-green controller upgrade flow**
-  - `chorister admin upgrade --revision <new>` deploys a new controller alongside the old one
-  - `chorister admin upgrade --promote <rev>` retags all namespaces and marks revision as stable
-  - `chorister admin upgrade --rollback <rev>` removes canary revision
+  - `chorister admin upgrade --revision <new>` deploys a new controller alongside the old one (not built: it only records the name)
+  - `chorister admin upgrade --promote <rev>` retags all namespaces (not built) and marks revision as stable
+  - `chorister admin upgrade --rollback <rev>` removes canary revision (from the record; there is no controller to remove)
   - **Test:** deploy v1 (stable) → deploy v2 (canary) → retag one namespace to v2 → assert v2 reconciles it → promote v2 → assert all namespaces on v2 → old controller idle
 
 - [~] **19.3 — Compilation stability tracking**

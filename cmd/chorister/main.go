@@ -2363,8 +2363,10 @@ func newAdminMemberListCmd() *cobra.Command {
 func newAdminMemberAuditCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "audit",
-		Short: "Audit memberships for stale or expired access",
-		Long:  `Scans all memberships in the application and flags: expired memberships, memberships on restricted domains missing an expiry, and stale accounts with no recent activity.`,
+		Short: "Audit memberships for access that expired, soon expires or never ends",
+		Long: `Scans all memberships in the application and flags those that expired or expire
+within 30 days, and those on restricted domains without an expiry. Whether somebody
+still uses their access is not looked at.`,
 		Example: `  chorister admin member audit --app myproduct
   chorister admin member audit --app myproduct --output json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -2398,7 +2400,9 @@ func newAdminComplianceCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "compliance",
 		Short: "Compliance reporting",
-		Long:  `Generate compliance reports and status summaries. Checks are mapped to CIS Controls, SOC 2, and ISO 27001 controls based on the application's compliance profile (essential/standard/regulated).`,
+		Long: `Generate compliance reports and status summaries. The compliance profile of the application
+(essential/standard/regulated) decides which checks are made. Each names the controls it supports in
+SOC 2, ISO/IEC 27001:2022 and the CIS Kubernetes Benchmark. No check satisfies a control by itself.`,
 	}
 	cmd.AddCommand(
 		newAdminComplianceReportCmd(),
@@ -2411,7 +2415,7 @@ func newAdminComplianceReportCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "report",
 		Short: "Full compliance report for an application",
-		Long: `Checks the cluster control by control: Pod Security level and default-deny
+		Long: `Checks the cluster: Pod Security level and default-deny
 policies of every domain namespace, encryption of the volumes in use, who reaches the
 audit log, kube-bench result, Tetragon status and expiry of memberships.
 
@@ -2443,6 +2447,9 @@ never Pass.`,
 
 			td := report.ComplianceCheckTableReport(result)
 			format := getOutputFormat(cmd)
+			if format == "table" {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\n\n", result.Note)
+			}
 			return renderOutput(cmd.OutOrStdout(), format, result, &td)
 		},
 	}

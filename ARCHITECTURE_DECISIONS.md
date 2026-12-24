@@ -155,7 +155,7 @@ Domains inherit all policy from their Application:
 
 | Policy | Set at Application level |
 |---|---|
-| Compliance profile | `essential` / `standard` / `regulated` (maps internally to CIS Controls, CIS K8s Benchmark, SOC 2, ISO 27001) |
+| Compliance profile | `essential` / `standard` / `regulated` (what each changes: `SECURITY_COMPLIANCE.md`) |
 | HA strategy | single-cluster, hot-cold, active-active |
 | Promotion policy | required approvers, security scan gates, ticket refs |
 | Resource quotas | default CPU/memory/storage per domain |
@@ -648,7 +648,7 @@ Intent log is **controller-driven and synchronous** — if Loki rejects the writ
 | Policy-as-code | OPA/Gatekeeper | K8s admission — chorister installs constraint templates |
 | Image scanning | Trivy / Grype | chorister reads scan results before promote |
 | Continuous scanning | Controller, one image at a time | `standard`+: daily re-scan of deployed images → ChoVulnerabilityReport CRDs |
-| Cluster hardening | kube-bench | Periodic CronJob, results in ChoCluster.status.cisBenchmark |
+| Cluster hardening | kube-bench | Periodic CronJob. Results in ChoCluster.status.cisBenchmark (not built: nobody collects them) |
 
 ### ChoPromotionRequest
 
@@ -1038,6 +1038,8 @@ metadata:
 ```
 
 ### Upgrade procedure
+
+**Not built yet:** `chorister admin upgrade` only records names in the ChoCluster. It neither deploys nor removes a controller, and it doesn't retag namespaces.
 
 1. **Install new revision.** `chorister admin upgrade --revision 1-5` deploys the new controller alongside the old one. Both run simultaneously.
 2. **Canary.** Retag one low-risk domain's namespace to `chorister.dev/rev: "1-5"`. The new controller picks it up; the old controller ignores it. Verify.

@@ -2,7 +2,7 @@
 
 An opinionated infrastructure platform that runs as a Kubernetes operator. Define your entire stack in a DSL, get production-grade infrastructure with security, compliance, and networking built in — not bolted on.
 
-This README describes the intended end-state product shape and UX. See `ROADMAP.md` for what is planned first versus what is already implemented.
+This README describes the intended end-state product shape and UX, and chorister is early: **much of it isn't built yet**. [STATUS.md](STATUS.md) says what works today.
 
 ---
 
@@ -103,7 +103,7 @@ You declare what you need — compute, database, queue, cache, network boundarie
 
 - **K8s is the universal control plane.** If it runs on K8s, it runs anywhere — GKE, EKS, AKS, bare metal, your laptop.
 - **Opinions beat optionality.** One database engine (StackGres), one queue (NATS), one cache (Dragonfly), one CNI (Cilium). Fewer choices = fewer failure modes.
-- **Compliance is a compiler feature, not an audit scramble.** CIS Controls, SOC 2, ISO 27001, CIS K8s Benchmark — enforced at compile time and reconciliation, not checked after the fact.
+- **Compliance is a compiler feature, not an audit scramble.** Safe settings are the default and are checked all the time, with evidence for an auditor. That supports controls of SOC 2, ISO 27001 and the CIS Kubernetes Benchmark; it doesn't make anybody compliant.
 
 ---
 
@@ -123,7 +123,7 @@ There is no `--env prod` flag. chorister-managed RBAC keeps human roles read-onl
 
 ### 2. Zero-trust networking from a dependency graph
 
-Declare which domains consume and supply services. The controller compiles this into NetworkPolicy, CiliumNetworkPolicy (L7), and Gateway API routes. Everything else is **deny by default**.
+Declare which domains consume and supply services. The controller compiles this into NetworkPolicy, CiliumNetworkPolicy (HTTP only in front of restricted domains), and Gateway API routes. Everything else is **deny by default**.
 
 ```
 domain "payments" {
@@ -135,25 +135,27 @@ domain "payments" {
 
 No undeclared traffic. No forgotten firewall rules. The dependency graph IS the network policy.
 
-### 3. Compliance as code — one word, four frameworks
+### 3. Compliance as code — one word
 
-Set your compliance posture at the application level. Pick a profile. The controller maps it to the right combination of CIS Controls, CIS K8s Benchmark, SOC 2 evidence, and ISO 27001 governance controls — enforcing technical controls and generating audit evidence automatically. Organizational controls (incident comms, vendor contracts, physical security) still require company processes outside the platform.
+Pick a profile for the application. It decides how strict chorister is and which checks its compliance report makes.
 
 ```hcl
 compliance = "standard"   // essential | standard | regulated
 ```
 
-| Profile | When to use | What it maps to internally |
+| Profile | Meant for | What it adds today |
 |---|---|---|
-| `essential` | Internal tools, dev environments | CIS Controls IG1, CIS K8s Level 1 |
-| `standard` | Production SaaS, customer-facing | CIS Controls IG2, CIS K8s Level 1, SOC 2 (Security + Availability) |
-| `regulated` | Banking, healthcare, government, sensitive data | CIS Controls IG3, CIS K8s Level 2, SOC 2 (Security + Availability + Confidentiality), ISO 27001 |
+| `essential` | Internal tools, dev environments | Closed networks, the strictest Pod Security level, an audit log. The same in all profiles |
+| `standard` | Production SaaS, customer-facing | A scan of every image before a promotion and every day after it |
+| `regulated` | Banking, healthcare, government, sensitive data | No domain below `confidential`, and policies for Tetragon in every domain |
 
-Each profile builds on the previous one. `essential` activates OPA constraints, deny-all NetworkPolicy, and audit log retention. `standard` adds image scanning gates, access review automation, HA requirements, and SOC 2 evidence fields. `regulated` adds full Tetragon runtime detection, seccomp/AppArmor enforcement, and ISO 27001-aligned governance controls. You don't need to know what "IG2" means — see [SECURITY_COMPLIANCE.md](SECURITY_COMPLIANCE.md) for the full mapping.
+Each check in `chorister admin compliance report` names the controls of SOC 2, ISO 27001 and the CIS Kubernetes Benchmark that it supports. It doesn't satisfy them: that is for an auditor to decide, and much of it is about people and processes outside the platform. [SECURITY_COMPLIANCE.md](SECURITY_COMPLIANCE.md) has the list, and what isn't built.
 
 ### 4. The controller bootstraps everything
 
-`chorister setup` installs the controller and CRDs. The controller reads `ChoCluster` and installs the rest: kro, StackGres, NATS, Dragonfly, Cilium, Grafana LGTM, OPA, cert-manager. If an operator gets deleted, the controller reinstalls it. The stack IS desired state.
+`chorister setup` installs the controller and CRDs. The controller reads `ChoCluster` and is meant to install the rest: kro, StackGres, NATS, Dragonfly, Cilium, Grafana LGTM, OPA, cert-manager.
+
+**Today** only Loki, Mimir, Tempo, Alloy and Grafana start that way. The operators get a Deployment without the CRDs and rights they need, so install them yourself, and Cilium too, which the controller doesn't install at all.
 
 ### 5. Server-side compilation, thin CLI
 
@@ -198,9 +200,9 @@ Cloud-native exceptions are limited to object storage (S3/GCS/Azure Blob) and co
 │  StackGres   → PostgreSQL (Patroni HA, PgBouncer)        │
 │  NATS        → queues (JetStream)                        │
 │  Dragonfly   → cache (Redis-compatible)                  │
-│  Cilium      → networking (CNI + Gateway API + Hubble)   │
+│  Cilium      → networking (CNI + Gateway API)            │
 │  Grafana LGTM → observability (Mimir + Loki + Tempo)    │
-│  OPA         → policy enforcement                        │
+│  OPA         → policy enforcement (no rules yet)         │
 │  cert-manager → TLS                                      │
 └──────────────────────────────────────────────────────────┘
 ```
@@ -263,7 +265,7 @@ The condition `AuditReady` on `ChoApplication` and `ChoCluster` says so. Every m
 | `False` | `Unavailable` | Loki took events before and doesn't now. The next change will wait |
 | `False` | `AuditWriteFailed` | An event could not be written, a change is waiting |
 
-If the controller stops, the condition stays as it was. So the controller also keeps the time of the last check that worked, as `checked` in ConfigMap `cho-system/chorister-audit-head`, and control CC-6.1 in `chorister admin compliance report` is Unknown when that is more than 5 minutes ago.
+If the controller stops, the condition stays as it was. So the controller also keeps the time of the last check that worked, as `checked` in ConfigMap `cho-system/chorister-audit-head`, and the check `audit-log-stored` in `chorister admin compliance report` is Unknown when that is more than 5 minutes ago.
 
 There is no health check for Loki: Kubernetes would restart the controller for as long as Loki is down, and the controller is what repairs it.
 
@@ -294,7 +296,7 @@ What it can't tell: whether someone who can change both Loki and the ConfigMap r
 
 Loki has no login, so the network decides. chorister writes the NetworkPolicy `loki` in the monitoring namespace: only Grafana and the controller get in. People read the log with `kubectl port-forward`, for which they need rights in that namespace. The policy `monitoring` opens Grafana, Mimir, Tempo and Alloy to their own namespace only. To let somebody else in, for example an ingress to Grafana, add a policy of your own next to them. Changes to these two are undone. A controller that runs elsewhere than in `cho-system`, or without the label `control-plane: controller-manager`, needs a policy of its own too.
 
-This still leaves a way in for whoever may create pods or policies in the monitoring namespace, and for pods on the network of the node Loki runs on. `admin audit verify` finds events they add. Control CC-6.6 in `chorister admin compliance report` reads the policies: it fails when chorister's is missing or changed, and is Unknown when another one might open Loki too.
+This still leaves a way in for whoever may create pods or policies in the monitoring namespace, and for pods on the network of the node Loki runs on. `admin audit verify` finds events they add. The check `audit-log-access` in `chorister admin compliance report` reads the policies: it fails when chorister's is missing or changed, and is Unknown when another one might open Loki too.
 
 ### Examples
 
@@ -356,7 +358,7 @@ Every five minutes the controller asks each node what it runs. An application wi
 | `False` | `NotEncrypted` | At least one node says that it doesn't. The message names it |
 | `Unknown` | `CannotTell` | A node has no Cilium agent that is ready, or this isn't Cilium |
 
-This is a check, not a lock: traffic goes on when encryption is off. Control CC-5 in `chorister admin compliance report` asks the nodes again, and fails when one doesn't encrypt.
+This is a check, not a lock: traffic goes on when encryption is off. The check `traffic-encrypted` in `chorister admin compliance report` asks the nodes again, and fails when one doesn't encrypt.
 
 What Cilium leaves in clear: traffic between pods on the same node, to and from a node itself and pods on its network, and what enters or leaves the cluster. If that isn't enough for your data, use TLS in the services as well.
 
@@ -391,7 +393,7 @@ Not checked: object storage, backups, the volume of the audit log, and the disks
 ## Documentation
 
 - [Architecture Decisions](ARCHITECTURE_DECISIONS.md) — canonical command surface, safety model, target architecture, CRD schemas, component stack
-- [Security & Compliance Framework Mapping](SECURITY_COMPLIANCE.md) — canonical compliance profile mappings across CIS Controls, SOC 2, ISO 27001, and CIS K8s Benchmark
+- [Security and Compliance](SECURITY_COMPLIANCE.md) — what each profile changes, what the compliance report checks and which controls that supports, and what isn't built
 - [Implementation Status](STATUS.md) — the living, honest state of the implementation: what works end-to-end, known gaps, and open product decisions
 
 ---
