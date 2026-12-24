@@ -137,8 +137,9 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	// Ensure StackGres SGCluster
 	sgClusterName := fmt.Sprintf("%s-%s", db.Spec.Domain, db.Name)
-	if err := r.ensureSGCluster(ctx, db, sgClusterName, profileName, instances, storageClassName); err != nil {
-		log.Error(err, "Failed to ensure SGCluster", "name", sgClusterName)
+	clusterErr := r.ensureSGCluster(ctx, db, sgClusterName, profileName, instances, storageClassName)
+	if clusterErr != nil {
+		log.Error(clusterErr, "Failed to ensure SGCluster", "name", sgClusterName)
 		// Non-fatal: continue even if StackGres CRDs are not installed
 	}
 
@@ -154,25 +155,32 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	db.Status.Instances = instances
 	db.Status.CredentialsSecretRef = secretName
-	db.Status.Ready = true
+	db.Status.Ready = clusterErr == nil
 	if db.Status.Lifecycle == "" {
 		db.Status.Lifecycle = "Active"
 	}
 
-	setCondition(&db.Status.Conditions, metav1.Condition{
+	ready := metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionTrue,
 		Reason:             "Reconciled",
-		Message:            fmt.Sprintf("ChoDatabase %s reconciled with %d instance(s)", db.Name, instances),
+		Message:            fmt.Sprintf("StackGres was asked for %d instance(s). Whether they run isn't checked", instances),
 		ObservedGeneration: db.Generation,
-	})
+	}
+	var result ctrl.Result
+	if clusterErr != nil {
+		ready.Status, ready.Reason = metav1.ConditionFalse, "NotCreated"
+		ready.Message = fmt.Sprintf("There is no database: StackGres didn't take the request: %v", clusterErr)
+		result.RequeueAfter = time.Minute // StackGres can be installed later.
+	}
+	setCondition(&db.Status.Conditions, ready)
 
 	if err := r.Status().Update(ctx, db); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	log.Info("Reconciled ChoDatabase", "name", db.Name, "instances", instances)
-	return ctrl.Result{}, nil
+	return result, nil
 }
 
 // handleDeletion processes the finalizer on deletion.

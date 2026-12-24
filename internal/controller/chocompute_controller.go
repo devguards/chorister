@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -118,12 +119,13 @@ func (r *ChoComputeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	// Update status
-	if err := r.updateStatus(ctx, compute, variant); err != nil {
+	res, err := r.updateStatus(ctx, compute, variant)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
 	log.Info("Reconciled ChoCompute", "name", compute.Name, "variant", variant)
-	return ctrl.Result{}, nil
+	return res, nil
 }
 
 func (r *ChoComputeReconciler) reconcileDeployment(ctx context.Context, compute *choristerv1alpha1.ChoCompute) error {
@@ -181,6 +183,7 @@ func (r *ChoComputeReconciler) reconcileDeployment(ctx context.Context, compute 
 			},
 		},
 	}
+	restrictPod(&desired.Spec.Template.Spec, compute.Spec.RunAsUser)
 	if err := controllerutil.SetControllerReference(compute, desired, r.Scheme); err != nil {
 		return err
 	}
@@ -272,6 +275,7 @@ func (r *ChoComputeReconciler) reconcileJob(ctx context.Context, compute *choris
 			},
 		},
 	}
+	restrictPod(&desired.Spec.Template.Spec, compute.Spec.RunAsUser)
 	if err := controllerutil.SetControllerReference(compute, desired, r.Scheme); err != nil {
 		return err
 	}
@@ -317,6 +321,7 @@ func (r *ChoComputeReconciler) reconcileCronJob(ctx context.Context, compute *ch
 			},
 		},
 	}
+	restrictPod(&desired.Spec.JobTemplate.Spec.Template.Spec, compute.Spec.RunAsUser)
 	if err := controllerutil.SetControllerReference(compute, desired, r.Scheme); err != nil {
 		return err
 	}
@@ -455,35 +460,32 @@ func (r *ChoComputeReconciler) reconcilePDB(ctx context.Context, compute *choris
 	return nil
 }
 
-func (r *ChoComputeReconciler) updateStatus(ctx context.Context, compute *choristerv1alpha1.ChoCompute, variant string) error {
+func (r *ChoComputeReconciler) updateStatus(ctx context.Context, compute *choristerv1alpha1.ChoCompute, variant string) (ctrl.Result, error) {
 	// Re-fetch to avoid conflicts
-	if err := r.Get(ctx, types.NamespacedName{Name: compute.Name, Namespace: compute.Namespace}, compute); err != nil {
-		return err
+	key := client.ObjectKeyFromObject(compute)
+	if err := r.Get(ctx, key, compute); err != nil {
+		return ctrl.Result{}, err
 	}
 
+	var problem string
+	var err error
 	switch variant {
 	case "long-running", "gpu":
 		deploy := &appsv1.Deployment{}
-		if err := r.Get(ctx, types.NamespacedName{Name: compute.Name, Namespace: compute.Namespace}, deploy); err != nil {
-			if !errors.IsNotFound(err) {
-				return err
-			}
-		} else {
-			compute.Status.ReadyReplicas = deploy.Status.ReadyReplicas
-			compute.Status.Ready = deploy.Status.ReadyReplicas > 0 &&
-				deploy.Status.ReadyReplicas == deploy.Status.Replicas
-		}
+		problem, err = workloadProblem(ctx, r.Client, key, deploy)
+		compute.Status.ReadyReplicas = deploy.Status.ReadyReplicas
 	case "job":
 		job := &batchv1.Job{}
-		if err := r.Get(ctx, types.NamespacedName{Name: compute.Name, Namespace: compute.Namespace}, job); err != nil {
-			if !errors.IsNotFound(err) {
-				return err
+		problem, err = workloadProblem(ctx, r.Client, key, job)
+		// A Job can't be changed, so an edit of the ChoCompute has no effect.
+		for _, made := range job.Spec.Template.Spec.Containers {
+			if made.Image != compute.Spec.Image || !slices.Equal(made.Command, compute.Spec.Command) || !slices.Equal(made.Args, compute.Spec.Args) {
+				problem = "the Job is that of an older version, delete it to run this one"
 			}
-		} else {
-			compute.Status.Ready = job.Status.Succeeded > 0
 		}
-	case "cronjob":
-		compute.Status.Ready = true // CronJobs are "ready" once created
+	}
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// Phase 19.3: Record the controller revision that compiled this resource
@@ -491,15 +493,16 @@ func (r *ChoComputeReconciler) updateStatus(ctx context.Context, compute *choris
 		compute.Status.CompiledWithRevision = r.ControllerRevision
 	}
 
-	setCondition(&compute.Status.Conditions, metav1.Condition{
-		Type:               "Ready",
-		Status:             conditionStatus(compute.Status.Ready),
-		Reason:             "Reconciled",
-		Message:            fmt.Sprintf("ChoCompute %s reconciled as %s", compute.Name, variant),
-		ObservedGeneration: compute.Generation,
-	})
-
-	return r.Status().Update(ctx, compute)
+	cond, res := workloadCondition(compute, problem)
+	switch {
+	case variant == "job" && problem == "":
+		cond.Message = "Runs or has finished"
+	case variant == "cronjob":
+		cond.Reason, cond.Message = "Scheduled", "Scheduled. Whether its runs work isn't checked"
+	}
+	compute.Status.Ready = problem == ""
+	setCondition(&compute.Status.Conditions, cond)
+	return res, r.Status().Update(ctx, compute)
 }
 
 func computeLabels(compute *choristerv1alpha1.ChoCompute) map[string]string {

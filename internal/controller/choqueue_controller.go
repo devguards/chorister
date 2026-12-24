@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -74,6 +75,10 @@ var queueSizeMap = map[string]corev1.ResourceRequirements{
 		},
 	},
 }
+
+// natsUser runs NATS. The image names no user, so it would start as root, and the
+// namespace refuses that.
+const natsUser = int64(1000)
 
 // ChoQueueReconciler reconciles a ChoQueue object
 type ChoQueueReconciler struct {
@@ -167,25 +172,24 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 	queue.Status.CredentialsSecretRef = secretName
-	queue.Status.Ready = true
+	problem, err := workloadProblem(ctx, r.Client, req.NamespacedName, &appsv1.StatefulSet{})
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	cond, res := workloadCondition(queue, problem)
+	queue.Status.Ready = problem == ""
 	if queue.Status.Lifecycle == "" {
 		queue.Status.Lifecycle = "Active"
 	}
 
-	setCondition(&queue.Status.Conditions, metav1.Condition{
-		Type:               "Ready",
-		Status:             metav1.ConditionTrue,
-		Reason:             "Reconciled",
-		Message:            fmt.Sprintf("ChoQueue %s reconciled", queue.Name),
-		ObservedGeneration: queue.Generation,
-	})
+	setCondition(&queue.Status.Conditions, cond)
 
 	if err := r.Status().Update(ctx, queue); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	log.Info("Reconciled ChoQueue", "name", queue.Name, "type", queue.Spec.Type)
-	return ctrl.Result{}, nil
+	return res, nil
 }
 
 // reconcileStreamingQueue handles the streaming variant (AutoMQ / Strimzi).
@@ -382,6 +386,7 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *ch
 			},
 		},
 	}
+	restrictPod(&desired.Spec.Template.Spec, ptr.To(natsUser))
 	if err := controllerutil.SetControllerReference(queue, desired, r.Scheme); err != nil {
 		return err
 	}

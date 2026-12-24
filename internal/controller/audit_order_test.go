@@ -312,7 +312,7 @@ var _ = Describe("No change is missing from the audit log", func() {
 				Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: "early", Domain: "api", Sandbox: "s", RequestedBy: "alice"}}
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 			kill := &killSwitch{left: steps}
-			done = reconcileOnce(&ChoPromotionRequestReconciler{Client: kill.client(), Scheme: k8sClient.Scheme(),
+			done = reconcileOnce(&ChoPromotionRequestReconciler{Client: everythingRuns{kill.client()}, Scheme: k8sClient.Scheme(),
 				AuditLogger: killedLogger{kill, audit.NewMemoryLogger()}}, pr) == nil
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
 			if pr.Status.Content != nil { // from here on it can be approved
@@ -337,14 +337,14 @@ var _ = Describe("No change is missing from the audit log", func() {
 			pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: ns},
 				Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: app.Name, Domain: "api", Sandbox: "s", RequestedBy: "alice"}}
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
-			healthy := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+			healthy := &ChoPromotionRequestReconciler{Client: everythingRuns{k8sClient}, Scheme: k8sClient.Scheme(), AuditLogger: log}
 			settle(healthy, pr)
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
 			pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: "bob", Role: "developer", ApprovedAt: metav1.Now()}}
 			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
 
 			kill := &killSwitch{left: steps}
-			done = reconcileOnce(&ChoPromotionRequestReconciler{Client: kill.client(), Scheme: k8sClient.Scheme(),
+			done = reconcileOnce(&ChoPromotionRequestReconciler{Client: everythingRuns{kill.client()}, Scheme: k8sClient.Scheme(),
 				AuditLogger: killedLogger{kill, log}}, pr) == nil
 			// Meanwhile one approval is no longer enough. What the log says about
 			// the promotion has to stay true all the same.

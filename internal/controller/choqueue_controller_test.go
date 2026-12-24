@@ -262,6 +262,15 @@ var _ = Describe("ChoQueue Controller", func() {
 
 			// Re-fetch and check status
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: queue.Name, Namespace: queue.Namespace}, queue)).To(Succeed())
+			Expect(queue.Status.Ready).To(BeFalse(), "no pod runs yet")
+
+			workload := &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(queue), workload)).To(Succeed())
+			workload.Status = appsv1.StatefulSetStatus{ObservedGeneration: workload.Generation, Replicas: 1, ReadyReplicas: 1}
+			Expect(k8sClient.Status().Update(ctx, workload)).To(Succeed())
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(queue)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(queue), queue)).To(Succeed())
 			Expect(queue.Status.Ready).To(BeTrue())
 			Expect(queue.Status.Lifecycle).To(Equal("Active"))
 			Expect(queue.Status.CredentialsSecretRef).To(Equal("payments--queue--events-status-credentials"))

@@ -119,7 +119,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 
-			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: everythingRuns{k8sClient}, Scheme: k8sClient.Scheme()}
 
 			// Initial reconcile → Pending
 			_, err = reconciler.Reconcile(ctx, reconcile.Request{
@@ -771,7 +771,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, pr) }()
 
-			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: everythingRuns{k8sClient}, Scheme: k8sClient.Scheme()}
 
 			// Reconcile → Pending
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: pr.Name, Namespace: pr.Namespace}})
@@ -846,7 +846,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, pr) }()
 
-			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: everythingRuns{k8sClient}, Scheme: k8sClient.Scheme()}
 
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: pr.Name, Namespace: pr.Namespace}})
 			Expect(err).NotTo(HaveOccurred())
@@ -1048,7 +1048,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, pr) }()
 
-			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: audit.NewNoopLogger(), Client: everythingRuns{k8sClient}, Scheme: k8sClient.Scheme()}
 
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: pr.Name, Namespace: pr.Namespace}})
 			Expect(err).NotTo(HaveOccurred())

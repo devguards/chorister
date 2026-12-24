@@ -1,0 +1,140 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// notRunningRetry is how soon a workload that doesn't run is looked at again. The
+// reason is often in the pods, and their changes don't start a reconciliation.
+const notRunningRetry = 10 * time.Second
+
+// restrictPod makes a pod meet the Pod Security level "restricted", which the
+// namespaces of domains and sandboxes enforce: the cluster refuses any other pod.
+// user is for an image that would start as root. Nil keeps the user of the image.
+func restrictPod(pod *corev1.PodSpec, user *int64) {
+	pod.SecurityContext = &corev1.PodSecurityContext{
+		RunAsNonRoot:   ptr.To(true),
+		RunAsUser:      user,
+		RunAsGroup:     user,
+		FSGroup:        user, // or it can't write to its volumes
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+	for i := range pod.Containers {
+		pod.Containers[i].SecurityContext = &corev1.SecurityContext{
+			AllowPrivilegeEscalation: ptr.To(false),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		}
+	}
+}
+
+// workloadProblem reads the Deployment, StatefulSet or Job that a resource made, and
+// says why its current version doesn't run. It is empty when that runs.
+func workloadProblem(ctx context.Context, c client.Client, key client.ObjectKey, workload client.Object) (string, error) {
+	if err := c.Get(ctx, key, workload); errors.IsNotFound(err) {
+		return "it was just created", nil // The cache lags behind.
+	} else if err != nil {
+		return "", err
+	}
+	var labels map[string]string
+	var ready, want int32
+	switch w := workload.(type) {
+	case *appsv1.Deployment:
+		s := w.Status
+		labels, ready, want = w.Spec.Template.Labels, s.UpdatedReplicas-s.UnavailableReplicas, ptr.Deref(w.Spec.Replicas, 1)
+		// The available pods can be those of the version before, so none of it may be left.
+		if s.ObservedGeneration >= w.Generation && s.UpdatedReplicas >= want && s.AvailableReplicas >= want && s.Replicas == s.UpdatedReplicas {
+			return "", nil
+		}
+		for _, cond := range s.Conditions {
+			if cond.Type == appsv1.DeploymentReplicaFailure && cond.Status == corev1.ConditionTrue {
+				return cond.Message, nil
+			}
+		}
+	case *appsv1.StatefulSet:
+		s := w.Status
+		labels, ready, want = w.Spec.Template.Labels, s.ReadyReplicas, ptr.Deref(w.Spec.Replicas, 1)
+		if s.ObservedGeneration >= w.Generation && ready >= want && s.CurrentRevision == s.UpdateRevision {
+			return "", nil
+		}
+	case *batchv1.Job:
+		labels, want = w.Spec.Template.Labels, 1
+		for _, cond := range w.Status.Conditions {
+			if cond.Type == batchv1.JobFailed && cond.Status == corev1.ConditionTrue {
+				return cond.Message, nil
+			}
+		}
+		if w.Status.Succeeded > 0 || ptr.Deref(w.Status.Ready, 0) > 0 {
+			return "", nil
+		}
+	default:
+		return "", fmt.Errorf("can't tell whether %T runs", workload)
+	}
+	return podProblem(ctx, c, key.Namespace, labels, max(ready, 0), want)
+}
+
+// podProblem gives the reason that the first pod in trouble has, or else a count.
+func podProblem(ctx context.Context, c client.Client, namespace string, labels map[string]string, ready, want int32) (string, error) {
+	pods := &corev1.PodList{}
+	if err := c.List(ctx, pods, client.InNamespace(namespace), client.MatchingLabels(labels)); err != nil {
+		return "", err
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		for _, cond := range pod.Status.Conditions {
+			if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse {
+				return fmt.Sprintf("pod %s has no node: %s", pod.Name, cond.Message), nil
+			}
+		}
+		for _, cs := range pod.Status.ContainerStatuses {
+			if w := cs.State.Waiting; w != nil && w.Reason != "ContainerCreating" {
+				return fmt.Sprintf("pod %s: %s: %s", pod.Name, w.Reason, w.Message), nil
+			}
+		}
+	}
+	return fmt.Sprintf("%d of %d pods of this version are ready", ready, want), nil
+}
+
+// workloadCondition is the condition Ready of a resource that runs pods, and when to
+// look at it again.
+func workloadCondition(obj client.Object, problem string) (metav1.Condition, ctrl.Result) {
+	cond := metav1.Condition{
+		Type:               "Ready",
+		Status:             metav1.ConditionTrue,
+		Reason:             "Running",
+		Message:            "Runs",
+		ObservedGeneration: obj.GetGeneration(),
+	}
+	if problem == "" {
+		return cond, ctrl.Result{}
+	}
+	cond.Status, cond.Reason = metav1.ConditionFalse, "NotRunning"
+	cond.Message = "Doesn't run: " + problem
+	return cond, ctrl.Result{RequeueAfter: notRunningRetry}
+}

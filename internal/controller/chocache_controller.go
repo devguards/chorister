@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -36,6 +37,10 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
+
+// dragonflyUser is the user "dfly" of the image. As root, the image starts and then
+// switches to it, but the namespace refuses root.
+const dragonflyUser = int64(999)
 
 const dragonflyImage = "docker.dragonflydb.io/dragonflydb/dragonfly:v1.27.1"
 
@@ -138,22 +143,25 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 	cache.Status.CredentialsSecretRef = secretName
-	cache.Status.Ready = true
 
-	setCondition(&cache.Status.Conditions, metav1.Condition{
-		Type:               "Ready",
-		Status:             metav1.ConditionTrue,
-		Reason:             "Reconciled",
-		Message:            fmt.Sprintf("ChoCache %s reconciled with size %s", cache.Name, cache.Spec.Size),
-		ObservedGeneration: cache.Generation,
-	})
+	var workload client.Object = &appsv1.Deployment{}
+	if cacheNeedsStatefulSet(cache) {
+		workload = &appsv1.StatefulSet{}
+	}
+	problem, err := workloadProblem(ctx, r.Client, req.NamespacedName, workload)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	cond, res := workloadCondition(cache, problem)
+	cache.Status.Ready = problem == ""
+	setCondition(&cache.Status.Conditions, cond)
 
 	if err := r.Status().Update(ctx, cache); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	log.Info("Reconciled ChoCache", "name", cache.Name, "size", cache.Spec.Size)
-	return ctrl.Result{}, nil
+	return res, nil
 }
 
 func (r *ChoCacheReconciler) reconcileDeployment(ctx context.Context, cache *choristerv1alpha1.ChoCache) error {
@@ -197,6 +205,7 @@ func (r *ChoCacheReconciler) reconcileDeployment(ctx context.Context, cache *cho
 			},
 		},
 	}
+	restrictPod(&desired.Spec.Template.Spec, ptr.To(dragonflyUser))
 	if err := controllerutil.SetControllerReference(cache, desired, r.Scheme); err != nil {
 		return err
 	}
@@ -433,6 +442,7 @@ func (r *ChoCacheReconciler) reconcileStatefulSet(ctx context.Context, cache *ch
 		},
 	}
 
+	restrictPod(&desired.Spec.Template.Spec, ptr.To(dragonflyUser))
 	if err := controllerutil.SetControllerReference(cache, desired, r.Scheme); err != nil {
 		return err
 	}

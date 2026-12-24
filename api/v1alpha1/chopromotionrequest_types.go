@@ -60,6 +60,14 @@ const (
 	PromotionFailed    = "Failed"
 )
 
+// Conditions of a promotion request that is executing.
+const (
+	// PromotionCopied is true once production has all the approved resources.
+	PromotionCopied = "Copied"
+	// PromotionRolledOut is true once they run there.
+	PromotionRolledOut = "RolledOut"
+)
+
 // PromotionFinalizer keeps a deleted request until its deletion is in the audit log.
 const PromotionFinalizer = "chorister.dev/promotion-audit"
 

@@ -50,6 +50,8 @@ type ChoPromotionRequestReconciler struct {
 	Scanner        scanning.Scanner
 	ClusterClients multicluster.ClientFactory
 	AuditLogger    audit.Logger
+	// RolloutLimit is how long promoted resources may take to run. Zero means defaultRolloutLimit.
+	RolloutLimit time.Duration
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=chopromotionrequests,verbs=get;list;watch;create;update;patch;delete
@@ -67,6 +69,8 @@ type ChoPromotionRequestReconciler struct {
 
 // Reconcile drives the promotion request through its lifecycle:
 // Pending → Approved → Executing → Completed/Failed
+//
+// Executing has two parts: copying the resources, and waiting until they run.
 func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
@@ -102,6 +106,11 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	// Terminal states — nothing to do
 	if isTerminalPromotion(pr) {
 		return ctrl.Result{}, nil
+	}
+
+	// From here on, the sandbox doesn't matter anymore.
+	if isCopied(pr) {
+		return r.waitForRollout(ctx, pr)
 	}
 
 	if refusal != nil {
@@ -238,12 +247,18 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 
 		pr.Status.CompiledWithRevision = pr.Spec.CompiledWithRevision
 		pr.Status.TargetCluster = targetClusterName
-		if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionCompleted, "PromotionComplete",
-			"Resources copied to production namespace"); err != nil {
+		setCondition(&pr.Status.Conditions, metav1.Condition{
+			Type:               choristerv1alpha1.PromotionCopied,
+			Status:             metav1.ConditionTrue,
+			Reason:             "ResourcesCopied",
+			Message:            "Resources copied to production namespace " + prodNs,
+			ObservedGeneration: pr.Generation,
+		})
+		if err := r.Status().Update(ctx, pr); err != nil {
 			return ctrl.Result{}, err
 		}
-
-		log.Info("Promotion completed", "name", pr.Name, "sandbox", sandboxNs, "production", prodNs, "targetCluster", targetClusterName)
+		log.Info("Copied promoted resources", "name", pr.Name, "sandbox", sandboxNs, "production", prodNs, "targetCluster", targetClusterName)
+		return r.waitForRollout(ctx, pr)
 	}
 
 	return ctrl.Result{}, nil
@@ -253,7 +268,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 // summary in the status, which the approvals then stand for. It returns a
 // RefusedError for somebody else's sandbox, before anything of it can be seen.
 func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (promotionContent, error) {
-	if isTerminalPromotion(pr) {
+	if isTerminalPromotion(pr) || isCopied(pr) {
 		return nil, nil
 	}
 	sandboxNs := SandboxNamespace(pr.Spec.Application, pr.Spec.Domain, pr.Spec.Sandbox)

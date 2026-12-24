@@ -1,0 +1,118 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+)
+
+const (
+	// defaultRolloutLimit is what Kubernetes gives a Deployment as well.
+	defaultRolloutLimit = 10 * time.Minute
+	// rolloutPoll is how often production is looked at. It can be another cluster,
+	// which can't be watched from here.
+	rolloutPoll = 5 * time.Second
+)
+
+func isCopied(pr *choristerv1alpha1.ChoPromotionRequest) bool {
+	return meta.IsStatusConditionTrue(pr.Status.Conditions, choristerv1alpha1.PromotionCopied)
+}
+
+// waitForRollout ends a promotion whose resources are in production: as completed
+// once they run, as failed when they still don't after the limit.
+func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) (ctrl.Result, error) {
+	namespace := fmt.Sprintf("%s-%s", pr.Spec.Application, pr.Spec.Domain)
+	production, _ := r.resolveProductionClient(ctx)
+	waiting, unchecked, err := rolloutState(ctx, production, namespace, pr.Status.Content.Resources)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	cond := metav1.Condition{
+		Type:               choristerv1alpha1.PromotionRolledOut,
+		Status:             metav1.ConditionTrue,
+		Reason:             "Running",
+		Message:            "The promoted resources run in production",
+		ObservedGeneration: pr.Generation,
+	}
+	if len(unchecked) > 0 {
+		cond.Message += ". Not checked, because chorister can't tell: " + strings.Join(unchecked, ", ")
+	}
+	if len(waiting) == 0 {
+		setCondition(&pr.Status.Conditions, cond)
+		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionCompleted, "PromotionComplete", cond.Message)
+	}
+
+	cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, "NotRunning", strings.Join(waiting, "; ")
+	setCondition(&pr.Status.Conditions, cond)
+	limit := r.RolloutLimit
+	if limit == 0 {
+		limit = defaultRolloutLimit
+	}
+	since := meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionCopied).LastTransitionTime
+	if time.Since(since.Time) > limit {
+		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "RolloutFailed",
+			fmt.Sprintf("The approved resources are in production, but after %s they don't all run. %s", limit, cond.Message))
+	}
+	return ctrl.Result{RequeueAfter: rolloutPoll}, r.Status().Update(ctx, pr)
+}
+
+// rolloutState looks at the promoted resources in production. It returns those that
+// aren't ready with the reason, and those of which nobody checks whether they run.
+func rolloutState(ctx context.Context, production client.Client, namespace string, resources []choristerv1alpha1.PromotedResource) (waiting, unchecked []string, err error) {
+	for _, res := range resources {
+		name := res.Kind + "/" + res.Name
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(choristerv1alpha1.GroupVersion.WithKind(res.Kind))
+		if err := production.Get(ctx, client.ObjectKey{Namespace: namespace, Name: res.Name}, obj); errors.IsNotFound(err) {
+			waiting = append(waiting, name+" isn't in production anymore")
+			continue
+		} else if err != nil {
+			return nil, nil, err
+		}
+		var status struct {
+			Status struct {
+				Conditions []metav1.Condition `json:"conditions"`
+			} `json:"status"`
+		}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &status); err != nil {
+			return nil, nil, fmt.Errorf("read the status of %s: %w", name, err)
+		}
+		ready := meta.FindStatusCondition(status.Status.Conditions, "Ready")
+		switch {
+		case ready == nil || ready.ObservedGeneration < obj.GetGeneration():
+			waiting = append(waiting, name+" wasn't picked up yet")
+		case ready.Status != metav1.ConditionTrue:
+			waiting = append(waiting, name+": "+ready.Message)
+		case res.Kind == "ChoDatabase" || res.Kind == "ChoStorage":
+			unchecked = append(unchecked, name)
+		}
+	}
+	return waiting, unchecked, nil
+}

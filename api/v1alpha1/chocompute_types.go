@@ -79,6 +79,12 @@ type ChoComputeSpec struct {
 	// args overrides the container arguments.
 	// +optional
 	Args []string `json:"args,omitempty"`
+
+	// runAsUser is the user ID the container runs as. Set it for an image that would
+	// start as root or that names its user: domains and sandboxes run neither.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	RunAsUser *int64 `json:"runAsUser,omitempty"`
 }
 
 // AutoscalingSpec defines horizontal pod autoscaling configuration.

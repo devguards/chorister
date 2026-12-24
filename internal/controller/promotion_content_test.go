@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -28,6 +29,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -59,7 +61,7 @@ var _ = Describe("What was approved is what runs", func() {
 		run++
 		name := fmt.Sprintf("content-%d", run)
 		log = &switchLogger{}
-		r = &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		r = &ChoPromotionRequestReconciler{Client: everythingRuns{k8sClient}, Scheme: k8sClient.Scheme(), AuditLogger: log}
 		app = &choristerv1alpha1.ChoApplication{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 			Spec: choristerv1alpha1.ChoApplicationSpec{
@@ -139,6 +141,37 @@ var _ = Describe("What was approved is what runs", func() {
 			"PromotionApproved", "PromotionExecuting", "PromotionCompleted"}))
 	})
 
+	It("isn't completed before the resources run, and says after a time that they don't", func() {
+		r.Client = k8sClient
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(inProduction()).To(Equal("good:1"))
+		setImage("next:1") // The sandbox is free again.
+		web := &choristerv1alpha1.ChoCompute{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: app.Name + "-api", Name: "web"}, web)).To(Succeed())
+		say := func(ready metav1.ConditionStatus, message string, generation int64) {
+			setCondition(&web.Status.Conditions, metav1.Condition{Type: "Ready", Status: ready, Reason: "Test", Message: message, ObservedGeneration: generation})
+			Expect(k8sClient.Status().Update(ctx, web)).To(Succeed())
+			settle()
+		}
+		rolledOut := func() string {
+			Expect(pr.Status.Phase).To(Equal("Executing"))
+			return meta.FindStatusCondition(pr.Status.Conditions, "RolledOut").Message
+		}
+		say(metav1.ConditionTrue, "the version before runs", web.Generation-1)
+		Expect(rolledOut()).To(Equal("ChoCompute/web wasn't picked up yet"))
+		say(metav1.ConditionFalse, "no such image", web.Generation)
+		Expect(rolledOut()).To(Equal("ChoCompute/web: no such image"))
+
+		r.RolloutLimit = time.Nanosecond
+		settle()
+		Expect(failure()).To(And(ContainSubstring("are in production"), ContainSubstring("no such image")))
+		events := log.GetEvents()
+		Expect(events[len(events)-1].Details).To(HaveKeyWithValue("reason", "RolloutFailed"))
+	})
+
 	It("refuses a sandbox that was changed between two approvals", func() {
 		settle()
 		approve("bob@example.com")
@@ -167,7 +200,7 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(k8sClient.Delete(ctx, compute)).To(Succeed())
 		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: compute.Namespace},
 			Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api", Size: "small"}})).To(Succeed())
-		r.Client = withReportWebhook()
+		r.Client = everythingRuns{withReportWebhook()}
 		r.Scanner = scannerFunc(func() error { return errors.New("nothing should be scanned") })
 		settle()
 		approve("bob@example.com")
@@ -222,6 +255,20 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(old.Annotations).To(HaveKey("keep"))
 	})
 })
+
+// everythingRuns is a client for a cluster where all promoted resources run. There
+// are no controllers in envtest that would say so.
+type everythingRuns struct{ client.Client }
+
+func (c everythingRuns) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := c.Client.Get(ctx, key, obj, opts...)
+	if u, ok := obj.(*unstructured.Unstructured); ok && err == nil {
+		return unstructured.SetNestedSlice(u.Object, []any{map[string]any{
+			"type": "Ready", "status": "True", "observedGeneration": obj.GetGeneration(),
+		}}, "status", "conditions")
+	}
+	return err
+}
 
 // withReportWebhook returns a client whose vulnerability reports go through the
 // webhook, which the envtest cluster of these tests doesn't have.

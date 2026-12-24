@@ -80,9 +80,18 @@ means:
   deletion (blocks until complete).
 - **ChoCompute / ChoQueue / ChoCache / ChoStorage** → Deployments/Services/
   HPA/PDB, NATS and Dragonfly StatefulSets, PVC + kro object-storage claims.
+  Their pods meet the "restricted" pod rules that the namespaces enforce. So an
+  image that starts as root, or names its user instead of giving a number, needs
+  `runAsUser` in the ChoCompute. `Ready` of a ChoCompute, ChoQueue or ChoCache
+  means that its pods run, and otherwise says why not. For a ChoDatabase it only
+  means that StackGres took the request, for a cron job that it is scheduled.
 - **Sandbox → promotion flow** → `apply` targets sandboxes only (no prod
   path exists in the CLI), `ChoPromotionRequest` approval state machine,
   resource copy to production, orphan archival with a 30-day retention floor.
+  A promotion is `Completed` when the copied resources run in production. Until
+  then it stays `Executing`, and the condition `RolledOut` says what it waits for.
+  After 10 minutes it is `Failed`; the copied resources stay in production. For
+  databases and storage nobody checks whether they run, and the message says so.
 - **What was approved is what runs**: when the controller first sees a request,
   it records what the sandbox holds in `status.content`: kind, name and image
   of every resource, and a hash over their names, labels and specs. Approvals

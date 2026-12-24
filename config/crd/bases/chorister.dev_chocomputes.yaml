@@ -346,6 +346,13 @@ spec:
                       More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
                     type: object
                 type: object
+              runAsUser:
+                description: |-
+                  runAsUser is the user ID the container runs as. Set it for an image that would
+                  start as root or that names its user: domains and sandboxes run neither.
+                format: int64
+                minimum: 1
+                type: integer
               schedule:
                 description: schedule is the cron schedule (required when variant=cronjob).
                 type: string
