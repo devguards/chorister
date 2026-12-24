@@ -1,0 +1,319 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	apiversion "k8s.io/apimachinery/pkg/version"
+	fakediscovery "k8s.io/client-go/discovery/fake"
+	"k8s.io/client-go/kubernetes"
+	kubernetesfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+)
+
+// The steps follow each other on one real API server. Nothing else runs there: no
+// Deployment gets pods, so pretendController plays what the controller would do.
+func TestSetup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server := &envtest.Environment{}
+	cfg, err := server.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := server.Stop(); err != nil {
+			t.Error(err)
+		}
+	}()
+	cfg.QPS = -1
+	scheme, err := newCLIScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := apiextensionsv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	connect := func(cfg *rest.Config) client.Client {
+		c, err := client.New(cfg, client.Options{Scheme: scheme})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	c := connect(cfg)
+	withLogs := rest.CopyConfig(cfg)
+	withLogs.Wrap(func(next http.RoundTripper) http.RoundTripper { return ciliumLog{next} })
+	kube, err := kubernetes.NewForConfig(withLogs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll, rollout := setupPoll, waitForRollout
+	setupPoll, waitForRollout = 50*time.Millisecond, 2*time.Second
+	defer func() { setupPoll, waitForRollout = poll, rollout }()
+
+	const image = "example.com/chorister:v1"
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := executeCmdWithClientAndKube(c, kube, args...)
+		if err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+		return out
+	}
+	refused := func(c client.Client, why string, args ...string) {
+		t.Helper()
+		if out, err := executeCmdWithClientAndKube(c, kube, args...); err == nil || !strings.Contains(out+err.Error(), why) {
+			t.Fatalf("%v: got %v, want %q\n%s", args, err, why, out)
+		}
+	}
+	says := func(out string, wants ...string) {
+		t.Helper()
+		for _, want := range wants {
+			if !strings.Contains(out, want) {
+				t.Errorf("%q isn't in\n%s", want, out)
+			}
+		}
+	}
+	nothingInstalled := func() {
+		t.Helper()
+		err := c.Get(ctx, client.ObjectKey{Name: controlPlaneNamespace}, &corev1.Namespace{})
+		if !apierrors.IsNotFound(err) {
+			t.Fatalf("something was changed: %v", err)
+		}
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	controller := func() *appsv1.Deployment {
+		t.Helper()
+		d := &appsv1.Deployment{}
+		must(c.Get(ctx, client.ObjectKey{Namespace: controlPlaneNamespace, Name: controllerName}, d))
+		return d
+	}
+
+	// Who can't, and where it can't.
+	somebody := rest.CopyConfig(cfg)
+	somebody.Impersonate = rest.ImpersonationConfig{UserName: "vic"}
+	refused(connect(somebody), "isn't a cluster administrator", "setup", "--image", image)
+	_, err = executeCmdWithClientAndKube(c, clusterOfVersion("v1.32.9"), "setup", "--image", image)
+	if err == nil || !strings.Contains(err.Error(), "needs Kubernetes 1.33 or later, and this cluster runs v1.32.9") {
+		t.Errorf("setup on an old Kubernetes: %v", err)
+	}
+	refused(c, "Cilium isn't installed", "setup", "--image", image)
+	nothingInstalled()
+
+	pretendCilium(t, cfg, c)
+	refused(c, "which one to run: --image", "setup")
+	says(run("setup", "--dry-run", "--image", image), "cilium works", "stackgres (optional)",
+		"create Namespace cho-system", "create Deployment cho-system/"+controllerName, " 0 updated, 0 unchanged")
+	nothingInstalled()
+
+	// A controller that doesn't start.
+	refused(c, "the controller doesn't run", "setup", "--image", image)
+	if clusters := (&choristerv1alpha1.ChoClusterList{}); c.List(ctx, clusters) != nil || len(clusters.Items) > 0 {
+		t.Error("there is a ChoCluster before there is a controller")
+	}
+
+	go pretendController(ctx, c, cfg.CAData)
+	waitForRollout = 20 * time.Second
+	says(run("setup", "--image", image), "Objects: 0 created, 0 updated", "created ChoCluster default",
+		"its audit log takes events")
+	if got := controller().Spec.Template.Spec.Containers[0].Image; got != image {
+		t.Errorf("the controller has the image %s", got)
+	}
+
+	// What people configured stays.
+	cluster := &choristerv1alpha1.ChoCluster{}
+	must(c.Get(ctx, client.ObjectKey{Name: "default"}, cluster))
+	cluster.Spec.GatewayClassName = "ours"
+	must(c.Update(ctx, cluster))
+	d := controller()
+	replicas := int32(2)
+	d.Spec.Replicas = &replicas
+	d.Spec.Template.Spec.Containers[0].Args = append(d.Spec.Template.Spec.Containers[0].Args, "--loki-url=http://ours")
+	must(c.Update(ctx, d, client.FieldOwner("kubectl-edit")))
+	out := run("setup")
+	says(out, "Somebody set the replicas", "Somebody set the args", "Objects: 0 created, 0 updated")
+	d = controller()
+	args := strings.Join(d.Spec.Template.Spec.Containers[0].Args, " ")
+	if *d.Spec.Replicas != 2 || !strings.Contains(args, "http://ours") {
+		t.Errorf("setup changed what somebody set: %d replicas, %s", *d.Spec.Replicas, args)
+	}
+	must(c.Get(ctx, client.ObjectKey{Name: "default"}, cluster))
+	if cluster.Spec.GatewayClassName != "ours" {
+		t.Error("setup changed the ChoCluster")
+	}
+	webhooks := &admissionregistrationv1.ValidatingWebhookConfiguration{}
+	must(c.Get(ctx, client.ObjectKey{Name: "chorister-validating-webhook-configuration"}, webhooks))
+	if len(webhooks.Webhooks[0].ClientConfig.CABundle) == 0 {
+		t.Error("setup took the certificate out of the webhooks")
+	}
+
+	// Another change stops setup, and so does nothing before it.
+	d.Spec.Template.Spec.ServiceAccountName = "other"
+	must(c.Update(ctx, d, client.FieldOwner("kubectl-edit")))
+	policy := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
+	policy.Name = "chorister-rights"
+	must(c.Delete(ctx, policy))
+	refused(c, ".spec.template.spec.serviceAccountName", "setup")
+	if err := c.Get(ctx, client.ObjectKeyFromObject(policy), policy); !apierrors.IsNotFound(err) {
+		t.Errorf("setup stopped after it had changed something: %v", err)
+	}
+	says(run("setup", "--dry-run", "--force"), "create ValidatingAdmissionPolicyBinding chorister-rights",
+		"update Deployment cho-system/"+controllerName, "1 created, 1 updated")
+	if controller().Spec.Template.Spec.ServiceAccountName != "other" {
+		t.Error("a dry run changed the Deployment")
+	}
+
+	// Something an older version had.
+	must(c.Apply(ctx, client.ApplyConfigurationFromUnstructured(oldRole()), client.FieldOwner(setupManager)))
+	says(run("setup", "--force", "--image", "example.com/chorister:v2"), "1 created, 1 updated",
+		"ClusterRole chorister-old")
+	d = controller()
+	if got := d.Spec.Template.Spec; *d.Spec.Replicas != 1 || got.ServiceAccountName != controllerName ||
+		len(got.Containers[0].Args) != 3 || got.Containers[0].Image != "example.com/chorister:v2" {
+		t.Errorf("--force left the Deployment as it was: %+v", d.Spec)
+	}
+}
+
+func clusterOfVersion(name string) kubernetes.Interface {
+	cs := kubernetesfake.NewClientset()
+	cs.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &apiversion.Info{GitVersion: name}
+	return cs
+}
+
+func oldRole() *unstructured.Unstructured {
+	role := &unstructured.Unstructured{}
+	role.SetAPIVersion("rbac.authorization.k8s.io/v1")
+	role.SetKind("ClusterRole")
+	role.SetName("chorister-old")
+	role.SetLabels(map[string]string{"app.kubernetes.io/name": "chorister"})
+	return role
+}
+
+// ciliumLog answers for the log of the pretended agent, because no kubelet has one.
+type ciliumLog struct{ http.RoundTripper }
+
+func (c ciliumLog) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !strings.HasSuffix(r.URL.Path, "/pods/cilium/log") {
+		return c.RoundTripper.RoundTrip(r)
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: r,
+		Body: io.NopCloser(strings.NewReader(`msg="  --enable-policy='default'"`))}, nil
+}
+
+// pretendCilium makes what the check of Cilium looks at.
+func pretendCilium(t *testing.T, cfg *rest.Config, c client.Client) {
+	t.Helper()
+	kinds := make([]*apiextensionsv1.CustomResourceDefinition, 0, 2)
+	for kind, plural := range map[string]string{
+		"CiliumNetworkPolicy": "ciliumnetworkpolicies", "CiliumEndpoint": "ciliumendpoints",
+	} {
+		keep := true
+		kinds = append(kinds, &apiextensionsv1.CustomResourceDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: plural + ".cilium.io"},
+			Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+				Group: "cilium.io", Scope: apiextensionsv1.NamespaceScoped,
+				Names: apiextensionsv1.CustomResourceDefinitionNames{Kind: kind, Plural: plural},
+				Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{Name: "v2", Served: true, Storage: true,
+					Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{
+						Type: "object", XPreserveUnknownFields: &keep}}}},
+			},
+		})
+	}
+	if _, err := envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{CRDs: kinds}); err != nil {
+		t.Fatal(err)
+	}
+	agent := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "cilium",
+			Labels: map[string]string{"k8s-app": "cilium"}},
+		Spec: corev1.PodSpec{NodeName: "a", HostNetwork: true,
+			Containers: []corev1.Container{{Name: "agent", Image: "cilium"}}},
+	}
+	for _, object := range []client.Object{
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "a"}}, agent,
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "cilium-config"},
+			Data: map[string]string{"enable-policy": "default"}},
+	} {
+		if err := c.Create(context.Background(), object); err != nil {
+			t.Fatal(err)
+		}
+	}
+	agent.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+	if err := c.Status().Update(context.Background(), agent); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// pretendController says that the Deployment runs and that Loki takes events, writes a
+// certificate into the webhooks as the controller does, and has the API server not call them.
+func pretendController(ctx context.Context, c client.Client, server []byte) {
+	off := []admissionregistrationv1.MatchCondition{{Name: "off", Expression: "false"}}
+	for ctx.Err() == nil {
+		time.Sleep(50 * time.Millisecond)
+		validating := &admissionregistrationv1.ValidatingWebhookConfiguration{}
+		if c.Get(ctx, client.ObjectKey{Name: "chorister-validating-webhook-configuration"}, validating) == nil {
+			for i := range validating.Webhooks {
+				validating.Webhooks[i].ClientConfig.CABundle = server
+				validating.Webhooks[i].MatchConditions = off
+			}
+			_ = c.Update(ctx, validating)
+		}
+		mutating := &admissionregistrationv1.MutatingWebhookConfiguration{}
+		if c.Get(ctx, client.ObjectKey{Name: "chorister-mutating-webhook-configuration"}, mutating) == nil {
+			for i := range mutating.Webhooks {
+				mutating.Webhooks[i].MatchConditions = off
+			}
+			_ = c.Update(ctx, mutating)
+		}
+		d := &appsv1.Deployment{}
+		if c.Get(ctx, client.ObjectKey{Namespace: controlPlaneNamespace, Name: controllerName}, d) == nil {
+			n := *d.Spec.Replicas
+			d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation,
+				Replicas: n, UpdatedReplicas: n, ReadyReplicas: n, AvailableReplicas: n}
+			_ = c.Status().Update(ctx, d)
+		}
+		cluster := &choristerv1alpha1.ChoCluster{}
+		if c.Get(ctx, client.ObjectKey{Name: "default"}, cluster) == nil {
+			cluster.Status.Conditions = []metav1.Condition{{Type: "AuditReady", Status: metav1.ConditionTrue,
+				Reason: string(audit.StateLoki), Message: "Loki is gone", LastTransitionTime: metav1.Now()}}
+			_ = c.Status().Update(ctx, cluster)
+		}
+	}
+}

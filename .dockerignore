@@ -7,7 +7,7 @@
 **/*_test.go
 
 # Compiled into the binaries
-!config/admission/policies.yaml
+!config/**/*.yaml
 
 # Re-include Go module files
 !go.mod

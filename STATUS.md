@@ -256,6 +256,14 @@ means:
   is no longer restricted: `Ready` is False, `WaitingForAuditLog`) or of a sandbox (its owner:
   the message of `Ready` names the sandbox). A later end counts once the log has it: until then the
   access goes at the one on record, and comes back after.
+- **`chorister setup`** installs all of chorister from the binary alone: the objects of
+  `config/default`, then the ChoCluster `default` if there is none. It needs a cluster administrator
+  and checks that and the requirements before it changes anything. It ends when the controller runs
+  and the audit log takes events. Run again, it changes nothing; a newer one updates, and puts back rules that
+  are missing or changed. An existing ChoCluster stays as it is, and so do the image, replicas, arguments,
+  environment and resources that people set on the controller's Deployment (`--force` puts
+  back all but the image). Any other change to that Deployment stops it. `--dry-run` says what it would do.
+  Objects that only an older version had are named and stay.
 - **Certificate of the webhooks**: chorister makes it itself, keeps it in Secret
   `cho-system/chorister-webhook-cert`, tells the API server to trust it and renews it 30 days
   before it ends. cert-manager isn't needed. To renew it at once, delete the Secret. The metrics
@@ -479,9 +487,9 @@ ChoPromotionRequest only.
    the actor of an edit or a deletion is "unknown", and the detail
    `actorUnknown` says why. Who removes a finalizer by hand is not recorded, and
    that lets an object go without an event.
-8. **`chorister setup` requires the repo checkout** (`--crd-dir` defaults to
-   `config/crd/bases`; CRDs are not embedded in the binary) and installs no
-   RBAC/ServiceAccount for the controller it deploys.
+8. **Nobody publishes an image of chorister.** `chorister setup` has everything else in the
+   binary, but the image of the controller has to be built from the repository and named
+   with `--image`.
 9. **`admin isolate` has limits.** It closes every way in and out of a domain,
    also while the audit log is down, and cuts open connections. The node a pod
    runs on can still reach it, and so can pods on the network of that node.

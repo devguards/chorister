@@ -41,7 +41,6 @@ import (
 	"github.com/chorister-dev/chorister/internal/web"
 	webhookv1alpha1 "github.com/chorister-dev/chorister/internal/webhook/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
-	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
@@ -51,8 +50,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	apiversion "k8s.io/apimachinery/pkg/version"
-	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/client-go/kubernetes"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -481,122 +478,6 @@ func TestCLI_ExportRequiresDomainFlag(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "--domain is required") {
 		t.Fatalf("expected domain required error, got: %v", err)
-	}
-}
-
-func TestCLI_SetupIdempotent(t *testing.T) {
-	// Dry-run mode validates the command structure without cluster interaction
-	_, err1 := executeCmd("setup", "--dry-run")
-	if err1 != nil {
-		t.Fatalf("first setup --dry-run should not error: %v", err1)
-	}
-	_, err2 := executeCmd("setup", "--dry-run")
-	if err2 != nil {
-		t.Fatalf("second setup --dry-run should not error: %v", err2)
-	}
-}
-
-func TestCLI_SetupDryRunWithImage(t *testing.T) {
-	out, err := executeCmd("setup", "--dry-run", "--image", "ghcr.io/chorister/chorister:v0.1.0")
-	if err != nil {
-		t.Fatalf("setup --dry-run should not error: %v", err)
-	}
-	if !strings.Contains(out, "ghcr.io/chorister/chorister:v0.1.0") {
-		t.Fatalf("expected image in dry-run output, got: %s", out)
-	}
-}
-
-func TestCLI_SetupWithFakeClient(t *testing.T) {
-	// Create a temp directory with a fake CRD YAML.
-	crdDir := t.TempDir()
-	crdYAML := `apiVersion: apiextensions.k8s.io/v1
-kind: CustomResourceDefinition
-metadata:
-  name: chocomputes.chorister.dev
-spec:
-  group: chorister.dev
-  names:
-    kind: ChoCompute
-    listKind: ChoComputeList
-    plural: chocomputes
-    singular: chocompute
-  scope: Namespaced
-`
-	if err := os.WriteFile(filepath.Join(crdDir, "chorister.dev_chocomputes.yaml"), []byte(crdYAML), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	s := testScheme()
-	_ = corev1.AddToScheme(s)
-	_ = admissionregistrationv1.AddToScheme(s)
-	fc := fake.NewClientBuilder().WithScheme(s).Build()
-	out, err := executeCmdWithClientAndKube(fc, clusterOfVersion("v1.33.4"), "setup", "--crd-dir", crdDir)
-	if err != nil {
-		t.Fatalf("setup returned unexpected error: %s (output: %s)", err, out)
-	}
-	if !strings.Contains(out, "Namespace cho-system ready") {
-		t.Fatalf("expected namespace creation message, got: %s", out)
-	}
-	if !strings.Contains(out, "Installed 1 CRDs") {
-		t.Fatalf("expected 1 CRD installed, got: %s", out)
-	}
-	if !strings.Contains(out, "Default ChoCluster created") {
-		t.Fatalf("expected ChoCluster creation, got: %s", out)
-	}
-	if !strings.Contains(out, "Setup complete") {
-		t.Fatalf("expected setup complete, got: %s", out)
-	}
-	bindings := &admissionregistrationv1.ValidatingAdmissionPolicyBindingList{}
-	if err := fc.List(context.Background(), bindings); err != nil {
-		t.Fatal(err)
-	}
-	for _, binding := range bindings.Items {
-		policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
-		if err := fc.Get(context.Background(), client.ObjectKey{Name: binding.Spec.PolicyName}, policy); err != nil {
-			t.Errorf("binding %s has no policy: %v", binding.Name, err)
-		}
-	}
-	if len(bindings.Items) != 8 {
-		t.Errorf("expected 8 admission policies, got %d", len(bindings.Items))
-	}
-}
-
-func TestCLI_SetupWithImage(t *testing.T) {
-	crdDir := t.TempDir() // empty dir = 0 CRDs
-
-	s := testScheme()
-	_ = corev1.AddToScheme(s)
-	_ = admissionregistrationv1.AddToScheme(s)
-	fc := fake.NewClientBuilder().WithScheme(s).Build()
-	out, err := executeCmdWithClientAndKube(fc, clusterOfVersion("v1.33.4"), "setup",
-		"--crd-dir", crdDir,
-		"--image", "ghcr.io/chorister/chorister:v0.1.0",
-	)
-	if err != nil {
-		t.Fatalf("setup returned unexpected error: %s (output: %s)", err, out)
-	}
-	if !strings.Contains(out, "Controller manager deployed") {
-		t.Fatalf("expected controller deployment message, got: %s", out)
-	}
-}
-
-func clusterOfVersion(name string) kubernetes.Interface {
-	cs := kubernetesfake.NewClientset()
-	cs.Discovery().(*fakediscovery.FakeDiscovery).FakedServerVersion = &apiversion.Info{GitVersion: name}
-	return cs
-}
-
-func TestCLI_SetupRefusesOldKubernetes(t *testing.T) {
-	s := testScheme()
-	_ = corev1.AddToScheme(s)
-	fc := fake.NewClientBuilder().WithScheme(s).Build()
-	_, err := executeCmdWithClientAndKube(fc, clusterOfVersion("v1.32.9"), "setup", "--crd-dir", t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "needs Kubernetes 1.33 or later, and this cluster runs v1.32.9") {
-		t.Fatalf("expected a refusal, got: %v", err)
-	}
-	namespaces := &corev1.NamespaceList{}
-	if err := fc.List(context.Background(), namespaces); err != nil || len(namespaces.Items) > 0 {
-		t.Errorf("setup changed something first: %v, %v", namespaces.Items, err)
 	}
 }
 

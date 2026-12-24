@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -63,25 +64,9 @@ func getClient(cmd *cobra.Command) (client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
-	configOverrides := &clientcmd.ConfigOverrides{}
-
-	// Honor --kubeconfig flag.
-	if kc, _ := cmd.Flags().GetString("kubeconfig"); kc != "" {
-		loadingRules.ExplicitPath = kc
-	}
-
-	// Honor --server flag to override the API server URL.
-	if server, _ := cmd.Flags().GetString("server"); server != "" {
-		configOverrides.ClusterInfo.Server = server
-	}
-
-	kubeConfig := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, configOverrides)
-
-	restConfig, err := kubeConfig.ClientConfig()
+	restConfig, err := loadConfig(cmd)
 	if err != nil {
-		return nil, fmt.Errorf("load kubeconfig: %w", err)
+		return nil, err
 	}
 
 	c, err := client.New(restConfig, client.Options{Scheme: scheme})
@@ -89,6 +74,27 @@ func getClient(cmd *cobra.Command) (client.Client, error) {
 		return nil, fmt.Errorf("create Kubernetes client: %w", err)
 	}
 	return c, nil
+}
+
+// loadConfig says which cluster to talk to, and as whom. It honors the flags --server and
+// --kubeconfig.
+func loadConfig(cmd *cobra.Command) (*rest.Config, error) {
+	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
+	configOverrides := &clientcmd.ConfigOverrides{}
+	if kc, _ := cmd.Flags().GetString("kubeconfig"); kc != "" {
+		loadingRules.ExplicitPath = kc
+	}
+	if server, _ := cmd.Flags().GetString("server"); server != "" {
+		configOverrides.ClusterInfo.Server = server
+	}
+	restConfig, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, configOverrides).ClientConfig()
+	if err != nil {
+		return nil, fmt.Errorf("load kubeconfig: %w", err)
+	}
+	// The API server itself says when it is too much. The client's own limit would only make
+	// setup wait.
+	restConfig.QPS = -1
+	return restConfig, nil
 }
 
 // getKubeClientset returns a native Kubernetes clientset built from kubeconfig.
@@ -100,21 +106,9 @@ func getKubeClientset(cmd *cobra.Command) (kubernetes.Interface, error) {
 	if cs, ok := cmd.Context().Value(kubeClientsetContextKey).(kubernetes.Interface); ok {
 		return cs, nil
 	}
-	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
-	configOverrides := &clientcmd.ConfigOverrides{}
-
-	if kc, _ := cmd.Flags().GetString("kubeconfig"); kc != "" {
-		loadingRules.ExplicitPath = kc
-	}
-	if server, _ := cmd.Flags().GetString("server"); server != "" {
-		configOverrides.ClusterInfo.Server = server
-	}
-
-	kubeConfig := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, configOverrides)
-
-	restConfig, err := kubeConfig.ClientConfig()
+	restConfig, err := loadConfig(cmd)
 	if err != nil {
-		return nil, fmt.Errorf("load kubeconfig: %w", err)
+		return nil, err
 	}
 
 	cs, err := kubernetes.NewForConfig(restConfig)
