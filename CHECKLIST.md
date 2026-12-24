@@ -33,6 +33,9 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 
 ## 2. Evidence that is true
 
+- [ ] **The log can't say who edited an application.** Spec edits, membership grants, isolation and deletions are
+      recorded with actor "unknown". Record the editor at admission.
+
 ## 3. Keeping it closed
 
 - [ ] **Anyone with `edit` in a namespace can add a policy that widens access (seen).** Kubernetes policies only
