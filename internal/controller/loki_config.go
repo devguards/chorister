@@ -1,0 +1,224 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/yaml"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/validation"
+)
+
+const (
+	lokiConfigMap  = "loki-config"
+	lokiConfigFile = "loki.yaml"
+	lokiConfigDir  = "/etc/loki"
+	lokiDataDir    = "/loki"
+
+	// auditRetentionAnnotation, on Loki's ConfigMap, remembers how long audit
+	// events are kept. It never goes down by itself: deleting an application
+	// must not delete the evidence about it.
+	auditRetentionAnnotation = "chorister.dev/audit-retention"
+
+	// minAuditRetention applies when no application asks for more.
+	minAuditRetention = 2 * 365 * 24 * time.Hour
+
+	day = 24 * time.Hour
+)
+
+// lokiStorage says where Loki keeps its data. The zero value is its own disk.
+type lokiStorage struct {
+	provider, bucket, region string
+}
+
+// lokiStorageFor returns the bucket of the cloud provider. On Azure Loki needs
+// a storage account, which the ChoCluster doesn't name, so there it uses its disk.
+func lokiStorageFor(cp *choristerv1alpha1.CloudProviderSpec, bucket string) lokiStorage {
+	if cp == nil || cp.Provider == "azure" {
+		return lokiStorage{}
+	}
+	return lokiStorage{provider: cp.Provider, bucket: bucket + "-logs", region: cp.Region}
+}
+
+// lokiConfig renders Loki's configuration file for a single replica.
+func lokiConfig(storage lokiStorage, logs, auditEvents time.Duration) (string, error) {
+	store := "filesystem"
+	common := map[string]any{"filesystem": map[string]any{
+		"chunks_directory": lokiDataDir + "/chunks",
+		"rules_directory":  lokiDataDir + "/rules",
+	}}
+	switch storage.provider {
+	case "aws":
+		store = "s3"
+		common = map[string]any{"s3": map[string]any{"bucketnames": storage.bucket, "region": storage.region}}
+	case "gcp":
+		store = "gcs"
+		common = map[string]any{"gcs": map[string]any{"bucket_name": storage.bucket}}
+	}
+
+	out, err := yaml.Marshal(map[string]any{
+		"auth_enabled": false,
+		"common": map[string]any{
+			"path_prefix":        lokiDataDir,
+			"replication_factor": 1,
+			"instance_addr":      "127.0.0.1",
+			"ring":               map[string]any{"kvstore": map[string]any{"store": "inmemory"}},
+			"storage":            common,
+		},
+		"schema_config": map[string]any{"configs": []any{map[string]any{
+			"from":         "2024-01-01",
+			"store":        "tsdb",
+			"object_store": store,
+			"schema":       "v13",
+			"index":        map[string]any{"prefix": "index_", "period": "24h"},
+		}}},
+		"compactor": map[string]any{
+			// Without this, the retention periods below are ignored.
+			"retention_enabled":    true,
+			"delete_request_store": store,
+		},
+		"limits_config": map[string]any{
+			"retention_period": lokiDays(logs),
+			"retention_stream": []any{map[string]any{
+				"selector": fmt.Sprintf("{job=%q}", audit.LokiJob),
+				"priority": 1,
+				"period":   lokiDays(auditEvents),
+			}},
+			// Loki has no login. This closes the API that deletes log lines on
+			// request, and leaves the retention alone.
+			"deletion_mode": "disabled",
+		},
+		"analytics": map[string]any{"reporting_enabled": false},
+	})
+	return string(out), err
+}
+
+// lokiDays writes a period the way Loki reads it, in whole days, rounded up.
+func lokiDays(d time.Duration) string {
+	return fmt.Sprintf("%dd", (d+day-1)/day)
+}
+
+// auditRetention returns how long Loki has to keep audit events: the longest of
+// what the applications ask for, the log retention, the minimum, and what
+// was promised before.
+func (r *ChoClusterReconciler) auditRetention(ctx context.Context, logs time.Duration, before string) (time.Duration, error) {
+	longest := max(logs, minAuditRetention)
+	if before != "" {
+		d, err := validation.ParseRetentionDuration(before)
+		if err != nil {
+			return 0, fmt.Errorf("annotation %s on ConfigMap %s: %w", auditRetentionAnnotation, lokiConfigMap, err)
+		}
+		longest = max(longest, d)
+	}
+
+	apps := &choristerv1alpha1.ChoApplicationList{}
+	if err := r.List(ctx, apps); err != nil {
+		return 0, fmt.Errorf("list applications for the audit retention: %w", err)
+	}
+	for i := range apps.Items {
+		app := &apps.Items[i]
+		if errs := validation.ValidateAuditRetention(app); len(errs) > 0 {
+			// The webhook refuses these. One that got in must not stop the cluster.
+			logf.FromContext(ctx).Info("Ignored the audit retention of ChoApplication",
+				"namespace", app.Namespace, "name", app.Name, "problem", strings.Join(errs, "; "))
+			continue
+		}
+		if app.Spec.Policy.AuditRetention != "" {
+			d, _ := validation.ParseRetentionDuration(app.Spec.Policy.AuditRetention)
+			longest = max(longest, d)
+		}
+	}
+	return longest, nil
+}
+
+// reconcileLokiConfig writes Loki's configuration to its ConfigMap and returns it.
+func (r *ChoClusterReconciler) reconcileLokiConfig(ctx context.Context, namespace string, storage lokiStorage, logsRetention string) (string, error) {
+	logs, err := validation.ParseRetentionDuration(logsRetention)
+	if err != nil || logs < day {
+		return "", fmt.Errorf("observability.retention.logs %q: use a period of at least a day, such as 14d", logsRetention)
+	}
+
+	cm := &corev1.ConfigMap{}
+	err = r.Get(ctx, types.NamespacedName{Name: lokiConfigMap, Namespace: namespace}, cm)
+	missing := errors.IsNotFound(err)
+	if err != nil && !missing {
+		return "", err
+	}
+	// Loki doesn't move its data. A cluster that gets a bucket later would lose
+	// sight of the audit log on the disk, so Loki stays there.
+	if strings.Contains(cm.Data[lokiConfigFile], "object_store: filesystem") {
+		storage = lokiStorage{}
+	}
+
+	keep, err := r.auditRetention(ctx, logs, cm.Annotations[auditRetentionAnnotation])
+	if err != nil {
+		return "", err
+	}
+	config, err := lokiConfig(storage, logs, keep)
+	if err != nil {
+		return "", err
+	}
+	if cm.Data[lokiConfigFile] == config && cm.Annotations[auditRetentionAnnotation] == lokiDays(keep) {
+		return config, nil
+	}
+
+	cm.Data = map[string]string{lokiConfigFile: config}
+	metav1.SetMetaDataAnnotation(&cm.ObjectMeta, auditRetentionAnnotation, lokiDays(keep))
+	if missing {
+		cm.Name, cm.Namespace = lokiConfigMap, namespace
+		cm.Labels = map[string]string{clusterLabelManagedBy: "chocluster", clusterLabelComponent: "loki"}
+		return config, r.Create(ctx, cm)
+	}
+	return config, r.Update(ctx, cm)
+}
+
+// lokiPod returns the pod that runs Loki with the file from its ConfigMap.
+func lokiPod(image string) corev1.PodSpec {
+	return corev1.PodSpec{
+		Containers: []corev1.Container{{
+			Name:  "loki",
+			Image: image,
+			Args:  []string{"-config.file=" + lokiConfigDir + "/" + lokiConfigFile},
+			// Running is not enough: Loki takes events only once it is ready.
+			ReadinessProbe: &corev1.Probe{
+				ProbeHandler: corev1.ProbeHandler{
+					HTTPGet: &corev1.HTTPGetAction{Path: "/ready", Port: intstr.FromInt32(3100)},
+				},
+			},
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "config", MountPath: lokiConfigDir, ReadOnly: true},
+			},
+		}},
+		Volumes: []corev1.Volume{
+			{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: lokiConfigMap},
+			}}},
+		},
+	}
+}

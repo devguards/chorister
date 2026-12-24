@@ -683,6 +683,21 @@ func TestValidateArchivedResourceDependencies(t *testing.T) {
 	}
 }
 
+func TestValidateAuditRetention(t *testing.T) {
+	for value, valid := range map[string]bool{
+		"": true, "90d": true, "7y": true, "48h": true, "100y": true,
+		"7 years": false, "0d": false, "-1y": false, "101y": false,
+		// Without a limit these wrap around to a short period.
+		"585y": false, "213504d": false,
+	} {
+		app := &choristerv1alpha1.ChoApplication{}
+		app.Spec.Policy.AuditRetention = value
+		if errs := ValidateAuditRetention(app); (len(errs) == 0) != valid {
+			t.Errorf("ValidateAuditRetention(%q) = %v, want valid: %v", value, errs, valid)
+		}
+	}
+}
+
 func TestValidateArchiveRetentionMinimum(t *testing.T) {
 	// Archive retention below 30 days should error
 	app := &choristerv1alpha1.ChoApplication{

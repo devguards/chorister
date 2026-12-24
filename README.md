@@ -264,6 +264,17 @@ The condition `AuditReady` on `ChoApplication` and `ChoCluster` says so:
 
 There is no health check for Loki: Kubernetes would restart the controller for as long as Loki is down, and the controller is what repairs it.
 
+### How long events are kept
+
+Loki deletes logs after `observability.retention.logs` (14 days by default). Audit events have their own period: the longest `policy.auditRetention` of all applications, and at least 2 years. It only ever grows, so deleting an application doesn't delete the evidence about it. To shorten it, lower the annotation `chorister.dev/audit-retention` on ConfigMap `loki-config` in the monitoring namespace.
+
+### Where Loki keeps its data
+
+- With `cloudProvider: aws` or `gcp`, in the bucket `cho-observability-<cluster>-logs`. chorister creates neither the bucket nor the access to it: create the bucket and let the `default` service account of the monitoring namespace use it (IRSA, EKS Pod Identity or GKE Workload Identity). Without access Loki doesn't start.
+- Otherwise, and on Azure, on its own disk.
+
+A Loki that began on its disk stays there when a `cloudProvider` is added later. Loki doesn't move its data, so the audit log would seem empty. To switch anyway, delete ConfigMap `loki-config`, which also forgets the period above.
+
 ### Detecting changes
 
 Every event has a number, a hash over its content and the hash of the event before it. The cluster keeps the number and hash of the last one in ConfigMap `cho-system/chorister-audit-head`. `chorister admin audit verify` reads the log back and fails if an event was changed, removed, swapped or added by hand. An event also counts as added by hand if the cluster doesn't know its number yet, if it carries the ID of another cluster, or if it has no hash although it is newer than the chain. Give each cluster a Loki of its own, since events of a second one fail the check.

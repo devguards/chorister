@@ -143,6 +143,24 @@ var _ = Describe("ChoApplication Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("below minimum 30 days"))
 		})
 
+		It("Should deny creation when the audit retention can't be read", func() {
+			obj := &choristerv1alpha1.ChoApplication{
+				Spec: choristerv1alpha1.ChoApplicationSpec{
+					Owners: []string{"owner@example.com"},
+					Policy: choristerv1alpha1.ApplicationPolicy{
+						Compliance:     "essential",
+						AuditRetention: "7 years",
+						Promotion:      choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"dev"}},
+					},
+					Domains: []choristerv1alpha1.DomainSpec{
+						{Name: "payments"},
+					},
+				},
+			}
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).To(MatchError(ContainSubstring("spec.policy.auditRetention")))
+		})
+
 		It("Should validate on update with same rules", func() {
 			oldObj := &choristerv1alpha1.ChoApplication{
 				Spec: choristerv1alpha1.ChoApplicationSpec{

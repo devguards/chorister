@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -35,8 +36,13 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
@@ -422,7 +428,7 @@ func defaultVersions() resolvedVersions {
 	return resolvedVersions{
 		Alloy:   "latest",
 		Mimir:   "latest",
-		Loki:    "latest",
+		Loki:    "3.5.5", // tested with the configuration in loki_config.go
 		Tempo:   "latest",
 		Grafana: "latest",
 	}
@@ -496,32 +502,24 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		storageBucket = fmt.Sprintf("cho-observability-%s", cluster.Name)
 	}
 
-	components := []struct {
-		name  string
-		image string
-		port  int32
-		args  []string
-		env   []corev1.EnvVar
-	}{
-		{"loki", "grafana/loki:" + versions.Loki, 3100,
-			lokiArgs(storageBucket, retention.Logs),
-			lokiEnv(storageBucket),
-		},
-		{"mimir", "grafana/mimir:" + versions.Mimir, 9009,
-			mimirArgs(storageBucket, retention.Metrics),
-			mimirEnv(storageBucket),
-		},
-		{"tempo", "grafana/tempo:" + versions.Tempo, 3200,
-			tempoArgs(storageBucket, retention.Traces),
-			tempoEnv(storageBucket),
-		},
-		{"alloy", "grafana/alloy:" + versions.Alloy, 12345, nil, nil},
-		{"grafana", "grafana/grafana:" + versions.Grafana, 3000, nil, nil},
+	lokiConf, err := r.reconcileLokiConfig(ctx, monNs, lokiStorageFor(cluster.Spec.CloudProvider, storageBucket), retention.Logs)
+	if err != nil {
+		return err
+	}
+
+	components := []observabilityComponent{
+		{name: "loki", port: 3100, config: lokiConf, pod: lokiPod("grafana/loki:" + versions.Loki)},
+		{name: "mimir", port: 9009, pod: componentPod("mimir", "grafana/mimir:"+versions.Mimir,
+			mimirArgs(storageBucket, retention.Metrics), mimirEnv(storageBucket))},
+		{name: "tempo", port: 3200, pod: componentPod("tempo", "grafana/tempo:"+versions.Tempo,
+			tempoArgs(storageBucket, retention.Traces), tempoEnv(storageBucket))},
+		{name: "alloy", port: 12345, pod: componentPod("alloy", "grafana/alloy:"+versions.Alloy, nil, nil)},
+		{name: "grafana", port: 3000, pod: componentPod("grafana", "grafana/grafana:"+versions.Grafana, nil, nil)},
 	}
 
 	allAvailable := true
 	for _, comp := range components {
-		if err := r.ensureComponentDeployment(ctx, monNs, comp.name, comp.image, comp.port, comp.args, comp.env); err != nil {
+		if err := r.ensureComponentDeployment(ctx, monNs, comp); err != nil {
 			return err
 		}
 		if err := r.ensureComponentService(ctx, monNs, comp.name, comp.port); err != nil {
@@ -542,27 +540,6 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 
 type resolvedRetention struct {
 	Metrics, Logs, Traces string
-}
-
-func lokiArgs(bucket, logsRetention string) []string {
-	args := []string{"-config.expand-env=true"}
-	if bucket != "" {
-		args = append(args,
-			"-common.storage.backend=s3",
-			"-common.storage.s3.bucket-names="+bucket+"-logs",
-		)
-	}
-	args = append(args, "-limits.retention-period="+logsRetention)
-	return args
-}
-
-func lokiEnv(bucket string) []corev1.EnvVar {
-	if bucket == "" {
-		return nil
-	}
-	return []corev1.EnvVar{
-		{Name: "LOKI_S3_BUCKET", Value: bucket + "-logs"},
-	}
 }
 
 func mimirArgs(bucket, metricsRetention string) []string {
@@ -607,48 +584,56 @@ func tempoEnv(bucket string) []corev1.EnvVar {
 	}
 }
 
-func (r *ChoClusterReconciler) ensureComponentDeployment(ctx context.Context, namespace, name, image string, port int32, args []string, env []corev1.EnvVar) error {
+// observabilityComponent is one Deployment of the monitoring stack.
+type observabilityComponent struct {
+	name string
+	port int32
+	pod  corev1.PodSpec
+	// config is the content of the files the pod reads. A change restarts it.
+	config string
+}
+
+func componentPod(name, image string, args []string, env []corev1.EnvVar) corev1.PodSpec {
+	return corev1.PodSpec{Containers: []corev1.Container{{Name: name, Image: image, Args: args, Env: env}}}
+}
+
+// podHashAnnotation, on the pod template, is a hash of what the controller asked
+// for. Kubernetes fills in defaults, so the template itself can't be compared.
+const podHashAnnotation = "chorister.dev/pod-hash"
+
+func (r *ChoClusterReconciler) ensureComponentDeployment(ctx context.Context, namespace string, comp observabilityComponent) error {
+	comp.pod.Containers[0].Ports = []corev1.ContainerPort{{ContainerPort: comp.port, Protocol: corev1.ProtocolTCP}}
+
+	podJSON, err := json.Marshal(comp.pod)
+	if err != nil {
+		return err
+	}
+	hash := fmt.Sprintf("%x", sha256.Sum256(append(podJSON, comp.config...)))
+
 	replicas := int32(1)
+	labels := map[string]string{"app": comp.name}
+	template := corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: map[string]string{podHashAnnotation: hash}},
+		Spec:       comp.pod,
+	}
 
 	deploy := &appsv1.Deployment{}
-	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, deploy)
+	err = r.Get(ctx, types.NamespacedName{Name: comp.name, Namespace: namespace}, deploy)
 	if errors.IsNotFound(err) {
-		container := corev1.Container{
-			Name:  name,
-			Image: image,
-			Ports: []corev1.ContainerPort{
-				{ContainerPort: port, Protocol: corev1.ProtocolTCP},
-			},
-		}
-		if len(args) > 0 {
-			container.Args = args
-		}
-		if len(env) > 0 {
-			container.Env = env
-		}
 		deploy = &appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
+				Name:      comp.name,
 				Namespace: namespace,
 				Labels: map[string]string{
 					clusterLabelManagedBy: "chocluster",
-					clusterLabelComponent: name,
-					"app":                 name,
+					clusterLabelComponent: comp.name,
+					"app":                 comp.name,
 				},
 			},
 			Spec: appsv1.DeploymentSpec{
 				Replicas: &replicas,
-				Selector: &metav1.LabelSelector{
-					MatchLabels: map[string]string{"app": name},
-				},
-				Template: corev1.PodTemplateSpec{
-					ObjectMeta: metav1.ObjectMeta{
-						Labels: map[string]string{"app": name},
-					},
-					Spec: corev1.PodSpec{
-						Containers: []corev1.Container{container},
-					},
-				},
+				Selector: &metav1.LabelSelector{MatchLabels: labels},
+				Template: template,
 			},
 		}
 		return r.Create(ctx, deploy)
@@ -656,12 +641,14 @@ func (r *ChoClusterReconciler) ensureComponentDeployment(ctx context.Context, na
 	if err != nil {
 		return err
 	}
-	// Update image if changed
-	if len(deploy.Spec.Template.Spec.Containers) > 0 && deploy.Spec.Template.Spec.Containers[0].Image != image {
-		deploy.Spec.Template.Spec.Containers[0].Image = image
-		return r.Update(ctx, deploy)
+
+	current := deploy.Spec.Template
+	if current.Annotations[podHashAnnotation] == hash &&
+		len(current.Spec.Containers) > 0 && current.Spec.Containers[0].Image == comp.pod.Containers[0].Image {
+		return nil
 	}
-	return nil
+	deploy.Spec.Template = template
+	return r.Update(ctx, deploy)
 }
 
 func (r *ChoClusterReconciler) ensureComponentService(ctx context.Context, namespace, name string, port int32) error {
@@ -960,10 +947,35 @@ func (r *ChoClusterReconciler) reconcileClusterConnectivity(ctx context.Context,
 	})
 }
 
+var auditRetentionChanged = predicate.Funcs{
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		before, ok := e.ObjectOld.(*choristerv1alpha1.ChoApplication)
+		after, ok2 := e.ObjectNew.(*choristerv1alpha1.ChoApplication)
+		return ok && ok2 && before.Spec.Policy.AuditRetention != after.Spec.Policy.AuditRetention
+	},
+	DeleteFunc: func(event.DeleteEvent) bool { return false },
+}
+
+func (r *ChoClusterReconciler) allClusters(ctx context.Context, _ client.Object) []reconcile.Request {
+	clusters := &choristerv1alpha1.ChoClusterList{}
+	if err := r.List(ctx, clusters); err != nil {
+		logf.FromContext(ctx).Error(err, "Could not list ChoClusters")
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(clusters.Items))
+	for i := range clusters.Items {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&clusters.Items[i])})
+	}
+	return requests
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoCluster{}).
+		// Loki has to keep audit events as long as the applications ask for.
+		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.allClusters),
+			builder.WithPredicates(auditRetentionChanged)).
 		Named("chocluster").
 		Complete(r)
 }

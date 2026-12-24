@@ -19,6 +19,7 @@ package validation
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -314,6 +315,22 @@ func ValidateArchiveRetentionMinimum(app *choristerv1alpha1.ChoApplication) []st
 	return nil
 }
 
+// ValidateAuditRetention checks that the audit retention is a period Loki can keep.
+func ValidateAuditRetention(app *choristerv1alpha1.ChoApplication) []string {
+	value := app.Spec.Policy.AuditRetention
+	if value == "" {
+		return nil
+	}
+	duration, err := ParseRetentionDuration(value)
+	if err != nil {
+		return []string{fmt.Sprintf("invalid auditRetention format %q, use for example \"90d\" or \"7y\": %v", value, err)}
+	}
+	if duration <= 0 || duration > 100*365*24*time.Hour {
+		return []string{fmt.Sprintf("auditRetention %q must be more than zero and at most 100y", value)}
+	}
+	return nil
+}
+
 // ValidateArchivedResourceDependencies checks that no active compute resources
 // share a domain with archived stateful resources.
 func ValidateArchivedResourceDependencies(
@@ -351,10 +368,14 @@ func ValidateArchivedResourceDependencies(
 
 // ParseRetentionDuration parses a retention duration string (e.g. "30d", "1y", "90d").
 func ParseRetentionDuration(s string) (time.Duration, error) {
+	const maxDays = int(math.MaxInt64 / (24 * time.Hour))
 	if before, ok := strings.CutSuffix(s, "d"); ok {
 		days, err := strconv.Atoi(before)
 		if err != nil {
 			return 0, fmt.Errorf("invalid days value: %w", err)
+		}
+		if days > maxDays {
+			return 0, fmt.Errorf("%q is too long, the longest is %dd", s, maxDays)
 		}
 		return time.Duration(days) * 24 * time.Hour, nil
 	}
@@ -362,6 +383,9 @@ func ParseRetentionDuration(s string) (time.Duration, error) {
 		years, err := strconv.Atoi(before)
 		if err != nil {
 			return 0, fmt.Errorf("invalid years value: %w", err)
+		}
+		if years > maxDays/365 {
+			return 0, fmt.Errorf("%q is too long, the longest is %dy", s, maxDays/365)
 		}
 		return time.Duration(years) * 365 * 24 * time.Hour, nil
 	}

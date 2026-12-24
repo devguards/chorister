@@ -1,0 +1,211 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/yaml"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+)
+
+const monitoringNS = "cho-monitoring"
+
+// newLokiReconciler returns a reconciler on a stand-in for the API server.
+func newLokiReconciler(t *testing.T, objects ...client.Object) *ChoClusterReconciler {
+	t.Helper()
+	scheme := clientgoscheme.Scheme
+	if err := choristerv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	return &ChoClusterReconciler{
+		Client:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(),
+		Scheme:      scheme,
+		AuditLogger: audit.NewNoopLogger(),
+	}
+}
+
+func appKeeping(name, auditRetention string) *choristerv1alpha1.ChoApplication {
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
+	app.Spec.Policy.AuditRetention = auditRetention
+	return app
+}
+
+type lokiSettings struct {
+	Schema struct {
+		Configs []struct {
+			ObjectStore string `json:"object_store"`
+		} `json:"configs"`
+	} `json:"schema_config"`
+	Compactor struct {
+		RetentionEnabled bool `json:"retention_enabled"`
+	} `json:"compactor"`
+	Limits struct {
+		RetentionPeriod string `json:"retention_period"`
+		RetentionStream []struct {
+			Selector string `json:"selector"`
+			Period   string `json:"period"`
+		} `json:"retention_stream"`
+	} `json:"limits_config"`
+}
+
+// reconcileLoki runs the observability part and returns what Loki is told, and
+// the hash that restarts it.
+func reconcileLoki(t *testing.T, r *ChoClusterReconciler, cluster *choristerv1alpha1.ChoCluster) (lokiSettings, string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := r.reconcileObservability(ctx, cluster); err != nil {
+		t.Fatal(err)
+	}
+	cm := &corev1.ConfigMap{}
+	if err := r.Get(ctx, types.NamespacedName{Name: lokiConfigMap, Namespace: monitoringNS}, cm); err != nil {
+		t.Fatal(err)
+	}
+	var settings lokiSettings
+	if err := yaml.Unmarshal([]byte(cm.Data[lokiConfigFile]), &settings); err != nil {
+		t.Fatal(err)
+	}
+	if len(settings.Limits.RetentionStream) != 1 || len(settings.Schema.Configs) != 1 {
+		t.Fatalf("want one stream rule and one schema, got:\n%s", cm.Data[lokiConfigFile])
+	}
+	return settings, lokiDeployment(t, r).Spec.Template.Annotations[podHashAnnotation]
+}
+
+func lokiDeployment(t *testing.T, r *ChoClusterReconciler) *appsv1.Deployment {
+	t.Helper()
+	deploy := &appsv1.Deployment{}
+	if err := r.Get(context.Background(), types.NamespacedName{Name: "loki", Namespace: monitoringNS}, deploy); err != nil {
+		t.Fatal(err)
+	}
+	return deploy
+}
+
+func TestLokiKeepsAuditEventsAsLongAsAnyApplicationAsks(t *testing.T) {
+	long := appKeeping("bank", "7y")
+	r := newLokiReconciler(t, appKeeping("shop", "90d"), appKeeping("typo", "9 years"))
+	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}
+	cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{Retention: &choristerv1alpha1.RetentionSpec{Logs: "3d"}}
+
+	got, hash := reconcileLoki(t, r, cluster)
+	if !got.Compactor.RetentionEnabled || got.Limits.RetentionPeriod != "3d" {
+		t.Errorf("logs: got %+v, want retention switched on and 3d", got)
+	}
+	rule := got.Limits.RetentionStream[0]
+	if rule.Selector != `{job="chorister-audit"}` || rule.Period != "730d" {
+		t.Errorf("audit rule %+v, want two years for the audit stream", rule)
+	}
+
+	if err := r.Create(context.Background(), long); err != nil {
+		t.Fatal(err)
+	}
+	got, longHash := reconcileLoki(t, r, cluster)
+	if p := got.Limits.RetentionStream[0].Period; p != "2555d" {
+		t.Errorf("audit retention %s, want 2555d", p)
+	}
+	if longHash == hash {
+		t.Error("a running Loki doesn't get the new configuration")
+	}
+
+	// The evidence about an application outlives the application.
+	if err := r.Delete(context.Background(), long); err != nil {
+		t.Fatal(err)
+	}
+	got, afterHash := reconcileLoki(t, r, cluster)
+	if p := got.Limits.RetentionStream[0].Period; p != "2555d" {
+		t.Errorf("audit retention %s after the application was deleted, want 2555d", p)
+	}
+	if afterHash != longHash {
+		t.Error("Loki restarts although nothing changed")
+	}
+
+	// Never shorter than the other logs.
+	cluster.Spec.Observability.Retention.Logs = "10y"
+	if got, _ = reconcileLoki(t, r, cluster); got.Limits.RetentionStream[0].Period != "3650d" {
+		t.Errorf("audit rule %+v, want 3650d like the logs", got.Limits.RetentionStream[0])
+	}
+}
+
+func TestLokiRefusesRetentionItCannotStartWith(t *testing.T) {
+	for _, logs := range []string{"two weeks", "0", "12h", "-3d"} {
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}
+		cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{Retention: &choristerv1alpha1.RetentionSpec{Logs: logs}}
+		if err := newLokiReconciler(t).reconcileObservability(context.Background(), cluster); err == nil {
+			t.Errorf("retention.logs %q was accepted", logs)
+		}
+	}
+}
+
+func TestLokiStorage(t *testing.T) {
+	for provider, want := range map[string]string{"": "filesystem", "aws": "s3", "gcp": "gcs", "azure": "filesystem"} {
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}
+		if provider != "" {
+			cluster.Spec.CloudProvider = &choristerv1alpha1.CloudProviderSpec{Provider: provider}
+		}
+		got, _ := reconcileLoki(t, newLokiReconciler(t), cluster)
+		if store := got.Schema.Configs[0].ObjectStore; store != want {
+			t.Errorf("provider %q: %s, want %s", provider, store, want)
+		}
+	}
+}
+
+func TestLokiStaysOnItsDiskWhenABucketComesLater(t *testing.T) {
+	r := newLokiReconciler(t)
+	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}
+	reconcileLoki(t, r, cluster)
+	cluster.Spec.CloudProvider = &choristerv1alpha1.CloudProviderSpec{Provider: "aws"}
+	if got, _ := reconcileLoki(t, r, cluster); got.Schema.Configs[0].ObjectStore != "filesystem" {
+		t.Error("Loki moved to an empty bucket and lost sight of the audit log on its disk")
+	}
+}
+
+// Installs from before the configuration file have a Loki that can't start.
+func TestLokiOfAnOlderInstallIsRepaired(t *testing.T) {
+	old := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "loki", Namespace: monitoringNS}}
+	old.Spec.Template.Spec.Containers = []corev1.Container{{
+		Name: "loki", Image: "grafana/loki:3.5.5", Args: []string{"-config.expand-env=true", "-limits.retention-period=14d"},
+	}}
+	r := newLokiReconciler(t, old)
+	reconcileLoki(t, r, &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}})
+	args := lokiDeployment(t, r).Spec.Template.Spec.Containers[0].Args
+	if len(args) != 1 || args[0] != "-config.file=/etc/loki/loki.yaml" {
+		t.Errorf("args %v, want only the configuration file", args)
+	}
+}
+
+func TestAuditRetentionOfAnApplicationReachesTheCluster(t *testing.T) {
+	r := newLokiReconciler(t, &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}})
+	if got := r.allClusters(context.Background(), nil); len(got) != 1 || got[0].Name != "c" {
+		t.Errorf("requests %v, want the one cluster", got)
+	}
+	update := func(before, after string) bool {
+		return auditRetentionChanged.Update(event.UpdateEvent{ObjectOld: appKeeping("a", before), ObjectNew: appKeeping("a", after)})
+	}
+	if !update("90d", "7y") || update("90d", "90d") {
+		t.Error("only a changed audit retention should reconcile the cluster")
+	}
+}

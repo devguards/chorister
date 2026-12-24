@@ -103,6 +103,11 @@ func validateChoApplication(app *choristerv1alpha1.ChoApplication) error {
 		}
 	}
 
+	// Loki deletes audit events by this value, so it has to be readable
+	for _, e := range validation.ValidateAuditRetention(app) {
+		allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "policy", "auditRetention"), app.Spec.Policy.AuditRetention, e))
+	}
+
 	if len(allErrs) == 0 {
 		return nil
 	}

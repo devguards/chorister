@@ -1,0 +1,350 @@
+//go:build docker
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/query"
+)
+
+// These tests run the monitoring stack's real images, exactly as the controller
+// deploys them: the arguments, environment, files, volumes, user and
+// restrictions are read from the Deployment it writes. They need Docker, root (to
+// hand a volume to the pod's group) and the network, so `make test` leaves them out:
+//
+//	go test -tags docker -run Image ./internal/controller
+
+const (
+	containerPrefix = "cho-lokilane-" // to find leftovers with docker ps
+	s3MockImage     = "adobe/s3mock@sha256:ab01a6946750f451ca215a47e91030695b260e4003b8a5a6201d25029b8fca92"
+)
+
+func docker(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("docker", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// podVolumes holds the volumes of a pod that outlive it, by claim name.
+type podVolumes map[string]string
+
+// startPod runs the only container of the Deployment and publishes its
+// port on localhost. dockerArgs and podArgs are added to what the controller asks for.
+func startPod(t *testing.T, r *ChoClusterReconciler, deploy *appsv1.Deployment, hostPort int, kept podVolumes, dockerArgs, podArgs []string) string {
+	t.Helper()
+	ctx := context.Background()
+	pod := deploy.Spec.Template.Spec
+	c := pod.Containers[0]
+	container := containerPrefix + deploy.Name
+	args := []string{"run", "-d", "--name", container,
+		"-p", fmt.Sprintf("127.0.0.1:%d:%d", hostPort, c.Ports[0].ContainerPort)}
+
+	group := 0
+	if sc := pod.SecurityContext; sc != nil {
+		if sc.RunAsUser != nil && sc.RunAsGroup != nil {
+			args = append(args, "--user", fmt.Sprintf("%d:%d", *sc.RunAsUser, *sc.RunAsGroup))
+		}
+		if sc.FSGroup != nil {
+			group = int(*sc.FSGroup)
+			args = append(args, "--group-add", strconv.Itoa(group))
+		}
+	}
+	if sc := c.SecurityContext; sc != nil {
+		if sc.ReadOnlyRootFilesystem != nil && *sc.ReadOnlyRootFilesystem {
+			args = append(args, "--read-only")
+		}
+		if sc.AllowPrivilegeEscalation != nil && !*sc.AllowPrivilegeEscalation {
+			args = append(args, "--security-opt", "no-new-privileges")
+		}
+		if sc.Capabilities != nil {
+			for _, drop := range sc.Capabilities.Drop {
+				args = append(args, "--cap-drop", string(drop))
+			}
+		}
+	}
+	for _, env := range c.Env {
+		args = append(args, "-e", env.Name+"="+env.Value)
+	}
+
+	mounts := map[string]string{}
+	for _, m := range c.VolumeMounts {
+		mounts[m.Name] = m.MountPath
+	}
+	for _, v := range pod.Volumes {
+		switch {
+		case v.ConfigMap != nil:
+			cm := &corev1.ConfigMap{}
+			if err := r.Get(ctx, types.NamespacedName{Name: v.ConfigMap.Name, Namespace: monitoringNS}, cm); err != nil {
+				t.Fatal(err)
+			}
+			dir := sharedDir(t, 0o755, 0)
+			for file, content := range cm.Data {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args = append(args, "-v", dir+":"+mounts[v.Name]+":ro")
+		case v.EmptyDir != nil:
+			args = append(args, "--tmpfs", mounts[v.Name]+":mode=0777")
+		case v.PersistentVolumeClaim != nil:
+			claim := v.PersistentVolumeClaim.ClaimName
+			if err := r.Get(ctx, types.NamespacedName{Name: claim, Namespace: monitoringNS}, &corev1.PersistentVolumeClaim{}); err != nil {
+				t.Fatal(err)
+			}
+			if kept[claim] == "" {
+				// A fresh volume belongs to root. Kubernetes gives it to fsGroup only.
+				kept[claim] = sharedDir(t, 0o775|fs.ModeSetgid, group)
+			}
+			args = append(args, "-v", kept[claim]+":"+mounts[v.Name])
+		default:
+			t.Fatalf("volume %s: this test doesn't know its kind", v.Name)
+		}
+	}
+
+	args = append(append(args, dockerArgs...), c.Image)
+	args = append(append(args, c.Args...), podArgs...)
+	docker(t, args...)
+	t.Cleanup(func() {
+		if t.Failed() {
+			logs, _ := exec.Command("docker", "logs", "--tail", "15", container).CombinedOutput()
+			t.Logf("last lines of %s:\n%s", container, logs)
+		}
+		removePod(container)
+	})
+	return fmt.Sprintf("http://127.0.0.1:%d", hostPort)
+}
+
+// removePod ends a container the hard way, like a node that fails.
+func removePod(container string) {
+	_ = exec.Command("docker", "rm", "-f", container).Run()
+}
+
+func sharedDir(t *testing.T, mode fs.FileMode, group int) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chown(dir, 0, group); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, mode); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func eventually(t *testing.T, limit time.Duration, what string, check func() bool) {
+	t.Helper()
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(time.Second) {
+		if check() {
+			return
+		}
+	}
+	t.Fatalf("not within %s: %s", limit, what)
+}
+
+func answers(url string) func() bool {
+	return func() bool {
+		resp, err := http.Get(url)
+		if err != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}
+}
+
+func deployStack(t *testing.T, spec choristerv1alpha1.ChoClusterSpec) *ChoClusterReconciler {
+	t.Helper()
+	r := newLokiReconciler(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "test"}})
+	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}, Spec: spec}
+	if err := r.reconcileObservability(context.Background(), cluster); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func writeEvents(t *testing.T, r *ChoClusterReconciler, url string, actions ...string) {
+	t.Helper()
+	logger := audit.NewChainLogger(r.Client, audit.NewLokiLogger(url))
+	for _, action := range actions {
+		if err := logger.Log(context.Background(), audit.Event{Timestamp: time.Now(), Action: action, Resource: "Test/x", Result: "ok"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// checkEvents reads the audit log back, the way `chorister admin audit` does.
+func checkEvents(t *testing.T, r *ChoClusterReconciler, url string, want int) {
+	t.Helper()
+	q := query.NewQuerier(r.Client)
+	events, _, err := q.QueryAuditLog(context.Background(), url, query.AuditFilter{Since: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != want {
+		t.Errorf("read %d events, want %d: %+v", len(events), want, events)
+	}
+	report, err := q.VerifyAuditLog(context.Background(), url, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Problems) > 0 {
+		t.Errorf("problems in the audit log: %+v", report.Problems)
+	}
+}
+
+func TestLokiImage(t *testing.T) {
+	r := deployStack(t, choristerv1alpha1.ChoClusterSpec{})
+	url := startPod(t, r, lokiDeployment(t, r), 13210, podVolumes{}, nil, nil)
+	eventually(t, time.Minute, "Loki ready", answers(url+"/ready"))
+	writeEvents(t, r, url, "First", "Second")
+	checkEvents(t, r, url, 2)
+
+	resp, err := http.Post(url+`/loki/api/v1/delete?start=1&query=%7Bjob%3D%22chorister-audit%22%7D`, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("deleting audit events on request: got %s, want it refused", resp.Status)
+	}
+}
+
+// Loki's own check of the file for each place it can keep data, unchanged.
+func TestLokiImageAcceptsConfig(t *testing.T) {
+	for _, provider := range []choristerv1alpha1.CloudProviderSpec{
+		{Provider: "aws", Region: "eu-west-1"}, {Provider: "aws"}, {Provider: "gcp"}, {Provider: "azure"},
+	} {
+		r := deployStack(t, choristerv1alpha1.ChoClusterSpec{CloudProvider: &provider})
+		startPod(t, r, lokiDeployment(t, r), 13214, podVolumes{}, nil, []string{"-verify-config"})
+		if code := docker(t, "wait", containerPrefix+"loki"); code != "0" {
+			t.Errorf("%+v: exit code %s, %s", provider, code, docker(t, "logs", containerPrefix+"loki"))
+		}
+		removePod(containerPrefix + "loki")
+	}
+}
+
+// Loki has to delete old logs, and has to leave audit events of the same age.
+func TestLokiImageRetention(t *testing.T) {
+	r := deployStack(t, choristerv1alpha1.ChoClusterSpec{Observability: &choristerv1alpha1.ObservabilitySpec{
+		Retention: &choristerv1alpha1.RetentionSpec{Logs: "1d"},
+	}})
+	volumes := podVolumes{}
+	data := sharedDir(t, 0o777, 0)
+	extra := []string(nil)
+	if len(lokiDeployment(t, r).Spec.Template.Spec.Volumes) == 1 {
+		extra = []string{"-v", data + ":" + lokiDataDir}
+	}
+	// Only the waiting times differ from the real thing (10 minutes and 2 hours).
+	hurry := []string{"-compactor.compaction-interval=15s", "-compactor.retention-delete-delay=1s"}
+	url := startPod(t, r, lokiDeployment(t, r), 13211, volumes, extra, hurry)
+	for _, dir := range volumes {
+		data = dir
+	}
+	eventually(t, time.Minute, "Loki ready", answers(url+"/ready"))
+
+	old := time.Now().Add(-3 * day).UnixNano()
+	body := fmt.Sprintf(`{"streams":[{"stream":{"job":"app"},"values":[["%d","old"]]},{"stream":{"job":%q},"values":[["%d","old"]]}]}`,
+		old, audit.LokiJob, old)
+	if resp, err := http.Post(url+"/loki/api/v1/push", "application/json", strings.NewReader(body)); err != nil || resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("push: %v %v", resp, err)
+	}
+	// Loki files a stream's lines when they are complete, or when asked to.
+	if resp, err := http.Post(url+"/flush", "", nil); err != nil || resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("flush: %v %v", resp, err)
+	}
+	stored := func() (files int) {
+		_ = filepath.WalkDir(filepath.Join(data, "chunks"), func(path string, d fs.DirEntry, _ error) error {
+			if d != nil && !d.IsDir() && !strings.Contains(path, "/index/") {
+				files++
+			}
+			return nil
+		})
+		return files
+	}
+	eventually(t, 30*time.Second, "both streams on the disk", func() bool { return stored() == 2 })
+	docker(t, "restart", containerPrefix+"loki") // publishes the index at once
+	eventually(t, 3*time.Minute, "the old application log deleted", func() bool { return stored() == 1 })
+
+	// What is left has to be the audit event.
+	eventually(t, time.Minute, "Loki ready", answers(url+"/ready"))
+	events, _, err := query.NewQuerier(r.Client).QueryAuditLog(context.Background(), url, query.AuditFilter{Since: 5 * day})
+	if err != nil || len(events) != 1 {
+		t.Errorf("read %d audit events (%v), want the old one", len(events), err)
+	}
+}
+
+// With a bucket: the generated file, against a stand-in for S3. Not covered: real
+// credentials and the real address, which are replaced here.
+func TestLokiImageWithBucket(t *testing.T) {
+	r := deployStack(t, choristerv1alpha1.ChoClusterSpec{
+		CloudProvider: &choristerv1alpha1.CloudProviderSpec{Provider: "aws", Region: "eu-west-1"},
+	})
+	s3 := containerPrefix + "s3"
+	docker(t, "run", "-d", "--name", s3, "-p", "127.0.0.1:13213:9090",
+		"-e", "COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=cho-observability-c-logs", s3MockImage)
+	t.Cleanup(func() { removePod(s3) })
+	eventually(t, time.Minute, "S3 stand-in", answers("http://127.0.0.1:13213/cho-observability-c-logs?list-type=2"))
+	ip := docker(t, "inspect", "-f", "{{.NetworkSettings.Networks.bridge.IPAddress}}", s3)
+
+	url := startPod(t, r, lokiDeployment(t, r), 13212, podVolumes{},
+		[]string{"-e", "AWS_ACCESS_KEY_ID=test", "-e", "AWS_SECRET_ACCESS_KEY=test"},
+		[]string{"-common.storage.s3.endpoint=http://" + ip + ":9090", "-common.storage.s3.force-path-style=true"})
+	eventually(t, time.Minute, "Loki ready", answers(url+"/ready"))
+	writeEvents(t, r, url, "First", "Second")
+	if _, err := http.Post(url+"/flush", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 30*time.Second, "the events in the bucket", func() bool {
+		return bucketHas("http://127.0.0.1:13213/cho-observability-c-logs?list-type=2&prefix=fake/")
+	})
+	checkEvents(t, r, url, 2)
+}
+
+func bucketHas(url string) bool {
+	resp, err := http.Get(url)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body bytes.Buffer
+	_, _ = body.ReadFrom(resp.Body)
+	return strings.Contains(body.String(), "<Key>fake/")
+}

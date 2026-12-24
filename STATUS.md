@@ -50,6 +50,11 @@ means:
   Events are chained by hash; `admin audit verify` finds changes, a missing
   start and events the cluster never wrote. It can't tell Loki's retention from
   somebody who removes the oldest events, so that fails until it is accepted.
+- **Loki**: runs 3.5.5 with a generated configuration. Audit events are kept as
+  long as the longest `auditRetention`, at least 2 years. Tested with the real
+  image (`go test -tags docker -run Image ./internal/controller`), not in CI.
+  With a bucket, tested against a stand-in for S3 only: real credentials, GCS
+  and a real cluster are untested.
 
 ## Honest-status rules now enforced
 

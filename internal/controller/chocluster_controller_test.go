@@ -40,6 +40,12 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
 )
 
+func deployedLokiConfig() string {
+	cm := &corev1.ConfigMap{}
+	ExpectWithOffset(1, k8sClient.Get(ctx, types.NamespacedName{Name: lokiConfigMap, Namespace: "cho-monitoring"}, cm)).To(Succeed())
+	return cm.Data[lokiConfigFile]
+}
+
 var _ = Describe("ChoCluster Controller", func() {
 	Context("When reconciling a resource", func() {
 		const resourceName = "test-resource"
@@ -303,10 +309,7 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			// Loki should have default logs retention (14d)
-			lokiDeploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loki", Namespace: "cho-monitoring"}, lokiDeploy)).To(Succeed())
-			lokiArgs := lokiDeploy.Spec.Template.Spec.Containers[0].Args
-			Expect(lokiArgs).To(ContainElement("-limits.retention-period=14d"))
+			Expect(deployedLokiConfig()).To(ContainSubstring("retention_period: 14d"))
 
 			// Mimir should have default metrics retention (30d)
 			mimirDeploy := &appsv1.Deployment{}
@@ -338,6 +341,7 @@ var _ = Describe("ChoCluster Controller", func() {
 					_ = k8sClient.Delete(ctx, deploy)
 				}
 			}
+			_ = k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: lokiConfigMap, Namespace: "cho-monitoring"}})
 
 			cluster := &choristerv1alpha1.ChoCluster{
 				ObjectMeta: metav1.ObjectMeta{Name: "retention-custom-cluster"},
@@ -364,9 +368,7 @@ var _ = Describe("ChoCluster Controller", func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 
-			lokiDeploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loki", Namespace: "cho-monitoring"}, lokiDeploy)).To(Succeed())
-			Expect(lokiDeploy.Spec.Template.Spec.Containers[0].Args).To(ContainElement("-limits.retention-period=60d"))
+			Expect(deployedLokiConfig()).To(ContainSubstring("retention_period: 60d"))
 
 			mimirDeploy := &appsv1.Deployment{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "mimir", Namespace: "cho-monitoring"}, mimirDeploy)).To(Succeed())
@@ -385,6 +387,7 @@ var _ = Describe("ChoCluster Controller", func() {
 					_ = k8sClient.Delete(ctx, deploy)
 				}
 			}
+			_ = k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: lokiConfigMap, Namespace: "cho-monitoring"}})
 
 			cluster := &choristerv1alpha1.ChoCluster{
 				ObjectMeta: metav1.ObjectMeta{Name: "s3-obs-cluster"},
@@ -410,13 +413,11 @@ var _ = Describe("ChoCluster Controller", func() {
 
 			expectedBucket := "cho-observability-s3-obs-cluster"
 
-			// Loki: S3 storage backend args and env
-			lokiDeploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loki", Namespace: "cho-monitoring"}, lokiDeploy)).To(Succeed())
-			lokiContainer := lokiDeploy.Spec.Template.Spec.Containers[0]
-			Expect(lokiContainer.Args).To(ContainElement("-common.storage.backend=s3"))
-			Expect(lokiContainer.Args).To(ContainElement("-common.storage.s3.bucket-names=" + expectedBucket + "-logs"))
-			Expect(lokiContainer.Env).To(ContainElement(corev1.EnvVar{Name: "LOKI_S3_BUCKET", Value: expectedBucket + "-logs"}))
+			// Loki: S3 storage in its configuration file
+			Expect(deployedLokiConfig()).To(And(
+				ContainSubstring("object_store: s3"),
+				ContainSubstring("bucketnames: "+expectedBucket+"-logs"),
+				ContainSubstring("region: eu-west-1")))
 
 			// Mimir: S3 storage backend args and env
 			mimirDeploy := &appsv1.Deployment{}
@@ -448,6 +449,7 @@ var _ = Describe("ChoCluster Controller", func() {
 					_ = k8sClient.Delete(ctx, deploy)
 				}
 			}
+			_ = k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: lokiConfigMap, Namespace: "cho-monitoring"}})
 
 			cluster := &choristerv1alpha1.ChoCluster{
 				ObjectMeta: metav1.ObjectMeta{Name: "no-cp-obs-cluster"},
@@ -465,13 +467,11 @@ var _ = Describe("ChoCluster Controller", func() {
 			})
 			Expect(err).NotTo(HaveOccurred())
 
-			// Loki should have retention arg but no S3 args
-			lokiDeploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "loki", Namespace: "cho-monitoring"}, lokiDeploy)).To(Succeed())
-			lokiContainer := lokiDeploy.Spec.Template.Spec.Containers[0]
-			Expect(lokiContainer.Args).To(ContainElement("-limits.retention-period=14d"))
-			Expect(lokiContainer.Args).NotTo(ContainElement(ContainSubstring("storage.backend")))
-			Expect(lokiContainer.Env).To(BeEmpty())
+			// Loki should have the retention but no S3 storage
+			Expect(deployedLokiConfig()).To(And(
+				ContainSubstring("retention_period: 14d"),
+				ContainSubstring("object_store: filesystem"),
+				Not(ContainSubstring("s3"))))
 		})
 	})
 
