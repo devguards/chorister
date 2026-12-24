@@ -375,6 +375,63 @@ spec:
   policyName: components
   validationActions: [Deny]
 ---
+# The data itself. A component stays in place when somebody deletes the claim of its volume, and
+# Kubernetes makes an empty one with the same name. An owner written on a claim would make
+# Kubernetes delete it, so its cleanup accounts may only while the namespace goes, or when the time
+# of an archived component is over: then chorister writes the annotation chorister.dev/expired.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: volumes
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+      - {key: chorister.dev/application, operator: Exists}
+      - {key: chorister.dev/sandbox, operator: DoesNotExist}
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [persistentvolumeclaims, persistentvolumeclaims/status] # A change of the status can change annotations.
+  variables:
+  - name: chorister
+    expression: >-
+      "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
+      request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
+  - name: expired # before and after
+    expression: >-
+      [request.operation == "CREATE" ? null : oldObject, request.operation == "DELETE" ? null : object].map(o,
+      o == null ? "" : o.metadata.?annotations[?"chorister.dev/expired"].orValue(""))
+  - name: cleanup
+    expression: >-
+      namespaceObject.metadata.?deletionTimestamp.hasValue() && request.userInfo.username in [
+      "system:serviceaccount:kube-system:namespace-controller", "system:serviceaccount:kube-system:generic-garbage-collector",
+      "system:kube-controller-manager"]
+  # A copy of a database that can't be restored throws away its own disk and starts again.
+  - name: database
+    expression: >-
+      request.operation == "DELETE" && oldObject.metadata.?labels[?"stackgres.io/cluster-name"].hasValue() &&
+      request.userInfo.username.startsWith("system:serviceaccount:" + request.namespace + ":") &&
+      request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].orValue([]).exists(p, oldObject.metadata.name.endsWith("-" + p))
+  validations:
+  - expression: >-
+      variables.chorister || (request.operation == "DELETE" ?
+      variables.cleanup || variables.database || variables.expired[0] == "true" : variables.expired[0] == variables.expired[1])
+    reason: Forbidden
+    message: >-
+      only chorister deletes a volume claim in production, or says that its time is over, because the
+      data of the component goes with it. In an emergency, see "Break-glass" in SECURITY_COMPLIANCE.md
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: volumes
+spec:
+  policyName: volumes
+  validationActions: [Deny]
+---
 # Where a name leads in production is part of what was promoted: with a Service of the name of a
 # component, or one that leads out of the cluster, the traffic for it ends up somewhere else.
 # Operators make Services for databases, Patroni says in Endpoints which one leads, and

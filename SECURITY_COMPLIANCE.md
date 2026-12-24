@@ -89,7 +89,17 @@ To get a shell in a production pod, or a port of it, delete the binding `chorist
 
 `system:kube-controller-manager` counts as the first two as well, because some clusters run them under that name. Only the audit log of the Kubernetes API server says who really sent such a request (`user` beside `impersonatedUser`).
 
-**Not refused yet:** an administrator can delete a volume (PersistentVolumeClaim), a Secret, a ConfigMap or the SGCluster behind a ChoDatabase in production, or give it an owner that doesn't exist, and then Kubernetes deletes it. That can cost the data, and chorister's audit log says nothing about it. A Deployment can be deleted too, but chorister makes it again.
+**The data itself.** Nobody but chorister deletes a volume claim (PersistentVolumeClaim) in production, and Kubernetes does it only while chorister deletes the namespace. An owner that somebody writes on a claim changes nothing: Kubernetes' deletion for it is refused as well. When the time of an archived component is over, chorister marks its claims with the annotation `chorister.dev/expired`, and then an administrator may delete them, also after the component. A pod of a StackGres database may delete its own claim, to start that copy again. To delete another claim, for instance one that a smaller queue left over, delete the binding `chorister-volumes` first. If the claim of a component goes nevertheless, the audit log has `ProductionVolumeLost` with the claim, the component and the time, and `AsPromoted=False` names it until a promotion puts the component there again. That promotion doesn't bring the data back.
+
+The disks behind the claims (PersistentVolumes) belong to the whole cluster, and no rule of chorister protects them:
+
+- `kubectl delete pv` of one that is in use does nothing at once. Kubernetes keeps it until its claim is gone.
+- Whoever also takes its finalizers off removes it. The claim is then `Lost`, the pod goes on until it starts again, and chorister writes `ProductionVolumeLost`. What happens to the disk itself depends on the storage; look there before you clean up.
+- `persistentVolumeReclaimPolicy: Retain` keeps the disk when the claim goes, `Delete` doesn't. chorister looks at neither and doesn't notice a change.
+
+chorister also sees no change in the storage behind the cluster, such as a disk that somebody deletes at the cloud provider.
+
+**Not refused yet:** an administrator can delete a Secret, a ConfigMap or the SGCluster behind a ChoDatabase in production, or give it an owner that doesn't exist, and then Kubernetes deletes it. chorister's audit log says nothing about it. The volume claims of the database stay, but it is down meanwhile. A Deployment can be deleted too, but chorister makes it again.
 
 The webhooks are different: chorister puts their configurations back within a second. If they are in the way in an emergency, for instance because chorister doesn't answer, stop chorister first, and start it again afterwards:
 

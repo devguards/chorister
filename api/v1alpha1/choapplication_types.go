@@ -360,6 +360,12 @@ type ChoApplicationStatus struct {
 	// +optional
 	Missing map[string]string `json:"missing,omitempty"`
 
+	// volumes says which volumes the components in promoted have their data on, by
+	// "PersistentVolumeClaim/namespace/name". Kubernetes makes an empty one under the same
+	// name for a claim that somebody deletes.
+	// +optional
+	Volumes map[string]PromotedVolume `json:"volumes,omitempty"`
+
 	// namespaceUIDs maps domain names to the UID of their namespace. Somebody who deletes a
 	// namespace can make another one with the same name, but not with the same UID.
 	// +optional
@@ -411,6 +417,24 @@ type PromotedComponent struct {
 	// deletableAfter is there if it is archived, and says until when chorister keeps it.
 	// +optional
 	DeletableAfter *metav1.Time `json:"deletableAfter,omitempty"`
+}
+
+// PromotedVolume is a volume with the data of a component in production.
+type PromotedVolume struct {
+	// component is the one with its data there, as "Kind/namespace/name".
+	Component string `json:"component"`
+
+	// uid is that of the volume claim.
+	UID string `json:"uid"`
+
+	// volume is the PersistentVolume behind the claim, and volumeUID its UID.
+	Volume    string `json:"volume"`
+	VolumeUID string `json:"volumeUID"`
+
+	// request is the promotion request that had last copied the component when this was
+	// written, or when the volume was found missing. A later one settles that.
+	// +optional
+	Request string `json:"request,omitempty"`
 }
 
 // Same tells whether other is the same object.

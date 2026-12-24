@@ -123,6 +123,10 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
+	if err := markVolumes(ctx, r.Client, queue); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Handle deletion via finalizer
 	if !queue.DeletionTimestamp.IsZero() {
 		return r.handleQueueDeletion(ctx, queue)

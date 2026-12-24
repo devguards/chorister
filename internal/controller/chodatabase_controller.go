@@ -98,6 +98,10 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 	}
 
+	if err := markVolumes(ctx, r.Client, db); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Handle deletion via finalizer
 	if !db.DeletionTimestamp.IsZero() {
 		return r.handleDeletion(ctx, db)

@@ -26,7 +26,9 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -176,6 +178,147 @@ var _ = Describe("What promotions put into production", func() {
 			"PromotedComponentMissing ChoQueue " + production + "/jobs: was deleted, and another one has its name",
 			"PromotedComponentSettled ChoQueue " + production + "/jobs: promotion " + again + " put a new one there",
 			"PromotedComponentMissing ChoQueue " + production + "/mail: is gone"}))
+	})
+
+	It("is reported when the volume with its data goes, although the component stays", func() {
+		claim := func() *corev1.PersistentVolumeClaim {
+			return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-jobs-0", Namespace: production}, Spec: corev1.PersistentVolumeClaimSpec{
+				VolumeName: production + "-disk", AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
+		}
+		disk := func() *corev1.PersistentVolume {
+			return &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: production + "-disk"}, Spec: corev1.PersistentVolumeSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
+				PersistentVolumeSource: corev1.PersistentVolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/x"}}}}
+		}
+		// Nothing binds volumes here, and nothing lets go of deleted ones.
+		letGo := func(object client.Object) {
+			GinkgoHelper()
+			Expect(k8sClient.Delete(ctx, object)).To(Succeed())
+			Expect(client.IgnoreNotFound(k8sClient.Patch(ctx, object, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`))))).To(Succeed())
+		}
+		bind := func(phase corev1.PersistentVolumeClaimPhase) {
+			GinkgoHelper()
+			one := claim()
+			if err := k8sClient.Create(ctx, one); err != nil {
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(one), one)).To(Succeed())
+			}
+			one.Status.Phase = phase
+			Expect(k8sClient.Status().Update(ctx, one)).To(Succeed())
+			reconcileApp()
+		}
+		name := "PersistentVolumeClaim " + production + "/data-jobs-0"
+		// about returns the events about the claim since the last call.
+		about := func() (all []string) {
+			GinkgoHelper()
+			for _, e := range log.GetEvents() {
+				if e.Details["claim"] != "" {
+					Expect(e.Details["claim"]).To(Equal(name))
+					Expect(e.Details["component"]).To(Equal("ChoQueue " + production + "/jobs"))
+					Expect(e.Domain).To(Equal("api"))
+					all = append(all, e.Action+" "+e.Details["state"]+e.Details["how"])
+				}
+			}
+			Expect(said()).To(BeEmpty(), "the component stays")
+			return all
+		}
+		first := promote()
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		bind(corev1.ClaimPending)
+		Expect(app.Status.Volumes).To(BeEmpty())
+		bind(corev1.ClaimBound)
+		Expect(app.Status.Volumes).To(HaveLen(1))
+		Expect(about()).To(BeEmpty())
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+
+		By("a claim whose volume is lost, and found again")
+		bind(corev1.ClaimLost)
+		Expect(about()).To(Equal([]string{"ProductionVolumeLost has no volume behind it any more"}))
+		bind(corev1.ClaimBound)
+		Expect(about()).To(Equal([]string{"ProductionVolumeSettled it is there again, with the volume that it had"}))
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+
+		By("a claim that waits for its pod")
+		Expect(k8sClient.Patch(ctx, claim(), client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":["example.com/pod"]}}`)))).To(Succeed())
+		Expect(k8sClient.Delete(ctx, claim())).To(Succeed())
+		reconcileApp()
+		Expect(log.GetEvents()[0].Details).To(And(HaveKey("deletedAt"), HaveKeyWithValue("promotion", first), HaveKeyWithValue("volume", production+"-disk"), HaveKey(actorUnknownDetail)))
+		Expect(about()).To(Equal([]string{"ProductionVolumeLost was deleted"}))
+		Expect(condition().Status).To(Equal(metav1.ConditionFalse))
+		Expect(condition().Message).To(ContainSubstring(name + ", with the data of ChoQueue " + production + "/jobs, was deleted (from promotion " + first + ")"))
+		Expect(k8sClient.Patch(ctx, claim(), client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+		reconcileApp()
+		Expect(about()).To(BeEmpty(), "it was said")
+
+		By("an empty one with its name")
+		bind(corev1.ClaimBound)
+		Expect(about()).To(Equal([]string{"ProductionVolumeLost was deleted, and another one has its name"}))
+		reconcileApp()
+		Expect(about()).To(BeEmpty())
+		Expect(condition().Status).To(Equal(metav1.ConditionFalse))
+		second := promote()
+		reconcileApp()
+		Expect(about()).To(Equal([]string{"ProductionVolumeSettled promotion " + second + " put the component there since, with the volume that is there now. chorister can't tell what is on it"}))
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+
+		By("another volume behind the same claim, and a promotion that comes first")
+		letGo(disk())
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		third := promote()
+		reconcileApp()
+		Expect(about()).To(Equal([]string{"ProductionVolumeLost has another volume behind it"}), "nobody knew that before promotion "+third)
+
+		By("a component that is archived until its time is over")
+		Expect(k8sClient.Delete(ctx, queue("jobs"))).To(Succeed())
+		promote()
+		reconcileApp()
+		Expect(about()).To(BeEmpty())
+		last := app.Status.Promoted["api"]
+		for i := range last.Resources {
+			if last.Resources[i].Name == "jobs" {
+				last.Resources[i].DeletableAfter = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+			}
+		}
+		app.Status.Missing = nil
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		letGo(claim())
+		reconcileApp()
+		Expect(log.GetEvents()).To(HaveLen(1))
+		Expect(log.GetEvents()[0].Action).To(Equal("ArchivedComponentDeleted"))
+		Expect(log.GetEvents()[0].Details).To(HaveKeyWithValue("claim", name))
+		Expect(app.Status.Volumes).To(BeEmpty())
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("lets others delete its volume only when its time in the archive is over", func() {
+		storage := &choristerv1alpha1.ChoStorage{ObjectMeta: metav1.ObjectMeta{Name: "files", Namespace: production},
+			Spec: choristerv1alpha1.ChoStorageSpec{Application: app.Name, Domain: "api", Variant: "block", Size: ptr.To(resource.MustParse("1Gi"))}}
+		Expect(k8sClient.Create(ctx, storage)).To(Succeed())
+		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "files", Namespace: production}, Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
+		other := claim.DeepCopy()
+		other.Name = "other"
+		Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		marked := func(lifecycle string, until time.Duration) bool {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(storage), storage)).To(Succeed())
+			storage.Status.Lifecycle, storage.Status.DeletableAfter = lifecycle, &metav1.Time{Time: time.Now().Add(until)}
+			Expect(k8sClient.Status().Update(ctx, storage)).To(Succeed())
+			for range 3 {
+				_, err := (&ChoStorageReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(storage)})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(other), other)).To(Succeed())
+			Expect(other.Annotations).NotTo(HaveKey(expiredAnnotation))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+			return claim.Annotations[expiredAnnotation] == "true"
+		}
+		Expect(marked("Archived", time.Hour)).To(BeFalse())
+		Expect(marked("Archived", -time.Hour)).To(BeTrue())
+		Expect(marked("Active", 0)).To(BeFalse(), "a promotion brought it back")
 	})
 
 	It("isn't missing when a promotion archives it, or when its time in the archive is over", func() {

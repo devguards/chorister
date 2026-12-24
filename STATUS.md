@@ -123,7 +123,8 @@ means:
   labels and annotations `chorister.dev/...` of a namespace, which decide which rules apply,
   belong to chorister, except `chorister.dev/rev`; so does the Pod Security level of its namespaces.
   Only chorister deletes these namespaces, when a sandbox, a domain or an application goes: not an
-  administrator, and not Kubernetes for an owner that somebody wrote on one.
+  administrator, and not Kubernetes for an owner that somebody wrote on one. The same holds for the volume claims
+  in production, until the time of an archived component is over.
   Not covered: in the own sandbox a member can read the token of a database with `kubectl exec`. It
   works while that pod lives, for what StackGres lets the pod do in the sandbox.
   Nor: policies for the whole cluster (they are reported, see below), a way in through the node of
@@ -177,6 +178,8 @@ means:
   this shows also if chorister wasn't running or the rules were off. What promotions put there, with the UIDs, is in
   `status.promoted` of the application, so a request can be deleted. Whoever may write there while the webhooks are off can hide a loss. Ordinary pods that somebody
   started then aren't reported. If production is in a cluster of its own, `AsPromoted` is Unknown, because nobody looks there.
+  The volumes of these components count too: a claim that was deleted, that is another one now, or that has no volume or another
+  one behind it, is `ProductionVolumeLost`, and `ProductionVolumeSettled` once a promotion has put the component there again.
   `RightsFromMemberships` of the application or sandbox names RoleBindings that no membership
   gives and no database needs (audit log: `ForeignRoleBindingFound`). Until somebody deletes them, they
   give their rights to whoever has a token. Only the bindings of StackGres are known: those

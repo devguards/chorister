@@ -75,6 +75,7 @@ type ChoApplicationReconciler struct {
 // +kubebuilder:rbac:groups=chorister.dev,resources=choapplications/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnodes,verbs=get;list
 // +kubebuilder:rbac:groups=chorister.dev,resources=chodatabases;chocaches;choqueues;chocomputes;chonetworks;chostorages,verbs=get;list;watch
@@ -691,6 +692,7 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoNetwork{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoStorage{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
+		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), volumeChanges).
 		// Which components belong in production changes when one has copied its own.
 		Watches(&choristerv1alpha1.ChoPromotionRequest{}, handler.EnqueueRequestsFromMapFunc(applicationNamedBy)).
 		Watches(&choristerv1alpha1.ChoDomainMembership{}, handler.EnqueueRequestsFromMapFunc(applicationNamedBy), onlyGone).

@@ -34,6 +34,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
@@ -107,6 +108,11 @@ var _ = Describe("Admission policies", Ordered, func() {
 		t := template(app)
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name, Labels: t.Labels}, Spec: t.Spec}
 	}
+	claim := func(namespace, name string) *corev1.PersistentVolumeClaim {
+		return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}, Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
+	}
 	component := func(namespace, name string) *choristerv1alpha1.ChoCompute {
 		return &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 			Spec: choristerv1alpha1.ChoComputeSpec{Application: "guard", Domain: "pay", Image: "busybox:1"}}
@@ -155,12 +161,15 @@ var _ = Describe("Admission policies", Ordered, func() {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}})).To(Succeed())
 			Expect(k8sClient.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "default"}})).To(Succeed())
 		}
+		expired := claim(production, "early")
+		expired.Annotations = map[string]string{"chorister.dev/expired": "true"}
 		early := map[string]client.Object{
 			"only chorister changes network policies": policy(production, "early"),
 			"nobody gives out rights here by hand": &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "early"},
 				RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"}, Subjects: []rbacv1.Subject{{Kind: "User", Name: "a"}}},
 			"nobody runs or changes pods in production by hand": pod(production, "early", "api"),
 			"production changes only by promotion":              component(production, "early"),
+			"only chorister deletes a volume claim":             expired,
 			"nobody changes by hand where a name":               service(production, "early"),
 			"only chorister changes the labels and annotations": &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guard-early", Labels: map[string]string{"chorister.dev/application": "guard"}}},
 		}
@@ -208,7 +217,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(admission.Problems(ctx, k8sClient, "controller-home")).To(ConsistOf(
 			"MutatingWebhookConfiguration chorister-mutating-webhook-configuration is missing",
 			"ValidatingWebhookConfiguration chorister-validating-webhook-configuration is missing"))
-		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(8+2), "the policies name the namespace, their bindings don't")
+		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(9+2), "the policies name the namespace, their bindings don't")
 	})
 
 	It("are the same whether kustomize or chorister installs them", func() {
@@ -652,6 +661,62 @@ var _ = Describe("Admission policies", Ordered, func() {
 			Expect(person.Delete(ctx, object(going, "owned"))).To(beRefused(why))
 			Expect(namespaces.Patch(ctx, object(going, "owned"), owned)).To(beRefused(why))
 		}
+	})
+
+	It("let nobody delete the volume of a component in production", func() {
+		const ending = "guard-ending"
+		refused := beRefused("only chorister deletes a volume claim in production")
+		merge := func(text string) client.Patch {
+			return client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{`+text+`}}`))
+		}
+		mark, unmark := merge(`"annotations":{"chorister.dev/expired":"true"}`), merge(`"annotations":{"chorister.dev/expired":null}`)
+		owner := merge(`"ownerReferences":[{"apiVersion":"v1","kind":"ConfigMap","name":"gone","uid":"1"}]`)
+		Expect(controller.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ending, Labels: map[string]string{"chorister.dev/application": "guard"}}})).To(Succeed())
+		statefulSets := as("system:serviceaccount:kube-system:statefulset-controller", "system:serviceaccounts:kube-system")
+		namespaces := as("system:serviceaccount:kube-system:namespace-controller", "system:serviceaccounts:kube-system")
+		patroni := withPod("system:serviceaccount:"+production+":pay-main-patroni", "system:serviceaccounts", "system:serviceaccounts:"+production) // Its pod is a-0.
+		others := map[string]client.Client{"a person": person, "an operator": stackGres, "an impostor": impostor, "the garbage collector": cleanup,
+			"the namespace controller": namespaces, "the StatefulSet controller": statefulSets, "both": as("system:kube-controller-manager")}
+
+		for _, name := range []string{"data-jobs-0", "main-data-a-0"} {
+			Expect(statefulSets.Create(ctx, claim(production, name))).To(Succeed())
+		}
+		Expect(person.Patch(ctx, claim(production, "data-jobs-0"), owner)).To(Succeed(), "that doesn't help")
+		for who, someone := range others {
+			Expect(someone.Delete(ctx, claim(production, "data-jobs-0"))).To(refused, who)
+			Expect(someone.DeleteAllOf(ctx, claim(production, ""), client.InNamespace(production))).To(refused, who)
+			Expect(someone.Patch(ctx, claim(production, "data-jobs-0"), mark)).To(refused, who)
+			Expect(someone.Status().Patch(ctx, claim(production, "data-jobs-0"), mark)).To(refused, who)
+			Expect(someone.Patch(ctx, claim(production, "data-jobs-0"), merge(`"labels":{"seen":"x"}`))).To(Succeed(), who)
+		}
+
+		By("a copy of a database that starts again")
+		Expect(patroni.Delete(ctx, claim(production, "main-data-a-0"))).To(refused, "it isn't one of a database")
+		Expect(stackGres.Patch(ctx, claim(production, "main-data-a-0"), merge(`"labels":{"stackgres.io/cluster-name":"pay-main"}`))).To(Succeed())
+		Expect(stackGres.Patch(ctx, claim(production, "data-jobs-0"), merge(`"labels":{"stackgres.io/cluster-name":"pay-main"}`))).To(Succeed())
+		Expect(patroni.Delete(ctx, claim(production, "data-jobs-0"))).To(refused, "the one of another pod")
+		Expect(database.Delete(ctx, claim(production, "main-data-a-0"))).To(refused, "only its name")
+		Expect(patroni.Delete(ctx, claim(production, "main-data-a-0"))).To(Succeed())
+
+		By("an archived component whose time is over")
+		Expect(controller.Patch(ctx, claim(production, "data-jobs-0"), mark)).To(Succeed())
+		Expect(person.Patch(ctx, claim(production, "data-jobs-0"), unmark)).To(refused)
+		for who, someone := range others {
+			Expect(someone.Delete(ctx, claim(production, "data-jobs-0"), client.DryRunAll)).To(Succeed(), who)
+		}
+		Expect(controller.Patch(ctx, claim(production, "data-jobs-0"), unmark)).To(Succeed())
+		Expect(controller.Delete(ctx, claim(production, "data-jobs-0"))).To(Succeed())
+
+		By("a namespace that goes, and one of a sandbox")
+		for _, name := range []string{"one", "two", "three"} {
+			Expect(person.Create(ctx, claim(ending, name))).To(Succeed())
+		}
+		Expect(controller.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ending}})).To(Succeed())
+		Eventually(func() error { return namespaces.Delete(ctx, claim(ending, "one")) }, "10s").Should(Succeed())
+		Expect(cleanup.Delete(ctx, claim(ending, "two"))).To(Succeed())
+		Expect(person.Delete(ctx, claim(ending, "three"))).To(refused)
+		Expect(person.Create(ctx, claim(sandbox, "data-jobs-0"))).To(Succeed())
+		Expect(person.Delete(ctx, claim(sandbox, "data-jobs-0"))).To(Succeed())
 	})
 
 	It("keep people out of the pods in production", func() {

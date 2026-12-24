@@ -37,10 +37,10 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
       chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
 
-- [ ] **An administrator can still delete the data of production without a record (seen for volumes).** The rules protect the namespace
-      and chorister's own kinds, not what these are made of: PersistentVolumeClaims, Secrets, ConfigMaps and the SGCluster of a
-      database. Deleting one directly works, and so does giving it an owner that never was, for which Kubernetes then deletes it.
-      A rule like `components` could refuse both to people, and leave them to chorister, operators and Kubernetes.
+- [ ] **An administrator can still delete what a component in production is made of, without a record** (seen by lane prevent): the
+      Secrets and ConfigMaps that chorister or an operator made, and the SGCluster of a database. Giving one an owner that never was
+      does the same. Refuse people both, and a change too, and leave what they put there themselves alone. Volume claims are done. An
+      event is needed only for the SGCluster: the others are made again.
 
 - [ ] **Whoever acts as an account of `kube-system` or an operator can run a pod in production unseen** (found by reading). The rules
       can't tell them from the real one, and chorister doesn't look for pods that no component explains. It could.

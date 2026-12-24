@@ -76,6 +76,10 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
+	if err := markVolumes(ctx, r.Client, storage); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Handle deletion via finalizer
 	if !storage.DeletionTimestamp.IsZero() {
 		return r.handleStorageDeletion(ctx, storage)

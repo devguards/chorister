@@ -763,6 +763,39 @@ spec:
                   sandboxSummary contains domain-level sandbox budget aggregation.
                   Nobody fills it in yet.
                 type: object
+              volumes:
+                additionalProperties:
+                  description: PromotedVolume is a volume with the data of a component
+                    in production.
+                  properties:
+                    component:
+                      description: component is the one with its data there, as "Kind/namespace/name".
+                      type: string
+                    request:
+                      description: |-
+                        request is the promotion request that had last copied the component when this was
+                        written, or when the volume was found missing. A later one settles that.
+                      type: string
+                    uid:
+                      description: uid is that of the volume claim.
+                      type: string
+                    volume:
+                      description: volume is the PersistentVolume behind the claim,
+                        and volumeUID its UID.
+                      type: string
+                    volumeUID:
+                      type: string
+                  required:
+                  - component
+                  - uid
+                  - volume
+                  - volumeUID
+                  type: object
+                description: |-
+                  volumes says which volumes the components in promoted have their data on, by
+                  "PersistentVolumeClaim/namespace/name". Kubernetes makes an empty one under the same
+                  name for a claim that somebody deletes.
+                type: object
             type: object
         type: object
     served: true

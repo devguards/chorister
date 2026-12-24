@@ -114,6 +114,14 @@ func TestFindingsOverThePeriod(t *testing.T) {
 				c.declared.Application.Status.Rules.Foreign = nil
 				c.declared.Application.Status.Missing = map[string]string{"ChoCompute/shop-web/api": "is gone"}
 			}},
+		{name: "volume", title: "The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-jobs-0",
+			found: event("ProductionVolumeLost", "claim", "PersistentVolumeClaim shop-web/data-jobs-0", "component", "ChoQueue shop-web/jobs"),
+			gone:  event("ProductionVolumeSettled", "claim", "PersistentVolumeClaim shop-web/data-jobs-0", "component", "ChoQueue shop-web/jobs"),
+			holds: func(c *content) {
+				foreign("")(c)
+				c.declared.Application.Status.Rules.Foreign = nil
+				c.declared.Application.Status.Missing = map[string]string{"PersistentVolumeClaim/shop-web/data-jobs-0": "was deleted"}
+			}},
 		{name: "admission rules", title: "The rules that let only chorister change the network, access and production",
 			found: audit.Event{Action: "AdmissionRulesMissing", Resource: "ChoCluster/cluster", Details: map[string]string{"problems": "ValidatingAdmissionPolicy chorister-rights is missing"}},
 			gone:  audit.Event{Action: "AdmissionRulesRestored", Resource: "ChoCluster/cluster", Details: map[string]string{"previous.problems": "ValidatingAdmissionPolicy chorister-rights is missing"}},

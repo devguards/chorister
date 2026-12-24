@@ -325,6 +325,8 @@ const (
 	ofPolicy = "policy"
 	// ofMissing stands for the detail "component" in the events about what is missing.
 	ofMissing = "missing"
+	// ofClaim is the detail that names the claim of a volume in production.
+	ofClaim = "claim"
 )
 
 // remarkable are the events that say that something is there that chorister didn't make, or
@@ -336,6 +338,7 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"ForeignRoleBindingFound", "ForeignRoleBindingGone", "binding"},
 	{"UnpromotedComponentFound", "UnpromotedComponentGone", "component"},
 	{"PromotedComponentMissing", "PromotedComponentSettled", ofMissing},
+	{"ProductionVolumeLost", "ProductionVolumeSettled", ofClaim},
 }
 
 // difference is something that the controller found when it compared declared and actual
@@ -504,7 +507,11 @@ func (s *summary) foreignNow() map[string][]string {
 	now := map[string][]string{}
 	for _, key := range slices.Sorted(maps.Keys(s.c.declared.Application.Status.Missing)) {
 		kind, name, _ := strings.Cut(key, "/")
-		now[ofMissing] = append(now[ofMissing], kind+" "+name)
+		detail := ofMissing
+		if kind == "PersistentVolumeClaim" {
+			detail = ofClaim
+		}
+		now[detail] = append(now[detail], kind+" "+name)
 	}
 	for _, rules := range all {
 		if rules == nil {
@@ -601,6 +608,15 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				f.add(e.finding(otherRights, "Rights that no membership gives", name+where+rights(e.detail("found"))))
 			case "component":
 				f.add(e.finding(notPromoted, "Something in production that no promotion put there like this", name+where))
+			case ofClaim:
+				if component := e.detail("component"); component != "" {
+					where = ", with the data of " + component
+				}
+				text := name + where + lost(e.detail)
+				if state := e.detail("state"); state != "" {
+					text += ". The claim " + state
+				}
+				f.add(e.finding(notPromoted, "The volume of a component in production was deleted, or is another one", text))
 			case ofMissing:
 				f.add(e.finding(notPromoted, "Something is missing in production that no promotion took away", name+where+lost(e.detail)))
 			}
@@ -740,6 +756,7 @@ var protected = []struct{ rule, objects string }{
 	{"chorister-namespaces", "the namespaces themselves, with their labels, and whether one was deleted and made again"},
 	{"chorister-promotions", "components, such as ChoCompute and ChoDatabase"},
 	{"chorister-components", "Deployments, jobs and pods"},
+	{"chorister-volumes", "PersistentVolumeClaims, and whether one was deleted and made again"},
 	{"chorister-services", "Services and their endpoints"},
 	{"chorister-connections", "pods, though a shell in one leaves no trace there"},
 	{ownNamespaceRule, ""}, // not in the namespaces of an application

@@ -122,6 +122,10 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		}
 	}
 
+	if err := markVolumes(ctx, r.Client, cache); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	if lifecycleOf(cache).archived() {
 		return reconcileArchived(ctx, r.Client, cache)
 	}

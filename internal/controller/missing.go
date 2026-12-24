@@ -69,6 +69,7 @@ type loss struct {
 	expired   bool   // It was archived, and everybody who may delete such things may have done it.
 	deleted   *metav1.Time
 	replaced  *metav1.Time
+	volume    *choristerv1alpha1.PromotedVolume // if it is about a volume of the component
 }
 
 // componentsLost is what a look at production found, by the keys of status.missing.
@@ -76,6 +77,8 @@ type componentsLost struct {
 	losses map[string]loss
 	// changing are those that a promotion works on right now.
 	changing map[string]bool
+	// volumes is what status.volumes should be.
+	volumes map[string]choristerv1alpha1.PromotedVolume
 	// elsewhere are the domains whose production is in another cluster, with its name.
 	elsewhere []string
 }
@@ -133,7 +136,7 @@ func lookForLost(ctx context.Context, c client.Reader, app *choristerv1alpha1.Ch
 	if err != nil {
 		return nil, err
 	}
-	lost := &componentsLost{losses: map[string]loss{}, changing: map[string]bool{}}
+	lost := &componentsLost{losses: map[string]loss{}, changing: map[string]bool{}, volumes: map[string]choristerv1alpha1.PromotedVolume{}}
 	for _, pr := range executing {
 		for _, r := range pr.Status.Content.Resources {
 			lost.changing[componentKey(app.Name, pr.Spec.Domain, r)] = true
@@ -156,6 +159,9 @@ func lookForLost(ctx context.Context, c client.Reader, app *choristerv1alpha1.Ch
 				one.domain = domain
 				lost.losses[key] = *one
 			}
+		}
+		if err := lost.findVolumes(ctx, c, app, domain, before[domain].Resources, after[domain].Resources, content[domain]); err != nil {
+			return nil, err
 		}
 	}
 	return lost, nil
@@ -204,6 +210,10 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 		one := lost.losses[key]
 		if one.expired {
 			events = append(events, r.lossEvent(app, actionArchiveDeleted, key, &one))
+			if one.volume != nil {
+				delete(lost.volumes, key)
+				continue
+			}
 			last := app.Status.Promoted[one.domain]
 			last.Resources = slices.DeleteFunc(slices.Clone(last.Resources), one.component.Same)
 			app.Status.Promoted[one.domain] = last
@@ -211,9 +221,16 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 		}
 		next[key] = one.state
 		if app.Status.Missing[key] != one.state {
-			events = append(events, r.lossEvent(app, actionMissing, key, &one))
+			action := actionMissing
+			if one.volume != nil {
+				action = actionVolumeLost
+			}
+			events = append(events, r.lossEvent(app, action, key, &one))
 		}
 		name := ruleName(key) + " " + one.state
+		if one.volume != nil {
+			name = ruleName(key) + ", with the data of " + ruleName(one.volume.Component) + ", " + one.state
+		}
 		if one.component.Request != "" {
 			name += " (from promotion " + one.component.Request + ")"
 		}
@@ -228,14 +245,24 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 			missing = append(missing, ruleName(key)+" "+next[key])
 			continue
 		}
-		if app.DeletionTimestamp.IsZero() {
-			events = append(events, settledEvent(app, key))
+		if !app.DeletionTimestamp.IsZero() {
+			continue
 		}
+		if was, ok := app.Status.Volumes[key]; ok {
+			now, there := lost.volumes[key]
+			events = append(events, volumeSettledEvent(app, key, was, now, there))
+			continue
+		}
+		events = append(events, settledEvent(app, key))
 	}
 	if len(next) == 0 {
 		next = nil
 	}
 	app.Status.Missing = next
+	app.Status.Volumes = lost.volumes
+	if len(lost.volumes) == 0 {
+		app.Status.Volumes = nil
+	}
 
 	if len(events) == 0 { // Or they would say so if they have to be made again.
 		r.complete.Store(app.UID, seen)
@@ -292,6 +319,10 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 			details[name] = value
 		}
 	}
+	if one.volume != nil {
+		details["claim"], details["component"] = ruleName(key), ruleName(one.volume.Component)
+		details["uid"], details["volume"] = one.volume.UID, one.volume.Volume
+	}
 	if until := one.component.DeletableAfter; until != nil {
 		details["archivedUntil"] = until.UTC().Format(time.RFC3339)
 	}
@@ -302,6 +333,10 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 
 // settledEvent says why a component doesn't count as missing any more.
 func settledEvent(app *choristerv1alpha1.ChoApplication, key string) audit.Event {
+	return settledBy(app, key, howSettled(app, key))
+}
+
+func howSettled(app *choristerv1alpha1.ChoApplication, key string) string {
 	kind, name, _ := strings.Cut(key, "/")
 	namespace, name, _ := strings.Cut(name, "/")
 	domain := strings.TrimPrefix(namespace, app.Name+"-")
@@ -312,7 +347,7 @@ func settledEvent(app *choristerv1alpha1.ChoApplication, key string) audit.Event
 			how = "it is there as promotion " + last.Resources[i].Request + " put it there"
 		}
 	}
-	return settledBy(app, key, how)
+	return how
 }
 
 func settledBy(app *choristerv1alpha1.ChoApplication, key, how string) audit.Event {
