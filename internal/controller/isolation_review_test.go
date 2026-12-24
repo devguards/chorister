@@ -578,9 +578,13 @@ var _ = Describe("Isolation in unusual states", func() {
 
 		By("closing what a ChoNetwork opens in a sandbox that is being deleted, before the audit log knows")
 		shop := &application{}
-		Expect(k8sClient.Get(ctx, keyOf(home, "wshop"), shop)).To(Succeed())
-		shop.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "a.example", Port: 443}}}}
-		Expect(k8sClient.Update(ctx, shop)).To(Succeed())
+		Eventually(func() error { // Its controller still writes that it has other policies now.
+			if err := k8sClient.Get(ctx, keyOf(home, "wshop"), shop); err != nil {
+				return err
+			}
+			shop.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "a.example", Port: 443}}}}
+			return k8sClient.Update(ctx, shop)
+		}, soon, often).Should(Succeed())
 		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: "wshop-web-sandbox-al"}, Spec: choristerv1alpha1.ChoNetworkSpec{
 			Application: "wshop", Domain: "web", Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"a.example"}}}})).To(Succeed())
 		Eventually(ciliumPolicyNames, soon, often).WithArguments("wshop-web-sandbox-al").Should(ContainElement("out-egress"))
