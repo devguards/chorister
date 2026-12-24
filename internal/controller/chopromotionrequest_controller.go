@@ -235,32 +235,33 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		// Resolve the production cluster client.
 		prodClient, targetClusterName := r.resolveProductionClient(ctx)
 
-		err := content.copyTo(ctx, prodClient, prodNs, pr)
-		if errors.IsConflict(err) {
-			return ctrl.Result{}, err // Something wrote its status in between. Copying starts over.
-		}
-		if err != nil {
-			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ExecutionFailed",
-				fmt.Sprintf("Failed to copy resources: %v", err))
+		// Somebody can isolate the domain while this goes on.
+		goOn := r.unlessIsolated(ctx, pr)
+		end := func(err error, reason, what string) error {
+			switch {
+			case errors.IsConflict(err):
+				return err // Something wrote its status in between. Copying starts over.
+			case goerrors.Is(err, errDomainIsolated):
+				return r.failIsolated(ctx, pr)
+			}
+			return r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reason, fmt.Sprintf("Failed to %s: %v", what, err))
 		}
 
-		if err := content.removeLeftovers(ctx, prodClient, prodNs, pr); err != nil {
-			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ExecutionFailed",
-				fmt.Sprintf("Failed to remove what the sandbox doesn't have: %v", err))
+		if err := content.copyTo(ctx, prodClient, prodNs, pr, goOn); err != nil {
+			return ctrl.Result{}, end(err, "ExecutionFailed", "copy resources")
+		}
+
+		if err := content.removeLeftovers(ctx, prodClient, prodNs, pr, goOn); err != nil {
+			return ctrl.Result{}, end(err, "ExecutionFailed", "remove what the sandbox doesn't have")
 		}
 
 		// Archive stateful resources that exist in production but not in sandbox
-		err = content.archiveOrphans(ctx, prodClient, prodNs, pr, archiveRetention(app))
-		if errors.IsConflict(err) {
-			return ctrl.Result{}, err // As above.
-		}
-		if err != nil {
-			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchiveFailed",
-				fmt.Sprintf("Failed to archive orphaned resources: %v", err))
+		if err := content.archiveOrphans(ctx, prodClient, prodNs, pr, archiveRetention(app), goOn); err != nil {
+			return ctrl.Result{}, end(err, "ArchiveFailed", "archive orphaned resources")
 		}
 
 		// First, so that no request is Copied without it. If this fails, copying starts over.
-		if err := recordPromoted(ctx, r.Client, app, pr); err != nil {
+		if err := recordPromoted(ctx, r.Client, app, pr, pr.Status.Content.Resources); err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -316,8 +317,7 @@ func (r *ChoPromotionRequestReconciler) checkPolicy(ctx context.Context, pr *cho
 	}
 	meta.RemoveStatusCondition(&pr.Status.Conditions, conditionApprovalsStand)
 	if app.IsIsolated(pr.Spec.Domain) {
-		return false, ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "DomainIsolated",
-			fmt.Sprintf("Domain %q is isolated; promotion blocked", pr.Spec.Domain))
+		return false, ctrl.Result{}, r.failIsolated(ctx, pr)
 	}
 	// The policy may have been a weaker one when the request was made.
 	if images := withoutDigest(pr.Status.Content); approval.StrictCompliance(app) && len(images) > 0 {
@@ -359,11 +359,7 @@ func rulesIn(generation int64, application string) string {
 
 // askAgain ends a promotion because something changed after people had agreed to it.
 func (r *ChoPromotionRequestReconciler) askAgain(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, reason, message string) error {
-	message += ", ask again"
-	if pr.Status.Phase == choristerv1alpha1.PromotionExecuting {
-		message += ". An interrupted attempt may have copied some of the approved resources already"
-	}
-	return r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reason, message)
+	return r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reason, message+", ask again")
 }
 
 // promotionContent reads what the promotion copies. The first time, it saves the
@@ -432,6 +428,14 @@ func (r *ChoPromotionRequestReconciler) productionContent(ctx context.Context, p
 // log has it, the next reconciliation goes no further than trying that again.
 func (r *ChoPromotionRequestReconciler) moveTo(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, phase, reason, message string) error {
 	result := auditResultSuccess
+	if pr.Status.Phase == choristerv1alpha1.PromotionExecuting && !isCopied(pr) &&
+		(phase == choristerv1alpha1.PromotionFailed || phase == choristerv1alpha1.PromotionRejected) {
+		state, err := r.leaveHalfway(ctx, pr)
+		if err != nil {
+			return err
+		}
+		message += ". " + state
+	}
 	details := contentDetails(pr, map[string]string{"sandbox": pr.Spec.Sandbox, "reason": reason, "message": message})
 	switch phase {
 	case choristerv1alpha1.PromotionExecuting:

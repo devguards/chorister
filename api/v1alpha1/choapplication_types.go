@@ -370,7 +370,7 @@ type LastPromotion struct {
 	// request is the name of the promotion request.
 	Request string `json:"request"`
 
-	// resources lists what it copied.
+	// resources lists what it copied. If it ended halfway, what earlier ones left is in here too.
 	// +listType=atomic
 	// +optional
 	Resources []PromotedResource `json:"resources,omitempty"`

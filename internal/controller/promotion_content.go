@@ -146,7 +146,7 @@ func (content promotionContent) orphans(production promotionContent) promotionCo
 
 // archiveOrphans archives in production what the approvers saw that the promotion archives,
 // and keeps it at least as long as they saw.
-func (content promotionContent) archiveOrphans(ctx context.Context, target client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest, retention time.Duration) error {
+func (content promotionContent) archiveOrphans(ctx context.Context, target client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest, retention time.Duration, goOn func() error) error {
 	production, err := readPromotionContent(ctx, target, namespace)
 	if err != nil {
 		return err
@@ -155,6 +155,9 @@ func (content promotionContent) archiveOrphans(ctx context.Context, target clien
 		announced := pr.Status.Content.WillArchive(r.kind, r.object.GetName())
 		if announced == nil {
 			continue
+		}
+		if err := goOn(); err != nil {
+			return err
 		}
 		now := metav1.Now()
 		until := metav1.NewTime(now.Add(retention))
@@ -259,7 +262,7 @@ func refersTo(compute *choristerv1alpha1.ChoCompute, r promotedResource) string 
 }
 
 // removeLeftovers deletes from production what the approvers saw that the promotion removes.
-func (content promotionContent) removeLeftovers(ctx context.Context, target client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest) error {
+func (content promotionContent) removeLeftovers(ctx context.Context, target client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest, goOn func() error) error {
 	production, err := readPromotionContent(ctx, target, namespace)
 	if err != nil {
 		return err
@@ -267,6 +270,9 @@ func (content promotionContent) removeLeftovers(ctx context.Context, target clie
 	for _, r := range content.leftovers(production) {
 		if !pr.Status.Content.WillRemove(r.kind, r.object.GetName()) {
 			continue
+		}
+		if err := goOn(); err != nil {
+			return err
 		}
 		if r.kind == "ChoNetwork" && r.object.GetDeletionTimestamp() == nil {
 			before := r.object.DeepCopyObject().(client.Object)
@@ -356,8 +362,8 @@ func newPromoted(src client.Object) (obj client.Object, setSpec func()) {
 	panic(fmt.Sprintf("a promotion doesn't copy %T", src))
 }
 
-// copyTo creates or updates every resource in namespace of the target cluster.
-func (content promotionContent) copyTo(ctx context.Context, target client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest) error {
+// copyTo creates or updates every resource in namespace of the target cluster. It asks goOn before each.
+func (content promotionContent) copyTo(ctx context.Context, target client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest, goOn func() error) error {
 	for _, r := range content { // Before anything is copied.
 		obj, _ := newPromoted(r.object)
 		err := target.Get(ctx, client.ObjectKey{Namespace: namespace, Name: r.object.GetName()}, obj)
@@ -369,6 +375,9 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 		}
 	}
 	for _, r := range content {
+		if err := goOn(); err != nil {
+			return err
+		}
 		obj, setSpec := newPromoted(r.object)
 		err := target.Get(ctx, client.ObjectKey{Namespace: namespace, Name: r.object.GetName()}, obj)
 		if client.IgnoreNotFound(err) != nil {
@@ -564,8 +573,8 @@ func readPromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1.C
 }
 
 // recordPromoted notes in the application what a promotion has put into production.
-func recordPromoted(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.ChoPromotionRequest) error {
-	last := choristerv1alpha1.LastPromotion{Request: pr.Name, Resources: pr.Status.Content.Resources}
+func recordPromoted(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.ChoPromotionRequest, resources []choristerv1alpha1.PromotedResource) error {
+	last := choristerv1alpha1.LastPromotion{Request: pr.Name, Resources: resources}
 	if equality.Semantic.DeepEqual(app.Status.Promoted[pr.Spec.Domain], last) {
 		return nil
 	}

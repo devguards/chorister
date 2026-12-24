@@ -643,7 +643,8 @@ spec:
                       description: request is the name of the promotion request.
                       type: string
                     resources:
-                      description: resources lists what it copied.
+                      description: resources lists what it copied. If it ended halfway,
+                        what earlier ones left is in here too.
                       items:
                         description: PromotedResource is one resource that a promotion
                           copies.

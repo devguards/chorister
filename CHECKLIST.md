@@ -40,9 +40,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **A policy that chorister fails to put back at the first try can stay open until the audit log is back** (found by
       reading, not tried). `repair` in `drift.go` then empties its entry, and only `keeper.write` writes it again, which comes
       after the log for an application. `closePaths` could do it, as it does with the policy of an isolated domain.
-- [ ] **Isolating a domain while a promotion copies into it has not been tried on a cluster.** The controller refuses to
-      begin copying into an isolated domain (reason DomainIsolated). What happens to a copy that is under way is open.
-
 - [ ] **The admission rules can't protect a second cluster.** chorister gets there with a token that belongs to no pod, so
       the rules would refuse chorister too.
 

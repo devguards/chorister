@@ -201,7 +201,9 @@ means:
   promotion whose image a later one replaced before it ran. For
   databases and storage nobody checks whether they run, and the message says so.
   What counts are the rules of the application when it copies: stricter ones and an isolation
-  end it at once (`PolicyChanged`, `DomainIsolated`), also after it was approved. While the
+  end it at once (`PolicyChanged`, `DomainIsolated`), also after it was approved. An isolation also
+  stops it between two resources while it copies. A promotion that ends halfway says what is in production
+  as approved and what is missing; a new one does the rest. While the
   audit log doesn't have the latest change of the application or of an approver's membership, the promotion waits (condition
   `ChangesRecorded`). The events name the generation of the application whose rules let it through.
 - **What was approved is what runs**: when the controller first sees a request,

@@ -467,7 +467,7 @@ var _ = Describe("What was approved is what runs", func() {
 		promote(app.Name+"-3", "frank@example.com", "carol@example.com", "erin@example.com")
 		inSandbox.ObjectMeta = metav1.ObjectMeta{Name: "out", Namespace: compute.Namespace}
 		content := promotionContent{{"ChoNetwork", inSandbox}}
-		Expect(apierrors.IsConflict(content.copyTo(ctx, k8sClient, network.Namespace, pr))).To(BeTrue())
+		Expect(apierrors.IsConflict(content.copyTo(ctx, k8sClient, network.Namespace, pr, r.unlessIsolated(ctx, pr)))).To(BeTrue())
 		e = look(edits.Controller, edits.Deletion)
 		Expect(people(e)).To(Equal([]string{"NetworkDeleted", auditActorController, "default/" + app.Name + "-3", "frank@example.com", "carol@example.com, erin@example.com"}))
 		Expect(e.Details["closed"]).To(HaveSuffix("a.example:443"))
@@ -1223,7 +1223,7 @@ var _ = Describe("What was approved is what runs", func() {
 		events := log.GetEvents()
 		Expect(events[len(events)-1].Details).To(HaveKeyWithValue("reason", "PolicyChanged"))
 		approved("Executing", func() { app.Spec.Policy.Promotion.RequiredApprovers = 3 })
-		Expect(failure()).To(ContainSubstring("may have copied some"))
+		Expect(failure()).To(HaveSuffix(". Not copied: ChoCompute/web"))
 		change(func() { app.Spec.Policy.Promotion.RequiredApprovers = 2 })
 		approved("Approved", isolate)
 		Expect(failure()).To(ContainSubstring("isolated"))
@@ -1239,6 +1239,103 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(pr.Status.Phase).To(Equal("Rejected"))
 	})
 
+	It("stops between two resources when somebody isolates the domain, and says how far it came", func() {
+		inProd := app.Name + "-api"
+		queue := func(name string) *choristerv1alpha1.ChoQueue {
+			return &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: compute.Namespace},
+				Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats", Size: "small"}}
+		}
+		old, second, last := compute.DeepCopy(), compute.DeepCopy(), queue("last")
+		for obj, name := range map[*choristerv1alpha1.ChoCompute]string{old: "old", second: "worker"} {
+			obj.ObjectMeta = metav1.ObjectMeta{Name: name, Namespace: compute.Namespace}
+		}
+		ledger := queue("ledger")
+		Expect(k8sClient.Create(ctx, old)).To(Succeed())
+		Expect(k8sClient.Create(ctx, ledger)).To(Succeed())
+		promote := func() {
+			GinkgoHelper()
+			pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{GenerateName: app.Name + "-", Namespace: ns}, Spec: pr.Spec}
+			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+			settle()
+			approve("bob@example.com")
+			approve("carol@example.com")
+			settle()
+		}
+		unknown := func() []string {
+			GinkgoHelper()
+			found, err := unpromoted(ctx, k8sClient, app, []string{inProd})
+			Expect(err).NotTo(HaveOccurred())
+			names := make([]string, 0, len(found))
+			for _, o := range found {
+				names = append(names, o.GetName())
+			}
+			return names
+		}
+		promote()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+		setImage("good:2")
+		Expect(k8sClient.Create(ctx, second)).To(Succeed())
+		Expect(k8sClient.Create(ctx, last)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, ledger)).To(Succeed())
+
+		// isolateAfter isolates the domain when the promotion has changed n resources in production.
+		isolateAfter := func(n int) {
+			base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme(), Mapper: k8sClient.RESTMapper()})
+			Expect(err).NotTo(HaveOccurred())
+			after := func(obj client.Object, err error) error {
+				if obj.GetNamespace() == inProd && err == nil {
+					if n--; n == 0 {
+						change(isolate)
+					}
+				}
+				return err
+			}
+			r.Client = everythingRuns{interceptor.NewClient(base, interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					return after(obj, c.Create(ctx, obj, opts...))
+				},
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					return after(obj, c.Update(ctx, obj, opts...))
+				},
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					return after(obj, c.Delete(ctx, obj, opts...))
+				},
+			})}
+		}
+		isolated := `Domain "api" is isolated. Promote again after the isolation. In production as approved: `
+		for _, stop := range []struct {
+			after int
+			state string
+		}{
+			{1, "ChoCompute/web. Not copied: ChoCompute/worker, ChoQueue/last. Not removed: ChoCompute/old. Not archived: ChoQueue/ledger"},
+			{3, "ChoCompute/web, ChoCompute/worker, ChoQueue/last. Not removed: ChoCompute/old. Not archived: ChoQueue/ledger"},
+			{4, "ChoCompute/web, ChoCompute/worker, ChoQueue/last. Not archived: ChoQueue/ledger"},
+		} {
+			isolateAfter(stop.after)
+			promote()
+			Expect(failure()).To(Equal(isolated + stop.state))
+			events := log.GetEvents()
+			Expect(events[len(events)-1].Details).To(And(HaveKeyWithValue("reason", "DomainIsolated"), HaveKeyWithValue("message", failure())))
+			Expect(unknown()).To(BeEmpty(), "promotions put all of it there")
+			change(func() { app.Annotations = nil })
+			putOnRecord(app)
+		}
+
+		Expect(app.Status.Promoted["api"].Resources).To(ConsistOf(HaveField("Name", "web"), HaveField("Name", "worker"),
+			HaveField("Name", "last"), HaveField("Name", "ledger")), "the other one is gone")
+
+		By("doing the rest after the isolation")
+		r.Client = everythingRuns{k8sClient}
+		promote()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+		Expect(inProduction()).To(HavePrefix("good:2"))
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: inProd, Name: "old"}, old))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: inProd, Name: "ledger"}, ledger)).To(Succeed())
+		Expect(ledger.Status.Lifecycle).To(BeEquivalentTo("Archived"))
+		Expect(unknown()).To(BeEmpty())
+	})
+
 	It("does not finish an interrupted copy with other content", func() {
 		settle()
 		pr.Status.Phase = "Executing"
@@ -1246,7 +1343,7 @@ var _ = Describe("What was approved is what runs", func() {
 		setImage("evil:1")
 		settle()
 		Expect(inProduction()).To(BeEmpty())
-		Expect(failure()).To(ContainSubstring("may have copied some"))
+		Expect(failure()).To(HaveSuffix(". Not copied: ChoCompute/web"))
 	})
 
 	It("brings the labels of existing resources along", func() {
