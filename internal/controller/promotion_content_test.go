@@ -924,6 +924,52 @@ var _ = Describe("What was approved is what runs", func() {
 		})
 	}
 
+	// over returns what the conditions of a request that ended say, by type.
+	over := func(phase string) map[string]string {
+		GinkgoHelper()
+		settle()
+		Expect(pr.Status.Phase).To(Equal(phase))
+		said := map[string]string{}
+		for _, c := range pr.Status.Conditions {
+			said[c.Type] = string(c.Status) + " " + c.Message
+			Expect(c.Message).NotTo(MatchRegexp("until|await|waits"), c.Type)
+		}
+		return said
+	}
+	withdraw := func() {
+		GinkgoHelper()
+		Expect(approval.Reject(ctx, k8sClient, pr, "alice@example.com", "test", time.Now())).To(Succeed())
+		Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
+	}
+
+	It("doesn't say that something waits once it is over", func() {
+		change(func() { app.Spec.Policy.Promotion.RequireSecurityScan = true })
+		putOnRecord(app)
+		r.Scanner = scannerFunc(func() error { return fmt.Errorf("%w: gone", scanning.ErrScannerUnavailable) })
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(message("SecurityScanReady")).To(HavePrefix("Promotion is blocked until its images are scanned: "))
+
+		By("going on because the rules no longer ask for a scan")
+		change(func() { app.Spec.Policy.Promotion.RequireSecurityScan = false })
+		putOnRecord(app)
+		said := over("Completed")
+		Expect(said["Pending"]).To(Equal("False The promotion request doesn't wait for approvals anymore"))
+		Expect(said["SecurityScanReady"]).To(MatchRegexp("^False The images weren't scanned: .*gone"))
+		Expect(said["Executing"]).To(HavePrefix("False Started copying"))
+	})
+
+	It("doesn't say that something waits once it is withdrawn", func() {
+		setCompliance("standard")
+		useRegistry(down)
+		settle()
+		Expect(message("ImagesResolved")).To(ContainSubstring("until it is known"))
+		withdraw()
+		Expect(over("Rejected")["ImagesResolved"]).To(MatchRegexp("^False It wasn't known which images .*timeout"))
+	})
+
 	It("doesn't say that it waits for the audit log when it waits for approvals again, or was rejected", func() {
 		settle()
 		change(func() { app.Spec.Policy.Promotion.RequiredApprovers = 1 })

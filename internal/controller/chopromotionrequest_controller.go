@@ -115,7 +115,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	// Terminal states — nothing to do
 	if isTerminalPromotion(pr) {
-		if meta.RemoveStatusCondition(&pr.Status.Conditions, conditionChangesRecorded) { // rejected while it waited
+		if endWaiting(pr) { // rejected while it waited
 			return ctrl.Result{}, r.Status().Update(ctx, pr)
 		}
 		return ctrl.Result{}, nil
@@ -217,7 +217,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	// If Approved, execute the promotion
 	if pr.Status.Phase == "Approved" {
 		if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionExecuting, "CopyingManifests",
-			"Copying sandbox resources to production namespace, by "+rulesOf(app)); err != nil {
+			"Started copying sandbox resources to production namespace, by "+rulesOf(app)); err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -440,7 +440,7 @@ func (r *ChoPromotionRequestReconciler) moveTo(ctx context.Context, pr *choriste
 		}
 	}
 	pr.Status.Phase = phase
-	meta.RemoveStatusCondition(&pr.Status.Conditions, conditionChangesRecorded)
+	endWaiting(pr)
 	setCondition(&pr.Status.Conditions, metav1.Condition{
 		Type:               phase,
 		Status:             metav1.ConditionTrue,
@@ -454,6 +454,36 @@ func (r *ChoPromotionRequestReconciler) moveTo(ctx context.Context, pr *choriste
 	}
 	return recordChange(ctx, r.Client, r.AuditLogger, pr, choristerv1alpha1.AuditedState{Generation: pr.Generation, Facts: facts},
 		newAuditEvent(pr, "Promotion"+phase, auditActorController, result, details))
+}
+
+// endWaiting makes the conditions of a request that goes on, or is over, no longer say that
+// something waits. It returns whether one did.
+func endWaiting(pr *choristerv1alpha1.ChoPromotionRequest) bool {
+	changed := meta.RemoveStatusCondition(&pr.Status.Conditions, conditionChangesRecorded)
+	for _, c := range slices.Clone(pr.Status.Conditions) {
+		before := c
+		switch c.Type {
+		case choristerv1alpha1.PromotionPending:
+			c.Status, c.Reason, c.Message = metav1.ConditionFalse, "NotWaiting", "The promotion request doesn't wait for approvals anymore"
+		case choristerv1alpha1.PromotionExecuting:
+			if isTerminalPromotion(pr) {
+				c.Status = metav1.ConditionFalse
+			}
+		case conditionSecurityScan:
+			if why, waits := strings.CutPrefix(c.Message, untilScanned); waits {
+				c.Message = "The images weren't scanned: " + why
+			}
+		case approval.ConditionImagesResolved:
+			if why, waits := strings.CutPrefix(c.Message, untilResolved); waits {
+				c.Message = "It wasn't known which images the tags stand for: " + why
+			}
+		}
+		if c != before {
+			setCondition(&pr.Status.Conditions, c)
+			changed = true
+		}
+	}
+	return changed
 }
 
 func isTerminalPromotion(pr *choristerv1alpha1.ChoPromotionRequest) bool {
@@ -547,6 +577,12 @@ func (r *ChoPromotionRequestReconciler) getScanner() scanning.Scanner {
 // conditionSecurityScan says what the scan of the images of a promotion found.
 const conditionSecurityScan = "SecurityScanReady"
 
+// Conditions start like this while a promotion waits, and endWaiting takes it out again.
+const (
+	untilScanned  = "Promotion is blocked until its images are scanned: "
+	untilResolved = "This can't be approved until it is known which images the tags stand for: "
+)
+
 // gatePromotionOnSecurityScan runs the required scan before a promotion:
 // proceed=true means it found nothing critical, or that there is no image to scan
 // and so no report. Without a scan, the promotion doesn't go on: it says why in the
@@ -576,8 +612,7 @@ func (r *ChoPromotionRequestReconciler) gatePromotionOnSecurityScan(ctx context.
 		if goerrors.Is(err, scanning.ErrScannerUnavailable) {
 			reason = "ScannerUnavailable"
 		}
-		setScan(metav1.ConditionFalse, reason, fmt.Sprintf("Promotion is blocked until its images are scanned: %s",
-			joinMessages(append([]string{stableText(err)}, problems...))))
+		setScan(metav1.ConditionFalse, reason, untilScanned+joinMessages(append([]string{stableText(err)}, problems...)))
 		if err := r.Status().Update(ctx, pr); err != nil {
 			return false, ctrl.Result{}, err
 		}

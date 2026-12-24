@@ -93,7 +93,7 @@ func (r *ChoPromotionRequestReconciler) resolveImages(ctx context.Context, pr *c
 		condition.Status, condition.Reason = metav1.ConditionFalse, "NoDigest"
 		condition.Message = joinMessages(append(failed, problems...))
 		if approval.StrictCompliance(app) {
-			condition.Message = "This can't be approved until it is known which images the tags stand for: " + condition.Message
+			condition.Message = untilResolved + condition.Message
 			setCondition(&pr.Status.Conditions, condition)
 			return &unresolvedError{condition.Message}
 		}
