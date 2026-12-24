@@ -499,6 +499,9 @@ var _ = Describe("Isolation in unusual states", func() {
 		}
 
 		By("closing internet ingress when the application restricts the domain")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(bank), bank)).To(Succeed())
+		bank.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true}}
+		Expect(k8sClient.Update(ctx, bank)).To(Succeed())
 		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "wbank-pricing"}, Spec: choristerv1alpha1.ChoNetworkSpec{
 			Application: "wbank", Domain: "pricing",
 			Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}},

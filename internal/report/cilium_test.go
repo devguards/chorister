@@ -223,7 +223,8 @@ func TestComplianceReport_CiliumDeclaredNetwork(t *testing.T) {
 	} {
 		app, objects := ciliumFixture(t)
 		approved := []choristerv1alpha1.EgressTarget{{Host: "api.stripe.com", Port: 443}}
-		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: approved}}
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{
+			Egress: &choristerv1alpha1.EgressPolicy{Allowlist: approved}, Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true}}
 		network := &choristerv1alpha1.ChoNetwork{
 			ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "myproduct-payments"},
 			Spec: choristerv1alpha1.ChoNetworkSpec{Application: "myproduct", Domain: "payments",

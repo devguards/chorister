@@ -11,6 +11,9 @@ spec:
     promotion:
       requiredApprovers: 1
       allowedRoles: [org-admin]
+    network:
+      ingress:
+        allowAnonymousRoutes: true
   domains:
     - name: payments
       sensitivity: internal

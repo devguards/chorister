@@ -145,6 +145,46 @@ func HomeOf(owner string) string {
 	return home
 }
 
+// ApplicationOf finds the application whose policy limits a ChoNetwork. That is
+// the one the namespace belongs to. The spec names an application too, but anybody
+// can write a name there, for instance one with a wider allowlist or none at all.
+// Without an application it returns nil: chorister didn't make the namespace.
+func ApplicationOf(ctx context.Context, reader client.Reader, network *choristerv1alpha1.ChoNetwork) (*choristerv1alpha1.ChoApplication, error) {
+	ns := &corev1.Namespace{}
+	if err := reader.Get(ctx, client.ObjectKey{Name: network.Namespace}, ns); err != nil {
+		return nil, err
+	}
+	owner, owned := ns.Annotations[Annotation]
+	if !owned && ns.Labels[LabelApplication] != "" {
+		return nil, &RefusedError{Namespace: ns.Name, Reason: "it has the labels of an application, but no owner: chorister didn't make it"}
+	}
+	places := []string{network.Namespace, "default"}
+	if owned {
+		if ns.Labels[LabelApplication] != network.Spec.Application || ns.Labels[LabelDomain] != network.Spec.Domain {
+			return nil, &RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("it is for domain %q of application %q, not %q of %q",
+				ns.Labels[LabelDomain], ns.Labels[LabelApplication], network.Spec.Domain, network.Spec.Application)}
+		}
+		places = []string{HomeOf(owner)}
+	}
+	if network.Spec.Application == "" {
+		return nil, nil
+	}
+	for _, namespace := range places {
+		app := &choristerv1alpha1.ChoApplication{}
+		err := reader.Get(ctx, client.ObjectKey{Name: network.Spec.Application, Namespace: namespace}, app)
+		if err == nil {
+			return app, nil
+		}
+		if !apierrors.IsNotFound(err) {
+			return nil, err
+		}
+	}
+	if owned {
+		return nil, &RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("there is no application %q in namespace %s, so nobody can tell what it allows", network.Spec.Application, places[0])}
+	}
+	return nil, nil
+}
+
 // Owners maps the names of namespaces to their owners.
 type Owners map[string]string
 

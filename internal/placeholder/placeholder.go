@@ -118,8 +118,6 @@ func ofApplication(app *choristerv1alpha1.ChoApplication, add func(set bool, fie
 	}
 	add(policy.Promotion.RequireTicketRef, "spec.policy.promotion.requireTicketRef", "promotions without a ticket go through")
 	if policy.Network != nil && policy.Network.Ingress != nil {
-		add(!policy.Network.Ingress.AllowAnonymousRoutes, "spec.policy.network.ingress.allowAnonymousRoutes",
-			"it isn't true, but paths with auth none are published")
 		add(len(policy.Network.Ingress.AllowedIdPs) > 0, "spec.policy.network.ingress.allowedIdPs",
 			"a ChoNetwork can name no other, but nobody checks a login")
 	}

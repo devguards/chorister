@@ -22,6 +22,7 @@ spec:
     compliance: essential
     promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}
     network:
+      ingress: {allowAnonymousRoutes: true}
       egress:
         allowlist:
         - {host: partner.scen14-outside.svc.cluster.local, port: 18443}

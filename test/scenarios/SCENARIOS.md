@@ -528,6 +528,7 @@ or at `SCENARIO_OUTSIDE_IP`. A namespace chorister doesn't know does the same re
 - [x] **14-status** — `JWTEnforced` is False
 - [x] **14-ingress-removed** — The way in closes, the way out stays
 - [x] **14-approval-withdrawn** — The way out closes when the application no longer approves the host, the way in stays
+- [ ] **14-anonymous-forbidden** — The way in closes when the application no longer allows paths without a login (not run yet)
 - [x] **14-deleted** — Deleting the ChoNetwork closes both
 
 Not covered: a real gateway address and TLS, real hosts on the internet, IPv6, connections that are open when a path closes.

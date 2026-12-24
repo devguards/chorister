@@ -132,8 +132,12 @@ expect_edges "removing ingress closes the way in and nothing else" 404 open
 
 network "[{\"op\": \"add\", \"path\": \"/spec/ingress\", \"value\": ${ingress}}]"
 kctl patch choapplication "$APP" -n "$HOME_NS" --type=json \
-  -p '[{"op": "remove", "path": "/spec/policy/network"}]' >/dev/null
+  -p '[{"op": "remove", "path": "/spec/policy/network/egress"}]' >/dev/null
 expect_edges "a host the application no longer approves is closed, the way in stays" open closed
+
+kctl patch choapplication "$APP" -n "$HOME_NS" --type=json \
+  -p '[{"op": "replace", "path": "/spec/policy/network/ingress/allowAnonymousRoutes", "value": false}]' >/dev/null
+expect_edges "a path without a login closes when the application no longer allows those" 404 closed
 
 kctl delete chonetwork api -n "$WEB" >/dev/null
 expect_edges "deleting the ChoNetwork closes both" 404 closed

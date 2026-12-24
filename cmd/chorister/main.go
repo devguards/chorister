@@ -689,6 +689,11 @@ func newApplyCmd() *cobra.Command {
 			ns := fmt.Sprintf("%s-%s-sandbox-%s", appName, domain, sandbox)
 			var created, updated int
 
+			// Before anything is written, so that a refusal doesn't leave half of the file behind.
+			if err := checkIngress(cmd.Context(), c, appName, domain, res.Networks); err != nil {
+				return err
+			}
+
 			// Apply all resources, setting namespace and app/domain fields.
 			for i := range res.Computes {
 				obj := &res.Computes[i]
@@ -791,6 +796,33 @@ func newApplyCmd() *cobra.Command {
 	cmd.Flags().StringP("file", "f", "", "YAML file to apply")
 	cmd.Flags().String("app", "", "Application name (auto-detected if only one exists)")
 	return cmd
+}
+
+// checkIngress refuses ingress that the application doesn't allow, with the rules of the
+// webhook and the controller.
+func checkIngress(
+	ctx context.Context, c client.Client, appName, domain string, networks []choristerv1alpha1.ChoNetwork,
+) error {
+	var problems []string
+	var app *choristerv1alpha1.ChoApplication
+	for _, network := range networks {
+		if network.Spec.Ingress == nil {
+			continue
+		}
+		if app == nil {
+			var err error
+			if app, err = query.NewQuerier(c).GetApplication(ctx, appName); err != nil {
+				return err
+			}
+		}
+		network.Spec.Application, network.Spec.Domain = appName, domain
+		ingress, _ := validation.ValidateNetwork(&network, app)
+		problems = append(problems, ingress...)
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("nothing was applied: %s", strings.Join(problems, "; "))
+	}
+	return nil
 }
 
 // applyResource creates or updates a single resource in the cluster.

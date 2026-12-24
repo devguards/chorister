@@ -179,8 +179,8 @@ type IngressPolicy struct {
 	// +optional
 	AllowedIdPs []IdPReference `json:"allowedIdPs,omitempty"`
 
-	// allowAnonymousRoutes permits routes with auth=none.
-	// Not enforced yet: such routes are published without it.
+	// allowAnonymousRoutes permits routes with auth "none", which need no login. Without
+	// it a ChoNetwork with such a route is refused, and one that is already there closes.
 	// +optional
 	AllowAnonymousRoutes bool `json:"allowAnonymousRoutes,omitempty"`
 }

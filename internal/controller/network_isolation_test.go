@@ -301,6 +301,9 @@ var _ = Describe("Application isolation", func() {
 		Expect(meta.FindStatusCondition(shop.Status.Conditions, "TrafficEncrypted")).To(BeNil())
 
 		By("closing internet ingress that moves to the port of the declared consumers")
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
 		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "l7-auth"}, Spec: choristerv1alpha1.ChoNetworkSpec{
 			Application: "l7", Domain: "auth",
 			Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 9090, Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}},
@@ -685,6 +688,7 @@ var _ = Describe("Application isolation", func() {
 			Allowlist: []choristerv1alpha1.EgressTarget{{Host: "good.example", Port: 443}},
 		}}
 		Expect(k8sClient.Create(ctx, owner)).To(Succeed())
+		putOnRecord(owner)
 		createNamespace("net-pay", map[string]string{labelApplication: "net", labelDomain: "pay"},
 			map[string]string{ownership.Annotation: ownership.ApplicationOwner(owner)})
 

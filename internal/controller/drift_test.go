@@ -74,7 +74,10 @@ var _ = Describe("Changes by others", func() {
 				Policy: choristerv1alpha1.ApplicationPolicy{
 					Compliance: "essential",
 					Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}},
-					Network:    &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.example.com", Port: 443}}}},
+					Network: &choristerv1alpha1.AppNetworkPolicy{
+						Egress:  &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.example.com", Port: 443}}},
+						Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true},
+					},
 				},
 				Domains: []choristerv1alpha1.DomainSpec{
 					{Name: "pay", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},

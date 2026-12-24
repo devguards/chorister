@@ -522,7 +522,7 @@ Adding a new external API requires **two independent flows**: (1) platform admin
 
 ### Ingress: auth-required by default
 
-If `from = "internet"`, JWT auth is mandatory unless a route is explicitly marked `auth = "none"`. The IdP must be in the Application's `allowedIdPs`.
+If `from = "internet"`, JWT auth is mandatory unless a route is explicitly marked `auth = "none"`, which the Application has to allow with `allowAnonymousRoutes: true`. The IdP must be in the Application's `allowedIdPs`.
 
 ```
 network "api-boundary" {
@@ -546,7 +546,7 @@ Compiles to: Gateway API HTTPRoute + CiliumNetworkPolicy that lets in the gatewa
 ### Guardrails (compile errors)
 
 - Internet ingress without auth block
-- `auth = "none"` on all routes
+- `auth = "none"` on all routes, or on any without `allowAnonymousRoutes: true` in the Application
 - Wildcard egress (`allow = ["*"]`)
 - Egress to unapproved destinations
 

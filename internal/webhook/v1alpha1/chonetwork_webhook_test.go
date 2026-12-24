@@ -30,13 +30,13 @@ var _ = Describe("ChoNetwork Webhook", func() {
 	)
 
 	BeforeEach(func() {
-		validator = ChoNetworkCustomValidator{}
+		validator = ChoNetworkCustomValidator{Reader: k8sClient}
 	})
 
 	Context("When creating or updating ChoNetwork under Validating Webhook", func() {
 		It("Should refuse ingress from anything but the internet", func() {
 			obj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Name: "internal-ingress"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "internal-ingress"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -52,7 +52,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 
 		It("Should deny internet ingress without auth", func() {
 			obj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Name: "no-auth-internet"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "no-auth-internet"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -69,7 +69,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 
 		It("Should admit internet ingress with JWT auth", func() {
 			obj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Name: "auth-internet"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "auth-internet"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -92,7 +92,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 
 		It("Should deny wildcard egress", func() {
 			obj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Name: "wildcard-egress"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "wildcard-egress"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -108,7 +108,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 
 		It("Should deny internet ingress where all routes have auth=none", func() {
 			obj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Name: "all-routes-none"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "all-routes-none"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -133,11 +133,24 @@ var _ = Describe("ChoNetwork Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("all routes override auth"))
 		})
 
-		It("Should admit internet ingress where only some routes have auth=none", func() {
-			obj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Name: "partial-none"},
+		It("Should let the application decide about routes with auth=none", func() {
+			app := &choristerv1alpha1.ChoApplication{
+				ObjectMeta: metav1.ObjectMeta{Name: "whopen", Namespace: "default"},
+				Spec: choristerv1alpha1.ChoApplicationSpec{
+					Owners: []string{"owner@example.com"},
+					Policy: choristerv1alpha1.ApplicationPolicy{
+						Compliance: "essential",
+						Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}},
+						Network:    &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{}},
+					},
+					Domains: []choristerv1alpha1.DomainSpec{{Name: "payments"}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			network := &choristerv1alpha1.ChoNetwork{
+				ObjectMeta: metav1.ObjectMeta{Name: "partial-none", Namespace: "default"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
-					Application: "myapp",
+					Application: app.Name,
 					Domain:      "payments",
 					Ingress: &choristerv1alpha1.NetworkIngressSpec{
 						From: "internet",
@@ -153,16 +166,28 @@ var _ = Describe("ChoNetwork Webhook", func() {
 							{Path: "/healthz", Auth: "none"}, // explicit anonymous
 						},
 					},
+					Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"api.stripe.com"}},
 				},
 			}
-			warnings, err := validator.ValidateCreate(ctx, obj)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(warnings).To(BeNil())
+			Expect(k8sClient.Create(ctx, network)).To(MatchError(ContainSubstring(`path "/healthz" has auth "none", but the application doesn't allow`)))
+
+			app.Spec.Policy.Network.Ingress.AllowAnonymousRoutes = true
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			Expect(k8sClient.Create(ctx, network)).To(Succeed())
+
+			// Forbidden again, the ChoNetwork can still close something, but not open more.
+			app.Spec.Policy.Network.Ingress.AllowAnonymousRoutes = false
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			network.Spec.Egress = nil
+			Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			network.Spec.Ingress.Routes = append(network.Spec.Ingress.Routes, choristerv1alpha1.NetworkRouteSpec{Path: "/more", Auth: "none"})
+			Expect(k8sClient.Update(ctx, network)).To(MatchError(And(ContainSubstring(`path "/more"`), Not(ContainSubstring("/healthz")))))
+			Expect(k8sClient.Delete(ctx, network)).To(Succeed())
 		})
 
 		It("Should admit specific egress destinations", func() {
 			obj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Name: "specific-egress"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "specific-egress"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -178,7 +203,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 
 		It("Should validate on update with same rules", func() {
 			oldObj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Name: "valid-network"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "valid-network"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",
@@ -188,7 +213,7 @@ var _ = Describe("ChoNetwork Webhook", func() {
 				},
 			}
 			newObj := &choristerv1alpha1.ChoNetwork{
-				ObjectMeta: metav1.ObjectMeta{Name: "valid-network"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "valid-network"},
 				Spec: choristerv1alpha1.ChoNetworkSpec{
 					Application: "myapp",
 					Domain:      "payments",

@@ -144,9 +144,10 @@ func ValidateNetwork(network *choristerv1alpha1.ChoNetwork, app *choristerv1alph
 	egress = ValidateEgressWildcard(network)
 	if app == nil {
 		// Without an application there is nobody who approves anything.
+		ingress = append(ingress, ValidateIngressAnonymous(network, choristerv1alpha1.ApplicationPolicy{})...)
 		egress = append(egress, ValidateEgressAllowedDestinations(network, choristerv1alpha1.ApplicationPolicy{})...)
 	} else {
-		ingress = slices.Concat(ingress, ValidateIngressAllowedIdP(network, app.Spec.Policy), ValidateIngressRestricted(network, app))
+		ingress = slices.Concat(ingress, ValidateIngressAnonymous(network, app.Spec.Policy), ValidateIngressAllowedIdP(network, app.Spec.Policy), ValidateIngressRestricted(network, app))
 		egress = append(egress, ValidateEgressAllowedDestinations(network, app.Spec.Policy)...)
 	}
 	return ingress, egress
@@ -227,6 +228,25 @@ func ValidateIngressAllowedIdP(network *choristerv1alpha1.ChoNetwork, appPolicy 
 		"ChoNetwork %q: JWT issuer %q is not in the application's allowed IdP list. Allowed: %s",
 		network.Name, issuer, strings.Join(allowed, ", "),
 	)}
+}
+
+// ValidateIngressAnonymous refuses each path without a login, unless the application allows
+// those. Saying nothing about it is a no, like an egress host that isn't on the allowlist.
+func ValidateIngressAnonymous(network *choristerv1alpha1.ChoNetwork, appPolicy choristerv1alpha1.ApplicationPolicy) []string {
+	if network.Spec.Ingress == nil ||
+		appPolicy.Network != nil && appPolicy.Network.Ingress != nil && appPolicy.Network.Ingress.AllowAnonymousRoutes {
+		return nil
+	}
+	var errs []string
+	for _, route := range network.Spec.Ingress.Routes {
+		if route.Auth == "none" {
+			errs = append(errs, fmt.Sprintf(
+				"ChoNetwork %q: path %q has auth \"none\", but the application doesn't allow paths without a login (spec.policy.network.ingress.allowAnonymousRoutes)",
+				network.Name, route.Path,
+			))
+		}
+	}
+	return errs
 }
 
 // ValidateIngressAuthNoneAllRoutes checks that not all routes override auth to "none".

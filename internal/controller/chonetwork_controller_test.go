@@ -118,6 +118,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() {
 				_ = k8sClient.Get(ctx, types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, app)
 				controllerutil.RemoveFinalizer(app, "chorister.dev/application-cleanup")
@@ -184,6 +185,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() {
 				_ = k8sClient.Get(ctx, types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, app)
 				controllerutil.RemoveFinalizer(app, "chorister.dev/application-cleanup")
@@ -229,6 +231,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() {
 				_ = k8sClient.Get(ctx, types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, app)
 				controllerutil.RemoveFinalizer(app, "chorister.dev/application-cleanup")
@@ -281,6 +284,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() {
 				_ = k8sClient.Get(ctx, types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, app)
 				controllerutil.RemoveFinalizer(app, "chorister.dev/application-cleanup")
@@ -333,6 +337,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() {
 				_ = k8sClient.Get(ctx, types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, app)
 				controllerutil.RemoveFinalizer(app, "chorister.dev/application-cleanup")
@@ -378,6 +383,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
 			network := &choristerv1alpha1.ChoNetwork{
@@ -416,14 +422,16 @@ var _ = Describe("ChoNetwork Controller", func() {
 				Policy: choristerv1alpha1.ApplicationPolicy{
 					Compliance: "essential",
 					Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}},
-					Network: &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
-						Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.stripe.com", Port: 443}},
-					}},
+					Network: &choristerv1alpha1.AppNetworkPolicy{
+						Egress:  &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.stripe.com", Port: 443}}},
+						Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true},
+					},
 				},
 				Domains: []choristerv1alpha1.DomainSpec{{Name: "pay"}},
 			},
 		}
 		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		putOnRecord(app)
 
 		key := types.NamespacedName{Name: "shop", Namespace: ns.Name}
 		network := &choristerv1alpha1.ChoNetwork{}
@@ -497,13 +505,34 @@ var _ = Describe("ChoNetwork Controller", func() {
 		By("taking the host off the application's allowlist")
 		declare(func() {})
 		Expect(made()).To(ConsistOf(both))
-		app.Spec.Policy.Network = nil
+		allowed := app.Spec.Policy.Network.DeepCopy()
+		app.Spec.Policy.Network.Egress = nil
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
 		Expect(made()).To(ConsistOf(ingress))
-		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
-			Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.stripe.com", Port: 443}},
-		}}
+
+		By("forbidding paths without a login, which closes them before the audit log knows")
+		app.Spec.Policy.Network = allowed.DeepCopy()
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
+		Expect(made()).To(ConsistOf(both))
+		app.Spec.Policy.Network.Ingress.AllowAnonymousRoutes = false
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(made()).To(ConsistOf(egress))
+		Expect(k8sClient.Get(ctx, key, network)).To(Succeed())
+		Expect(meta.FindStatusCondition(network.Status.Conditions, "Ready").Message).To(ContainSubstring(`path "/healthz" has auth "none", but the application doesn't allow`))
+
+		By("allowing them again, which waits for the audit log")
+		app.Spec.Policy.Network = allowed
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(made()).To(ConsistOf(egress))
+		Expect(k8sClient.Get(ctx, key, network)).To(Succeed())
+		Expect(meta.FindStatusCondition(network.Status.Conditions, "Ready").Reason).To(Equal("WaitingForAuditLog"))
+		app.Status.Audited.Generation = app.Generation
+		app.Status.Audited.Pending = []string{"{}"} // Saved, but the log is down.
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		Expect(made()).To(ConsistOf(egress))
+		putOnRecord(app)
+		Expect(made()).To(ConsistOf(both))
 
 		By("refusing port 0, which Cilium reads as every port, and a host that isn't a name")
 		for _, target := range []choristerv1alpha1.EgressTarget{{Host: "a.example"}, {Host: "*.example", Port: 443}, {Host: "10.0.0.1", Port: 443}} {
@@ -583,6 +612,22 @@ var _ = Describe("ChoNetwork Controller", func() {
 			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "guardrail-auth-payments"}}
 			Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, ns) }()
+
+			app := &choristerv1alpha1.ChoApplication{
+				ObjectMeta: metav1.ObjectMeta{Name: "guardrail-auth", Namespace: ns.Name},
+				Spec: choristerv1alpha1.ChoApplicationSpec{
+					Owners: []string{"owner@example.com"},
+					Policy: choristerv1alpha1.ApplicationPolicy{
+						Compliance: "essential",
+						Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}},
+						Network:    &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true}},
+					},
+					Domains: []choristerv1alpha1.DomainSpec{{Name: "payments"}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
+			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
 			network := &choristerv1alpha1.ChoNetwork{
 				ObjectMeta: metav1.ObjectMeta{Name: "auth-ingress", Namespace: "guardrail-auth-payments"},
@@ -777,3 +822,11 @@ var _ = Describe("ChoNetwork Controller", func() {
 		})
 	})
 })
+
+// putOnRecord does what the controller of the application does when the audit log has taken
+// the latest change.
+func putOnRecord(app *choristerv1alpha1.ChoApplication) {
+	GinkgoHelper()
+	app.Status.Audited = &choristerv1alpha1.AuditedState{Generation: app.Generation}
+	Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+}

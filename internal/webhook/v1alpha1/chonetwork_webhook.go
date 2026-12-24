@@ -18,15 +18,18 @@ package v1alpha1
 
 import (
 	"context"
+	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -37,7 +40,8 @@ var chonetworklog = logf.Log.WithName("chonetwork-resource")
 // SetupChoNetworkWebhookWithManager registers the webhook for ChoNetwork in the manager.
 func SetupChoNetworkWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoNetwork{}).
-		WithValidator(&ChoNetworkCustomValidator{}).
+		// Not from a cache: who just allowed a path without a login can use it at once.
+		WithValidator(&ChoNetworkCustomValidator{Reader: mgr.GetAPIReader()}).
 		Complete()
 }
 
@@ -53,19 +57,19 @@ func SetupChoNetworkWebhookWithManager(mgr ctrl.Manager) error {
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type ChoNetworkCustomValidator struct {
-	// TODO(user): Add more fields as needed for validation
+	Reader client.Reader
 }
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ChoNetwork.
-func (v *ChoNetworkCustomValidator) ValidateCreate(_ context.Context, obj *choristerv1alpha1.ChoNetwork) (admission.Warnings, error) {
+func (v *ChoNetworkCustomValidator) ValidateCreate(ctx context.Context, obj *choristerv1alpha1.ChoNetwork) (admission.Warnings, error) {
 	chonetworklog.Info("Validation for ChoNetwork upon creation", "name", obj.GetName())
-	return nil, validateChoNetwork(obj)
+	return nil, v.validate(ctx, nil, obj)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ChoNetwork.
-func (v *ChoNetworkCustomValidator) ValidateUpdate(_ context.Context, oldObj, newObj *choristerv1alpha1.ChoNetwork) (admission.Warnings, error) {
+func (v *ChoNetworkCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *choristerv1alpha1.ChoNetwork) (admission.Warnings, error) {
 	chonetworklog.Info("Validation for ChoNetwork upon update", "name", newObj.GetName())
-	return nil, validateChoNetwork(newObj)
+	return nil, v.validate(ctx, oldObj, newObj)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ChoNetwork.
@@ -74,46 +78,51 @@ func (v *ChoNetworkCustomValidator) ValidateDelete(_ context.Context, obj *chori
 	return nil, nil
 }
 
-func validateChoNetwork(network *choristerv1alpha1.ChoNetwork) error {
-	var allErrs field.ErrorList
-
-	for _, e := range validation.ValidateIngressSource(network) {
-		allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "ingress", "from"), network.Spec.Ingress.From, e))
-	}
-
-	// Ingress auth required for internet-facing
-	if errs := validation.ValidateIngressAuth(network); len(errs) > 0 {
-		for _, e := range errs {
-			allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "ingress"), nil, e))
+// validate refuses a spec with problems. On an update, before is the object as it was, and
+// only problems that the edit adds count. The application can forbid later what a ChoNetwork
+// has. The controller closes that, and it must not get in the way of closing something else
+// or of deleting the ChoNetwork.
+func (v *ChoNetworkCustomValidator) validate(ctx context.Context, before, network *choristerv1alpha1.ChoNetwork) error {
+	known := map[string]bool{}
+	if before != nil {
+		problems, err := v.problems(ctx, before)
+		if err != nil {
+			return err
+		}
+		for _, problem := range problems {
+			known[problem.Error()] = true
 		}
 	}
-
-	// All routes auth=none prohibition
-	if errs := validation.ValidateIngressAuthNoneAllRoutes(network); len(errs) > 0 {
-		for _, e := range errs {
-			allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "ingress", "routes"), nil, e))
-		}
+	problems, err := v.problems(ctx, network)
+	if err != nil {
+		return err
 	}
-
-	// Egress wildcard prohibition
-	if errs := validation.ValidateEgressWildcard(network); len(errs) > 0 {
-		for _, e := range errs {
-			allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "egress", "allowlist"), nil, e))
-		}
-	}
-
-	if len(allErrs) == 0 {
+	problems = slices.DeleteFunc(problems, func(problem *field.Error) bool { return known[problem.Error()] })
+	if len(problems) == 0 {
 		return nil
 	}
+	return apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: "ChoNetwork"}, network.Name, problems)
+}
 
-	gvk := schema.GroupVersionKind{
-		Group:   "chorister.dev",
-		Version: "v1alpha1",
-		Kind:    "ChoNetwork",
+// problems returns what is wrong with a spec. Its application decides about ingress.
+func (v *ChoNetworkCustomValidator) problems(ctx context.Context, network *choristerv1alpha1.ChoNetwork) (field.ErrorList, error) {
+	var allErrs field.ErrorList
+	for _, e := range validation.ValidateEgressWildcard(network) {
+		allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "egress", "allowlist"), nil, e))
 	}
-	return apierrors.NewInvalid(
-		schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind},
-		network.Name,
-		allErrs,
-	)
+	if network.Spec.Ingress == nil {
+		return allErrs, nil
+	}
+	path := field.NewPath("spec", "ingress")
+	app, err := ownership.ApplicationOf(ctx, v.Reader, network)
+	if ownership.IsRefused(err) {
+		return append(allErrs, field.Invalid(path, nil, err.Error())), nil
+	} else if err != nil {
+		return nil, err
+	}
+	ingress, _ := validation.ValidateNetwork(network, app)
+	for _, e := range ingress {
+		allErrs = append(allErrs, field.Invalid(path, nil, e))
+	}
+	return allErrs, nil
 }

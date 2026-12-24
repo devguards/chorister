@@ -2833,3 +2833,42 @@ func TestCLI_AdminIsolate(t *testing.T) {
 		})
 	}
 }
+
+func TestApply_RefusesPathsWithoutLogin(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "infra.yaml")
+	if err := os.WriteFile(file, []byte(`apiVersion: chorister.dev/v1alpha1
+kind: ChoCompute
+metadata: {name: api}
+spec: {image: "nginx:1"}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoNetwork
+metadata: {name: api}
+spec:
+  ingress:
+    from: internet
+    port: 8080
+    auth: {jwt: {issuer: "https://idp.example", jwksUri: "https://idp.example/keys"}}
+    routes: [{path: /healthz, auth: none}, {path: /api}]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, allowed := range []bool{false, true} {
+		app := testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments"}}, "Active", "essential")
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{
+			Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: allowed},
+		}
+		fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(app).Build()
+		out, err := executeCmdWithClient(fc, "apply", "-d", "payments", "-s", "alice", "-f", file)
+		computes := &choristerv1alpha1.ChoComputeList{}
+		if listErr := fc.List(context.Background(), computes); listErr != nil {
+			t.Fatal(listErr)
+		}
+		switch {
+		case allowed && (err != nil || len(computes.Items) != 1):
+			t.Errorf("allowed: got %v, %s", err, out)
+		case !allowed && (err == nil || !strings.Contains(err.Error(), `path "/healthz"`) || len(computes.Items) != 0):
+			t.Errorf("not allowed: want /healthz refused and nothing written, got %v and %d objects", err, len(computes.Items))
+		}
+	}
+}

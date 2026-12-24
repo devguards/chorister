@@ -31,11 +31,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
-	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -95,7 +95,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	app, err := r.lookupApplication(ctx, network)
+	app, err := ownership.ApplicationOf(ctx, r.Client, network)
 	refused := ownership.IsRefused(err)
 	if err != nil && !refused {
 		return ctrl.Result{}, err
@@ -120,6 +120,8 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 	}
+	declared := len(wanted)
+	wanted = holdBack(network, app, wanted)
 	if err := r.reconcileRules(ctx, network, wanted); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -134,6 +136,10 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	jwt := jwtCondition(network, wanted)
 	if jwt != nil {
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "JWTNotEnforced", jwt.Message
+	}
+	if len(wanted) < declared {
+		ready.Status, ready.Reason = metav1.ConditionFalse, "WaitingForAuditLog"
+		ready.Message = fmt.Sprintf("Rules that aren't there yet wait until the audit log has the latest change of application %s", app.Name)
 	}
 	if len(validationErrors) > 0 {
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "ValidationFailed", strings.Join(validationErrors, "; ")
@@ -177,6 +183,24 @@ func jwtCondition(network *choristerv1alpha1.ChoNetwork, opened []*unstructured.
 		Message:            message,
 		ObservedGeneration: network.Generation,
 	}
+}
+
+// holdBack leaves out the rules that chorister hasn't written yet while the audit log
+// doesn't have the latest change of the application: that change may be what allows them.
+// The others stay in, because the change can also make them narrower.
+func holdBack(network *choristerv1alpha1.ChoNetwork, app *choristerv1alpha1.ChoApplication, wanted []*unstructured.Unstructured) []*unstructured.Unstructured {
+	if app == nil || onRecord(app) {
+		return wanted
+	}
+	return slices.DeleteFunc(wanted, func(o *unstructured.Unstructured) bool {
+		return network.Status.Rules == nil || network.Status.Rules.Written[ruleKey(o)] == ""
+	})
+}
+
+// onRecord tells whether the audit log has all that is known about an application.
+func onRecord(app *choristerv1alpha1.ChoApplication) bool {
+	audited := app.Status.Audited
+	return audited != nil && audited.Generation == app.Generation && len(audited.Pending) == 0
 }
 
 const managedByNetwork = "chonetwork-controller"
@@ -242,46 +266,6 @@ func (r *ChoNetworkReconciler) closePaths(ctx context.Context, name types.Namesp
 	return leftover, goerrors.Join(errs...)
 }
 
-// lookupApplication finds the application whose policy limits a ChoNetwork. That is
-// the one the namespace belongs to. The spec names an application too, but anybody
-// can write a name there, for instance one with a wider allowlist or none at all.
-// Without an application it returns nil: chorister didn't make the namespace.
-func (r *ChoNetworkReconciler) lookupApplication(ctx context.Context, network *choristerv1alpha1.ChoNetwork) (*choristerv1alpha1.ChoApplication, error) {
-	ns := &corev1.Namespace{}
-	if err := r.Get(ctx, types.NamespacedName{Name: network.Namespace}, ns); err != nil {
-		return nil, err
-	}
-	owner, owned := ns.Annotations[ownership.Annotation]
-	if !owned && ns.Labels[labelApplication] != "" {
-		return nil, &ownership.RefusedError{Namespace: ns.Name, Reason: "it has the labels of an application, but no owner: chorister didn't make it"}
-	}
-	places := []string{network.Namespace, "default"}
-	if owned {
-		if ns.Labels[labelApplication] != network.Spec.Application || ns.Labels[labelDomain] != network.Spec.Domain {
-			return nil, &ownership.RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("it is for domain %q of application %q, not %q of %q",
-				ns.Labels[labelDomain], ns.Labels[labelApplication], network.Spec.Domain, network.Spec.Application)}
-		}
-		places = []string{ownership.HomeOf(owner)}
-	}
-	if network.Spec.Application == "" {
-		return nil, nil
-	}
-	for _, namespace := range places {
-		app := &choristerv1alpha1.ChoApplication{}
-		err := r.Get(ctx, types.NamespacedName{Name: network.Spec.Application, Namespace: namespace}, app)
-		if err == nil {
-			return app, nil
-		}
-		if !errors.IsNotFound(err) {
-			return nil, err
-		}
-	}
-	if owned {
-		return nil, &ownership.RefusedError{Namespace: ns.Name, Reason: fmt.Sprintf("there is no application %q in namespace %s, so nobody can tell what it allows", network.Spec.Application, places[0])}
-	}
-	return nil, nil
-}
-
 func getUnstructuredSpec(obj *unstructured.Unstructured) map[string]any {
 	if spec, ok := obj.Object["spec"].(map[string]any); ok {
 		return spec
@@ -311,8 +295,15 @@ func (r *ChoNetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	c, err := ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoNetwork{}).
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.networksOfApplication),
-			// Isolating a domain is an annotation.
-			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
+			// Isolating a domain is an annotation. What waits for the audit log goes on when
+			// the application is on record.
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, predicate.Funcs{
+				UpdateFunc: func(e event.UpdateEvent) bool {
+					before, ok := e.ObjectOld.(*choristerv1alpha1.ChoApplication)
+					after, ok2 := e.ObjectNew.(*choristerv1alpha1.ChoApplication)
+					return ok && ok2 && !onRecord(before) && onRecord(after)
+				},
+			}))).
 		Named("chonetwork").
 		Build(r)
 	if err != nil {

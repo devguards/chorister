@@ -46,8 +46,10 @@ func shop(t *testing.T, change func(shop *choristerv1alpha1.ChoApplication)) *In
 	t.Helper()
 	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "cho-system", Annotations: map[string]string{}},
 		Spec: choristerv1alpha1.ChoApplicationSpec{
-			Policy: choristerv1alpha1.ApplicationPolicy{Network: &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
-				Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.example.com", Port: 443}}}}},
+			Policy: choristerv1alpha1.ApplicationPolicy{Network: &choristerv1alpha1.AppNetworkPolicy{
+				Egress:  &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.example.com", Port: 443}}},
+				Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true},
+			}},
 			Domains: []choristerv1alpha1.DomainSpec{
 				{Name: "payments", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},
 				{Name: "auth", Sensitivity: "restricted", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}},
@@ -328,6 +330,17 @@ func TestIsolatedDomain(t *testing.T) {
 	isolate(open.App)
 	if n := Compare(open).Count(); n.NotDeclared == 0 || n.Closed != 0 {
 		t.Errorf("an isolated domain that is open has to show: %+v", n)
+	}
+}
+
+// A ChoNetwork can name a path that its application forbids. That doesn't declare it.
+func TestForbiddenPathWithoutLogin(t *testing.T) {
+	in := shop(t, nil) // The policies as if it were still allowed.
+	in.App.Spec.Policy.Network.Ingress.AllowAnonymousRoutes = false
+	m := Compare(in)
+	expect(t, "not declared", rows(m, NotDeclared), "the internet through the gateway -> shop-payments/api TCP 8080")
+	if !slices.ContainsFunc(m.NotAgreed, func(problem string) bool { return strings.Contains(problem, `path "/open"`) }) {
+		t.Errorf("want the refused path named, got %v", m.NotAgreed)
 	}
 }
 
