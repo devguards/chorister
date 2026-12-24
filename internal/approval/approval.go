@@ -77,30 +77,82 @@ func MembershipRoles(ctx context.Context, c client.Client, pr *choristerv1alpha1
 
 	var roles []string
 	for _, m := range memberships {
-		if m.Spec.Application != pr.Spec.Application || m.Spec.Identity != identity {
-			continue
-		}
-		if m.Spec.Domain != pr.Spec.Domain && m.Spec.Role != "org-admin" {
-			continue
-		}
-		if !m.DeletionTimestamp.IsZero() || approves && !m.Status.Audited.Covers(m.Generation) {
-			continue
-		}
-		if ready := meta.FindStatusCondition(m.Status.Conditions, "Ready"); ready != nil && ready.Status == metav1.ConditionFalse {
-			waits := ready.Reason == choristerv1alpha1.ReasonAuditWriteFailed || ready.Reason == choristerv1alpha1.ReasonWaitingForAuditLog
-			if approves || !waits {
-				continue
-			}
-		}
-		if m.Status.Phase == "Expired" || m.Status.Phase == "Deprovisioned" {
-			continue
-		}
-		if m.Spec.ExpiresAt != nil && m.Spec.ExpiresAt.Time.Before(now) {
+		if !isFor(&m, pr, identity) || ended(&m, now) != "" || approves && waitsForLog(&m) {
 			continue
 		}
 		roles = append(roles, m.Spec.Role)
 	}
 	return roles, nil
+}
+
+// isFor tells whether m is about identity and the application and domain of pr.
+func isFor(m *choristerv1alpha1.ChoDomainMembership, pr *choristerv1alpha1.ChoPromotionRequest, identity string) bool {
+	return m.Spec.Application == pr.Spec.Application && m.Spec.Identity == identity &&
+		(m.Spec.Domain == pr.Spec.Domain || m.Spec.Role == "org-admin")
+}
+
+// ended says why m gives nobody its role at now, or returns "".
+func ended(m *choristerv1alpha1.ChoDomainMembership, now time.Time) string {
+	ready := meta.FindStatusCondition(m.Status.Conditions, "Ready")
+	switch {
+	case !m.DeletionTimestamp.IsZero():
+		return "was deleted"
+	case m.Spec.ExpiresAt != nil && m.Spec.ExpiresAt.Time.Before(now):
+		return "ended at " + m.Spec.ExpiresAt.UTC().Format(time.RFC3339)
+	case ready != nil && ready.Status == metav1.ConditionFalse &&
+		ready.Reason != choristerv1alpha1.ReasonAuditWriteFailed && ready.Reason != choristerv1alpha1.ReasonWaitingForAuditLog:
+		return "gives no rights: " + ready.Message
+	case m.Status.Phase == "Expired" || m.Status.Phase == "Deprovisioned":
+		return "is " + strings.ToLower(m.Status.Phase)
+	}
+	return ""
+}
+
+// waitsForLog tells whether the audit log doesn't have the latest change of m yet, or that
+// of its application. That change may be what gives the role.
+func waitsForLog(m *choristerv1alpha1.ChoDomainMembership) bool {
+	return !m.Status.Audited.Covers(m.Generation) || meta.IsStatusConditionFalse(m.Status.Conditions, "Ready")
+}
+
+// Standing says whether somebody who approved still has the role they did it in.
+type Standing struct {
+	// Lost says why not, or is empty.
+	Lost string
+	// Waits is the membership that gives the role, but whose latest change the audit log
+	// doesn't have yet. Until then, the approval opens nothing.
+	Waits string
+	// Until is when the membership ends, or nil.
+	Until *metav1.Time
+}
+
+// StandingOf returns where a, an approval of pr, stands at now. Another role that the approver
+// may have doesn't matter: they agreed in this one, and can approve again in the other.
+func StandingOf(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, a choristerv1alpha1.PromotionApproval, now time.Time) (Standing, error) {
+	memberships, err := readableMemberships(ctx, c, pr.Namespace)
+	if err != nil {
+		return Standing{}, fmt.Errorf("list ChoDomainMemberships: %w", err)
+	}
+	var waits *Standing
+	var lost []string
+	for _, m := range memberships {
+		if !isFor(&m, pr, a.Approver) || m.Spec.Role != a.Role {
+			continue
+		}
+		if why := ended(&m, now); why != "" {
+			lost = append(lost, fmt.Sprintf("their membership %s %s", m.Name, why))
+		} else if waitsForLog(&m) {
+			waits = &Standing{Waits: m.Name, Until: m.Spec.ExpiresAt}
+		} else {
+			return Standing{Until: m.Spec.ExpiresAt}, nil
+		}
+	}
+	switch {
+	case waits != nil:
+		return *waits, nil
+	case len(lost) == 0:
+		return Standing{Lost: "no ChoDomainMembership gives them that role anymore"}, nil
+	}
+	return Standing{Lost: strings.Join(lost, ", and ")}, nil
 }
 
 // readableMemberships returns the memberships in namespace. A member may only read

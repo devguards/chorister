@@ -74,7 +74,13 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 			p.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "mallory"}
 		}, "says that mallory rejected it", nothing},
 		"an approval taken away": {func(_ *Manifest, _ *content, p *request) { p.Status.Approvals = nil }, "doesn't show that olga@example.com approved it, see event 17", nothing},
-		"another state":          {func(_ *Manifest, _ *content, p *request) { p.Status.Phase = "Failed" }, "doesn't show that it got to the state Completed, see event 20", nothing},
+		"an approval that ended with the role": {func(_ *Manifest, c *content, p *request) {
+			approval := p.Status.Approvals[0]
+			p.Status.Approvals = nil
+			c.log.Lines[0].Text = `{"seq":99,"action":"PromotionApprovalEnded","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-hccbq",` +
+				`"details":{"named":"olga@example.com","approvedAt":"` + approval.ApprovedAt.UTC().Format(time.RFC3339) + `"}}`
+		}, nothing, nothing},
+		"another state": {func(_ *Manifest, _ *content, p *request) { p.Status.Phase = "Failed" }, "doesn't show that it got to the state Completed, see event 20", nothing},
 		"a state that nobody recorded": {func(_ *Manifest, c *content, _ *request) {
 			dropEvents(c, "PromotionApproved", "PromotionExecuting", "PromotionCompleted")
 		}, "has the state Completed, but there is no event", nothing},

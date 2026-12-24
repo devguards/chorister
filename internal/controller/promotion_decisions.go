@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -24,6 +25,9 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
@@ -36,7 +40,15 @@ const (
 	// request past the webhooks.
 	conditionDecisionsAdmitted = "DecisionsAdmitted"
 	reasonNotAdmitted          = "NotAdmitted"
-	notAdmitted                = "chorister's webhook did not admit it for this request and its content, so somebody wrote it past the webhook"
+	// conditionApprovalsStand is there, and False, once an approval ended because the approver
+	// lost the role, until there are enough others.
+	conditionApprovalsStand = "ApprovalsStand"
+	reasonApproverLostRole  = "ApproverLostRole"
+	// factEnded marks an approval that ended, with the time it was given at. Its seal stays
+	// good, so without this somebody could put it back.
+	factEnded   = "ended="
+	notAdmitted = "chorister's webhook did not admit it for this request and its content, so somebody wrote it past the webhook"
+	putBack     = "it had ended before, so somebody put it back past the webhook"
 )
 
 // refuseUnsealed takes out of the status of pr what looks like a decision of a person but was
@@ -48,18 +60,21 @@ func refuseUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, known []string) [
 	over := isTerminalPromotion(pr) || isCopied(pr)
 	var events []audit.Event
 	var refused []string
-	refuse := func(action, what, who, role string, at metav1.Time) {
+	refuse := func(action, what, who, role string, at metav1.Time, reason string) {
 		when := at.UTC().Format(time.RFC3339)
 		events = append(events, newAuditEvent(pr, action, auditActorUnknown, auditResultFailure, contentDetails(pr, map[string]string{
-			"named": who, "role": role, "at": when, "reason": notAdmitted, actorUnknownDetail: actorNotSeenReason,
+			"named": who, "role": role, "at": when, "reason": reason, actorUnknownDetail: actorNotSeenReason,
 		}), who, role, when))
-		refused = append(refused, fmt.Sprintf("%s in the name of %s (%s) at %s", what, who, role, when))
+		refused = append(refused, fmt.Sprintf("%s in the name of %s (%s) at %s, because %s", what, who, role, when, reason))
 	}
 	pr.Status.Approvals = slices.DeleteFunc(pr.Status.Approvals, func(a choristerv1alpha1.PromotionApproval) bool {
-		if approval.Sealed(pr, a) || over && slices.Contains(known, "approval="+a.Approver) {
+		reason := notAdmitted
+		if slices.Contains(known, endedFact(a)) {
+			reason = putBack
+		} else if approval.Sealed(pr, a) || over && slices.Contains(known, "approval="+a.Approver) {
 			return false
 		}
-		refuse("PromotionApprovalRefused", "an approval", a.Approver, a.Role, a.ApprovedAt)
+		refuse("PromotionApprovalRefused", "an approval", a.Approver, a.Role, a.ApprovedAt, reason)
 		return true
 	})
 	rejected, forged := pr.Status.Phase == choristerv1alpha1.PromotionRejected, false
@@ -68,14 +83,14 @@ func refuseUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, known []string) [
 			r = &choristerv1alpha1.PromotionRejection{RejectedBy: "nobody", RejectedAt: metav1.Now()}
 		}
 		forged = true
-		refuse("PromotionRejectionRefused", "a rejection", r.RejectedBy, r.Role, r.RejectedAt)
+		refuse("PromotionRejectionRefused", "a rejection", r.RejectedBy, r.Role, r.RejectedAt, notAdmitted)
 		pr.Status.Rejection = nil
 		meta.RemoveStatusCondition(&pr.Status.Conditions, choristerv1alpha1.PromotionRejected)
 	}
 	if len(refused) == 0 {
 		return nil
 	}
-	message := "Not counted and taken out: " + strings.Join(refused, ", ") + ". The reason: " + notAdmitted
+	message := "Not counted and taken out: " + strings.Join(refused, "; ")
 	setCondition(&pr.Status.Conditions, metav1.Condition{
 		Type: conditionDecisionsAdmitted, Status: metav1.ConditionFalse, Reason: reasonNotAdmitted, Message: message, ObservedGeneration: pr.Generation,
 	})
@@ -90,4 +105,65 @@ func refuseUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, known []string) [
 			contentDetails(pr, map[string]string{"sandbox": pr.Spec.Sandbox, "reason": "RejectionRefused", "message": message})))
 	}
 	return events
+}
+
+func endedFact(a choristerv1alpha1.PromotionApproval) string {
+	return factEnded + a.Approver + " " + a.ApprovedAt.UTC().Format(time.RFC3339)
+}
+
+// endLostApprovals takes out the approvals of pr whose approver doesn't have the role
+// anymore, and returns events about them. They can approve again once they have it again.
+// What was carried out was approved then, so nothing ends after that.
+func endLostApprovals(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest) (facts []string, events []audit.Event, err error) {
+	if isTerminalPromotion(pr) || isCopied(pr) || !pr.DeletionTimestamp.IsZero() {
+		return nil, nil, nil
+	}
+	var left []choristerv1alpha1.PromotionApproval
+	var lost []string
+	for _, a := range pr.Status.Approvals {
+		standing, err := approval.StandingOf(ctx, c, pr, a, time.Now())
+		if err != nil {
+			return nil, nil, err
+		}
+		if standing.Lost == "" {
+			left = append(left, a)
+			continue
+		}
+		at := a.ApprovedAt.UTC().Format(time.RFC3339)
+		facts = append(facts, endedFact(a))
+		events = append(events, newAuditEvent(pr, "PromotionApprovalEnded", auditActorController, auditResultSuccess, contentDetails(pr, map[string]string{
+			"named": a.Approver, "role": a.Role, "approvedAt": at, "reason": standing.Lost,
+		}), a.Approver, at))
+		lost = append(lost, fmt.Sprintf("the approval that %s gave as %s at %s, because %s", a.Approver, a.Role, at, standing.Lost))
+	}
+	if len(lost) == 0 {
+		return nil, nil, nil
+	}
+	pr.Status.Approvals = left
+	message := "Doesn't count anymore: " + strings.Join(lost, "; ")
+	if before := meta.FindStatusCondition(pr.Status.Conditions, conditionApprovalsStand); before != nil {
+		message = before.Message + "; " + strings.Join(lost, "; ")
+	}
+	setCondition(&pr.Status.Conditions, metav1.Condition{
+		Type: conditionApprovalsStand, Status: metav1.ConditionFalse, Reason: reasonApproverLostRole, Message: message, ObservedGeneration: pr.Generation,
+	})
+	return facts, events, nil
+}
+
+// requestsOfMember returns the requests that a membership may have an approval for.
+func (r *ChoPromotionRequestReconciler) requestsOfMember(ctx context.Context, obj client.Object) []reconcile.Request {
+	m := obj.(*choristerv1alpha1.ChoDomainMembership)
+	list := &choristerv1alpha1.ChoPromotionRequestList{}
+	if err := r.List(ctx, list, client.InNamespace(m.Namespace)); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list promotion requests for ChoDomainMembership", "name", m.Name)
+		return nil
+	}
+	var requests []reconcile.Request
+	for _, pr := range list.Items {
+		if pr.Spec.Application == m.Spec.Application && slices.ContainsFunc(pr.Status.Approvals, func(a choristerv1alpha1.PromotionApproval) bool { return a.Approver == m.Spec.Identity }) &&
+			!isTerminalPromotion(&pr) && !isCopied(&pr) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&pr)})
+		}
+	}
+	return requests
 }

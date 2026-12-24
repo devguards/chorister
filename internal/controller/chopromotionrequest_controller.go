@@ -34,6 +34,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -115,7 +116,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	// Terminal states — nothing to do
 	if isTerminalPromotion(pr) {
-		if meta.RemoveStatusCondition(&pr.Status.Conditions, conditionApplicationRecorded) { // rejected while it waited
+		if meta.RemoveStatusCondition(&pr.Status.Conditions, conditionChangesRecorded) { // rejected while it waited
 			return ctrl.Result{}, r.Status().Update(ctx, pr)
 		}
 		return ctrl.Result{}, nil
@@ -169,7 +170,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		if proceed, res, err := r.checkPolicy(ctx, pr, app, content); err != nil || !proceed {
 			return res, err
 		}
-		approvals := countValidApprovals(pr, app.Spec.Policy.Promotion.AllowedRoles)
+		approvals := len(validApprovals(pr, app.Spec.Policy.Promotion.AllowedRoles))
 		if err := r.moveTo(ctx, pr, choristerv1alpha1.PromotionApproved, "ApprovalsComplete",
 			fmt.Sprintf("%d of %d required approvals received, by %s", approvals, app.Spec.Policy.Promotion.RequiredApprovers, rulesOf(app))); err != nil {
 			return ctrl.Result{}, err
@@ -271,9 +272,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 }
 
 const (
-	// conditionApplicationRecorded is there, and False, while a promotion waits for the audit log.
-	conditionApplicationRecorded = "ApplicationRecorded"
-	recordCheckInterval          = 5 * time.Second
+	// conditionChangesRecorded is there, and False, while a promotion waits for the audit log.
+	conditionChangesRecorded = "ChangesRecorded"
+	recordCheckInterval      = 5 * time.Second
 )
 
 // checkPolicy tells whether the rules of the application let a promotion through now.
@@ -282,16 +283,26 @@ const (
 // fewer approvals or no scan, or by ending an isolation.
 func (r *ChoPromotionRequestReconciler) checkPolicy(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, app *choristerv1alpha1.ChoApplication, content promotionContent) (bool, ctrl.Result, error) {
 	policy := app.Spec.Policy.Promotion
-	if approvals := countValidApprovals(pr, policy.AllowedRoles); approvals < policy.RequiredApprovers {
+	valid := validApprovals(pr, policy.AllowedRoles)
+	recorded, waits, until, err := r.recordedApprovals(ctx, pr, valid)
+	if err != nil {
+		return false, ctrl.Result{}, err
+	}
+	if approvals := len(valid); approvals < policy.RequiredApprovers {
 		if pr.Status.Phase != choristerv1alpha1.PromotionPending {
+			if stand := meta.FindStatusCondition(pr.Status.Conditions, conditionApprovalsStand); stand != nil {
+				return false, ctrl.Result{}, r.askAgain(ctx, pr, stand.Reason, fmt.Sprintf(
+					"%d of %d required approvals are left. %s", approvals, policy.RequiredApprovers, stand.Message))
+			}
 			return false, ctrl.Result{}, r.askAgain(ctx, pr, "PolicyChanged", fmt.Sprintf(
 				"After the approval, the policy of the application changed: %d of the %d approvals it asks for now were received", approvals, policy.RequiredApprovers))
 		}
-		if meta.RemoveStatusCondition(&pr.Status.Conditions, conditionApplicationRecorded) {
+		if meta.RemoveStatusCondition(&pr.Status.Conditions, conditionChangesRecorded) {
 			return false, ctrl.Result{}, r.Status().Update(ctx, pr)
 		}
-		return false, ctrl.Result{}, nil
+		return false, ctrl.Result{RequeueAfter: until}, nil
 	}
+	meta.RemoveStatusCondition(&pr.Status.Conditions, conditionApprovalsStand)
 	if app.IsIsolated(pr.Spec.Domain) {
 		return false, ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "DomainIsolated",
 			fmt.Sprintf("Domain %q is isolated; promotion blocked", pr.Spec.Domain))
@@ -301,12 +312,18 @@ func (r *ChoPromotionRequestReconciler) checkPolicy(ctx context.Context, pr *cho
 		return false, ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "NoDigest",
 			fmt.Sprintf("The policy of the application now asks for images with a digest, ask again. Approved without one: %s", strings.Join(images, ", ")))
 	}
+	waitsFor := ""
 	if !onRecord(app) {
+		waitsFor = "application " + app.Name
+	} else if recorded < policy.RequiredApprovers {
+		waitsFor = strings.Join(waits, ", ")
+	}
+	if waitsFor != "" {
 		setCondition(&pr.Status.Conditions, metav1.Condition{
-			Type:               conditionApplicationRecorded,
+			Type:               conditionChangesRecorded,
 			Status:             metav1.ConditionFalse,
 			Reason:             reasonWaitingForAuditLog,
-			Message:            fmt.Sprintf("The promotion waits until the audit log has the latest change of application %s", app.Name),
+			Message:            fmt.Sprintf("The promotion waits until the audit log has the latest change of %s", waitsFor),
 			ObservedGeneration: pr.Generation,
 		})
 		return false, ctrl.Result{RequeueAfter: recordCheckInterval}, r.Status().Update(ctx, pr)
@@ -409,7 +426,7 @@ func (r *ChoPromotionRequestReconciler) moveTo(ctx context.Context, pr *choriste
 		}
 	}
 	pr.Status.Phase = phase
-	meta.RemoveStatusCondition(&pr.Status.Conditions, conditionApplicationRecorded)
+	meta.RemoveStatusCondition(&pr.Status.Conditions, conditionChangesRecorded)
 	setCondition(&pr.Status.Conditions, metav1.Condition{
 		Type:               phase,
 		Status:             metav1.ConditionTrue,
@@ -461,11 +478,38 @@ func isRoleAllowed(role string, allowed []string) bool {
 	return slices.Contains(allowed, role)
 }
 
-// countValidApprovals counts approvals that the webhook admitted, from allowed
+// recordedApprovals counts those of approvals whose approver has the role according to the
+// audit log too, and says which memberships wait, as the log doesn't have the latest change. until is
+// how long the first of all these memberships still lasts, or 0.
+func (r *ChoPromotionRequestReconciler) recordedApprovals(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, approvals []choristerv1alpha1.PromotionApproval) (count int, waits []string, until time.Duration, err error) {
+	now := time.Now()
+	for _, a := range approvals {
+		standing, err := approval.StandingOf(ctx, r.Client, pr, a, now)
+		if err != nil {
+			return 0, nil, 0, err
+		}
+		if end := standing.Until; end != nil {
+			if left := max(end.Sub(now), 0) + time.Second; until == 0 || left < until {
+				until = left
+			}
+		}
+		switch {
+		case standing.Waits != "":
+			waits = append(waits, "membership "+standing.Waits)
+		case standing.Lost != "": // just now, see endLostApprovals
+			waits = append(waits, "the membership of "+a.Approver)
+		default:
+			count++
+		}
+	}
+	return count, waits, until, nil
+}
+
+// validApprovals returns the approvals that the webhook admitted, from allowed
 // roles. Each approver counts at most once, and the requester can never approve
 // their own request.
-func countValidApprovals(pr *choristerv1alpha1.ChoPromotionRequest, allowedRoles []string) int {
-	count := 0
+func validApprovals(pr *choristerv1alpha1.ChoPromotionRequest, allowedRoles []string) []choristerv1alpha1.PromotionApproval {
+	var valid []choristerv1alpha1.PromotionApproval
 	seen := map[string]bool{}
 	for _, a := range pr.Status.Approvals {
 		if seen[a.Approver] || a.Approver == pr.Spec.RequestedBy || !approval.Sealed(pr, a) {
@@ -473,10 +517,10 @@ func countValidApprovals(pr *choristerv1alpha1.ChoPromotionRequest, allowedRoles
 		}
 		seen[a.Approver] = true
 		if isRoleAllowed(a.Role, allowedRoles) {
-			count++
+			valid = append(valid, a)
 		}
 	}
-	return count
+	return valid
 }
 
 func (r *ChoPromotionRequestReconciler) getScanner() scanning.Scanner {
@@ -843,6 +887,7 @@ func (r *ChoPromotionRequestReconciler) resolveClusterNameForRole(ctx context.Co
 func (r *ChoPromotionRequestReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoPromotionRequest{}).
+		Watches(&choristerv1alpha1.ChoDomainMembership{}, handler.EnqueueRequestsFromMapFunc(r.requestsOfMember)).
 		Named("chopromotionrequest").
 		Complete(r)
 }

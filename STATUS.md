@@ -184,8 +184,8 @@ means:
   databases and storage nobody checks whether they run, and the message says so.
   What counts are the rules of the application when it copies: stricter ones and an isolation
   end it at once (`PolicyChanged`, `DomainIsolated`), also after it was approved. While the
-  audit log doesn't have the latest change of the application, the promotion waits (condition
-  `ApplicationRecorded`). The events name the generation of the application whose rules let it through.
+  audit log doesn't have the latest change of the application or of an approver's membership, the promotion waits (condition
+  `ChangesRecorded`). The events name the generation of the application whose rules let it through.
 - **What was approved is what runs**: when the controller first sees a request,
   it records what the sandbox holds in `status.content`: kind, name and image
   of every resource, and a hash over their names, labels and specs. Approvals
@@ -239,6 +239,11 @@ means:
   - A membership that is being removed or isn't valid no longer allows
     approving, and one whose latest change the audit log doesn't have doesn't yet.
     Rejecting doesn't wait for the log.
+  - **An approval ends with the role it was given in**, until the promotion copies: when the membership
+    ends, is deleted, stops being valid or gets another role. It is taken out, the condition
+    `ApprovalsStand=False` says whose and why, and the log has `PromotionApprovalEnded`. A pending request then waits for
+    another approval, also by the same person once they have the role again. One that was approved
+    already fails (`ApproverLostRole`), unless enough others are left.
 - **Production RBAC lockdown**: memberships bind the member's role only in
   sandbox namespaces they own; the production (domain) namespace gets a
   view-only binding for every role including org-admin. Legacy full-role
@@ -321,7 +326,7 @@ means:
   names the oldest event left and when it was filed, to compare with the retention.
   A write that is repeated within the next 256 events is stored once.
 - **What is recorded**: one event per real change, not per reconcile: promotions
-  (requested, each approval, rejected, approved, executing, completed, failed,
+  (requested, each approval, an approval that ended, rejected, approved, executing, completed, failed,
   deleted), memberships (granted, changed, expired, deprovisioned, invalid,
   refused, removed),
   sandboxes (created, changed, destroyed, auto-destroyed), applications,

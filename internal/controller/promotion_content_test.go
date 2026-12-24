@@ -650,7 +650,7 @@ var _ = Describe("What was approved is what runs", func() {
 		settle()
 		Expect(inProduction()).To(BeEmpty())
 		Expect(pr.Status.Phase).To(Equal("Pending"))
-		Expect(meta.FindStatusCondition(pr.Status.Conditions, "ApplicationRecorded")).To(HaveField("Message", ContainSubstring("waits until the audit log has")))
+		Expect(meta.FindStatusCondition(pr.Status.Conditions, "ChangesRecorded")).To(HaveField("Message", ContainSubstring("waits until the audit log has")))
 		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.RequeueAfter).To(BeNumerically(">", 0), "nothing else wakes it")
@@ -690,7 +690,7 @@ var _ = Describe("What was approved is what runs", func() {
 			putOnRecord(app)
 			settle()
 			Expect(pr.Status.Phase).To(Equal("Completed"))
-			Expect(meta.FindStatusCondition(pr.Status.Conditions, "ApplicationRecorded")).To(BeNil())
+			Expect(meta.FindStatusCondition(pr.Status.Conditions, "ChangesRecorded")).To(BeNil())
 			rules := fmt.Sprintf("by the rules in generation %d of application %s", app.Generation, app.Name)
 			Expect(message("Approved")).To(HaveSuffix(rules))
 			Expect(message("Executing")).To(HaveSuffix(rules))
@@ -704,14 +704,161 @@ var _ = Describe("What was approved is what runs", func() {
 		waits()
 		change(func() { app.Spec.Policy.Promotion.RequiredApprovers = 2 })
 		settle()
-		Expect(meta.FindStatusCondition(pr.Status.Conditions, "ApplicationRecorded")).To(BeNil())
+		Expect(meta.FindStatusCondition(pr.Status.Conditions, "ChangesRecorded")).To(BeNil())
 		change(func() { app.Spec.Policy.Promotion.RequiredApprovers = 1 })
 		waits()
 		pr.Status.Phase = "Rejected"
 		pr.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "carol@example.com", Role: "developer", RejectedAt: metav1.Now()}
 		Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
 		settle()
-		Expect(meta.FindStatusCondition(pr.Status.Conditions, "ApplicationRecorded")).To(BeNil())
+		Expect(meta.FindStatusCondition(pr.Status.Conditions, "ChangesRecorded")).To(BeNil())
+	})
+
+	stands := func() string {
+		if c := meta.FindStatusCondition(pr.Status.Conditions, "ApprovalsStand"); c != nil {
+			return c.Reason + ": " + c.Message
+		}
+		return ""
+	}
+	actions := func() string {
+		all := make([]string, 0, len(log.Events))
+		for _, e := range log.GetEvents() {
+			all = append(all, strings.TrimSpace(e.Action+" "+e.Actor))
+		}
+		return strings.Join(all, ", ")
+	}
+	olga := func(edit func(m *choristerv1alpha1.ChoDomainMembership)) {
+		GinkgoHelper()
+		m := memberWith("developer", "olga@example.com", pr)
+		edit(m)
+		Expect(k8sClient.Update(ctx, m)).To(Succeed())
+	}
+	past := metav1.NewTime(time.Now().Add(-time.Hour))
+	for name, test := range map[string]struct {
+		lose func()
+		why  string
+	}{
+		"it ended": {func() { olga(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = &past }) },
+			" ended at " + past.UTC().Format(time.RFC3339)},
+		"it is gone": {func() { Expect(k8sClient.Delete(ctx, memberWith("developer", "olga@example.com", pr))).To(Succeed()) },
+			"because no ChoDomainMembership gives them that role anymore"},
+		"another role": {func() { olga(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Role = "viewer" }) },
+			"because no ChoDomainMembership gives them that role anymore"},
+		"another domain": {func() { olga(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Domain = "web" }) },
+			"because no ChoDomainMembership gives them that role anymore"},
+		"not valid": {func() {
+			m := memberWith("developer", "olga@example.com", pr)
+			setCondition(&m.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "DomainNotFound", Message: "no such domain"})
+			Expect(k8sClient.Status().Update(ctx, m)).To(Succeed())
+		}, "gives no rights: no such domain"},
+	} {
+		It("ends an approval with the membership it came from: "+name, func() {
+			settle()
+			approve("olga@example.com")
+			given := pr.Status.Approvals[0]
+			settle()
+			Expect(pr.Status.Approvals).To(HaveLen(1))
+			Expect(stands()).To(BeEmpty())
+
+			By("ending it while the audit log is away")
+			test.lose()
+			log.broken = true
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+			Expect(err).To(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+			Expect(pr.Status.Approvals).To(BeEmpty())
+			Expect(stands()).To(And(HavePrefix("ApproverLostRole: Doesn't count anymore: the approval that olga@example.com gave as developer at "), HaveSuffix(test.why)))
+			log.broken = false
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Pending"))
+			Expect(actions()).To(Equal("PromotionRequested alice@example.com, PromotionApprovalGiven olga@example.com, PromotionApprovalEnded " + auditActorController))
+			Expect(log.GetEvents()[2].Details).To(And(HaveKeyWithValue("named", "olga@example.com"), HaveKeyWithValue("reason", HaveSuffix(strings.TrimPrefix(test.why, "because ")))))
+
+			By("refusing the old approval, which still has its seal")
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, memberWith("developer", "olga@example.com", pr)))).To(Succeed())
+			memberWith("developer", "olga@example.com", pr)
+			pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{given}
+			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			settle()
+			Expect(pr.Status.Approvals).To(BeEmpty())
+			Expect(message("DecisionsAdmitted")).To(HaveSuffix("because it had ended before, so somebody put it back past the webhook"))
+
+			By("counting a new one")
+			time.Sleep(time.Second) // the time of an approval has no parts of a second
+			approve("olga@example.com")
+			approve("bob@example.com")
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Completed"))
+			Expect(stands()).To(BeEmpty())
+			Expect(actions()).To(ContainSubstring("PromotionApprovalEnded " + auditActorController + ", PromotionApprovalRefused unknown, PromotionApprovalGiven olga@example.com"))
+
+			By("leaving it alone once that is done")
+			Expect(k8sClient.Delete(ctx, memberWith("developer", "olga@example.com", pr))).To(Succeed())
+			settle()
+			Expect(pr.Status.Approvals).To(HaveLen(2))
+		})
+	}
+
+	It("ends an approved promotion if too few approvals are left", func() {
+		for _, test := range []struct {
+			phase  string
+			enough bool
+		}{{"Approved", false}, {"Executing", false}, {"Approved", true}} {
+			change(func() { app.Spec.Policy.Promotion.RequiredApprovers = 2 })
+			putOnRecord(app)
+			pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{GenerateName: app.Name + "-", Namespace: ns}, Spec: pr.Spec}
+			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+			settle()
+			approve("bob@example.com")
+			approve("olga@example.com")
+			if test.enough { // enough others are left
+				change(func() { app.Spec.Policy.Promotion.RequiredApprovers = 1 })
+				putOnRecord(app)
+			}
+			pr.Status.Phase = test.phase // as if the controller was away right after this
+			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			olga(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = &past })
+			settle()
+			Expect(pr.Status.Approvals).To(HaveLen(1))
+			if test.enough {
+				Expect(pr.Status.Phase).To(Equal("Completed"))
+				Expect(stands()).To(BeEmpty())
+				continue
+			}
+			Expect(inProduction()).To(BeEmpty())
+			Expect(failure()).To(And(HavePrefix("1 of 2 required approvals are left. Doesn't count anymore: the approval that olga@example.com gave"),
+				ContainSubstring("ask again")))
+			Expect(meta.FindStatusCondition(pr.Status.Conditions, "Failed").Reason).To(Equal("ApproverLostRole"))
+			Expect(k8sClient.Delete(ctx, memberWith("developer", "olga@example.com", pr))).To(Succeed())
+		}
+	})
+
+	It("waits until the audit log has the membership of an approver, and looks again when it ends", func() {
+		settle()
+		approve("olga@example.com")
+		soon := metav1.NewTime(time.Now().Add(time.Hour))
+		olga(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = &soon })
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeNumerically("~", time.Hour, 5*time.Second))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+		approve("bob@example.com") // puts olga's on record in the tests
+		olga(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = nil })
+		waits()
+		Expect(pr.Status.Approvals).To(HaveLen(2))
+		m := memberWith("developer", "olga@example.com", pr) // on record now
+		Expect(message("ChangesRecorded")).To(HaveSuffix("has the latest change of membership " + m.Name))
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+	})
+
+	It("is woken by the memberships of its approvers", func() {
+		settle()
+		approve("olga@example.com")
+		m := memberWith("developer", "olga@example.com", pr)
+		Expect(r.requestsOfMember(ctx, m)).To(ConsistOf(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)}))
+		m.Spec.Identity = "bob@example.com"
+		Expect(r.requestsOfMember(ctx, m)).To(BeEmpty())
 	})
 
 	It("follows stricter rules and an isolation at once, also after it was approved", func() {

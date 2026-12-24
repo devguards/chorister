@@ -28,6 +28,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -144,10 +145,24 @@ func init() {
 	}
 }
 
+// memberWith makes sure that identity has role for pr, and that this is on record.
+func memberWith(role, identity string, pr *choristerv1alpha1.ChoPromotionRequest) *choristerv1alpha1.ChoDomainMembership {
+	ctx := context.Background()
+	id := sha256.Sum256([]byte(role + identity + pr.Spec.Application + pr.Spec.Domain))
+	m := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Namespace: pr.Namespace, Name: "member-" + hex.EncodeToString(id[:5])},
+		Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: pr.Spec.Application, Domain: pr.Spec.Domain, Identity: identity, Role: role}}
+	ExpectWithOffset(2, client.IgnoreAlreadyExists(k8sClient.Create(ctx, m))).To(Succeed())
+	ExpectWithOffset(2, k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+	m.Status.Phase, m.Status.Audited = membershipActive, &choristerv1alpha1.AuditedState{Revision: 1, Generation: m.Generation}
+	ExpectWithOffset(2, k8sClient.Status().Update(ctx, m)).To(Succeed())
+	return m
+}
+
 // decided puts the seals of the webhook on the decisions in pr, which these tests write
-// without one.
+// without one, and gives the approvers the roles they name.
 func decided(pr *choristerv1alpha1.ChoPromotionRequest) *choristerv1alpha1.ChoPromotionRequest {
-	for i := range pr.Status.Approvals {
+	for i, a := range pr.Status.Approvals {
+		memberWith(a.Role, a.Approver, pr)
 		ExpectWithOffset(1, approval.Seal(context.Background(), k8sClient, pr, &pr.Status.Approvals[i])).To(Succeed())
 	}
 	if pr.Status.Rejection != nil {

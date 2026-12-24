@@ -23,8 +23,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **While the webhooks are off, the log can still be misled.** chorister puts them back at once and says that they were
       off, but what somebody wrote in the meantime stays: the notes about who edited an object, and what `status.audited`
       says is on record.
-- [ ] **An approval outlives the role of the approver** (found by reading). Whoever loses the role before the promotion is
-      carried out still counts. Their approval must stop counting, and the request must say whose and why.
 
 ## 3. Keeping it closed
 

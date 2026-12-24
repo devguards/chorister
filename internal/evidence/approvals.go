@@ -63,6 +63,7 @@ func decisionKey(p *choristerv1alpha1.ChoPromotionRequest, action, who string) s
 const (
 	requested = "PromotionRequested"
 	approved  = "PromotionApprovalGiven"
+	ended     = "PromotionApprovalEnded" // the approver lost the role
 	rejected  = "PromotionRejected"
 	deleted   = "PromotionDeleted"
 )
@@ -292,9 +293,11 @@ func (c *comparison) compareLog() {
 	var last *audit.Record
 	for i := range c.events {
 		e := &c.events[i]
-		if e.Action == approved && !slices.ContainsFunc(c.p.Status.Approvals, func(a choristerv1alpha1.PromotionApproval) bool {
-			return asLogged(a.Approver) == asLogged(e.Actor)
-		}) {
+		isAbout := func(a choristerv1alpha1.PromotionApproval) bool { return asLogged(a.Approver) == asLogged(e.Actor) }
+		endedLater := func(later audit.Record) bool {
+			return later.Action == ended && later.Details["named"] == asLogged(e.Actor) && later.Details["approvedAt"] == e.Details["approvedAt"]
+		}
+		if e.Action == approved && !slices.ContainsFunc(c.p.Status.Approvals, isAbout) && !slices.ContainsFunc(c.events[i:], endedLater) {
 			report(e, e.Actor+" approved it")
 		}
 		if phaseEvents[e.Action] != "" {

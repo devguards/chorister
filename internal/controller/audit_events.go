@@ -628,11 +628,10 @@ func auditSandboxEnd(ctx context.Context, c client.Client, logger audit.Logger, 
 
 // auditPromotionDecisions records what people did to a promotion request: who
 // asked, approved or rejected. It looks at every phase, because a rejection is
-// final before the controller sees it.
+// final before the controller sees it. Approvals whose approver lost the role end first and
+// are written to the log then, together with what waits for that already: taking something
+// away doesn't wait.
 func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.Logger, pr *choristerv1alpha1.ChoPromotionRequest) error {
-	if err := deliverAudit(ctx, c, logger, pr); err != nil {
-		return err
-	}
 	known := auditedFacts(pr.Status.Audited)
 	facts := slices.Clone(known)
 	var events []audit.Event
@@ -663,8 +662,16 @@ func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.
 		record(factRejected, newAuditEvent(pr, "PromotionRejected", rej.RejectedBy, auditResultSuccess,
 			map[string]string{"role": rej.Role, "rejectedAt": rej.RejectedAt.UTC().Format(time.RFC3339)}, rej.RejectedBy))
 	}
+	ended, endings, err := endLostApprovals(ctx, c, pr)
+	if err != nil {
+		return err
+	}
+	facts, events = append(facts, ended...), append(events, endings...)
+	for _, e := range endings { // so that another approval by the same person gets an event
+		facts = slices.DeleteFunc(facts, func(fact string) bool { return fact == "approval="+e.Details["named"] })
+	}
 	if len(events) == 0 {
-		return nil
+		return deliverAudit(ctx, c, logger, pr)
 	}
 	return recordChange(ctx, c, logger, pr, choristerv1alpha1.AuditedState{Generation: pr.Generation, Facts: facts}, events...)
 }
