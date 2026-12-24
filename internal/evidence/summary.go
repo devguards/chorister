@@ -74,6 +74,7 @@ func render(m *Manifest, files map[string][]byte) ([]byte, error) {
 	s.scanSection()
 	s.complianceSection()
 	s.logSection()
+	s.timesSection()
 	s.about()
 	return []byte(s.String()), nil
 }
@@ -504,7 +505,7 @@ func words(name string) string {
 }
 
 func (s *summary) about() {
-	s.line("## 8. About this bundle\n")
+	s.line("## 9. About this bundle\n")
 	rows := make([][]string, 0, len(sources)+1)
 	for _, source := range sources {
 		about := text(source.about)

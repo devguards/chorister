@@ -36,6 +36,7 @@ import (
 
 // Part 1 of the summary is what an auditor reads first, perhaps the only part. Each cause
 // is one line there, however many events and paths it has, and says where to look further.
+// What happened many times is one line too, and part 8 has every single time.
 
 // rank says how bad a finding is, the worst first.
 type rank int
@@ -62,6 +63,15 @@ type finding struct {
 	from, until time.Time
 	look        []string
 	events      []uint64
+	// noStart and noEnd say that nobody knows when it began or ended.
+	noStart, noEnd bool
+	// about names what it is about, in a few words.
+	about []string
+	// advice is the same for everything of its kind. A gap has its own, see there.
+	advice string
+	gap    *gap
+	// times are the single ones, if this stands for several with the same title.
+	times []finding
 }
 
 type findings struct {
@@ -107,11 +117,16 @@ func (f *findings) verdict() string {
 
 // markdown writes a finding: what, since when, and where to look.
 func (f *finding) markdown() string {
+	detail := f.detail
+	if advice := f.whatToDo(); advice != "" {
+		detail = strings.TrimPrefix(detail+". "+advice, ". ")
+	}
 	line := "**" + text(f.title) + "**"
-	if f.detail != "" {
-		line += ": " + text(f.detail)
+	if detail != "" {
+		line += ": " + text(detail)
 	}
 	switch {
+	case len(f.times) > 0: // The detail says when.
 	case !f.until.IsZero():
 		until := at(f.until)
 		switch {
@@ -120,10 +135,7 @@ func (f *finding) markdown() string {
 		case f.from.Equal(f.until):
 			until = "At " + until
 		default:
-			if day := at(f.from)[:10]; strings.HasPrefix(until, day) {
-				until = until[11:]
-			}
-			until = "From " + at(f.from) + " to " + until
+			until = "From " + at(f.from) + " to " + after(f.from, f.until)
 		}
 		line = until + ": " + line
 	case !f.from.IsZero():
@@ -137,6 +149,14 @@ func (f *finding) markdown() string {
 		line += " (see " + strings.Join(safe(look), ", ") + ")"
 	}
 	return line
+}
+
+// after writes a time that comes after another one: without the day, if that is the same.
+func after(first, then time.Time) string {
+	if day := at(first)[:10]; strings.HasPrefix(at(then), day) {
+		return at(then)[11:]
+	}
+	return at(then)
 }
 
 func eventNumbers(events []uint64) string {
@@ -204,36 +224,207 @@ func (s *summary) find() *findings {
 	return f
 }
 
+func (f *finding) whatToDo() string {
+	if f.gap != nil {
+		return f.gap.advice(!f.until.IsZero())
+	}
+	return f.advice
+}
+
 // fold makes one line of many findings of the same kind: a list that nobody reads to the
-// end hides the last ones. They have to be sorted.
+// end hides the last ones. They have to be sorted, and a kind stands where its first one does.
 func fold(all []finding) []finding {
 	const most = 3
-	var folded []finding
-	for len(all) > 0 {
-		n := slices.IndexFunc(all, func(f finding) bool { return f.rank != all[0].rank || f.title != all[0].title })
-		if n < 0 {
-			n = len(all)
+	kinds := map[string][]finding{}
+	var titles, folded = []string{}, []finding{}
+	for _, f := range all {
+		if kinds[f.title] == nil {
+			titles = append(titles, f.title)
 		}
-		same := all[:n]
-		all = all[n:]
-		if n <= most || same[0].rank == pathOpen && same[0].until.IsZero() {
+		kinds[f.title] = append(kinds[f.title], f)
+	}
+	for _, title := range titles {
+		same := kinds[title]
+		few := len(same) <= most
+		if same[0].gap != nil {
+			few = len(same) == 1 // What to look at takes many words.
+		}
+		if few || same[0].rank == pathOpen && same[0].until.IsZero() {
 			folded = append(folded, same...) // An open path is never left out.
 			continue
 		}
-		one := same[0]
-		one.detail = fmt.Sprintf("%d of these. The first: %s", n, one.detail)
-		for _, f := range same[1:] {
-			one.events = append(one.events, f.events...)
-			if f.until.After(one.until) {
-				one.until = f.until
-			}
-		}
-		if !one.until.IsZero() {
-			one.detail = fmt.Sprintf("%d times between these moments. The first: %s", n, same[0].detail)
-		}
-		folded = append(folded, one)
+		folded = append(folded, together(same))
 	}
 	return folded
+}
+
+// together says how often, when and for how long something happened. What it leaves out is in
+// part 8.
+func together(same []finding) finding {
+	one := finding{rank: same[0].rank, title: same[0].title, advice: same[0].advice, times: same, look: []string{"part 8"}}
+	var first, last time.Time
+	var noStart, noEnd int
+	over := !same[0].until.IsZero()
+	for i := range same {
+		f := &same[i]
+		began := f.from
+		if began.IsZero() {
+			began = f.until
+		}
+		if first.IsZero() || !began.IsZero() && began.Before(first) {
+			first = began
+		}
+		ended := f.until
+		if !over {
+			ended = f.from
+		}
+		if ended.After(last) {
+			last = ended
+		}
+		if f.noStart {
+			noStart++
+		}
+		if f.noEnd {
+			noEnd++
+		}
+		for _, name := range f.about {
+			if !slices.Contains(one.about, name) {
+				one.about = append(one.about, name)
+			}
+		}
+		if f.gap != nil {
+			one.gap = one.gap.and(f.gap)
+		}
+	}
+	one.from, one.until = first, last
+	if over {
+		one.detail = fmt.Sprintf("%d times, the first at %s, the last until %s", len(same), at(first), after(first, last))
+		if long := inAll(same); long > 0 && noStart+noEnd > 0 {
+			one.detail += ", at least " + duration(long) + " in all"
+		} else if long > 0 {
+			one.detail += ", " + duration(long) + " in all"
+		}
+	} else {
+		one.until = time.Time{}
+		one.detail = fmt.Sprintf("%d of these", len(same))
+		if first.Equal(last) && !first.IsZero() {
+			one.detail += ", since " + at(first)
+		} else if !first.IsZero() {
+			one.detail += fmt.Sprintf(", the first since %s, the last since %s", at(first), after(first, last))
+		}
+	}
+	switch noStart {
+	case 0:
+	case len(same):
+		one.detail += ". Nobody knows since when, for all of them"
+	default:
+		one.detail += fmt.Sprintf(". Nobody knows since when, for %d of them", noStart)
+	}
+	if noEnd > 0 {
+		one.detail += fmt.Sprintf(". No event says when it ended, for %d of them", noEnd)
+	}
+	if len(one.about) > 0 {
+		one.detail += ". It " + map[bool]string{true: "was", false: "is"}[over] + " about " + some(one.about, 5)
+	} else if one.gap == nil {
+		one.detail += ". The first: " + same[0].detail
+	}
+	return one
+}
+
+// inAll is how long it lasted in all, as far as that is known. Two at the same time count once.
+func inAll(times []finding) (long time.Duration) {
+	times = slices.SortedFunc(slices.Values(times), func(a, b finding) int { return a.from.Compare(b.from) })
+	var until time.Time
+	for _, f := range times {
+		if f.noStart || f.noEnd {
+			continue
+		}
+		from := f.from
+		if from.Before(until) {
+			from = until
+		}
+		if f.until.After(from) {
+			long += f.until.Sub(from)
+			until = f.until
+		}
+	}
+	return long
+}
+
+// duration says how long in the two largest units.
+func duration(d time.Duration) string {
+	var parts []string
+	for _, unit := range []struct {
+		name string
+		long time.Duration
+	}{{"day", 24 * time.Hour}, {"hour", time.Hour}, {"minute", time.Minute}, {"second", time.Second}} {
+		if n := int(d / unit.long); n > 0 && len(parts) < 2 {
+			parts = append(parts, number(n, unit.name, unit.name+"s"))
+		} else if len(parts) > 0 {
+			break
+		}
+		d %= unit.long
+	}
+	if len(parts) == 0 {
+		return "less than a second"
+	}
+	return strings.Join(parts, " ")
+}
+
+// timesSection has every single time of what part 1 says in one line.
+func (s *summary) timesSection() {
+	s.line("## 8. Every single time\n")
+	many := slices.DeleteFunc(slices.Concat(s.f.holds, s.f.ended), func(f finding) bool { return len(f.times) == 0 })
+	if len(many) == 0 {
+		s.line("Part 1 already has them all.\n")
+		return
+	}
+	s.line("Part 1 has one line for what happened several times. Here is each time. The events are in part 7 and in `%s`.\n", auditLogFile)
+	var gaps *gap
+	for _, f := range many {
+		if f.gap != nil && !f.gap.webhooks {
+			gaps = gaps.and(f.gap)
+		}
+	}
+	if gaps != nil {
+		s.line("What each of the rules protects that are named here:\n")
+		s.list(gaps.protects())
+	}
+	for i := range many {
+		f := &many[i]
+		state := "over"
+		if f.until.IsZero() {
+			state = "wrong now"
+		}
+		s.line("### %s: %s\n", text(f.title), state)
+		rows := [][]string{}
+		for i := range f.times {
+			one := &f.times[i]
+			from, until := at(one.from), at(one.until)
+			if one.noStart {
+				from = "nobody knows"
+			}
+			if one.noEnd {
+				until = "no event says, over at " + until
+			} else if one.until.IsZero() {
+				until = "still so"
+			}
+			look := slices.Clone(one.look)
+			if len(one.events) > 0 {
+				look = append(look, eachEvent(one.events))
+			}
+			rows = append(rows, []string{from, until, text(one.detail), texts(look)})
+		}
+		s.table([]string{"From", "To", "What", "See"}, rows)
+	}
+}
+
+func eachEvent(events []uint64) string {
+	events = slices.Compact(slices.Sorted(slices.Values(events)))
+	if len(events) == 1 {
+		return fmt.Sprintf("event %d", events[0])
+	}
+	return "events " + some(events, len(events))
 }
 
 func (s *summary) findingsSection() {
@@ -254,7 +445,7 @@ func (s *summary) findingsSection() {
 		s.line("Nothing was found wrong.\n")
 	}
 	part("Wrong now, the worst first:", f.holds)
-	part("Wrong for a while in the period, and over:", f.ended)
+	part("Wrong for a while in the period, and over, the worst first:", f.ended)
 	part("Not checked, so it may be right or wrong:", f.unknown)
 	if len(f.stricter) > 0 {
 		s.line("Declared, but closed. This gives nobody more access than declared, but something may not work:\n")
@@ -285,6 +476,7 @@ func (e *episode) finding(rank rank, title, detail string) finding {
 	if e.first != nil {
 		f.from = e.first.Timestamp
 	}
+	f.noStart = e.first == nil
 	switch {
 	case e.end != nil:
 		f.until = e.end.Timestamp
@@ -292,7 +484,7 @@ func (e *episode) finding(rank rank, title, detail string) finding {
 			f.detail += ". It ended when the application was deleted"
 		}
 	case !e.over.IsZero():
-		f.until = e.over
+		f.until, f.noEnd = e.over, true
 		f.detail += ". It was over when this was collected, and no event says when it ended"
 	case e.first == nil:
 		f.detail += ". No event in the bundle says since when"
@@ -620,15 +812,20 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				}
 				opened := opens(name, e.detail("found"))
 				found := e.finding(pathOpen, "A network policy that is not from chorister", strings.TrimSuffix(name+" "+opened, " "))
+				found.about = []string{name}
 				if e.ended() {
 					f.add(found)
 				} else {
 					strays = append(strays, stray{found, name, opened})
 				}
 			case "binding":
-				f.add(e.finding(otherRights, "Rights that no membership gives", name+where+rights(e.detail("found"))))
+				found := e.finding(otherRights, "Rights that no membership gives", name+where+rights(e.detail("found")))
+				found.about = []string{name}
+				f.add(found)
 			case "component":
-				f.add(e.finding(notPromoted, "Something in production that no promotion put there like this", name+where))
+				found := e.finding(notPromoted, "Something in production that no promotion put there like this", name+where)
+				found.about = []string{name}
+				f.add(found)
 			case ofClaim, ofCluster:
 				if component := e.detail("component"); component != "" {
 					where = ", with the data of " + component
@@ -641,9 +838,13 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				if kind.detail == ofCluster {
 					what = "The SGCluster of a database"
 				}
-				f.add(e.finding(notPromoted, what+" in production was deleted, or is another one", text))
+				found := e.finding(notPromoted, what+" in production was deleted, or is another one", text)
+				found.about, found.advice = []string{name}, whoDidIt
+				f.add(found)
 			case ofMissing:
-				f.add(e.finding(notPromoted, "Something is missing in production that no promotion took away", name+where+lost(e.detail)))
+				found := e.finding(notPromoted, "Something is missing in production that no promotion took away", name+where+lost(e.detail))
+				found.about, found.advice = []string{name}, whoDidIt
+				f.add(found)
 			}
 		}
 	}
@@ -651,6 +852,8 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 	s.findRefused(f, events)
 	return strays
 }
+
+const whoDidIt = "chorister can't tell who did it, only the log of the Kubernetes API server can"
 
 // lost says which promotion brought what is missing, and when it can have gone.
 func lost(detail func(string) string) string {
@@ -673,7 +876,7 @@ func lost(detail func(string) string) string {
 	case before != "":
 		text += ". It went before " + before
 	}
-	return text + ". chorister can't tell who did it, only the log of the Kubernetes API server can"
+	return text
 }
 
 // findRefused adds what chorister didn't recognise as its own. It counted none of that. The
@@ -698,6 +901,7 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			found.rank = notPromoted
 			found.title = "The namespace of a domain was deleted, and not by chorister"
 			found.detail = e.Details["namespace"] + ", with everything in it" + lost(func(name string) string { return e.Details[name] })
+			found.about, found.advice = []string{e.Details["namespace"]}, whoDidIt
 		case "CiliumSettingsRefused":
 			found.rank = pathOpen // Without policies in force everything is open.
 			found.title = "A note about the settings of Cilium that chorister did not go by"
@@ -709,7 +913,7 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			told["AdmissionRulesRecorded"], told[webhooksRecorded] = true, true
 			found.rank = rulesOff
 			found.title = "What chorister had on record about its rules and webhooks can't be relied on"
-			found.detail = s.neverKnown(e, false)
+			found.detail, found.noStart, found.gap = neverKnown(e), true, s.gap(false, nil)
 		case "AdmissionRulesRecorded", webhooksRecorded:
 			// A new record always comes with these.
 			if again := told[e.Action]; again || isSetup(s.c.log.Records(), e) {
@@ -721,7 +925,7 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			if e.Action == webhooksRecorded {
 				found.title = "chorister had its webhooks on record only from then on"
 			}
-			found.detail = s.neverKnown(e, e.Action == webhooksRecorded)
+			found.detail, found.noStart, found.gap = neverKnown(e), true, s.gap(e.Action == webhooksRecorded, nil)
 		default:
 			continue
 		}
@@ -764,13 +968,12 @@ func (s *summary) findUnsure(f *findings) {
 }
 
 // neverKnown says that nobody can tell what was before an event about what is on record.
-func (s *summary) neverKnown(e *audit.Record, webhooks bool) string {
+func neverKnown(e *audit.Record) string {
 	since := " before that"
 	if right, err := time.Parse(time.RFC3339, e.Details["notBefore"]); err == nil {
 		since = " since " + at(right) + ", when it last saw them in force"
 	}
-	return fmt.Sprintf("in %s. The reason: %s. So nobody can tell whether they were off%s", e.Resource, e.Details["reason"], since) +
-		s.noRecord(webhooks, nil, true)
+	return fmt.Sprintf("in %s. The reason: %s. So nobody can tell whether they were off%s", e.Resource, e.Details["reason"], since)
 }
 
 // protected names what each rule protects in the namespaces of an application, in the order
@@ -792,26 +995,58 @@ const webhooksRecorded = "WebhooksRecorded"
 
 const ownNamespaceRule = "chorister-own-namespace"
 
-// noRecord says what a gap means, and which objects somebody has to look at because of it.
-// rules are the names of those that were off, none for all of them and the webhooks.
-func (s *summary) noRecord(webhooks bool, rules []string, over bool) string {
-	text := ". An administrator could change things in that time without a record"
-	if !over {
-		text = ". Until they are all back, an administrator can change things without a record"
-	}
-	own := fmt.Sprintf("the application %s, its memberships, sandboxes, ChoNetworks and promotion requests, with their status", s.m.Application)
-	if webhooks {
-		return text + ". Look at " + own
-	}
-	known := func(rule string) bool {
-		return slices.ContainsFunc(protected, func(p struct{ rule, objects string }) bool { return p.rule == rule })
-	}
-	if slices.ContainsFunc(rules, func(rule string) bool { return !known(rule) }) {
+// gap is a time in which chorister's own protection was off, or may have been.
+type gap struct {
+	application string
+	webhooks    bool
+	// rules are the names of those that were off, none for all of them and the webhooks.
+	rules []string
+}
+
+func (s *summary) gap(webhooks bool, rules []string) *gap {
+	if slices.ContainsFunc(rules, func(rule string) bool {
+		return !slices.ContainsFunc(protected, func(p struct{ rule, objects string }) bool { return p.rule == rule })
+	}) {
 		rules = nil // One that nobody can place may have protected anything.
+	}
+	return &gap{application: s.m.Application, webhooks: webhooks, rules: rules}
+}
+
+// and is what both gaps together left open. g may be nil.
+func (g *gap) and(other *gap) *gap {
+	if g == nil {
+		return other
+	}
+	both := &gap{application: g.application, webhooks: g.webhooks}
+	if len(g.rules) > 0 && len(other.rules) > 0 {
+		both.rules = slices.Concat(g.rules, other.rules)
+	}
+	return both
+}
+
+// protects says of each rule that was off what it protects.
+func (g *gap) protects() (lines []string) {
+	for _, p := range protected {
+		if len(g.rules) == 0 || slices.Contains(g.rules, p.rule) {
+			lines = append(lines, p.rule+": "+cmp.Or(p.objects, "everything in chorister's own namespace"))
+		}
+	}
+	return lines
+}
+
+// advice says what a gap means, and which objects somebody has to look at because of it.
+func (g *gap) advice(over bool) string {
+	text := "An administrator could change things in that time without a record"
+	if !over {
+		text = "Until they are all back, an administrator can change things without a record"
+	}
+	own := fmt.Sprintf("the application %s, its memberships, sandboxes, ChoNetworks and promotion requests, with their status", g.application)
+	if g.webhooks {
+		return text + ". Look at " + own
 	}
 	var places, objects []string
 	for _, p := range protected {
-		if len(rules) > 0 && !slices.Contains(rules, p.rule) {
+		if len(g.rules) > 0 && !slices.Contains(g.rules, p.rule) {
 			continue
 		}
 		if p.rule == ownNamespaceRule {
@@ -821,9 +1056,9 @@ func (s *summary) noRecord(webhooks bool, rules []string, over bool) string {
 		}
 	}
 	if len(objects) > 0 {
-		places = slices.Insert(places, 0, fmt.Sprintf("these in the namespaces of %s: %s", s.m.Application, strings.Join(objects, "; ")))
+		places = slices.Insert(places, 0, fmt.Sprintf("these in the namespaces of %s: %s", g.application, strings.Join(objects, "; ")))
 	}
-	if len(rules) == 0 {
+	if len(g.rules) == 0 {
 		places = slices.Insert(places, 0, own)
 	}
 	return text + ". Look at " + strings.Join(places, ". Also at ") + ". By itself, chorister only reports network policies, RoleBindings and components that differ there now, not the rest, and not what was undone before it looked"
@@ -853,7 +1088,8 @@ func (s *summary) findRulesOff(f *findings, e *episode, webhooks bool) {
 	if e.ended() {
 		title = rules + " were not all in force"
 	}
-	found := e.finding(rulesOff, title, some(names, 3))
+	found := e.finding(rulesOff, title, some(names, len(names)))
+	found.about, found.gap = names, s.gap(webhooks, names)
 	// chorister can notice later, for instance because it wasn't running.
 	told := func(event *audit.Record, key string) time.Time {
 		if event == nil {
@@ -863,18 +1099,17 @@ func (s *summary) findRulesOff(f *findings, e *episode, webhooks bool) {
 		return t
 	}
 	if until := told(e.end, "until"); !until.IsZero() {
-		found.until = until
+		found.until, found.noEnd = until, false
 	}
 	if from := told(e.first, "from"); !from.IsZero() {
-		found.from = from
+		found.from, found.noStart = from, false
 	} else if right := told(e.first, "notBefore"); !right.IsZero() {
-		found.from = found.until
+		found.from, found.noStart = found.until, true
 		found.detail += ". Nobody knows since when: chorister was not running then. It had last put them on record as right at " + at(right)
 	}
 	if !found.until.IsZero() && found.from.After(found.until) {
 		found.from = found.until // Both are whole seconds.
 	}
-	found.detail += s.noRecord(webhooks, names, e.ended())
 	f.add(found)
 }
 
@@ -915,7 +1150,7 @@ func (s *summary) findChanges(f *findings, events []audit.Record) {
 		if what += ". chorister put this right at once"; !repaired {
 			what = strings.TrimSuffix(what, " at once") + ", but not all of it at once"
 		}
-		last.detail = what
+		last.detail, last.about = what, changed
 		f.add(*last)
 		last, changed, domains, repaired = nil, nil, nil, true
 	}
@@ -1158,7 +1393,7 @@ func (s *summary) findScans(f *findings) {
 			}
 		}
 		if !old.from.IsZero() {
-			old.rank, old.title, old.look = vulnerable, "Critical vulnerabilities", []string{"part 5"}
+			old.rank, old.title, old.look, old.about = vulnerable, "Critical vulnerabilities", []string{"part 5"}, []string{"domain " + now.Spec.Domain}
 			old.detail, old.until = "domain "+now.Spec.Domain+". The last scan found none", scannedAt(now)
 			f.add(old)
 		}
@@ -1180,7 +1415,7 @@ func (s *summary) findFailures(f *findings) {
 			continue
 		}
 		found := finding{rank: changeFailed, title: "A change to production failed", from: p.CreationTimestamp.Time,
-			detail: fmt.Sprintf("request %s for domain %s", p.Name, p.Spec.Domain), look: []string{"part 3"}}
+			detail: fmt.Sprintf("request %s for domain %s", p.Name, p.Spec.Domain), look: []string{"part 3"}, about: []string{"request " + p.Name}}
 		for j := range s.c.promotions {
 			if q := &s.c.promotions[j]; q.Spec.Domain == p.Spec.Domain && q.Status.Phase == choristerv1alpha1.PromotionCompleted &&
 				q.CreationTimestamp.After(p.CreationTimestamp.Time) && (found.until.IsZero() || q.CreationTimestamp.Time.Before(found.until)) {

@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -438,9 +439,8 @@ func TestFindingsFromEvents(t *testing.T) {
 			cluster("AdmissionRulesRestored", "")}, ended: []string{
 			"From 2026-01-01 02:00:00 to 03:00:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-own-namespace" + meanwhile + "everything in chorister's own namespace" + itself + " (see events 2 and 3)"}},
 		"a record that isn't chorister's": {events: []audit.Event{event("ApplicationCreated"), cluster("ClusterRecordRefused", "", "reason", "no seal", "notBefore", "2026-01-01T01:30:00Z"), cluster("WebhooksRecorded", ""), cluster("ClusterRecordMissing", "", "reason", "none")}, ended: []string{
-			"At 2026-01-01 02:00:00: **What chorister had on record about its rules and webhooks can't be relied on**: in ChoCluster/cluster. The reason: no seal. So nobody can tell whether they were off since 2026-01-01 01:30:00, when it last saw them in force" +
-				meanwhile + ofShop + everything + itself + " (see event 2)",
-			"At 2026-01-01 04:00:00: **What chorister had on record about its rules and webhooks can't be relied on**: in ChoCluster/cluster. The reason: none. So nobody can tell whether they were off before that" + meanwhile + ofShop + everything + itself + " (see event 4)"}},
+			"**What chorister had on record about its rules and webhooks can't be relied on**: 2 times, the first at 2026-01-01 02:00:00, the last until 04:00:00. " +
+				"Nobody knows since when, for all of them" + meanwhile + ofShop + everything + itself + " (see part 8)"}},
 		"an old record from before the rules were in it": {events: []audit.Event{cluster("ClusterCreated", ""), cluster("WebhooksRecorded", ""), event("ApplicationCreated"), cluster("WebhooksRecorded", "", "reason", "none")}, ended: []string{
 			"At 2026-01-01 04:00:00: **chorister had its webhooks on record only from then on**: in ChoCluster/cluster. The reason: none. So nobody can tell whether they were off before that" + meanwhile + ofShop + " (see event 4)"}},
 		"a record that began before there was anything": {events: []audit.Event{cluster("ClusterCreated", ""), cluster("ClusterRecordRefused", ""), cluster("AdmissionRulesRecorded", ""), event("ApplicationCreated")}},
@@ -453,7 +453,7 @@ func TestFindingsFromEvents(t *testing.T) {
 			"At 2026-01-01 03:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/a in domain web. chorister put this right, but not all of it at once (see event 3)"}},
 		"the same many times": {events: []audit.Event{changed(web, time.Hour, "a b was changed. x"), changed(web, 3*time.Hour, "a b was changed. x"),
 			changed(web, 5*time.Hour, "a b was changed. x"), changed(web, 7*time.Hour, "a b was changed. x")}, ended: []string{
-			"From 2026-01-01 01:00:00 to 07:00:00: **The network rules of chorister were changed**: 4 times between these moments. The first: a b in domain web. chorister put this right at once (see 4 events from 1 to 4)"}},
+			"**The network rules of chorister were changed**: 4 times, the first at 2026-01-01 01:00:00, the last until 07:00:00. It was about a b (see part 8)"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newSummary(&Manifest{Application: shop}, &content{access: &access.Matrix{Rows: c.rows}, log: events(began, c.events...)})
@@ -484,6 +484,89 @@ func TestFindingsFromEvents(t *testing.T) {
 				t.Errorf("got %q, want %q", got, c.setup)
 			}
 		})
+	}
+}
+
+// After a day with many gaps of a few kinds, part 1 has one line for each kind, and part 8 every single time.
+func TestManyGapsStayReadable(t *testing.T) {
+	began := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var all []audit.Event
+	add := func(minute int, action string, details map[string]string) {
+		all = append(all, audit.Event{Action: action, Resource: "ChoCluster/cluster", Timestamp: began.Add(time.Duration(minute) * time.Minute), Details: details})
+	}
+	all = append(all, audit.Event{Action: "ApplicationCreated", Timestamp: began})
+	objects := make([]string, 0, 5)
+	for i := range 5 { // They take turns, as in an attack.
+		add(60*i+1, "AdmissionRulesMissing", map[string]string{"problems": "ValidatingAdmissionPolicyBinding " + protected[i].rule + " is missing"})
+		add(60*i+11, "AdmissionRulesRestored", nil)
+		objects = append(objects, protected[i].objects)
+		webhooks := map[string]string{"problems": "ValidatingWebhookConfiguration checks is missing"}
+		if i < 2 {
+			webhooks["notBefore"] = began.Add(time.Duration(60*i+15) * time.Minute).Format(time.RFC3339)
+		}
+		add(60*i+20, "WebhooksMissing", webhooks)
+		add(60*i+21, "WebhooksRestored", nil)
+		add(60*i+30, "ClusterRecordRefused", map[string]string{"reason": fmt.Sprintf("seal %d", i)})
+	}
+	for i := range 4 {
+		add(400, "PromotedComponentMissing", map[string]string{"component": fmt.Sprintf("ChoCache shop-web/c%d", i), "promotion": "p1"})
+		all[len(all)-1].Resource, all[len(all)-1].Application = "ChoApplication/shop", shop
+	}
+	s := newSummary(&Manifest{Application: shop, CollectedAt: began.Add(10 * time.Hour)}, &content{log: events(began, all...)})
+	s.f.holds = slices.DeleteFunc(s.f.holds, func(f finding) bool { return f.rank == logBroken }) // These events have no hashes.
+	s.findingsSection()
+	first := s.String()
+	if n := strings.Count(first, "\n- "); n != 4 || strings.Count(first, "Look at ") != 3 {
+		t.Errorf("want a line for each of 4 kinds, and each once with what to look at, got %d:\n%s", n, first)
+	}
+	for _, want := range []string{
+		"were not all in force**: 5 times, the first at 2026-01-01 00:01:00, the last until 04:11:00, 50 minutes in all. It was about chorister-network-policies, chorister-rights,",
+		"were not all in force**: 5 times, the first at 2026-01-01 00:21:00, the last until 04:21:00, at least 3 minutes in all. Nobody knows since when, for 2 of them.",
+		"can't be relied on**: 5 times, the first at 2026-01-01 00:30:00, the last until 04:30:00. Nobody knows since when, for all of them.",
+		"no promotion took away**: 4 of these, since 2026-01-01 06:40:00. It is about ChoCache shop-web/c0, ChoCache shop-web/c1, ChoCache shop-web/c2 and ChoCache shop-web/c3. chorister can't tell who",
+		"chorister-components. An administrator could change things in that time without a record. Look at these in the namespaces of shop: " + strings.Join(objects, "; ") + ". By itself",
+	} {
+		if !strings.Contains(first, want) {
+			t.Errorf("part 1 lacks %q:\n%s", want, first)
+		}
+	}
+	s.Reset()
+	s.timesSection()
+	each := s.String()
+	for i := range 5 {
+		for _, want := range []string{
+			fmt.Sprintf("| 2026-01-01 0%d:01:00 | 2026-01-01 0%d:11:00 | %s | events %d and %d |", i, i, protected[i].rule, 5*i+2, 5*i+3),
+			"\n- " + protected[i].rule + ": " + protected[i].objects + "\n",
+			fmt.Sprintf("| nobody knows | 2026-01-01 0%d:30:00 | in ChoCluster/cluster. The reason: seal %d. ", i, i),
+			fmt.Sprintf("| event %d |", 5*i+6),
+		} {
+			if !strings.Contains(each, want) {
+				t.Errorf("part 8 lacks %q:\n%s", want, each)
+			}
+		}
+	}
+	for _, want := range []string{"| nobody knows | 2026-01-01 01:21:00 |", "as right at 2026-01-01 01:15:00", "| 2026-01-01 06:40:00 | still so | ChoCache shop-web/c3, which promotion p1 had put there | event 30 |"} {
+		if !strings.Contains(each, want) {
+			t.Errorf("part 8 lacks %q:\n%s", want, each)
+		}
+	}
+}
+
+// Time that two of them share counts once, and an unknown beginning not at all.
+func TestInAll(t *testing.T) {
+	from := func(a, b int) finding {
+		began := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		return finding{from: began.Add(time.Duration(a) * time.Minute), until: began.Add(time.Duration(b) * time.Minute)}
+	}
+	unknown := from(500, 600)
+	unknown.noStart = true
+	if got := duration(inAll([]finding{from(100, 190), from(0, 60), from(10, 20), from(50, 70), unknown})); got != "2 hours 40 minutes" {
+		t.Errorf("got %s", got)
+	}
+	for d, want := range map[time.Duration]string{25*time.Hour + time.Minute: "1 day 1 hour", 24*time.Hour + time.Minute: "1 day", 61 * time.Second: "1 minute 1 second"} {
+		if got := duration(d); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
 	}
 }
 

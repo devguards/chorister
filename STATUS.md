@@ -356,7 +356,8 @@ means:
   policies, promotions, memberships, scans, compliance checks and the raw audit
   log of a period, with checksums and a summary for people without knowledge of
   Kubernetes. It starts with what is wrong now, one line for each cause, then what
-  was and is over, then what couldn't be checked. Tried on a real cluster. It shows the state at
+  was and is over, then what couldn't be checked. What happened several times is one line
+  (how often, how long in all, first and last), and part 8 has every single time. Tried on a real cluster. It shows the state at
   one moment; only the audit log covers the period.
   `admin evidence verify` checks one offline, with a digest or an Ed25519 key that
   the auditor got in another way, and says what it doesn't prove. Without either it

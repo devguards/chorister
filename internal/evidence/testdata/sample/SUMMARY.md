@@ -23,7 +23,7 @@ Wrong now, the worst first:
 - **Rights that no membership gives**: RoleBinding store-payments/helper in domain payments gives eve@example.com the role edit. Since 2026-12-24 13:52:59 (see event 26)
 - **Check failed: Audit events stored in Loki, with a retention set**: auditRetention is not set in the application policy (see part 6, audit-log-stored)
 
-Wrong for a while in the period, and over:
+Wrong for a while in the period, and over, the worst first:
 
 - From 2026-12-24 13:52:52 to 13:53:04: **A network policy that is not from chorister**: NetworkPolicy store-auth/tryout lets in namespace outside, any port (see events 23 and 27)
 - From 2026-12-24 13:52:55 to 13:52:58: **The network rules of chorister were changed**: NetworkPolicy store-auth/default-deny and NetworkPolicy store-payments/default-deny in the domains auth and payments. chorister put this right at once (see events 24 and 25)
@@ -162,7 +162,11 @@ Admission rules let only chorister change the network, access and production.
 | 28 | 2026-12-24 13:53:09 | Admission rules restored | unknown | - | ChoCluster/cluster | - |
 | 29 | 2026-12-24 13:53:09 | Domain isolated | kubernetes-admin | web | ChoApplication/store | - |
 
-## 8. About this bundle
+## 8. Every single time
+
+Part 1 already has them all.
+
+## 9. About this bundle
 
 | File | What is in it |
 |---|---|
