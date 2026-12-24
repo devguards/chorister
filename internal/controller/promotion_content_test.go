@@ -176,6 +176,14 @@ var _ = Describe("What was approved is what runs", func() {
 		say(metav1.ConditionFalse, "no such image", web.Generation)
 		Expect(rolledOut()).To(Equal("ChoCompute/web: no such image"))
 
+		By("asking no registry any more, as the digest is settled")
+		before := resolveImage
+		DeferCleanup(func() { resolveImage = before })
+		resolveImage = func(context.Context, string, []registry.Credentials) (string, error) { return "", errors.New("down") }
+		settle()
+		Expect(rolledOut()).To(Equal("ChoCompute/web: no such image"))
+		Expect(inProduction()).To(Equal("good:1" + digestOf("good:1")))
+
 		r.RolloutLimit = time.Nanosecond
 		settle()
 		Expect(failure()).To(And(ContainSubstring("are in production"), ContainSubstring("no such image")))
