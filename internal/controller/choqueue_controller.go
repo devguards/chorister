@@ -152,6 +152,12 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		setCondition(&queue.Status.Conditions, invalidSize(queue, "storageSize", err))
 		return ctrl.Result{}, r.Status().Update(ctx, queue)
 	}
+	jsConfig, err := buildJetStreamConfig(queue.Spec.JetStream)
+	if err != nil {
+		queue.Status.Ready = false
+		setCondition(&queue.Status.Conditions, invalidSize(queue, "jetStream.maxBytes", err))
+		return ctrl.Result{}, r.Status().Update(ctx, queue)
+	}
 	where, err := chooseDisk(ctx, r.Client, queue, "", false, claimOfStatefulSet(queue.Name))
 	if err != nil {
 		return ctrl.Result{}, err
@@ -164,7 +170,7 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	// Reconcile the NATS StatefulSet
-	if err := r.reconcileStatefulSet(ctx, queue, size, where.class); err != nil {
+	if err := r.reconcileStatefulSet(ctx, queue, size, jsConfig, where.class); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -256,7 +262,7 @@ func (r *ChoQueueReconciler) handleQueueDeletion(ctx context.Context, queue *cho
 	return ctrl.Result{}, r.Update(ctx, queue)
 }
 
-func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *choristerv1alpha1.ChoQueue, size resource.Quantity, storageClass string) error {
+func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *choristerv1alpha1.ChoQueue, size resource.Quantity, jsConfig, storageClass string) error {
 	labels := queueLabels(queue)
 	resources := queueResources(queue)
 	replicas := int32(1)
@@ -267,24 +273,21 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *ch
 	// Build JetStream config file content if custom settings are provided.
 	var configVolumeSource *corev1.VolumeSource
 	var configVolumeMount *corev1.VolumeMount
-	if queue.Spec.JetStream != nil {
-		jsConfig := buildJetStreamConfig(queue.Spec.JetStream)
-		if jsConfig != "" {
-			natsArgs = append(natsArgs, "-c", "/etc/nats/jetstream.conf")
-			configVolumeSource = &corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{
-						Name: queue.Name + "-js-config",
-					},
+	if jsConfig != "" {
+		natsArgs = append(natsArgs, "-c", "/etc/nats/jetstream.conf")
+		configVolumeSource = &corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{
+					Name: queue.Name + "-js-config",
 				},
-			}
-			configVolumeMount = &corev1.VolumeMount{
-				Name: "js-config", MountPath: "/etc/nats",
-			}
-			// Ensure the ConfigMap exists.
-			if err := r.ensureJetStreamConfigMap(ctx, queue, jsConfig); err != nil {
-				return err
-			}
+			},
+		}
+		configVolumeMount = &corev1.VolumeMount{
+			Name: "js-config", MountPath: "/etc/nats",
+		}
+		// Ensure the ConfigMap exists.
+		if err := r.ensureJetStreamConfigMap(ctx, queue, jsConfig); err != nil {
+			return err
 		}
 	}
 
@@ -379,17 +382,22 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *ch
 	return nil
 }
 
-// buildJetStreamConfig generates a NATS JetStream configuration snippet.
-func buildJetStreamConfig(js *choristerv1alpha1.JetStreamConfig) string {
+// buildJetStreamConfig generates a NATS JetStream configuration snippet. NATS reads a line of
+// it as a setting, so no text of the user may get in.
+func buildJetStreamConfig(js *choristerv1alpha1.JetStreamConfig) (string, error) {
 	if js == nil {
-		return ""
+		return "", nil
 	}
 	lines := []string{"jetstream {", "  store_dir: /data"}
 	if js.MaxBytes != "" {
-		lines = append(lines, fmt.Sprintf("  max_mem_store: %s", js.MaxBytes))
+		limit, err := validation.ParseVolumeSize(js.MaxBytes)
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, fmt.Sprintf("  max_mem_store: %d", limit.Value()))
 	}
 	lines = append(lines, "}")
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), nil
 }
 
 // ensureJetStreamConfigMap creates or updates the ConfigMap for JetStream configuration.

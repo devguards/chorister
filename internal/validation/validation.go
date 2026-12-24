@@ -450,7 +450,16 @@ func ParseRetentionDuration(s string) (time.Duration, error) {
 	return time.ParseDuration(s)
 }
 
-// ParseVolumeSize reads the size of a volume that somebody wrote as text.
+// ParseStackRetention reads how long the monitoring stack keeps its data.
+func ParseStackRetention(text string) (time.Duration, error) {
+	d, err := ParseRetentionDuration(text)
+	if err != nil || d < 24*time.Hour {
+		return 0, fmt.Errorf("%q: use a period of at least a day, such as 14d", text)
+	}
+	return d, nil
+}
+
+// ParseVolumeSize reads the size of a volume, or of what goes on it, that somebody wrote as text.
 func ParseVolumeSize(text string) (resource.Quantity, error) {
 	size, err := resource.ParseQuantity(text)
 	if err != nil {

@@ -102,7 +102,8 @@ type CloudProviderSpec struct {
 	// +kubebuilder:validation:Enum=aws;gcp;azure
 	Provider string `json:"provider"`
 
-	// region is the one of the buckets.
+	// region is the one of the buckets. It becomes part of the address of the storage.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9-]+$`
 	// +optional
 	Region string `json:"region,omitempty"`
 }
@@ -175,13 +176,13 @@ type ObservabilityVersions struct {
 
 // RetentionSpec defines retention periods for observability data.
 type RetentionSpec struct {
-	// metrics retention period (e.g. "30d"). Defaults to 30d.
+	// metrics retention period (e.g. "30d"), at least a day. Defaults to 30d.
 	// +optional
 	Metrics string `json:"metrics,omitempty"`
-	// logs retention period (e.g. "14d"). Defaults to 14d.
+	// logs retention period (e.g. "14d"), at least a day. Defaults to 14d.
 	// +optional
 	Logs string `json:"logs,omitempty"`
-	// traces retention period (e.g. "7d"). Defaults to 7d.
+	// traces retention period (e.g. "7d"), at least a day. Defaults to 7d.
 	// +optional
 	Traces string `json:"traces,omitempty"`
 }

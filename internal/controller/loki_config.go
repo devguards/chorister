@@ -147,7 +147,7 @@ func lokiConfig(storage objectStorage, logs, auditEvents time.Duration) (string,
 	return string(out), err
 }
 
-// lokiDays writes a period the way Loki reads it, in whole days, rounded up.
+// lokiDays writes a period the way Loki and Mimir read it, in whole days, rounded up.
 func lokiDays(d time.Duration) string {
 	return fmt.Sprintf("%dd", (d+day-1)/day)
 }
@@ -187,9 +187,9 @@ func (r *ChoClusterReconciler) auditRetention(ctx context.Context, logs time.Dur
 
 // reconcileLokiConfig writes Loki's configuration to its ConfigMap and returns it.
 func (r *ChoClusterReconciler) reconcileLokiConfig(ctx context.Context, namespace string, storage objectStorage, logsRetention string) (string, error) {
-	logs, err := validation.ParseRetentionDuration(logsRetention)
-	if err != nil || logs < day {
-		return "", fmt.Errorf("observability.retention.logs %q: use a period of at least a day, such as 14d", logsRetention)
+	logs, err := validation.ParseStackRetention(logsRetention)
+	if err != nil {
+		return "", fmt.Errorf("observability.retention.logs %w", err)
 	}
 
 	cm := &corev1.ConfigMap{}

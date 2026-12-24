@@ -36,10 +36,11 @@ type mockRunner struct {
 	output []byte
 	err    error
 	config string
+	args   []string
 }
 
-func (m *mockRunner) Run(_ context.Context, dockerConfig []byte, _ string, _ ...string) ([]byte, error) {
-	m.config = string(dockerConfig)
+func (m *mockRunner) Run(_ context.Context, dockerConfig []byte, _ string, args ...string) ([]byte, error) {
+	m.config, m.args = string(dockerConfig), args
 	return m.output, m.err
 }
 
@@ -306,6 +307,16 @@ func TestTrivyScanner_ServerMode(t *testing.T) {
 	}
 	if result.CriticalCount != 0 {
 		t.Errorf("expected 0 critical, got %d", result.CriticalCount)
+	}
+}
+
+func TestTrivyScanner_ImageIsNoOption(t *testing.T) {
+	runner := &mockRunner{output: trivyJSON(nil)}
+	if _, err := (&TrivyScanner{Runner: runner}).ScanImages(context.Background(), []string{"--input=/empty.tar"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if last := runner.args[len(runner.args)-2:]; last[0] != "--" || last[1] != "--input=/empty.tar" {
+		t.Errorf("trivy would read the image as an option: %q", runner.args)
 	}
 }
 

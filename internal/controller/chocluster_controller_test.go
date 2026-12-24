@@ -437,6 +437,14 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(tempoDeploy.Spec.Template.Spec.Containers[0].Args).To(ContainElement("-backend-scheduler.provider.work.compaction.block-retention=720h0m0s"))
 		})
 
+		It("takes no region that would send the audit log to another host", func() {
+			Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "bad-region"},
+				Spec: choristerv1alpha1.ChoClusterSpec{CloudProvider: &choristerv1alpha1.CloudProviderSpec{
+					Provider: "aws", Region: "evil.example.com/"}},
+			})).To(MatchError(ContainSubstring("spec.cloudProvider.region")))
+		})
+
 		It("should wire S3 storage backend when cloud provider is set (11.6)", func() {
 			// Clean up LGTM deployments from earlier tests so fresh ones are created
 			for _, name := range []string{"loki", "mimir", "tempo", "alloy", "grafana"} {

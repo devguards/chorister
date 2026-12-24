@@ -66,6 +66,19 @@ var _ = Describe("ChoCluster Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("provider"))
 		})
 
+		It("Should deny a retention that the monitoring stack can't read", func() {
+			check := func(r choristerv1alpha1.RetentionSpec) error {
+				_, err := validator.ValidateCreate(ctx, &choristerv1alpha1.ChoCluster{Spec: choristerv1alpha1.ChoClusterSpec{
+					Observability: &choristerv1alpha1.ObservabilitySpec{Retention: &r}}})
+				return err
+			}
+			Expect(check(choristerv1alpha1.RetentionSpec{Metrics: "30d", Traces: "36h"})).To(Succeed())
+			err := check(choristerv1alpha1.RetentionSpec{Metrics: "30 days", Logs: "-14d", Traces: "1h"})
+			for _, field := range []string{"metrics", "logs", "traces"} {
+				Expect(err).To(MatchError(ContainSubstring("spec.observability.retention." + field)))
+			}
+		})
+
 		It("Should admit a cluster with valid external secret backend", func() {
 			obj := &choristerv1alpha1.ChoCluster{
 				Spec: choristerv1alpha1.ChoClusterSpec{

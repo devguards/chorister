@@ -62,7 +62,9 @@ spec:
                 description: application is the parent application name.
                 type: string
               domain:
-                description: domain is the domain this database belongs to.
+                description: domain is the domain this database belongs to. It becomes
+                  part of the user name and the address.
+                pattern: ^[a-z][a-z0-9-]*$
                 type: string
               engine:
                 default: postgres

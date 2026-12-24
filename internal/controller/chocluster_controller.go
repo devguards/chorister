@@ -436,9 +436,13 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		}
 	}
 
-	tracesRetention, err := validation.ParseRetentionDuration(retention.Traces)
+	metricsRetention, err := validation.ParseStackRetention(retention.Metrics)
 	if err != nil {
-		return fmt.Errorf("observability.retention.traces %q: %w", retention.Traces, err)
+		return fmt.Errorf("observability.retention.metrics %w", err)
+	}
+	tracesRetention, err := validation.ParseStackRetention(retention.Traces)
+	if err != nil {
+		return fmt.Errorf("observability.retention.traces %w", err)
 	}
 
 	lokiConf, err := r.reconcileLokiConfig(ctx, monNs, objectStorageFor(cluster, "logs"), retention.Logs)
@@ -455,7 +459,7 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		{name: "loki", port: 3100, config: lokiConf, pod: lokiPod("grafana/loki:" + versions.Loki),
 			strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}},
 		{name: "mimir", port: 9009, pod: componentPod("mimir", "grafana/mimir:"+versions.Mimir,
-			mimirArgs(objectStorageFor(cluster, "metrics"), retention.Metrics)...)},
+			mimirArgs(objectStorageFor(cluster, "metrics"), metricsRetention)...)},
 		{name: "tempo", port: 3200, pod: componentPod("tempo", "grafana/tempo:"+versions.Tempo,
 			tempoArgs(objectStorageFor(cluster, "traces"), tracesRetention)...)},
 		{name: "alloy", port: 12345, pod: componentPod("alloy", "grafana/alloy:"+versions.Alloy,
@@ -492,13 +496,13 @@ type resolvedRetention struct {
 	Metrics, Logs, Traces string
 }
 
-func mimirArgs(storage objectStorage, metricsRetention string) []string {
+func mimirArgs(storage objectStorage, metricsRetention time.Duration) []string {
 	args := []string{
 		"-server.http-listen-port=9009", // the port of its Service
 		"-auth.multitenancy-enabled=false",
 		// The default, 3, refuses every write as long as there is one replica.
 		"-ingester.ring.replication-factor=1",
-		"-compactor.blocks-retention-period=" + metricsRetention,
+		"-compactor.blocks-retention-period=" + lokiDays(metricsRetention),
 	}
 	switch storage.provider {
 	case providerAWS:

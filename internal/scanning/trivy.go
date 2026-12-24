@@ -208,7 +208,7 @@ func (t *TrivyScanner) scanOneImage(ctx context.Context, image string, credentia
 	if t.ServerURL != "" {
 		args = append(args, "--server", t.ServerURL)
 	}
-	args = append(args, image)
+	args = append(args, "--", image) // Whoever names an image can't give trivy an option with it.
 
 	dockerConfig, err := registry.DockerConfig(ctx, image, credentials)
 	if err != nil {

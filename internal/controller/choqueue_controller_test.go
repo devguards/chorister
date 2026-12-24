@@ -202,6 +202,8 @@ var _ = Describe("ChoQueue Controller", func() {
 		})
 
 		queue := &choristerv1alpha1.ChoQueue{Spec: choristerv1alpha1.ChoQueueSpec{Application: "myapp", Domain: "payments", Type: "nats"}}
+		limited := queue.DeepCopy()
+		limited.Spec.StorageSize = "2Gi"
 		cache := &choristerv1alpha1.ChoCache{Spec: choristerv1alpha1.ChoCacheSpec{Application: "myapp", Domain: "payments", Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true}}}
 		DescribeTable("says which size it can't read, and leaves what runs alone", func(obj client.Object, setSize func(string), field string, reconciler func() reconcile.Reconciler) {
 			r := reconciler()
@@ -222,7 +224,9 @@ var _ = Describe("ChoQueue Controller", func() {
 				Expect(k8sClient.Delete(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "bad-size", Namespace: "default"}})).To(Succeed())
 			})
 			run()
-			for bad, problem := range map[string]string{"ten": `"ten" can't be read, write it like "5Gi"`, "-1Gi": `"-1Gi" isn't more than zero`} {
+			for bad, problem := range map[string]string{"ten": `"ten" can't be read, write it like "5Gi"`,
+				"1Gi\n}\nauthorization {": `"1Gi\n}\nauthorization {" can't be read, write it like "5Gi"`,
+				"-1Gi":                    `"-1Gi" isn't more than zero`} {
 				setSize(bad)
 				Expect(k8sClient.Update(ctx, obj)).To(Succeed())
 				run()
@@ -236,6 +240,8 @@ var _ = Describe("ChoQueue Controller", func() {
 			}
 		},
 			Entry("of a queue", queue, func(size string) { queue.Spec.StorageSize = size }, "storageSize",
+				func() reconcile.Reconciler { return &ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()} }),
+			Entry("of the memory of a queue", limited, func(size string) { limited.Spec.JetStream = &choristerv1alpha1.JetStreamConfig{MaxBytes: size} }, "jetStream.maxBytes",
 				func() reconcile.Reconciler { return &ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()} }),
 			Entry("of a cache", cache, func(size string) { cache.Spec.Persistence.Size = size }, "persistence.size",
 				func() reconcile.Reconciler { return &ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()} }),
@@ -269,7 +275,7 @@ var _ = Describe("ChoQueue Controller", func() {
 				Name: "events-js-config-js-config", Namespace: "default",
 			}, cm)).To(Succeed())
 			Expect(cm.Data).To(HaveKey("jetstream.conf"))
-			Expect(cm.Data["jetstream.conf"]).To(ContainSubstring("max_mem_store: 512Mi"))
+			Expect(cm.Data["jetstream.conf"]).To(ContainSubstring("max_mem_store: 536870912\n"))
 
 			// Assert StatefulSet has config volume mount
 			sts := &appsv1.StatefulSet{}

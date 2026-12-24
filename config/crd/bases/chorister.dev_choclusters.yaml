@@ -61,7 +61,9 @@ spec:
                     - azure
                     type: string
                   region:
-                    description: region is the one of the buckets.
+                    description: region is the one of the buckets. It becomes part
+                      of the address of the storage.
+                    pattern: ^[a-z0-9-]+$
                     type: string
                 required:
                 - provider
@@ -200,16 +202,16 @@ spec:
                     description: retention defines data retention policies.
                     properties:
                       logs:
-                        description: logs retention period (e.g. "14d"). Defaults
-                          to 14d.
+                        description: logs retention period (e.g. "14d"), at least
+                          a day. Defaults to 14d.
                         type: string
                       metrics:
-                        description: metrics retention period (e.g. "30d"). Defaults
-                          to 30d.
+                        description: metrics retention period (e.g. "30d"), at least
+                          a day. Defaults to 30d.
                         type: string
                       traces:
-                        description: traces retention period (e.g. "7d"). Defaults
-                          to 7d.
+                        description: traces retention period (e.g. "7d"), at least
+                          a day. Defaults to 7d.
                         type: string
                     type: object
                   versions:

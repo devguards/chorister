@@ -74,6 +74,11 @@ func validateChoQueue(queue *choristerv1alpha1.ChoQueue) error {
 	if queue.Spec.Size == "" && queue.Spec.Resources == nil {
 		allErrs = append(allErrs, field.Required(field.NewPath("spec"), "either size or resources must be specified"))
 	}
+	if js := queue.Spec.JetStream; js != nil && js.MaxBytes != "" {
+		if _, err := validation.ParseVolumeSize(js.MaxBytes); err != nil {
+			allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "jetStream", "maxBytes"), js.MaxBytes, err.Error()))
+		}
+	}
 	if queue.Spec.StorageSize != "" {
 		if _, err := validation.ParseVolumeSize(queue.Spec.StorageSize); err != nil {
 			allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "storageSize"), queue.Spec.StorageSize, err.Error()))

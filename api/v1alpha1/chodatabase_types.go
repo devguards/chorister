@@ -26,7 +26,8 @@ type ChoDatabaseSpec struct {
 	// application is the parent application name.
 	Application string `json:"application"`
 
-	// domain is the domain this database belongs to.
+	// domain is the domain this database belongs to. It becomes part of the user name and the address.
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9-]*$`
 	Domain string `json:"domain"`
 
 	// engine is the database engine.

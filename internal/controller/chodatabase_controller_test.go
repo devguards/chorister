@@ -79,6 +79,13 @@ var _ = Describe("ChoDatabase Controller", func() {
 			By("Cleanup the specific resource instance ChoDatabase")
 			Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
 		})
+		It("takes no domain that would change the address in the Secret", func() {
+			Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoDatabase{
+				ObjectMeta: metav1.ObjectMeta{Name: "ledger", Namespace: "default"},
+				Spec:       choristerv1alpha1.ChoDatabaseSpec{Application: "myapp", Domain: "pay:x@evil.example.com/", Engine: "postgres"},
+			})).To(MatchError(ContainSubstring("spec.domain")))
+		})
+
 		It("should successfully reconcile the resource", func() {
 			By("Reconciling the created resource")
 			controllerReconciler := &ChoDatabaseReconciler{

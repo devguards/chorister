@@ -29,6 +29,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 // nolint:unused
@@ -114,6 +115,17 @@ func validateChoCluster(cluster *choristerv1alpha1.ChoCluster) error {
 		}
 		if esb.SecretStoreRef == "" {
 			allErrs = append(allErrs, field.Required(field.NewPath("spec", "externalSecretBackend", "secretStoreRef"), "secretStoreRef is required"))
+		}
+	}
+
+	if o := cluster.Spec.Observability; o != nil && o.Retention != nil {
+		for _, r := range []struct{ name, period string }{{"metrics", o.Retention.Metrics}, {"logs", o.Retention.Logs}, {"traces", o.Retention.Traces}} {
+			if r.period == "" {
+				continue
+			}
+			if _, err := validation.ParseStackRetention(r.period); err != nil {
+				allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "observability", "retention", r.name), r.period, err.Error()))
+			}
 		}
 	}
 

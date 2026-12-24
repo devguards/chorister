@@ -136,6 +136,16 @@ var _ = Describe("ChoQueue Webhook", func() {
 			}
 		})
 
+		It("Should deny a memory limit that would write more into the configuration of NATS", func() {
+			obj := &choristerv1alpha1.ChoQueue{Spec: choristerv1alpha1.ChoQueueSpec{Application: "shop", Domain: "pay", Size: "small",
+				JetStream: &choristerv1alpha1.JetStreamConfig{MaxBytes: "1Gi\n}\nleafnodes { remotes = [{ url: evil }] }\njetstream {"}}}
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).To(MatchError(ContainSubstring("spec.jetStream.maxBytes")))
+			obj.Spec.JetStream.MaxBytes = "512Mi"
+			_, err = validator.ValidateCreate(ctx, obj)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
 		It("Should allow delete", func() {
 			obj := &choristerv1alpha1.ChoQueue{}
 			_, err := validator.ValidateDelete(ctx, obj)
