@@ -20,15 +20,14 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -36,6 +35,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/multicluster"
 )
 
@@ -123,6 +123,9 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Look up parent ChoApplication for sandbox policies
 	app := r.lookupApplication(ctx, sandbox)
 
+	// Determine the target cluster client for workload resources.
+	targetClient, targetClusterName := r.resolveTargetClient(ctx)
+
 	// Phase 20.3: Budget enforcement — check before creating namespace
 	if app != nil && app.Spec.Policy.Sandbox != nil && app.Spec.Policy.Sandbox.DefaultBudgetPerDomain != nil {
 		exceeded, totalCost, budget, err := r.checkDomainBudget(ctx, sandbox, app)
@@ -137,6 +140,12 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 				Message:            fmt.Sprintf("Domain sandbox budget exceeded: total $%.2f exceeds budget $%.2f", totalCost, budget),
 				ObservedGeneration: sandbox.Generation,
 			})
+			// A sandbox that was already running stays running, so it stays isolated too.
+			if sandbox.Status.Namespace != "" {
+				if err := r.ensureSandboxIsolation(ctx, sandbox, app, nsName, targetClient); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
 			if err := r.Status().Update(ctx, sandbox); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -144,20 +153,19 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
+	// A sandbox that is on record is closed again first, if somebody opened it: that
+	// doesn't wait for the audit log. Creating one does.
+	if sandbox.Status.Namespace == nsName {
+		if err := r.ensureSandboxIsolation(ctx, sandbox, app, nsName, targetClient); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	if err := auditSandbox(ctx, r.Client, r.AuditLogger, sandbox); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	// Determine the target cluster client for workload resources.
-	targetClient, targetClusterName := r.resolveTargetClient(ctx)
-
-	// Ensure sandbox namespace exists on the target cluster.
-	if err := r.ensureSandboxNamespace(ctx, sandbox, nsName, targetClient); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	// Ensure default-deny NetworkPolicy in sandbox namespace on the target cluster.
-	if err := r.ensureSandboxDenyPolicy(ctx, sandbox, nsName, targetClient); err != nil {
+	// Ensure the sandbox namespace and its policies on the target cluster.
+	if err := r.ensureSandboxIsolation(ctx, sandbox, app, nsName, targetClient); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -217,18 +225,19 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if sandbox.Status.Phase != "BudgetExceeded" && sandbox.Status.Phase != "Destroying" {
 		sandbox.Status.Phase = "Active"
 	}
-	setCondition(&sandbox.Status.Conditions, metav1.Condition{
-		Type:               "Ready",
-		Status:             metav1.ConditionTrue,
-		Reason:             "NamespaceReady",
-		Message:            fmt.Sprintf("Sandbox namespace %s is ready", nsName),
-		ObservedGeneration: sandbox.Generation,
-	})
+	ready, err := r.readyCondition(ctx, sandbox, nsName, targetClient)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	setCondition(&sandbox.Status.Conditions, ready)
 	if err := r.Status().Update(ctx, sandbox); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	log.Info("Reconciled ChoSandbox", "name", sandbox.Name, "namespace", nsName)
+	if ready.Status != metav1.ConditionTrue {
+		return ctrl.Result{RequeueAfter: time.Minute}, nil
+	}
 	return ctrl.Result{RequeueAfter: sandboxRequeueInterval}, nil
 }
 
@@ -266,64 +275,47 @@ func (r *ChoSandboxReconciler) resolveClusterNameForRole(ctx context.Context, ro
 	return ""
 }
 
-func (r *ChoSandboxReconciler) ensureSandboxNamespace(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, nsName string, targetClient client.Client) error {
-	ns := &corev1.Namespace{}
-	err := targetClient.Get(ctx, types.NamespacedName{Name: nsName}, ns)
-	if errors.IsNotFound(err) {
-		ns = &corev1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: nsName,
-				Labels: map[string]string{
-					labelApplication: sandbox.Spec.Application,
-					labelDomain:      sandbox.Spec.Domain,
-					labelSandbox:     sandbox.Spec.Name,
-				},
-			},
-		}
-		return targetClient.Create(ctx, ns)
+// ensureSandboxIsolation creates the sandbox namespace and its policies, or puts
+// back what is missing or changed. app is nil when the application is unknown.
+func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, app *choristerv1alpha1.ChoApplication, nsName string, targetClient client.Client) error {
+	psaLevel := "restricted"
+	if app != nil {
+		psaLevel = psaLevelForCompliance(app.Spec.Policy.Compliance)
 	}
-	return err
+	if err := ensureIsolatedNamespace(ctx, targetClient, nsName, map[string]string{
+		labelApplication: sandbox.Spec.Application,
+		labelDomain:      sandbox.Spec.Domain,
+		labelSandbox:     sandbox.Spec.Name,
+	}, psaLevel); err != nil {
+		return err
+	}
+	return ensureObject(ctx, targetClient, compiler.CompileDefaultDeny(nsName, map[string]string{
+		labelApplication: sandbox.Spec.Application,
+		labelSandbox:     sandbox.Spec.Name,
+	}))
 }
 
-func (r *ChoSandboxReconciler) ensureSandboxDenyPolicy(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, nsName string, targetClient client.Client) error {
-	policyName := "default-deny"
-	udp := corev1.ProtocolUDP
-	tcp := corev1.ProtocolTCP
-	dnsPort := intstr.FromInt32(53)
-
-	desired := &networkingv1.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      policyName,
-			Namespace: nsName,
-			Labels: map[string]string{
-				labelApplication: sandbox.Spec.Application,
-				labelSandbox:     sandbox.Spec.Name,
-			},
-		},
-		Spec: networkingv1.NetworkPolicySpec{
-			PodSelector: metav1.LabelSelector{},
-			PolicyTypes: []networkingv1.PolicyType{
-				networkingv1.PolicyTypeIngress,
-				networkingv1.PolicyTypeEgress,
-			},
-			Ingress: []networkingv1.NetworkPolicyIngressRule{},
-			Egress: []networkingv1.NetworkPolicyEgressRule{
-				{
-					Ports: []networkingv1.NetworkPolicyPort{
-						{Protocol: &udp, Port: &dnsPort},
-						{Protocol: &tcp, Port: &dnsPort},
-					},
-				},
-			},
-		},
+// readyCondition reports the sandbox as ready unless something in it gets around
+// its network policies.
+func (r *ChoSandboxReconciler) readyCondition(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, nsName string, targetClient client.Client) (metav1.Condition, error) {
+	condition := metav1.Condition{
+		Type:               "Ready",
+		Status:             metav1.ConditionTrue,
+		Reason:             "NamespaceReady",
+		Message:            fmt.Sprintf("Sandbox namespace %s is ready", nsName),
+		ObservedGeneration: sandbox.Generation,
 	}
-
-	existing := &networkingv1.NetworkPolicy{}
-	err := targetClient.Get(ctx, types.NamespacedName{Name: policyName, Namespace: nsName}, existing)
-	if errors.IsNotFound(err) {
-		return targetClient.Create(ctx, desired)
+	pods, err := hostNetworkPods(ctx, targetClient, nsName)
+	if err != nil {
+		return condition, err
 	}
-	return err
+	if len(pods) > 0 {
+		condition.Status = metav1.ConditionFalse
+		condition.Reason = "HostNetworkPods"
+		condition.Message = fmt.Sprintf("Pods %s use the network of the node, where no network policy applies. "+
+			"They started before this was forbidden here and keep running until someone deletes them", strings.Join(pods, ", "))
+	}
+	return condition, nil
 }
 
 func (r *ChoSandboxReconciler) deleteSandboxNamespace(ctx context.Context, nsName string) error {
@@ -336,6 +328,9 @@ func (r *ChoSandboxReconciler) deleteSandboxNamespace(ctx context.Context, nsNam
 	}
 	if err != nil {
 		return err
+	}
+	if ns.Labels[labelApplication] != "" && ns.Labels[labelSandbox] == "" {
+		return nil // a production domain that happens to have this name
 	}
 	return targetClient.Delete(ctx, ns)
 }

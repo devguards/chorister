@@ -17,6 +17,11 @@ means:
   dependency graph (with cycle detection), ResourceQuota/LimitRange, Cilium L7
   policy, Tetragon TracingPolicy, cert-manager Certificates, WireGuard
   encryption policy.
+- **ChoSandbox** → own namespace with default-deny and the Pod Security level of
+  the application's production namespaces ("restricted" when the application is
+  unknown). Both are put back on every reconcile (hourly, or when the sandbox
+  changes). `Ready` is False while a pod uses the network of its node, because no
+  network policy applies to such a pod.
 - **ChoDatabase** → StackGres `SGCluster` + instance profile, crypto-rand
   credential Secret, encrypted StorageClass selection, final `SGBackup` on
   deletion (blocks until complete).

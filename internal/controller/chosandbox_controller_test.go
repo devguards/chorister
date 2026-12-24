@@ -521,6 +521,11 @@ var _ = Describe("ChoSandbox Controller", func() {
 			// Since sandbox1 alone likely exceeds the $10 budget with $100/CPU/hr rates:
 			// 4 replicas * 2 CPU * $100/hr * 730h = $584,000 — way over $10
 
+			// An over-budget sandbox keeps running, so it must stay isolated as well.
+			deny := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+				Name: "default-deny", Namespace: SandboxNamespace(sandbox1.Spec.Application, sandbox1.Spec.Domain, sandbox1.Spec.Name)}}
+			Expect(k8sClient.Delete(ctx, deny)).To(Succeed())
+
 			// Re-reconcile sandbox1 — now that budget is exceeded, it should get BudgetExceeded
 			_, err = reconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: types.NamespacedName{Name: sandbox1.Name, Namespace: sandbox1.Namespace},
@@ -529,6 +534,7 @@ var _ = Describe("ChoSandbox Controller", func() {
 
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: sandbox1.Name, Namespace: sandbox1.Namespace}, sandbox1)).To(Succeed())
 			Expect(sandbox1.Status.Phase).To(Equal("BudgetExceeded"))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(deny), deny)).To(Succeed())
 
 			// Check BudgetExceeded condition
 			var budgetCondition *metav1.Condition

@@ -13,8 +13,6 @@ declares exactly one path, `payments -> auth (api) :8080`. The rest were found b
 
 ## 1. Only declared links are reachable
 
-- [ ] **A sandbox pod with `hostNetwork` bypasses every policy (seen).** Sandbox namespaces have no Pod
-      Security level. Give them the same level as production, and repair existing ones.
 - [ ] **Links open more than they declare, and don't work (seen).** The policy named `-deny-direct` is an
       allow rule to *every* destination on the link's port. On real Cilium the generated CiliumEnvoyConfig is
       rejected, so any app with a link fails to reconcile forever. The target app is never asked for consent.

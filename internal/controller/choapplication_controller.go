@@ -449,51 +449,10 @@ func uniqueImagesFromComputes(computes []choristerv1alpha1.ChoCompute) []string 
 
 // ensureNamespace creates or updates a domain namespace with the correct labels.
 func (r *ChoApplicationReconciler) ensureNamespace(ctx context.Context, app *choristerv1alpha1.ChoApplication, domainName, nsName string) error {
-	ns := &corev1.Namespace{}
-	err := r.Get(ctx, types.NamespacedName{Name: nsName}, ns)
-
-	psaLevel := psaLevelForCompliance(app.Spec.Policy.Compliance)
-
-	if errors.IsNotFound(err) {
-		ns = &corev1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: nsName,
-				Labels: map[string]string{
-					labelApplication:                     app.Name,
-					labelDomain:                          domainName,
-					"pod-security.kubernetes.io/enforce": psaLevel,
-					"pod-security.kubernetes.io/audit":   psaLevel,
-					"pod-security.kubernetes.io/warn":    psaLevel,
-				},
-			},
-		}
-		return r.Create(ctx, ns)
-	}
-	if err != nil {
-		return err
-	}
-
-	// Update labels if needed
-	if ns.Labels == nil {
-		ns.Labels = make(map[string]string)
-	}
-	needsUpdate := false
-	for k, v := range map[string]string{
-		labelApplication:                     app.Name,
-		labelDomain:                          domainName,
-		"pod-security.kubernetes.io/enforce": psaLevel,
-		"pod-security.kubernetes.io/audit":   psaLevel,
-		"pod-security.kubernetes.io/warn":    psaLevel,
-	} {
-		if ns.Labels[k] != v {
-			ns.Labels[k] = v
-			needsUpdate = true
-		}
-	}
-	if needsUpdate {
-		return r.Update(ctx, ns)
-	}
-	return nil
+	return ensureIsolatedNamespace(ctx, r.Client, nsName, map[string]string{
+		labelApplication: app.Name,
+		labelDomain:      domainName,
+	}, psaLevelForCompliance(app.Spec.Policy.Compliance))
 }
 
 // psaLevelForCompliance maps a compliance profile to a Pod Security Admission level.
@@ -513,54 +472,7 @@ func psaLevelForCompliance(compliance string) string {
 // ensureDefaultDenyNetworkPolicy creates a deny-all ingress+egress NetworkPolicy
 // with an exception for DNS egress (kube-dns port 53).
 func (r *ChoApplicationReconciler) ensureDefaultDenyNetworkPolicy(ctx context.Context, app *choristerv1alpha1.ChoApplication, nsName string) error {
-	policyName := "default-deny"
-	udp := corev1.ProtocolUDP
-	tcp := corev1.ProtocolTCP
-	dnsPort := intstr.FromInt32(53)
-
-	desired := &networkingv1.NetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      policyName,
-			Namespace: nsName,
-			Labels: map[string]string{
-				labelApplication: app.Name,
-			},
-		},
-		Spec: networkingv1.NetworkPolicySpec{
-			PodSelector: metav1.LabelSelector{}, // select all pods
-			PolicyTypes: []networkingv1.PolicyType{
-				networkingv1.PolicyTypeIngress,
-				networkingv1.PolicyTypeEgress,
-			},
-			Ingress: []networkingv1.NetworkPolicyIngressRule{}, // deny all ingress
-			Egress: []networkingv1.NetworkPolicyEgressRule{
-				{
-					// Allow DNS egress
-					Ports: []networkingv1.NetworkPolicyPort{
-						{Protocol: &udp, Port: &dnsPort},
-						{Protocol: &tcp, Port: &dnsPort},
-					},
-				},
-			},
-		},
-	}
-
-	existing := &networkingv1.NetworkPolicy{}
-	err := r.Get(ctx, types.NamespacedName{Name: policyName, Namespace: nsName}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	// Update if spec changed
-	if !equality.Semantic.DeepEqual(existing.Spec, desired.Spec) {
-		existing.Spec = desired.Spec
-		existing.Labels = desired.Labels
-		return r.Update(ctx, existing)
-	}
-	return nil
+	return ensureObject(ctx, r.Client, compiler.CompileDefaultDeny(nsName, map[string]string{labelApplication: app.Name}))
 }
 
 // ensureResourceQuota creates a ResourceQuota in the domain namespace if quotas are configured.
