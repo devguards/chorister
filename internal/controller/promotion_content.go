@@ -21,16 +21,20 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
@@ -128,22 +132,58 @@ func (content promotionContent) leftovers(production promotionContent) promotion
 }
 
 // removeLeftovers deletes from production what the approvers saw that the promotion removes.
-func (content promotionContent) removeLeftovers(ctx context.Context, target client.Client, namespace string, approved []choristerv1alpha1.PromotedResource) error {
+func (content promotionContent) removeLeftovers(ctx context.Context, target client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest) error {
 	production, err := readPromotionContent(ctx, target, namespace)
 	if err != nil {
 		return err
 	}
 	for _, r := range content.leftovers(production) {
-		if !slices.ContainsFunc(approved, func(a choristerv1alpha1.PromotedResource) bool {
+		if !slices.ContainsFunc(pr.Status.Content.Removes, func(a choristerv1alpha1.PromotedResource) bool {
 			return a.Kind == r.kind && a.Name == r.object.GetName()
 		}) {
 			continue
+		}
+		if r.kind == "ChoNetwork" && r.object.GetDeletionTimestamp() == nil {
+			before := r.object.DeepCopyObject().(client.Object)
+			notePromotion(r.object, pr)
+			if err := target.Patch(ctx, r.object, client.MergeFrom(before)); client.IgnoreNotFound(err) != nil {
+				return fmt.Errorf("%s %s: %w", r.kind, r.object.GetName(), err)
+			}
 		}
 		if err := target.Delete(ctx, r.object); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("%s %s: %w", r.kind, r.object.GetName(), err)
 		}
 	}
 	return nil
+}
+
+// promotionAnnotation says, on a ChoNetwork in production, which promotion last changed its
+// spec or deleted it, and who was behind that. To the webhook it was the controller.
+const promotionAnnotation = "chorister.dev/promotion"
+
+func notePromotion(obj client.Object, pr *choristerv1alpha1.ChoPromotionRequest) {
+	approvers := make([]string, 0, len(pr.Status.Approvals))
+	for _, a := range pr.Status.Approvals {
+		approvers = append(approvers, a.Approver)
+	}
+	note, _ := json.Marshal(map[string]string{ // texts can't fail
+		"promotion": pr.Namespace + "/" + pr.Name, "requestedBy": pr.Spec.RequestedBy, "approvedBy": strings.Join(approvers, ", ")})
+	annotations := maps.Clone(obj.GetAnnotations())
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[promotionAnnotation] = string(note)
+	obj.SetAnnotations(annotations)
+}
+
+// addPromotion adds to the details of an event about obj the promotion that caused it. In
+// a sandbox anybody can write the annotation, so it only counts for what the webhook saw
+// the controller do: that changes and deletes components for promotions only.
+func addPromotion(obj client.Object, actor string, details map[string]string) {
+	note := map[string]string{}
+	if actor == auditActorController && json.Unmarshal([]byte(obj.GetAnnotations()[promotionAnnotation]), &note) == nil {
+		maps.Copy(details, note)
+	}
 }
 
 // promotedSpec returns the spec of a promoted resource and the image it runs.
@@ -192,14 +232,23 @@ func newPromoted(src client.Object) (obj client.Object, setSpec func()) {
 }
 
 // copyTo creates or updates every resource in namespace of the target cluster.
-func (content promotionContent) copyTo(ctx context.Context, target client.Client, namespace string) error {
+func (content promotionContent) copyTo(ctx context.Context, target client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest) error {
 	for _, r := range content {
 		obj, setSpec := newPromoted(r.object)
 		err := target.Get(ctx, client.ObjectKey{Namespace: namespace, Name: r.object.GetName()}, obj)
 		if client.IgnoreNotFound(err) != nil {
 			return err
 		}
+		if obj.GetDeletionTimestamp() != nil {
+			// It waits for the audit log or a backup. A new spec would go with it.
+			return apierrors.NewConflict(schema.GroupResource{Group: choristerv1alpha1.GroupVersion.Group, Resource: r.kind},
+				r.object.GetName(), errors.New("the one in production is still being deleted"))
+		}
+		before := obj.DeepCopyObject()
 		setSpec()
+		if r.kind == "ChoNetwork" && !equality.Semantic.DeepEqual(before, obj) {
+			notePromotion(obj, pr)
+		}
 		obj.SetLabels(r.object.GetLabels())
 		if apierrors.IsNotFound(err) {
 			obj.SetNamespace(namespace)

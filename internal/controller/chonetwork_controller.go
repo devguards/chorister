@@ -20,6 +20,7 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -80,9 +81,17 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 	if !network.DeletionTimestamp.IsZero() {
-		// It is still here because Kubernetes deletes or releases its rules first.
-		_, err := r.closePaths(ctx, req.NamespacedName, nil, true)
-		return ctrl.Result{}, err
+		// Closing doesn't wait for the audit log, the end of the object does.
+		if _, err := r.closePaths(ctx, req.NamespacedName, nil, true); err != nil {
+			return ctrl.Result{}, err
+		}
+		if !controllerutil.ContainsFinalizer(network, networkFinalizerName) {
+			return ctrl.Result{}, nil
+		}
+		if err := auditNetworkEnd(ctx, r, network); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, r.patchFinalizers(ctx, network, controllerutil.RemoveFinalizer)
 	}
 
 	// Controller revision labeling — skip if namespace revision doesn't match
@@ -95,6 +104,11 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
+	// It has to be there before any path opens, or a deletion could leave no trace.
+	if err := r.patchFinalizers(ctx, network, controllerutil.AddFinalizer); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	app, err := ownership.ApplicationOf(ctx, r.Client, network)
 	refused := ownership.IsRefused(err)
 	if err != nil && !refused {
@@ -104,13 +118,15 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// What isn't valid isn't declared, so it is closed: an administrator who takes a
 	// host off the allowlist means the open path too, not only the next edit.
 	var validationErrors []string
-	var wanted []*unstructured.Unstructured
+	var wanted, left []*unstructured.Unstructured
 	if refused {
 		validationErrors = []string{err.Error()}
 	} else {
 		wanted, validationErrors = validation.CompileNetwork(network, app)
+		// What is still declared of the paths that the audit log has.
+		left, _ = validation.CompileNetwork(onlyPaths(network, app, pathsOnRecord(network)))
 	}
-	for _, object := range wanted {
+	for _, object := range slices.Concat(wanted, left) {
 		object.SetLabels(map[string]string{
 			labelApplication: network.Spec.Application,
 			labelDomain:      network.Spec.Domain,
@@ -122,7 +138,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	declared := len(wanted)
 	wanted = holdBack(network, app, wanted)
-	if err := r.reconcileRules(ctx, network, wanted); err != nil {
+	if err := r.reconcileRules(ctx, network, left, wanted, openedBy(network, app, wanted)); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -205,13 +221,28 @@ func onRecord(app *choristerv1alpha1.ChoApplication) bool {
 
 const managedByNetwork = "chonetwork-controller"
 
-// reconcileRules makes the rules of the ChoNetwork in the cluster the wanted ones. What
-// others did to them is put back and closed before the audit log is asked, and nothing is
-// opened before it has taken that.
-func (r *ChoNetworkReconciler) reconcileRules(ctx context.Context, network *choristerv1alpha1.ChoNetwork, wanted []*unstructured.Unstructured) error {
+// networkFinalizerName keeps a deleted ChoNetwork until that is in the audit log.
+const networkFinalizerName = "chorister.dev/network-audit"
+
+// patchFinalizers changes the finalizers and saves that, if there is a difference. It
+// doesn't send the whole object: writing back a spec can change how it is written, and
+// that would count as an edit.
+func (r *ChoNetworkReconciler) patchFinalizers(ctx context.Context, network *choristerv1alpha1.ChoNetwork, change func(client.Object, string) bool) error {
+	before := network.DeepCopy()
+	if !change(network, networkFinalizerName) {
+		return nil
+	}
+	return r.Patch(ctx, network, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+}
+
+// reconcileRules makes the rules of the ChoNetwork in the cluster the wanted ones, which
+// open these paths. It first closes everything but what is left of the paths on record,
+// also what others did to the rules, without waiting for the audit log. The others open
+// when the log has taken them.
+func (r *ChoNetworkReconciler) reconcileRules(ctx context.Context, network *choristerv1alpha1.ChoNetwork, left, wanted []*unstructured.Unstructured, paths []string) error {
 	name := client.ObjectKeyFromObject(network)
 	keeper := &ruleKeeper{home: r.Client, target: r.Client, obj: network, managedBy: managedByNetwork}
-	leftover, err := r.closePaths(ctx, name, wanted, false)
+	leftover, err := r.closePaths(ctx, name, left, false)
 	if err != nil {
 		return err
 	}
@@ -221,16 +252,34 @@ func (r *ChoNetworkReconciler) reconcileRules(ctx context.Context, network *chor
 			posing = append(posing, ruleChange{key: ruleKey(object), what: "was added under the label of chorister", then: "chorister removes it", found: object})
 		}
 	}
-	if err := keeper.inspect(ctx, wanted, nil, posing...); err != nil {
+	if err := keeper.inspect(ctx, left, nil, posing...); err != nil {
 		return err
 	}
-	if _, err := r.closePaths(ctx, name, wanted, true); err != nil {
+	if _, err := r.closePaths(ctx, name, left, true); err != nil {
 		return err
 	}
-	if err := deliverAudit(ctx, r.Client, r.AuditLogger, network); err != nil {
+	if err := r.writeRules(ctx, keeper, network, left); err != nil {
+		return err
+	}
+	if err := auditNetwork(ctx, r, network, paths); err != nil {
+		return err
+	}
+	pathsOnRecord(network) // Now they are, and the caller saves that.
+	if err := keeper.prepare(ctx, wanted); err != nil {
 		return err
 	}
 	return keeper.write(ctx, wanted)
+}
+
+// writeRules writes rules and remembers them at once: if the audit log is down, nobody
+// saves the status afterwards.
+func (r *ChoNetworkReconciler) writeRules(ctx context.Context, keeper *ruleKeeper, network *choristerv1alpha1.ChoNetwork, rules []*unstructured.Unstructured) error {
+	before := maps.Clone(keeper.rules().Written)
+	err := keeper.write(ctx, rules)
+	if maps.Equal(before, keeper.rules().Written) {
+		return err
+	}
+	return goerrors.Join(err, r.Status().Update(ctx, network))
 }
 
 // closePaths returns, and with remove deletes, what is there under the names of the rules

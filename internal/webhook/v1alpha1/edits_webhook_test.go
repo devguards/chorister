@@ -179,6 +179,7 @@ var _ = Describe("The notes about who changed an object", func() {
 			&choristerv1alpha1.ChoSandbox{ObjectMeta: meta, Spec: choristerv1alpha1.ChoSandboxSpec{Application: "a", Domain: "d", Name: "s", Owner: "alice"}},
 			&choristerv1alpha1.ChoPromotionRequest{ObjectMeta: meta, Spec: choristerv1alpha1.ChoPromotionRequestSpec{
 				Application: "a", Domain: "d", Sandbox: "s", RequestedBy: "alice"}},
+			&choristerv1alpha1.ChoNetwork{ObjectMeta: meta, Spec: choristerv1alpha1.ChoNetworkSpec{Application: "a", Domain: "d"}},
 		} {
 			Expect(alice.Create(ctx, obj)).To(Succeed())
 			Expect(bob.Delete(ctx, obj, client.DryRunAll)).To(Succeed())

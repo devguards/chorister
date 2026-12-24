@@ -84,7 +84,7 @@ func controllerUser(mgr ctrl.Manager) (string, error) {
 	return self.Status.UserInfo.Username, nil
 }
 
-// +kubebuilder:webhook:path=/mutate-chorister-dev-v1alpha1-edits,mutating=true,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=choapplications;choapplications/status;choclusters;choclusters/status;chodomainmemberships;chodomainmemberships/status;chosandboxes;chosandboxes/status;chopromotionrequests,verbs=create;update,versions=v1alpha1,name=medits-v1alpha1.kb.io,admissionReviewVersions=v1,reinvocationPolicy=IfNeeded
+// +kubebuilder:webhook:path=/mutate-chorister-dev-v1alpha1-edits,mutating=true,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=choapplications;choapplications/status;choclusters;choclusters/status;chodomainmemberships;chodomainmemberships/status;chosandboxes;chosandboxes/status;chonetworks;chonetworks/status;chopromotionrequests,verbs=create;update,versions=v1alpha1,name=medits-v1alpha1.kb.io,admissionReviewVersions=v1,reinvocationPolicy=IfNeeded
 
 // editRecorder notes who changes the spec, or isolates a domain, in an annotation
 // that nobody else can write. What it doesn't note is what the audit log doesn't
@@ -245,7 +245,7 @@ func (o *auditedObject) domains() map[string]bool {
 	return names
 }
 
-// +kubebuilder:webhook:path=/validate-chorister-dev-v1alpha1-deletion,mutating=false,failurePolicy=fail,sideEffects=NoneOnDryRun,groups=chorister.dev,resources=choapplications;choclusters;chodomainmemberships;chosandboxes;chopromotionrequests,verbs=delete,versions=v1alpha1,name=vdeletion-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-chorister-dev-v1alpha1-deletion,mutating=false,failurePolicy=fail,sideEffects=NoneOnDryRun,groups=chorister.dev,resources=choapplications;choclusters;chodomainmemberships;chosandboxes;chonetworks;chopromotionrequests,verbs=delete,versions=v1alpha1,name=vdeletion-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // deletionRecorder notes who deletes an object. Admission can't change an object
 // that is being deleted, so it writes the note itself, before it lets the deletion

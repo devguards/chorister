@@ -53,8 +53,10 @@ means:
   `dnsProxy.dnsRejectResponseCode=nameError` in Cilium (not tried).
 - **ChoNetwork** → internet ingress and an egress allowlist for a domain. What it no longer
   declares, or isn't valid any more (an administrator took the host off the application's
-  allowlist, say), is closed; the other direction stays. Deleting it closes both, also
-  while the controller is down. `ingress.from` can only be `internet`. That opens one port on
+  allowlist, say), is closed; the other direction stays. Deleting it closes both. That and
+  every other closing doesn't wait for the audit log; a deleted ChoNetwork itself stays until
+  the log has it. A path that its spec adds opens when the log has who added it. `ingress.from`
+  can only be `internet`. That opens one port on
   the pods of the service with the name of the ChoNetwork, for Cilium's gateway and nobody
   else. chorister doesn't create the gateway: the route expects one named
   `chorister-internet-gateway` in the namespace of the domain.
@@ -229,8 +231,10 @@ means:
   (requested, each approval, rejected, approved, executing, completed, failed,
   deleted), memberships (granted, changed, expired, deprovisioned, invalid,
   refused, removed),
-  sandboxes (created, changed, destroyed, auto-destroyed), applications and
-  clusters (created, changed, deleted), domains isolated or restored, domain namespaces deleted, and a
+  sandboxes (created, changed, destroyed, auto-destroyed), applications,
+  clusters and ChoNetworks (created, changed, deleted), each path that a ChoNetwork opens
+  or closes (`opened`, `closed`: host and port, or path and port "without a login"), also when
+  its application is the reason (`NetworkPathsChanged`), domains isolated or restored, domain namespaces deleted, and a
   namespace refused to an application or sandbox because it isn't theirs. The
   controller saves an event in the object's `status.audited`, writes it to the
   log, and then marks it as written. So a change that is undone while the log
@@ -239,6 +243,10 @@ means:
   things don't wait: people's access is taken away, network paths nobody
   declares any more are closed, and Loki itself is deployed and repaired. A promotion
   request that is deleted before the controller has seen it leaves none either.
+  A ChoDatabase, ChoCompute, ChoQueue, ChoCache or ChoStorage that somebody makes, edits
+  or deletes leaves no event; what a promotion copies is in the event of the promotion.
+  In production only promotions change a ChoNetwork, so its events also name the promotion and
+  who requested and approved it (`promotion`, `requestedBy`, `approvedBy`).
   Events about a spec name what changed and show each changed part on its own
   (`changed`, `spec.policy`), with a hash over the whole spec. A single part above
   8 KB is still cut.

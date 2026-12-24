@@ -310,7 +310,7 @@ var _ = Describe("Application isolation", func() {
 				Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/healthz", Auth: "none"}, {Path: "/api/*"}}},
 		}}
 		Expect(k8sClient.Create(ctx, network)).To(Succeed())
-		r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
 		Expect(r.networksOfApplication(ctx, app)).To(ConsistOf(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)}))
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
 		Expect(err).NotTo(HaveOccurred())
@@ -540,7 +540,7 @@ var _ = Describe("Application isolation", func() {
 		}}
 		Expect(k8sClient.Create(ctx, network)).To(Succeed())
 		networkReady := func() *metav1.Condition {
-			r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
@@ -698,7 +698,7 @@ var _ = Describe("Application isolation", func() {
 				Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{host}},
 			}}
 			Expect(k8sClient.Create(ctx, network)).To(Succeed())
-			r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
 			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())

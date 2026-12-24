@@ -404,7 +404,7 @@ var _ = Describe("Isolation in unusual states", func() {
 			Application: "early", Domain: "pay", Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"any.example"}},
 		}}
 		Expect(k8sClient.Create(ctx, network)).To(Succeed())
-		r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())

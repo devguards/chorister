@@ -248,7 +248,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		// Resolve the production cluster client.
 		prodClient, targetClusterName := r.resolveProductionClient(ctx)
 
-		err := content.copyTo(ctx, prodClient, prodNs)
+		err := content.copyTo(ctx, prodClient, prodNs, pr)
 		if errors.IsConflict(err) {
 			return ctrl.Result{}, err // Something wrote its status in between. Copying starts over.
 		}
@@ -257,7 +257,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 				fmt.Sprintf("Failed to copy resources: %v", err))
 		}
 
-		if err := content.removeLeftovers(ctx, prodClient, prodNs, pr.Status.Content.Removes); err != nil {
+		if err := content.removeLeftovers(ctx, prodClient, prodNs, pr); err != nil {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ExecutionFailed",
 				fmt.Sprintf("Failed to remove what the sandbox doesn't have: %v", err))
 		}

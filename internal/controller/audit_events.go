@@ -275,32 +275,10 @@ func auditSpec(ctx context.Context, c client.Client, logger audit.Logger, obj cl
 	if err := deliverAudit(ctx, c, logger, obj); err != nil {
 		return err
 	}
-	s := auditSubjectOf(obj)
-	audited := *s.audited
-	next := choristerv1alpha1.AuditedState{Generation: obj.GetGeneration(), Facts: auditedFacts(audited), Edits: edits.Last(edits.Of(obj))}
-	var events []audit.Event
-	if audited == nil || audited.Generation != obj.GetGeneration() {
-		specJSON, err := json.Marshal(spec)
-		if err != nil {
-			return err
-		}
-		var known map[string]string
-		if audited != nil {
-			known = audited.SpecParts
-		}
-		var details map[string]string
-		if details, next.SpecParts, err = specDetails(specJSON, known); err != nil {
-			return err
-		}
-		action := strings.TrimPrefix(s.kind, "Cho") + "Created"
-		details["generation"] = strconv.FormatInt(obj.GetGeneration(), 10)
-		if audited != nil {
-			action = strings.TrimPrefix(s.kind, "Cho") + "Changed"
-			// More than one apart means that others edited it in between.
-			details["previous.generation"] = strconv.FormatInt(audited.Generation, 10)
-		}
-		actor, others := editor(obj, details)
-		events = append(others, newAuditEvent(obj, action, actor, auditResultSuccess, details))
+	next := choristerv1alpha1.AuditedState{Generation: obj.GetGeneration(), Facts: auditedFacts(*auditSubjectOf(obj).audited), Edits: edits.Last(edits.Of(obj))}
+	events, err := specEvents(obj, spec, &next)
+	if err != nil {
+		return err
 	}
 	if app, ok := obj.(*choristerv1alpha1.ChoApplication); ok {
 		var changes []audit.Event
@@ -311,6 +289,39 @@ func auditSpec(ctx context.Context, c client.Client, logger audit.Logger, obj cl
 		return nil
 	}
 	return recordChange(ctx, c, logger, obj, next, events...)
+}
+
+// specEvents returns the event about a spec that isn't the one on record, after those of
+// people whose edits it replaced. It puts the hashes of the new one in next.
+func specEvents(obj client.Object, spec any, next *choristerv1alpha1.AuditedState) ([]audit.Event, error) {
+	s := auditSubjectOf(obj)
+	audited := *s.audited
+	if audited != nil && audited.Generation == obj.GetGeneration() {
+		return nil, nil
+	}
+	specJSON, err := json.Marshal(spec)
+	if err != nil {
+		return nil, err
+	}
+	// Without a generation only something else is on record, such as a rule by others.
+	isNew := audited == nil || audited.Generation == 0
+	var known map[string]string
+	if !isNew {
+		known = audited.SpecParts
+	}
+	var details map[string]string
+	if details, next.SpecParts, err = specDetails(specJSON, known); err != nil {
+		return nil, err
+	}
+	action := strings.TrimPrefix(s.kind, "Cho") + "Created"
+	details["generation"] = strconv.FormatInt(obj.GetGeneration(), 10)
+	if !isNew {
+		action = strings.TrimPrefix(s.kind, "Cho") + "Changed"
+		// More than one apart means that others edited it in between.
+		details["previous.generation"] = strconv.FormatInt(audited.Generation, 10)
+	}
+	actor, others := editor(obj, details)
+	return append(others, newAuditEvent(obj, action, actor, auditResultSuccess, details)), nil
 }
 
 // refusedFact marks the domains in status.audited whose namespace was refused. The

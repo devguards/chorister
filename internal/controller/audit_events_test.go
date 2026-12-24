@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -32,7 +33,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -487,6 +490,137 @@ var _ = Describe("Audit events", func() {
 		edit(sb, "bob", edits.Deletion, func() {})
 		settle(sr, sb)
 		Expect(events()).To(Equal([]string{"SandboxChanged by alice", "SandboxDestroyed by bob"}))
+	})
+
+	Describe("what a ChoNetwork opens to the internet and lets out", func() {
+		var (
+			app      *choristerv1alpha1.ChoApplication
+			network  *choristerv1alpha1.ChoNetwork
+			r        *ChoNetworkReconciler
+			from, to string
+		)
+		BeforeEach(func() {
+			app = newApp("api")
+			app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{
+				Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://i.example"}}},
+				Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{
+					{Host: "a.example", Port: 443}, {Host: "a.example", Port: 8443}, {Host: "b.example", Port: 443}}},
+			}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			putOnRecord(app)
+			newDomainNamespace(name, "api")
+			network = &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: name + "-api"},
+				Spec: choristerv1alpha1.ChoNetworkSpec{Application: name, Domain: "api",
+					Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"a.example", "evil.example"}},
+					Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080,
+						Auth:   &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{Issuer: "https://i.example", JWKSUri: "https://i.example/k"}},
+						Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/open", Auth: "none"}, {Path: "/private"}}}}}
+			Expect(k8sClient.Create(ctx, network)).To(Succeed())
+			r = &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+			from, to = name+"/api to ", "internet to "+name+"/api"
+		})
+		// open lists what the rules in the cluster let through.
+		open := func() []string {
+			out := []string{}
+			for _, gvk := range []schema.GroupVersionKind{httpRouteKind, pathKinds[1]} {
+				list := &unstructured.UnstructuredList{}
+				list.SetGroupVersionKind(gvk)
+				ExpectWithOffset(1, k8sClient.List(ctx, list, client.InNamespace(network.Namespace))).To(Succeed())
+				for _, item := range list.Items {
+					data, err := json.Marshal(item.Object["spec"])
+					ExpectWithOffset(1, err).NotTo(HaveOccurred())
+					for _, word := range []string{`"value":"/open"`, `"value":"/new"`, `"port":"443"`, `"port":"8443"`, "a.example", "b.example", "evil", "/private"} {
+						if strings.Contains(string(data), word) {
+							out = append(out, strings.Trim(strings.TrimPrefix(strings.TrimPrefix(word, `"value":`), `"port":`), `"`))
+						}
+					}
+				}
+			}
+			return out
+		}
+		last := func() map[string]string { return log.Events[len(log.Events)-1].Details }
+
+		It("opens only what the log has, closes at once, and names who did it", func() {
+			refused(r, network)
+			Expect(open()).To(BeEmpty())
+			settle(r, network)
+			Expect(open()).To(Equal([]string{"/open", "443", "8443", "a.example"}))
+			Expect(log.Events[0].Result).To(Equal(auditResultStarted), "written before it opens")
+			Expect(last()["opened"]).To(Equal(from + "a.example:443, " + from + "a.example:8443, " + to + ":8080/open without a login"))
+			Expect(last()["spec"]).To(And(ContainSubstring("evil.example"), ContainSubstring("/private")))
+			Expect(events()).To(Equal([]string{"NetworkCreated by unknown"}))
+
+			By("swapping a host and a path while the log is down")
+			edit(network, "alice", edits.Spec, func() {
+				network.Spec.Egress.Allowlist = []string{"b.example"}
+				network.Spec.Ingress.Routes = append(network.Spec.Ingress.Routes, choristerv1alpha1.NetworkRouteSpec{Path: "/new", Auth: "none"})
+			})
+			refused(r, network)
+			Expect(open()).To(Equal([]string{"/open"}))
+			refused(r, network)
+			Expect(open()).To(Equal([]string{"/open"}), "saved isn't written")
+			settle(r, network)
+			Expect(open()).To(Equal([]string{"/open", "/new", "443", "b.example"}))
+			Expect(last()["opened"]).To(Equal(from + "b.example:443, " + to + ":8080/new without a login"))
+			Expect(last()["closed"]).To(Equal(from + "a.example:443, " + from + "a.example:8443"))
+			Expect(events()).To(Equal([]string{"NetworkChanged by alice"}))
+
+			By("an outage that changes nothing here, with a repair waiting for the log")
+			policy := &unstructured.Unstructured{}
+			policy.SetGroupVersionKind(pathKinds[1])
+			Expect(k8sClient.Get(ctx, keyOf(network.Namespace, "shop-egress"), policy)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, policy)).To(Succeed())
+			for range 3 {
+				refused(r, network)
+				Expect(open()).To(Equal([]string{"/open", "/new", "443", "b.example"}))
+			}
+			settle(r, network)
+			Expect(events()).To(Equal([]string{"NetworkRulesChanged by unknown"}))
+
+			By("the application taking away one host of two, so that the policy keeps its name")
+			edit(network, "alice", edits.Spec, func() { network.Spec.Egress.Allowlist = []string{"a.example", "b.example"} })
+			settle(r, network)
+			log.Events = nil
+			app.Spec.Policy.Network.Egress.Allowlist = app.Spec.Policy.Network.Egress.Allowlist[:2]
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			refused(r, network)
+			Expect(open()).To(Equal([]string{"/open", "/new", "443", "8443", "a.example"}))
+			settle(r, network)
+			Expect(last()["closed"]).To(Equal(from + "b.example:443"))
+			Expect(events()).To(Equal([]string{"NetworkPathsChanged" + byController}))
+
+			By("several people, and a deletion")
+			edit(network, "bob", edits.Spec, func() { network.Spec.Ingress.Port = 9090 })
+			edit(network, "carol", edits.Spec, func() { network.Spec.Ingress = nil })
+			edit(network, "dave", edits.Deletion, func() {})
+			refused(r, network)
+			Expect(open()).To(BeEmpty(), "closing doesn't wait")
+			settle(r, network)
+			Expect(last()["closed"]).To(Equal(from + "a.example:443, " + from + "a.example:8443, " + to + ":8080/new without a login, " + to + ":8080/open without a login"))
+			Expect(events()).To(Equal([]string{"NetworkEdited by bob", "NetworkEdited by carol", "NetworkDeleted by dave"}))
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network))).To(BeTrue())
+		})
+
+		It("names every path, also if there are too many for one event", func() {
+			hosts := make([]string, 0, 300)
+			for i := range 300 {
+				hosts = append(hosts, fmt.Sprintf("host-with-a-rather-long-name-%03d.example", i))
+				app.Spec.Policy.Network.Egress.Allowlist = append(app.Spec.Policy.Network.Egress.Allowlist, choristerv1alpha1.EgressTarget{Host: hosts[i], Port: 443})
+			}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			putOnRecord(app)
+			network.Spec.Egress.Allowlist = hosts
+			Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			settle(r, network)
+			opened := make([]string, 0, 301)
+			for _, e := range log.GetEvents() {
+				opened = append(opened, strings.Split(e.Details["opened"], ", ")...)
+			}
+			for _, host := range hosts {
+				Expect(opened).To(ContainElement(from + host + ":443"))
+			}
+			Expect(len(events())).To(BeNumerically("<", 5))
+		})
 	})
 
 	It("records application changes, isolation and deleted domains", func() {

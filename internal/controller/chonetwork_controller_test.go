@@ -78,8 +78,9 @@ var _ = Describe("ChoNetwork Controller", func() {
 		It("should successfully reconcile the resource", func() {
 			By("Reconciling the created resource")
 			controllerReconciler := &ChoNetworkReconciler{
-				Client: k8sClient,
-				Scheme: k8sClient.Scheme(),
+				Client:      k8sClient,
+				Scheme:      k8sClient.Scheme(),
+				AuditLogger: audit.NewMemoryLogger(),
 			}
 
 			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{
@@ -397,7 +398,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			Expect(k8sClient.Create(ctx, network)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, network) }()
 
-			reconciler := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: network.Name, Namespace: network.Namespace}})
 			Expect(err).NotTo(HaveOccurred())
 
@@ -459,7 +460,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 		}
 		made := func() (names []string) {
 			GinkgoHelper()
-			_, err := (&ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			_, err := (&ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}).Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
 			for _, gvk := range []schema.GroupVersionKind{
 				{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicyList"},
@@ -585,7 +586,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			Expect(k8sClient.Create(ctx, network)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, network) }()
 
-			reconciler := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: types.NamespacedName{Name: network.Name, Namespace: network.Namespace},
 			})
@@ -649,7 +650,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			Expect(k8sClient.Create(ctx, network)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, network) }()
 
-			reconciler := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: types.NamespacedName{Name: network.Name, Namespace: network.Namespace},
 			})
@@ -701,7 +702,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			Expect(k8sClient.Create(ctx, network)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, network) }()
 
-			reconciler := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: types.NamespacedName{Name: network.Name, Namespace: network.Namespace},
 			})
@@ -749,7 +750,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 			Expect(k8sClient.Create(ctx, network)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, network) }()
 
-			reconciler := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			reconciler := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{
 				NamespacedName: types.NamespacedName{Name: network.Name, Namespace: network.Namespace},
 			})
@@ -829,4 +830,12 @@ func putOnRecord(app *choristerv1alpha1.ChoApplication) {
 	GinkgoHelper()
 	app.Status.Audited = &choristerv1alpha1.AuditedState{Generation: app.Generation}
 	Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+}
+
+// newDomainNamespace makes a namespace as the controller of the application does.
+func newDomainNamespace(app, domain string) {
+	GinkgoHelper()
+	Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name: app + "-" + domain, Annotations: madeByChorister(app + "-" + domain),
+		Labels: map[string]string{labelApplication: app, labelDomain: domain}}})).To(Succeed())
 }

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,8 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/registry"
 	"github.com/chorister-dev/chorister/internal/scanning"
 	webhookv1alpha1 "github.com/chorister-dev/chorister/internal/webhook/v1alpha1"
@@ -201,6 +204,89 @@ var _ = Describe("What was approved is what runs", func() {
 		web.Spec.Image = "evil:1"
 		Expect(k8sClient.Update(ctx, web)).To(Succeed())
 		Expect(names()).To(ConsistOf("ChoCompute "+app.Name+"-api/later", "ChoCompute "+app.Name+"-api/web"))
+	})
+
+	It("names its people in the events of a ChoNetwork that it makes, changes and deletes", func() {
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{
+			{Host: "a.example", Port: 443}, {Host: "b.example", Port: 443}}}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
+		production := &corev1.Namespace{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: app.Name + "-api"}, production)).To(Succeed())
+		production.Labels = map[string]string{labelApplication: app.Name, labelDomain: "api"}
+		Expect(k8sClient.Update(ctx, production)).To(Succeed())
+		inSandbox := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: compute.Namespace},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api", Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"a.example"}}}}
+		Expect(k8sClient.Create(ctx, inSandbox)).To(Succeed())
+
+		networkLog := &switchLogger{}
+		nr := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: networkLog}
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: app.Name + "-api"}}
+		// look adds the note that the webhook would add, and lets the controller look.
+		look := func(who, what string) audit.Event {
+			GinkgoHelper()
+			networkLog.Events = nil
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
+			var recorded int64
+			if network.Status.Audited != nil {
+				recorded = network.Status.Audited.Edits
+			}
+			list, err := edits.Add(nil, recorded, edits.Edit{User: who, What: what, At: time.Now(), Generation: network.Generation})
+			Expect(err).NotTo(HaveOccurred())
+			network.Annotations = maps.Clone(network.Annotations)
+			network.Annotations[edits.Annotation] = edits.Encode(list)
+			Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			for range 2 {
+				_, err := nr.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(networkLog.Events).To(HaveLen(1))
+			Expect(client.IgnoreNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network))).To(Succeed())
+			return networkLog.Events[0]
+		}
+		promote := func(name, requester string, approvers ...string) {
+			GinkgoHelper()
+			if name != pr.Name {
+				pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+					Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: app.Name, Domain: "api", Sandbox: "alice", RequestedBy: requester}}
+				Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+			}
+			settle()
+			for _, who := range approvers {
+				approve(who)
+			}
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Completed"))
+		}
+		people := func(e audit.Event) []string {
+			return []string{e.Action, e.Actor, e.Details["promotion"], e.Details["requestedBy"], e.Details["approvedBy"]}
+		}
+
+		promote(pr.Name, "alice@example.com", "bob@example.com", "carol@example.com")
+		e := look(edits.Controller, edits.Spec)
+		Expect(people(e)).To(Equal([]string{"NetworkCreated", auditActorController, "default/" + app.Name, "alice@example.com", "bob@example.com, carol@example.com"}))
+		Expect(e.Details["opened"]).To(HaveSuffix("a.example:443"))
+
+		By("not naming them for what somebody does by hand afterwards")
+		network.Spec.Egress.Allowlist = []string{"a.example", "b.example"}
+		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		Expect(people(look("mallory", edits.Spec))).To(Equal([]string{"NetworkChanged", "mallory", "", "", ""}))
+
+		By("changing it")
+		promote(app.Name+"-2", "dave@example.com", "bob@example.com", "erin@example.com")
+		e = look(edits.Controller, edits.Spec)
+		Expect(people(e)).To(Equal([]string{"NetworkChanged", auditActorController, "default/" + app.Name + "-2", "dave@example.com", "bob@example.com, erin@example.com"}))
+		Expect(e.Details["closed"]).To(HaveSuffix("b.example:443"))
+
+		By("deleting it, and not copying onto one that is on its way out")
+		Expect(k8sClient.Delete(ctx, inSandbox)).To(Succeed())
+		promote(app.Name+"-3", "frank@example.com", "carol@example.com", "erin@example.com")
+		inSandbox.ObjectMeta = metav1.ObjectMeta{Name: "out", Namespace: compute.Namespace}
+		content := promotionContent{{"ChoNetwork", inSandbox}}
+		Expect(apierrors.IsConflict(content.copyTo(ctx, k8sClient, network.Namespace, pr))).To(BeTrue())
+		e = look(edits.Controller, edits.Deletion)
+		Expect(people(e)).To(Equal([]string{"NetworkDeleted", auditActorController, "default/" + app.Name + "-3", "frank@example.com", "carol@example.com, erin@example.com"}))
+		Expect(e.Details["closed"]).To(HaveSuffix("a.example:443"))
 	})
 
 	It("isn't completed before the resources run, and says after a time that they don't", func() {

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -215,6 +216,35 @@ var _ = Describe("No change is missing from the audit log", func() {
 			},
 			set:  func(obj client.Object, value string) { obj.(*choristerv1alpha1.ChoSandbox).Spec.Owner = value },
 			said: func(e audit.Event) string { return e.Details["owner"] },
+		},
+	}
+
+	subjects["the host of a ChoNetwork"] = subject{
+		create: func() client.Object {
+			app := newApp()
+			app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{
+				{Host: "a.example", Port: 443}, {Host: "b.example", Port: 443}}}}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			putOnRecord(app)
+			newDomainNamespace(app.Name, "api")
+			network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: app.Name + "-api"},
+				Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api",
+					Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"a.example"}}}}
+			Expect(k8sClient.Create(ctx, network)).To(Succeed())
+			return network
+		},
+		reconciler: func(c client.Client, l audit.Logger) reconcile.Reconciler {
+			return &ChoNetworkReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: l}
+		},
+		set: func(obj client.Object, value string) {
+			obj.(*choristerv1alpha1.ChoNetwork).Spec.Egress.Allowlist = []string{value + ".example"}
+		},
+		said: func(e audit.Event) string {
+			spec := choristerv1alpha1.ChoNetworkSpec{}
+			Expect(json.Unmarshal([]byte(e.Details["spec"]), &spec)).To(Succeed())
+			Expect(e.Details["opened"]).To(Or(BeEmpty(), HaveSuffix(" to "+spec.Egress.Allowlist[0]+":443")))
+			value, _, _ := strings.Cut(spec.Egress.Allowlist[0], ".")
+			return value
 		},
 	}
 

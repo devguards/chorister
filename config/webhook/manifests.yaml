@@ -31,6 +31,8 @@ webhooks:
     - chodomainmemberships/status
     - chosandboxes
     - chosandboxes/status
+    - chonetworks
+    - chonetworks/status
     - chopromotionrequests
   sideEffects: None
 ---
@@ -301,5 +303,6 @@ webhooks:
     - choclusters
     - chodomainmemberships
     - chosandboxes
+    - chonetworks
     - chopromotionrequests
   sideEffects: NoneOnDryRun
