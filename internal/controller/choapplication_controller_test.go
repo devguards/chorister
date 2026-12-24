@@ -637,6 +637,40 @@ var _ = Describe("ChoApplication Controller", func() {
 			Expect(healthCondition.Reason).To(Equal("NoPods"))
 		})
 
+		It("judges pods by whether they are ready, and leaves out those that are done", func() {
+			pod := func(name string, phase corev1.PodPhase, ready ...corev1.ConditionStatus) corev1.Pod {
+				p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.PodStatus{Phase: phase}}
+				for _, status := range ready {
+					p.Status.Conditions = append(p.Status.Conditions, corev1.PodCondition{Type: corev1.PodReady, Status: status})
+				}
+				return p
+			}
+			runs := pod("runs", corev1.PodRunning, corev1.ConditionTrue)
+			crashes := pod("crashes", corev1.PodRunning, corev1.ConditionFalse)
+			noNode := pod("a-no-node", corev1.PodPending)
+			noNode.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable}}
+			finished := pod("finished", corev1.PodSucceeded, corev1.ConditionFalse)
+			failed := pod("failed", corev1.PodFailed, corev1.ConditionFalse)
+			goes := pod("goes", corev1.PodRunning, corev1.ConditionFalse)
+			goes.DeletionTimestamp = &metav1.Time{}
+
+			for _, c := range []struct {
+				pods   []corev1.Pod
+				status metav1.ConditionStatus
+				says   string
+			}{
+				{[]corev1.Pod{runs}, metav1.ConditionTrue, "Domain api is healthy"},
+				{[]corev1.Pod{runs, crashes, noNode}, metav1.ConditionFalse, "2 of 3 pods of domain api aren't ready, such as a-no-node"},
+				{[]corev1.Pod{runs, finished, goes}, metav1.ConditionTrue, "Domain api is healthy"},
+				{[]corev1.Pod{runs, failed}, metav1.ConditionFalse, "1 of 2 pods of domain api aren't ready, such as failed"},
+				{[]corev1.Pod{finished}, metav1.ConditionUnknown, "Domain api runs no pods"},
+			} {
+				condition := healthOf("api", c.pods)
+				Expect(condition.Message).To(Equal(c.says))
+				Expect(condition.Status).To(Equal(c.status), c.says)
+			}
+		})
+
 		It("should detect isolated domains", func() {
 			app := &choristerv1alpha1.ChoApplication{}
 			Expect(app.IsIsolated("payments")).To(BeFalse())

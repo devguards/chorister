@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -466,6 +467,26 @@ var _ = Describe("Isolation in unusual states", func() {
 		bank := newWatched("wbank", nil, pricingFor("wshop"))
 		Eventually(policyNames, soon, often).WithArguments("wshop-web").Should(ContainElement("link-egress-to-wbank-pricing-8080"))
 		Eventually(policyNames, soon, often).WithArguments("wbank-pricing").Should(ContainElement("link-ingress-from-wshop-web-8080"))
+
+		By("saying at once when a pod of a domain isn't ready, is, or has finished")
+		settle()
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "waits", Namespace: "wshop-web"}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "app"}}}}
+		restrictPod(&pod.Spec, ptr.To(int64(1000)))
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		health := func() string {
+			app := &application{}
+			Expect(k8sClient.Get(ctx, keyOf(home, "wshop"), app)).To(Succeed())
+			return meta.FindStatusCondition(app.Status.Conditions, "DomainHealthy-web").Message
+		}
+		Eventually(health, soon, often).Should(Equal("1 of 1 pods of domain web aren't ready, such as waits"))
+		settle()
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		Eventually(health, soon, often).Should(Equal("Domain web is healthy"))
+		settle()
+		pod.Status.Phase = corev1.PodSucceeded
+		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		Eventually(health, soon, often).Should(Equal("Domain web runs no pods"))
 
 		By("putting back what somebody changed on a namespace")
 		ns := &corev1.Namespace{}

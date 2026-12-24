@@ -547,9 +547,29 @@ func (r *ChoApplicationReconciler) applicationsOfNamespace(ctx context.Context, 
 	var requests []reconcile.Request
 	for i := range list.Items {
 		app := &list.Items[i]
-		if slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return app.Name+"-"+d.Name == namespace }) {
+		if hasDomainIn(app, namespace) {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
 			requests = append(requests, r.linkedApplications(ctx, app)...)
+		}
+	}
+	return requests
+}
+
+func hasDomainIn(app *choristerv1alpha1.ChoApplication, namespace string) bool {
+	return slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return app.Name+"-"+d.Name == namespace })
+}
+
+// applicationOfPod maps a pod of a domain to its application, and any other pod to nothing.
+func (r *ChoApplicationReconciler) applicationOfPod(ctx context.Context, pod client.Object) []reconcile.Request {
+	list := &choristerv1alpha1.ChoApplicationList{}
+	if err := r.List(ctx, list); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list applications for a pod")
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range list.Items {
+		if hasDomainIn(&list.Items[i], pod.GetNamespace()) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
 		}
 	}
 	return requests

@@ -20,6 +20,7 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -554,49 +555,80 @@ func setCondition(conditions *[]metav1.Condition, condition metav1.Condition) {
 func (r *ChoApplicationReconciler) updateDomainHealthStatus(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, nsName string) {
 	log := logf.FromContext(ctx)
 
-	// Check if any pods are unhealthy in the domain namespace
 	var podList corev1.PodList
 	if err := r.List(ctx, &podList, client.InNamespace(nsName)); err != nil {
 		log.Error(err, "Failed to list pods for health check", "namespace", nsName)
 		return
 	}
+	condition := healthOf(domain.Name, podList.Items)
+	condition.ObservedGeneration = app.Generation
+	setCondition(&app.Status.Conditions, condition)
+}
 
-	healthy := true
-	if len(podList.Items) == 0 {
-		setCondition(&app.Status.Conditions, metav1.Condition{
-			Type:               fmt.Sprintf("DomainHealthy-%s", domain.Name),
-			Status:             metav1.ConditionUnknown,
-			Reason:             "NoPods",
-			Message:            fmt.Sprintf("Domain %s runs no pods", domain.Name),
-			ObservedGeneration: app.Generation,
-		})
-		return
+type podHealth int
+
+const (
+	podDone     podHealth = iota // finished, or on its way out: it says nothing about its domain
+	podNotReady                  // also one that waits for a node, which has no condition Ready yet
+	podReady
+)
+
+func healthOfPod(pod *corev1.Pod) podHealth {
+	if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded {
+		return podDone
 	}
-	for i := range podList.Items {
-		pod := &podList.Items[i]
-		for _, cond := range pod.Status.Conditions {
-			if cond.Type == corev1.PodReady && cond.Status != corev1.ConditionTrue {
-				healthy = false
-				break
-			}
+	if slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	}) {
+		return podReady
+	}
+	return podNotReady
+}
+
+// healthOf returns the condition DomainHealthy for a domain with these pods.
+func healthOf(domain string, pods []corev1.Pod) metav1.Condition {
+	condition := metav1.Condition{Type: "DomainHealthy-" + domain}
+	var waiting []string
+	running := 0
+	for i := range pods {
+		switch healthOfPod(&pods[i]) {
+		case podNotReady:
+			waiting = append(waiting, pods[i].Name)
+			running++
+		case podReady:
+			running++
 		}
 	}
-
-	status := metav1.ConditionTrue
-	reason := "Healthy"
-	message := fmt.Sprintf("Domain %s is healthy", domain.Name)
-	if !healthy {
-		status = metav1.ConditionFalse
-		reason = "Degraded"
-		message = fmt.Sprintf("Domain %s has unhealthy pods", domain.Name)
+	slices.Sort(waiting) // A list from the cache has no order.
+	switch {
+	case running == 0:
+		condition.Status, condition.Reason = metav1.ConditionUnknown, "NoPods"
+		condition.Message = fmt.Sprintf("Domain %s runs no pods", domain)
+	case len(waiting) == 0:
+		condition.Status, condition.Reason = metav1.ConditionTrue, "Healthy"
+		condition.Message = fmt.Sprintf("Domain %s is healthy", domain)
+	default:
+		condition.Status, condition.Reason = metav1.ConditionFalse, "Degraded"
+		condition.Message = fmt.Sprintf("%d of %d pods of domain %s aren't ready, such as %s", len(waiting), running, domain, waiting[0])
 	}
-	setCondition(&app.Status.Conditions, metav1.Condition{
-		Type:               fmt.Sprintf("DomainHealthy-%s", domain.Name),
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: app.Generation,
-	})
+	return condition
+}
+
+// podHealthChanges lets through what can change DomainHealthy. A pod gets many more updates.
+var podHealthChanges = predicate.Funcs{
+	CreateFunc: func(e event.CreateEvent) bool { return countsForHealth(e.Object) },
+	DeleteFunc: func(e event.DeleteEvent) bool { return countsForHealth(e.Object) },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		before, ok := e.ObjectOld.(*corev1.Pod)
+		after, ok2 := e.ObjectNew.(*corev1.Pod)
+		return ok && ok2 && healthOfPod(before) != healthOfPod(after)
+	},
+	GenericFunc: func(event.GenericEvent) bool { return false },
+}
+
+func countsForHealth(object client.Object) bool {
+	pod, ok := object.(*corev1.Pod)
+	return ok && healthOfPod(pod) != podDone
 }
 
 // updateEgressHealthStatus initialises the per-FQDN egress health map so
@@ -642,6 +674,7 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			// Isolating a domain is an annotation, and it closes the links to it.
 			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace)).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.applicationOfPod), builder.WithPredicates(podHealthChanges)).
 		Watches(&choristerv1alpha1.ChoDatabase{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoCache{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoQueue{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
