@@ -139,12 +139,10 @@ var _ = Describe("Changes by others", func() {
 		// It belongs in production because of this promotion.
 		content, err := promotionContent{{"ChoNetwork", network}}.summary()
 		Expect(err).NotTo(HaveOccurred())
-		pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: app + "-out", Namespace: "default"},
-			Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: app, Domain: "pay", Sandbox: "al", RequestedBy: "a@example.com"}}
-		Expect(k8sClient.Create(ctx, pr)).To(Succeed())
-		pr.Status.Content = content
-		setCondition(&pr.Status.Conditions, metav1.Condition{Type: choristerv1alpha1.PromotionCopied, Status: metav1.ConditionTrue, Reason: "Test"})
-		Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+		promoted := &choristerv1alpha1.ChoApplication{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: "default", Name: app}, promoted)).To(Succeed())
+		promoted.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Request: app + "-out", Resources: content.Resources}}
+		Expect(k8sClient.Status().Update(ctx, promoted)).To(Succeed())
 		return network
 	}
 	reconcileOnce := func(obj client.Object) error {

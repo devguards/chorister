@@ -484,18 +484,18 @@ func (r liveReader) List(ctx context.Context, list client.ObjectList, opts ...cl
 func findUnpromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication, namespaces []string) ([]*unstructured.Unstructured, error) {
 	// Read before and after the components, so that those of a promotion that copies right
 	// now are known in both states.
-	var requests, after choristerv1alpha1.ChoPromotionRequestList
-	if err := c.List(ctx, &requests, client.InNamespace(app.Namespace)); err != nil {
+	before, err := readPromoted(ctx, c, app)
+	if err != nil {
 		return nil, err
 	}
 	content := make([]promotionContent, len(namespaces))
 	for i, namespace := range namespaces {
-		var err error
 		if content[i], err = readPromotionContent(ctx, c, namespace); err != nil {
 			return nil, err
 		}
 	}
-	if err := c.List(ctx, &after, client.InNamespace(app.Namespace)); err != nil {
+	after, err := readPromoted(ctx, c, app)
+	if err != nil {
 		return nil, err
 	}
 	var found []*unstructured.Unstructured
@@ -506,7 +506,7 @@ func findUnpromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1
 			return nil, err
 		}
 		domain := strings.TrimPrefix(namespace, app.Name+"-")
-		approved := append(inProduction(requests.Items, app.Name, domain), inProduction(after.Items, app.Name, domain)...)
+		approved := append(before[domain], after[domain]...)
 		for i, r := range summary.Resources {
 			object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(there[i].object)
 			if err != nil {
@@ -524,30 +524,46 @@ func findUnpromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1
 	return found, nil
 }
 
-// inProduction returns what the last promotion of a domain left in production, and what
-// those that are at it now put there.
-func inProduction(requests []choristerv1alpha1.ChoPromotionRequest, app, domain string) []choristerv1alpha1.PromotedResource {
-	var last *choristerv1alpha1.ChoPromotionRequest
-	var when time.Time
-	var resources []choristerv1alpha1.PromotedResource
-	for i := range requests {
-		pr := &requests[i]
-		if pr.Spec.Application != app || pr.Spec.Domain != domain || pr.Status.Content == nil {
-			continue
-		}
-		copied := meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionCopied)
-		if copied == nil || copied.Status != metav1.ConditionTrue {
-			if pr.Status.Phase == choristerv1alpha1.PromotionExecuting {
-				resources = append(resources, pr.Status.Content.Resources...)
-			}
-			continue
-		}
-		if last == nil || copied.LastTransitionTime.After(when) {
-			last, when = pr, copied.LastTransitionTime.Time
+// readPromoted returns, by domain, what the last promotion left in production and what those
+// that are at it now put there. The requests of finished ones don't matter: somebody may
+// have deleted them. A promotion is on record in the application before it is Copied, so
+// the requests are read first.
+func readPromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication) (map[string][]choristerv1alpha1.PromotedResource, error) {
+	promoted := map[string][]choristerv1alpha1.PromotedResource{}
+	var requests choristerv1alpha1.ChoPromotionRequestList
+	if err := c.List(ctx, &requests, client.InNamespace(app.Namespace)); err != nil {
+		return nil, err
+	}
+	for i := range requests.Items {
+		pr := &requests.Items[i]
+		if pr.Spec.Application == app.Name && pr.Status.Content != nil && pr.Status.Phase == choristerv1alpha1.PromotionExecuting && !isCopied(pr) {
+			promoted[pr.Spec.Domain] = append(promoted[pr.Spec.Domain], pr.Status.Content.Resources...)
 		}
 	}
-	if last != nil {
-		resources = append(resources, last.Status.Content.Resources...)
+	var apps choristerv1alpha1.ChoApplicationList
+	if err := c.List(ctx, &apps, client.InNamespace(app.Namespace)); err != nil {
+		return nil, err
 	}
-	return resources
+	for i := range apps.Items {
+		if apps.Items[i].Name != app.Name {
+			continue
+		}
+		for domain, last := range apps.Items[i].Status.Promoted {
+			promoted[domain] = append(promoted[domain], last.Resources...)
+		}
+	}
+	return promoted, nil
+}
+
+// recordPromoted notes in the application what a promotion has put into production.
+func recordPromoted(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.ChoPromotionRequest) error {
+	last := choristerv1alpha1.LastPromotion{Request: pr.Name, Resources: pr.Status.Content.Resources}
+	if equality.Semantic.DeepEqual(app.Status.Promoted[pr.Spec.Domain], last) {
+		return nil
+	}
+	if app.Status.Promoted == nil {
+		app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{}
+	}
+	app.Status.Promoted[pr.Spec.Domain] = last
+	return c.Status().Update(ctx, app)
 }

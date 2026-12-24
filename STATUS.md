@@ -156,7 +156,8 @@ means:
   the rule of a ChoNetwork that doesn't exist is deleted without an event.
   The condition `OnlyPromoted` of the application names components in production that aren't as
   the last promotion left them, because somebody made or changed them while the rules were off
-  (audit log: `UnpromotedComponentFound`). They go on running. Ordinary pods that somebody
+  (audit log: `UnpromotedComponentFound`). They go on running. What the last promotion left is in
+  `status.promoted` of the application, so a request can be deleted. Ordinary pods that somebody
   started then aren't reported, nor is anything in a production cluster of its own.
   `RightsFromMemberships` of the application or sandbox names RoleBindings that no membership
   gives and no database needs (audit log: `ForeignRoleBindingFound`). Until somebody deletes them, they

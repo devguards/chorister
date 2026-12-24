@@ -330,6 +330,66 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(names()).To(ConsistOf("ChoCompute "+app.Name+"-api/later", "ChoQueue "+app.Name+"-api/unseen", "ChoCompute "+app.Name+"-api/web"))
 	})
 
+	It("still knows what it put into production after the requests are deleted", func() {
+		names := func() []string {
+			GinkgoHelper()
+			found, err := unpromoted(ctx, k8sClient, app, []string{app.Name + "-api"})
+			Expect(err).NotTo(HaveOccurred())
+			names := make([]string, 0, len(found))
+			for _, o := range found {
+				names = append(names, o.GetKind()+" "+o.GetName())
+			}
+			return names
+		}
+		promote := func() *choristerv1alpha1.ChoPromotionRequest {
+			GinkgoHelper()
+			settle()
+			approve("bob@example.com")
+			approve("carol@example.com")
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Completed"))
+			Expect(names()).To(BeEmpty())
+			done := pr
+			pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{GenerateName: app.Name + "-", Namespace: ns}, Spec: done.Spec}
+			return done
+		}
+		remove := func(done *choristerv1alpha1.ChoPromotionRequest) {
+			GinkgoHelper()
+			Expect(k8sClient.Delete(ctx, done)).To(Succeed())
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(done)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(done), done))).To(BeTrue())
+		}
+		cache := func(namespace, size string) *choristerv1alpha1.ChoCache {
+			return &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "events", Namespace: namespace},
+				Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api", Size: size}}
+		}
+
+		By("promoting a cache, archiving it and promoting it again")
+		inSandbox := cache(compute.Namespace, "small")
+		Expect(k8sClient.Create(ctx, inSandbox)).To(Succeed())
+		first := promote()
+		Expect(k8sClient.Delete(ctx, inSandbox)).To(Succeed())
+		Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+		second := promote()
+		Expect(k8sClient.Create(ctx, cache(compute.Namespace, "medium"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+		third := promote()
+
+		By("deleting the requests, the last one first")
+		for _, done := range []*choristerv1alpha1.ChoPromotionRequest{third, first, second} {
+			remove(done)
+			Expect(names()).To(BeEmpty(), "after "+done.Name)
+		}
+
+		By("noticing a change by hand, also one back to what an earlier promotion put there")
+		there := cache(app.Name+"-api", "")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(there), there)).To(Succeed())
+		there.Spec.Size = "small"
+		Expect(k8sClient.Update(ctx, there)).To(Succeed())
+		Expect(names()).To(ConsistOf("ChoCache events"))
+	})
+
 	It("names its people in the events of a ChoNetwork that it makes, changes and deletes", func() {
 		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{
 			{Host: "a.example", Port: 443}, {Host: "b.example", Port: 443}}}}

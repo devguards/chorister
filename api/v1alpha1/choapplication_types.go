@@ -350,6 +350,11 @@ type ChoApplicationStatus struct {
 	// +optional
 	DomainNamespaces map[string]string `json:"domainNamespaces,omitempty"`
 
+	// promoted says for each domain what its last promotion put into production. It stays when
+	// somebody deletes the request.
+	// +optional
+	Promoted map[string]LastPromotion `json:"promoted,omitempty"`
+
 	// egressHealth summarizes per-FQDN egress health. Nobody measures it yet, so all are Unknown.
 	// +optional
 	EgressHealth map[string]EgressHealthStatus `json:"egressHealth,omitempty"`
@@ -358,6 +363,17 @@ type ChoApplicationStatus struct {
 	// Nobody fills it in yet.
 	// +optional
 	SandboxSummary map[string]DomainSandboxSummary `json:"sandboxSummary,omitempty"`
+}
+
+// LastPromotion is what the last promotion of a domain put into production.
+type LastPromotion struct {
+	// request is the name of the promotion request.
+	Request string `json:"request"`
+
+	// resources lists what it copied.
+	// +listType=atomic
+	// +optional
+	Resources []PromotedResource `json:"resources,omitempty"`
 }
 
 // AccessStatus is what a comparison of declared and actual access found.

@@ -634,6 +634,47 @@ spec:
               phase:
                 description: phase is the high-level phase of the application.
                 type: string
+              promoted:
+                additionalProperties:
+                  description: LastPromotion is what the last promotion of a domain
+                    put into production.
+                  properties:
+                    request:
+                      description: request is the name of the promotion request.
+                      type: string
+                    resources:
+                      description: resources lists what it copied.
+                      items:
+                        description: PromotedResource is one resource that a promotion
+                          copies.
+                        properties:
+                          hash:
+                            description: hash is the SHA-256 over kind, name, labels
+                              and spec.
+                            type: string
+                          image:
+                            description: image is the container image, if the resource
+                              names one.
+                            type: string
+                          kind:
+                            description: kind is the kind of the resource.
+                            type: string
+                          name:
+                            description: name is the name of the resource.
+                            type: string
+                        required:
+                        - kind
+                        - name
+                        type: object
+                      type: array
+                      x-kubernetes-list-type: atomic
+                  required:
+                  - request
+                  type: object
+                description: |-
+                  promoted says for each domain what its last promotion put into production. It stays when
+                  somebody deletes the request.
+                type: object
               rules:
                 description: rules is what chorister knows about the network rules
                   it looks after here.

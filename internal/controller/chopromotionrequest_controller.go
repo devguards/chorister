@@ -255,6 +255,11 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 				fmt.Sprintf("Failed to archive orphaned resources: %v", err))
 		}
 
+		// First, so that no request is Copied without it. If this fails, copying starts over.
+		if err := recordPromoted(ctx, r.Client, app, pr); err != nil {
+			return ctrl.Result{}, err
+		}
+
 		pr.Status.CompiledWithRevision = pr.Spec.CompiledWithRevision
 		pr.Status.TargetCluster = targetClusterName
 		setCondition(&pr.Status.Conditions, metav1.Condition{

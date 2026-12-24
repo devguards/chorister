@@ -384,6 +384,7 @@ var _ = Describe("No change is missing from the audit log", func() {
 			// copied already. What the log says about the promotion has to stay true all the same.
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
 			reached, copied := pr.Status.Phase, isCopied(pr)
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed()) // it may say by now what was promoted
 			app.Spec.Policy.Promotion.RequiredApprovers = 2
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
 			settle(healthy, pr)
