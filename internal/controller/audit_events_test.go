@@ -43,11 +43,13 @@ import (
 type switchLogger struct {
 	audit.MemoryLogger
 	broken bool
+	tries  int
 }
 
 func (l *switchLogger) Log(ctx context.Context, e audit.Event) error {
 	if l.broken {
-		return errors.New("loki is down")
+		l.tries++
+		return fmt.Errorf("loki is down, try %d", l.tries)
 	}
 	return l.MemoryLogger.Log(ctx, e)
 }
@@ -209,10 +211,14 @@ var _ = Describe("Audit events", func() {
 			settle(r, pr)
 			approve("bob@example.com")
 			refused(r, pr)
+			before := pr.ResourceVersion
+			refused(r, pr)
+			Expect(pr.ResourceVersion).To(Equal(before), "a new error text must not wake the controller again")
 			Expect(pr.Status.Phase).To(Equal("Pending"))
 			settle(r, pr)
 			Expect(pr.Status.Phase).To(Equal("Completed"))
 			Expect(meta.FindStatusCondition(pr.Status.Conditions, "AuditReady")).To(BeNil())
+			Expect(meta.FindStatusCondition(pr.Status.Conditions, "Ready")).To(BeNil(), "it said that a change waits")
 		})
 	})
 
@@ -433,8 +439,15 @@ var _ = Describe("Audit events", func() {
 			settle(r, sb)
 			Expect(events()).To(Equal([]string{"SandboxCreated by unknown"}))
 
-			if i == 0 {
+			if i == 0 { // while a change is still waiting for the log
+				sb.Spec.Owner = "bob"
+				Expect(k8sClient.Update(ctx, sb)).To(Succeed())
+				refused(r, sb)
 				Expect(k8sClient.Delete(ctx, sb)).To(Succeed())
+				settle(r, sb)
+				Expect(log.Events).NotTo(BeEmpty())
+				Expect(log.Events[0].Action).To(Equal("SandboxChanged"))
+				log.Events = log.Events[1:]
 			} else {
 				sb.Status.LastApplyTime = &metav1.Time{Time: time.Now().Add(-48 * time.Hour)}
 				Expect(k8sClient.Status().Update(ctx, sb)).To(Succeed())

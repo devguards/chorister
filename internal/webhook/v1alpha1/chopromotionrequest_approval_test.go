@@ -178,6 +178,11 @@ func TestApprovalWebhook_RejectsRemovalAndMutation(t *testing.T) {
 	if _, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), approvalPR(existing), approvalPR(mutated)); err == nil {
 		t.Fatal("mutating an existing approval must be rejected")
 	}
+	redated := existing
+	redated.ApprovedAt = metav1.NewTime(existing.ApprovedAt.Add(time.Minute))
+	if _, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), approvalPR(existing), approvalPR(redated)); err == nil {
+		t.Fatal("an existing approval must keep its time")
+	}
 }
 
 func TestApprovalWebhook_RejectsDuplicateApprover(t *testing.T) {
@@ -191,6 +196,9 @@ func TestApprovalWebhook_RejectsDuplicateApprover(t *testing.T) {
 
 	if _, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), approvalPR(existing), newPR); err == nil {
 		t.Fatal("a second approval by the same identity must be rejected")
+	}
+	if _, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), approvalPR(), newPR); err == nil {
+		t.Fatal("two approvals by the same identity at once must be rejected")
 	}
 }
 

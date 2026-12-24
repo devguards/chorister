@@ -305,6 +305,24 @@ var _ = Describe("No change is missing from the audit log", func() {
 		}
 	})
 
+	It("when the controller is killed before a promotion request has its finalizer", func() {
+		newNamespace(SandboxNamespace("early", "api", "s"))
+		for steps, done := 0, false; !done; steps++ {
+			pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("early-%d", steps), Namespace: ns},
+				Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: "early", Domain: "api", Sandbox: "s", RequestedBy: "alice"}}
+			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+			kill := &killSwitch{left: steps}
+			done = reconcileOnce(&ChoPromotionRequestReconciler{Client: kill.client(), Scheme: k8sClient.Scheme(),
+				AuditLogger: killedLogger{kill, audit.NewMemoryLogger()}}, pr) == nil
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+			if pr.Status.Content != nil { // from here on it can be approved
+				Expect(pr.Finalizers).To(ContainElement(choristerv1alpha1.PromotionFinalizer), "killed after %d steps", steps)
+			}
+			// Otherwise the request was refused, and this checks nothing.
+			Expect(!done || pr.Status.Content != nil).To(BeTrue())
+		}
+	})
+
 	It("when the controller is killed at any step of a promotion", func() {
 		for steps, done := 0, false; !done; steps++ {
 			Expect(steps).To(BeNumerically("<", 40))
