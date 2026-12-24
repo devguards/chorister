@@ -1,0 +1,189 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package lokitest is a stand-in for Loki in tests. It keeps lines in memory
+// and applies the limits a default Loki applies, as given in its docs.
+package lokitest
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"sort"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+)
+
+const (
+	maxEntries  = 5000                        // max_entries_limit_per_query
+	maxRange    = 30*24*time.Hour + time.Hour // max_query_length
+	maxLineSize = 256 << 10                   // max_line_size
+	maxAge      = 7 * 24 * time.Hour          // reject_old_samples_max_age
+)
+
+// Line is one stored log line.
+type Line struct {
+	Time   int64
+	Labels map[string]string
+	Text   string
+}
+
+// Server is a fake Loki.
+type Server struct {
+	*httptest.Server
+	mu     sync.Mutex
+	lines  []Line
+	status int
+}
+
+// New starts a fake Loki that stops with the test.
+func New(t testing.TB) *Server {
+	s := &Server{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /loki/api/v1/push", s.push)
+	mux.HandleFunc("GET /loki/api/v1/query_range", s.query)
+	s.Server = httptest.NewServer(mux)
+	t.Cleanup(s.Close)
+	return s
+}
+
+// Add stores a line in the audit stream directly, without the push limits.
+func (s *Server) Add(at time.Time, text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lines = append(s.lines, Line{Time: at.UnixNano(), Labels: map[string]string{"job": "chorister-audit"}, Text: text})
+}
+
+// Texts returns the stored lines in the order they came in.
+func (s *Server) Texts() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	texts := make([]string, 0, len(s.lines))
+	for _, l := range s.lines {
+		texts = append(texts, l.Text)
+	}
+	return texts
+}
+
+// Edit replaces the stored lines with what edit returns.
+func (s *Server) Edit(edit func([]Line) []Line) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lines = edit(s.lines)
+}
+
+// Refuse makes every push fail with the given status; 0 accepts them again.
+func (s *Server) Refuse(status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status = status
+}
+
+func (s *Server) push(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.status != 0 {
+		http.Error(w, "refused by the test", s.status)
+		return
+	}
+	var body struct {
+		Streams []struct {
+			Stream map[string]string
+			Values [][2]string
+		}
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	for _, stream := range body.Streams {
+		for _, v := range stream.Values {
+			ts, err := strconv.ParseInt(v[0], 10, 64)
+			switch {
+			case err != nil:
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			case time.Since(time.Unix(0, ts)) > maxAge:
+				http.Error(w, "timestamp too old", http.StatusBadRequest)
+				return
+			case len(v[1]) > maxLineSize:
+				http.Error(w, "max entry size exceeded", http.StatusBadRequest)
+				return
+			}
+			s.lines = append(s.lines, Line{Time: ts, Labels: stream.Stream, Text: v[1]})
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+var (
+	selector = regexp.MustCompile(`^\{([^}]*)\}`)
+	matcher  = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*")`)
+)
+
+func (s *Server) query(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	q := r.URL.Query()
+	start, _ := strconv.ParseInt(q.Get("start"), 10, 64)
+	end, _ := strconv.ParseInt(q.Get("end"), 10, 64)
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit > maxEntries || time.Duration(end-start) > maxRange {
+		http.Error(w, "query exceeds a limit", http.StatusBadRequest)
+		return
+	}
+
+	logql := q.Get("query")
+	labels := matcher.FindAllStringSubmatch(selector.FindString(logql), -1)
+	fields := matcher.FindAllStringSubmatch(selector.ReplaceAllString(logql, ""), -1)
+
+	var hits []Line
+	for _, l := range s.lines {
+		var event map[string]any
+		_ = json.Unmarshal([]byte(l.Text), &event)
+		ok := l.Time >= start && l.Time < end
+		for _, m := range labels {
+			ok = ok && strconv.Quote(l.Labels[m[1]]) == m[2]
+		}
+		for _, m := range fields {
+			value, _ := event[m[1]].(string)
+			ok = ok && strconv.Quote(value) == m[2]
+		}
+		if ok {
+			hits = append(hits, l)
+		}
+	}
+	sort.SliceStable(hits, func(i, j int) bool { return hits[i].Time > hits[j].Time })
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+
+	// One stream per line, oldest first: nothing may rely on the stream order.
+	result := []any{}
+	for i := len(hits) - 1; i >= 0; i-- {
+		result = append(result, map[string]any{
+			"stream": hits[i].Labels,
+			"values": [][2]string{{strconv.FormatInt(hits[i].Time, 10), hits[i].Text}},
+		})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status": "success",
+		"data":   map[string]any{"resultType": "streams", "result": result},
+	})
+}

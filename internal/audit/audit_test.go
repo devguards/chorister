@@ -150,8 +150,10 @@ func TestLokiLogger_SendsEventToEndpoint(t *testing.T) {
 	if stream.Stream["job"] != "chorister-audit" {
 		t.Errorf("expected job=chorister-audit, got %s", stream.Stream["job"])
 	}
-	if stream.Stream["resource"] != "ChoCompute/api" {
-		t.Errorf("expected resource=ChoCompute/api, got %s", stream.Stream["resource"])
+	// A label per resource or action would make a stream for each of them, and
+	// Loki refuses new streams above its limit.
+	if len(stream.Stream) != 1 {
+		t.Errorf("expected only the job label, got %v", stream.Stream)
 	}
 
 	if len(stream.Values) != 1 {

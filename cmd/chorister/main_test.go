@@ -26,8 +26,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit/lokitest"
+	"github.com/chorister-dev/chorister/internal/query"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
@@ -1625,21 +1628,52 @@ func TestCLI_AdminScan_RequiresApp(t *testing.T) {
 // CLI-6.1 — admin audit
 // ---------------------------------------------------------------------------
 
-func TestCLI_AdminAudit_RequiresDomain(t *testing.T) {
-	// When CHORISTER_LOKI_URL is not set, the command should still accept args.
-	// We just verify it can run (even if Loki is unreachable, it should return error not panic).
-	s := testScheme()
-	fc := fake.NewClientBuilder().WithScheme(s).Build()
-	// Should error because Loki is unreachable, not panic
-	_, _ = executeCmdWithClient(fc, "admin", "audit", "--domain", "payments", "--since", "1h")
+func TestCLI_AdminAudit(t *testing.T) {
+	loki := lokitest.New(t)
+	t.Setenv("CHORISTER_LOKI_URL", loki.URL)
+	loki.Add(time.Now().Add(-6*24*time.Hour), `{"action":"promote","resource":"old","domain":"payments"}`)
+	loki.Add(time.Now().Add(-time.Minute),
+		`{"action":"promote","resource":"new","domain":"payments","details":{"image":"api:2"}}`)
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).Build()
+
+	out, err := executeCmdWithClient(fc, "admin", "audit", "--domain", "payments", "--since", "7d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "old") || !strings.Contains(out, `image="api:2"`) {
+		t.Errorf("want both events and the details, got:\n%s", out)
+	}
+
+	out, err = executeCmdWithClient(fc, "admin", "audit", "--since", "7d", "--limit", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, " old ") || !strings.Contains(out, "Only the newest 1 events") {
+		t.Errorf("want one event and a notice, got:\n%s", out)
+	}
 }
 
-func TestCLI_AdminAudit_InvalidSince(t *testing.T) {
-	s := testScheme()
-	fc := fake.NewClientBuilder().WithScheme(s).Build()
-	_, err := executeCmdWithClient(fc, "admin", "audit", "--since", "not-a-duration")
-	if err == nil {
-		t.Fatal("Expected error for invalid --since")
+func TestAuditLokiURL(t *testing.T) {
+	t.Setenv("CHORISTER_LOKI_URL", "")
+	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}
+	cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{MonitoringNamespace: "mon"}
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(cluster).Build()
+	got, err := auditLokiURL(context.Background(), query.NewQuerier(fc))
+	if err != nil || got != "http://loki.mon.svc.cluster.local:3100" {
+		t.Errorf("want the Loki of the ChoCluster, got %q, %v", got, err)
+	}
+}
+
+func TestCLI_AdminAudit_InvalidFlags(t *testing.T) {
+	t.Setenv("CHORISTER_LOKI_URL", lokitest.New(t).URL)
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).Build()
+	for _, args := range [][]string{
+		{"--since", "not-a-duration"}, {"--since", "0h"}, {"--since", "-7d"}, {"--limit", "0"},
+	} {
+		_, err := executeCmdWithClient(fc, append([]string{"admin", "audit"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "--") {
+			t.Errorf("%v: want an error that names the flag, got %v", args, err)
+		}
 	}
 }
 

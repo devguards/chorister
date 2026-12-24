@@ -439,17 +439,9 @@ func detectLokiURL(c client.Reader, overrideURL string) string {
 	}
 
 	for _, cluster := range clusterList.Items {
-		// Skip if observability is explicitly disabled
-		if cluster.Spec.Observability != nil && cluster.Spec.Observability.Enabled != nil && !*cluster.Spec.Observability.Enabled {
-			continue
+		if url := audit.ClusterLokiURL(&cluster); url != "" {
+			return url
 		}
-
-		monNs := "cho-monitoring"
-		if cluster.Spec.Observability != nil && cluster.Spec.Observability.MonitoringNamespace != "" {
-			monNs = cluster.Spec.Observability.MonitoringNamespace
-		}
-
-		return fmt.Sprintf("http://loki.%s.svc.cluster.local:3100", monNs)
 	}
 
 	return ""

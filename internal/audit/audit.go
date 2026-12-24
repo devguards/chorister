@@ -25,7 +25,12 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
+
+// LokiJob is the stream label that marks chorister's audit events in Loki.
+const LokiJob = "chorister-audit"
 
 // Event represents a structured audit event.
 type Event struct {
@@ -61,6 +66,21 @@ func (l *NoopLogger) Log(_ context.Context, _ Event) error {
 }
 
 // --- LokiLogger ---
+
+// ClusterLokiURL returns where the given cluster runs Loki, or "" if its
+// observability stack is switched off.
+func ClusterLokiURL(cluster *choristerv1alpha1.ChoCluster) string {
+	monNs := "cho-monitoring"
+	if obs := cluster.Spec.Observability; obs != nil {
+		if obs.Enabled != nil && !*obs.Enabled {
+			return ""
+		}
+		if obs.MonitoringNamespace != "" {
+			monNs = obs.MonitoringNamespace
+		}
+	}
+	return fmt.Sprintf("http://loki.%s.svc.cluster.local:3100", monNs)
+}
 
 // LokiLogger sends structured audit events to a Loki push API endpoint.
 type LokiLogger struct {
@@ -105,12 +125,9 @@ func (l *LokiLogger) Log(ctx context.Context, event Event) error {
 	payload := lokiPushRequest{
 		Streams: []lokiStream{
 			{
-				Stream: map[string]string{
-					"job":      "chorister-audit",
-					"level":    "info",
-					"resource": event.Resource,
-					"action":   event.Action,
-				},
+				// One label only: Loki limits the number of streams, so a label
+				// per resource would end in refused events.
+				Stream: map[string]string{"job": LokiJob},
 				Values: [][]string{
 					{strconv.FormatInt(ts.UnixNano(), 10), string(eventJSON)},
 				},

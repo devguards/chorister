@@ -19,6 +19,8 @@ package report
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -69,13 +71,17 @@ type ComplianceResult struct {
 // Columns: TIME, ACTOR, ACTION, RESOURCE, DOMAIN, RESULT
 func AuditReport(entries []query.AuditEntry) TableData {
 	td := TableData{
-		Headers: []string{"TIME", "ACTOR", "ACTION", "RESOURCE", "DOMAIN", "RESULT"},
+		Headers: []string{"TIME", "ACTOR", "ACTION", "RESOURCE", "DOMAIN", "RESULT", "DETAILS"},
 		Rows:    make([][]string, 0, len(entries)),
 	}
 	for _, e := range entries {
 		resource := e.Resource
 		if e.Namespace != "" && resource != "" {
 			resource = e.Namespace + "/" + resource
+		}
+		details := make([]string, 0, len(e.Details))
+		for _, k := range slices.Sorted(maps.Keys(e.Details)) {
+			details = append(details, fmt.Sprintf("%s=%q", k, e.Details[k]))
 		}
 		td.Rows = append(td.Rows, []string{
 			e.Timestamp.Format("2006-01-02 15:04:05"),
@@ -84,6 +90,7 @@ func AuditReport(entries []query.AuditEntry) TableData {
 			resource,
 			e.Domain,
 			e.Result,
+			strings.Join(details, " "),
 		})
 	}
 	return td

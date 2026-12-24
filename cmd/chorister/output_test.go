@@ -19,8 +19,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/chorister-dev/chorister/internal/report"
 )
@@ -129,5 +131,48 @@ func TestRenderOutput_Dispatch(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "name: test") {
 		t.Fatalf("Expected YAML output, got:\n%s", buf.String())
+	}
+}
+
+// What other people wrote must not add rows to a table or control the terminal.
+func TestOutput_SafeForTerminal(t *testing.T) {
+	const evil = "alice\x1b[2K\r\nmallory  approve\u202e\u009b1A\xff\u2028 ok"
+	const shown = `alice\x1b[2K\r\nmallory  approve\u202e\u009b1A\xff\u2028 ok`
+
+	var table, summary bytes.Buffer
+	renderTable(&table, &report.TableData{
+		Headers: []string{"ACTOR", "RESULT"}, Rows: [][]string{{evil, "ok"}, {"Zoë 東京", "ok"}},
+	})
+	renderStatusSummary(&summary, &report.StatusSummary{
+		Name: evil, Phase: evil, Details: map[string]string{"Note": evil},
+		Conditions: []report.ConditionSummary{{Type: "Ready", Message: evil}},
+	})
+	for name, tc := range map[string]struct {
+		out          string
+		lines, times int
+	}{"table": {table.String(), 3, 1}, "summary": {summary.String(), 8, 4}} {
+		if strings.ContainsAny(tc.out, "\x1b\r\u202e\u009b\u2028") || !utf8.ValidString(tc.out) ||
+			strings.Count(tc.out, "\n") != tc.lines {
+			t.Errorf("%s: want %d lines without control characters, got %q", name, tc.lines, tc.out)
+		}
+		if strings.Count(tc.out, shown) != tc.times {
+			t.Errorf("%s: want the text shown %d time(s) as %s, got:\n%s", name, tc.times, shown, tc.out)
+		}
+	}
+	if !strings.Contains(table.String(), "Zoë 東京") {
+		t.Errorf("letters of any language must stay, got:\n%s", table.String())
+	}
+
+	if got := safeError(errors.New("first\nTip: \x1b[31mred")); got != "first\n  Tip: \\x1b[31mred" {
+		t.Errorf("got %q", got)
+	}
+
+	var out bytes.Buffer
+	if err := renderJSON(&out, []string{evil}); err != nil {
+		t.Fatal(err)
+	}
+	var back []string
+	if err := json.Unmarshal(out.Bytes(), &back); err != nil || back[0] != strings.ToValidUTF8(evil, "\ufffd") {
+		t.Errorf("JSON must keep the text as it is, got %q, %v", back, err)
 	}
 }

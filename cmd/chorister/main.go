@@ -44,10 +44,12 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/loader"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/report"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 const (
@@ -78,8 +80,11 @@ func setConditionOnStatus(conditions *[]metav1.Condition, condition metav1.Condi
 }
 
 func main() {
-	if err := newRootCmd().Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+	root := newRootCmd()
+	// An error can quote what a server answered, so it is printed here and not by cobra.
+	root.SilenceErrors = true
+	if err := root.Execute(); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", safeError(err))
 		os.Exit(1)
 	}
 }
@@ -1721,7 +1726,7 @@ func newAdminAppDeleteCmd() *cobra.Command {
 				if ns == "" {
 					ns = "(not yet created)"
 				}
-				fmt.Fprintf(cmd.OutOrStdout(), "  - %s (namespace: %s)\n", d.Name, ns)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  - %s (namespace: %s)\n", safeText(d.Name), safeText(ns))
 			}
 
 			if dryRun {
@@ -2138,8 +2143,8 @@ func newAdminMemberRemoveCmd() *cobra.Command {
 			}
 
 			fmt.Fprintf(cmd.OutOrStdout(), "Membership: %s\n", target.Name)
-			fmt.Fprintf(cmd.OutOrStdout(), "  Identity: %s\n", target.Spec.Identity)
-			fmt.Fprintf(cmd.OutOrStdout(), "  Role:     %s\n", target.Spec.Role)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Identity: %s\n", safeText(target.Spec.Identity))
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Role:     %s\n", safeText(target.Spec.Role))
 			fmt.Fprintf(cmd.OutOrStdout(), "  Domain:   %s/%s\n", appName, domainName)
 
 			if !confirm {
@@ -2717,16 +2722,13 @@ func newAdminAuditCmd() *cobra.Command {
 		Short: "Query the audit log for platform events",
 		Long: `Queries the Loki audit log for chorister platform events: promotions, approvals, member changes, isolation events, and resource deletions.
 
-The Loki URL is read from the CHORISTER_LOKI_URL environment variable (default: http://loki.monitoring.svc:3100).`,
+The Loki URL is read from the CHORISTER_LOKI_URL environment variable.
+Without it, the Loki that the ChoCluster runs is used, by default
+http://loki.cho-monitoring.svc.cluster.local:3100, which only resolves inside the cluster.`,
 		Example: `  chorister admin audit --since 24h
   chorister admin audit --domain payments --actor alice@corp.com
   chorister admin audit --action promote --since 7d`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			lokiURL := os.Getenv("CHORISTER_LOKI_URL")
-			if lokiURL == "" {
-				lokiURL = "http://loki.monitoring.svc:3100"
-			}
-
 			c, err := getClient(cmd)
 			if err != nil {
 				return err
@@ -2736,24 +2738,31 @@ The Loki URL is read from the CHORISTER_LOKI_URL environment variable (default: 
 			domain, _ := cmd.Flags().GetString("domain")
 			action, _ := cmd.Flags().GetString("action")
 			actor, _ := cmd.Flags().GetString("actor")
-			sinceStr, _ := cmd.Flags().GetString("since")
-
-			since := 24 * time.Hour
-			if sinceStr != "" {
-				since, err = time.ParseDuration(sinceStr)
-				if err != nil {
-					return fmt.Errorf("--since: invalid duration %q (use e.g. 24h, 7d): %w", sinceStr, err)
-				}
+			limit, _ := cmd.Flags().GetInt("limit")
+			if limit < 1 {
+				return fmt.Errorf("--limit must be at least 1")
+			}
+			since, err := auditSince(cmd)
+			if err != nil {
+				return err
+			}
+			lokiURL, err := auditLokiURL(cmd.Context(), q)
+			if err != nil {
+				return err
 			}
 
-			entries, err := q.QueryAuditLog(cmd.Context(), lokiURL, query.AuditFilter{
+			entries, more, err := q.QueryAuditLog(cmd.Context(), lokiURL, query.AuditFilter{
 				Domain: domain,
 				Action: action,
 				Actor:  actor,
 				Since:  since,
+				Limit:  limit,
 			})
 			if err != nil {
 				return err
+			}
+			if more {
+				cmd.PrintErrf("Only the newest %d events are shown. Use a higher --limit to see older ones.\n", limit)
 			}
 
 			td := report.AuditReport(entries)
@@ -2765,9 +2774,39 @@ The Loki URL is read from the CHORISTER_LOKI_URL environment variable (default: 
 	cmd.Flags().String("action", "", "Filter by action type (e.g. create, delete, promote)")
 	cmd.Flags().String("actor", "", "Filter by actor email")
 	cmd.Flags().String("since", "24h", "Show events since (e.g. 24h, 7d)")
-	cmd.Flags().Int("limit", 100, "Maximum number of audit entries to return")
+	cmd.Flags().Int("limit", 100, "Maximum number of audit entries to return, newest first")
 	addOutputFlag(cmd)
 	return cmd
+}
+
+// auditSince reads --since as a period into the past.
+func auditSince(cmd *cobra.Command) (time.Duration, error) {
+	s, _ := cmd.Flags().GetString("since")
+	since, err := validation.ParseRetentionDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("--since: invalid duration %q (use e.g. 24h, 7d): %w", s, err)
+	}
+	if since <= 0 {
+		return 0, fmt.Errorf("--since: invalid duration %q (use e.g. 24h, 7d)", s)
+	}
+	return since, nil
+}
+
+// auditLokiURL returns the Loki that holds the audit log.
+func auditLokiURL(ctx context.Context, q *query.Querier) (string, error) {
+	if lokiURL := os.Getenv("CHORISTER_LOKI_URL"); lokiURL != "" {
+		return lokiURL, nil
+	}
+	cluster, err := q.GetCluster(ctx)
+	if err != nil {
+		return "", fmt.Errorf("can't tell where Loki runs, set CHORISTER_LOKI_URL: %w", err)
+	}
+	lokiURL := audit.ClusterLokiURL(cluster)
+	if lokiURL == "" {
+		return "", fmt.Errorf("observability is switched off in ChoCluster %s, so it runs no Loki: "+
+			"set CHORISTER_LOKI_URL if the audit log is kept elsewhere", cluster.Name)
+	}
+	return lokiURL, nil
 }
 
 // --- admin finops (CLI-7.1, CLI-7.2) ---
@@ -3471,11 +3510,11 @@ func newAdminVulnGetCmd() *cobra.Command {
 			format := getOutputFormat(cmd)
 			if format == "table" {
 				// Print summary header
-				fmt.Fprintf(cmd.OutOrStdout(), "Domain:   %s\n", detail.Domain)
-				fmt.Fprintf(cmd.OutOrStdout(), "Scanner:  %s\n", detail.Scanner)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Domain:   %s\n", safeText(detail.Domain))
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Scanner:  %s\n", safeText(detail.Scanner))
 				fmt.Fprintf(cmd.OutOrStdout(), "Critical: %d\n", detail.CriticalCount)
 				fmt.Fprintf(cmd.OutOrStdout(), "High:     %d\n", detail.HighCount)
-				fmt.Fprintf(cmd.OutOrStdout(), "Status:   %s\n", detail.Phase)
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Status:   %s\n", safeText(detail.Phase))
 				if len(detail.Findings) > 0 {
 					fmt.Fprintln(cmd.OutOrStdout(), "")
 					fmt.Fprintln(cmd.OutOrStdout(), "Findings:")
@@ -3563,12 +3602,12 @@ func newAdminScanCmd() *cobra.Command {
 	return cmd
 }
 
-// parseDuration parses a duration string like "1h", "24h", "30m".
+// parseDuration parses a duration string like "30m", "24h", "7d".
 func parseDuration(s string) (time.Duration, error) {
 	if s == "" {
 		return time.Hour, nil
 	}
-	return time.ParseDuration(s)
+	return validation.ParseRetentionDuration(s)
 }
 
 // --- export ---

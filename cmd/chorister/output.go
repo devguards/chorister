@@ -20,7 +20,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/chorister-dev/chorister/internal/report"
 	"github.com/spf13/cobra"
@@ -79,12 +81,19 @@ func renderTable(w io.Writer, td *report.TableData) {
 		return
 	}
 
+	rows := make([][]string, len(td.Rows))
+	for i, row := range td.Rows {
+		for _, cell := range row {
+			rows[i] = append(rows[i], safeText(cell))
+		}
+	}
+
 	// Calculate column widths
 	widths := make([]int, len(td.Headers))
 	for i, h := range td.Headers {
 		widths[i] = len(h)
 	}
-	for _, row := range td.Rows {
+	for _, row := range rows {
 		for i, cell := range row {
 			if i < len(widths) && len(cell) > widths[i] {
 				widths[i] = len(cell)
@@ -100,7 +109,7 @@ func renderTable(w io.Writer, td *report.TableData) {
 	fmt.Fprintln(w, strings.Join(headerParts, "  "))
 
 	// Print rows
-	for _, row := range td.Rows {
+	for _, row := range rows {
 		var parts []string
 		for i := range td.Headers {
 			cell := ""
@@ -115,8 +124,8 @@ func renderTable(w io.Writer, td *report.TableData) {
 
 // renderStatusSummary renders a StatusSummary as key-value pairs for table mode.
 func renderStatusSummary(w io.Writer, ss *report.StatusSummary) {
-	fmt.Fprintf(w, "Name:  %s\n", ss.Name)
-	fmt.Fprintf(w, "Phase: %s\n", ss.Phase)
+	_, _ = fmt.Fprintf(w, "Name:  %s\n", safeText(ss.Name))
+	_, _ = fmt.Fprintf(w, "Phase: %s\n", safeText(ss.Phase))
 
 	if len(ss.Details) > 0 {
 		fmt.Fprintln(w, "")
@@ -129,7 +138,7 @@ func renderStatusSummary(w io.Writer, ss *report.StatusSummary) {
 			}
 		}
 		for _, k := range keys {
-			fmt.Fprintf(w, "  %s  %s\n", padRight(k+":", maxKeyLen+1), ss.Details[k])
+			_, _ = fmt.Fprintf(w, "  %s  %s\n", padRight(k+":", maxKeyLen+1), safeText(ss.Details[k]))
 		}
 	}
 
@@ -144,6 +153,35 @@ func renderStatusSummary(w io.Writer, ss *report.StatusSummary) {
 		}
 		renderTable(w, td)
 	}
+}
+
+// safeText makes text safe to print on a terminal, within one line. Names, actors
+// and messages come from other people: a line break in one of them could add a row
+// to a table, and a terminal's control codes could erase or rewrite one. Whatever
+// isn't a visible character or a space is shown the way Go writes it, as in \x1b.
+func safeText(s string) string {
+	var b strings.Builder
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		if strconv.IsPrint(r) && (r != utf8.RuneError || size > 1) {
+			b.WriteString(s[:size])
+		} else {
+			quoted := strconv.Quote(s[:size])
+			b.WriteString(quoted[1 : len(quoted)-1])
+		}
+		s = s[size:]
+	}
+	return b.String()
+}
+
+// safeError is safeText for an error. Our own messages may have several lines, so
+// the ones after the first are indented to tell them from output.
+func safeError(err error) string {
+	lines := strings.Split(err.Error(), "\n")
+	for i := range lines {
+		lines[i] = safeText(lines[i])
+	}
+	return strings.Join(lines, "\n  ")
 }
 
 func padRight(s string, width int) string {
