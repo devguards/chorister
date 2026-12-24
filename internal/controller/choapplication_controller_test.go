@@ -22,7 +22,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -39,7 +38,6 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
-	"github.com/chorister-dev/chorister/internal/scanning"
 )
 
 var _ = Describe("ChoApplication Controller", func() {
@@ -517,107 +515,6 @@ var _ = Describe("ChoApplication Controller", func() {
 			Expect(lr.Spec.Limits[0].Default).To(HaveKey(corev1.ResourceMemory))
 			Expect(lr.Spec.Limits[0].DefaultRequest).To(HaveKey(corev1.ResourceCPU))
 			Expect(lr.Spec.Limits[0].DefaultRequest).To(HaveKey(corev1.ResourceMemory))
-		})
-
-		It("should create periodic vulnerability scan CronJob and report for standard compliance", func() {
-			app := &choristerv1alpha1.ChoApplication{
-				ObjectMeta: metav1.ObjectMeta{Name: "scan-test-app", Namespace: "default"},
-				Spec: choristerv1alpha1.ChoApplicationSpec{
-					Owners: []string{"owner@example.com"},
-					Policy: choristerv1alpha1.ApplicationPolicy{
-						Compliance: "standard",
-						Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}},
-					},
-					Domains: []choristerv1alpha1.DomainSpec{{Name: "payments"}},
-				},
-			}
-			Expect(k8sClient.Create(ctx, app)).To(Succeed())
-			defer func() {
-				_ = k8sClient.Get(ctx, types.NamespacedName{Name: app.Name, Namespace: app.Namespace}, app)
-				controllerutil.RemoveFinalizer(app, applicationFinalizerName)
-				_ = k8sClient.Update(ctx, app)
-				_ = k8sClient.Delete(ctx, app)
-			}()
-
-			reconciler := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger(), Scanner: scanning.SignatureScanner{}}
-			_, _ = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
-			Expect(err).NotTo(HaveOccurred())
-
-			compute := &choristerv1alpha1.ChoCompute{
-				ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "scan-test-app-payments"},
-				Spec: choristerv1alpha1.ChoComputeSpec{
-					Application: app.Name,
-					Domain:      "payments",
-					Image:       "registry.example.com/high-risk:1.0",
-					Replicas:    int32Ptr(1),
-				},
-			}
-			Expect(k8sClient.Create(ctx, compute)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, compute) }()
-
-			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
-			Expect(err).NotTo(HaveOccurred())
-
-			cronJob := &batchv1.CronJob{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "vulnerability-scan", Namespace: "scan-test-app-payments"}, cronJob)).To(Succeed())
-			Expect(cronJob.Spec.Schedule).To(Equal("0 3 * * *"))
-
-			report := &choristerv1alpha1.ChoVulnerabilityReport{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "scan-test-app-payments-vulnerability-report", Namespace: "default"}, report)).To(Succeed())
-			Expect(report.Status.Scanner).NotTo(BeEmpty())
-			Expect(report.Spec.Images).To(ContainElement("registry.example.com/high-risk:1.0"))
-		})
-	})
-
-	Context("Vulnerability scans of domains without a ChoCompute", func() {
-		It("should be ready, and report on a domain only while it has an image", func() {
-			app := &choristerv1alpha1.ChoApplication{
-				ObjectMeta: metav1.ObjectMeta{Name: "scan-empty", Namespace: "default"},
-				Spec: choristerv1alpha1.ChoApplicationSpec{
-					Owners: []string{"owner@example.com"},
-					Policy: choristerv1alpha1.ApplicationPolicy{
-						Compliance: "regulated",
-						Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}},
-					},
-					Domains: []choristerv1alpha1.DomainSpec{{Name: "api", Sensitivity: "restricted"}, {Name: "later", Sensitivity: "restricted"}},
-				},
-			}
-			Expect(k8sClient.Create(ctx, app)).To(Succeed())
-			scanned := 0
-			scannerErr := error(nil)
-			reconciler := &ChoApplicationReconciler{Client: withReportWebhook(), Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger(),
-				Scanner: scannerFunc(func() error { scanned++; return scannerErr })}
-			scanState := func() *metav1.Condition {
-				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
-				ExpectWithOffset(1, err).NotTo(HaveOccurred())
-				ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
-				ExpectWithOffset(1, meta.FindStatusCondition(app.Status.Conditions, "Ready")).To(HaveField("Status", metav1.ConditionTrue))
-				return meta.FindStatusCondition(app.Status.Conditions, "VulnerabilityScanningReady")
-			}
-			report := func() error {
-				return k8sClient.Get(ctx, types.NamespacedName{Name: "scan-empty-api-vulnerability-report", Namespace: "default"}, &choristerv1alpha1.ChoVulnerabilityReport{})
-			}
-
-			Expect(scanState()).To(And(HaveField("Status", metav1.ConditionUnknown), HaveField("Reason", "NothingToScan")))
-			Expect(scanned).To(BeZero())
-			Expect(errors.IsNotFound(report())).To(BeTrue())
-
-			By("adding an image to one of the two domains")
-			compute := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "scan-empty-api"},
-				Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "api", Image: "good:1"}}
-			Expect(k8sClient.Create(ctx, compute)).To(Succeed())
-			Expect(scanState()).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Message", ContainSubstring("no ChoCompute: scan-empty-later"))))
-			Expect(report()).To(Succeed())
-
-			By("losing the scanner, which the empty domain must not hide")
-			scannerErr = scanning.ErrScannerUnavailable
-			Expect(scanState()).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "ScannerUnavailable")))
-
-			By("removing the image")
-			Expect(k8sClient.Delete(ctx, compute)).To(Succeed())
-			Expect(scanState()).To(HaveField("Reason", "NothingToScan"))
-			Expect(errors.IsNotFound(report())).To(BeTrue())
 		})
 	})
 

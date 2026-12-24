@@ -48,12 +48,6 @@ type unresolvedError struct{ message string }
 
 func (e *unresolvedError) Error() string { return e.message }
 
-// needsDigests tells whether the policy of the application rules out a promotion
-// of whatever a tag stands for.
-func needsDigests(app *choristerv1alpha1.ChoApplication) bool {
-	return app.Spec.Policy.Compliance == "standard" || app.Spec.Policy.Compliance == "regulated"
-}
-
 // resolveImages gives the images in content the digests that their tags have now,
 // and says in the condition ImagesResolved how that went. Without a digest, the
 // request can't go on if the policy asks for one, and the error is an
@@ -98,7 +92,7 @@ func (r *ChoPromotionRequestReconciler) resolveImages(ctx context.Context, pr *c
 	if len(failed) > 0 {
 		condition.Status, condition.Reason = metav1.ConditionFalse, "NoDigest"
 		condition.Message = joinMessages(append(failed, problems...))
-		if needsDigests(app) {
+		if approval.StrictCompliance(app) {
 			condition.Message = "This can't be approved until it is known which images the tags stand for: " + condition.Message
 			setCondition(&pr.Status.Conditions, condition)
 			return &unresolvedError{condition.Message}

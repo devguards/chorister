@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	v1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/query"
 )
 
@@ -39,7 +40,7 @@ templ AppDetailPage(app *v1alpha1.ChoApplication, domains []query.DomainInfo) {
 					</div>
 					<div class="bg-gray-50 rounded-md p-3">
 						<div class="text-gray-500 mb-1">Scan gate</div>
-						if app.Spec.Policy.Promotion.RequireSecurityScan {
+						if approval.NeedsSecurityScan(app) {
 							<div class="font-semibold text-green-700">✓ enabled</div>
 						} else {
 							<div class="font-semibold text-gray-400">disabled</div>

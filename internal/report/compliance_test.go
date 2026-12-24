@@ -593,27 +593,42 @@ func TestComplianceReport_AuditLogging(t *testing.T) {
 	}
 }
 
-func TestComplianceReport_ScanGate(t *testing.T) {
-	ns := testNamespace("restricted")
-	orders := testNamespace("restricted")
-	orders.Name = "myproduct-orders"
-	web := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: ns.Name}, Spec: choristerv1alpha1.ChoComputeSpec{Image: "good:1"}}
+func TestComplianceReport_Scans(t *testing.T) {
+	scan := func(age time.Duration) client.Object {
+		return &choristerv1alpha1.ChoVulnerabilityReport{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "cho-system"},
+			Spec:   choristerv1alpha1.ChoVulnerabilityReportSpec{Application: "myproduct", Domain: "payments", Trigger: "periodic"},
+			Status: choristerv1alpha1.ChoVulnerabilityReportStatus{ScannedAt: &metav1.Time{Time: time.Now().Add(-age)}}}
+	}
 	for _, tt := range []struct {
-		name     string
-		off      bool
-		objects  []client.Object
-		status   string
-		evidence string
+		name      string
+		scanning  string // status/reason/message of the condition
+		criticals string
+		report    client.Object
+		status    string
+		evidence  string
 	}{
-		{"something to scan", false, []client.Object{ns, orders, web}, CheckPass, "no ChoCompute: myproduct-orders. ok: myproduct-payments (ChoComputes: 1)"},
-		{"nothing to scan", false, []client.Object{ns, orders}, CheckNotApplicable, "no ChoCompute: myproduct-payments, myproduct-orders"},
-		{"no gate and nothing to scan", true, []client.Object{ns, orders}, CheckFail, "requireSecurityScan=false"},
-		{"a namespace is missing", false, []client.Object{ns}, CheckUnknown, `could not check: myproduct-orders (`},
+		{"scanned and clean", "True/ScanCompleted/Scanned 1 images", "True/NoneFound/x", scan(time.Hour), CheckPass, "Scanned 1 images"},
+		{"a hole", "True/ScanCompleted/x", "False/CriticalFindings/CVE-1 in good:1", scan(time.Hour), CheckFail, "CVE-1 in good:1"},
+		{"a hole and an image that can't be scanned", "False/ScanFailed/UNAUTHORIZED", "False/CriticalFindings/CVE-1", scan(time.Hour), CheckFail, "UNAUTHORIZED"},
+		{"no scanner", "False/ScannerUnavailable/no trivy", "Unknown/NotScanned/x", nil, CheckFail, "no trivy"},
+		{"a new image", "Unknown/ScanPending/Not scanned yet: good:2", "Unknown/NotScanned/x", nil, CheckUnknown, "good:2"},
+		{"nothing to scan", "Unknown/NothingToScan/x", "Unknown/NotScanned/x", nil, CheckNotApplicable, ""},
+		{"the controller is gone", "True/ScanCompleted/x", "True/NoneFound/x", scan(48 * time.Hour), CheckUnknown, "domain payments: no scan in the last 26h"},
+		{"no condition", "", "", nil, CheckUnknown, "hasn't said"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			app := testReportApp("myproduct", "regulated", []choristerv1alpha1.DomainSpec{{Name: "payments"}, {Name: "orders"}})
-			app.Spec.Policy.Promotion.RequireSecurityScan = !tt.off
-			got := findCheck(t, fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(tt.objects...).Build(), app, "CC-7.1")
+			app := testReportApp("myproduct", "standard", []choristerv1alpha1.DomainSpec{{Name: "payments"}})
+			app.Namespace = "cho-system"
+			for kind, text := range map[string]string{"VulnerabilityScanningReady": tt.scanning, "NoCriticalVulnerabilities": tt.criticals} {
+				if c := strings.SplitN(text, "/", 3); text != "" {
+					app.Status.Conditions = append(app.Status.Conditions, metav1.Condition{Type: kind, Status: metav1.ConditionStatus(c[0]), Reason: c[1], Message: c[2]})
+				}
+			}
+			b := fake.NewClientBuilder().WithScheme(testReportScheme())
+			if tt.report != nil {
+				b = b.WithObjects(tt.report)
+			}
+			got := findCheck(t, b.Build(), app, "CC-7.1")
 			if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
 				t.Errorf("got %s %q, want %s with %q", got.Status, got.Evidence, tt.status, tt.evidence)
 			}

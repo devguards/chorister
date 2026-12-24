@@ -34,11 +34,11 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
 	"github.com/chorister-dev/chorister/internal/query"
+	"github.com/chorister-dev/chorister/internal/scanning"
 	"github.com/chorister-dev/chorister/internal/web"
 	webhookv1alpha1 "github.com/chorister-dev/chorister/internal/webhook/v1alpha1"
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -1788,30 +1788,39 @@ func TestCLI_AdminVulnGet_RequiresApp(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestCLI_AdminScan(t *testing.T) {
-	s := testScheme()
-	_ = batchv1.AddToScheme(s)
-
-	app := testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments"}}, "Ready", "standard")
-	app.Status.DomainNamespaces = map[string]string{"payments": "myproduct-payments"}
-
-	cronJob := &batchv1.CronJob{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "vulnerability-scan",
-			Namespace: "myproduct-payments",
-		},
+	app := testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments"}, {Name: "orders"}}, "Active", "standard")
+	small := testApp("small", []choristerv1alpha1.DomainSpec{{Name: "web"}}, "Active", "essential")
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(app, small).Build()
+	requests := func() map[string]string {
+		if err := fc.Get(context.Background(), client.ObjectKeyFromObject(app), app); err != nil {
+			t.Fatal(err)
+		}
+		return app.Annotations
 	}
-
-	fc := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(app, cronJob).
-		WithStatusSubresource(app).
-		Build()
 
 	out, err := executeCmdWithClient(fc, "admin", "scan", "--app", "myproduct", "--domain", "payments")
-	if err != nil {
-		t.Fatalf("admin scan error: %v", err)
+	if err != nil || !strings.Contains(out, "Asked for a vulnerability scan of payments.") {
+		t.Fatalf("got %q, %v", out, err)
 	}
-	if !strings.Contains(out, "Triggered") {
-		t.Errorf("output should confirm scan triggered:\n%s", out)
+	first := requests()[scanning.RequestAnnotation+"payments"]
+	if first == "" || len(requests()) != 1 {
+		t.Errorf("want a request for payments only, got %v", requests())
+	}
+	if _, err := executeCmdWithClient(fc, "admin", "scan", "--app", "myproduct"); err != nil {
+		t.Fatal(err)
+	}
+	if got := requests(); got[scanning.RequestAnnotation+"payments"] == first || len(got) != 2 {
+		t.Errorf("want new requests for both domains, got %v", got)
+	}
+
+	for want, args := range map[string][]string{
+		`no domain "nope"`: {"--app", "myproduct", "--domain", "nope"},
+		"only standard and regulated applications are scanned": {"--app", "small"},
+	} {
+		_, err := executeCmdWithClient(fc, append([]string{"admin", "scan"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: got %v, want %s", args, err, want)
+		}
 	}
 }
 

@@ -41,6 +41,17 @@ import (
 // rolePreference orders membership roles from most to least privileged.
 var rolePreference = []string{"org-admin", "domain-admin", "developer", "viewer"}
 
+// StrictCompliance tells whether the policy of an application is standard or
+// regulated. Both ask for images with a digest that are scanned, also later.
+func StrictCompliance(app *choristerv1alpha1.ChoApplication) bool {
+	return app.Spec.Policy.Compliance == "standard" || app.Spec.Policy.Compliance == "regulated"
+}
+
+// NeedsSecurityScan tells whether a promotion has to wait for a scan of its images.
+func NeedsSecurityScan(app *choristerv1alpha1.ChoApplication) bool {
+	return app.Spec.Policy.Promotion.RequireSecurityScan || StrictCompliance(app)
+}
+
 // ConditionImagesResolved says whether a request is for images with a digest.
 const ConditionImagesResolved = "ImagesResolved"
 

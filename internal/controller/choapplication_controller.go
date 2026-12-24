@@ -23,7 +23,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -42,7 +41,6 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/ownership"
-	"github.com/chorister-dev/chorister/internal/scanning"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -56,7 +54,6 @@ const (
 type ChoApplicationReconciler struct {
 	client.Client
 	Scheme      *runtime.Scheme
-	Scanner     scanning.Scanner
 	AuditLogger audit.Logger
 }
 
@@ -69,7 +66,6 @@ type ChoApplicationReconciler struct {
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=resourcequotas,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=limitranges,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=chorister.dev,resources=chovulnerabilityreports,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=chorister.dev,resources=chovulnerabilityreports/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;patch;delete
@@ -169,7 +165,6 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	validationErrors = append(validationErrors, unreachable...)
 
 	// Reconcile namespaces and their resources
-	var scans scanSummary
 	for _, domain := range app.Spec.Domains {
 		nsName := desiredDomains[domain.Name]
 
@@ -178,10 +173,6 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 
 		if err := r.ensureLimitRange(ctx, app, nsName); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		if err := r.ensurePeriodicVulnerabilityScanning(ctx, app, domain, nsName, &scans); err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -217,7 +208,6 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	setEncryptionCondition(app)
-	scans.setCondition(app)
 	ready := metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionTrue,
@@ -240,169 +230,6 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{RequeueAfter: linkCheckInterval}, nil // Nothing wakes us when the target writes its policy.
 	}
 	return ctrl.Result{}, nil
-}
-
-// scanSummary collects what the scans of all domains came to, for one condition.
-type scanSummary struct {
-	images      int
-	scanner     string
-	empty       []string // namespaces without an image to scan
-	unavailable error
-}
-
-func (s *scanSummary) setCondition(app *choristerv1alpha1.ChoApplication) {
-	condition := metav1.Condition{Type: "VulnerabilityScanningReady", ObservedGeneration: app.Generation}
-	nothing := "nothing to scan, because there is no ChoCompute: " + strings.Join(s.empty, ", ")
-	switch {
-	case s.unavailable != nil:
-		condition.Status, condition.Reason = metav1.ConditionFalse, "ScannerUnavailable"
-		condition.Message = fmt.Sprintf("Continuous vulnerability scanning is not running: %v", s.unavailable)
-	case s.images > 0:
-		condition.Status, condition.Reason = metav1.ConditionTrue, "ScanCompleted"
-		condition.Message = fmt.Sprintf("Scanned %d images with %s", s.images, s.scanner)
-		if len(s.empty) > 0 {
-			condition.Message += "; " + nothing
-		}
-	case len(s.empty) > 0:
-		condition.Status, condition.Reason = metav1.ConditionUnknown, "NothingToScan"
-		condition.Message = "No image was scanned; " + nothing
-	default: // The compliance level doesn't ask for scans.
-		return
-	}
-	setCondition(&app.Status.Conditions, condition)
-}
-
-func (r *ChoApplicationReconciler) ensurePeriodicVulnerabilityScanning(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, nsName string, scans *scanSummary) error {
-	if app.Spec.Policy.Compliance != "standard" && app.Spec.Policy.Compliance != "regulated" {
-		return nil
-	}
-
-	cronJobName := "vulnerability-scan"
-	cronJob := &batchv1.CronJob{}
-	err := r.Get(ctx, types.NamespacedName{Name: cronJobName, Namespace: nsName}, cronJob)
-	if errors.IsNotFound(err) {
-		cronJob = &batchv1.CronJob{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      cronJobName,
-				Namespace: nsName,
-				Labels: map[string]string{
-					labelApplication: app.Name,
-					labelDomain:      domain.Name,
-				},
-			},
-			Spec: batchv1.CronJobSpec{
-				Schedule: "0 3 * * *",
-				JobTemplate: batchv1.JobTemplateSpec{
-					Spec: batchv1.JobSpec{
-						Template: corev1.PodTemplateSpec{
-							Spec: corev1.PodSpec{
-								RestartPolicy: corev1.RestartPolicyNever,
-								Containers: []corev1.Container{{
-									Name:  "scanner",
-									Image: "ghcr.io/aquasecurity/trivy:latest",
-									Args:  []string{"image", "--quiet"},
-								}},
-							},
-						},
-					},
-				},
-			},
-		}
-		if err := r.Create(ctx, cronJob); err != nil {
-			return err
-		}
-	} else if err != nil {
-		return err
-	}
-
-	computeList := &choristerv1alpha1.ChoComputeList{}
-	if err := r.List(ctx, computeList, client.InNamespace(nsName)); err != nil {
-		return err
-	}
-	reportName := fmt.Sprintf("%s-%s-vulnerability-report", app.Name, domain.Name)
-	images := uniqueImagesFromComputes(computeList.Items)
-	if len(images) == 0 {
-		// A report says which images were scanned. The last one is about images that
-		// are gone.
-		scans.empty = append(scans.empty, nsName)
-		return client.IgnoreNotFound(r.Delete(ctx, &choristerv1alpha1.ChoVulnerabilityReport{
-			ObjectMeta: metav1.ObjectMeta{Name: reportName, Namespace: app.Namespace}}))
-	}
-	result, err := r.getScanner().ScanImages(ctx, images)
-	if err != nil {
-		// A missing scanner backend must not wedge the whole application
-		// reconcile: record the degradation honestly and continue. Promotion
-		// gating (which fails closed) is enforced separately in the
-		// ChoPromotionRequest reconciler.
-		if goerrors.Is(err, scanning.ErrScannerUnavailable) {
-			scans.unavailable = err
-			return nil
-		}
-		return err
-	}
-	scans.images += len(images)
-	scans.scanner = result.Scanner
-
-	report := &choristerv1alpha1.ChoVulnerabilityReport{}
-	reportKey := types.NamespacedName{Name: reportName, Namespace: app.Namespace}
-	if err := r.Get(ctx, reportKey, report); err != nil {
-		if !errors.IsNotFound(err) {
-			return err
-		}
-		report = &choristerv1alpha1.ChoVulnerabilityReport{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      reportName,
-				Namespace: app.Namespace,
-				Labels: map[string]string{
-					labelApplication: app.Name,
-					labelDomain:      domain.Name,
-				},
-			},
-			Spec: choristerv1alpha1.ChoVulnerabilityReportSpec{
-				Application: app.Name,
-				Domain:      domain.Name,
-				Trigger:     "periodic",
-				TargetRef:   nsName,
-				Images:      images,
-			},
-		}
-		if err := r.Create(ctx, report); err != nil {
-			return err
-		}
-		if err := r.Get(ctx, reportKey, report); err != nil {
-			return err
-		}
-	} else {
-		report.Spec.Application = app.Name
-		report.Spec.Domain = domain.Name
-		report.Spec.Trigger = "periodic"
-		report.Spec.TargetRef = nsName
-		report.Spec.Images = images
-		if err := r.Update(ctx, report); err != nil {
-			return err
-		}
-	}
-
-	now := metav1.Now()
-	report.Status.Scanner = result.Scanner
-	report.Status.CriticalCount = result.CriticalCount
-	report.Status.Findings = result.Findings
-	report.Status.ScannedAt = &now
-	if result.CriticalCount > 0 {
-		report.Status.Phase = "FindingsPresent"
-		setCondition(&report.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "CriticalFindings", Message: "Periodic scan found critical vulnerabilities"})
-	} else {
-		report.Status.Phase = "Clean"
-		setCondition(&report.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "ScanComplete", Message: "Periodic scan completed without critical findings"})
-	}
-	return r.Status().Update(ctx, report)
-}
-
-func (r *ChoApplicationReconciler) getScanner() scanning.Scanner {
-	if r.Scanner != nil {
-		return r.Scanner
-	}
-	return scanning.NewDefaultScanner()
 }
 
 func uniqueImagesFromComputes(computes []choristerv1alpha1.ChoCompute) []string {
@@ -714,8 +541,6 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			// Isolating a domain is an annotation, and it closes the links to it.
 			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace)).
-		// A new image has to be scanned, and there may have been nothing to scan before.
-		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoDatabase{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoCache{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoQueue{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).

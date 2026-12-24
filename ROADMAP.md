@@ -555,10 +555,10 @@ Write the full test suite **before** implementing reconciliation logic. Every im
   - Store results in ChoVulnerabilityReport CRD
   - **Test:** create promotion request with image containing known CVE → assert promotion blocked. Use clean image → promotion proceeds.
 
-- [~] **14.2 — Continuous vulnerability scanning CronJobs**
-  - For `standard`+ applications, controller creates CronJob per domain (daily re-scan)
+- [~] **14.2 — Continuous vulnerability scanning**
+  - For `standard`+ applications, the controller scans the images in production every day
   - Results written to ChoVulnerabilityReport CRDs
-  - **Test:** create `standard` application with deployed images → assert CronJob exists → trigger manual run → assert ChoVulnerabilityReport created
+  - **Test:** create `standard` application with deployed images → `admin scan` → assert ChoVulnerabilityReport created
 
 - [~] **14.3 — kube-bench periodic validation**
   - Controller creates kube-bench CronJob for cluster hardening checks

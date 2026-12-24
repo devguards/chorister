@@ -384,7 +384,7 @@ Not covered: traffic to the internet (the API server and the unknown namespace s
   Enable `runtimeDetection: full` on the domain (or use `regulated` compliance profile).
 
 - [x] **08-assert-vuln-scan-report** — Apply `ChoCompute` with `security-trigger` image.
-  - Wait for periodic vulnerability scan CronJob to run.
+  - Ask for a scan with `chorister admin scan`.
   - Assert `ChoVulnerabilityReport` CR is created in domain namespace.
   - `chorister admin vulnerabilities --domain payments` shows the report.
 

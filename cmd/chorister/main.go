@@ -31,7 +31,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/cobra/doc"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -53,6 +52,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/loader"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/report"
+	"github.com/chorister-dev/chorister/internal/scanning"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -3655,8 +3655,10 @@ func newAdminVulnGetCmd() *cobra.Command {
 func newAdminScanCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "scan",
-		Short: "Trigger on-demand vulnerability scan",
-		Long:  `Triggers an immediate vulnerability scan for one or all domains in an application by annotating the scan CronJob with kubectl.kubernetes.io/trigger-at. Results appear in ChoVulnerabilityReport.`,
+		Short: "Ask for a vulnerability scan now",
+		Long: `Asks the controller to scan the images that run in production, without waiting for the daily scan,
+by an annotation on the application. The scan starts within a minute, or after the one that is running.
+See the result with chorister admin vulnerabilities list.`,
 		Example: `  chorister admin scan --app myproduct
   chorister admin scan --app myproduct --domain payments`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -3671,48 +3673,36 @@ func newAdminScanCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			q := query.NewQuerier(c)
-
-			domains, err := q.ListDomainsByApp(cmd.Context(), app)
+			application, err := query.NewQuerier(c).GetApplication(cmd.Context(), app)
 			if err != nil {
 				return err
 			}
-
-			triggerTime := time.Now().UTC().Format(time.RFC3339)
-			triggered := 0
-			for _, d := range domains {
-				if domainFilter != "" && d.Name != domainFilter {
-					continue
-				}
-				if d.Namespace == "" {
-					continue
-				}
-
-				cronJob := &batchv1.CronJob{}
-				key := types.NamespacedName{Name: "vulnerability-scan", Namespace: d.Namespace}
-				if err := c.Get(cmd.Context(), key, cronJob); err != nil {
-					fmt.Fprintf(cmd.OutOrStdout(), "  Warning: no scan CronJob found in namespace %s (domain %s may not have compliance>=standard)\n", d.Namespace, d.Name)
-					continue
-				}
-
-				patch := client.MergeFrom(cronJob.DeepCopy())
-				if cronJob.Annotations == nil {
-					cronJob.Annotations = make(map[string]string)
-				}
-				cronJob.Annotations["kubectl.kubernetes.io/trigger-at"] = triggerTime
-				if err := c.Patch(cmd.Context(), cronJob, patch); err != nil {
-					return fmt.Errorf("annotate CronJob in namespace %s: %w", d.Namespace, err)
-				}
-				fmt.Fprintf(cmd.OutOrStdout(), "Triggered vulnerability scan for domain %s (namespace %s)\n", d.Name, d.Namespace)
-				triggered++
+			if !approval.StrictCompliance(application) {
+				return fmt.Errorf("application %s has compliance %q: only standard and regulated applications are scanned",
+					app, application.Spec.Policy.Compliance)
 			}
 
-			if triggered == 0 {
-				if domainFilter != "" {
-					return fmt.Errorf("domain %q not found or has no scan CronJob in application %s", domainFilter, app)
-				}
-				return fmt.Errorf("no scan CronJobs found in application %s (compliance must be standard or regulated)", app)
+			patch := client.MergeFrom(application.DeepCopy())
+			if application.Annotations == nil {
+				application.Annotations = map[string]string{}
 			}
+			now := time.Now().UTC().Format(time.RFC3339Nano)
+			var domains []string
+			for _, d := range application.Spec.Domains {
+				if domainFilter == "" || d.Name == domainFilter {
+					application.Annotations[scanning.RequestAnnotation+d.Name] = now
+					domains = append(domains, d.Name)
+				}
+			}
+			if len(domains) == 0 {
+				return fmt.Errorf("application %s has no domain %q", app, domainFilter)
+			}
+			if err := c.Patch(cmd.Context(), application, patch); err != nil {
+				return fmt.Errorf("annotate ChoApplication %s: %w", app, err)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Asked for a vulnerability scan of %s. "+
+				"See chorister admin vulnerabilities list --app %s\n",
+				strings.Join(domains, ", "), app)
 			return nil
 		},
 	}

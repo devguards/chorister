@@ -230,11 +230,20 @@ Status fields only claim what the controller verified:
   It also reads Cilium's policies, those for the whole cluster too. One that is
   exactly what the application or a `ChoNetwork` declares now passes, one that is
   open to anybody fails, and any other that allows something is `Unknown`.
-  CC-7.1 reads a setting, and whether any domain has a `ChoCompute`: without one
-  there is nothing to scan, and it is `NotApplicable`. It doesn't look at results.
+  CC-7.1 reads the conditions of the daily scans (below) and how old the last
+  scans are. It fails for an image with a critical finding or without a scan.
 - **The scanner needs room**: trivy runs in the controller's container, one scan at
   a time, with up to 2 GiB of memory for both and an `emptyDir` for its database.
   It fetches images and its database over the internet.
+- **Images in production are scanned every day** for `standard` and `regulated`
+  applications: a new image within a minute, all of them again after 20 to 24
+  hours, one domain after the other, by the controller but not in a reconcile.
+  `admin scan` asks for one now. The condition `VulnerabilityScanningReady` says
+  whether everything that runs is scanned, else which image isn't and why; a
+  failed scan is tried again after an hour. A critical finding that wasn't there
+  at the last scan leaves the event `VulnerabilityFound`, and
+  `NoCriticalVulnerabilities` is False for as long as such an image runs. Nothing
+  is stopped because of it.
 - **Nothing to scan**: only the images of a `ChoCompute` are scanned. Without one,
   there is no vulnerability report, neither for a domain nor for a promotion, and
   the conditions `VulnerabilityScanningReady` and `SecurityScanReady` are Unknown

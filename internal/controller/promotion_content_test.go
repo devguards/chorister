@@ -315,6 +315,37 @@ var _ = Describe("What was approved is what runs", func() {
 			&choristerv1alpha1.ChoVulnerabilityReport{}))).To(BeTrue())
 	})
 
+	It("says what the last scan came to, not what an earlier one did", func() {
+		app.Spec.Policy.Promotion.RequireSecurityScan = true
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		scan := func() *metav1.Condition { return meta.FindStatusCondition(pr.Status.Conditions, "SecurityScanReady") }
+		approve := func() { settle(); approve("bob@example.com"); approve("carol@example.com"); settle() }
+		r.Scanner = scannerFunc(func() error { return fmt.Errorf("%w: gone", scanning.ErrScannerUnavailable) })
+		approve()
+		Expect(scan()).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "ScannerUnavailable")))
+		r.Scanner = scannerFunc(func() error { return errors.New("UNAUTHORIZED") })
+		settle()
+		Expect(scan()).To(And(HaveField("Reason", "ScanFailed"), HaveField("Message", ContainSubstring("UNAUTHORIZED"))))
+		Expect(inProduction()).To(BeEmpty())
+		r.Scanner = scannerFunc(func() error { return nil })
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+		Expect(scan()).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Reason", "ScanCompleted")))
+	})
+
+	It("says that it was rejected because of the scan", func() {
+		app.Spec.Policy.Promotion.RequireSecurityScan = true
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		r.Scanner = &fakeScanner{cves: map[string][]string{"good:1" + digestOf("good:1"): {"CVE-1"}}}
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Rejected"))
+		Expect(meta.FindStatusCondition(pr.Status.Conditions, "SecurityScanReady")).To(And(
+			HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "CriticalFindings")))
+	})
+
 	It("refuses a sandbox that changes while the scanner is away", func() {
 		app.Spec.Policy.Promotion.RequireSecurityScan = true
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())

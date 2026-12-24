@@ -36,6 +36,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/multicluster"
 	"github.com/chorister-dev/chorister/internal/ownership"
@@ -172,11 +173,11 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 
 		if validApprovals >= required {
 			// The policy may have been a weaker one when the request was made.
-			if images := withoutDigest(pr.Status.Content); needsDigests(app) && len(images) > 0 {
+			if images := withoutDigest(pr.Status.Content); approval.StrictCompliance(app) && len(images) > 0 {
 				return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "NoDigest",
 					fmt.Sprintf("The policy of the application now asks for images with a digest, ask again. Approved without one: %s", strings.Join(images, ", ")))
 			}
-			if securityScanRequired(app) {
+			if approval.NeedsSecurityScan(app) {
 				proceed, res, err := r.gatePromotionOnSecurityScan(ctx, pr, content)
 				if err != nil || !proceed {
 					return res, err
@@ -396,59 +397,49 @@ func (r *ChoPromotionRequestReconciler) getScanner() scanning.Scanner {
 	return scanning.NewDefaultScanner()
 }
 
-func securityScanRequired(app *choristerv1alpha1.ChoApplication) bool {
-	if app.Spec.Policy.Promotion.RequireSecurityScan {
-		return true
-	}
-	return app.Spec.Policy.Compliance == "standard" || app.Spec.Policy.Compliance == "regulated"
-}
-
-// gatePromotionOnSecurityScan runs the required pre-promotion scan and maps
-// the outcome to reconcile flow: proceed=true means the scan passed, or
-// that there is no image to scan and so no report. A missing scanner backend fails closed — the promotion stays Pending with an
-// explicit SecurityScanReady=False condition and retries — instead of
-// surfacing an opaque reconcile error.
+// gatePromotionOnSecurityScan runs the required scan before a promotion:
+// proceed=true means it found nothing critical, or that there is no image to scan
+// and so no report. Without a scan, the promotion doesn't go on: it says why in the
+// condition SecurityScanReady and tries again.
 func (r *ChoPromotionRequestReconciler) gatePromotionOnSecurityScan(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, content promotionContent) (bool, ctrl.Result, error) {
-	log := logf.FromContext(ctx)
+	// Saved with the next phase, or below if there is none.
+	setScan := func(status metav1.ConditionStatus, reason, message string) {
+		setCondition(&pr.Status.Conditions, metav1.Condition{
+			Type: "SecurityScanReady", Status: status, Reason: reason, Message: message, ObservedGeneration: pr.Generation,
+		})
+	}
 
 	images := uniqueImagesFromComputes(content.computes())
 	if len(images) == 0 {
-		setCondition(&pr.Status.Conditions, metav1.Condition{
-			Type:               "SecurityScanReady",
-			Status:             metav1.ConditionUnknown,
-			Reason:             "NothingToScan",
-			Message:            "No image was scanned: the promotion has no ChoCompute",
-			ObservedGeneration: pr.Generation,
-		})
-		return true, ctrl.Result{}, nil // Saved with the next phase.
+		setScan(metav1.ConditionUnknown, "NothingToScan", "No image was scanned: the promotion has no ChoCompute")
+		return true, ctrl.Result{}, nil
 	}
-	blocked, err := r.runPromotionSecurityScan(ctx, pr, images)
-	if err != nil {
-		if goerrors.Is(err, scanning.ErrScannerUnavailable) {
-			setCondition(&pr.Status.Conditions, metav1.Condition{
-				Type:               "SecurityScanReady",
-				Status:             metav1.ConditionFalse,
-				Reason:             "ScannerUnavailable",
-				Message:            fmt.Sprintf("Promotion is blocked until scanning is available: %v", err),
-				ObservedGeneration: pr.Generation,
-			})
-			if updErr := r.Status().Update(ctx, pr); updErr != nil {
-				return false, ctrl.Result{}, updErr
-			}
-			log.Error(err, "Security scan required but scanner backend unavailable; promotion blocked", "name", pr.Name)
-			return false, ctrl.Result{RequeueAfter: 5 * time.Minute}, nil
-		}
-		return false, ctrl.Result{}, err
-	}
-	return !blocked, ctrl.Result{}, nil
-}
-
-func (r *ChoPromotionRequestReconciler) runPromotionSecurityScan(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, images []string) (bool, error) {
 	result, err := r.getScanner().ScanImages(ctx, images)
 	if err != nil {
-		return false, fmt.Errorf("scan images: %w", err)
+		reason := reasonScanFailed
+		if goerrors.Is(err, scanning.ErrScannerUnavailable) {
+			reason = "ScannerUnavailable"
+		}
+		setScan(metav1.ConditionFalse, reason, fmt.Sprintf("Promotion is blocked until its images are scanned: %s", stableText(err)))
+		if err := r.Status().Update(ctx, pr); err != nil {
+			return false, ctrl.Result{}, err
+		}
+		logf.FromContext(ctx).Error(err, "Security scan failed; promotion blocked", "name", pr.Name)
+		return false, ctrl.Result{RequeueAfter: 5 * time.Minute}, nil
 	}
+	if result.CriticalCount > 0 {
+		setScan(metav1.ConditionFalse, "CriticalFindings", fmt.Sprintf("Scanned %d images with %s: %d critical findings, see ChoVulnerabilityReport %s-scan",
+			len(images), result.Scanner, result.CriticalCount, pr.Name))
+	} else {
+		setScan(metav1.ConditionTrue, "ScanCompleted", fmt.Sprintf("Scanned %d images with %s: nothing critical", len(images), result.Scanner))
+	}
+	blocked, err := r.recordPromotionScan(ctx, pr, images, result)
+	return !blocked && err == nil, ctrl.Result{}, err
+}
 
+// recordPromotionScan writes the report and rejects the promotion if there are
+// critical findings.
+func (r *ChoPromotionRequestReconciler) recordPromotionScan(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, images []string, result scanning.ScanResult) (bool, error) {
 	report := &choristerv1alpha1.ChoVulnerabilityReport{}
 	key := types.NamespacedName{Name: pr.Name + "-scan", Namespace: pr.Namespace}
 	if err := r.Get(ctx, key, report); err != nil {

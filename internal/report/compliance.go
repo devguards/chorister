@@ -139,7 +139,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 
 	if result.Profile == "standard" || result.Profile == "regulated" {
 		result.Checks = append(result.Checks,
-			checkScanGate(ctx, q.Client(), app),
+			checkScans(ctx, q.Client(), app),
 			checkAuditLogging(ctx, q.Client(), app),
 		)
 	}
@@ -154,43 +154,52 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 	return result, nil
 }
 
-// checkScanGate reads whether the policy asks for a scan before a promotion, and
-// whether there is anything to scan. A gate that nothing goes through shows nothing.
-func checkScanGate(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
+// maxScanAge is how old the last scan may be. The controller scans at least every
+// 24 hours, and one domain after the other.
+const maxScanAge = 26 * time.Hour
+
+// checkScans reads what the controller says about its scans of the images that run,
+// and when it made them: a condition stays True if the controller is gone. That no
+// image gets there without a scan isn't a setting for the applications that this
+// control is reported for.
+func checkScans(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
 	check := ComplianceCheck{
 		Framework:   "SOC 2",
 		ControlID:   "CC-7.1",
-		Description: "Vulnerability scan gate on promotion",
-	}
-	scanGate := app.Spec.Policy.Promotion.RequireSecurityScan
-	looked := fmt.Sprintf("Read from the application policy: requireSecurityScan=%v", scanGate)
-	if !scanGate {
-		check.Status, check.Evidence = CheckFail, looked
-		return check
+		Description: "Images in production scanned every day, without critical vulnerabilities",
 	}
 	var f findings
-	var nothing []string
-	for _, d := range app.Spec.Domains {
-		ns := domainNamespace(app, d.Name)
-		// An empty list also means "no such namespace", so look for that first.
-		if err := c.Get(ctx, client.ObjectKey{Name: ns}, &corev1.Namespace{}); err != nil {
-			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", ns, err))
+	scanning := meta.FindStatusCondition(app.Status.Conditions, "VulnerabilityScanningReady")
+	criticals := meta.FindStatusCondition(app.Status.Conditions, "NoCriticalVulnerabilities")
+	if criticals != nil && criticals.Status == metav1.ConditionFalse {
+		f.failed = append(f.failed, criticals.Message)
+	}
+	switch {
+	case scanning == nil:
+		f.unknown = append(f.unknown, "the controller hasn't said whether it scans images (no condition VulnerabilityScanningReady)")
+	case scanning.Status == metav1.ConditionFalse:
+		f.failed = append(f.failed, scanning.Message)
+	case scanning.Reason == "NothingToScan": // Not applicable, if nothing else comes up.
+	case scanning.Status != metav1.ConditionTrue:
+		f.unknown = append(f.unknown, scanning.Message)
+	default:
+		f.passed = append(f.passed, scanning.Message)
+	}
+
+	reports := &choristerv1alpha1.ChoVulnerabilityReportList{}
+	if err := c.List(ctx, reports, client.InNamespace(app.Namespace)); err != nil {
+		f.unknown = append(f.unknown, fmt.Sprintf("when the images were scanned (%v)", err))
+	}
+	for _, r := range reports.Items {
+		if r.Spec.Application != app.Name || r.Spec.Trigger != "periodic" {
 			continue
 		}
-		computes := &choristerv1alpha1.ChoComputeList{}
-		if err := c.List(ctx, computes, client.InNamespace(ns)); err != nil {
-			f.unknown = append(f.unknown, fmt.Sprintf("ChoComputes in %s (%v)", ns, err))
-		} else if len(computes.Items) == 0 {
-			nothing = append(nothing, ns)
-		} else {
-			f.passed = append(f.passed, fmt.Sprintf("%s (ChoComputes: %d)", ns, len(computes.Items)))
+		if at := r.Status.ScannedAt; at == nil || time.Since(at.Time) > maxScanAge {
+			f.unknown = append(f.unknown, fmt.Sprintf("domain %s: no scan in the last %s", r.Spec.Domain, maxScanAge))
 		}
 	}
-	looked += ", and the ChoComputes of each domain, whose images are the ones that get scanned; the results of scans were not looked at"
-	if len(nothing) > 0 {
-		looked += ". Nothing to scan, because there is no ChoCompute: " + strings.Join(nothing, ", ")
-	}
-	f.apply(&check, looked)
+	f.apply(&check, "Read from the conditions VulnerabilityScanningReady and NoCriticalVulnerabilities and the time of the last scans. "+
+		"Compliance "+app.Spec.Policy.Compliance+" also asks for a scan before every promotion")
 	return check
 }
 

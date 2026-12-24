@@ -215,6 +215,15 @@ func main() {
 		Scheme: mgr.GetScheme(),
 	})
 
+	if err := mgr.Add(&controller.VulnerabilityMonitor{
+		Client:         mgr.GetClient(),
+		APIReader:      mgr.GetAPIReader(),
+		ClusterClients: clusterClients,
+	}); err != nil {
+		setupLog.Error(err, "Failed to set up vulnerability scanning")
+		os.Exit(1)
+	}
+
 	if err := (&controller.ChoApplicationReconciler{
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),

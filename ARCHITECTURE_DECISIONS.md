@@ -647,7 +647,7 @@ Intent log is **controller-driven and synchronous** — if Loki rejects the writ
 |---|---|---|
 | Policy-as-code | OPA/Gatekeeper | K8s admission — chorister installs constraint templates |
 | Image scanning | Trivy / Grype | chorister reads scan results before promote |
-| Continuous scanning | CronJob per domain | `standard`+: daily re-scan of deployed images → ChoVulnerabilityReport CRDs |
+| Continuous scanning | Controller, one image at a time | `standard`+: daily re-scan of deployed images → ChoVulnerabilityReport CRDs |
 | Cluster hardening | kube-bench | Periodic CronJob, results in ChoCluster.status.cisBenchmark |
 
 ### ChoPromotionRequest

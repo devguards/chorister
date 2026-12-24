@@ -78,7 +78,7 @@ CRD asset inventory, OPA software allowlist, pod security standards (no privileg
 
 ### `standard`
 
-Everything in `essential`, plus: image scanning gate before promotion (Trivy/Grype), continuous vuln scanning CronJobs, centralized log alerting, Hubble network anomaly detection, access review automation (flag stale memberships), OIDC group sync, config change alerting, weekly kube-bench re-scans, HA required for databases (`ha: true`), PodDisruptionBudget + min replicas > 1, SOC 2 evidence fields in audit events, structured change management trail.
+Everything in `essential`, plus: image scanning gate before promotion (Trivy/Grype), daily vulnerability scans of what runs, centralized log alerting, Hubble network anomaly detection, access review automation (flag stale memberships), OIDC group sync, config change alerting, weekly kube-bench re-scans, HA required for databases (`ha: true`), PodDisruptionBudget + min replicas > 1, SOC 2 evidence fields in audit events, structured change management trail.
 
 ### `regulated`
 
@@ -259,7 +259,7 @@ Where frameworks overlap, chorister satisfies multiple requirements with a singl
 |---|---|---|---|---|
 | No automated access deprovisioning | CIS 5.3, SOC 2 CC6.3/CC6.5, ISO A.9.2.5 | High | ✅ Done | OIDC group sync → ChoDomainMembership lifecycle. TTL/expiry field. `chorister admin member audit`. |
 | No runtime threat detection | CIS 10.7, 13.2, SOC 2 CC6.8, ISO A.12.2.1 | Medium | ✅ Done | Tetragon (same eBPF stack as Cilium). Off at IG1, network anomaly at IG2, full syscall at IG3. `restricted` domains auto-enable. |
-| Vuln scanning is promotion-only | CIS 7.1–7.4 | Medium | ✅ Done | Controller generates CronJob per domain for periodic re-scanning. ChoVulnerabilityReport CRDs. Grafana alerting on new CVEs. Image age warnings at IG3. |
+| Vuln scanning is promotion-only | CIS 7.1–7.4 | Medium | ✅ Done | The controller scans what runs in production every day. ChoVulnerabilityReport CRDs. Grafana alerting on new CVEs. Image age warnings at IG3. |
 | No encryption at rest by default | CIS 3.11, ISO A.10.1.1, SOC 2 C1.1 | Medium | ✅ Done | Always on. Controller selects encrypted StorageClass. `chorister setup` validates. No opt-out. |
 | No incident response workflow | CIS 17, SOC 2 CC7.3–5, ISO A.16 | Medium | 🟡 Partial | Service health baseline: detect degradation → flag status → freeze promotions → `isolate/unisolate` → rollback. Full incident lifecycle (breach forensics, customer comms, on-call) remains PagerDuty/Opsgenie. |
 | No data classification in DSL | CIS 3.7, ISO A.8.2.1 | Low | ✅ Done | `sensitivity` field at domain level: public/internal/confidential/restricted. Controller enforces escalating protections. |

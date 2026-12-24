@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/query"
 )
 
@@ -55,7 +56,7 @@ func AppDetailReport(app *choristerv1alpha1.ChoApplication, domains []query.Doma
 		"Owners":             strings.Join(app.Spec.Owners, ", "),
 	}
 
-	if app.Spec.Policy.Promotion.RequireSecurityScan {
+	if approval.NeedsSecurityScan(app) {
 		details["Security Scan Required"] = "true"
 	}
 	if app.Spec.Policy.Promotion.RequireTicketRef {

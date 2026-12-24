@@ -278,9 +278,9 @@ These are the most-used commands for day-to-day development.
   - **Test (query):** fake ChoVulnerabilityReport with 5 findings → returns all
   - **Test (CLI):** output table shows per-finding detail
 
-- [x] **CLI-5.3 — `admin scan`** — patches the scan CronJob with a `kubectl.kubernetes.io/trigger-at` annotation
+- [x] **CLI-5.3 — `admin scan`** — annotates the ChoApplication with `chorister.dev/scan-request-<domain>`
   - CLI: `admin scan [--domain <domain>] [--app <app>]`
-  - Triggers on-demand vulnerability scan by creating/updating CronJob with `kubectl.kubernetes.io/trigger-at` annotation
+  - Asks the controller for a scan now, instead of at the next daily one
   - Without `--domain`: scans all domains in the app
   - **Test (CLI):** `executeCmd("admin", "scan", "--domain", "payments", "--app", "myproduct")` → prints confirmation
   - **Test (CLI):** without `--app` → error
