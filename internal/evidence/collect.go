@@ -46,6 +46,7 @@ type Request struct {
 	Collector string
 	Tool      string
 	Now       time.Time
+	AgentLogs *access.AgentLogs
 	// AuditLog reads the log of the period.
 	AuditLog func(context.Context) (*audit.Excerpt, error)
 	Since    time.Duration
@@ -81,7 +82,7 @@ func Collect(ctx context.Context, c client.Client, r Request) (*Bundle, error) {
 
 	var matrix *access.Matrix
 	var policies []unstructured.Unstructured
-	in, err := access.Load(ctx, c, r.App)
+	in, err := access.Load(ctx, c, r.AgentLogs, r.App)
 	if err == nil {
 		matrix = access.Compare(in)
 		policies, err = in.Policies(matrix)

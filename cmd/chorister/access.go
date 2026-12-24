@@ -59,7 +59,11 @@ Pods on the network of their node are listed below the table. No network policy 
 			if err != nil {
 				return err
 			}
-			matrix, err := access.Check(cmd.Context(), c, app)
+			clientset, err := getKubeClientset(cmd)
+			if err != nil {
+				return err
+			}
+			matrix, err := access.Check(cmd.Context(), c, access.NewAgentLogs(clientset), app)
 			if err != nil {
 				return err
 			}

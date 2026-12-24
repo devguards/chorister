@@ -34,8 +34,8 @@ import (
 )
 
 // Check reads the cluster and compares. It returns an error if it can't read what it needs.
-func Check(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication) (*Matrix, error) {
-	in, err := Load(ctx, c, app)
+func Check(ctx context.Context, c client.Reader, logs *AgentLogs, app *choristerv1alpha1.ChoApplication) (*Matrix, error) {
+	in, err := Load(ctx, c, logs, app)
 	if err != nil {
 		return nil, err
 	}
@@ -43,8 +43,8 @@ func Check(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoAppli
 }
 
 // Load reads everything that Compare needs from the cluster.
-func Load(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication) (*Input, error) {
-	cluster, err := ReadCluster(ctx, c, app.Namespace)
+func Load(ctx context.Context, c client.Reader, logs *AgentLogs, app *choristerv1alpha1.ChoApplication) (*Input, error) {
+	cluster, err := ReadCluster(ctx, c, logs, app.Namespace)
 	if err != nil {
 		return nil, err
 	}
@@ -60,14 +60,13 @@ type Cluster struct {
 	checkPods bool
 	// onNodes are the services that are open on the nodes, if that matters.
 	onNodes []corev1.Service
-	// settings are those of Cilium.
-	settings map[string]string
-	ours     map[string]bool // see written
+	noProxy bool            // see Enforcement
+	ours    map[string]bool // see written
 }
 
 // ReadCluster reads everything that a comparison needs, for the applications in a
 // namespace, or in all of them if it is empty.
-func ReadCluster(ctx context.Context, c client.Reader, namespace string) (*Cluster, error) {
+func ReadCluster(ctx context.Context, c client.Reader, logs *AgentLogs, namespace string) (*Cluster, error) {
 	cluster := &Cluster{}
 	in := &cluster.shared
 	read := func(what string, list client.ObjectList, opts ...client.ListOption) error {
@@ -125,7 +124,7 @@ func ReadCluster(ctx context.Context, c client.Reader, namespace string) (*Clust
 		in.Unchecked = append(in.Unchecked, "whether anything enforces the network policies: this cluster doesn't run Cilium, and chorister can't tell for other network plugins")
 		return cluster, nil
 	}
-	_, err = cluster.checkEnforcement(ctx, c)
+	_, err = cluster.checkEnforcement(ctx, c, logs)
 	return cluster, err
 }
 
@@ -204,42 +203,47 @@ func list(ctx context.Context, c client.Reader, kind schema.GroupVersionKind) (i
 
 // Enforcement says whether Cilium does what the policies say.
 type Enforcement struct {
-	Running   bool              // An agent of Cilium is ready on at least one node.
-	Not       string            // Why the policies count for nothing, if that is known.
-	Unchecked []string          // What can't be told.
-	Settings  map[string]string // Those of Cilium, if they can be read.
+	Running   bool     // An agent of Cilium is ready on at least one node.
+	Not       string   // Why the policies count for nothing, if that is known.
+	Unchecked []string // What can't be told.
+	NoProxy   bool     // An agent runs without the proxy that looks at DNS and HTTP.
 }
 
 // CheckEnforcement looks at the cluster as it is, without any application.
-func CheckEnforcement(ctx context.Context, c client.Reader, pods []corev1.Pod) (Enforcement, error) {
+func CheckEnforcement(ctx context.Context, c client.Reader, logs *AgentLogs, pods []corev1.Pod) (Enforcement, error) {
 	cluster := &Cluster{shared: Input{Pods: pods}}
-	home, err := cluster.checkEnforcement(ctx, c)
-	return Enforcement{home != "", cluster.shared.NotEnforced, cluster.shared.Unchecked, cluster.settings}, err
+	running, err := cluster.checkEnforcement(ctx, c, logs)
+	not := make([]string, 0, len(cluster.shared.NotEnforced))
+	for _, n := range cluster.shared.NotEnforced {
+		not = append(not, n.Why)
+	}
+	return Enforcement{running, strings.Join(not, ", and "), cluster.shared.Unchecked, cluster.noProxy}, err
 }
 
 const (
-	uncheckedNodes = "whether these nodes enforce the network policies, because no agent of Cilium is ready there: "
-	uncheckedPod   = ", because Cilium doesn't know it. It may have started before Cilium: start it again"
+	uncheckedNodes    = "whether these nodes enforce the network policies, because no agent of Cilium is ready there: "
+	uncheckedSettings = "whether Cilium enforces the network policies on some nodes, because "
+	uncheckedPod      = ", because Cilium doesn't know it. It may have started before Cilium: start it again"
 )
 
-// checkEnforcement finds out whether Cilium does what the policies say. It is set up in a
-// ConfigMap, its agent has to run on every node, and pods from before it ran are outside
-// its reach. It returns the namespace of the agents that are ready.
-func (cluster *Cluster) checkEnforcement(ctx context.Context, c client.Reader) (home string, err error) {
+// checkEnforcement finds out whether Cilium does what the policies say. Its agent has to
+// run on every node with the right settings, and pods from before it ran are outside its
+// reach. running says that at least one agent is ready.
+func (cluster *Cluster) checkEnforcement(ctx context.Context, c client.Reader, logs *AgentLogs) (running bool, err error) {
 	in := &cluster.shared
 	unchecked := func(format string, args ...any) { in.Unchecked = append(in.Unchecked, fmt.Sprintf(format, args...)) }
 	nodes := &corev1.NodeList{}
 	if err := c.List(ctx, nodes); err != nil {
-		return "", fmt.Errorf("read the nodes: %w", err)
+		return false, fmt.Errorf("read the nodes: %w", err)
 	}
-	ready := map[string]bool{}
+	ready, agents := map[string]bool{}, []*corev1.Pod(nil)
 	for i := range in.Pods {
 		pod := &in.Pods[i]
 		// Anybody can put the label on a pod, few can start one on the network of the node.
 		if pod.Labels["k8s-app"] == "cilium" && pod.Spec.HostNetwork && slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
 			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
 		}) {
-			ready[pod.Spec.NodeName], home = true, pod.Namespace
+			ready[pod.Spec.NodeName], agents = true, append(agents, pod)
 		}
 	}
 	var without []string
@@ -255,62 +259,24 @@ func (cluster *Cluster) checkEnforcement(ctx context.Context, c client.Reader) (
 	if len(without) > 0 {
 		unchecked(uncheckedNodes+"%s", strings.Join(without, ", "))
 	}
-	if home != "" {
-		if err := cluster.checkSettings(ctx, c, home, unchecked); err != nil {
-			return home, err
+	slices.SortFunc(agents, func(a, b *corev1.Pod) int { return strings.Compare(a.Spec.NodeName, b.Spec.NodeName) })
+	running = len(agents) > 0
+	if running {
+		if err := cluster.checkSettings(ctx, c, logs, agents, unchecked); err != nil {
+			return running, err
 		}
 	}
 
 	endpoints, exists, err := list(ctx, c, ciliumKind("CiliumEndpoint"))
 	if errors.IsForbidden(err) || err == nil && !exists {
 		unchecked("which pods Cilium manages: its list of endpoints can't be read")
-		return home, nil
+		return running, nil
 	} else if err != nil {
-		return home, err
+		return running, err
 	}
 	cluster.managed, cluster.checkPods = map[string]bool{}, true
 	for i := range endpoints {
 		cluster.managed[endpoints[i].GetNamespace()+"/"+endpoints[i].GetName()] = true
 	}
-	return home, nil
-}
-
-// checkSettings reads the settings that decide whether policies count.
-func (cluster *Cluster) checkSettings(ctx context.Context, c client.Reader, home string, unchecked func(string, ...any)) error {
-	config := &unstructured.Unstructured{} // not cached: the controller would watch all ConfigMaps
-	config.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("ConfigMap"))
-	err := c.Get(ctx, client.ObjectKey{Namespace: home, Name: "cilium-config"}, config)
-	if errors.IsNotFound(err) || errors.IsForbidden(err) {
-		unchecked("whether Cilium is set up to enforce network policies: ConfigMap %s/cilium-config can't be read", home)
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("read the settings of Cilium: %w", err)
-	}
-	in := &cluster.shared
-	settings, _, _ := unstructured.NestedStringMap(config.Object, "data")
-	cluster.settings = settings
-	switch {
-	case settings["enable-policy"] == "never":
-		in.NotEnforced = "Cilium is set up to enforce no network policies (enable-policy: never)"
-	case settings["policy-audit-mode"] == "true":
-		in.NotEnforced = "Cilium is set up to only log what the network policies refuse, and to let it through (policy-audit-mode: true)"
-	case settings["enable-k8s-networkpolicy"] == "false":
-		in.NotEnforced = "Cilium is set up to ignore every NetworkPolicy (enable-k8s-networkpolicy: false)"
-	}
-	if settings["kube-proxy-replacement"] == "true" {
-		return nil
-	}
-	// Without it, traffic to the port of a service on a node seems to come from that
-	// node, which always gets in.
-	services := &corev1.ServiceList{}
-	if err := c.List(ctx, services); err != nil {
-		return fmt.Errorf("read the services: %w", err)
-	}
-	for i := range services.Items {
-		s := &services.Items[i]
-		if s.Spec.Type == corev1.ServiceTypeNodePort || s.Spec.Type == corev1.ServiceTypeLoadBalancer || len(s.Spec.ExternalIPs) > 0 {
-			cluster.onNodes = append(cluster.onNodes, *s)
-		}
-	}
-	return nil
+	return running, nil
 }

@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -40,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/controller"
 	"github.com/chorister-dev/chorister/internal/kubeversion"
@@ -256,7 +258,15 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := mgr.Add(&controller.AccessMonitor{Client: mgr.GetClient()}); err != nil {
+	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+	if err != nil {
+		setupLog.Error(err, "Failed to set up reading the logs of Cilium")
+		os.Exit(1)
+	}
+	if err := mgr.Add(&controller.AccessMonitor{
+		Client:    mgr.GetClient(),
+		AgentLogs: access.NewAgentLogs(clientset),
+	}); err != nil {
 		setupLog.Error(err, "Failed to set up the comparison of declared and actual access")
 		os.Exit(1)
 	}
@@ -349,6 +359,7 @@ func main() {
 		Scheme:         mgr.GetScheme(),
 		AuditLogger:    auditLogger,
 		ClusterClients: clusterClients,
+		AgentLogs:      access.NewAgentLogs(clientset),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoCluster")
 		os.Exit(1)

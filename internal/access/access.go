@@ -54,13 +54,26 @@ type Input struct {
 	// CiliumPolicies holds both kinds: with a namespace and for the whole cluster.
 	CiliumPolicies []unstructured.Unstructured
 
-	// NotEnforced says why the policies count for nothing, if that is known.
-	NotEnforced string
+	// NotEnforced says why the policies count for nothing, where that is known.
+	NotEnforced []NotEnforced
 	// Unchecked says what couldn't be found out, each with the reason.
 	Unchecked []string
 
 	// policies are all policies as readPolicies returns them, if somebody did that already.
 	policies []policy
+}
+
+// NotEnforced is a reason why the policies count for nothing on some nodes, or on all.
+type NotEnforced struct {
+	Why   string
+	Nodes []string
+}
+
+func (n *NotEnforced) where() string {
+	if more := len(n.Nodes) - 5; more > 0 {
+		return fmt.Sprintf("%s and %d more nodes", strings.Join(n.Nodes[:5], ", "), more)
+	}
+	return strings.Join(n.Nodes, ", ")
 }
 
 // readPolicies brings the policies of all kinds into one form.
@@ -179,6 +192,7 @@ func (r *Row) String() string {
 var notes = []string{
 	"The node a pod runs on always gets in, because Kubernetes checks the health of pods from there. So does whoever has access to that node.",
 	"A host outside the cluster is recognised by its address. Other hosts on the same address can be reached too.",
+	"Cilium counts with the settings that its agents started with. What somebody changed inside a running agent, from its pod or its node, can't be seen here. It ends when the agent restarts.",
 	"Ingress from the internet also needs a route at the gateway. This compares what the network lets through.",
 }
 
@@ -207,8 +221,8 @@ func Compare(in *Input) *Matrix {
 		}
 	}
 	slices.Sort(m.OnNodeNetwork)
-	if in.NotEnforced != "" {
-		m.Rows = append(m.Rows, Row{From: "anywhere", To: "every domain", Ports: everything, Verdict: NotDeclared, Why: in.NotEnforced})
+	for _, n := range in.NotEnforced {
+		m.Rows = append(m.Rows, Row{From: anywhere, To: "every domain's pods on " + n.where(), Ports: everything, Verdict: NotDeclared, Why: n.Why})
 	}
 	if len(mine) == 0 {
 		return m

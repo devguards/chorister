@@ -340,9 +340,11 @@ What it can't show:
 - It reads policies and sends no traffic. Cilium can need half a minute to notice a new label on a namespace; the command counts it at once.
 - The node a pod runs on always gets in, and so do pods on the network of that node. No policy applies to them. The command lists those pods, but doesn't count them as a failure unless they run in one of the application's namespaces.
 - For ingress from the internet it checks the network, not the routes at the gateway.
+- Whether Cilium enforces the policies depends on the settings each of its agents started with, not on what its ConfigMap or a CiliumNodeConfig says now. The command reads them from the beginning of the agents' logs. If that is gone, it goes by the ConfigMap, but only if nothing changed since the start and no other setting was in play. Otherwise the result is `unknown` until the agent restarts.
+- What somebody changed inside a running agent, with a shell in its pod or on its node, shows nowhere outside of it (`cilium-dbg endpoint config` can turn off enforcement for one pod). Restarting the agents ends that.
 - It knows the rules of Cilium. With another network plugin the result is always incomplete, and the command fails.
 
-You need the right to read pods, namespaces, nodes and network policies in the whole cluster.
+You need the right to read pods, namespaces, nodes and network policies in the whole cluster, and logs (`pods/log`) in the namespace of Cilium.
 
 The controller makes the same comparison for every application about once a minute. The condition `AccessAsDeclared` of the ChoApplication says whether there is a difference, `status.access` has the reasons with some of the paths and since when, and the audit log gets `AccessDifferenceFound` and later `AccessDifferenceGone`, once for each reason. What can't be checked counts as a difference too, as `unknown`.
 

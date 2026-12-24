@@ -28,6 +28,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -48,7 +49,8 @@ func evidenceClient(t *testing.T) client.Client {
 }
 
 func collectEvidence(c client.Client, args ...string) (string, error) {
-	return executeCmdWithClient(c, append([]string{"admin", "evidence", "collect", "--app", "myproduct"}, args...)...)
+	return executeCmdWithClientAndKube(c, kubernetesfake.NewClientset(),
+		append([]string{"admin", "evidence", "collect", "--app", "myproduct"}, args...)...)
 }
 
 func TestCLI_AdminEvidenceCollect(t *testing.T) {

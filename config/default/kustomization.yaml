@@ -47,6 +47,40 @@ patches:
     kind: Deployment
 
 replacements:
+ # chorister reads the logs of Cilium's agents, in the namespace where they run.
+ - sourceValue: kube-system
+   targets:
+     - select:
+         kind: Role
+         name: cilium-logs-role
+       fieldPaths:
+         - .metadata.namespace
+     - select:
+         kind: RoleBinding
+         name: cilium-logs-rolebinding
+       fieldPaths:
+         - .metadata.namespace
+ # kustomize doesn't find the service account from another namespace.
+ - source:
+     kind: ServiceAccount
+     name: controller-manager
+     fieldPath: .metadata.namespace
+   targets:
+     - select:
+         kind: RoleBinding
+         name: cilium-logs-rolebinding
+       fieldPaths:
+         - .subjects.0.namespace
+ - source:
+     kind: ServiceAccount
+     name: controller-manager
+     fieldPath: .metadata.name
+   targets:
+     - select:
+         kind: RoleBinding
+         name: cilium-logs-rolebinding
+       fieldPaths:
+         - .subjects.0.name
  # The admission policies let in the service accounts of the controller's own namespace.
  # kustomize looks for the name in the comment of a variable as well: no "chorister" there.
  - source:

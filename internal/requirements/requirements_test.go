@@ -18,6 +18,7 @@ package requirements
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -33,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/access"
 )
 
 const (
@@ -53,6 +55,23 @@ func podOnA(label, value string, ready corev1.ConditionStatus) client.Object {
 
 func settings(data map[string]string) client.Object {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "cilium-config"}, Data: data}
+}
+
+// agentLogs says what the agents started with: the settings among the objects.
+func agentLogs(objects []client.Object) *access.AgentLogs {
+	return &access.AgentLogs{Read: func(context.Context, string, string, string) (string, error) {
+		for _, o := range objects {
+			if config, ok := o.(*corev1.ConfigMap); ok {
+				var log strings.Builder
+				log.WriteString("msg=\"  --enable-policy='default'\"\n")
+				for key, value := range config.Data {
+					_, _ = fmt.Fprintf(&log, "msg=\"  --%s='%s'\"\n", key, value)
+				}
+				return log.String(), nil
+			}
+		}
+		return "", fmt.Errorf("no log")
+	}}
 }
 
 func class(name, controller, accepted string) client.Object {
@@ -89,7 +108,7 @@ func TestCheck(t *testing.T) {
 		"policies only logged":         {Cilium, []string{cilium}, []client.Object{agent, settings(map[string]string{"policy-audit-mode": "true"})}, broken, "policy-audit-mode"},
 		"no proxy for DNS":             {Cilium, []string{cilium}, []client.Object{agent, settings(map[string]string{"enable-l7-proxy": "false"})}, broken, "enable-l7-proxy"},
 		"Cilium on one node of two":    {Cilium, []string{cilium}, []client.Object{agent, standard, node("b")}, unknown, "ready there: b"},
-		"settings out of reach":        {Cilium, []string{cilium}, []client.Object{agent}, unknown, "cilium-config can't be read"},
+		"settings out of reach":        {Cilium, []string{cilium}, []client.Object{agent}, unknown, "log of its agent can't be read"},
 		"no StorageClass":              {StorageClass, nil, nil, missing, "Loki gets no disk"},
 		"none is the default":          {StorageClass, nil, []client.Object{storage("false")}, missing, "Loki gets no disk"},
 		"a default StorageClass":       {StorageClass, nil, []client.Object{storage("true")}, works, ""},
@@ -117,7 +136,7 @@ func TestCheck(t *testing.T) {
 				mapper.Add(*gvk, meta.RESTScopeNamespace)
 			}
 			c := fake.NewClientBuilder().WithScheme(known).WithRESTMapper(mapper).WithObjects(append(tt.objects, node("a"))...).Build()
-			found, err := Check(context.Background(), c, "")
+			found, err := Check(context.Background(), c, agentLogs(tt.objects), "")
 			if err != nil {
 				t.Fatal(err)
 			}

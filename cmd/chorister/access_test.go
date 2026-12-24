@@ -21,6 +21,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kubernetesfake "k8s.io/client-go/kubernetes/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -39,7 +40,8 @@ func TestCLI_AdminAccess(t *testing.T) {
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app, namespace).Build()
 
-	out, err := executeCmdWithClient(c, "admin", "access", "--app", "myproduct") // no policies, no Cilium
+	out, err := executeCmdWithClientAndKube(c, kubernetesfake.NewClientset(),
+		"admin", "access", "--app", "myproduct") // no policies, no Cilium
 	if err == nil || !strings.Contains(err.Error(), "open and not declared, 1 could not be judged") {
 		t.Errorf("got error %v", err)
 	}

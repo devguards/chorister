@@ -68,6 +68,7 @@ const (
 // somebody else adds for a moment is in the audit log anyway, see drift.go.
 type AccessMonitor struct {
 	client.Client
+	AgentLogs *access.AgentLogs
 
 	now func() time.Time // for tests
 	// waiting are the differences by application that the last comparison was the first to
@@ -92,7 +93,7 @@ func (m *AccessMonitor) Start(ctx context.Context) error {
 // check compares all applications once.
 func (m *AccessMonitor) check(ctx context.Context) {
 	log := logf.FromContext(ctx).WithName("access")
-	cluster, readErr := access.ReadCluster(ctx, m, "")
+	cluster, readErr := access.ReadCluster(ctx, m, m.AgentLogs, "")
 	var apps []choristerv1alpha1.ChoApplication
 	if readErr == nil {
 		apps = cluster.Applications()

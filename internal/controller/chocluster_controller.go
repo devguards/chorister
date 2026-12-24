@@ -50,6 +50,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/config/admission"
+	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/multicluster"
@@ -71,6 +72,7 @@ type ChoClusterReconciler struct {
 	Scheme         *runtime.Scheme
 	AuditLogger    audit.Logger
 	ClusterClients multicluster.ClientFactory
+	AgentLogs      *access.AgentLogs
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=choclusters,verbs=get;list;watch;create;update;patch;delete
@@ -217,7 +219,7 @@ const (
 // checkRequirements says in the status whether what chorister uses and doesn't install is
 // there and works.
 func (r *ChoClusterReconciler) checkRequirements(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
-	found, err := requirements.Check(ctx, r.Client, cluster.Spec.GatewayClassName)
+	found, err := requirements.Check(ctx, r.Client, r.AgentLogs, cluster.Spec.GatewayClassName)
 	if err != nil {
 		return fmt.Errorf("check what chorister needs: %w", err)
 	}

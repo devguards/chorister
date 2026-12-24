@@ -51,9 +51,13 @@ var _ = Describe("Access monitor", func() {
 		unreadable error
 		noAgent    bool
 		conflict   bool
+		auditMode  string
 	)
 	restart := func() {
-		monitor = &AccessMonitor{Client: c, now: func() time.Time { return now }}
+		monitor = &AccessMonitor{Client: c, now: func() time.Time { return now }, AgentLogs: &access.AgentLogs{
+			Read: func(context.Context, string, string, string) (string, error) {
+				return "msg=\"  --enable-policy='default'\"\nmsg=\"  --policy-audit-mode='" + auditMode + "'\"\nmsg=\"  --kube-proxy-replacement='true'\"\n", nil
+			}}}
 	}
 	reconcileApp := func() {
 		r := &ChoApplicationReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log}
@@ -85,7 +89,7 @@ var _ = Describe("Access monitor", func() {
 	BeforeEach(func() {
 		run++
 		now = time.Now().Add(-24 * time.Hour).Truncate(time.Second)
-		log, unreadable, noAgent, conflict = &switchLogger{}, nil, false, false
+		log, unreadable, noAgent, conflict, auditMode = &switchLogger{}, nil, false, false, "false"
 		own := rest.CopyConfig(cfg)
 		own.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:cho-system:chorister-controller-manager",
 			Groups: []string{"system:serviceaccounts:cho-system", "system:masters"},
@@ -124,8 +128,8 @@ var _ = Describe("Access monitor", func() {
 				return c.List(ctx, list, options...)
 			},
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
-				if u, ok := o.(*unstructured.Unstructured); ok && key.Name == "cilium-config" {
-					u.Object["data"] = map[string]any{"kube-proxy-replacement": "true"}
+				if key.Name == "cilium-config" { // says the opposite of the agents
+					o.(*unstructured.Unstructured).Object["data"] = map[string]any{"enable-policy": "never"}
 					return nil
 				}
 				return c.Get(ctx, key, o, options...)
@@ -213,6 +217,19 @@ var _ = Describe("Access monitor", func() {
 		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
 		round()
 		Expect(said()).To(BeEmpty())
+	})
+
+	It("believes the agents of Cilium, not their ConfigMap", func() {
+		auditMode = annotationTrue
+		round()
+		round()
+		Expect(said()).To(ConsistOf(HavePrefix(actionAccessDiffers + " " + string(access.NotDeclared) + " Cilium is set up to only log")))
+		Expect(condition()).To(HaveField("Reason", "OpenButNotDeclared"))
+		auditMode = "false"
+		round()
+		round()
+		Expect(said()).To(ConsistOf(HavePrefix(actionAccessNoDiffers)))
+		Expect(condition()).To(HaveField("Reason", "AsDeclared"))
 	})
 
 	It("says nothing about what is only there for a moment", func() {

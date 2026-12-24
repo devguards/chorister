@@ -26,6 +26,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/evidence"
 	"github.com/chorister-dev/chorister/internal/query"
@@ -101,8 +102,12 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 				output = fmt.Sprintf("evidence-%s-%s.tar.gz", name, now.UTC().Format("20060102T150405Z"))
 			}
 
+			clientset, err := getKubeClientset(cmd)
+			if err != nil {
+				return err
+			}
 			bundle, err := evidence.Collect(cmd.Context(), c, evidence.Request{
-				App: app, Collector: collector, Tool: version, Now: now, Since: since,
+				App: app, Collector: collector, Tool: version, Now: now, Since: since, AgentLogs: access.NewAgentLogs(clientset),
 				AuditLog: func(ctx context.Context) (*audit.Excerpt, error) {
 					lokiURL, err := auditLokiURL(ctx, q)
 					if err != nil {

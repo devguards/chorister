@@ -269,7 +269,9 @@ means:
   paths, for NetworkPolicies and both kinds of Cilium policies, and fails on what
   is open and not declared or can't be judged. Compared with real traffic on
   Cilium 1.18 for 21 hand-made policies. Not compared with traffic: hosts outside
-  the cluster by name, the gateway, more than one node. The controller compares every
+  the cluster by name, the gateway, more than one node. Whether Cilium enforces them at all is
+  read from the logs of its agents (Cilium 1.18), which list the settings they started with. For
+  that, chorister may read logs in `kube-system` and nowhere else. The controller compares every
   application about once a minute (`AccessMonitor`): condition `AccessAsDeclared`, `status.access`, and
   `AccessDifferenceFound` / `AccessDifferenceGone` in the audit log, once for each reason and not
   for what is over within a minute or two. It reads the cluster once for all of them. With 50

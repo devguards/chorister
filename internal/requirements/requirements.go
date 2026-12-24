@@ -120,6 +120,7 @@ var requirements = []requirement{{
 // cluster is what the checks look at.
 type cluster struct {
 	client.Client
+	logs         *access.AgentLogs
 	pods         []corev1.Pod
 	nodes        []corev1.Node
 	gatewayClass string
@@ -127,7 +128,7 @@ type cluster struct {
 
 // Check looks for everything chorister uses. An error means that the cluster can't be
 // read at all; what can't be told about one of them is its state Unknown.
-func Check(ctx context.Context, c client.Client, gatewayClass string) ([]choristerv1alpha1.RequirementStatus, error) {
+func Check(ctx context.Context, c client.Client, logs *access.AgentLogs, gatewayClass string) ([]choristerv1alpha1.RequirementStatus, error) {
 	if gatewayClass == "" {
 		gatewayClass = DefaultGatewayClass
 	}
@@ -138,7 +139,7 @@ func Check(ctx context.Context, c client.Client, gatewayClass string) ([]chorist
 	if err := c.List(ctx, nodes); err != nil {
 		return nil, fmt.Errorf("read the nodes: %w", err)
 	}
-	now := &cluster{c, pods.Items, nodes.Items, gatewayClass}
+	now := &cluster{c, logs, pods.Items, nodes.Items, gatewayClass}
 	found := make([]choristerv1alpha1.RequirementStatus, 0, len(requirements))
 	for _, r := range requirements {
 		state, problem, err := r.check(ctx, now)
@@ -186,7 +187,7 @@ func checkCilium(ctx context.Context, c *cluster) (state, problem string, err er
 	if !served {
 		return missing, "Cilium isn't installed: the cluster doesn't know CiliumNetworkPolicies", nil
 	}
-	enforcement, err := access.CheckEnforcement(ctx, c, c.pods)
+	enforcement, err := access.CheckEnforcement(ctx, c, c.logs, c.pods)
 	switch {
 	case err != nil:
 		return "", "", err
@@ -194,7 +195,7 @@ func checkCilium(ctx context.Context, c *cluster) (state, problem string, err er
 		return broken, "Cilium isn't ready on any node", nil
 	case enforcement.Not != "":
 		return broken, enforcement.Not, nil
-	case enforcement.Settings["enable-l7-proxy"] == "false":
+	case enforcement.NoProxy:
 		return broken, "Cilium is set up without its proxy (enable-l7-proxy: false), which looks at DNS and HTTP. chorister's policies need it, so nobody could look up a name", nil
 	case len(enforcement.Unchecked) > 0:
 		return choristerv1alpha1.RequirementUnknown, "It can't be told " + strings.Join(enforcement.Unchecked, ", or "), nil

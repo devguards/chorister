@@ -71,6 +71,9 @@ func (c *Cluster) Compare(app *choristerv1alpha1.ChoApplication) (open int, caus
 			add(Unknown, "Not checked: whether every node enforces the network policies, because an agent of Cilium isn't ready", strings.Split(nodes, ", ")...)
 		} else if pod, ok := strings.CutSuffix(reason, uncheckedPod); ok {
 			add(Unknown, "Not checked: pods that Cilium doesn't know. They may have started before Cilium: start them again", strings.TrimPrefix(pod, "pod "))
+		} else if rest, ok := strings.CutPrefix(reason, uncheckedSettings); ok {
+			i := strings.LastIndex(rest, ": ")
+			add(Unknown, "Not checked: "+uncheckedSettings+rest[:i], strings.Split(rest[i+2:], ", ")...)
 		} else {
 			add(Unknown, "Not checked: "+reason)
 		}

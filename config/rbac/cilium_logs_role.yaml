@@ -1,0 +1,32 @@
+# The settings that the agents of Cilium run with are only in their logs. This is the one
+# namespace where chorister may read logs. config/default says which one: kube-system.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/name: chorister
+    app.kubernetes.io/managed-by: kustomize
+  name: cilium-logs-role
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - pods/log
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/name: chorister
+    app.kubernetes.io/managed-by: kustomize
+  name: cilium-logs-rolebinding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cilium-logs-role
+subjects:
+- kind: ServiceAccount
+  name: controller-manager
+  namespace: system
