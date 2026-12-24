@@ -19,9 +19,11 @@ package query
 import (
 	"context"
 	"testing"
+	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -129,5 +131,31 @@ func TestGetVulnerabilityReport_NotFound(t *testing.T) {
 	_, err := q.GetVulnerabilityReport(context.Background(), "myproduct", "nonexistent")
 	if err == nil {
 		t.Fatal("Expected error for nonexistent report")
+	}
+}
+
+func TestGetVulnerabilityReport_ShowsTheDailyScan(t *testing.T) {
+	report := func(name, trigger, target string, age time.Duration) *choristerv1alpha1.ChoVulnerabilityReport {
+		return &choristerv1alpha1.ChoVulnerabilityReport{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec:   choristerv1alpha1.ChoVulnerabilityReportSpec{Application: "shop", Domain: "pay", Trigger: trigger, TargetRef: target},
+			Status: choristerv1alpha1.ChoVulnerabilityReportStatus{ScannedAt: &metav1.Time{Time: time.Now().Add(-age)}}}
+	}
+	older, newer := report("a-scan", "promotion", "a", 48*time.Hour), report("b-scan", "promotion", "b", time.Hour)
+	waiting := report("a-first-scan", "promotion", "a-first", 0)
+	waiting.Status.ScannedAt = nil
+	daily := report("shop-pay", "periodic", "shop-pay", 20*time.Hour)
+	for want, reports := range map[string][]client.Object{
+		"shop-pay": {older, newer, daily, waiting},
+		"b-scan":   {older, newer, waiting}, // Only production that is scanned has a daily one.
+	} {
+		q := NewQuerier(fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(reports...).Build())
+		got, err := q.GetVulnerabilityReport(context.Background(), "shop", "pay")
+		if err != nil || got.Name != want {
+			t.Errorf("got %v, %v, want %s", got, err, want)
+			continue
+		}
+		if wantPromotion := map[string]string{"b-scan": "b"}[want]; got.Promotion != wantPromotion {
+			t.Errorf("%s is said to be of promotion %q", want, got.Promotion)
+		}
 	}
 }

@@ -372,10 +372,10 @@ func PromotionListReport(promotions []query.PromotionInfo) TableData {
 }
 
 // VulnSummaryReport produces a table for the vulnerability list command.
-// Columns: DOMAIN, CRITICAL, HIGH, SCANNER, LAST-SCAN, STATUS
+// Columns: DOMAIN, SCAN-OF, CRITICAL, HIGH, SCANNER, LAST-SCAN, STATUS
 func VulnSummaryReport(reports []query.VulnReportInfo) TableData {
 	td := TableData{
-		Headers: []string{"DOMAIN", "CRITICAL", "HIGH", "SCANNER", "LAST-SCAN", "STATUS"},
+		Headers: []string{"DOMAIN", "SCAN-OF", "CRITICAL", "HIGH", "SCANNER", "LAST-SCAN", "STATUS"},
 		Rows:    make([][]string, 0, len(reports)),
 	}
 	for _, r := range reports {
@@ -383,8 +383,13 @@ func VulnSummaryReport(reports []query.VulnReportInfo) TableData {
 		if r.ScannedAt != nil {
 			lastScan = FormatAge(*r.ScannedAt) + " ago"
 		}
+		of := "production"
+		if r.Promotion != "" {
+			of = "promotion " + r.Promotion
+		}
 		td.Rows = append(td.Rows, []string{
 			r.Domain,
+			of,
 			strconv.Itoa(r.CriticalCount),
 			strconv.Itoa(r.HighCount),
 			r.Scanner,

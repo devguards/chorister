@@ -3449,6 +3449,11 @@ func newAdminVulnGetCmd() *cobra.Command {
 			if format == "table" {
 				// Print summary header
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Domain:   %s\n", safeText(detail.Domain))
+				of := "what runs in production"
+				if detail.Promotion != "" {
+					of = "promotion " + detail.Promotion + ". There is no scan of what runs in production"
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Scan of:  %s\n", safeText(of))
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Scanner:  %s\n", safeText(detail.Scanner))
 				fmt.Fprintf(cmd.OutOrStdout(), "Critical: %d\n", detail.CriticalCount)
 				fmt.Fprintf(cmd.OutOrStdout(), "High:     %d\n", detail.HighCount)

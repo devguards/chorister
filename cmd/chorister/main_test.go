@@ -1731,7 +1731,7 @@ func TestCLI_AdminVulnGet(t *testing.T) {
 	if err != nil {
 		t.Fatalf("admin vulnerabilities get error: %v", err)
 	}
-	for _, want := range []string{"CVE-2024-001", "Critical", "openssl", "Findings:"} {
+	for _, want := range []string{"CVE-2024-001", "Critical", "openssl", "Findings:", "what runs in production"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output should contain %q:\n%s", want, out)
 		}

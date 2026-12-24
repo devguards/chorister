@@ -263,7 +263,7 @@ These are the most-used commands for day-to-day development.
     - `(q *Querier) ListVulnerabilityReports(ctx, filters VulnFilter) ([]VulnReportInfo, error)`
     - `VulnFilter` struct: App, Domain, MinSeverity string
   - `VulnReportInfo` struct: Domain, Namespace, Scanner, CriticalCount, HighCount, ScannedAt, Phase
-  - `internal/report/compliance.go`: `VulnSummaryReport(reports []VulnReportInfo) TableData` — columns: DOMAIN, CRITICAL, HIGH, SCANNER, LAST-SCAN, STATUS
+  - `internal/report/compliance.go`: `VulnSummaryReport(reports []VulnReportInfo) TableData` — columns: DOMAIN, SCAN-OF, CRITICAL, HIGH, SCANNER, LAST-SCAN, STATUS
   - CLI: `admin vulnerabilities list [--app <app>] [--domain <domain>] [--severity critical|high|all] [--output table|json|yaml]`
   - Default: shows all domains, critical+high counts only
   - **Test (query):** fake client with 3 VulnerabilityReports, different severities → filter by domain returns 1
@@ -274,6 +274,7 @@ These are the most-used commands for day-to-day development.
   - `internal/query/vulns.go`: `(q *Querier) GetVulnerabilityReport(ctx, namespace) (*VulnReportDetail, error)`
   - `VulnReportDetail` struct: VulnReportInfo + Findings []VulnerabilityFinding
   - CLI: `admin vulnerabilities get <domain> [--app <app>] [--output table|json|yaml]`
+  - Shows the daily scan of what runs in production; only if there is none, that of the last promotion, and says so
   - Shows: individual findings — image, CVE ID, severity, package, fix version, title
   - **Test (query):** fake ChoVulnerabilityReport with 5 findings → returns all
   - **Test (CLI):** output table shows per-finding detail

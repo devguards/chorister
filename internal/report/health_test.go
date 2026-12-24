@@ -261,18 +261,21 @@ func TestPromotionListReport(t *testing.T) {
 func TestVulnSummaryReport(t *testing.T) {
 	reports := []query.VulnReportInfo{
 		{Domain: "payments", CriticalCount: 2, HighCount: 3, Scanner: "trivy", Phase: "Completed"},
-		{Domain: "auth", CriticalCount: 0, HighCount: 1, Scanner: "trivy", Phase: "Completed"},
+		{Domain: "auth", CriticalCount: 0, HighCount: 1, Scanner: "trivy", Phase: "Completed", Promotion: "p1"},
 	}
 
 	td := VulnSummaryReport(reports)
-	if len(td.Headers) != 6 {
-		t.Fatalf("Expected 6 headers, got %d", len(td.Headers))
+	if len(td.Headers) != 7 {
+		t.Fatalf("Expected 7 headers, got %d", len(td.Headers))
 	}
 	if len(td.Rows) != 2 {
 		t.Fatalf("Expected 2 rows, got %d", len(td.Rows))
 	}
-	if td.Rows[0][1] != "2" {
-		t.Errorf("Expected critical count '2', got %q", td.Rows[0][1])
+	if got := td.Rows[0][1:3]; got[0] != "production" || got[1] != "2" {
+		t.Errorf("Expected 2 critical findings in production, got %q", got)
+	}
+	if got := td.Rows[1][1]; got != "promotion p1" {
+		t.Errorf("Expected the scan of promotion p1, got %q", got)
 	}
 }
 

@@ -19,10 +19,17 @@ package query
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
+
+// triggerPromotion marks a report about the images of a promotion.
+const triggerPromotion = "promotion"
 
 // VulnFilter defines filtering criteria for vulnerability reports.
 type VulnFilter struct {
@@ -42,6 +49,7 @@ type VulnReportInfo struct {
 	HighCount     int
 	ScannedAt     *time.Time
 	Phase         string
+	Promotion     string // whose images were scanned. Empty for the scan of what runs in production
 }
 
 // VulnReportDetail extends VulnReportInfo with individual findings.
@@ -78,24 +86,30 @@ func (q *Querier) ListVulnerabilityReports(ctx context.Context, filters VulnFilt
 	return result, nil
 }
 
-// GetVulnerabilityReport returns a detailed vulnerability report for a given domain namespace.
+// GetVulnerabilityReport returns the report of the daily scan of what a domain runs in
+// production, or if there is none, that of the promotion that was scanned last.
 func (q *Querier) GetVulnerabilityReport(ctx context.Context, appName, domainName string) (*VulnReportDetail, error) {
 	var list choristerv1alpha1.ChoVulnerabilityReportList
 	if err := q.list(ctx, &list); err != nil {
 		return nil, wrapError("ChoVulnerabilityReport", "", "", err)
 	}
 
-	for _, vr := range list.Items {
-		if vr.Spec.Application == appName && vr.Spec.Domain == domainName {
-			info := vulnInfoFromCR(&vr)
-			return &VulnReportDetail{
-				VulnReportInfo: info,
-				Findings:       vr.Status.Findings,
-			}, nil
-		}
+	reports := slices.DeleteFunc(list.Items, func(vr choristerv1alpha1.ChoVulnerabilityReport) bool {
+		return vr.Spec.Application != appName || vr.Spec.Domain != domainName
+	})
+	if len(reports) == 0 {
+		return nil, fmt.Errorf("ChoVulnerabilityReport: not found for app=%s domain=%s", appName, domainName)
 	}
-
-	return nil, fmt.Errorf("ChoVulnerabilityReport: not found for app=%s domain=%s", appName, domainName)
+	best := slices.MaxFunc(reports, func(a, b choristerv1alpha1.ChoVulnerabilityReport) int {
+		if promotion := a.Spec.Trigger == triggerPromotion; promotion != (b.Spec.Trigger == triggerPromotion) {
+			if promotion {
+				return -1
+			}
+			return 1
+		}
+		return ptr.Deref(a.Status.ScannedAt, metav1.Time{}).Compare(ptr.Deref(b.Status.ScannedAt, metav1.Time{}).Time)
+	})
+	return &VulnReportDetail{VulnReportInfo: vulnInfoFromCR(&best), Findings: best.Status.Findings}, nil
 }
 
 func vulnInfoFromCR(vr *choristerv1alpha1.ChoVulnerabilityReport) VulnReportInfo {
@@ -107,6 +121,9 @@ func vulnInfoFromCR(vr *choristerv1alpha1.ChoVulnerabilityReport) VulnReportInfo
 		Scanner:       vr.Status.Scanner,
 		CriticalCount: vr.Status.CriticalCount,
 		Phase:         vr.Status.Phase,
+	}
+	if vr.Spec.Trigger == triggerPromotion {
+		info.Promotion = vr.Spec.TargetRef
 	}
 	if info.Phase == "" {
 		info.Phase = "Pending"
