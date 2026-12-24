@@ -358,14 +358,25 @@ func securityScanRequired(app *choristerv1alpha1.ChoApplication) bool {
 }
 
 // gatePromotionOnSecurityScan runs the required pre-promotion scan and maps
-// the outcome to reconcile flow: proceed=true means the scan passed. A
-// missing scanner backend fails closed — the promotion stays Pending with an
+// the outcome to reconcile flow: proceed=true means the scan passed, or
+// that there is no image to scan and so no report. A missing scanner backend fails closed — the promotion stays Pending with an
 // explicit SecurityScanReady=False condition and retries — instead of
 // surfacing an opaque reconcile error.
 func (r *ChoPromotionRequestReconciler) gatePromotionOnSecurityScan(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, content promotionContent) (bool, ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	blocked, err := r.runPromotionSecurityScan(ctx, pr, content)
+	images := uniqueImagesFromComputes(content.computes())
+	if len(images) == 0 {
+		setCondition(&pr.Status.Conditions, metav1.Condition{
+			Type:               "SecurityScanReady",
+			Status:             metav1.ConditionUnknown,
+			Reason:             "NothingToScan",
+			Message:            "No image was scanned: the promotion has no ChoCompute",
+			ObservedGeneration: pr.Generation,
+		})
+		return true, ctrl.Result{}, nil // Saved with the next phase.
+	}
+	blocked, err := r.runPromotionSecurityScan(ctx, pr, images)
 	if err != nil {
 		if goerrors.Is(err, scanning.ErrScannerUnavailable) {
 			setCondition(&pr.Status.Conditions, metav1.Condition{
@@ -386,8 +397,7 @@ func (r *ChoPromotionRequestReconciler) gatePromotionOnSecurityScan(ctx context.
 	return !blocked, ctrl.Result{}, nil
 }
 
-func (r *ChoPromotionRequestReconciler) runPromotionSecurityScan(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, content promotionContent) (bool, error) {
-	images := uniqueImagesFromComputes(content.computes())
+func (r *ChoPromotionRequestReconciler) runPromotionSecurityScan(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, images []string) (bool, error) {
 	result, err := r.getScanner().ScanImages(ctx, images)
 	if err != nil {
 		return false, fmt.Errorf("scan images: %w", err)

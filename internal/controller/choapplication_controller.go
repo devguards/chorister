@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
@@ -163,6 +164,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// Reconcile namespaces and their resources
+	var scans scanSummary
 	for _, domain := range app.Spec.Domains {
 		nsName := desiredDomains[domain.Name]
 
@@ -174,7 +176,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{}, err
 		}
 
-		if err := r.ensurePeriodicVulnerabilityScanning(ctx, app, domain, nsName); err != nil {
+		if err := r.ensurePeriodicVulnerabilityScanning(ctx, app, domain, nsName, &scans); err != nil {
 			return ctrl.Result{}, err
 		}
 
@@ -210,6 +212,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	setEncryptionCondition(app)
+	scans.setCondition(app)
 	ready := metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionTrue,
@@ -231,7 +234,37 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	return ctrl.Result{}, nil
 }
 
-func (r *ChoApplicationReconciler) ensurePeriodicVulnerabilityScanning(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, nsName string) error {
+// scanSummary collects what the scans of all domains came to, for one condition.
+type scanSummary struct {
+	images      int
+	scanner     string
+	empty       []string // namespaces without an image to scan
+	unavailable error
+}
+
+func (s *scanSummary) setCondition(app *choristerv1alpha1.ChoApplication) {
+	condition := metav1.Condition{Type: "VulnerabilityScanningReady", ObservedGeneration: app.Generation}
+	nothing := "nothing to scan, because there is no ChoCompute: " + strings.Join(s.empty, ", ")
+	switch {
+	case s.unavailable != nil:
+		condition.Status, condition.Reason = metav1.ConditionFalse, "ScannerUnavailable"
+		condition.Message = fmt.Sprintf("Continuous vulnerability scanning is not running: %v", s.unavailable)
+	case s.images > 0:
+		condition.Status, condition.Reason = metav1.ConditionTrue, "ScanCompleted"
+		condition.Message = fmt.Sprintf("Scanned %d images with %s", s.images, s.scanner)
+		if len(s.empty) > 0 {
+			condition.Message += "; " + nothing
+		}
+	case len(s.empty) > 0:
+		condition.Status, condition.Reason = metav1.ConditionUnknown, "NothingToScan"
+		condition.Message = "No image was scanned; " + nothing
+	default: // The compliance level doesn't ask for scans.
+		return
+	}
+	setCondition(&app.Status.Conditions, condition)
+}
+
+func (r *ChoApplicationReconciler) ensurePeriodicVulnerabilityScanning(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, nsName string, scans *scanSummary) error {
 	if app.Spec.Policy.Compliance != "standard" && app.Spec.Policy.Compliance != "regulated" {
 		return nil
 	}
@@ -278,7 +311,15 @@ func (r *ChoApplicationReconciler) ensurePeriodicVulnerabilityScanning(ctx conte
 	if err := r.List(ctx, computeList, client.InNamespace(nsName)); err != nil {
 		return err
 	}
+	reportName := fmt.Sprintf("%s-%s-vulnerability-report", app.Name, domain.Name)
 	images := uniqueImagesFromComputes(computeList.Items)
+	if len(images) == 0 {
+		// A report says which images were scanned. The last one is about images that
+		// are gone.
+		scans.empty = append(scans.empty, nsName)
+		return client.IgnoreNotFound(r.Delete(ctx, &choristerv1alpha1.ChoVulnerabilityReport{
+			ObjectMeta: metav1.ObjectMeta{Name: reportName, Namespace: app.Namespace}}))
+	}
 	result, err := r.getScanner().ScanImages(ctx, images)
 	if err != nil {
 		// A missing scanner backend must not wedge the whole application
@@ -286,26 +327,14 @@ func (r *ChoApplicationReconciler) ensurePeriodicVulnerabilityScanning(ctx conte
 		// gating (which fails closed) is enforced separately in the
 		// ChoPromotionRequest reconciler.
 		if goerrors.Is(err, scanning.ErrScannerUnavailable) {
-			setCondition(&app.Status.Conditions, metav1.Condition{
-				Type:               "VulnerabilityScanningReady",
-				Status:             metav1.ConditionFalse,
-				Reason:             "ScannerUnavailable",
-				Message:            fmt.Sprintf("Continuous vulnerability scanning is not running: %v", err),
-				ObservedGeneration: app.Generation,
-			})
+			scans.unavailable = err
 			return nil
 		}
 		return err
 	}
-	setCondition(&app.Status.Conditions, metav1.Condition{
-		Type:               "VulnerabilityScanningReady",
-		Status:             metav1.ConditionTrue,
-		Reason:             "ScanCompleted",
-		Message:            fmt.Sprintf("Scanned %d images with %s", len(images), result.Scanner),
-		ObservedGeneration: app.Generation,
-	})
+	scans.images += len(images)
+	scans.scanner = result.Scanner
 
-	reportName := fmt.Sprintf("%s-%s-vulnerability-report", app.Name, domain.Name)
 	report := &choristerv1alpha1.ChoVulnerabilityReport{}
 	reportKey := types.NamespacedName{Name: reportName, Namespace: app.Namespace}
 	if err := r.Get(ctx, reportKey, report); err != nil {
@@ -679,6 +708,10 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.linkedApplications),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace)).
+		// A new image has to be scanned, and there may have been nothing to scan before.
+		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, compute client.Object) []reconcile.Request {
+			return r.applicationsOfNamespace(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: compute.GetNamespace()}})
+		}), builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("choapplication").
 		Complete(r)
 }

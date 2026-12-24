@@ -571,6 +571,57 @@ var _ = Describe("ChoApplication Controller", func() {
 		})
 	})
 
+	Context("Vulnerability scans of domains without a ChoCompute", func() {
+		It("should be ready, and report on a domain only while it has an image", func() {
+			app := &choristerv1alpha1.ChoApplication{
+				ObjectMeta: metav1.ObjectMeta{Name: "scan-empty", Namespace: "default"},
+				Spec: choristerv1alpha1.ChoApplicationSpec{
+					Owners: []string{"owner@example.com"},
+					Policy: choristerv1alpha1.ApplicationPolicy{
+						Compliance: "regulated",
+						Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}},
+					},
+					Domains: []choristerv1alpha1.DomainSpec{{Name: "api", Sensitivity: "restricted"}, {Name: "later", Sensitivity: "restricted"}},
+				},
+			}
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			scanned := 0
+			scannerErr := error(nil)
+			reconciler := &ChoApplicationReconciler{Client: withReportWebhook(), Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger(),
+				Scanner: scannerFunc(func() error { scanned++; return scannerErr })}
+			scanState := func() *metav1.Condition {
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+				ExpectWithOffset(1, err).NotTo(HaveOccurred())
+				ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+				ExpectWithOffset(1, meta.FindStatusCondition(app.Status.Conditions, "Ready")).To(HaveField("Status", metav1.ConditionTrue))
+				return meta.FindStatusCondition(app.Status.Conditions, "VulnerabilityScanningReady")
+			}
+			report := func() error {
+				return k8sClient.Get(ctx, types.NamespacedName{Name: "scan-empty-api-vulnerability-report", Namespace: "default"}, &choristerv1alpha1.ChoVulnerabilityReport{})
+			}
+
+			Expect(scanState()).To(And(HaveField("Status", metav1.ConditionUnknown), HaveField("Reason", "NothingToScan")))
+			Expect(scanned).To(BeZero())
+			Expect(errors.IsNotFound(report())).To(BeTrue())
+
+			By("adding an image to one of the two domains")
+			compute := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "scan-empty-api"},
+				Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "api", Image: "good:1"}}
+			Expect(k8sClient.Create(ctx, compute)).To(Succeed())
+			Expect(scanState()).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Message", ContainSubstring("no ChoCompute: scan-empty-later"))))
+			Expect(report()).To(Succeed())
+
+			By("losing the scanner, which the empty domain must not hide")
+			scannerErr = scanning.ErrScannerUnavailable
+			Expect(scanState()).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "ScannerUnavailable")))
+
+			By("removing the image")
+			Expect(k8sClient.Delete(ctx, compute)).To(Succeed())
+			Expect(scanState()).To(HaveField("Reason", "NothingToScan"))
+			Expect(errors.IsNotFound(report())).To(BeTrue())
+		})
+	})
+
 	Context("Phase 15.2 — Tetragon TracingPolicy", func() {
 		It("should create TracingPolicy for regulated applications with restricted domains", func() {
 			app := &choristerv1alpha1.ChoApplication{

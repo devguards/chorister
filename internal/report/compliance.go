@@ -138,22 +138,10 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 	)
 
 	if result.Profile == "standard" || result.Profile == "regulated" {
-		// SOC 2 / CC-7.1: Vulnerability scanning gate
-		scanGate := app.Spec.Policy.Promotion.RequireSecurityScan
-		check5 := ComplianceCheck{
-			Framework:   "SOC 2",
-			ControlID:   "CC-7.1",
-			Description: "Vulnerability scan gate on promotion",
-			Evidence:    fmt.Sprintf("Read from the application policy: requireSecurityScan=%v", scanGate),
-		}
-		if scanGate {
-			check5.Status = CheckPass
-		} else {
-			check5.Status = CheckFail
-		}
-		result.Checks = append(result.Checks, check5)
-
-		result.Checks = append(result.Checks, checkAuditLogging(ctx, q.Client(), app))
+		result.Checks = append(result.Checks,
+			checkScanGate(ctx, q.Client(), app),
+			checkAuditLogging(ctx, q.Client(), app),
+		)
 	}
 
 	if result.Profile == "regulated" {
@@ -164,6 +152,46 @@ func ComplianceReport(ctx context.Context, q *query.Querier, app *choristerv1alp
 	}
 
 	return result, nil
+}
+
+// checkScanGate reads whether the policy asks for a scan before a promotion, and
+// whether there is anything to scan. A gate that nothing goes through shows nothing.
+func checkScanGate(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
+	check := ComplianceCheck{
+		Framework:   "SOC 2",
+		ControlID:   "CC-7.1",
+		Description: "Vulnerability scan gate on promotion",
+	}
+	scanGate := app.Spec.Policy.Promotion.RequireSecurityScan
+	looked := fmt.Sprintf("Read from the application policy: requireSecurityScan=%v", scanGate)
+	if !scanGate {
+		check.Status, check.Evidence = CheckFail, looked
+		return check
+	}
+	var f findings
+	var nothing []string
+	for _, d := range app.Spec.Domains {
+		ns := domainNamespace(app, d.Name)
+		// An empty list also means "no such namespace", so look for that first.
+		if err := c.Get(ctx, client.ObjectKey{Name: ns}, &corev1.Namespace{}); err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", ns, err))
+			continue
+		}
+		computes := &choristerv1alpha1.ChoComputeList{}
+		if err := c.List(ctx, computes, client.InNamespace(ns)); err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("ChoComputes in %s (%v)", ns, err))
+		} else if len(computes.Items) == 0 {
+			nothing = append(nothing, ns)
+		} else {
+			f.passed = append(f.passed, fmt.Sprintf("%s (ChoComputes: %d)", ns, len(computes.Items)))
+		}
+	}
+	looked += ", and the ChoComputes of each domain, whose images are the ones that get scanned; the results of scans were not looked at"
+	if len(nothing) > 0 {
+		looked += ". Nothing to scan, because there is no ChoCompute: " + strings.Join(nothing, ", ")
+	}
+	f.apply(&check, looked)
+	return check
 }
 
 // maxAuditCheckAge is how old the controller's last check of Loki may be. It makes

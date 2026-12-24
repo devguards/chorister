@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -28,10 +29,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/scanning"
+	webhookv1alpha1 "github.com/chorister-dev/chorister/internal/webhook/v1alpha1"
 )
 
 type scannerFunc func() error
@@ -158,6 +161,25 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(inProduction()).To(Equal("good:1"))
 	})
 
+	It("completes without a scan report if there is no image to scan", func() {
+		app.Spec.Policy.Compliance = "regulated"
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, compute)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "cache", Namespace: compute.Namespace},
+			Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api", Size: "small"}})).To(Succeed())
+		r.Client = withReportWebhook()
+		r.Scanner = scannerFunc(func() error { return errors.New("nothing should be scanned") })
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+		Expect(meta.FindStatusCondition(pr.Status.Conditions, "SecurityScanReady")).To(And(
+			HaveField("Status", metav1.ConditionUnknown), HaveField("Reason", "NothingToScan")))
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Name + "-scan"},
+			&choristerv1alpha1.ChoVulnerabilityReport{}))).To(BeTrue())
+	})
+
 	It("refuses a sandbox that changes while the scanner is away", func() {
 		app.Spec.Policy.Promotion.RequireSecurityScan = true
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
@@ -200,6 +222,34 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(old.Annotations).To(HaveKey("keep"))
 	})
 })
+
+// withReportWebhook returns a client whose vulnerability reports go through the
+// webhook, which the envtest cluster of these tests doesn't have.
+func withReportWebhook() client.Client {
+	base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme(), Mapper: k8sClient.RESTMapper()})
+	Expect(err).NotTo(HaveOccurred())
+	check := func(ctx context.Context, obj client.Object) error {
+		if report, ok := obj.(*choristerv1alpha1.ChoVulnerabilityReport); ok {
+			_, err := (&webhookv1alpha1.ChoVulnerabilityReportCustomValidator{}).ValidateCreate(ctx, report)
+			return err
+		}
+		return nil
+	}
+	return interceptor.NewClient(base, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if err := check(ctx, obj); err != nil {
+				return err
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if err := check(ctx, obj); err != nil {
+				return err
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+}
 
 // Everything a promotion writes has to be in the hash, or it could be swapped
 // after the approval.

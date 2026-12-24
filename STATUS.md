@@ -168,7 +168,12 @@ Status fields only claim what the controller verified:
   It also reads Cilium's policies, those for the whole cluster too. One that is
   exactly what the application or a `ChoNetwork` declares now passes, one that is
   open to anybody fails, and any other that allows something is `Unknown`.
-  CC-7.1 only reads a setting.
+  CC-7.1 reads a setting, and whether any domain has a `ChoCompute`: without one
+  there is nothing to scan, and it is `NotApplicable`. It doesn't look at results.
+- **Nothing to scan**: only the images of a `ChoCompute` are scanned. Without one,
+  there is no vulnerability report, neither for a domain nor for a promotion, and
+  the conditions `VulnerabilityScanningReady` and `SecurityScanReady` are Unknown
+  with the reason `NothingToScan`.
 - A StorageClass counts as encrypted only when `encrypted: "true"` or the
   `is-encrypted` annotation says so; a node-stage secret or
   `encrypted: "false"` no longer does.

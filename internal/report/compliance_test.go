@@ -610,6 +610,34 @@ func TestComplianceReport_AuditLogging(t *testing.T) {
 	}
 }
 
+func TestComplianceReport_ScanGate(t *testing.T) {
+	ns := testNamespace("restricted")
+	orders := testNamespace("restricted")
+	orders.Name = "myproduct-orders"
+	web := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: ns.Name}, Spec: choristerv1alpha1.ChoComputeSpec{Image: "good:1"}}
+	for _, tt := range []struct {
+		name     string
+		off      bool
+		objects  []client.Object
+		status   string
+		evidence string
+	}{
+		{"something to scan", false, []client.Object{ns, orders, web}, CheckPass, "no ChoCompute: myproduct-orders. ok: myproduct-payments (ChoComputes: 1)"},
+		{"nothing to scan", false, []client.Object{ns, orders}, CheckNotApplicable, "no ChoCompute: myproduct-payments, myproduct-orders"},
+		{"no gate and nothing to scan", true, []client.Object{ns, orders}, CheckFail, "requireSecurityScan=false"},
+		{"a namespace is missing", false, []client.Object{ns}, CheckUnknown, `could not check: myproduct-orders (`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			app := testReportApp("myproduct", "regulated", []choristerv1alpha1.DomainSpec{{Name: "payments"}, {Name: "orders"}})
+			app.Spec.Policy.Promotion.RequireSecurityScan = !tt.off
+			got := findCheck(t, fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(tt.objects...).Build(), app, "CC-7.1")
+			if got.Status != tt.status || !strings.Contains(got.Evidence, tt.evidence) {
+				t.Errorf("got %s %q, want %s with %q", got.Status, got.Evidence, tt.status, tt.evidence)
+			}
+		})
+	}
+}
+
 // TestComplianceReport_ErrorIsUnknown verifies that a check that couldn't read
 // the cluster says so, with the error, for every check that reads it.
 func TestComplianceReport_ErrorIsUnknown(t *testing.T) {
@@ -622,7 +650,7 @@ func TestComplianceReport_ErrorIsUnknown(t *testing.T) {
 			return denied
 		},
 	}).Build()
-	for _, control := range []string{"CC-1", "CC-2", "CC-3", "CC-4", "A.12.4.1", "A.9.4.1"} {
+	for _, control := range []string{"CC-1", "CC-2", "CC-3", "CC-4", "CC-7.1", "A.12.4.1", "A.9.4.1"} {
 		got := complianceCheck(t, fc, control)
 		if got.Status != CheckUnknown || !strings.Contains(got.Evidence, "access denied") {
 			t.Errorf("%s: got %s %q, want Unknown with the error", control, got.Status, got.Evidence)
@@ -633,6 +661,7 @@ func TestComplianceReport_ErrorIsUnknown(t *testing.T) {
 func complianceCheck(t *testing.T, c client.Client, control string) ComplianceCheck {
 	t.Helper()
 	app := testReportApp("myproduct", "regulated", []choristerv1alpha1.DomainSpec{{Name: "payments", Sensitivity: "restricted"}})
+	app.Spec.Policy.Promotion.RequireSecurityScan = true
 	return findCheck(t, c, app, control)
 }
 
