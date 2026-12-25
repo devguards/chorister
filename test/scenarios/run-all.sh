@@ -89,6 +89,7 @@ find_scenarios() {
 run_sequential() {
   local pass=0
   local fail=0
+  local part=0
   local results=()
 
   while IFS= read -r scenario_dir; do
@@ -109,6 +110,9 @@ run_sequential() {
     if [[ "$rc" -eq 0 ]]; then
       pass=$((pass + 1))
       results+=("[PASS] ${name}")
+    elif [[ "$rc" -eq 3 ]]; then
+      part=$((part + 1))
+      results+=("[NOT ALL CHECKED] ${name}")
     else
       fail=$((fail + 1))
       results+=("[FAIL] ${name} (exit code ${rc})")
@@ -123,9 +127,10 @@ run_sequential() {
     echo "  $r"
   done
   echo ""
-  echo "  Total: $((pass + fail)) | Passed: ${pass} | Failed: ${fail}"
+  echo "  Total: $((pass + fail + part)) | Passed: ${pass} | Not all checked: ${part} | Failed: ${fail}"
 
-  [[ "$fail" -eq 0 ]]
+  [[ "$fail" -eq 0 ]] || return 1
+  [[ "$part" -eq 0 ]] || return 3
 }
 
 # ── Parallel run ──────────────────────────────────────────────────────────────
@@ -173,6 +178,7 @@ run_parallel() {
 
   local pass=0
   local fail=0
+  local part=0
   for name in "${names[@]}"; do
     local rc_file="${tmpdir}/${name}.rc"
     local log_file="${tmpdir}/${name}.log"
@@ -181,6 +187,10 @@ run_parallel() {
     if [[ "$rc" -eq 0 ]]; then
       pass=$((pass + 1))
       echo "[PASS] ${name}"
+    elif [[ "$rc" -eq 3 ]]; then
+      part=$((part + 1))
+      echo "[NOT ALL CHECKED] ${name}"
+      grep -A1 -F "[NOT CHECKED HERE]" "$log_file" || true
     else
       fail=$((fail + 1))
       echo "[FAIL] ${name} (exit code ${rc})"
@@ -191,8 +201,9 @@ run_parallel() {
   done
 
   rm -rf "$tmpdir"
-  echo "Total: $((pass + fail)) | Passed: ${pass} | Failed: ${fail}"
-  [[ "$fail" -eq 0 ]]
+  echo "Total: $((pass + fail + part)) | Passed: ${pass} | Not all checked: ${part} | Failed: ${fail}"
+  [[ "$fail" -eq 0 ]] || return 1
+  [[ "$part" -eq 0 ]] || return 3
 }
 
 # ── Main ──────────────────────────────────────────────────────────────────────
@@ -202,8 +213,8 @@ main() {
     run_parallel
   else
     setup_cluster
-    run_sequential
-    local rc=$?
+    local rc=0
+    run_sequential || rc=$?
     teardown_cluster
     return $rc
   fi

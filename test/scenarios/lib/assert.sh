@@ -7,7 +7,7 @@ set -euo pipefail
 
 PASS_COUNT=0
 FAIL_COUNT=0
-KNOWN_COUNT=0
+UNCHECKED_COUNT=0
 
 # Internal pass/fail tracking
 _assert_pass() {
@@ -26,10 +26,11 @@ _assert_fail() {
   fi
 }
 
-# Everything as expected except for holes that are already on the checklist: not a pass
-_assert_known() {
-  KNOWN_COUNT=$((KNOWN_COUNT + 1))
-  echo "[KNOWN] $1"
+# not_checked <description> <why>: this machine can't show it, so it is neither a pass nor a failure
+not_checked() {
+  UNCHECKED_COUNT=$((UNCHECKED_COUNT + 1))
+  echo "[NOT CHECKED HERE] $1"
+  echo "       Detail: $2"
 }
 
 # assert_eq <expected> <actual> <description>
@@ -137,16 +138,16 @@ assert_matches() {
 }
 
 # print_summary — call at end of assert.sh to print totals and exit with correct code:
-# 0 all passed, 1 something failed, 3 nothing failed but known holes are open
+# 0 all passed, 1 something failed, 3 nothing failed, but something couldn't be checked here
 print_summary() {
-  local total=$((PASS_COUNT + FAIL_COUNT + KNOWN_COUNT))
+  local total=$((PASS_COUNT + FAIL_COUNT + UNCHECKED_COUNT))
   echo ""
   echo "Results: ${PASS_COUNT}/${total} passed"
   if [[ "$FAIL_COUNT" -gt 0 ]]; then
     return 1
   fi
-  if [[ "$KNOWN_COUNT" -gt 0 ]]; then
-    echo "${KNOWN_COUNT} more would pass if the known holes were closed"
+  if [[ "$UNCHECKED_COUNT" -gt 0 ]]; then
+    echo "${UNCHECKED_COUNT} not checked here"
     return 3
   fi
   return 0

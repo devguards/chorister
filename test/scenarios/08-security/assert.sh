@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Scenario 08: Security Events and Vulnerability Reports — assert.sh
-# Requires: Cilium with Tetragon enabled.
+# Requires: Cilium, and a controller that reaches the registry of the images and that of trivy's database
+# (mirror.gcr.io). The last two checks want Tetragon, on a kernel with kprobes (CONFIG_KPROBES).
+#
+# A regulated application. An image with a known critical vulnerability doesn't get into production,
+# one without does. What runs there is scanned again when somebody asks, and Tetragon writes down which
+# programs run in it.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,189 +14,122 @@ source "${LIB_DIR}/assert.sh"
 source "${LIB_DIR}/kubectl.sh"
 source "${LIB_DIR}/chorister.sh"
 
-APP_NAME="scen08-myapp"
+APP="scen08-myapp"
 DOMAIN="payments"
-SANDBOX_NAME="sec"
-SANDBOX_NS="${APP_NAME}-${DOMAIN}-sandbox-${SANDBOX_NAME}"
+PROD="${APP}-${DOMAIN}"
+SANDBOX="${PROD}-sandbox-promoter"
+CLEAN="${SCENARIO_PROBE_IMAGE:-busybox:1.36}"
+# Its zlib has CVE-2022-37434, critical. 3.16.2 repaired that, and a published image doesn't change
+BAD="alpine:3.16.1"
+CVE="CVE-2022-37434"
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
-
-require_tetragon() {
-  if ! kctl get daemonset -n kube-system tetragon &>/dev/null; then
-    echo "[SKIP] Scenario 08 requires Tetragon. Not installed. Skipping."
-    exit 0
-  fi
-}
-
-require_cilium() {
-  if ! kctl get daemonset -n kube-system cilium &>/dev/null; then
-    echo "[SKIP] Scenario 08 requires Cilium. Not installed. Skipping."
-    exit 0
-  fi
-}
-
-# ── Setup ─────────────────────────────────────────────────────────────────────
-
-setup() {
-  cho admin app create "$APP_NAME" \
-    --owners test@chorister.dev \
-    --compliance regulated \
-    --domains "$DOMAIN"
-
-  cho sandbox create --domain "$DOMAIN" --name "$SANDBOX_NAME" --app "$APP_NAME"
-  wait_for_namespace "$SANDBOX_NS" 60
-
-  # Deploy security-trigger app in sandbox via chorister apply
-  cho apply --domain "$DOMAIN" --sandbox "$SANDBOX_NAME" --app "$APP_NAME" \
-    --file "${SCRIPT_DIR}/fixtures/cho-compute-security-trigger.yaml"
-  wait_for_deployment_ready "$SANDBOX_NS" "security-trigger" 120
-}
-
-# ── 08-assert-vuln-scan-report ────────────────────────────────────────────────
-
-assert_vuln_scan_report() {
-  local rc=0
-  cho admin scan --domain "$DOMAIN" --app "$APP_NAME" 2>&1 || rc=$?
-  assert_exit_ok "$rc" "chorister admin scan exits 0"
-
-  # Wait for a ChoVulnerabilityReport to appear in sandbox namespace
-  local elapsed=0
-  while [[ "$elapsed" -lt 60 ]]; do
-    local count
-    count=$(kctl get chovulnerabilityreports -n "$SANDBOX_NS" --no-headers 2>/dev/null | wc -l || echo 0)
-    if [[ "$count" -gt 0 ]]; then
-      _assert_pass "ChoVulnerabilityReport CR created in ${SANDBOX_NS}"
-      return
-    fi
-    sleep 5; elapsed=$((elapsed + 5))
-  done
-  # Non-fatal: scan jobs may require a real image registry with CVE data
-  echo "[SKIP] ChoVulnerabilityReport not created within 60s (may need real scanner)"
-}
-
-# ── 08-assert-admin-vulnerabilities-cmd ──────────────────────────────────────
-
-assert_admin_vulnerabilities_cmd() {
-  local output rc=0
-  output="$(cho admin vulnerabilities --domain "$DOMAIN" --app "$APP_NAME" 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "chorister admin vulnerabilities exits 0"
-}
-
-# ── 08-assert-vuln-blocks-promotion ──────────────────────────────────────────
-
-assert_vuln_blocks_promotion_standard() {
-  # Set compliance to standard (blocks vulnerable images on promotion)
-  local rc=0
-  cho admin app set-policy "$APP_NAME" --compliance standard 2>&1 || rc=$?
-  assert_exit_ok "$rc" "chorister admin app set-policy --compliance standard exits 0"
-
-  # Attempt to promote — with standard compliance, vulnerable images should be gated
-  cho sandbox create --domain "$DOMAIN" --name "scan-test" --app "$APP_NAME" 2>/dev/null || true
-  local promote_rc=0
-  local promote_out
-  promote_out="$(cho promote --domain "$DOMAIN" --sandbox "scan-test" --app "$APP_NAME" 2>&1)" || promote_rc=$?
-  if [[ "$promote_rc" -ne 0 ]] || echo "$promote_out" | grep -qi "vulnerab\|scan\|blocked\|gate"; then
-    _assert_pass "Promotion gated by vulnerability scan under standard compliance"
-  else
-    _assert_fail "Promotion should be gated by vulnerability scan" "output: ${promote_out}"
-  fi
-  cho sandbox destroy --domain "$DOMAIN" --name "scan-test" --app "$APP_NAME" 2>/dev/null || true
-}
-
-# ── 08-assert-tetragon-process-exec ──────────────────────────────────────────
-
-assert_tetragon_process_exec() {
-  require_tetragon
-
-  # Trigger a shell exec inside the security-trigger pod
-  local pod
-  pod=$(kctl get pods -n "$SANDBOX_NS" -l app=security-trigger \
-    -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-
-  if [[ -z "$pod" ]]; then
-    _assert_fail "security-trigger pod found" "no pod in ${SANDBOX_NS}"
-    return
-  fi
-
-  # POST to /exec-shell — triggers Tetragon process exec policy
-  kctl exec -n "$SANDBOX_NS" "$pod" -- \
-    wget -qO- --post-data="" http://localhost:8080/exec-shell &>/dev/null || true
-
-  # Check Tetragon logs for the exec event (best-effort)
-  local tetragon_pod
-  tetragon_pod=$(kctl get pods -n kube-system -l app.kubernetes.io/name=tetragon \
-    --field-selector="spec.nodeName=$(kctl get pod -n "$SANDBOX_NS" "$pod" -o jsonpath='{.spec.nodeName}')" \
-    -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-
-  if [[ -z "$tetragon_pod" ]]; then
-    echo "[SKIP] Cannot locate Tetragon pod on same node — skipping event check"
-    return
-  fi
-
-  local logs
-  logs=$(kctl logs -n kube-system "$tetragon_pod" -c export-stdout --tail=50 2>/dev/null || true)
-  if echo "$logs" | grep -q "process_exec\|/bin/sh"; then
-    _assert_pass "Tetragon recorded process exec event"
-  else
-    echo "[SKIP] Tetragon exec event not found in recent logs (timing-dependent)"
-  fi
-}
-
-# ── 08-assert-tetragon-file-write ────────────────────────────────────────────
-
-assert_tetragon_file_write() {
-  require_tetragon
-
-  local pod
-  pod=$(kctl get pods -n "$SANDBOX_NS" -l app=security-trigger \
-    -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-
-  if [[ -z "$pod" ]]; then
-    _assert_fail "security-trigger pod found for file write test" "no pod"
-    return
-  fi
-
-  kctl exec -n "$SANDBOX_NS" "$pod" -- \
-    wget -qO- --post-data="" http://localhost:8080/write-sensitive &>/dev/null || true
-
-  # Best-effort Tetragon file integrity check
-  echo "[SKIP] Tetragon file-write event check is timing-dependent; manual verification required"
-  _assert_pass "POST /write-sensitive triggered without error"
-}
-
-# ── 08-assert-admin-scan ──────────────────────────────────────────────────────
-
-assert_admin_scan_cmd() {
-  local output rc=0
-  output="$(cho admin scan --domain "$DOMAIN" --app "$APP_NAME" 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "chorister admin scan --domain exits 0"
-}
-
-# ── Cleanup ───────────────────────────────────────────────────────────────────
-
+echo "--- Scenario 08: Security Events and Vulnerability Reports ---"
 cleanup() {
-  cho sandbox destroy --domain "$DOMAIN" --name "$SANDBOX_NAME" --app "$APP_NAME" \
-    2>/dev/null || true
-  kctl delete -f "${SCRIPT_DIR}/fixtures/cho-application.yaml" \
-    --ignore-not-found=true 2>/dev/null || true
+  cho admin app delete "$APP" --confirm >/dev/null 2>&1 || true
+  wait_for_namespace_gone "$PROD" 180 >/dev/null || true
+  wait_for_namespace_gone "$SANDBOX" 180 >/dev/null || true # goes last, with its pods
 }
+trap cleanup EXIT
 
-# ── Main ──────────────────────────────────────────────────────────────────────
-
-main() {
-  echo "--- Scenario 08: Security Events and Vulnerability Reports ---"
-  require_cilium
-
-  setup
-  assert_vuln_scan_report
-  assert_admin_vulnerabilities_cmd
-  assert_vuln_blocks_promotion_standard
-  assert_tetragon_process_exec
-  assert_tetragon_file_write
-  assert_admin_scan_cmd
-  cleanup
-
-  print_summary
+# program <image>: opens the file with the users every two seconds, for Tetragon to see
+program() {
+  cat <<Y
+apiVersion: chorister.dev/v1alpha1
+kind: ChoCompute
+metadata: {name: api}
+spec:
+  application: ${APP}
+  domain: ${DOMAIN}
+  image: $1
+  port: 8080
+  runAsUser: 1000
+  command: [sh, -c, "mkdir -p /tmp/www; httpd -p 8080 -h /tmp/www; while sleep 2; do cat /etc/passwd > /dev/null; done"]
+Y
 }
+condition() { kctl get choapplication "$APP" -n cho-system -o jsonpath="{.status.conditions[?(@.type==\"$1\")].status}" 2>/dev/null || true; }
 
-main
+kctl create -f - >/dev/null <<Y
+apiVersion: chorister.dev/v1alpha1
+kind: ChoApplication
+metadata: {name: ${APP}, namespace: cho-system}
+spec:
+  owners: [platform-admin@example.com]
+  policy:
+    compliance: regulated
+    promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}
+  domains: [{name: ${DOMAIN}, sensitivity: confidential}]
+Y
+wait_for_namespace "$PROD" 60
+
+# ── Into production ──────────────────────────────────────────────────────────
+
+rc=0
+out="$(program "$CLEAN" | into_production cho-system "$APP" "$DOMAIN" 2>&1)" || rc=$?
+assert_eq "0 " "$rc $out" "a program without known critical vulnerabilities is promoted"
+before="$(kctl get chocompute api -n "$PROD" -o jsonpath='{.spec.image}' 2>/dev/null || true)"
+
+rc=0
+out="$(program "$BAD" | into_production cho-system "$APP" "$DOMAIN" 2>&1)" || rc=$?
+assert_eq "1 1" "$rc $(grep -c 'critical' <<<"$out" || true)" "one with a critical vulnerability is refused, and the request says why"
+assert_eq "$before" "$(kctl get chocompute api -n "$PROD" -o jsonpath='{.spec.image}' 2>/dev/null || true)" "production runs what it ran before"
+assert_contains "$(kctl get chovulnerabilityreport -n cho-system -o jsonpath="{.items[?(@.spec.application==\"${APP}\")].status.findings[*].id}")" "$CVE" "the report names the vulnerability"
+
+# ── What runs is scanned, too ────────────────────────────────────────────────
+
+wait_for_condition cho-system choapplication "$APP" '{.status.conditions[?(@.type=="VulnerabilityScanningReady")].status}' True 180 || true
+assert_eq "True True" "$(condition VulnerabilityScanningReady) $(condition NoCriticalVulnerabilities)" "what runs in production is scanned, without critical findings"
+asked="$(date +%s)"
+sleep 1
+rc=0
+cho admin scan --app "$APP" --domain "$DOMAIN" >/dev/null || rc=$?
+assert_exit_ok "$rc" "chorister admin scan"
+newest() { # the time of the last scan of what runs, in seconds
+  local at
+  at="$(kctl get chovulnerabilityreport -n cho-system -o jsonpath="{range .items[?(@.spec.application==\"${APP}\")]}{.status.scannedAt}{'\n'}{end}" | sort | tail -1)"
+  date -d "${at:-1970-01-01}" +%s
+}
+for _ in $(seq 60); do
+  if [[ "$(newest)" -gt "$asked" ]]; then break; fi
+  sleep 3
+done
+assert_eq yes "$([[ "$(newest)" -gt "$asked" ]] && echo yes || echo no)" "scans again at once"
+rc=0
+out="$(cho admin vulnerabilities list --app "$APP" 2>&1)" || rc=$?
+assert_eq "0 yes" "$rc $(grep -q "$DOMAIN" <<<"$out" && echo yes || echo "$out")" "chorister admin vulnerabilities list has the domain"
+
+# ── What runs is watched ─────────────────────────────────────────────────────
+
+pod="$(kctl get pod -n "$PROD" -l app=api -o jsonpath='{.items[0].metadata.name}')"
+node="$(kctl get pod -n "$PROD" "$pod" -o jsonpath='{.spec.nodeName}')"
+tetragon="$(kctl get pod -n kube-system -l app.kubernetes.io/name=tetragon --field-selector "spec.nodeName=${node}" \
+  -o jsonpath='{range .items[*]}{.metadata.name} {.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | awk '$2 == "True" {print $1; exit}')"
+# seen <file or program>: whether chorister's policy made Tetragon write it down for that pod
+seen() {
+  kctl logs -n kube-system "$tetragon" -c export-stdout --since 60s 2>/dev/null | python3 -c '
+import json, sys
+for line in sys.stdin:
+    try: call = json.loads(line).get("process_kprobe")
+    except ValueError: continue
+    if call and call.get("policy_name") == sys.argv[1] and call["process"]["pod"]["name"] == sys.argv[2] and sys.argv[3] in json.dumps(call.get("args")):
+        print("yes"); break' "${DOMAIN}-runtime-tracing" "$pod" "$1"
+}
+if [[ -z "$(kctl get pod -n kube-system -l app.kubernetes.io/name=tetragon -o name)" ]]; then
+  assert_contains "$(kctl get choapplication "$APP" -n cho-system -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}: {.status.conditions[?(@.type=="Ready")].message}')" \
+    "False: TracingPolicyNamespaced" "without Tetragon the application isn't Ready, and says why"
+fi
+for what in "/bin/cat:which programs run" "/etc/passwd:who opens the file with the users"; do
+  if [[ -z "$(kctl get pod -n kube-system -l app.kubernetes.io/name=tetragon -o name)" ]]; then
+    not_checked "Tetragon writes down ${what#*:}" "this cluster has no Tetragon. It needs a kernel with kprobes (CONFIG_KPROBES)"
+    continue
+  fi
+  got="Tetragon isn't ready on node ${node}"
+  for _ in $(seq 30); do
+    if [[ -z "$tetragon" ]]; then break; fi
+    got="$(seen "${what%%:*}")"
+    if [[ -n "$got" ]]; then break; fi
+    sleep 2
+  done
+  assert_eq yes "$got" "Tetragon writes down ${what#*:}"
+done
+
+print_summary

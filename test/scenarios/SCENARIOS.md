@@ -73,7 +73,7 @@ The setup scripts in each scenario folder accept a `--cluster-name` flag for thi
 
 ## Stub Applications
 
-All scenarios share stub applications from `test/scenarios/apps/`.
+Scenario 07 uses the application in `test/scenarios/apps/`. The others run busybox.
 
 ### `echo-api` (Go HTTP server)
 A minimal HTTP server that:
@@ -88,15 +88,7 @@ A minimal HTTP server that:
 - `GET /read-db` → reads back the last inserted row
 - `GET /subscribe` → pulls one pending NATS message
 
-### `security-trigger` (Go HTTP server)
-A minimal server that intentionally performs detectable actions when called:
-- `POST /exec-shell` → forks `/bin/sh -c echo hi` (triggers Tetragon process exec)
-- `POST /write-sensitive` → writes to `/etc/trigger-test` (triggers Tetragon file write)
-- `POST /tcp-scan` → opens connections to 10 random IPs (triggers egress anomaly)
-- `GET /healthz` → 200 always
-
-Both apps are multi-arch Docker images (`linux/amd64`, `linux/arm64`) built and loaded into Kind by the setup scripts.
-They should be kept < 10 MB and statically linked.
+It is built for `linux/amd64` and `linux/arm64` and loaded into Kind by the setup script, and has no shell.
 
 ---
 
@@ -338,33 +330,19 @@ builds and loads it. On an existing cluster: `run.sh --context NAME [--image cho
 
 **Location:** `test/scenarios/08-security/`
 
-**Requires:** Cilium with Tetragon enabled in cluster.
+**Requires:** A controller that reaches the registry of the images and `mirror.gcr.io`, where trivy gets its database, and Tetragon for the
+last two checks. On an existing cluster: `run.sh --context NAME [--image busybox:1.36]`. Tetragon needs a kernel with kprobes
+(`CONFIG_KPROBES`). On a cluster without Tetragon those two say `[NOT CHECKED HERE]` and `run.sh` ends with 3, which is neither passed nor failed.
 
-- [x] **08-run** — `run.sh`
+The application is `regulated`.
 
-- [x] **08-setup** — Deploy `security-trigger` app in a `payments` sandbox.
-  Enable `runtimeDetection: full` on the domain (or use `regulated` compliance profile).
-
-- [x] **08-assert-vuln-scan-report** — Apply `ChoCompute` with `security-trigger` image.
-  - Ask for a scan with `chorister admin scan`.
-  - Assert `ChoVulnerabilityReport` CR is created in domain namespace.
-  - `chorister admin vulnerabilities --domain payments` shows the report.
-
-- [x] **08-assert-vuln-blocks-promotion-standard** — Set application compliance to `standard`.
-  - Attempt to promote with a known-vulnerable image.
-  - Assert `ChoPromotionRequest` is rejected / stays in `Failed` with scan gate message.
-
-- [x] **08-assert-vuln-allows-promotion-clean** — Replace with a clean image.
-  - Assert promotion proceeds to `Completed`.
-
-- [x] **08-assert-tetragon-process-exec** — `POST /exec-shell` on `security-trigger` pod.
-  - Assert Tetragon event is recorded (check Tetragon logs or Loki query).
-
-- [x] **08-assert-tetragon-file-write** — `POST /write-sensitive` on `security-trigger` pod.
-  - Assert Tetragon file integrity event is recorded.
-
-- [x] **08-assert-admin-scan** — `chorister admin scan --domain payments`
-  - Assert command triggers a scan and reports findings.
+- [x] **08-clean** — A program in an image without known critical vulnerabilities is promoted.
+- [x] **08-refused** — One in `alpine:3.16.1` (CVE-2022-37434, critical) is refused, the request says why, the report names it, and
+  production runs what it ran before.
+- [x] **08-scanned** — What runs in production is scanned, and again when `chorister admin scan` asks for it.
+- [x] **08-without-tetragon** — On a cluster without Tetragon the application isn't `Ready`, and says that the policy for it is missing.
+- [ ] **08-tetragon** — With the policy that chorister wrote, Tetragon writes down which programs run in production and who
+  opens the file with the users. Written, but not run yet: no machine so far had such a kernel.
 
 ---
 
