@@ -107,7 +107,10 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **What is published to the internet isn't encrypted, under a name that nobody can look up.** The gateway listens on
       port 80 for `<application>-<domain>.chorister.internal`. HTTPS needs a decision: which public host names, and who
       issues the certificates. Before that, a path with a login may not be published.
-- [ ] **`Ready` of a database doesn't mean that it runs**, only that StackGres took the request. Read the state of its cluster.
+- [ ] **A new `size` of a database waits for a restart that nobody makes.** StackGres restarts its pods only when it is told to
+      (`updateStrategy: OnlyDbOps`), so a promotion with a new size is `Completed` while the old one runs. `Ready` says so.
+      Where the StorageClass can't make volumes bigger, StackGres' work on the database also fails at each round, and
+      nobody says so (seen). Decide who restarts a database, and when.
 - [ ] **A compute goes on with an old password (seen).** When the password of a database changes, the pods that run keep the one
       they started with, and their new connections are refused until somebody starts them again. The same is to be expected
       of a queue or cache. chorister could start them again when a Secret that they name changes.

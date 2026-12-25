@@ -1,0 +1,198 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+)
+
+// databaseCheck is how often a database that runs is looked at again. A pod that stops says so
+// at once, but nothing does when the database has no primary instance any more.
+const databaseCheck = time.Minute
+
+// stackGresReport is how long an event of StackGres counts. It repeats what still is so.
+const stackGresReport = 5 * time.Minute
+
+// sgClusterState is what chorister reads in an SGCluster, and in an SGScript.
+type sgClusterState struct {
+	Spec struct {
+		ManagedSQL struct {
+			Scripts []struct {
+				ID       int64  `json:"id"`
+				SGScript string `json:"sgScript"`
+			} `json:"scripts"`
+		} `json:"managedSql"`
+		Scripts []struct { // Of an SGScript.
+			ID      int64  `json:"id"`
+			Version int64  `json:"version"`
+			Name    string `json:"name"`
+		} `json:"scripts"`
+	} `json:"spec"`
+	Status struct {
+		Conditions []struct {
+			Type   string `json:"type"`
+			Status string `json:"status"`
+		} `json:"conditions"`
+		ManagedSQL struct {
+			Scripts []struct {
+				ID      int64 `json:"id"`
+				Scripts []struct {
+					ID      int64  `json:"id"`
+					Version *int64 `json:"version"`
+					Failure string `json:"failure"`
+				} `json:"scripts"`
+			} `json:"scripts"`
+		} `json:"managedSql"`
+	} `json:"status"`
+}
+
+// databaseProblem says why nobody can use a database of which StackGres took all objects. It is
+// empty when its pods run, one of them takes writes, and the login in the Secret is the one
+// that PostgreSQL knows. restart tells that a change waits for a restart of the pods.
+func databaseProblem(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase) (problem string, restart bool, err error) {
+	key := client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}
+	workload := &appsv1.StatefulSet{}
+	if err := c.Get(ctx, key, workload); errors.IsNotFound(err) {
+		problem = "StackGres hasn't made its pods yet"
+	} else if err != nil {
+		return "", false, err
+	} else if ready, want := workload.Status.ReadyReplicas, max(ptr.Deref(workload.Spec.Replicas, 1), db.Status.Instances); ready < want {
+		if problem, err = podProblem(ctx, c, key.Namespace, workload.Spec.Template.Labels, ready, want); err != nil {
+			return "", false, err
+		}
+	}
+	if problem != "" {
+		reported, err := reportOfStackGres(ctx, c, key)
+		if reported != "" {
+			problem += ". StackGres says: " + reported
+		}
+		return problem, false, err
+	}
+	if problem, err = primaryProblem(ctx, c, key); problem != "" || err != nil {
+		return problem, false, err
+	}
+	cluster, script := &sgClusterState{}, &sgClusterState{}
+	for kind, state := range map[schema.GroupVersionKind]*sgClusterState{sgClusterGVK: cluster, sgScriptGVK: script} {
+		object := &unstructured.Unstructured{}
+		object.SetGroupVersionKind(kind)
+		if err := c.Get(ctx, key, object); err != nil {
+			return "", false, fmt.Errorf("read the %s: %w", kind.Kind, err)
+		}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, state); err != nil {
+			return "", false, fmt.Errorf("read the %s: %w", kind.Kind, err)
+		}
+	}
+	for _, condition := range cluster.Status.Conditions {
+		restart = restart || condition.Type == "PendingRestart" && condition.Status == "True"
+	}
+	return loginProblem(key.Name, cluster, script), restart, nil
+}
+
+// primaryProblem says why no instance takes writes. Patroni writes down which one does, and
+// renews that every few seconds. The pods stay ready without one, and so does the status of
+// the SGCluster: who writes it can't, when the pods don't reach the API server.
+func primaryProblem(ctx context.Context, c client.Client, key client.ObjectKey) (string, error) {
+	lease := &unstructured.Unstructured{}
+	lease.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "Endpoints"})
+	if err := c.Get(ctx, key, lease); client.IgnoreNotFound(err) != nil {
+		return "", err
+	}
+	noted := lease.GetAnnotations()
+	seconds, _ := strconv.Atoi(noted["ttl"])
+	renewed, err := time.Parse(time.RFC3339, noted["renewTime"])
+	if noted["leader"] == "" || seconds == 0 || err != nil {
+		return "no instance is the primary one yet", nil
+	}
+	// Twice the time, because the clocks of two machines differ.
+	if time.Since(renewed) > 2*time.Duration(seconds)*time.Second {
+		return fmt.Sprintf("no instance takes writes. The last primary one was %s, until %s", noted["leader"], renewed.UTC().Format(time.RFC3339)), nil
+	}
+	return "", nil
+}
+
+// loginProblem says why the login in the Secret doesn't work yet. StackGres notes the version of
+// each script that it ran last.
+func loginProblem(name string, cluster, script *sgClusterState) string {
+	for _, entry := range cluster.Spec.ManagedSQL.Scripts {
+		if entry.SGScript != name {
+			continue
+		}
+		done := map[int64]int64{}
+		for _, ran := range cluster.Status.ManagedSQL.Scripts {
+			for _, one := range ran.Scripts {
+				if ran.ID != entry.ID {
+					continue
+				}
+				if one.Failure != "" {
+					return "StackGres couldn't make the user and the database: " + verifierText.ReplaceAllString(one.Failure, "SCRAM-SHA-256...")
+				}
+				if one.Version != nil {
+					done[one.ID] = *one.Version
+				}
+			}
+		}
+		for _, want := range script.Spec.Scripts {
+			if version, ok := done[want.ID]; !ok || version != want.Version {
+				return fmt.Sprintf("StackGres hasn't set up the %s yet. It does so once a minute", want.Name)
+			}
+		}
+		return ""
+	}
+	return "StackGres doesn't know the login yet"
+}
+
+// verifierText is what a message of PostgreSQL could quote of the SQL.
+var verifierText = regexp.MustCompile(`SCRAM-SHA-256\$\S*`)
+
+// reportOfStackGres returns the last warning that StackGres wrote about an SGCluster.
+func reportOfStackGres(ctx context.Context, c client.Client, key client.ObjectKey) (string, error) {
+	events := &unstructured.UnstructuredList{} // From the API server: no cache keeps all events.
+	events.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "EventList"})
+	if err := c.List(ctx, events, client.InNamespace(key.Namespace)); err != nil {
+		return "", err
+	}
+	var last time.Time
+	var message string
+	for i := range events.Items {
+		event := &corev1.Event{}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(events.Items[i].Object, event); err != nil {
+			return "", fmt.Errorf("read an event of %s: %w", key.Name, err)
+		}
+		if about := event.InvolvedObject; event.Type != corev1.EventTypeWarning || about.Kind != sgClusterGVK.Kind || about.Name != key.Name ||
+			time.Since(event.LastTimestamp.Time) > stackGresReport || !event.LastTimestamp.After(last) {
+			continue
+		}
+		last, message = event.LastTimestamp.Time, event.Reason+": "+strings.TrimSpace(event.Message)
+	}
+	return message, nil
+}

@@ -114,7 +114,7 @@ func rolloutState(ctx context.Context, production client.Client, namespace strin
 			waiting = append(waiting, name+" wasn't picked up yet")
 		case ready.Status != metav1.ConditionTrue:
 			waiting = append(waiting, name+": "+ready.Message)
-		case res.Kind == "ChoDatabase" || res.Kind == "ChoStorage":
+		case res.Kind == "ChoStorage":
 			unchecked = append(unchecked, name)
 		}
 	}

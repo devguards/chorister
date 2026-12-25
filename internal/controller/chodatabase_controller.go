@@ -24,6 +24,7 @@ import (
 	"math/big"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -37,11 +38,13 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -80,6 +83,9 @@ type ChoDatabaseReconciler struct {
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgscripts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgbackups,verbs=get;list;watch;create
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=endpoints,verbs=get
+// +kubebuilder:rbac:groups="",resources=events,verbs=list
 
 // Reconcile moves the cluster state to match the desired ChoDatabase spec.
 func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -174,17 +180,25 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		db.Status.Lifecycle = "Active"
 	}
 
-	ready := metav1.Condition{
-		Type:               "Ready",
-		Status:             metav1.ConditionTrue,
-		Reason:             "Reconciled",
-		Message:            fmt.Sprintf("StackGres was asked for %d instance(s). Whether they run isn't checked", instances),
-		ObservedGeneration: db.Generation,
-	}
+	var ready metav1.Condition
 	var result ctrl.Result
-	if clusterErr != nil {
-		ready.Status, ready.Reason = metav1.ConditionFalse, "NotCreated"
-		ready.Message = fmt.Sprintf("There is no database: StackGres didn't take the request: %v", clusterErr)
+	if clusterErr == nil {
+		problem, restart, err := databaseProblem(ctx, r.Client, db)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if ready, result = workloadCondition(db, problem); problem != "" {
+			ready.Message = "Can't be used: " + redact.Text(problem)
+		} else {
+			result.RequeueAfter = databaseCheck
+			ready.Message = "Runs, and the Secret " + secretName + " opens it. It has no backups"
+			if restart {
+				ready.Message += ". Its latest change takes effect only when its pods start again"
+			}
+		}
+	} else {
+		ready, result = workloadCondition(db, "StackGres didn't take the request: "+clusterErr.Error())
+		ready.Reason = "NotCreated"
 		result.RequeueAfter = time.Minute // StackGres can be installed later.
 	}
 	lost, err := lostData(ctx, r.Client, db)
@@ -467,6 +481,7 @@ func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	c, err := ctrl.NewControllerManagedBy(mgr).
 		For(&choristerv1alpha1.ChoDatabase{}).
 		Owns(&corev1.Secret{}).
+		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(r.databaseOf)).
 		Watches(&storagev1.StorageClass{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{})).
 		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{}), componentWakers).
 		Named("chodatabase").
@@ -477,11 +492,12 @@ func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return watchRules(mgr, c, r.databaseOf, sgClusterGVK)
 }
 
-// databaseOf maps an SGCluster to its ChoDatabase, which makes it again if it is gone.
+// databaseOf maps an SGCluster, which is made again if it is gone, and the StatefulSet that
+// StackGres makes from it to their ChoDatabase.
 func (r *ChoDatabaseReconciler) databaseOf(ctx context.Context, cluster client.Object) []reconcile.Request {
 	list := &choristerv1alpha1.ChoDatabaseList{}
 	if err := r.List(ctx, list, client.InNamespace(cluster.GetNamespace())); err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to list databases for an SGCluster")
+		logf.FromContext(ctx).Error(err, "Failed to list databases for an object of StackGres")
 		return nil
 	}
 	for i := range list.Items {

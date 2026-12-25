@@ -213,7 +213,10 @@ means:
   In production only chorister changes the Secret (see "Break-glass" in `SECURITY_COMPLIANCE.md`).
   In a namespace with a ChoDatabase, the network policy
   `databases` lets the pods of that database, and of nothing else, reach the Kubernetes API server on its own port:
-  Patroni keeps its state there. The way is in the access matrix. While a domain is isolated it is closed too.
+  Patroni keeps its state there. The way is in the access matrix. While a domain is isolated it is closed too,
+  so its database stops within about 30 seconds, also for its own domain, and says so in `Ready`. Names can't be looked up there
+  either. When the isolation ended after two minutes, the database worked again within seconds, with its data (tried with one instance).
+  A new `size` takes effect only when the database's pods start again, which nobody does by itself; `Ready` says that it waits.
 - **ChoCompute / ChoQueue / ChoCache / ChoStorage** → Deployments/Services/
   PDB, NATS and Dragonfly StatefulSets, PVCs. No buckets.
   Their pods meet the "restricted" pod rules that the namespaces enforce. So an
@@ -221,7 +224,9 @@ means:
   `runAsUser` in the ChoCompute. `Ready` of a ChoCompute, ChoQueue or ChoCache
   means that its pods run, and otherwise says why not. For a cron job it only
   means that it is scheduled. `Ready` of a
-  ChoDatabase only means that StackGres took what chorister wrote last.
+  ChoDatabase means that all its instances run, one of them takes writes, and the database knows the login in the Secret.
+  That comes about a minute after the start. chorister looks again every minute, and at once when a pod stops.
+  If it isn't so, the message says what is missing, with the latest warning of StackGres if the pods don't run.
   A job runs again when its image, command, arguments, environment, resources or user
   are edited, also by a promotion. The version before is stopped first if it still runs,
   so an edit can interrupt a migration.
@@ -249,8 +254,8 @@ means:
   A promotion is `Completed` when the copied resources run in production. Until
   then it stays `Executing`, and the condition `RolledOut` says what it waits for.
   After 10 minutes it is `Failed`; the copied resources stay in production. So is a
-  promotion whose image a later one replaced before it ran. For
-  databases and storage nobody checks whether they run, and the message says so.
+  promotion whose image a later one replaced before it ran. It waits for a database until a compute can log in. For
+  storage nobody checks whether it is there, and the message says so.
   What counts are the rules of the application when it copies: stricter ones and an isolation
   end it at once (`PolicyChanged`, `DomainIsolated`), also after it was approved. An isolation also
   stops it between two resources while it copies. A promotion that ends halfway says what is in production
@@ -577,7 +582,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | **ChoCluster** | `gatewayClassName`, `dns`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `cloudProvider`: says where the buckets for logs, metrics and traces are; chorister doesn't make them. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
 | its status | `audited`, `observabilityReady`, `requirements`, conditions `AuditReady`, `RequirementsMet`, `AdmissionRulesInstalled`, `WebhooksInstalled`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied and what it requires is there; the message says if the monitoring stack doesn't run. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
 | **ChoDatabase** | `application`, `domain` | `engine` (only postgres), `size` small, medium or large, `ha`: StackGres is asked for it (only one instance was tried) | Backups. `resources`*, any other `size`* |
-| its status | `credentialsSecretRef`, `lifecycle`, `archivedAt`, `deletableAfter`, condition `DiskEncrypted` | `Ready`: StackGres took the request. `instances`: how many were asked for. `finalSnapshotRef`: see backups | |
+| its status | `Ready`, `credentialsSecretRef`, `lifecycle`, `archivedAt`, `deletableAfter`, condition `DiskEncrypted` | `instances`: how many were asked for. `finalSnapshotRef`: see backups | |
 | **ChoCompute** | `image`, `variant`, `replicas`, `port`, `schedule`, `resources`, `env`, `command`, `args`, `runAsUser`, `gpu` (`count`, `type`). Status `ready`, `readyReplicas` | `port`, `replicas`: not for jobs. `autoscaling`: an autoscaler that decides how many pods run; it needs the metrics server and `resources`, which nobody checks, and wasn't tried on a real cluster | `size`*, `gpu.memory`*, `gpu` for jobs* |
 | **ChoCache** | `size` small, medium or large, `resources`, `persistence`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `replicas`: more than one* start, each with its own data | `ha`* (the same), any other `size`* |
 | **ChoQueue** | `type` nats, `size` small, medium or large, `resources`, `storageSize`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `jetStream.maxBytes`*: limits only streams in memory | `type` streaming* (`Ready` is False), `jetStream.retention`* other than limits, `jetStream.maxAge`*, any other `size`* |

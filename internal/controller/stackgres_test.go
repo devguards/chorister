@@ -22,14 +22,17 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -200,6 +203,18 @@ var _ = Describe("A database with StackGres", func() {
 			map[string]any{"id": int64(4), "version": int64(2), "name": "user", "script": "z"}}))
 	})
 
+	It("adds its SGScript to those that an SGCluster runs already", func() {
+		list := func(scripts ...any) *unstructured.Unstructured {
+			object := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"managedSql": map[string]any{"scripts": scripts}}}}
+			object.SetName("pay-main")
+			return object
+		}
+		first, mine := map[string]any{"id": int64(0), "sgScript": "pay-main-default"}, map[string]any{"sgScript": "pay-main"}
+		own := list(mine)
+		keepOtherScripts(list(first), own)
+		Expect(own).To(Equal(list(first, mine)))
+	})
+
 	It("puts no name into SQL that would end there", func() {
 		for _, name := range []string{`a-x"; ALTER ROLE "a" SUPERUSER; --`, "a-x'", "a-$$", "a-b.c", "a-b\n", "A-b", "", "a-" + strings.Repeat("b", 43)} {
 			_, err := loginScripts(name, "SCRAM-SHA-256$x")
@@ -212,5 +227,100 @@ var _ = Describe("A database with StackGres", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(scramVerifier("pencil", salt)).To(Equal("SCRAM-SHA-256$4096:W22ZaJ0SNY7soEsUEjb6gQ==$" +
 			"WG5d8oPm3OtcPnkdi4Uo7BkeZkBFzpcXkuLmtbsT4qY=:wfPLwcE6nTWhTAmQ7tl2KeoiWGPlZqQxSrmfPwDl2dU="))
+	})
+
+	Describe("is Ready only while somebody can use it", func() {
+		type world struct {
+			set     *appsv1.StatefulSet
+			lease   *corev1.Endpoints //nolint:staticcheck // Patroni writes to this kind.
+			cluster *unstructured.Unstructured
+			event   *corev1.Event
+			db      *choristerv1alpha1.ChoDatabase
+		}
+		ran := func(w *world, scripts ...any) {
+			Expect(unstructured.SetNestedSlice(w.cluster.Object, []any{
+				map[string]any{"id": int64(0), "scripts": []any{map[string]any{"id": int64(0), "version": int64(0)}, map[string]any{"id": int64(1), "version": int64(0)}}},
+				map[string]any{"id": int64(1), "completedAt": "2026-12-25T01:39:55Z", "scripts": scripts},
+			}, "status", "managedSql", "scripts")).To(Succeed())
+		}
+		done := func(id, version int64) any { return map[string]any{"id": id, "version": version} }
+
+		DescribeTable("", func(broken func(w *world), want string) {
+			namespace, db := databaseAtWork()
+			writes := 0
+			c := withStackGres(&writes, namespace, db)
+			r := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}
+			ready := func() (*metav1.Condition, reconcile.Result) {
+				GinkgoHelper()
+				result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+				condition := meta.FindStatusCondition(db.Status.Conditions, "Ready")
+				Expect(db.Status.Ready).To(Equal(condition.Status == metav1.ConditionTrue))
+				return condition, result
+			}
+			condition, result := ready()
+			Expect(condition.Message).To(Equal("Can't be used: StackGres hasn't made its pods yet"))
+			Expect(result.RequeueAfter).To(Equal(notRunningRetry))
+
+			about := metav1.ObjectMeta{Namespace: db.Namespace, Name: "pay-main"}
+			cluster, err := clusterNow(ctx, c, client.ObjectKey{Namespace: about.Namespace, Name: about.Name})
+			Expect(err).NotTo(HaveOccurred())
+			w := &world{
+				set: &appsv1.StatefulSet{ObjectMeta: about, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1))}, Status: appsv1.StatefulSetStatus{ReadyReplicas: 1}},
+				lease: &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: about.Namespace, Name: about.Name, Annotations: map[string]string{ //nolint:staticcheck
+					"leader": "pay-main-0", "ttl": "45", "renewTime": time.Now().Add(-10 * time.Second).UTC().Format("2006-01-02T15:04:05.000000+00:00")}}},
+				cluster: cluster.(*unstructured.Unstructured), db: db,
+			}
+			ran(w, done(0, 0), done(1, 0))
+			broken(w)
+			Expect(c.Create(ctx, w.set)).To(Succeed())
+			Expect(c.Create(ctx, w.lease)).To(Succeed())
+			Expect(c.Update(ctx, w.cluster)).To(Succeed())
+			Expect(c.Update(ctx, w.db)).To(Succeed())
+			if w.event != nil {
+				Expect(c.Create(ctx, w.event)).To(Succeed())
+			}
+
+			condition, result = ready()
+			Expect(condition.Message).To(ContainSubstring(want))
+			Expect(strings.Contains(condition.Message, "StackGres says")).To(Equal(strings.Contains(want, "StackGres says")))
+			if strings.HasPrefix(want, "Runs") {
+				Expect(condition.Status).To(Equal(metav1.ConditionTrue))
+				Expect(result.RequeueAfter).To(Equal(databaseCheck))
+			} else {
+				Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+				Expect(result.RequeueAfter).To(Equal(notRunningRetry))
+			}
+			waiting, unchecked, err := rolloutState(ctx, c, db.Namespace, []choristerv1alpha1.PromotedResource{{Kind: "ChoDatabase", Name: db.Name}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(waiting).To(HaveLen(map[bool]int{true: 0, false: 1}[db.Status.Ready]), "a promotion waits for it")
+			Expect(unchecked).To(BeEmpty())
+		},
+			Entry("all of it", func(*world) {}, "Runs, and the Secret pay--database--main-credentials opens it. It has no backups"),
+			Entry("a new size", func(w *world) {
+				Expect(unstructured.SetNestedSlice(w.cluster.Object, []any{map[string]any{"type": "PendingRestart", "status": "True"}}, "status", "conditions")).To(Succeed())
+			}, "Runs, and the Secret pay--database--main-credentials opens it. It has no backups. Its latest change takes effect only when its pods start again"),
+			Entry("no pod", func(w *world) {
+				w.set.Status.ReadyReplicas = 0
+				w.event = &corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "e"}, Type: "Warning", Reason: "ClusterConfigFailed", Message: "no such thing",
+					InvolvedObject: corev1.ObjectReference{Kind: "SGCluster", Name: "pay-main"}, LastTimestamp: metav1.Now()}
+			}, "0 of 1 pods of this version are ready. StackGres says: ClusterConfigFailed: no such thing"),
+			Entry("a warning of long ago", func(w *world) {
+				w.set.Status.ReadyReplicas = 0
+				w.event = &corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "e"}, Type: "Warning", Message: "no such thing",
+					InvolvedObject: corev1.ObjectReference{Kind: "SGCluster", Name: "pay-main"}, LastTimestamp: metav1.NewTime(time.Now().Add(-time.Hour))}
+			}, "0 of 1 pods of this version are ready"),
+			Entry("the second instance not yet asked for", func(w *world) { w.db.Spec.HA = true }, "1 of 2 pods of this version are ready"),
+			Entry("no primary instance", func(w *world) { delete(w.lease.Annotations, "leader") }, "no instance is the primary one yet"),
+			Entry("a primary instance that is cut off", func(w *world) { w.lease.Annotations["renewTime"] = "2026-12-25T01:53:30.123456+00:00" },
+				"no instance takes writes. The last primary one was pay-main-0, until 2026-12-25T01:53:30Z"),
+			Entry("no script yet", func(w *world) { ran(w) }, "StackGres hasn't set up the user yet"),
+			Entry("no database yet", func(w *world) { ran(w, done(0, 0)) }, "StackGres hasn't set up the database yet"),
+			Entry("the password of before", func(w *world) { ran(w, done(0, 7), done(1, 0)) }, "StackGres hasn't set up the user yet"),
+			Entry("a script that fails", func(w *world) {
+				ran(w, map[string]any{"id": int64(0), "version": int64(0), "failure": "ERROR: no. SQL statement \"ALTER ROLE PASSWORD 'SCRAM-SHA-256$4096:abc$d:e'\""})
+			}, "StackGres couldn't make the user and the database: ERROR: no. SQL statement \"ALTER ROLE PASSWORD 'SCRAM-SHA-256..."),
+		)
 	})
 })

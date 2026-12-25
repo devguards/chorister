@@ -25,19 +25,26 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - endpoints
+  - persistentvolumes
+  - serviceaccounts
+  verbs:
+  - get
+- apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - list
+- apiGroups:
+  - ""
+  resources:
   - nodes
   - pods
   verbs:
   - get
   - list
   - watch
-- apiGroups:
-  - ""
-  resources:
-  - persistentvolumes
-  - serviceaccounts
-  verbs:
-  - get
 - apiGroups:
   - admissionregistration.k8s.io
   resourceNames:
