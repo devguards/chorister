@@ -839,7 +839,7 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(says()).To(Equal([]any{true, "AsAsked", "OnlyDbOps", false, false}))
 		})
 
-		It("which approvers of a new size know beforehand, and one that is too small is refused", func() {
+		It("which approvers of a new size know beforehand, and one that the volume can't have is refused", func() {
 			_, there := databaseAtWork()
 			wanted := there.DeepCopy()
 			wanted.Namespace, wanted.Spec.Size = "bank-pay-sandbox-dana", "medium"
@@ -854,11 +854,9 @@ var _ = Describe("A database with StackGres", func() {
 				GinkgoHelper()
 				c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(claim.DeepCopy(), class.DeepCopy()).Build()
 				content := promotionContent{{kindDatabase, wanted}}
-				says, err := content.resizes(ctx, c, "bank-pay", production)
+				refused, err := content.cantResize(ctx, c, "bank-pay")
 				Expect(err).NotTo(HaveOccurred())
-				refused, err := content.cantShrink(ctx, c, "bank-pay")
-				Expect(err).NotTo(HaveOccurred())
-				return says, refused
+				return content.resizes(production), refused
 			}
 			away := "ChoDatabase main gets the size medium instead of small. The database is away for about half a minute while it starts again"
 			says, refused := told(promotionContent{{kindDatabase, there}})
@@ -867,12 +865,12 @@ var _ = Describe("A database with StackGres", func() {
 			says, _ = told(nil)
 			Expect(says).To(BeEmpty(), "it is new")
 			class.AllowVolumeExpansion = nil
-			says, _ = told(promotionContent{{kindDatabase, there}})
-			Expect(says).To(Equal([]string{away + ". Its volume can't get bigger, because the StorageClass fast doesn't allow that, so this promotion won't be completed"}))
+			_, refused = told(promotionContent{{kindDatabase, there}})
+			Expect(refused).To(Equal("ChoDatabase/main can't get the size medium: its volume has 10Gi, the size medium has 50Gi, and the StorageClass fast doesn't let volumes grow"))
 
 			claim.Spec.Resources.Requests = storage("200Gi")
 			_, refused = told(promotionContent{{kindDatabase, there}})
-			Expect(refused).To(Equal("ChoDatabase/main can't get smaller: its volume has 200Gi, the size medium has 50Gi, and no volume gets smaller"))
+			Expect(refused).To(Equal("ChoDatabase/main can't get the size medium: its volume has 200Gi, the size medium has 50Gi, and no volume gets smaller"))
 		})
 
 		DescribeTable("", func(broken func(w *world), want string) {

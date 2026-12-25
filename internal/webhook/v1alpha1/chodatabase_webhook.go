@@ -66,7 +66,7 @@ func (v *ChoDatabaseCustomValidator) ValidateUpdate(ctx context.Context, oldObj,
 	if err := validateChoDatabase(newObj); err != nil || oldObj == nil || oldObj.Spec.Size == newObj.Spec.Size {
 		return nil, err
 	}
-	problem, err := validation.DatabaseShrinks(ctx, v.Reader, newObj.Namespace, newObj)
+	problem, err := validation.DatabaseCantHave(ctx, v.Reader, newObj.Namespace, newObj)
 	if problem == "" {
 		return nil, err
 	}

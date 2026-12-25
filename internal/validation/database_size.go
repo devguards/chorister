@@ -21,7 +21,9 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -39,17 +41,33 @@ func DatabaseVolume(size string) string {
 	}
 }
 
-// DatabaseShrinks says why db can't have its size in namespace, or nothing: no volume gets smaller. It goes
-// by the volumes that are there. So there is a way back from a size for which one couldn't grow.
-func DatabaseShrinks(ctx context.Context, c client.Reader, namespace string, db *choristerv1alpha1.ChoDatabase) (string, error) {
+// DatabaseCantHave says why db can't have its size in namespace, or nothing: no volume gets smaller, and
+// some can't grow. It goes by the volumes that are there. So there is a way back from a size for which one
+// couldn't grow.
+func DatabaseCantHave(ctx context.Context, c client.Reader, namespace string, db *choristerv1alpha1.ChoDatabase) (string, error) {
 	claims := &corev1.PersistentVolumeClaimList{}
 	if err := c.List(ctx, claims, client.InNamespace(namespace)); err != nil {
 		return "", fmt.Errorf("read the volumes in %s: %w", namespace, err)
 	}
 	wants, isIts := resource.MustParse(DatabaseVolume(db.Spec.Size)), ClaimOfDatabase(db)
 	for i := range claims.Items {
-		if has := claims.Items[i].Spec.Resources.Requests.Storage(); isIts(&claims.Items[i]) && has.Cmp(wants) > 0 {
+		claim := &claims.Items[i]
+		if !isIts(claim) {
+			continue
+		}
+		if has := claim.Spec.Resources.Requests.Storage(); has.Cmp(wants) > 0 {
 			return fmt.Sprintf("its volume has %s, the size %s has %s, and no volume gets smaller", has, DatabaseSize(db), &wants), nil
+		}
+		has, name := claim.Status.Capacity.Storage(), ptr.Deref(claim.Spec.StorageClassName, "")
+		if has.Cmp(wants) >= 0 || name == "" {
+			continue
+		}
+		class := &storagev1.StorageClass{}
+		if err := c.Get(ctx, client.ObjectKey{Name: name}, class); client.IgnoreNotFound(err) != nil {
+			return "", fmt.Errorf("read the StorageClass %s: %w", name, err)
+		}
+		if !ptr.Deref(class.AllowVolumeExpansion, false) {
+			return fmt.Sprintf("its volume has %s, the size %s has %s, and the StorageClass %s doesn't let volumes grow", has, DatabaseSize(db), &wants, name), nil
 		}
 	}
 	return "", nil

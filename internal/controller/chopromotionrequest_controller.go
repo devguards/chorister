@@ -188,10 +188,10 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		} else if problem != "" {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "CantRestore", "Promotion blocked: "+problem)
 		}
-		if problem, err := content.cantShrink(ctx, production, pr.Spec.Application+"-"+pr.Spec.Domain); err != nil {
+		if problem, err := content.cantResize(ctx, production, pr.Spec.Application+"-"+pr.Spec.Domain); err != nil {
 			return ctrl.Result{}, err
 		} else if problem != "" {
-			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "CantShrink", "Promotion blocked: "+problem)
+			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "CantResize", "Promotion blocked: "+problem)
 		}
 		_, starts, err := content.claimChanges(ctx, production, nil, pr.Spec.Application+"-"+pr.Spec.Domain, there)
 		if err != nil {
@@ -484,11 +484,7 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	if summary.Warnings, err = content.withoutBackups(ctx, target, production); err != nil {
 		return nil, err
 	}
-	resizes, err := content.resizes(ctx, target, pr.Spec.Application+"-"+pr.Spec.Domain, production)
-	if err != nil {
-		return nil, err
-	}
-	summary.Warnings = append(summary.Warnings, resizes...)
+	summary.Warnings = append(summary.Warnings, content.resizes(production)...)
 	pr.Status.Content, pr.Status.TargetCluster = summary, cluster
 	return content, r.Status().Update(ctx, pr)
 }

@@ -22,10 +22,12 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -103,7 +105,7 @@ var _ = Describe("ChoDatabase Webhook", func() {
 			}
 		})
 
-		It("Should deny a size for which the volume is too big already", func() {
+		It("Should deny a size that the volume can't have", func() {
 			sized := func(size string) *choristerv1alpha1.ChoDatabase {
 				return &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-pay-sandbox-dana", Name: "main"},
 					Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "shop", Domain: "pay", Size: size}}
@@ -117,6 +119,12 @@ var _ = Describe("ChoDatabase Webhook", func() {
 				_, err = validator.ValidateUpdate(ctx, sized(before), sized(after))
 				Expect(err).NotTo(HaveOccurred(), "from %s to %s", before, after)
 			}
+
+			claim.Spec.StorageClassName = ptr.To("fixed")
+			claim.Status.Capacity = claim.Spec.Resources.Requests
+			validator.Reader = fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(claim, &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "fixed"}}).Build()
+			_, err = validator.ValidateUpdate(ctx, sized("medium"), sized("large"))
+			Expect(err).To(MatchError(ContainSubstring("spec.size: Forbidden: its volume has 50Gi, the size large has 200Gi, and the StorageClass fixed doesn't let volumes grow")))
 		})
 
 		It("Should deny when neither size nor resources is set", func() {
