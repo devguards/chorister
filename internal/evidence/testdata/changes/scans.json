@@ -1,0 +1,104 @@
+[
+  {
+    "kind": "ChoVulnerabilityReport",
+    "apiVersion": "chorister.dev/v1alpha1",
+    "metadata": {
+      "name": "bank-payments-first-scan",
+      "namespace": "cho-system",
+      "uid": "9b831f46-d9bc-40d8-9cb0-9e04f76b17e4",
+      "generation": 1,
+      "creationTimestamp": "2026-12-25T14:04:51Z"
+    },
+    "spec": {
+      "application": "bank",
+      "domain": "payments",
+      "trigger": "promotion",
+      "targetRef": "bank-payments-first",
+      "images": [
+        "registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      ]
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "Ready",
+          "status": "True",
+          "lastTransitionTime": "2026-12-25T14:04:51Z",
+          "reason": "ScanPassed",
+          "message": "Promotion scan completed without critical findings"
+        }
+      ],
+      "phase": "Passed",
+      "scanner": "signature-scanner",
+      "scannedAt": "2026-12-25T14:04:51Z"
+    }
+  },
+  {
+    "kind": "ChoVulnerabilityReport",
+    "apiVersion": "chorister.dev/v1alpha1",
+    "metadata": {
+      "name": "bank-payments-second-scan",
+      "namespace": "cho-system",
+      "uid": "99c87ed1-c241-4cc5-8039-f3647df1f522",
+      "generation": 1,
+      "creationTimestamp": "2026-12-25T14:04:57Z"
+    },
+    "spec": {
+      "application": "bank",
+      "domain": "payments",
+      "trigger": "promotion",
+      "targetRef": "bank-payments-second",
+      "images": [
+        "registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+      ]
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "Ready",
+          "status": "True",
+          "lastTransitionTime": "2026-12-25T14:04:57Z",
+          "reason": "ScanPassed",
+          "message": "Promotion scan completed without critical findings"
+        }
+      ],
+      "phase": "Passed",
+      "scanner": "signature-scanner",
+      "scannedAt": "2026-12-25T14:04:57Z"
+    }
+  },
+  {
+    "kind": "ChoVulnerabilityReport",
+    "apiVersion": "chorister.dev/v1alpha1",
+    "metadata": {
+      "name": "bank-reports-first-scan",
+      "namespace": "cho-system",
+      "uid": "fac89f86-576f-495f-bf54-b63beb2fed74",
+      "generation": 1,
+      "creationTimestamp": "2026-12-25T14:04:54Z"
+    },
+    "spec": {
+      "application": "bank",
+      "domain": "reports",
+      "trigger": "promotion",
+      "targetRef": "bank-reports-first",
+      "images": [
+        "registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      ]
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "Ready",
+          "status": "True",
+          "lastTransitionTime": "2026-12-25T14:04:54Z",
+          "reason": "ScanPassed",
+          "message": "Promotion scan completed without critical findings"
+        }
+      ],
+      "phase": "Passed",
+      "scanner": "signature-scanner",
+      "scannedAt": "2026-12-25T14:04:54Z"
+    }
+  }
+]

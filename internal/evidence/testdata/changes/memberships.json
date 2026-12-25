@@ -1,0 +1,246 @@
+[
+  {
+    "kind": "ChoDomainMembership",
+    "apiVersion": "chorister.dev/v1alpha1",
+    "metadata": {
+      "name": "dana-payments",
+      "namespace": "cho-system",
+      "uid": "6f5a98ce-6a70-4e3c-9bb0-eef7d0f03d2d",
+      "generation": 1,
+      "creationTimestamp": "2026-12-25T14:04:46Z",
+      "annotations": {
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:04:46Z\",\"first\":\"2026-12-25T14:04:46Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+      },
+      "finalizers": [
+        "chorister.dev/membership-access"
+      ]
+    },
+    "spec": {
+      "application": "bank",
+      "domain": "payments",
+      "identity": "dana@example.com",
+      "role": "developer",
+      "source": "manual"
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "Ready",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:46Z",
+          "reason": "Reconciled",
+          "message": "View-only RoleBinding created in production namespace bank-payments; role \"developer\" bound in owned sandbox namespaces"
+        }
+      ],
+      "audited": {
+        "revision": 1,
+        "generation": 1,
+        "edits": 1,
+        "facts": [
+          "application=bank",
+          "domain=payments",
+          "identity=dana@example.com",
+          "role=developer",
+          "source=manual",
+          "state=Active",
+          "askedBy=ada@example.com"
+        ],
+        "specParts": {
+          "application": "4e1d7abb8a7eb004f99440d0f35dcc1d6f240760bd0773d352b1525bbd565e6d",
+          "domain": "08d74c1d83036db653f7c7b5dc3dc20510e976c6bdc43593a9faba1a1db6eac2",
+          "identity": "c653123dca0905e75e127d9631e05c11f2bea782f7bb5e615c251e48ad1cf4e7",
+          "role": "7e6c779e88ca6c81e3c66dbffce42d804c8f90ed1a97ca2c0f11d40771f93e20",
+          "source": "73d805be762751aa4785797620b276477490af34ab027cbfcb75c1004dc63ded",
+          "whole spec": "400be92bca751b9ba10764a21aa46e87614d42c35600d7b5e764c5432a93bd98"
+        },
+        "specKind": "53f0a34bebba9331"
+      },
+      "phase": "Active",
+      "roleBindingRef": "membership-dana-payments-prod"
+    }
+  },
+  {
+    "kind": "ChoDomainMembership",
+    "apiVersion": "chorister.dev/v1alpha1",
+    "metadata": {
+      "name": "erin-reports",
+      "namespace": "cho-system",
+      "uid": "4f1fe4a0-ff61-4b36-9713-c4b59241adc6",
+      "generation": 1,
+      "creationTimestamp": "2026-12-25T14:04:47Z",
+      "annotations": {
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:04:47Z\",\"first\":\"2026-12-25T14:04:47Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+      },
+      "finalizers": [
+        "chorister.dev/membership-access"
+      ]
+    },
+    "spec": {
+      "application": "bank",
+      "domain": "reports",
+      "identity": "erin@example.com",
+      "role": "developer",
+      "source": "manual"
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "Ready",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:47Z",
+          "reason": "Reconciled",
+          "message": "View-only RoleBinding created in production namespace bank-reports; role \"developer\" bound in owned sandbox namespaces"
+        }
+      ],
+      "audited": {
+        "revision": 1,
+        "generation": 1,
+        "edits": 1,
+        "facts": [
+          "application=bank",
+          "domain=reports",
+          "identity=erin@example.com",
+          "role=developer",
+          "source=manual",
+          "state=Active",
+          "askedBy=ada@example.com"
+        ],
+        "specParts": {
+          "application": "4e1d7abb8a7eb004f99440d0f35dcc1d6f240760bd0773d352b1525bbd565e6d",
+          "domain": "6860b9735dff21657f267b50faeefb944e11a5b6ea0544b57dfdce53b268fc9a",
+          "identity": "5cbc1942580b2ca4dafeaa5ea99afae4d04324456258a20e9083508c22ebdf24",
+          "role": "7e6c779e88ca6c81e3c66dbffce42d804c8f90ed1a97ca2c0f11d40771f93e20",
+          "source": "73d805be762751aa4785797620b276477490af34ab027cbfcb75c1004dc63ded",
+          "whole spec": "fc8fa09910acf5d38f1a5935ea479ba05b29284d993fc539b55d29a2a3f4bee3"
+        },
+        "specKind": "53f0a34bebba9331"
+      },
+      "phase": "Active",
+      "roleBindingRef": "membership-erin-reports-prod"
+    }
+  },
+  {
+    "kind": "ChoDomainMembership",
+    "apiVersion": "chorister.dev/v1alpha1",
+    "metadata": {
+      "name": "olga-payments",
+      "namespace": "cho-system",
+      "uid": "a0b31c17-0fb3-4b57-a93f-4bec8d90a5f1",
+      "generation": 1,
+      "creationTimestamp": "2026-12-25T14:04:47Z",
+      "annotations": {
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:04:47Z\",\"first\":\"2026-12-25T14:04:47Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+      },
+      "finalizers": [
+        "chorister.dev/membership-access"
+      ]
+    },
+    "spec": {
+      "application": "bank",
+      "domain": "payments",
+      "identity": "olga@example.com",
+      "role": "org-admin",
+      "source": "manual"
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "Ready",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:47Z",
+          "reason": "Reconciled",
+          "message": "View-only RoleBinding created in production namespace bank-payments; role \"org-admin\" bound in owned sandbox namespaces"
+        }
+      ],
+      "audited": {
+        "revision": 1,
+        "generation": 1,
+        "edits": 1,
+        "facts": [
+          "application=bank",
+          "domain=payments",
+          "identity=olga@example.com",
+          "role=org-admin",
+          "source=manual",
+          "state=Active",
+          "askedBy=ada@example.com"
+        ],
+        "specParts": {
+          "application": "4e1d7abb8a7eb004f99440d0f35dcc1d6f240760bd0773d352b1525bbd565e6d",
+          "domain": "08d74c1d83036db653f7c7b5dc3dc20510e976c6bdc43593a9faba1a1db6eac2",
+          "identity": "77ec068c8e8271f1353c58b76095b43c57a2dcb775ed2646cc2e9635656a6ee2",
+          "role": "f18876065ce2edb078ba5995943528a938226d60f520789daf6a7f7c891b42d5",
+          "source": "73d805be762751aa4785797620b276477490af34ab027cbfcb75c1004dc63ded",
+          "whole spec": "8b73184a1c1d26ee6a02e4d6ebf6db42396e71df6f6b8a71a4192959a0b0ae68"
+        },
+        "specKind": "53f0a34bebba9331"
+      },
+      "phase": "Active",
+      "roleBindingRef": "membership-olga-payments-prod"
+    }
+  },
+  {
+    "kind": "ChoDomainMembership",
+    "apiVersion": "chorister.dev/v1alpha1",
+    "metadata": {
+      "name": "olga-reports",
+      "namespace": "cho-system",
+      "uid": "de1bf1aa-7341-418b-ae14-e83460e0b11d",
+      "generation": 1,
+      "creationTimestamp": "2026-12-25T14:04:47Z",
+      "annotations": {
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:04:47Z\",\"first\":\"2026-12-25T14:04:47Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+      },
+      "finalizers": [
+        "chorister.dev/membership-access"
+      ]
+    },
+    "spec": {
+      "application": "bank",
+      "domain": "reports",
+      "identity": "olga@example.com",
+      "role": "org-admin",
+      "source": "manual"
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "Ready",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:48Z",
+          "reason": "Reconciled",
+          "message": "View-only RoleBinding created in production namespace bank-reports; role \"org-admin\" bound in owned sandbox namespaces"
+        }
+      ],
+      "audited": {
+        "revision": 1,
+        "generation": 1,
+        "edits": 1,
+        "facts": [
+          "application=bank",
+          "domain=reports",
+          "identity=olga@example.com",
+          "role=org-admin",
+          "source=manual",
+          "state=Active",
+          "askedBy=ada@example.com"
+        ],
+        "specParts": {
+          "application": "4e1d7abb8a7eb004f99440d0f35dcc1d6f240760bd0773d352b1525bbd565e6d",
+          "domain": "6860b9735dff21657f267b50faeefb944e11a5b6ea0544b57dfdce53b268fc9a",
+          "identity": "77ec068c8e8271f1353c58b76095b43c57a2dcb775ed2646cc2e9635656a6ee2",
+          "role": "f18876065ce2edb078ba5995943528a938226d60f520789daf6a7f7c891b42d5",
+          "source": "73d805be762751aa4785797620b276477490af34ab027cbfcb75c1004dc63ded",
+          "whole spec": "f4b40db9d130fa2f737bd9770c7862105d9f84ea49c0b8143dcedd1cbbbdc96b"
+        },
+        "specKind": "53f0a34bebba9331"
+      },
+      "phase": "Active",
+      "roleBindingRef": "membership-olga-reports-prod"
+    }
+  }
+]

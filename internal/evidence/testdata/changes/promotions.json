@@ -1,0 +1,475 @@
+[
+  {
+    "kind": "ChoPromotionRequest",
+    "apiVersion": "chorister.dev/v1alpha1",
+    "metadata": {
+      "name": "bank-payments-first",
+      "namespace": "cho-system",
+      "uid": "d28d0840-fe0d-4365-98e3-0fb231225d23",
+      "generation": 1,
+      "creationTimestamp": "2026-12-25T14:04:50Z",
+      "annotations": {
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"dana@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:04:50Z\",\"first\":\"2026-12-25T14:04:50Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+      },
+      "finalizers": [
+        "chorister.dev/promotion-audit"
+      ]
+    },
+    "spec": {
+      "application": "bank",
+      "domain": "payments",
+      "sandbox": "dana",
+      "requestedBy": "dana@example.com"
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "ImagesResolved",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:50Z",
+          "reason": "DigestsFound",
+          "message": "Images are requested by digest (1), so a tag that moves later changes nothing"
+        },
+        {
+          "type": "Pending",
+          "status": "False",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:51Z",
+          "reason": "NotWaiting",
+          "message": "The promotion request doesn't wait for approvals anymore"
+        },
+        {
+          "type": "SecurityScanReady",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:51Z",
+          "reason": "ScanCompleted",
+          "message": "Scanned 1 images with signature-scanner: nothing critical"
+        },
+        {
+          "type": "Approved",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:51Z",
+          "reason": "ApprovalsComplete",
+          "message": "1 of 1 required approvals received, by the rules in generation 1 of application bank"
+        },
+        {
+          "type": "Executing",
+          "status": "False",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:51Z",
+          "reason": "CopyingManifests",
+          "message": "Started copying sandbox resources to production namespace, by the rules in generation 1 of application bank"
+        },
+        {
+          "type": "Copied",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:51Z",
+          "reason": "ResourcesCopied",
+          "message": "Resources copied to production namespace bank-payments"
+        },
+        {
+          "type": "RolledOut",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:51Z",
+          "reason": "Running",
+          "message": "The promoted resources run in production"
+        },
+        {
+          "type": "Completed",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:51Z",
+          "reason": "PromotionComplete",
+          "message": "The promoted resources run in production"
+        }
+      ],
+      "audited": {
+        "revision": 5,
+        "generation": 1,
+        "facts": [
+          "requested",
+          "approval=olga@example.com"
+        ]
+      },
+      "phase": "Completed",
+      "content": {
+        "hash": "4d7d39e665d3d1119ca6d3e1393ec7c44dfc4a486f684244d19a8bccb5ce8d70",
+        "readAt": "2026-12-25T14:04:50.348523Z",
+        "resources": [
+          {
+            "kind": "ChoCompute",
+            "name": "api",
+            "image": "registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "hash": "7dfcf3c978e8250b9a8d13461b2466c6e808ae704690877bb23ed31236251fc5"
+          },
+          {
+            "kind": "ChoDatabase",
+            "name": "ledger",
+            "hash": "1ccae69078e409e6dd459ef65c66a165db0df5f97666349e5b6db011bdc504a1"
+          }
+        ],
+        "changes": [
+          {
+            "kind": "ChoCompute",
+            "name": "api",
+            "fields": [
+              {
+                "path": "image",
+                "to": "\"registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111\""
+              },
+              {
+                "path": "port",
+                "to": "8080"
+              },
+              {
+                "path": "replicas",
+                "to": "1"
+              },
+              {
+                "path": "variant",
+                "to": "\"long-running\""
+              }
+            ]
+          },
+          {
+            "kind": "ChoDatabase",
+            "name": "ledger",
+            "fields": [
+              {
+                "path": "restoreFrom",
+                "to": "\"s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16\""
+              },
+              {
+                "path": "engine",
+                "to": "\"postgres\""
+              },
+              {
+                "path": "size",
+                "to": "\"small\""
+              }
+            ]
+          }
+        ]
+      },
+      "approvals": [
+        {
+          "approver": "olga@example.com",
+          "role": "org-admin",
+          "approvedAt": "2026-12-25T14:04:50Z",
+          "applicationGeneration": 1,
+          "seal": "8262a63afb43985a01bcf7c2e8c795bd2950db120f9d07fa696a40f9916ef053"
+        }
+      ]
+    }
+  },
+  {
+    "kind": "ChoPromotionRequest",
+    "apiVersion": "chorister.dev/v1alpha1",
+    "metadata": {
+      "name": "bank-payments-second",
+      "namespace": "cho-system",
+      "uid": "829f9254-5f2b-4765-b957-757472611534",
+      "generation": 1,
+      "creationTimestamp": "2026-12-25T14:04:56Z",
+      "annotations": {
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"dana@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:04:56Z\",\"first\":\"2026-12-25T14:04:56Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+      },
+      "finalizers": [
+        "chorister.dev/promotion-audit"
+      ]
+    },
+    "spec": {
+      "application": "bank",
+      "domain": "payments",
+      "sandbox": "dana",
+      "requestedBy": "dana@example.com"
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "ImagesResolved",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:56Z",
+          "reason": "DigestsFound",
+          "message": "Images are requested by digest (1), so a tag that moves later changes nothing"
+        },
+        {
+          "type": "Pending",
+          "status": "False",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:57Z",
+          "reason": "NotWaiting",
+          "message": "The promotion request doesn't wait for approvals anymore"
+        },
+        {
+          "type": "SecurityScanReady",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:57Z",
+          "reason": "ScanCompleted",
+          "message": "Scanned 1 images with signature-scanner: nothing critical"
+        },
+        {
+          "type": "Approved",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:57Z",
+          "reason": "ApprovalsComplete",
+          "message": "1 of 1 required approvals received, by the rules in generation 1 of application bank"
+        },
+        {
+          "type": "Executing",
+          "status": "False",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:57Z",
+          "reason": "CopyingManifests",
+          "message": "Started copying sandbox resources to production namespace, by the rules in generation 1 of application bank"
+        },
+        {
+          "type": "Copied",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:57Z",
+          "reason": "ResourcesCopied",
+          "message": "Resources copied to production namespace bank-payments"
+        },
+        {
+          "type": "RolledOut",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:57Z",
+          "reason": "Running",
+          "message": "The promoted resources run in production"
+        },
+        {
+          "type": "Completed",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:57Z",
+          "reason": "PromotionComplete",
+          "message": "The promoted resources run in production"
+        }
+      ],
+      "audited": {
+        "revision": 5,
+        "generation": 1,
+        "facts": [
+          "requested",
+          "approval=olga@example.com"
+        ]
+      },
+      "phase": "Completed",
+      "content": {
+        "hash": "e2d96f576641583991a93adc7a0ea93ec1d9a9fdf8cc4fc003994617b45bf767",
+        "readAt": "2026-12-25T14:04:56.533352Z",
+        "resources": [
+          {
+            "kind": "ChoCompute",
+            "name": "api",
+            "image": "registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+            "hash": "7e527d70b31166fb81d387639369a31c163fb19439bc77dd489a57a060c41dec"
+          },
+          {
+            "kind": "ChoDatabase",
+            "name": "ledger",
+            "hash": "ef46d63b4266e980b29c6800423d807e2362026b6ffe1c4f949908b0a9ef1c95"
+          }
+        ],
+        "changes": [
+          {
+            "kind": "ChoCompute",
+            "name": "api",
+            "replaces": "7dfcf3c978e8250b9a8d13461b2466c6e808ae704690877bb23ed31236251fc5",
+            "fields": [
+              {
+                "path": "image",
+                "from": "\"registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111\"",
+                "to": "\"registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333\""
+              },
+              {
+                "path": "replicas",
+                "from": "1",
+                "to": "3"
+              }
+            ]
+          },
+          {
+            "kind": "ChoDatabase",
+            "name": "ledger",
+            "replaces": "1ccae69078e409e6dd459ef65c66a165db0df5f97666349e5b6db011bdc504a1",
+            "fields": [
+              {
+                "path": "size",
+                "from": "\"small\"",
+                "to": "\"medium\""
+              }
+            ]
+          }
+        ],
+        "warnings": [
+          "ChoDatabase ledger gets the size medium instead of small. The database is away for about half a minute while it starts again"
+        ]
+      },
+      "approvals": [
+        {
+          "approver": "olga@example.com",
+          "role": "org-admin",
+          "approvedAt": "2026-12-25T14:04:57Z",
+          "applicationGeneration": 1,
+          "seal": "ebba97ed4c1627e854342719e11c0aa119c4b58351fc612e7099217b6c8179c5"
+        }
+      ]
+    }
+  },
+  {
+    "kind": "ChoPromotionRequest",
+    "apiVersion": "chorister.dev/v1alpha1",
+    "metadata": {
+      "name": "bank-reports-first",
+      "namespace": "cho-system",
+      "uid": "c71a6264-d45c-4b19-9377-92c512b2b2ee",
+      "generation": 1,
+      "creationTimestamp": "2026-12-25T14:04:53Z",
+      "annotations": {
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"erin@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:04:53Z\",\"first\":\"2026-12-25T14:04:53Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+      },
+      "finalizers": [
+        "chorister.dev/promotion-audit"
+      ]
+    },
+    "spec": {
+      "application": "bank",
+      "domain": "reports",
+      "sandbox": "erin",
+      "requestedBy": "erin@example.com"
+    },
+    "status": {
+      "conditions": [
+        {
+          "type": "ImagesResolved",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:53Z",
+          "reason": "DigestsFound",
+          "message": "Images are requested by digest (1), so a tag that moves later changes nothing"
+        },
+        {
+          "type": "Pending",
+          "status": "False",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:54Z",
+          "reason": "NotWaiting",
+          "message": "The promotion request doesn't wait for approvals anymore"
+        },
+        {
+          "type": "SecurityScanReady",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:54Z",
+          "reason": "ScanCompleted",
+          "message": "Scanned 1 images with signature-scanner: nothing critical"
+        },
+        {
+          "type": "Approved",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:54Z",
+          "reason": "ApprovalsComplete",
+          "message": "1 of 1 required approvals received, by the rules in generation 1 of application bank"
+        },
+        {
+          "type": "Executing",
+          "status": "False",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:54Z",
+          "reason": "CopyingManifests",
+          "message": "Started copying sandbox resources to production namespace, by the rules in generation 1 of application bank"
+        },
+        {
+          "type": "Copied",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:54Z",
+          "reason": "ResourcesCopied",
+          "message": "Resources copied to production namespace bank-reports"
+        },
+        {
+          "type": "RolledOut",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:54Z",
+          "reason": "Running",
+          "message": "The promoted resources run in production"
+        },
+        {
+          "type": "Completed",
+          "status": "True",
+          "observedGeneration": 1,
+          "lastTransitionTime": "2026-12-25T14:04:54Z",
+          "reason": "PromotionComplete",
+          "message": "The promoted resources run in production"
+        }
+      ],
+      "audited": {
+        "revision": 5,
+        "generation": 1,
+        "facts": [
+          "requested",
+          "approval=olga@example.com"
+        ]
+      },
+      "phase": "Completed",
+      "content": {
+        "hash": "9ece525f0bd49d76399c3210f20d2e46bb8d37828b62ab9deb538aa98b01a80d",
+        "readAt": "2026-12-25T14:04:53.610946Z",
+        "resources": [
+          {
+            "kind": "ChoCompute",
+            "name": "web",
+            "image": "registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+            "hash": "4050cdbf49d2158b8e594215af95cd47a8eed7a8b761f8d0d22aacbd25f8b096"
+          }
+        ],
+        "changes": [
+          {
+            "kind": "ChoCompute",
+            "name": "web",
+            "fields": [
+              {
+                "path": "image",
+                "to": "\"registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222\""
+              },
+              {
+                "path": "port",
+                "to": "8080"
+              },
+              {
+                "path": "replicas",
+                "to": "1"
+              },
+              {
+                "path": "variant",
+                "to": "\"long-running\""
+              }
+            ]
+          }
+        ]
+      },
+      "approvals": [
+        {
+          "approver": "olga@example.com",
+          "role": "org-admin",
+          "approvedAt": "2026-12-25T14:04:54Z",
+          "applicationGeneration": 1,
+          "seal": "3d64266896f4023416213ac91e8cde8d4b8dc50475a22f394775954f13b1a790"
+        }
+      ]
+    }
+  }
+]

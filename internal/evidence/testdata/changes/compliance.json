@@ -1,0 +1,344 @@
+{
+  "AppName": "bank",
+  "Profile": "standard",
+  "Note": "A check supports the controls named with it; it doesn't satisfy them. It looks at the parts of this cluster that its evidence names, at one moment. Which controls a check supports is chorister's own judgement. Whether a control is met is for an auditor to decide, who also needs evidence about people and processes. Frameworks: SOC 2 (2017 Trust Services Criteria); ISO/IEC 27001:2022, Annex A; CIS Kubernetes Benchmark v2.0.1.",
+  "Checks": [
+    {
+      "Framework": "chorister",
+      "ControlID": "pod-security-restricted",
+      "Controls": [
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC7.1",
+          "Title": "System Operations"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.9",
+          "Title": "Configuration management"
+        },
+        {
+          "Framework": "CIS Kubernetes Benchmark v2.0.1",
+          "ID": "5.2.1",
+          "Title": "Ensure that the cluster has at least one active policy control mechanism in place"
+        },
+        {
+          "Framework": "CIS Kubernetes Benchmark v2.0.1",
+          "ID": "5.2.2",
+          "Title": "Minimize the admission of privileged containers"
+        },
+        {
+          "Framework": "CIS Kubernetes Benchmark v2.0.1",
+          "ID": "5.2.3",
+          "Title": "Minimize the admission of containers wishing to share the host process ID namespace"
+        },
+        {
+          "Framework": "CIS Kubernetes Benchmark v2.0.1",
+          "ID": "5.2.4",
+          "Title": "Minimize the admission of containers wishing to share the host IPC namespace"
+        },
+        {
+          "Framework": "CIS Kubernetes Benchmark v2.0.1",
+          "ID": "5.2.5",
+          "Title": "Minimize the admission of containers wishing to share the host network namespace"
+        },
+        {
+          "Framework": "CIS Kubernetes Benchmark v2.0.1",
+          "ID": "5.2.6",
+          "Title": "Minimize the admission of containers with allowPrivilegeEscalation"
+        },
+        {
+          "Framework": "CIS Kubernetes Benchmark v2.0.1",
+          "ID": "5.2.7",
+          "Title": "Minimize the admission of root containers"
+        },
+        {
+          "Framework": "CIS Kubernetes Benchmark v2.0.1",
+          "ID": "5.2.8",
+          "Title": "Minimize the admission of containers with the NET_RAW capability"
+        },
+        {
+          "Framework": "CIS Kubernetes Benchmark v2.0.1",
+          "ID": "5.2.9",
+          "Title": "Minimize the admission of containers with capabilities assigned"
+        },
+        {
+          "Framework": "CIS Kubernetes Benchmark v2.0.1",
+          "ID": "5.2.10",
+          "Title": "Minimize the admission of Windows HostProcess containers"
+        },
+        {
+          "Framework": "CIS Kubernetes Benchmark v2.0.1",
+          "ID": "5.2.11",
+          "Title": "Minimize the admission of HostPath volumes"
+        },
+        {
+          "Framework": "CIS Kubernetes Benchmark v2.0.1",
+          "ID": "5.2.12",
+          "Title": "Minimize the admission of containers which use HostPorts"
+        },
+        {
+          "Framework": "CIS Kubernetes Benchmark v2.0.1",
+          "ID": "5.6.2",
+          "Title": "Ensure that the seccomp profile is set to docker/default in your Pod definitions"
+        }
+      ],
+      "Description": "Pod Security level \"restricted\" enforced on all domain namespaces",
+      "Status": "Pass",
+      "Evidence": "Read the enforced Pod Security level of each domain namespace and which version of its rules; pods created before it was set, and exemptions in the settings of the API server, were not looked at. ok: bank-payments; bank-reports"
+    },
+    {
+      "Framework": "chorister",
+      "ControlID": "network-default-deny",
+      "Controls": [
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC6.1",
+          "Title": "Logical and Physical Access Controls"
+        },
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC6.6",
+          "Title": "Logical and Physical Access Controls"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.20",
+          "Title": "Networks security"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.22",
+          "Title": "Segregation of networks"
+        },
+        {
+          "Framework": "CIS Kubernetes Benchmark v2.0.1",
+          "ID": "5.3.2",
+          "Title": "Ensure that all Namespaces have NetworkPolicies defined"
+        }
+      ],
+      "Description": "Network of all domain namespaces closed by default, and the policies enforced",
+      "Status": "Unknown",
+      "Evidence": "Read the NetworkPolicies and Cilium policies that apply to each domain namespace in this cluster, and whether the Cilium agents enforce them. No traffic was sent. could not check: whether these nodes enforce the network policies, because no agent of Cilium is ready there: no nodes found; which pods Cilium manages: its list of endpoints can't be read"
+    },
+    {
+      "Framework": "chorister",
+      "ControlID": "admission-rules-installed",
+      "Controls": [
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC6.1",
+          "Title": "Logical and Physical Access Controls"
+        },
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC6.3",
+          "Title": "Logical and Physical Access Controls"
+        },
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC8.1",
+          "Title": "Change Management"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.5.18",
+          "Title": "Access rights"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.9",
+          "Title": "Configuration management"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.32",
+          "Title": "Change management"
+        }
+      ],
+      "Description": "Rules and webhooks installed that let only chorister change network policies, people's access and production components",
+      "Status": "Fail",
+      "Evidence": "Compared the admission policies, their bindings, the webhook configurations and the kinds of chorister in this cluster with those chorister ships. Whether they were missing or others before is in the audit log: AdmissionRulesMissing, WebhooksMissing, SchemasMissing. failed: ValidatingAdmissionPolicy chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicy chorister-rights is missing; ValidatingAdmissionPolicyBinding chorister-rights is missing; ValidatingAdmissionPolicy chorister-namespaces is missing; ValidatingAdmissionPolicyBinding chorister-namespaces is missing; ValidatingAdmissionPolicy chorister-promotions is missing; ValidatingAdmissionPolicyBinding chorister-promotions is missing; ValidatingAdmissionPolicy chorister-components is missing; ValidatingAdmissionPolicyBinding chorister-components is missing; ValidatingAdmissionPolicy chorister-volumes is missing; ValidatingAdmissionPolicyBinding chorister-volumes is missing; ValidatingAdmissionPolicy chorister-parts is missing; ValidatingAdmissionPolicyBinding chorister-parts is missing; ValidatingAdmissionPolicy chorister-services is missing; ValidatingAdmissionPolicyBinding chorister-services is missing; ValidatingAdmissionPolicy chorister-connections is missing; ValidatingAdmissionPolicyBinding chorister-connections is missing; ValidatingAdmissionPolicy chorister-own-namespace is missing; ValidatingAdmissionPolicyBinding chorister-own-namespace is missing; ValidatingAdmissionPolicy chorister-schemas is missing; ValidatingAdmissionPolicyBinding chorister-schemas is missing; ValidatingAdmissionPolicy chorister-monitoring is missing; ValidatingAdmissionPolicyBinding chorister-monitoring is missing; MutatingWebhookConfiguration chorister-mutating-webhook-configuration is missing; ValidatingWebhookConfiguration chorister-validating-webhook-configuration is missing"
+    },
+    {
+      "Framework": "chorister",
+      "ControlID": "only-admins-bypass-rules",
+      "Controls": [
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC6.1",
+          "Title": "Logical and Physical Access Controls"
+        },
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC6.3",
+          "Title": "Logical and Physical Access Controls"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.5.18",
+          "Title": "Access rights"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.3",
+          "Title": "Information access restriction"
+        }
+      ],
+      "Description": "Only cluster administrators have rights that lead past the admission rules, no other people",
+      "Status": "Pass",
+      "Evidence": "Read all cluster roles and who has them, and the roles in the namespaces of accounts that the rules let through. Not seen here: who is in a group, who has a certificate of an administrator or of a part of Kubernetes, who has access to a node, and rights that don't come from RBAC. Administrators, who can switch the rules off: group system:masters through ClusterRoleBinding cluster-admin (cluster-admin). ok: nobody else"
+    },
+    {
+      "Framework": "chorister",
+      "ControlID": "volumes-encrypted",
+      "Controls": [
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC6.1",
+          "Title": "Logical and Physical Access Controls"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.24",
+          "Title": "Use of cryptography"
+        }
+      ],
+      "Description": "Encryption at rest for persistent storage",
+      "Status": "Unknown",
+      "Evidence": "Read the volume claims in each domain namespace, the volume bound to each and the StorageClass it was made from, and whether every database, queue, cache and storage that keeps data has a volume. If an administrator declared with the annotation storageclass.kubernetes.io/is-encrypted that a class encrypts, that was believed. Backups, buckets and the disks themselves were not looked at. could not check: database bank-payments/ledger (no volume found)"
+    },
+    {
+      "Framework": "chorister",
+      "ControlID": "databases-backed-up",
+      "Controls": [
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "A1.2",
+          "Title": "Additional Criteria for Availability"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.13",
+          "Title": "Information backup"
+        }
+      ],
+      "Description": "Backups of each database in production work, with a complete one of the last two days",
+      "Status": "Unknown",
+      "Evidence": "Read what chorister noted in the status of each database in the domain namespaces when StackGres reported a backup as complete. The bucket wasn't looked at, and no backup was restored for this. could not check: bank-payments/ledger (It has no backup yet)"
+    },
+    {
+      "Framework": "chorister",
+      "ControlID": "kube-bench-result",
+      "Controls": [
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC7.1",
+          "Title": "System Operations"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.9",
+          "Title": "Configuration management"
+        }
+      ],
+      "Description": "CIS Kubernetes Benchmark (kube-bench)",
+      "Status": "Unknown",
+      "Evidence": "No benchmark result was collected: chorister starts this check of the cluster's own settings, but doesn't read the result yet. Read ChoCluster status.cisBenchmark: \"\""
+    },
+    {
+      "Framework": "chorister",
+      "ControlID": "traffic-encrypted",
+      "Controls": [
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC6.7",
+          "Title": "Logical and Physical Access Controls"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.20",
+          "Title": "Networks security"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.24",
+          "Title": "Use of cryptography"
+        }
+      ],
+      "Description": "Encryption between nodes for confidential and restricted domains",
+      "Status": "NotApplicable",
+      "Evidence": "Read the sensitivity of each domain: none is confidential or restricted"
+    },
+    {
+      "Framework": "chorister",
+      "ControlID": "spec-enforced",
+      "Controls": [],
+      "Description": "No setting in use that chorister doesn't act on",
+      "Status": "NotApplicable",
+      "Evidence": "Compared what the application, its memberships and the resources in its domain namespaces set with the list of settings that chorister knows it doesn't act on; whether the others have an effect was not looked at here"
+    },
+    {
+      "Framework": "chorister",
+      "ControlID": "images-scanned",
+      "Controls": [
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC7.1",
+          "Title": "System Operations"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.8",
+          "Title": "Management of technical vulnerabilities"
+        }
+      ],
+      "Description": "Images in production scanned every day, without critical vulnerabilities",
+      "Status": "Unknown",
+      "Evidence": "Read the conditions VulnerabilityScanningReady and NoCriticalVulnerabilities, the report of the last scan of each domain, and the images of the pods and ChoComputes in its namespace in this cluster. Images are compared by address: where the node doesn't say which digest it runs behind a tag, that tag can have changed since the scan. Compliance standard also asks for a scan before every promotion. could not check: the controller hasn't said whether it scans images (no condition VulnerabilityScanningReady); domain payments: runs images that no report is about: registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333; domain reports: runs images that no report is about: registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "Framework": "chorister",
+      "ControlID": "audit-log-stored",
+      "Controls": [
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC7.2",
+          "Title": "System Operations"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.15",
+          "Title": "Logging"
+        }
+      ],
+      "Description": "Audit events stored in Loki, with a retention set",
+      "Status": "Fail",
+      "Evidence": "Read the application's condition AuditReady, the time of the controller's last check and the application's policy; how long the log store really keeps events was not checked. failed: auditRetention is not set in the application policy. ok: Loki took a line at 2026-12-25T14:04:59Z"
+    },
+    {
+      "Framework": "chorister",
+      "ControlID": "audit-log-access",
+      "Controls": [
+        {
+          "Framework": "SOC 2 (2017 Trust Services Criteria)",
+          "ID": "CC6.1",
+          "Title": "Logical and Physical Access Controls"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.3",
+          "Title": "Information access restriction"
+        },
+        {
+          "Framework": "ISO/IEC 27001:2022, Annex A",
+          "ID": "A.8.15",
+          "Title": "Logging"
+        }
+      ],
+      "Description": "Only the controller reaches the audit log",
+      "Status": "Unknown",
+      "Evidence": "Read the network policies of the Loki that the ChoCluster runs, and whether the Cilium agents enforce them. No traffic was sent. Whoever may create pods or policies in its namespace, or pods on the network of its node, can still write to it: \"chorister admin audit verify\" finds events added that way, and wasn't run here. could not check: cho-monitoring (namespaces \"cho-monitoring\" not found)"
+    }
+  ]
+}

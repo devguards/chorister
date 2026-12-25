@@ -55,8 +55,18 @@ const (
 // approved, a policy added by hand while the admission rules were off, an isolated domain.
 func sample(t *testing.T) *Bundle {
 	t.Helper()
+	return bundleIn(t, "sample")
+}
+
+// samples are that one, and one that has what the first lacks: production that begins with an old backup,
+// a change of what runs, a warning, and a database that another domain has a login to. It has no real
+// cluster behind it: internal/webhook/v1alpha1/evidence_sample_test.go makes it.
+var samples = []string{"sample", "changes"}
+
+func bundleIn(t *testing.T, folder string) *Bundle {
+	t.Helper()
 	b := &Bundle{Manifest: &Manifest{}, Files: map[string][]byte{}}
-	paths, err := filepath.Glob("testdata/sample/*")
+	paths, err := filepath.Glob(filepath.Join("testdata", folder, "*"))
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("no sample: %v", err)
 	}
@@ -73,14 +83,16 @@ func sample(t *testing.T) *Bundle {
 
 // Whoever checks an old bundle makes the summary again, and it has to come out the same.
 func TestSummaryStaysTheSame(t *testing.T) {
-	b := sample(t)
-	got, err := render(b.Manifest, b.Files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != string(b.Files[SummaryFile]) {
-		t.Errorf("the same files give another summary now. If that is meant to be, raise format, "+
-			"and collect testdata/sample again. The summary is now:\n%s", got)
+	for _, name := range samples {
+		b := bundleIn(t, name)
+		got, err := render(b.Manifest, b.Files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(b.Files[SummaryFile]) {
+			t.Errorf("the same files give another summary now. If that is meant to be, raise format, "+
+				"and collect testdata/%s again. The summary is now:\n%s", name, got)
+		}
 	}
 }
 

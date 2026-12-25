@@ -1,0 +1,69 @@
+{
+  "format": 11,
+  "application": "bank",
+  "collectedAt": "2026-12-25T14:04:59.842261316Z",
+  "collectedBy": "ada@example.com",
+  "cluster": "e9217111-1d6e-4d8d-89fd-da08c54b35a4",
+  "tool": "dev",
+  "period": {
+    "from": "2026-09-26T14:05:00.146991581Z",
+    "to": "2026-12-25T14:05:00.146991581Z"
+  },
+  "missing": [],
+  "files": [
+    {
+      "name": "SUMMARY.md",
+      "sha256": "93ac6c652b4733a07dd66a345cf7654b6b81d2fd5c96242b2de5407015762c84",
+      "size": 34591,
+      "about": "What the other files say, in words. Start here"
+    },
+    {
+      "name": "application.json",
+      "sha256": "d4b65f7e9b635fbbacf5fe33484648cb1835ff1fd2541ea893ccc3c1e140ed52",
+      "size": 14551,
+      "about": "What the application declares, with its sandboxes and its openings to the internet"
+    },
+    {
+      "name": "access.json",
+      "sha256": "abd1543b26639b0592b58952386291ac75f164c9456d5a9f114652bc89d591cb",
+      "size": 11865,
+      "about": "Who can reach what, compared with what is declared"
+    },
+    {
+      "name": "policies.json",
+      "sha256": "31f36974925ef222cc0f1164a16a9c622886ae2ab0fe08d9781f4b9ef6131556",
+      "size": 21887,
+      "about": "The network policies behind that: those of the application and for the whole cluster, and those of others that open a path to it"
+    },
+    {
+      "name": "promotions.json",
+      "sha256": "5d9026f68ac9556efff434561feca3ae5b0f8ece704f379a42c96769c6845784",
+      "size": 15995,
+      "about": "All requests to change production that still exist, with who asked and who approved"
+    },
+    {
+      "name": "memberships.json",
+      "sha256": "0424b415841dbee0db26098e9293990670784080f755903c6a2b438d1a7575d8",
+      "size": 8973,
+      "about": "Who was given access to the application, with which role and until when"
+    },
+    {
+      "name": "scans.json",
+      "sha256": "d51ed3b07ee68b877ed2d4d77d7611179dc8206610a54f231dca4a51735801d3",
+      "size": 2999,
+      "about": "Results of the scans of container images for known vulnerabilities"
+    },
+    {
+      "name": "compliance.json",
+      "sha256": "66f68007edd8ee1a31ee5f7f309c1f5cec6750994294900788ee03b33b41327d",
+      "size": 16615,
+      "about": "The checks of the application and the cluster, each with what was looked at"
+    },
+    {
+      "name": "audit-log.json",
+      "sha256": "71416417ae215aa2c77e6ff7c01af2ac56b2d1bc28e8afc01e3921b285750249",
+      "size": 37504,
+      "about": "The audit log of the period as it is stored, with the numbers and hashes that show gaps and changes. It covers every application in the cluster"
+    }
+  ]
+}

@@ -1,0 +1,199 @@
+{
+  "from": "2026-09-26T14:05:00.146991581Z",
+  "whole": false,
+  "read": "2026-12-25T14:05:00.146991581Z",
+  "head": {
+    "chain": "e9217111-1d6e-4d8d-89fd-da08c54b35a4",
+    "seq": 28,
+    "hash": "2bbf24c3a9047980252f96d1a1f4b3fcc5908014d8ed428f23a04590964b1272",
+    "time": "2026-12-25T14:04:59.190977756Z",
+    "checked": "2026-12-25T14:04:59.193460255Z",
+    "began": "2026-12-25T14:04:41.044785656Z",
+    "recentIDs": [
+      "SUXLH5DNP7PPJPQSAIOPWOVSNI",
+      "JPMLOF3NYHHWOB5BH5O66PCUX2",
+      "KAL4K7KEVSQNHCVUIAD4DSRYXI",
+      "LXGXZR4WZEBKCJG73W5MUYYDDO",
+      "UTY5GLAVY4KWMBNIQFLWDKYWDM",
+      "4DAYBJ3XJBDDFOGZXUPKRI7KWQ",
+      "GKOI66QN3R4TYJTSUKJOKJ6M3L",
+      "VDYVJ7OPYBOJEFGELZSS6NA5KK",
+      "H2UJJBICFWSAG57SKO5C6RAV3N",
+      "EGLXINJVFMAPQFU33N3ALH7OE4",
+      "XT64KKXR3B6AI77R7FHRARTB4Q",
+      "GHVSQ4LGVAJV5FJDDN5QVXVEF6",
+      "YPPKAUIVQ5Q2574JCSDP7ELWUQ",
+      "RJ6M3ZCTFCSPGITY2LJNTLM4WJ",
+      "4BIHEIOHPH5UIW74SR46FBFEQ7",
+      "KM24V6LZT5IPXLWWXK275HNIO7",
+      "Z2S5LUWDX4NC2KJTQGC7XW4VBI",
+      "JHUO6L43FULCM7OVKKJC7HA47Q",
+      "DM24MGTC5HSEQ2H2HO6RQYPGCK",
+      "OPGO5VXIYJVMG4XOIM3W5PCAFG",
+      "65KFQGQHZVSVQNSJPD7CNKVGMD",
+      "FDGULAUCJAPNI7624BXM4JVIEH",
+      "BWVPAQX7YPMUTX272CQ6JRR725",
+      "AARE3ODD5P6KV5UUN6SIZGSWHB",
+      "SPUW6F6H6H4SP4JSSMWXRWHPPH",
+      "VD76PW6R7I76VM2VTN7ZXPPIWH",
+      "HCRKHHPXFYUKVQHTH5EX5TJYWD",
+      "57c07e6e82eeb5d234cfeae455b552a5ba1e0f5427dc1feaa11b4535da093f0e"
+    ],
+    "delivered": true,
+    "loki": "http://127.0.0.1:38119"
+  },
+  "after": {
+    "chain": "e9217111-1d6e-4d8d-89fd-da08c54b35a4",
+    "seq": 28,
+    "hash": "2bbf24c3a9047980252f96d1a1f4b3fcc5908014d8ed428f23a04590964b1272",
+    "time": "2026-12-25T14:04:59.190977756Z",
+    "checked": "2026-12-25T14:04:59.193460255Z",
+    "began": "2026-12-25T14:04:41.044785656Z",
+    "recentIDs": [
+      "SUXLH5DNP7PPJPQSAIOPWOVSNI",
+      "JPMLOF3NYHHWOB5BH5O66PCUX2",
+      "KAL4K7KEVSQNHCVUIAD4DSRYXI",
+      "LXGXZR4WZEBKCJG73W5MUYYDDO",
+      "UTY5GLAVY4KWMBNIQFLWDKYWDM",
+      "4DAYBJ3XJBDDFOGZXUPKRI7KWQ",
+      "GKOI66QN3R4TYJTSUKJOKJ6M3L",
+      "VDYVJ7OPYBOJEFGELZSS6NA5KK",
+      "H2UJJBICFWSAG57SKO5C6RAV3N",
+      "EGLXINJVFMAPQFU33N3ALH7OE4",
+      "XT64KKXR3B6AI77R7FHRARTB4Q",
+      "GHVSQ4LGVAJV5FJDDN5QVXVEF6",
+      "YPPKAUIVQ5Q2574JCSDP7ELWUQ",
+      "RJ6M3ZCTFCSPGITY2LJNTLM4WJ",
+      "4BIHEIOHPH5UIW74SR46FBFEQ7",
+      "KM24V6LZT5IPXLWWXK275HNIO7",
+      "Z2S5LUWDX4NC2KJTQGC7XW4VBI",
+      "JHUO6L43FULCM7OVKKJC7HA47Q",
+      "DM24MGTC5HSEQ2H2HO6RQYPGCK",
+      "OPGO5VXIYJVMG4XOIM3W5PCAFG",
+      "65KFQGQHZVSVQNSJPD7CNKVGMD",
+      "FDGULAUCJAPNI7624BXM4JVIEH",
+      "BWVPAQX7YPMUTX272CQ6JRR725",
+      "AARE3ODD5P6KV5UUN6SIZGSWHB",
+      "SPUW6F6H6H4SP4JSSMWXRWHPPH",
+      "VD76PW6R7I76VM2VTN7ZXPPIWH",
+      "HCRKHHPXFYUKVQHTH5EX5TJYWD",
+      "57c07e6e82eeb5d234cfeae455b552a5ba1e0f5427dc1feaa11b4535da093f0e"
+    ],
+    "delivered": true,
+    "loki": "http://127.0.0.1:38119"
+  },
+  "lines": [
+    {
+      "time": "2026-12-25T14:04:59.193282728Z",
+      "text": "{\"id\":\"57c07e6e82eeb5d234cfeae455b552a5ba1e0f5427dc1feaa11b4535da093f0e\",\"timestamp\":\"2026-12-25T14:04:59.189619118Z\",\"actor\":\"system:chorister-controller\",\"action\":\"DatabaseLoginMade\",\"resource\":\"ChoApplication/bank\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"access\":\"read\",\"consumer\":\"bank/reports\",\"database\":\"payments/ledger\",\"generation\":\"1\",\"promotedBy\":\"dana@example.com\",\"promotion\":\"bank-payments-second\",\"since\":\"2026-12-25T14:04:59Z\",\"user\":\"bank.reports\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":28,\"prev\":\"6d9339dd420205ae68b6cabb56eddd2f56afba951d3fea0e29a5b36ba268ccf0\",\"hash\":\"2bbf24c3a9047980252f96d1a1f4b3fcc5908014d8ed428f23a04590964b1272\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:57.576046886Z",
+      "text": "{\"id\":\"HCRKHHPXFYUKVQHTH5EX5TJYWD\",\"timestamp\":\"2026-12-25T14:04:57.557367659Z\",\"actor\":\"system:chorister-controller\",\"action\":\"PromotionCompleted\",\"resource\":\"ChoPromotionRequest/bank-payments-second\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"changes\":\"changes ChoCompute/api: image: \\\"registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111\\\" -\\u003e \\\"registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333\\\", replicas: 1 -\\u003e 3; changes ChoDatabase/ledger: size: \\\"small\\\" -\\u003e \\\"medium\\\"\",\"contentHash\":\"e2d96f576641583991a93adc7a0ea93ec1d9a9fdf8cc4fc003994617b45bf767\",\"message\":\"The promoted resources run in production\",\"readAt\":\"2026-12-25T14:04:56.533352Z\",\"reason\":\"PromotionComplete\",\"resources\":\"ChoCompute/api registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333, ChoDatabase/ledger\",\"sandbox\":\"dana\",\"warnings\":\"ChoDatabase ledger gets the size medium instead of small. The database is away for about half a minute while it starts again\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":27,\"prev\":\"f35f6e4ef362f9eb3a755eb13ae036a3c2fb5fc6604bef191673db032f04d83a\",\"hash\":\"6d9339dd420205ae68b6cabb56eddd2f56afba951d3fea0e29a5b36ba268ccf0\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:57.317003952Z",
+      "text": "{\"id\":\"VD76PW6R7I76VM2VTN7ZXPPIWH\",\"timestamp\":\"2026-12-25T14:04:57.282512129Z\",\"actor\":\"system:chorister-controller\",\"action\":\"PromotionExecuting\",\"resource\":\"ChoPromotionRequest/bank-payments-second\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"started\",\"details\":{\"changes\":\"changes ChoCompute/api: image: \\\"registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111\\\" -\\u003e \\\"registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333\\\", replicas: 1 -\\u003e 3; changes ChoDatabase/ledger: size: \\\"small\\\" -\\u003e \\\"medium\\\"\",\"contentHash\":\"e2d96f576641583991a93adc7a0ea93ec1d9a9fdf8cc4fc003994617b45bf767\",\"message\":\"Started copying sandbox resources to production namespace, by the rules in generation 1 of application bank\",\"readAt\":\"2026-12-25T14:04:56.533352Z\",\"reason\":\"CopyingManifests\",\"resources\":\"ChoCompute/api registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333, ChoDatabase/ledger\",\"sandbox\":\"dana\",\"warnings\":\"ChoDatabase ledger gets the size medium instead of small. The database is away for about half a minute while it starts again\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":26,\"prev\":\"0ca5d7c51ba7c5a466ecb5d753e9e4ce9f509bbbe8f6c7721b724c5fdc7b9fcb\",\"hash\":\"f35f6e4ef362f9eb3a755eb13ae036a3c2fb5fc6604bef191673db032f04d83a\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:57.21380826Z",
+      "text": "{\"id\":\"SPUW6F6H6H4SP4JSSMWXRWHPPH\",\"timestamp\":\"2026-12-25T14:04:57.19573497Z\",\"actor\":\"system:chorister-controller\",\"action\":\"PromotionApproved\",\"resource\":\"ChoPromotionRequest/bank-payments-second\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"changes\":\"changes ChoCompute/api: image: \\\"registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111\\\" -\\u003e \\\"registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333\\\", replicas: 1 -\\u003e 3; changes ChoDatabase/ledger: size: \\\"small\\\" -\\u003e \\\"medium\\\"\",\"contentHash\":\"e2d96f576641583991a93adc7a0ea93ec1d9a9fdf8cc4fc003994617b45bf767\",\"message\":\"1 of 1 required approvals received, by the rules in generation 1 of application bank\",\"readAt\":\"2026-12-25T14:04:56.533352Z\",\"reason\":\"ApprovalsComplete\",\"resources\":\"ChoCompute/api registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333, ChoDatabase/ledger\",\"sandbox\":\"dana\",\"warnings\":\"ChoDatabase ledger gets the size medium instead of small. The database is away for about half a minute while it starts again\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":25,\"prev\":\"7fd06b7fc2040ce733031e973ef3c1d2a452d5be49655eb2f4c5f0fd14d3a21c\",\"hash\":\"0ca5d7c51ba7c5a466ecb5d753e9e4ce9f509bbbe8f6c7721b724c5fdc7b9fcb\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:57.056503413Z",
+      "text": "{\"id\":\"AARE3ODD5P6KV5UUN6SIZGSWHB\",\"timestamp\":\"2026-12-25T14:04:57.040835403Z\",\"actor\":\"olga@example.com\",\"action\":\"PromotionApprovalGiven\",\"resource\":\"ChoPromotionRequest/bank-payments-second\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"approvedAt\":\"2026-12-25T14:04:57Z\",\"changes\":\"changes ChoCompute/api: image: \\\"registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111\\\" -\\u003e \\\"registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333\\\", replicas: 1 -\\u003e 3; changes ChoDatabase/ledger: size: \\\"small\\\" -\\u003e \\\"medium\\\"\",\"contentHash\":\"e2d96f576641583991a93adc7a0ea93ec1d9a9fdf8cc4fc003994617b45bf767\",\"readAt\":\"2026-12-25T14:04:56.533352Z\",\"resources\":\"ChoCompute/api registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333, ChoDatabase/ledger\",\"role\":\"org-admin\",\"rules\":\"rules in generation 1 of application bank\",\"warnings\":\"ChoDatabase ledger gets the size medium instead of small. The database is away for about half a minute while it starts again\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":24,\"prev\":\"c69dec611fe2c73df0d890835de6103f32930832536706448fb9d7ffd67c0d23\",\"hash\":\"7fd06b7fc2040ce733031e973ef3c1d2a452d5be49655eb2f4c5f0fd14d3a21c\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:56.593304994Z",
+      "text": "{\"id\":\"BWVPAQX7YPMUTX272CQ6JRR725\",\"timestamp\":\"2026-12-25T14:04:56.574755579Z\",\"actor\":\"dana@example.com\",\"action\":\"PromotionRequested\",\"resource\":\"ChoPromotionRequest/bank-payments-second\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"changes\":\"changes ChoCompute/api: image: \\\"registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111\\\" -\\u003e \\\"registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333\\\", replicas: 1 -\\u003e 3; changes ChoDatabase/ledger: size: \\\"small\\\" -\\u003e \\\"medium\\\"\",\"contentHash\":\"e2d96f576641583991a93adc7a0ea93ec1d9a9fdf8cc4fc003994617b45bf767\",\"readAt\":\"2026-12-25T14:04:56.533352Z\",\"requestedAt\":\"2026-12-25T14:04:56Z\",\"requestedBy\":\"dana@example.com\",\"resources\":\"ChoCompute/api registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333, ChoDatabase/ledger\",\"sandbox\":\"dana\",\"warnings\":\"ChoDatabase ledger gets the size medium instead of small. The database is away for about half a minute while it starts again\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":23,\"prev\":\"0220597fe1fb644505f7baa641518dfe66eb6d6873a8791088f8830ad6ddf378\",\"hash\":\"c69dec611fe2c73df0d890835de6103f32930832536706448fb9d7ffd67c0d23\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:56.465731082Z",
+      "text": "{\"id\":\"FDGULAUCJAPNI7624BXM4JVIEH\",\"timestamp\":\"2026-12-25T14:04:56.434033386Z\",\"actor\":\"dana@example.com\",\"action\":\"SandboxComponentChanged\",\"resource\":\"ChoDatabase/ledger\",\"namespace\":\"bank-payments-sandbox-dana\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"changedFields\":\"size\",\"editedAt\":\"2026-12-25T14:04:56Z\",\"generation\":\"2\",\"mutatingWebhooks\":\"mutating-webhook-configuration\",\"previous.generation\":\"1\",\"sandbox\":\"dana\",\"spec\":\"{\\\"application\\\":\\\"bank\\\",\\\"domain\\\":\\\"payments\\\",\\\"engine\\\":\\\"postgres\\\",\\\"restoreFrom\\\":\\\"s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16\\\",\\\"size\\\":\\\"medium\\\"}\",\"specHash\":\"de5045430ee092af5b0cb0964965e35c2b2625a7e77459992ce1013447edc22a\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":22,\"prev\":\"8304e996f44ac15380676c4d977b5fb94dc83d408466fc6960a4fffb5261c009\",\"hash\":\"0220597fe1fb644505f7baa641518dfe66eb6d6873a8791088f8830ad6ddf378\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:56.4567283Z",
+      "text": "{\"id\":\"65KFQGQHZVSVQNSJPD7CNKVGMD\",\"timestamp\":\"2026-12-25T14:04:56.433877237Z\",\"actor\":\"dana@example.com\",\"action\":\"SandboxComponentChanged\",\"resource\":\"ChoCompute/api\",\"namespace\":\"bank-payments-sandbox-dana\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"changedFields\":\"image, replicas\",\"editedAt\":\"2026-12-25T14:04:56Z\",\"generation\":\"2\",\"mutatingWebhooks\":\"mutating-webhook-configuration\",\"previous.generation\":\"1\",\"sandbox\":\"dana\",\"spec\":\"{\\\"application\\\":\\\"bank\\\",\\\"domain\\\":\\\"payments\\\",\\\"image\\\":\\\"registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333\\\",\\\"port\\\":8080,\\\"replicas\\\":3,\\\"variant\\\":\\\"long-running\\\"}\",\"specHash\":\"6a5f31f8992e99ec34c8deed8e979b475c2b87331904413afdadd45f1f6d0064\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":21,\"prev\":\"4f064dc53987d4b6e6d09d6a3aa4c8ed208de282ba096aab8c6135cab43ef3f4\",\"hash\":\"8304e996f44ac15380676c4d977b5fb94dc83d408466fc6960a4fffb5261c009\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:54.709597733Z",
+      "text": "{\"id\":\"OPGO5VXIYJVMG4XOIM3W5PCAFG\",\"timestamp\":\"2026-12-25T14:04:54.681468336Z\",\"actor\":\"system:chorister-controller\",\"action\":\"PromotionCompleted\",\"resource\":\"ChoPromotionRequest/bank-reports-first\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"reports\",\"result\":\"success\",\"details\":{\"changes\":\"adds ChoCompute/web: image: \\\"registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222\\\", port: 8080, replicas: 1, variant: \\\"long-running\\\"\",\"contentHash\":\"9ece525f0bd49d76399c3210f20d2e46bb8d37828b62ab9deb538aa98b01a80d\",\"message\":\"The promoted resources run in production\",\"readAt\":\"2026-12-25T14:04:53.610946Z\",\"reason\":\"PromotionComplete\",\"resources\":\"ChoCompute/web registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"sandbox\":\"erin\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":20,\"prev\":\"fefb042fa0b3e152b55f6f0427548366088ba3cc7c69f10cac129fe7d752721a\",\"hash\":\"4f064dc53987d4b6e6d09d6a3aa4c8ed208de282ba096aab8c6135cab43ef3f4\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:54.466029737Z",
+      "text": "{\"id\":\"DM24MGTC5HSEQ2H2HO6RQYPGCK\",\"timestamp\":\"2026-12-25T14:04:54.424147376Z\",\"actor\":\"system:chorister-controller\",\"action\":\"PromotionExecuting\",\"resource\":\"ChoPromotionRequest/bank-reports-first\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"reports\",\"result\":\"started\",\"details\":{\"changes\":\"adds ChoCompute/web: image: \\\"registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222\\\", port: 8080, replicas: 1, variant: \\\"long-running\\\"\",\"contentHash\":\"9ece525f0bd49d76399c3210f20d2e46bb8d37828b62ab9deb538aa98b01a80d\",\"message\":\"Started copying sandbox resources to production namespace, by the rules in generation 1 of application bank\",\"readAt\":\"2026-12-25T14:04:53.610946Z\",\"reason\":\"CopyingManifests\",\"resources\":\"ChoCompute/web registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"sandbox\":\"erin\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":19,\"prev\":\"3c72439f14e73ef7e83cd0d1cf927bfceb6e740b963127dbf7d1d138ea277290\",\"hash\":\"fefb042fa0b3e152b55f6f0427548366088ba3cc7c69f10cac129fe7d752721a\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:54.364614297Z",
+      "text": "{\"id\":\"JHUO6L43FULCM7OVKKJC7HA47Q\",\"timestamp\":\"2026-12-25T14:04:54.323167299Z\",\"actor\":\"system:chorister-controller\",\"action\":\"PromotionApproved\",\"resource\":\"ChoPromotionRequest/bank-reports-first\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"reports\",\"result\":\"success\",\"details\":{\"changes\":\"adds ChoCompute/web: image: \\\"registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222\\\", port: 8080, replicas: 1, variant: \\\"long-running\\\"\",\"contentHash\":\"9ece525f0bd49d76399c3210f20d2e46bb8d37828b62ab9deb538aa98b01a80d\",\"message\":\"1 of 1 required approvals received, by the rules in generation 1 of application bank\",\"readAt\":\"2026-12-25T14:04:53.610946Z\",\"reason\":\"ApprovalsComplete\",\"resources\":\"ChoCompute/web registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"sandbox\":\"erin\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":18,\"prev\":\"c160e931b170410a827fa28b5a489a91992c40895c8ba8f6e12b78a32d8a4ca9\",\"hash\":\"3c72439f14e73ef7e83cd0d1cf927bfceb6e740b963127dbf7d1d138ea277290\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:54.159184312Z",
+      "text": "{\"id\":\"Z2S5LUWDX4NC2KJTQGC7XW4VBI\",\"timestamp\":\"2026-12-25T14:04:54.140496802Z\",\"actor\":\"olga@example.com\",\"action\":\"PromotionApprovalGiven\",\"resource\":\"ChoPromotionRequest/bank-reports-first\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"reports\",\"result\":\"success\",\"details\":{\"approvedAt\":\"2026-12-25T14:04:54Z\",\"changes\":\"adds ChoCompute/web: image: \\\"registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222\\\", port: 8080, replicas: 1, variant: \\\"long-running\\\"\",\"contentHash\":\"9ece525f0bd49d76399c3210f20d2e46bb8d37828b62ab9deb538aa98b01a80d\",\"readAt\":\"2026-12-25T14:04:53.610946Z\",\"resources\":\"ChoCompute/web registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"role\":\"org-admin\",\"rules\":\"rules in generation 1 of application bank\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":17,\"prev\":\"a6db6ea140c1a8890f270d45736b2ffea353a3d5be149c4fe58d454ba0bfa3f9\",\"hash\":\"c160e931b170410a827fa28b5a489a91992c40895c8ba8f6e12b78a32d8a4ca9\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:53.675312251Z",
+      "text": "{\"id\":\"KM24V6LZT5IPXLWWXK275HNIO7\",\"timestamp\":\"2026-12-25T14:04:53.651190501Z\",\"actor\":\"erin@example.com\",\"action\":\"PromotionRequested\",\"resource\":\"ChoPromotionRequest/bank-reports-first\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"reports\",\"result\":\"success\",\"details\":{\"changes\":\"adds ChoCompute/web: image: \\\"registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222\\\", port: 8080, replicas: 1, variant: \\\"long-running\\\"\",\"contentHash\":\"9ece525f0bd49d76399c3210f20d2e46bb8d37828b62ab9deb538aa98b01a80d\",\"readAt\":\"2026-12-25T14:04:53.610946Z\",\"requestedAt\":\"2026-12-25T14:04:53Z\",\"requestedBy\":\"erin@example.com\",\"resources\":\"ChoCompute/web registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"sandbox\":\"erin\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":16,\"prev\":\"54acb34f26441392d97b60d261be07d405cf6c608a563f212369d07088cb14c0\",\"hash\":\"a6db6ea140c1a8890f270d45736b2ffea353a3d5be149c4fe58d454ba0bfa3f9\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:53.522124616Z",
+      "text": "{\"id\":\"4BIHEIOHPH5UIW74SR46FBFEQ7\",\"timestamp\":\"2026-12-25T14:04:53.50453663Z\",\"actor\":\"erin@example.com\",\"action\":\"SandboxComponentCreated\",\"resource\":\"ChoCompute/web\",\"namespace\":\"bank-reports-sandbox-erin\",\"application\":\"bank\",\"domain\":\"reports\",\"result\":\"success\",\"details\":{\"editedAt\":\"2026-12-25T14:04:53Z\",\"generation\":\"1\",\"mutatingWebhooks\":\"mutating-webhook-configuration\",\"sandbox\":\"erin\",\"spec\":\"{\\\"application\\\":\\\"bank\\\",\\\"domain\\\":\\\"reports\\\",\\\"image\\\":\\\"registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222\\\",\\\"port\\\":8080,\\\"replicas\\\":1,\\\"variant\\\":\\\"long-running\\\"}\",\"specHash\":\"392e42ff7fbb3821820c89df8ebba699750e846320e8f16a18a708a11797b692\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":15,\"prev\":\"c3d25f49c044cd25c4a7dcc7ff9e0296ee93969a757c2286df5a1232279fa8f4\",\"hash\":\"54acb34f26441392d97b60d261be07d405cf6c608a563f212369d07088cb14c0\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:51.591640517Z",
+      "text": "{\"id\":\"RJ6M3ZCTFCSPGITY2LJNTLM4WJ\",\"timestamp\":\"2026-12-25T14:04:51.549978517Z\",\"actor\":\"system:chorister-controller\",\"action\":\"PromotionCompleted\",\"resource\":\"ChoPromotionRequest/bank-payments-first\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"changes\":\"adds ChoCompute/api: image: \\\"registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111\\\", port: 8080, replicas: 1, variant: \\\"long-running\\\"; adds ChoDatabase/ledger: restoreFrom: \\\"s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16\\\", engine: \\\"postgres\\\", size: \\\"small\\\"\",\"contentHash\":\"4d7d39e665d3d1119ca6d3e1393ec7c44dfc4a486f684244d19a8bccb5ce8d70\",\"message\":\"The promoted resources run in production\",\"readAt\":\"2026-12-25T14:04:50.348523Z\",\"reason\":\"PromotionComplete\",\"resources\":\"ChoCompute/api registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111, ChoDatabase/ledger\",\"restores\":\"ChoDatabase/ledger begins with the backup s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16\",\"sandbox\":\"dana\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":14,\"prev\":\"68f07bf176ef3fdb2b6e2584d91f7835892c01663e488ef9204a787fdccf5349\",\"hash\":\"c3d25f49c044cd25c4a7dcc7ff9e0296ee93969a757c2286df5a1232279fa8f4\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:51.283683765Z",
+      "text": "{\"id\":\"YPPKAUIVQ5Q2574JCSDP7ELWUQ\",\"timestamp\":\"2026-12-25T14:04:51.257485719Z\",\"actor\":\"system:chorister-controller\",\"action\":\"PromotionExecuting\",\"resource\":\"ChoPromotionRequest/bank-payments-first\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"started\",\"details\":{\"changes\":\"adds ChoCompute/api: image: \\\"registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111\\\", port: 8080, replicas: 1, variant: \\\"long-running\\\"; adds ChoDatabase/ledger: restoreFrom: \\\"s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16\\\", engine: \\\"postgres\\\", size: \\\"small\\\"\",\"contentHash\":\"4d7d39e665d3d1119ca6d3e1393ec7c44dfc4a486f684244d19a8bccb5ce8d70\",\"message\":\"Started copying sandbox resources to production namespace, by the rules in generation 1 of application bank\",\"readAt\":\"2026-12-25T14:04:50.348523Z\",\"reason\":\"CopyingManifests\",\"resources\":\"ChoCompute/api registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111, ChoDatabase/ledger\",\"restores\":\"ChoDatabase/ledger begins with the backup s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16\",\"sandbox\":\"dana\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":13,\"prev\":\"494f77a5f070fc10a0fc4840f8448ffef60b63164ce054f3f35ecd35d6470706\",\"hash\":\"68f07bf176ef3fdb2b6e2584d91f7835892c01663e488ef9204a787fdccf5349\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:51.198826295Z",
+      "text": "{\"id\":\"GHVSQ4LGVAJV5FJDDN5QVXVEF6\",\"timestamp\":\"2026-12-25T14:04:51.18214241Z\",\"actor\":\"system:chorister-controller\",\"action\":\"PromotionApproved\",\"resource\":\"ChoPromotionRequest/bank-payments-first\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"changes\":\"adds ChoCompute/api: image: \\\"registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111\\\", port: 8080, replicas: 1, variant: \\\"long-running\\\"; adds ChoDatabase/ledger: restoreFrom: \\\"s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16\\\", engine: \\\"postgres\\\", size: \\\"small\\\"\",\"contentHash\":\"4d7d39e665d3d1119ca6d3e1393ec7c44dfc4a486f684244d19a8bccb5ce8d70\",\"message\":\"1 of 1 required approvals received, by the rules in generation 1 of application bank\",\"readAt\":\"2026-12-25T14:04:50.348523Z\",\"reason\":\"ApprovalsComplete\",\"resources\":\"ChoCompute/api registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111, ChoDatabase/ledger\",\"restores\":\"ChoDatabase/ledger begins with the backup s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16\",\"sandbox\":\"dana\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":12,\"prev\":\"775b0da900ec9f30442cad864ea5621a968e22b99c09736c2a3cdf1bf813641a\",\"hash\":\"494f77a5f070fc10a0fc4840f8448ffef60b63164ce054f3f35ecd35d6470706\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:51.037594737Z",
+      "text": "{\"id\":\"XT64KKXR3B6AI77R7FHRARTB4Q\",\"timestamp\":\"2026-12-25T14:04:51.014474564Z\",\"actor\":\"olga@example.com\",\"action\":\"PromotionApprovalGiven\",\"resource\":\"ChoPromotionRequest/bank-payments-first\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"approvedAt\":\"2026-12-25T14:04:50Z\",\"changes\":\"adds ChoCompute/api: image: \\\"registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111\\\", port: 8080, replicas: 1, variant: \\\"long-running\\\"; adds ChoDatabase/ledger: restoreFrom: \\\"s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16\\\", engine: \\\"postgres\\\", size: \\\"small\\\"\",\"contentHash\":\"4d7d39e665d3d1119ca6d3e1393ec7c44dfc4a486f684244d19a8bccb5ce8d70\",\"readAt\":\"2026-12-25T14:04:50.348523Z\",\"resources\":\"ChoCompute/api registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111, ChoDatabase/ledger\",\"restores\":\"ChoDatabase/ledger begins with the backup s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16\",\"role\":\"org-admin\",\"rules\":\"rules in generation 1 of application bank\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":11,\"prev\":\"7cfe32f69994b467ab45c74cff2ef9ddc5b6651d404996e05c0e6f0a9c917f51\",\"hash\":\"775b0da900ec9f30442cad864ea5621a968e22b99c09736c2a3cdf1bf813641a\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:50.439571725Z",
+      "text": "{\"id\":\"EGLXINJVFMAPQFU33N3ALH7OE4\",\"timestamp\":\"2026-12-25T14:04:50.389918313Z\",\"actor\":\"dana@example.com\",\"action\":\"PromotionRequested\",\"resource\":\"ChoPromotionRequest/bank-payments-first\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"changes\":\"adds ChoCompute/api: image: \\\"registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111\\\", port: 8080, replicas: 1, variant: \\\"long-running\\\"; adds ChoDatabase/ledger: restoreFrom: \\\"s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16\\\", engine: \\\"postgres\\\", size: \\\"small\\\"\",\"contentHash\":\"4d7d39e665d3d1119ca6d3e1393ec7c44dfc4a486f684244d19a8bccb5ce8d70\",\"readAt\":\"2026-12-25T14:04:50.348523Z\",\"requestedAt\":\"2026-12-25T14:04:50Z\",\"requestedBy\":\"dana@example.com\",\"resources\":\"ChoCompute/api registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111, ChoDatabase/ledger\",\"restores\":\"ChoDatabase/ledger begins with the backup s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16\",\"sandbox\":\"dana\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":10,\"prev\":\"882ec70f9f3b551718fd88c28810eb9a3f0a02ceb49cf2d18b4dab10ba4078e6\",\"hash\":\"7cfe32f69994b467ab45c74cff2ef9ddc5b6651d404996e05c0e6f0a9c917f51\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:49.796339125Z",
+      "text": "{\"id\":\"H2UJJBICFWSAG57SKO5C6RAV3N\",\"timestamp\":\"2026-12-25T14:04:49.770341032Z\",\"actor\":\"dana@example.com\",\"action\":\"SandboxComponentCreated\",\"resource\":\"ChoDatabase/ledger\",\"namespace\":\"bank-payments-sandbox-dana\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"editedAt\":\"2026-12-25T14:04:49Z\",\"generation\":\"1\",\"mutatingWebhooks\":\"mutating-webhook-configuration\",\"sandbox\":\"dana\",\"spec\":\"{\\\"application\\\":\\\"bank\\\",\\\"domain\\\":\\\"payments\\\",\\\"engine\\\":\\\"postgres\\\",\\\"restoreFrom\\\":\\\"s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16\\\",\\\"size\\\":\\\"small\\\"}\",\"specHash\":\"0f1bbd9ef3157f40c7f67a6edb7c3bc836c69727bffe611b519fbf685a4a1a97\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":9,\"prev\":\"e9eb3a152cec74511b04b6e05566932714c927e50788a38c96e9588f826eb894\",\"hash\":\"882ec70f9f3b551718fd88c28810eb9a3f0a02ceb49cf2d18b4dab10ba4078e6\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:49.78798771Z",
+      "text": "{\"id\":\"VDYVJ7OPYBOJEFGELZSS6NA5KK\",\"timestamp\":\"2026-12-25T14:04:49.770252027Z\",\"actor\":\"dana@example.com\",\"action\":\"SandboxComponentCreated\",\"resource\":\"ChoCompute/api\",\"namespace\":\"bank-payments-sandbox-dana\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"success\",\"details\":{\"editedAt\":\"2026-12-25T14:04:49Z\",\"generation\":\"1\",\"mutatingWebhooks\":\"mutating-webhook-configuration\",\"sandbox\":\"dana\",\"spec\":\"{\\\"application\\\":\\\"bank\\\",\\\"domain\\\":\\\"payments\\\",\\\"image\\\":\\\"registry.example.com/api:1@sha256:1111111111111111111111111111111111111111111111111111111111111111\\\",\\\"port\\\":8080,\\\"replicas\\\":1,\\\"variant\\\":\\\"long-running\\\"}\",\"specHash\":\"4e9c30cdfb4c74736c64c5d3429903469c25b3296d917ac44c4653f69b81935c\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":8,\"prev\":\"e63c435317a3d0fbb75894fdd3dafb14740c0f1836489fa37bd4468f65bc4fc0\",\"hash\":\"e9eb3a152cec74511b04b6e05566932714c927e50788a38c96e9588f826eb894\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:47.99260215Z",
+      "text": "{\"id\":\"GKOI66QN3R4TYJTSUKJOKJ6M3L\",\"timestamp\":\"2026-12-25T14:04:47.976183842Z\",\"actor\":\"ada@example.com\",\"action\":\"MembershipGranted\",\"resource\":\"ChoDomainMembership/olga-reports\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"reports\",\"result\":\"started\",\"details\":{\"application\":\"bank\",\"domain\":\"reports\",\"editedAt\":\"2026-12-25T14:04:47Z\",\"identity\":\"olga@example.com\",\"mutatingWebhooks\":\"mutating-webhook-configuration\",\"role\":\"org-admin\",\"source\":\"manual\",\"state\":\"Active\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":7,\"prev\":\"144149045cd78a900aea3354b97530ed5f977f80f18ee7fb253c8b795a944293\",\"hash\":\"e63c435317a3d0fbb75894fdd3dafb14740c0f1836489fa37bd4468f65bc4fc0\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:47.674458292Z",
+      "text": "{\"id\":\"4DAYBJ3XJBDDFOGZXUPKRI7KWQ\",\"timestamp\":\"2026-12-25T14:04:47.666994341Z\",\"actor\":\"ada@example.com\",\"action\":\"MembershipGranted\",\"resource\":\"ChoDomainMembership/olga-payments\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"started\",\"details\":{\"application\":\"bank\",\"domain\":\"payments\",\"editedAt\":\"2026-12-25T14:04:47Z\",\"identity\":\"olga@example.com\",\"mutatingWebhooks\":\"mutating-webhook-configuration\",\"role\":\"org-admin\",\"source\":\"manual\",\"state\":\"Active\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":6,\"prev\":\"82b4d5dd48001c0d4f689ed31a7eab77cca0886c78350a98178209b642cd5a12\",\"hash\":\"144149045cd78a900aea3354b97530ed5f977f80f18ee7fb253c8b795a944293\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:47.2618875Z",
+      "text": "{\"id\":\"UTY5GLAVY4KWMBNIQFLWDKYWDM\",\"timestamp\":\"2026-12-25T14:04:47.247743991Z\",\"actor\":\"ada@example.com\",\"action\":\"SandboxCreated\",\"resource\":\"ChoSandbox/bank-reports-erin\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"reports\",\"result\":\"started\",\"details\":{\"application\":\"bank\",\"domain\":\"reports\",\"editedAt\":\"2026-12-25T14:04:47Z\",\"mutatingWebhooks\":\"mutating-webhook-configuration\",\"name\":\"erin\",\"owner\":\"erin@example.com\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":5,\"prev\":\"ee2177186b7e993dc1f245bab2338210eafc8ed25def43eeab307cce669c9f40\",\"hash\":\"82b4d5dd48001c0d4f689ed31a7eab77cca0886c78350a98178209b642cd5a12\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:47.041094395Z",
+      "text": "{\"id\":\"LXGXZR4WZEBKCJG73W5MUYYDDO\",\"timestamp\":\"2026-12-25T14:04:47.02939226Z\",\"actor\":\"ada@example.com\",\"action\":\"MembershipGranted\",\"resource\":\"ChoDomainMembership/erin-reports\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"reports\",\"result\":\"started\",\"details\":{\"application\":\"bank\",\"domain\":\"reports\",\"editedAt\":\"2026-12-25T14:04:47Z\",\"identity\":\"erin@example.com\",\"mutatingWebhooks\":\"mutating-webhook-configuration\",\"role\":\"developer\",\"source\":\"manual\",\"state\":\"Active\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":4,\"prev\":\"fd27b407dacaa4ddf5fed16ebe876fdb1ccaa3a97bfebf80bd871f6172860002\",\"hash\":\"ee2177186b7e993dc1f245bab2338210eafc8ed25def43eeab307cce669c9f40\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:46.603450086Z",
+      "text": "{\"id\":\"KAL4K7KEVSQNHCVUIAD4DSRYXI\",\"timestamp\":\"2026-12-25T14:04:46.593958192Z\",\"actor\":\"ada@example.com\",\"action\":\"SandboxCreated\",\"resource\":\"ChoSandbox/bank-payments-dana\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"started\",\"details\":{\"application\":\"bank\",\"domain\":\"payments\",\"editedAt\":\"2026-12-25T14:04:46Z\",\"mutatingWebhooks\":\"mutating-webhook-configuration\",\"name\":\"dana\",\"owner\":\"dana@example.com\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":3,\"prev\":\"1faff97f6f2fd9c3625cdf881d8cfae68337226ca100e91f43085e44f295e9c6\",\"hash\":\"fd27b407dacaa4ddf5fed16ebe876fdb1ccaa3a97bfebf80bd871f6172860002\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:46.421560984Z",
+      "text": "{\"id\":\"JPMLOF3NYHHWOB5BH5O66PCUX2\",\"timestamp\":\"2026-12-25T14:04:46.40910285Z\",\"actor\":\"ada@example.com\",\"action\":\"MembershipGranted\",\"resource\":\"ChoDomainMembership/dana-payments\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"domain\":\"payments\",\"result\":\"started\",\"details\":{\"application\":\"bank\",\"domain\":\"payments\",\"editedAt\":\"2026-12-25T14:04:46Z\",\"identity\":\"dana@example.com\",\"mutatingWebhooks\":\"mutating-webhook-configuration\",\"role\":\"developer\",\"source\":\"manual\",\"state\":\"Active\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":2,\"prev\":\"b2a147082c8f8a6ef300d6f3160cd429ec259e176acad55c7d71961773c41796\",\"hash\":\"1faff97f6f2fd9c3625cdf881d8cfae68337226ca100e91f43085e44f295e9c6\"}"
+    },
+    {
+      "time": "2026-12-25T14:04:41.054615664Z",
+      "text": "{\"id\":\"SUXLH5DNP7PPJPQSAIOPWOVSNI\",\"timestamp\":\"2026-12-25T14:04:41.025159979Z\",\"actor\":\"ada@example.com\",\"action\":\"ApplicationCreated\",\"resource\":\"ChoApplication/bank\",\"namespace\":\"cho-system\",\"application\":\"bank\",\"result\":\"success\",\"details\":{\"editedAt\":\"2026-12-25T14:04:37Z\",\"generation\":\"1\",\"mutatingWebhooks\":\"mutating-webhook-configuration\",\"spec\":\"{\\\"owners\\\":[\\\"ada@example.com\\\"],\\\"policy\\\":{\\\"compliance\\\":\\\"standard\\\",\\\"promotion\\\":{\\\"requiredApprovers\\\":1,\\\"allowedRoles\\\":[\\\"org-admin\\\"]}},\\\"domains\\\":[{\\\"name\\\":\\\"payments\\\",\\\"sensitivity\\\":\\\"internal\\\",\\\"supplies\\\":{\\\"services\\\":[\\\"ledger\\\"],\\\"port\\\":5432,\\\"databases\\\":[{\\\"name\\\":\\\"ledger\\\",\\\"access\\\":\\\"read\\\"}]}},{\\\"name\\\":\\\"reports\\\",\\\"sensitivity\\\":\\\"internal\\\",\\\"consumes\\\":[{\\\"domain\\\":\\\"payments\\\",\\\"services\\\":[\\\"ledger\\\"],\\\"port\\\":5432}]}]}\",\"specHash\":\"5e1e96f8bd4c1d33431bf68c210ea6c0123b3cdd39b76545d76704858e11d4ea\"},\"chain\":\"e9217111-1d6e-4d8d-89fd-da08c54b35a4\",\"seq\":1,\"prev\":\"\",\"hash\":\"b2a147082c8f8a6ef300d6f3160cd429ec259e176acad55c7d71961773c41796\"}"
+    }
+  ]
+}
