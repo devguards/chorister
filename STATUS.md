@@ -437,6 +437,8 @@ means:
   is no longer restricted: `Ready` is False, `WaitingForAuditLog`) or of a sandbox (its owner:
   the message of `Ready` names the sandbox). A later end counts once the log has it: until then the
   access goes at the one on record, and comes back after.
+  A member of a new application waits until the namespace of the domain is there (`WaitingForNamespace`). The event about the access
+  names who asked for it, also if chorister had to refuse it first and gave it later.
 - **`chorister setup`** installs all of chorister from the binary alone: the objects of
   `config/default`, then the ChoCluster `default` if there is none. It needs a cluster administrator
   and checks that and the requirements before it changes anything. It ends when the new controller

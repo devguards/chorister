@@ -182,6 +182,21 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	if err == nil {
 		bindings, err = r.reconcileMembershipBindings(ctx, membership, domainNs, app)
 	}
+	given := membership.Status.Phase == membershipActive || slices.Contains(auditedFacts(membership.Status.Audited), "state="+membershipActive)
+	if refused := (*ownership.RefusedError)(nil); stderrors.As(err, &refused) && refused.Missing && !given {
+		// Nobody refused anything: a new application is about to get its namespaces.
+		if err := r.deleteMembershipBindings(ctx, membership, nil); err != nil {
+			return ctrl.Result{}, err
+		}
+		setCondition(&membership.Status.Conditions, metav1.Condition{
+			Type:               "Ready",
+			Status:             metav1.ConditionFalse,
+			Reason:             "WaitingForNamespace",
+			Message:            fmt.Sprintf("The access waits until domain %s has its namespace %s", membership.Spec.Domain, domainNs),
+			ObservedGeneration: membership.Generation,
+		})
+		return ctrl.Result{RequeueAfter: time.Minute}, r.Status().Update(ctx, membership)
+	}
 	if ownership.IsRefused(err) {
 		return ctrl.Result{RequeueAfter: time.Minute}, r.revokeMembership(ctx, membership, "", reasonNamespaceRefused, err.Error())
 	}

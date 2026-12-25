@@ -331,8 +331,41 @@ var _ = Describe("Audit events", func() {
 
 			owner("ChoApplication/" + ns + "/" + name)
 			settle(r, m)
-			Expect(events()).To(Equal([]string{"MembershipGranted" + byController}), "nobody edited the membership")
+			// Whoever asked for the access gave it, not chorister. No webhook runs here.
+			Expect(events()).To(Equal([]string{"MembershipGranted by unknown"}))
 			Expect(bindings()).To(Equal(2), "production and promotions")
+		})
+
+		// README makes the application and the first members one after the other.
+		It("names who asked for access that could only be given later", func() {
+			edit := func(app, user string) {
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+				m.Spec.Application = app
+				list, err := edits.Add(nil, edits.Last(edits.Of(m)), edits.Edit{User: user, What: edits.Spec, At: time.Now(), Generation: m.Generation + 1})
+				Expect(err).NotTo(HaveOccurred())
+				m.Annotations = map[string]string{edits.Annotation: edits.Encode(list)}
+				Expect(k8sClient.Update(ctx, m)).To(Succeed())
+			}
+			later := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: name + "-later", Namespace: ns}, Spec: app.Spec}
+			edit(later.Name, "ada")
+			settle(r, m)
+			Expect(events()).To(ConsistOf("MembershipEdited by ada", "MembershipInvalid"+byController), "there is no such application")
+
+			By("making the application, before it has a namespace")
+			Expect(k8sClient.Create(ctx, later)).To(Succeed())
+			putOnRecord(later)
+			settle(r, m)
+			Expect(events()).To(BeEmpty(), "nothing was refused")
+			Expect(meta.FindStatusCondition(m.Status.Conditions, "Ready").Reason).To(Equal("WaitingForNamespace"))
+			m.Annotations = nil // as the webhook does with the next change of a label
+			Expect(k8sClient.Update(ctx, m)).To(Succeed())
+
+			domain := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: later.Name + "-api",
+				Annotations: map[string]string{ownership.Annotation: ownership.ApplicationOwner(later)}}}
+			Expect(k8sClient.Create(ctx, domain)).To(Succeed())
+			settle(r, m)
+			Expect(events()).To(Equal([]string{"MembershipGranted by ada"}))
+			Expect(m.Status.Phase).To(Equal(membershipActive))
 		})
 
 		It("gives no access without a record, but takes it away without one", func() {
@@ -1327,7 +1360,7 @@ var _ = Describe("Audit events", func() {
 		sandboxNs.Annotations[ownership.Annotation] = ownership.ForSandbox(sb).Owner
 		Expect(k8sClient.Update(ctx, sandboxNs)).To(Succeed())
 		settle(sr, sb)
-		Expect(events()).To(Equal([]string{"SandboxRefused" + byController, "SandboxCreated" + byController}))
+		Expect(events()).To(Equal([]string{"SandboxRefused" + byController, "SandboxCreated by unknown"}))
 	})
 })
 

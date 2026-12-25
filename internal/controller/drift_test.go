@@ -1210,7 +1210,7 @@ var _ = Describe("Changes by others", func() {
 			reconcileMember()
 		})
 		reconcileMember()
-		Expect(meta.FindStatusCondition(member.Status.Conditions, "Ready").Reason).To(Equal(reasonNamespaceRefused), "the domain has no namespace yet")
+		Expect(meta.FindStatusCondition(member.Status.Conditions, "Ready").Reason).To(Equal("WaitingForNamespace"), "the domain has none yet")
 		settle(app)
 		reconcileMember()
 		Expect(looks).NotTo(BeZero())

@@ -117,6 +117,45 @@ func editor(obj client.Object, details map[string]string) (actor string, others 
 	return last.User, editEvents(obj, list[:len(list)-1])
 }
 
+// askedFact is who made the latest edit of a membership or a sandbox. The notes about it are
+// gone with the next edit after their event, but chorister can give what it asks for much later.
+const askedFact = "askedBy="
+
+// asker returns who asked for what the spec of obj says, also if that edit is on record.
+func asker(obj client.Object) string {
+	if audited := *auditSubjectOf(obj).audited; audited != nil && audited.Generation == obj.GetGeneration() {
+		for _, fact := range audited.Facts {
+			if who, ok := strings.CutPrefix(fact, askedFact); ok {
+				return who
+			}
+		}
+	}
+	for _, e := range slices.Backward(edits.Of(obj)) {
+		if e.What == edits.Spec && e.Generation == obj.GetGeneration() {
+			return e.User
+		}
+	}
+	return auditActorUnknown
+}
+
+// withoutAsker returns the other facts on record about obj.
+func withoutAsker(obj client.Object) []string {
+	return slices.DeleteFunc(slices.Clone(auditedFacts(*auditSubjectOf(obj).audited)), func(fact string) bool { return strings.HasPrefix(fact, askedFact) })
+}
+
+// giver returns who gave what obj asks for, now that chorister can make it. That is who made
+// the last edit, also if chorister said no to that at first.
+func giver(obj client.Object, details map[string]string) (actor string, others []audit.Event) {
+	if actor, others = editor(obj, details); actor != auditActorController {
+		return actor, others
+	}
+	if actor = asker(obj); actor == auditActorUnknown {
+		details[actorUnknownDetail] = actorUnknownReason
+	}
+	details["note"] = "the edit that asked for this is on record already: chorister could not give it then, or took it away in between"
+	return actor, others
+}
+
 // remover returns who took a domain out of the application, and adds when to the
 // details.
 func remover(app *choristerv1alpha1.ChoApplication, domain string, details map[string]string) string {

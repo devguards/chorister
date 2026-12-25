@@ -366,13 +366,13 @@ func auditedFacts(audited *choristerv1alpha1.AuditedState) []string {
 
 // factDetails turns "key=value" facts into event details, with the old value of
 // those that changed.
-func factDetails(audited *choristerv1alpha1.AuditedState, facts []string) map[string]string {
+func factDetails(known, facts []string) map[string]string {
 	details := map[string]string{}
 	for _, fact := range facts {
 		key, value, _ := strings.Cut(fact, "=")
 		details[key] = value
 	}
-	for _, fact := range auditedFacts(audited) {
+	for _, fact := range known {
 		key, value, _ := strings.Cut(fact, "=")
 		if details[key] != value {
 			details["previous."+key] = value
@@ -593,12 +593,13 @@ func auditMembership(ctx context.Context, c client.Client, logger audit.Logger, 
 	audited := m.Status.Audited
 	facts := append(membershipFacts(m), "state="+state)
 	// An edit that was undone before this looks is not in the facts.
-	if audited != nil && slices.Equal(audited.Facts, facts) && audited.Generation == m.Generation {
+	same := audited != nil && slices.Equal(withoutAsker(m), facts)
+	if same && audited.Generation == m.Generation {
 		return nil
 	}
 
-	details := factDetails(audited, facts)
-	if audited != nil && slices.Equal(audited.Facts, facts) {
+	details := factDetails(withoutAsker(m), facts)
+	if same {
 		details[undoneDetail] = undoneReason
 	}
 	if reason != "" {
@@ -613,13 +614,14 @@ func auditMembership(ctx context.Context, c client.Client, logger audit.Logger, 
 		actor, others = editor(m, details)
 	case state == membershipActive:
 		action = "MembershipGranted"
-		actor, others = editor(m, details)
+		actor, others = giver(m, details)
 	default:
 		others = editEvents(m, unrecordedEdits(m))
 	}
 	if state == membershipActive {
 		result = auditResultStarted
 	}
+	facts = append(facts, askedFact+asker(m))
 	return recordChange(ctx, c, logger, m, choristerv1alpha1.AuditedState{Generation: m.Generation, Facts: facts, Edits: edits.Last(edits.Of(m))},
 		append(others, newAuditEvent(m, action, actor, result, details))...)
 }
@@ -658,16 +660,17 @@ func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb 
 		facts = append(facts, sandboxRefusedFact)
 	}
 	action, result := "SandboxChanged", auditResultStarted
+	same := audited != nil && slices.Equal(withoutAsker(sb), facts)
 	switch {
-	case audited != nil && slices.Equal(audited.Facts, facts) && audited.Generation == sb.Generation:
+	case same && audited.Generation == sb.Generation:
 		return nil
 	case refused != nil:
 		action, result = "SandboxRefused", auditResultFailure
 	case audited == nil || sb.Status.Namespace == "" && slices.Contains(audited.Facts, sandboxRefusedFact):
 		action = "SandboxCreated"
 	}
-	details := factDetails(audited, facts)
-	if audited != nil && slices.Equal(audited.Facts, facts) {
+	details := factDetails(withoutAsker(sb), facts)
+	if same {
 		details[undoneDetail] = undoneReason
 	}
 	actor, others := auditActorController, []audit.Event(nil)
@@ -675,8 +678,9 @@ func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb 
 		details["reason"] = refused.Error()
 		others = editEvents(sb, unrecordedEdits(sb))
 	} else {
-		actor, others = editor(sb, details)
+		actor, others = giver(sb, details)
 	}
+	facts = append(facts, askedFact+asker(sb))
 	return recordChange(ctx, c, logger, sb, choristerv1alpha1.AuditedState{Generation: sb.Generation, Facts: facts, Edits: edits.Last(edits.Of(sb))},
 		append(others, newAuditEvent(sb, action, actor, result, details))...)
 }
