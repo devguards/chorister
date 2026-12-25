@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -39,6 +40,37 @@ import (
 type restoreError string
 
 func (e restoreError) Error() string { return string(e) }
+
+// earlierData returns a restoreError as long as own, the SGCluster of db, would get the data of a database
+// that had its name before. That goes a while after its ChoDatabase: first its SGCluster, and then Kubernetes
+// collects its volumes. An SGCluster that nobody deleted belongs to db, and so do volumes that are younger.
+func (r *ChoDatabaseReconciler) earlierData(ctx context.Context, db *choristerv1alpha1.ChoDatabase, own *unstructured.Unstructured) error {
+	refuse := func(what string) error {
+		return restoreError("It isn't made yet, because it would begin with the data of the database that had its name before: " + what + " is still there. " +
+			"Kubernetes deletes it in about a minute. If it doesn't, look at who keeps it")
+	}
+	cluster := &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(sgClusterGVK)
+	err := r.Get(ctx, client.ObjectKeyFromObject(own), cluster)
+	switch {
+	case client.IgnoreNotFound(err) != nil && !isNoMatchError(err):
+		return err
+	case err == nil && cluster.GetDeletionTimestamp() == nil:
+		return nil
+	case err == nil && ptr.To(cluster.GetCreationTimestamp()).Before(&db.CreationTimestamp):
+		return refuse("SGCluster " + own.GetName())
+	}
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := (liveReader{r.Client}).List(ctx, claims, client.InNamespace(db.Namespace), client.MatchingLabels{"stackgres.io/cluster-name": own.GetName()}); err != nil {
+		return fmt.Errorf("look for volumes of %s: %w", own.GetName(), err)
+	}
+	for i := range claims.Items {
+		if claims.Items[i].CreationTimestamp.Before(&db.CreationTimestamp) {
+			return refuse("volume claim " + claims.Items[i].Name)
+		}
+	}
+	return nil
+}
 
 // restoreProblem says why the backup that db names can't be read, or nothing.
 func restoreProblem(db *choristerv1alpha1.ChoDatabase, bucket *choristerv1alpha1.DatabaseBackupsSpec) string {

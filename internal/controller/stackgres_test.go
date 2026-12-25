@@ -761,6 +761,42 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(db.Status.Restored).To(BeNil())
 		})
 
+		It("and never with the data of the database that had its name before", func() {
+			now := metav1.NewTime(time.Now().Truncate(time.Second))
+			before := metav1.NewTime(now.Add(-time.Hour))
+			cluster := func(made metav1.Time, going bool) client.Object {
+				one := ofStackGres(&choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "main"}, Spec: choristerv1alpha1.ChoDatabaseSpec{Domain: "pay"}},
+					sgClusterGVK, map[string]any{})
+				one.SetCreationTimestamp(made)
+				if going {
+					one.SetDeletionTimestamp(&now)
+					one.SetFinalizers([]string{"stackgres.io/x"})
+				}
+				return one
+			}
+			volume := func(made metav1.Time) client.Object {
+				one := claim.DeepCopy()
+				one.CreationTimestamp = made
+				return one
+			}
+			isNew := func(db *choristerv1alpha1.ChoDatabase) { db.Spec.RestoreFrom, db.CreationTimestamp = "", now }
+			for why, there := range map[string][]client.Object{
+				"SGCluster pay-main is still there": {cluster(before, true), volume(before)},
+				"volume claim data is still there":  {volume(before)},
+				"":                                  {cluster(before, false), volume(before)}, // Somebody only lost its ChoDatabase.
+			} {
+				_, _, err := begin(plan, isNew, there...)
+				if why == "" {
+					Expect(err).NotTo(BeAssignableToTypeOf(restoreError("")))
+				} else {
+					Expect(err).To(And(BeAssignableToTypeOf(restoreError("")), MatchError(ContainSubstring(why))))
+				}
+			}
+			c, _, err := begin(plan, isNew, volume(now)) // Somebody deleted its own SGCluster.
+			Expect(err).NotTo(HaveOccurred())
+			Expect(beginsWith(c)).To(BeEmpty())
+		})
+
 		It("in production only", func() {
 			c, db, err := begin(&backupPlan{}, same)
 			Expect(err).NotTo(HaveOccurred())

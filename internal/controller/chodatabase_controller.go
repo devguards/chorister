@@ -539,6 +539,9 @@ func (r *ChoDatabaseReconciler) ensureSGCluster(ctx context.Context, db *chorist
 			return err
 		}
 	}
+	if err := r.earlierData(ctx, db, own); err != nil {
+		return err
+	}
 	if err := r.beginWithBackup(ctx, db, own, plan); err != nil {
 		return err
 	}

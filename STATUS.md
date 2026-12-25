@@ -473,7 +473,8 @@ means:
   time (`deletableAfter`). After it, chorister marks the claim and anybody with the rights may delete it. If the instances come back
   before somebody does, they find their data, and the request says that before the approval (`startsWith`), like the events about it. The
   same goes for anything that starts with data that is there already: something that comes back from the archive, or something new
-  with the name of an earlier one ("ChoQueue/jobs starts with the data of ..."), but not for databases. If that
+  with the name of an earlier one ("ChoQueue/jobs starts with the data of ..."), but not for databases: a new one isn't made (`NotCreated`)
+  until the SGCluster and the volumes of the one before it are gone, about a minute after that was deleted. If that
   changes before the promotion starts, it fails (`OldDataChanged`). If production is in a cluster of its own, nobody keeps a record
   of volumes there: the request shows both all the same, but such a claim gets no mark.
   A promotion that archives something while a compute in production goes on using it fails before anybody approves
