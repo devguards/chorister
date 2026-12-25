@@ -65,6 +65,8 @@ type Databases struct {
 	Computes []choristerv1alpha1.ChoCompute
 	// notRead says that nobody looked at what there is, see Undiscovered.
 	notRead bool
+	// mayCome says that what isn't there counts as possible, see WhatMayCome.
+	mayCome bool
 	// APIPort is the port on which the Kubernetes API server listens itself, which is not the
 	// one of its Service: Cilium sees where a connection really goes.
 	APIPort int

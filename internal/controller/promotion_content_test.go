@@ -932,8 +932,13 @@ var _ = Describe("What was approved is what runs", func() {
 	It("shows which programs may reach other domains, and removes none that is named", func() {
 		app.Spec.Domains = []choristerv1alpha1.DomainSpec{
 			{Name: "api", Consumes: []choristerv1alpha1.ConsumeRef{
-				{Domain: "shop", Services: []string{"pay"}, Port: 80, Computes: []string{"cart"}}, {Domain: "shop", Services: []string{"jobs"}, Port: 4222}}},
-			{Name: "shop", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"pay", "jobs"}, Port: 80}}}
+				{Domain: "shop", Services: []string{"pay"}, Port: 80, Computes: []string{"cart"}}, {Domain: "shop", Services: []string{"jobs"}, Port: 4222},
+				{Domain: "shop", Services: []string{"hot"}, Port: 80}}},
+			{Name: "shop", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"pay", "jobs", "hot"}, Port: 80}}}
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-shop"}}))).To(Succeed())
+		// It is a cache, so nobody gets to it on port 80.
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "hot", Namespace: app.Name + "-shop"},
+			Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "shop"}})).To(Succeed())
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
 		putOnRecord(app)
 		settle()

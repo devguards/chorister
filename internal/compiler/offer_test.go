@@ -120,6 +120,36 @@ func TestResolvePaths_Stores(t *testing.T) {
 	}
 }
 
+// An approver reads this. A link has every supplied service on its port, and most of them can't be there.
+func TestLinkPaths_WhatMayCome(t *testing.T) {
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop"}}
+	target := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "bank"}, Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{
+		{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api", "main", "hot", "later"}, Port: 8080}}}}}
+	at := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: "bank-auth"} }
+	databases := Databases{Computes: []choristerv1alpha1.ChoCompute{{ObjectMeta: at("api")}}, Caches: []choristerv1alpha1.ChoCache{{ObjectMeta: at("hot")}},
+		List: []choristerv1alpha1.ChoDatabase{{ObjectMeta: at("main"), Status: choristerv1alpha1.ChoDatabaseStatus{Lifecycle: "Archived"}}}}
+	reach := func() map[int]string {
+		got := map[int]string{}
+		for _, port := range []int{8080, 5432, 6379, 4222} {
+			link := choristerv1alpha1.LinkSpec{Name: "l", Target: "bank", TargetDomain: "auth", Port: port, Consumers: []string{"web"}, Computes: []string{"cart"}}
+			paths, _ := LinkPaths(app, link, target, databases.WhatMayCome())
+			for _, path := range paths {
+				got[port] += path.Compute + ":" + strings.Join(path.Services, " ")
+			}
+		}
+		return got
+	}
+	// "later" can still become anything, and the archived database can come back.
+	want := map[int]string{8080: "cart:api later", 5432: "cart:later main", 6379: "cart:hot later", 4222: "cart:later"}
+	if got := reach(); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	target.Spec.Domains[0].Sensitivity = "restricted"
+	if got := reach(); !reflect.DeepEqual(got, map[int]string{8080: "cart:api later"}) {
+		t.Errorf("got %v for a restricted domain, which only takes HTTP", got)
+	}
+}
+
 // Policies see the port of the pod and its labels: a wrong one here closes the way, or opens PostgreSQL
 // itself, which also takes replication.
 func TestCompileDomainPolicies_Database(t *testing.T) {

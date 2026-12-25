@@ -52,6 +52,14 @@ const LabelCluster = "stackgres.io/cluster-name"
 // application that supplies it.
 var Undiscovered = Databases{notRead: true}
 
+// WhatMayCome is d for somebody who agrees to ways before everything is there: what is missing or
+// archived counts, because it can come. What is there is what it is, so a cache isn't offered on the
+// port of a compute.
+func (d Databases) WhatMayCome() Databases {
+	d.mayCome = true
+	return d
+}
+
 // offer says what service, which domain supplies, is for somebody who asks for it on port: the
 // kind of a store, or "" for anything else. A store always has the port of its kind, and what is
 // in supplies.port is for the others: so a domain can supply an API and its database.
@@ -78,7 +86,7 @@ func (d Databases) offer(application string, domain *choristerv1alpha1.DomainSpe
 		case store.name != service:
 		case store.kind != wanted:
 			other, ownPort = name, store.port
-		case store.gone != "":
+		case store.gone != "" && !d.mayCome:
 			return wanted, fmt.Sprintf("%s that %s, so it stays closed", name, store.gone), false
 		case domain.Sensitivity == "restricted":
 			return wanted, name + " that stays closed: " + notHTTP, false
@@ -91,6 +99,8 @@ func (d Databases) offer(application string, domain *choristerv1alpha1.DomainSpe
 		return "", "", false
 	case other != "" && !compute:
 		return "", fmt.Sprintf("%s, on port %d: that kind is supplied on port %d only", other, port, ownPort), true
+	case wanted != "" && !compute && d.mayCome && domain.Sensitivity != "restricted":
+		return wanted, "", false
 	case wanted != "" && !compute:
 		return wanted, fmt.Sprintf("service %q on port %d, but domain %q has nothing of that name now", service, port, domain.Name), false
 	}

@@ -162,7 +162,8 @@ func (w way) shownIn(ways []string) bool {
 }
 
 // ways returns what the programs of the domain of a promotion may reach in other domains, as
-// far as both sides declare it.
+// far as both sides declare it. A link names no services, so what each one in production is decides
+// on which port it can be reached.
 func (r *ChoPromotionRequestReconciler) ways(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) ([]way, error) {
 	app := &choristerv1alpha1.ChoApplication{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.Application}, app); err != nil {
@@ -172,6 +173,11 @@ func (r *ChoPromotionRequestReconciler) ways(ctx context.Context, pr *choristerv
 	if err != nil {
 		return nil, err
 	}
+	databases, err := compiler.ReadDatabases(ctx, r.Client)
+	if err != nil {
+		return nil, err
+	}
+	databases = databases.WhatMayCome()
 	var ways []way
 	add := func(paths []compiler.Path, supplier string) {
 		for _, path := range paths {
@@ -181,7 +187,7 @@ func (r *ChoPromotionRequestReconciler) ways(ctx context.Context, pr *choristerv
 			}
 		}
 	}
-	paths, _ := compiler.ResolvePaths(app, compiler.Undiscovered)
+	paths, _ := compiler.ResolvePaths(app, databases)
 	for _, path := range paths {
 		if path.Consumer == pr.Spec.Domain {
 			add([]compiler.Path{path}, path.Supplier)
@@ -189,7 +195,7 @@ func (r *ChoPromotionRequestReconciler) ways(ctx context.Context, pr *choristerv
 	}
 	for _, link := range app.Spec.Links {
 		if target := neighbours[link.Target]; target != nil && slices.Contains(link.Consumers, pr.Spec.Domain) && agreed(target, link.TargetDomain, app.Name, pr.Spec.Domain) {
-			paths, _ := compiler.LinkPaths(app, link, target, compiler.Undiscovered)
+			paths, _ := compiler.LinkPaths(app, link, target, databases)
 			add(paths, link.TargetDomain+" of application "+target.Name)
 		}
 	}

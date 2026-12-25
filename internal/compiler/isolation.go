@@ -71,7 +71,7 @@ func (d Databases) users(application, domain string, names []string) (users, pro
 		switch {
 		case !validService(name):
 			problems = append(problems, fmt.Sprintf("names ChoCompute %q, which is not a valid name", name))
-		case !d.notRead && !slices.ContainsFunc(d.Computes, func(c choristerv1alpha1.ChoCompute) bool { return c.Namespace == namespace && c.Name == name }):
+		case !d.notRead && !d.mayCome && !slices.ContainsFunc(d.Computes, func(c choristerv1alpha1.ChoCompute) bool { return c.Namespace == namespace && c.Name == name }):
 			problems = append(problems, fmt.Sprintf("names ChoCompute %q, which isn't in production of domain %q, so its way waits until a promotion brings it", name, domain))
 		default:
 			users = append(users, name)
