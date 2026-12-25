@@ -340,7 +340,7 @@ func volumeLoss(component choristerv1alpha1.PromotedComponent, was *choristerv1a
 // goes by what chorister wrote on the namespace: anybody can write a name into a component.
 func promotedInto(ctx context.Context, c client.Reader, ns *corev1.Namespace) (*choristerv1alpha1.ChoApplication, string, error) {
 	owner := strings.Split(ns.Annotations[ownership.Annotation], "/")
-	if len(owner) != 3 || owner[0] != "ChoApplication" {
+	if len(owner) != 3 || owner[0] != kindApplication {
 		return nil, "", nil
 	}
 	app := &choristerv1alpha1.ChoApplication{}

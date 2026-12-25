@@ -49,7 +49,7 @@ const (
 // production. What it deletes itself, the callers know.
 func byOwnAccount(obj client.Object, actor string, details map[string]string) {
 	s := auditSubjectOf(obj)
-	if actor == auditActorController && (s.kind != "ChoNetwork" || obj.GetNamespace() != s.application+"-"+s.domain) {
+	if actor == auditActorController && (s.kind != kindNetwork || obj.GetNamespace() != s.application+"-"+s.domain) {
 		details["account"] = edits.OwnAccount
 	}
 }
@@ -219,7 +219,7 @@ func deleter(obj client.Object, details map[string]string) string {
 func endedBy(ctx context.Context, c client.Client, obj client.Object, details map[string]string) (string, error) {
 	actor := deleter(obj, details)
 	s := auditSubjectOf(obj)
-	if s.kind == "ChoApplication" || s.kind == "ChoCluster" {
+	if s.kind == kindApplication || s.kind == "ChoCluster" {
 		byOwnAccount(obj, actor, details)
 		return actor, nil
 	} else if actor != auditActorController && actor != auditActorUnknown {

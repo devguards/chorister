@@ -61,6 +61,11 @@ import (
 //     see audit_actor.go.
 
 const (
+	kindApplication = "ChoApplication"
+	kindNetwork     = "ChoNetwork"
+)
+
+const (
 	auditActorController = edits.Controller
 	auditActorUnknown    = "unknown"
 
@@ -97,13 +102,13 @@ func auditSubjectOf(obj client.Object) auditSubject {
 	case *choristerv1alpha1.ChoCluster:
 		return auditSubject{"ChoCluster", "", "", &o.Status.Conditions, &o.Status.Audited}
 	case *choristerv1alpha1.ChoApplication:
-		return auditSubject{"ChoApplication", o.Name, "", &o.Status.Conditions, &o.Status.Audited}
+		return auditSubject{kindApplication, o.Name, "", &o.Status.Conditions, &o.Status.Audited}
 	case *choristerv1alpha1.ChoDomainMembership:
 		return auditSubject{"ChoDomainMembership", o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, &o.Status.Audited}
 	case *choristerv1alpha1.ChoPromotionRequest:
 		return auditSubject{"ChoPromotionRequest", o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, &o.Status.Audited}
 	case *choristerv1alpha1.ChoNetwork:
-		return auditSubject{"ChoNetwork", o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, &o.Status.Audited}
+		return auditSubject{kindNetwork, o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, &o.Status.Audited}
 	case *choristerv1alpha1.ChoSandbox:
 		return auditSubject{"ChoSandbox", o.Spec.Application, o.Spec.Domain, &o.Status.Conditions, &o.Status.Audited}
 	}

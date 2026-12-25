@@ -66,7 +66,7 @@ var promotedKinds = []struct {
 	{"ChoDatabase", func() client.ObjectList { return &choristerv1alpha1.ChoDatabaseList{} }},
 	{"ChoQueue", func() client.ObjectList { return &choristerv1alpha1.ChoQueueList{} }},
 	{"ChoCache", func() client.ObjectList { return &choristerv1alpha1.ChoCacheList{} }},
-	{"ChoNetwork", func() client.ObjectList { return &choristerv1alpha1.ChoNetworkList{} }},
+	{kindNetwork, func() client.ObjectList { return &choristerv1alpha1.ChoNetworkList{} }},
 	{"ChoStorage", func() client.ObjectList { return &choristerv1alpha1.ChoStorageList{} }},
 }
 
@@ -234,7 +234,7 @@ func contentHash(content any) (string, error) {
 func (content promotionContent) leftovers(production promotionContent) promotionContent {
 	var left promotionContent
 	for _, r := range production {
-		if (r.kind == "ChoCompute" || r.kind == "ChoNetwork") && !content.names(r.kind)[r.object.GetName()] {
+		if (r.kind == "ChoCompute" || r.kind == kindNetwork) && !content.names(r.kind)[r.object.GetName()] {
 			left = append(left, r)
 		}
 	}
@@ -420,7 +420,7 @@ func (content promotionContent) removeLeftovers(ctx context.Context, target clie
 		if err := goOn(); err != nil {
 			return err
 		}
-		if r.kind == "ChoNetwork" && r.object.GetDeletionTimestamp() == nil {
+		if r.kind == kindNetwork && r.object.GetDeletionTimestamp() == nil {
 			before := r.object.DeepCopyObject().(client.Object)
 			notePromotion(r.object, pr)
 			if err := target.Patch(ctx, r.object, client.MergeFrom(before)); client.IgnoreNotFound(err) != nil {
@@ -536,7 +536,7 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 		}
 		before := obj.DeepCopyObject()
 		setSpec()
-		if r.kind == "ChoNetwork" && !equality.Semantic.DeepEqual(before, obj) {
+		if r.kind == kindNetwork && !equality.Semantic.DeepEqual(before, obj) {
 			notePromotion(obj, pr)
 		}
 		obj.SetLabels(r.object.GetLabels())

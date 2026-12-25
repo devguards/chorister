@@ -824,7 +824,7 @@ func isNetworkRule(o *unstructured.Unstructured) bool {
 		return false
 	}
 	owner := metav1.GetControllerOf(o)
-	return o.GetLabels()[labelManagedBy] == managedByNetwork || owner != nil && owner.Kind == "ChoNetwork"
+	return o.GetLabels()[labelManagedBy] == managedByNetwork || owner != nil && owner.Kind == kindNetwork
 }
 
 // networkOfRule returns the name of the ChoNetwork that a rule with this name is for, or "".

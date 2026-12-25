@@ -203,14 +203,14 @@ var _ = Describe("Who changes what in a sandbox", func() {
 				map[string]any{"identity": "a", "role": "viewer", "oidcGroup": ""}},
 			"ChoPromotionRequest": {&ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log},
 				map[string]any{"sandbox": "half", "requestedBy": "a", "externalRef": ""}},
-			"ChoApplication": {&ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log},
+			kindApplication: {&ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log},
 				map[string]any{"owners": []any{"a"}, "domains": []any{map[string]any{"name": "d"}},
 					"policy": map[string]any{"compliance": "essential", "promotion": map[string]any{"requiredApprovers": 1, "allowedRoles": []any{"developer"}},
 						"quotas": map[string]any{"defaultPerDomain": map[string]any{"cpu": "0.5"}}}}},
 			"ChoCluster": {&ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log},
 				map[string]any{"observability": map[string]any{"enabled": false}, "finops": map[string]any{"rates": map[string]any{"cpuPerHour": "0.5"}}}},
 		} {
-			if kind != "ChoApplication" && kind != "ChoCluster" {
+			if kind != kindApplication && kind != "ChoCluster" {
 				part.spec["application"], part.spec["domain"] = sandbox.Spec.Application, "d"
 			}
 			obj := &unstructured.Unstructured{Object: map[string]any{"spec": part.spec}}
