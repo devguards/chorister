@@ -92,11 +92,18 @@ func TestWaitForCondition(t *testing.T) {
 			{Type: condition, Status: status, Message: message}}
 		return pr
 	}
+	awaits := func(name, condition, message string) *choristerv1alpha1.ChoPromotionRequest {
+		pr := because(name, "Pending", condition, metav1.ConditionFalse, message)
+		pr.Status.Conditions = append(pr.Status.Conditions, metav1.Condition{Type: "Pending", Status: metav1.ConditionTrue, Message: "awaiting required approvals"})
+		return pr
+	}
 	cache := &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "hot", Namespace: "ns"}}
 	cache.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Message: "no pod yet"}}
 	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(cache, promotion("done", "Completed"),
 		because("failed", "Failed", "Failed", metav1.ConditionTrue, "The sandbox changed after the request, ask again"), promotion("open", "Pending"),
-		promotion("new", ""), because("tag", "", "ImagesResolved", metav1.ConditionFalse, "the registry doesn't answer"),
+		promotion("new", ""), awaits("asked", "ImagesResolved", "it is known now"),
+		awaits("away", "ClusterConnected", "the cluster doesn't answer"), awaits("unlogged", "ChangesRecorded", "the audit log doesn't have it"),
+		because("tag", "", "ImagesResolved", metav1.ConditionFalse, "the registry doesn't answer"),
 		because("slow", "Executing", choristerv1alpha1.PromotionRolledOut, metav1.ConditionFalse, "ChoCompute/api doesn't run"), &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "x"},
 			Spec: choristerv1alpha1.ChoSandboxSpec{Name: "dana"}, Status: choristerv1alpha1.ChoSandboxStatus{Phase: "Ready"}}).Build(), interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -117,6 +124,9 @@ func TestWaitForCondition(t *testing.T) {
 		{"compute", "api", "", "Ready", "which namespace"},
 		{"wardrobe", "api", "ns", "Ready", "unknown resource type"},
 		{"promotion", "open", "", "Completed", "timeout: it is Pending"},
+		{"promotion", "asked", "", "Completed", "timeout: it is Pending: awaiting required approvals"},
+		{"promotion", "away", "", "Completed", "timeout: it is Pending: the cluster doesn't answer"},
+		{"promotion", "unlogged", "", "Completed", "timeout: it is Pending: the audit log doesn't have it"},
 		{"promotion", "new", "", "Completed", "timeout: it is new, and chorister hasn't looked at it yet"},
 		{"promotion", "tag", "", "Completed", "timeout: nobody can approve it yet: the registry doesn't answer"},
 		{"cache", "hot", "ns", "Ready", "timeout: Ready is False: no pod yet"},

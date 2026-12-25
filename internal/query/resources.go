@@ -231,6 +231,12 @@ func PromotionState(pr *choristerv1alpha1.ChoPromotionRequest) string {
 	if pr.Status.Phase == choristerv1alpha1.PromotionExecuting {
 		why = cmp.Or(meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionRolledOut), why)
 	}
+	// These are there only while they stop it, in any phase.
+	for _, stop := range []string{"ChangesRecorded", "ClusterConnected"} {
+		if c := meta.FindStatusCondition(pr.Status.Conditions, stop); c != nil && c.Status == metav1.ConditionFalse {
+			why = c
+		}
+	}
 	state := "it is " + cmp.Or(pr.Status.Phase, notSeen)
 	if why != nil && why.Message != "" {
 		state += ": " + why.Message
