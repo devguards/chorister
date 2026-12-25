@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/discovery"
 	"k8s.io/utils/ptr"
@@ -646,26 +647,34 @@ func (i *installer) podProblem(ctx context.Context, selector *metav1.LabelSelect
 }
 
 // ensureCluster creates the ChoCluster if there is none. One that exists stays as it is,
-// because that is where people configure chorister.
+// because that is where people configure chorister. Either way the API server has to reach the
+// webhooks for it: until it does, nobody can write anything of chorister.
 func (i *installer) ensureCluster(ctx context.Context) error {
 	err := until(ctx, waitForWebhooks, func(ctx context.Context) (string, error) {
 		cluster, err := i.cluster(ctx)
-		if err != nil || cluster != nil {
+		if err != nil {
 			return "", err
 		}
-		err = i.Create(ctx, &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "default"},
-			Spec: choristerv1alpha1.ChoClusterSpec{DNS: i.dns}})
+		if cluster != nil {
+			err = i.Patch(ctx, cluster, client.RawPatch(types.MergePatchType, []byte("{}")), client.DryRunAll)
+			if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) {
+				err = nil // That is an answer: the rules got stricter since somebody wrote it.
+			}
+		} else {
+			err = i.Create(ctx, &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "default"},
+				Spec: choristerv1alpha1.ChoClusterSpec{DNS: i.dns}})
+			if err == nil {
+				i.say("created ChoCluster default")
+			}
+		}
 		// It takes the API server a moment to notice the webhooks and their certificate.
 		if apierrors.IsInternalError(err) {
-			return err.Error(), nil
-		}
-		if err == nil {
-			i.say("created ChoCluster default")
+			return "the webhooks don't answer: " + err.Error(), nil
 		}
 		return "", err
 	})
 	if err != nil {
-		return fmt.Errorf("create the ChoCluster: %w", err)
+		return fmt.Errorf("write the ChoCluster: %w", err)
 	}
 	return nil
 }

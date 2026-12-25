@@ -213,6 +213,25 @@ func TestSetup(t *testing.T) {
 		t.Error("setup took the certificate out of the webhooks")
 	}
 
+	// The pod is ready, but the API server doesn't reach the webhooks.
+	silent := &admissionregistrationv1.ValidatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "silent"},
+		Webhooks: []admissionregistrationv1.ValidatingWebhook{{Name: "silent.chorister.dev",
+			FailurePolicy:           ptr.To(admissionregistrationv1.Fail),
+			SideEffects:             ptr.To(admissionregistrationv1.SideEffectClassNone),
+			AdmissionReviewVersions: []string{"v1"},
+			ClientConfig:            admissionregistrationv1.WebhookClientConfig{URL: ptr.To("https://127.0.0.1:1/")},
+			Rules: []admissionregistrationv1.RuleWithOperations{{
+				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create, admissionregistrationv1.Update},
+				Rule: admissionregistrationv1.Rule{APIGroups: []string{"chorister.dev"}, APIVersions: []string{"*"},
+					Resources: []string{"choclusters"}}}}}}}
+	must(c.Create(ctx, silent))
+	time.Sleep(time.Second) // until the API server knows it
+	webhooksAnswer := waitForWebhooks
+	waitForWebhooks = time.Second
+	refused(c, "the webhooks don't answer: Internal error occurred: failed calling webhook", "setup")
+	waitForWebhooks = webhooksAnswer
+	must(c.Delete(ctx, silent))
+
 	// The pod is ready, and the one before it still has the work. What the ChoCluster says is from that one.
 	lease := &coordinationv1.Lease{}
 	must(c.Get(ctx, client.ObjectKey{Namespace: controlPlaneNamespace, Name: "manager"}, lease))
@@ -450,9 +469,7 @@ func pretendController(ctx context.Context, c client.Client, server []byte) {
 				validating.Webhooks[i].ClientConfig.CABundle = server
 				validating.Webhooks[i].MatchConditions = off
 			}
-			if c.Update(ctx, validating) == nil {
-				webhooks = validating
-			}
+			_ = c.Update(ctx, validating)
 		}
 		mutating := &admissionregistrationv1.MutatingWebhookConfiguration{}
 		if c.Get(ctx, client.ObjectKey{Name: "chorister-mutating-webhook-configuration"}, mutating) == nil {
@@ -473,6 +490,7 @@ func pretendController(ctx context.Context, c client.Client, server []byte) {
 			webhooks = &admissionregistrationv1.ValidatingWebhookConfiguration{}
 		}
 		if err == nil {
+			webhooks = validating
 			n := *d.Spec.Replicas
 			d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation,
 				Replicas: n, UpdatedReplicas: n, ReadyReplicas: n, AvailableReplicas: n}

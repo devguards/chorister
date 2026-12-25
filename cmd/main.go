@@ -494,7 +494,12 @@ func main() {
 		setupLog.Error(err, "Failed to set up health check")
 		os.Exit(1)
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+	// The Service of the webhooks sends requests to this pod as soon as it is ready.
+	ready := healthz.Ping
+	if !webhooksOff {
+		ready = webhookServer.StartedChecker()
+	}
+	if err := mgr.AddReadyzCheck("readyz", ready); err != nil {
 		setupLog.Error(err, "Failed to set up ready check")
 		os.Exit(1)
 	}

@@ -499,7 +499,7 @@ means:
   names who asked for it, also if chorister had to refuse it first and gave it later.
 - **`chorister setup`** installs all of chorister from the binary alone: the objects of
   `config/default`, then the ChoCluster `default` if there is none. It needs a cluster administrator
-  and checks that and the requirements before it changes anything. It ends when the new controller
+  and checks that and the requirements before it changes anything. It ends when the API server reaches the webhooks, the new controller
   has taken over the work from the one before it and the audit log takes events. Run again, it changes nothing; a newer one updates, and puts back rules that
   are missing or changed. An existing ChoCluster stays as it is, and so do the image, replicas, arguments,
   environment and resources that people set on the controller's Deployment (`--force` puts

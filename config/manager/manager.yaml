@@ -82,8 +82,10 @@ spec:
           httpGet:
             path: /readyz
             port: 8081
-          initialDelaySeconds: 5
-          periodSeconds: 10
+          # Nobody can write an object of chorister until this pod is ready, so ask often. Once it
+          # is, it may be slow for half a minute.
+          periodSeconds: 1
+          failureThreshold: 30
         # The API server goes on sending requests for the webhooks to a pod that ends for a
         # moment. If it didn't listen any more, writing any object of chorister would be refused.
         lifecycle:
