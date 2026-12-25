@@ -188,7 +188,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	mgr, err := ctrl.NewManager(config, ctrl.Options{
+	options := ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
@@ -202,7 +202,16 @@ func main() {
 			c, err := client.New(config, options)
 			return controller.SavesStatus(c), err
 		},
-	})
+	}
+	var lease *controller.WatchLease
+	if enableLeaderElection {
+		if lease, err = controller.NewWatchLease(config, options.LeaderElectionID); err != nil {
+			setupLog.Error(err, "Failed to set up the leader election")
+			os.Exit(1)
+		}
+		options.LeaderElectionResourceLockInterface = lease
+	}
+	mgr, err := ctrl.NewManager(config, options)
 	if err != nil {
 		setupLog.Error(err, "Failed to start manager")
 		os.Exit(1)
@@ -385,6 +394,7 @@ func main() {
 		WebhooksOff:    webhooksOff,
 		Schemas:        schemaGuard,
 		Policies:       policyGuard,
+		Lease:          lease,
 		Scheme:         mgr.GetScheme(),
 		AuditLogger:    auditLogger,
 		ClusterClients: clusterClients,

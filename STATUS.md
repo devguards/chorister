@@ -1038,7 +1038,13 @@ ChoPromotionRequest only.
     machine: then a change is refused after 10 seconds with `failed calling webhook`, and has to be made again. `admin isolate` does that by
     itself for a minute. Without any controller, the way under "Break-glass" in SECURITY_COMPLIANCE.md closed a way in 5 seconds.
     Limits: with a single worker machine both are on it. After a lost machine is back both can be on the same one, and nothing moves
-    them or says so (read, not tried): delete one of the pods then. The audit log doesn't say that chorister was away.
+    them or says so (read, not tried): delete one of the pods then.
+18. **chorister being away is on record** as `ControllerAway`, with from when to when, if no controller was the leader for more than a minute: also if all were
+    switched off on purpose, or if each one ended before it looked at the cluster. The end is when the one that puts it on record became the leader. The beginning
+    is when the last one renewed its Lease (`cho-system/103673db.chorister.dev`), or gave it back. A new leader keeps that in the annotation
+    `chorister.dev/unwatched-since` with the same write that makes it the leader, so nothing is written more often than before. If somebody deletes the
+    Lease meanwhile, the event says that nobody knows since when; who changes the annotation or the time in the Lease isn't noticed. A controller that is the leader and can't do its
+    work doesn't count as away. Part 1 of the evidence says that what others changed in that time was found only afterwards.
 
 ## Open product decisions (not engineering tasks)
 

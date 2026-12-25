@@ -86,6 +86,8 @@ type ChoClusterReconciler struct {
 	WebhooksOff bool
 	// Schemas puts back the kinds of chorister. Without it nobody looks at them.
 	Schemas *SchemaGuard
+	// Lease knows when a controller looked last. Without it nobody says when none did.
+	Lease *WatchLease
 	// Policies puts back the admission policies that were changed.
 	Policies *PolicyGuard
 
@@ -147,6 +149,11 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	if err := r.checkRecord(ctx, cluster); err != nil {
 		return ctrl.Result{}, err
+	}
+	if !deleting {
+		if err := r.recordUnwatched(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	record := func() error {
 		if deleting {

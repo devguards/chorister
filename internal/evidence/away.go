@@ -29,7 +29,36 @@ const (
 	ofAway = "away"
 
 	actionPrimaryChanged = "DatabasePrimaryChanged"
+	actionControllerAway = "ControllerAway"
 )
+
+// findUnwatched says when no controller ran in the period, in one line. A path that was open only then is in no other line.
+func (s *summary) findUnwatched(f *findings, events []audit.Record) {
+	var all []finding
+	for _, e := range events {
+		if e.Action != actionControllerAway {
+			continue
+		}
+		one := finding{rank: pathOpen, title: "chorister was away, and nobody watched the cluster", until: e.Timestamp, events: []uint64{e.Seq},
+			advice: "What others changed in that time, chorister found only after it, and what they had undone by then it never saw. Only the log of the Kubernetes API server can say that"}
+		if until, err := time.Parse(time.RFC3339, e.Details["until"]); err == nil {
+			one.until = until
+		}
+		if one.until.Before(s.m.Period.From) {
+			continue
+		}
+		if since, err := time.Parse(time.RFC3339, e.Details["since"]); err == nil {
+			one.from = since
+		} else {
+			one.noStart, one.detail = true, "Nobody knows since when: the Lease that says so was gone"
+		}
+		all = append(all, one)
+	}
+	if len(all) > 1 {
+		all = []finding{together(all)}
+	}
+	f.unknown = append(f.unknown, all...)
+}
 
 // findAway says when nobody could use a database in production: one line for each database, however often that
 // was. What chorister did itself isn't wrong, and has a line of its own.

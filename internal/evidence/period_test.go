@@ -299,6 +299,36 @@ func TestFindingsOverThePeriod(t *testing.T) {
 	}
 }
 
+// While no controller ran, nobody noticed what others did. It isn't among what was wrong, but among what wasn't checked.
+func TestNobodyWatched(t *testing.T) {
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	away := func(from, until int, since bool) audit.Event {
+		at := func(minutes int) string { return start.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339) }
+		e := audit.Event{Action: "ControllerAway", Resource: "ChoCluster/cluster", Timestamp: start.Add(time.Duration(until) * time.Minute), Details: map[string]string{"until": at(until)}}
+		if since {
+			e.Details["since"] = at(from)
+		}
+		return e
+	}
+	const after = "What others changed in that time, chorister found only after it, and what they had undone by then it never saw. Only the log of the Kubernetes API server can say that"
+	for want, all := range map[string][]audit.Event{
+		"From 2026-01-02 00:10:00 to 00:40:00: **chorister was away, and nobody watched the cluster**: " + after + " (see event 1)": {away(10, 40, true)},
+		"Until 2026-01-02 00:40:00: **chorister was away, and nobody watched the cluster**: Nobody knows since when: the Lease that says so was gone. " +
+			after + " (see event 1)": {away(0, 40, false)},
+		"**chorister was away, and nobody watched the cluster**: 2 times, the first at 2026-01-02 00:10:00, the last until 01:20:00, 50 minutes in all. " + after + " (see part 8)": {away(10, 40, true), away(60, 80, true)},
+	} {
+		s := newSummary(&Manifest{Application: shop, CollectedAt: start.Add(2 * time.Hour), Period: Period{From: start, To: start.Add(2 * time.Hour)}},
+			&content{log: periodLog(start, start.Add(2*time.Hour), all)})
+		got := linesAbout("chorister was away", s.f.unknown)
+		if len(got) != 1 || got[0] != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+		if many := len(s.manyTimes()) == 1; many != strings.Contains(want, "part 8") {
+			t.Errorf("part 8 has each time: %t", many)
+		}
+	}
+}
+
 // A database that comes and goes is one line, and what chorister did itself isn't among what is wrong.
 func TestADatabaseThatWasAwayIsOneLine(t *testing.T) {
 	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)

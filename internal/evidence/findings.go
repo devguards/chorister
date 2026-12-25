@@ -351,7 +351,7 @@ func together(same []finding) finding {
 	}
 	if len(one.about) > 0 {
 		one.detail += ". It " + map[bool]string{true: "was", false: "is"}[over] + " about " + some(one.about, 5)
-	} else if one.gap == nil {
+	} else if one.gap == nil && same[0].detail != "" {
 		one.detail += ". The first: " + same[0].detail
 	}
 	return one
@@ -399,7 +399,7 @@ func duration(d time.Duration) string {
 
 // manyTimes are the findings that stand for several.
 func (s *summary) manyTimes() []finding {
-	return slices.DeleteFunc(slices.Concat(s.f.holds, s.f.ended), func(f finding) bool { return len(f.times) == 0 })
+	return slices.DeleteFunc(slices.Concat(s.f.holds, s.f.ended, s.f.unknown), func(f finding) bool { return len(f.times) == 0 })
 }
 
 // timesSection has every single time of what part 1 says in one line.
@@ -932,6 +932,7 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 func (s *summary) findForeign(f *findings) (strays []stray) {
 	events := s.history()
 	s.differences = differences(events)
+	s.findUnwatched(f, events)
 	defer s.findDifferences(f)
 	now := s.foreignNow()
 	for _, kind := range remarkable {
