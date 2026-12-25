@@ -109,12 +109,12 @@ chorister also sees no change in the storage behind the cluster, such as a disk 
 
 StackGres keeps the password of its own superuser in the Secret `<domain>-<name>` next to it. No compute may name it, in production or a sandbox. In production no member reads Secrets. In a sandbox whoever may read Secrets there can be superuser of the database in that sandbox.
 
-**Backups of databases.** If the ChoCluster names a bucket (`spec.databaseBackups`), each database in production is backed up there once a day, and says so in its condition `BackedUp`. Nobody has restored one yet ([CHECKLIST.md](CHECKLIST.md)). Three things keep the bucket apart:
+**Backups of databases.** If the ChoCluster names a bucket (`spec.databaseBackups`), each database in production is backed up there once a day, and says so in its condition `BackedUp`. Restoring one (`spec.restoreFrom`) was tried with a bucket in the test cluster only, not with one of a cloud provider ([CHECKLIST.md](CHECKLIST.md)). Three things keep the bucket apart:
 - Its key opens the backups of all applications. chorister copies it only into the namespaces of domains, never into a sandbox. StackGres makes a second copy next to it. A ChoCompute that names one of the two is refused.
 - Of all pods in the domains, only those of databases in production may connect to it, by their label and the service account of StackGres (policy `database-backups`). Outside the cluster it has to be https.
 - StackGres' Job for a backup doesn't say that it gives up the rights which domains let no pod keep, so it couldn't run. chorister's webhook adds that to the Job, if an operator made it for an SGBackup. It only takes rights away; the Pod Security level stays "restricted". If the webhook doesn't answer, there is no backup, and the status says so once the last one is two days old.
 
-**chorister makes no last backup before a deletion yet**, so nobody deletes production data in passing. Deleting an application, taking a domain out of it, and deleting an archived database are refused while a volume or an SGCluster of a database would go with it. If the webhooks were off, chorister waits before the first namespace goes, and `Ready` says for what (reason `NoLastBackup`). What that loses is said by name:
+**Nobody deletes production data in passing.** Before an application, a domain taken out of it, or an archived database goes, chorister makes a last backup of each database in production, and the audit log says where it is. While that isn't possible, the deletion waits, and `Ready` says for what (reason `NoLastBackup`). Without a bucket there can't be one: then the deletion is refused as long as a volume or an SGCluster of a database would go with it, until somebody gives up the data by name:
 
 ```bash
 kubectl annotate --overwrite choapplication shop -n cho-system chorister.dev/delete-without-backup=pay/main
@@ -257,7 +257,7 @@ Earlier versions of this document claimed these. They don't exist, or do nothing
 | Alerts | Nobody is alerted. Grafana has no data sources |
 | Runtime detection | Policies for Tetragon are written; nobody reads what it finds, and the report never says Pass |
 | Results of kube-bench | It is scheduled every week, but its pod can't see the settings of the node, so the result would be wrong. Nobody collects it, and the check is Unknown |
-| Databases and their backups | Databases in production are backed up once a day if the ChoCluster names a bucket. Nobody has restored one yet, and the evidence doesn't mention them. None is made before a deletion, so one with production data is only deleted after an administrator gave it up by name, on record. The rest has no backups either |
+| Databases and their backups | Databases in production are backed up once a day if the ChoCluster names a bucket. The evidence says which ones had no good backup, and when. A last one is made before a deletion; without a bucket, production data is only deleted after an administrator gave it up by name, on record. Restoring was tried only with a bucket in the test cluster. Nothing else has backups |
 | High availability required by a profile | `policy.ha` has no effect |
 | Removing people who left an OIDC group | Access ends with the membership or its expiry date only |
 | Access reviews | `chorister admin member audit` lists memberships that expired or have no end. Nobody is reminded |
