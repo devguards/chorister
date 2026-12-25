@@ -504,7 +504,8 @@ means:
   requests, and the webhook decides what they may write there and in which. Nothing else
   there, but they can read their own membership and their own sandboxes. RBAC can't tell applications apart, so members see
   the requests of all applications in that namespace.
-  Creating sandboxes, applications and memberships stays with platform admins.
+  Creating sandboxes, applications and memberships stays with platform admins, and so does destroying a sandbox, also
+  for its owner. `sandbox destroy` says so.
 - **Editing in the own sandbox**: chorister's component kinds are part of the
   Kubernetes roles `edit`, `admin` and `view`, so a developer can `chorister apply`
   to their sandbox and read production without a role made by hand.

@@ -745,6 +745,10 @@ var _ = Describe("Admission policies", Ordered, func() {
 		queue.Status.Lifecycle = "Archived"
 		Expect(controller.Status().Update(ctx, queue)).To(Succeed())
 		Expect(person.Delete(ctx, queue)).To(refusedComponent)
+		queue.Status.DeletableAfter = ptr.To(metav1.Date(2027, 1, 23, 12, 0, 0, 0, time.UTC))
+		Expect(controller.Status().Update(ctx, queue)).To(Succeed())
+		Expect(person.Delete(ctx, queue)).To(beRefused("this is archived and kept until 2027-01-23T12:00:00Z"))
+		Expect(person.Patch(ctx, queue, change)).To(refusedComponent)
 		queue.Status.Lifecycle = "Deletable"
 		Expect(person.Status().Update(ctx, queue)).To(refusedComponent)
 		Expect(controller.Status().Update(ctx, queue)).To(Succeed())

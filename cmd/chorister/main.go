@@ -586,24 +586,14 @@ func newSandboxDestroyCmd() *cobra.Command {
 				}
 			}
 
-			var list choristerv1alpha1.ChoSandboxList
-			if err := c.List(cmd.Context(), &list); err != nil {
-				return fmt.Errorf("list ChoSandboxes: %w", err)
+			target, err := q.FindSandbox(cmd.Context(), app, domain, name)
+			if err != nil {
+				return fmt.Errorf("find it in domain %s of application %s: %w", domain, app, err)
 			}
 
-			var target *choristerv1alpha1.ChoSandbox
-			for i := range list.Items {
-				sb := &list.Items[i]
-				if sb.Spec.Application == app && sb.Spec.Domain == domain && sb.Spec.Name == name {
-					target = sb
-					break
-				}
-			}
-			if target == nil {
-				return fmt.Errorf("sandbox %q not found in domain %s of application %s", name, domain, app)
-			}
-
-			if err := c.Delete(cmd.Context(), target); err != nil {
+			if err := c.Delete(cmd.Context(), target); apierrors.IsForbidden(err) {
+				return fmt.Errorf("a platform admin destroys sandboxes. A role in a domain doesn't allow that, even to the owner: %w", err)
+			} else if err != nil {
 				return fmt.Errorf("delete ChoSandbox: %w", err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Sandbox %q deleted from domain %s in application %s (controller will clean up namespace)\n", name, domain, app)
@@ -1044,7 +1034,7 @@ func showRequested(cmd *cobra.Command, c client.Client, pr *choristerv1alpha1.Ch
 		why = err.Error()
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(),
-		"What it changes, and what production loses, can't be shown now: %s. See it later with: chorister approve %s\n", why, pr.Name)
+		"What it changes, and what production loses, can't be shown now: %s. See it later with: chorister get promotion %s\n", why, pr.Name)
 	return err
 }
 
@@ -3354,7 +3344,7 @@ func newEventsCmd() *cobra.Command {
 		Long:  `Lists Kubernetes Events related to chorister resources. Scope to a domain or sandbox to narrow results. Defaults to the last hour with a limit of 100 events.`,
 		Example: `  chorister events
   chorister events --domain payments --since 24h
-  chorister events --domain payments --sandbox alice`,
+  chorister events --sandbox alice`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			domain, _ := cmd.Flags().GetString("domain")
 			sandbox, _ := cmd.Flags().GetString("sandbox")
@@ -3370,7 +3360,14 @@ func newEventsCmd() *cobra.Command {
 
 			// Resolve namespace from flags
 			namespace := ""
-			if domain != "" || sandbox != "" {
+			if sandbox != "" && (domain == "" || app == "") {
+				box, err := q.FindSandbox(cmd.Context(), app, domain, sandbox)
+				if err != nil {
+					return err
+				}
+				app, domain = box.Spec.Application, box.Spec.Domain
+			}
+			if domain != "" {
 				if app == "" {
 					apps, qerr := q.ListApplications(cmd.Context())
 					if qerr != nil {
@@ -3382,9 +3379,9 @@ func newEventsCmd() *cobra.Command {
 						return fmt.Errorf("--app is required when multiple applications exist")
 					}
 				}
-				if sandbox != "" && domain != "" {
+				if sandbox != "" {
 					namespace = ownership.SandboxNamespace(app, domain, sandbox)
-				} else if domain != "" {
+				} else {
 					namespace = app + "-" + domain
 				}
 			}
@@ -3825,7 +3822,7 @@ func newWaitCmd() *cobra.Command {
 		Short: "Wait for a chorister resource to reach a condition",
 		Long: `Blocks until a chorister resource reaches the specified condition, then exits 0.
 Exits 1 if the timeout is reached before the condition is met, and says how things are. Exits 1 at once
-if waiting can't help: you may not read the resource, or the promotion ended in another way.
+if waiting can't help: you may not read the resource (of a sandbox, after 20 seconds, as it may be new), or the promotion ended in another way.
 
 Conditions: Ready, Completed, Approved, Failed
 Resource types: compute, database, queue, cache, storage, network, sandbox, promotion

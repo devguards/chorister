@@ -1330,6 +1330,22 @@ func TestCLI_Events(t *testing.T) {
 	if err != nil || !strings.Contains(inBox, "SeenInSandbox") {
 		t.Errorf("events of a sandbox: got %v, %s", err, inBox)
 	}
+	mine := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: controlPlaneNamespace},
+		Spec: choristerv1alpha1.ChoSandboxSpec{Application: "myproduct", Domain: "payments", Name: "alice"}}
+	elsewhere := event.DeepCopy()
+	elsewhere.Name, elsewhere.Namespace, elsewhere.Reason = "other", "myproduct-payments", "SeenElsewhere"
+	box = fake.NewClientBuilder().WithScheme(s).WithObjects(event.DeepCopy(), elsewhere, mine).WithInterceptorFuncs(interceptor.Funcs{
+		Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+			return apierrors.NewForbidden(schema.GroupResource{Resource: "chosandboxes"}, "x", errors.New("no access"))
+		}}).Build()
+	inBox, err = executeCmdWithClient(box, "events", "--app", "myproduct", "--sandbox", "alice")
+	if err != nil || !strings.Contains(inBox, "SeenInSandbox") || strings.Contains(inBox, "SeenElsewhere") {
+		t.Errorf("events of a sandbox without its domain: got %v, %s", err, inBox)
+	}
+	_, err = executeCmdWithClient(box, "sandbox", "destroy", "--app", "myproduct", "--domain", "payments", "--name", "alice")
+	if err == nil || !strings.Contains(err.Error(), "a platform admin destroys sandboxes") {
+		t.Errorf("who may not destroy a sandbox should read who can, got %v", err)
+	}
 
 	out, err := executeCmdWithClient(fc, "events", "--domain", "payments", "--app", "myproduct")
 	if err != nil {
@@ -1413,7 +1429,7 @@ func TestCLI_Promote_StampsAuthenticatedRequester(t *testing.T) {
 	if err != nil {
 		t.Fatalf("promote error: %v", err)
 	}
-	if !strings.Contains(out, "chorister hasn't looked into the sandbox yet. See it later with: chorister approve") {
+	if !strings.Contains(out, "chorister hasn't looked into the sandbox yet. See it later with: chorister get promotion") {
 		t.Errorf("should say how to see the changes later:\n%s", out)
 	}
 

@@ -152,6 +152,10 @@ func (q *Querier) GetResource(ctx context.Context, kind, name, namespace string)
 	}
 }
 
+// rightsCome is how long after the start of a wait for a sandbox a refusal can mean that it is new:
+// chorister gives its owner the rights a few seconds after somebody made it.
+var rightsCome = 20 * time.Second
+
 // WaitForCondition waits until the named resource has the condition type set to True, or is in the
 // phase of that name. It gives up at once if waiting can't help, and at the timeout it says how
 // things are.
@@ -163,6 +167,7 @@ func (q *Querier) WaitForCondition(ctx context.Context, kind, name, namespace, c
 	defer ticker.Stop()
 
 	state := "the cluster didn't answer"
+	began := time.Now()
 	for {
 		obj, err := q.GetResource(waiting, kind, name, namespace)
 		switch {
@@ -173,6 +178,8 @@ func (q *Querier) WaitForCondition(ctx context.Context, kind, name, namespace, c
 			} else if over {
 				return fmt.Errorf("%s %s will not be %s any more: %s", kind, name, conditionType, state)
 			}
+		case strings.EqualFold(kind, "sandbox") && apierrors.IsForbidden(err) && time.Since(began) < rightsCome:
+			state = err.Error()
 		case errors.Is(err, errNeverThere), apierrors.IsForbidden(err), apierrors.IsUnauthorized(err), meta.IsNoMatchError(err):
 			return err
 		case waiting.Err() == nil:

@@ -76,6 +76,31 @@ func (q *Querier) listSandboxes(ctx context.Context, list *choristerv1alpha1.Cho
 	return nil
 }
 
+// FindSandbox returns the one sandbox with a name. Without an application or a domain it looks in all
+// that the caller may read.
+func (q *Querier) FindSandbox(ctx context.Context, app, domain, name string) (*choristerv1alpha1.ChoSandbox, error) {
+	var list choristerv1alpha1.ChoSandboxList
+	if err := q.listSandboxes(ctx, &list, ""); err != nil {
+		return nil, wrapError("ChoSandbox", name, "", err)
+	}
+	var found *choristerv1alpha1.ChoSandbox
+	for i := range list.Items {
+		spec := &list.Items[i].Spec
+		if spec.Name != name || app != "" && spec.Application != app || domain != "" && spec.Domain != domain {
+			continue
+		}
+		if found != nil {
+			return nil, fmt.Errorf("there are several sandboxes %q, one in domain %s of application %s and one in domain %s of application %s: say which with --app and --domain",
+				name, found.Spec.Domain, found.Spec.Application, spec.Domain, spec.Application)
+		}
+		found = &list.Items[i]
+	}
+	if found == nil {
+		return nil, fmt.Errorf("sandbox %q not found", name)
+	}
+	return found, nil
+}
+
 // ListSandboxesByDomain returns sandboxes for a given app + domain.
 func (q *Querier) ListSandboxesByDomain(ctx context.Context, appName, domainName string) ([]SandboxInfo, error) {
 	var list choristerv1alpha1.ChoSandboxList

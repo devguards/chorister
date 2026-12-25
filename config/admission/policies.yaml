@@ -284,6 +284,10 @@ spec:
     reason: Forbidden
     message: >-
       production changes only by promotion. Change it in a sandbox, then: chorister promote
+    messageExpression: >-
+      request.operation == "DELETE" && oldObject.?status.?lifecycle.orValue("") == "Archived" && oldObject.?status.?deletableAfter.hasValue() ?
+      "this is archived and kept until " + string(oldObject.status.deletableAfter) + ". After that, an administrator can delete it" :
+      "production changes only by promotion. Change it in a sandbox, then: chorister promote"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

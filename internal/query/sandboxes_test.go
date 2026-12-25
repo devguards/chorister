@@ -163,7 +163,20 @@ func TestSandboxesOfAMember(t *testing.T) {
 	if err := NewQuerier(c).WaitForCondition(context.Background(), "sandbox", "mine", "team", "Active", time.Second); err != nil {
 		t.Errorf("waiting for the own sandbox: %v", err)
 	}
+	// Right after it was made, the rights to it aren't there yet.
+	defer func(before time.Duration) { rightsCome = before }(rightsCome)
 	may = nil
+	time.AfterFunc(300*time.Millisecond, func() { may = []string{"mine"} })
+	if err := NewQuerier(c).WaitForCondition(context.Background(), "sandbox", "mine", "team", "Active", time.Minute); err != nil {
+		t.Errorf("waiting for a sandbox right after it was made: %v", err)
+	}
+	if one, err := NewQuerier(c).FindSandbox(context.Background(), "a", "", "mine"); err != nil || one.Name != "mine" {
+		t.Errorf("found %v, %v", one, err)
+	}
+	if _, err := NewQuerier(c).FindSandbox(context.Background(), "b", "", "mine"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Errorf("the sandbox of another application: %v", err)
+	}
+	rightsCome, may = 0, nil
 	if err := NewQuerier(c).WaitForCondition(context.Background(), "sandbox", "mine", "", "Active", time.Minute); err == nil ||
 		!strings.Contains(err.Error(), "name the namespace") {
 		t.Errorf("a refusal says what may help: %v", err)
