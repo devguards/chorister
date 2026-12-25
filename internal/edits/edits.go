@@ -32,13 +32,15 @@ import (
 // Annotation holds the notes as JSON. The webhook lets nobody else write it.
 const Annotation = "chorister.dev/edits"
 
-// What was changed. Isolated and RemovedDomain are followed by the name of a domain.
+// What was changed. Isolated and RemovedDomain are followed by the name of a domain, and
+// WithoutBackup by that of a database that may be deleted without a last backup.
 const (
 	Spec          = "spec"
 	Deletion      = "deletion"
 	Isolated      = "isolated:"
 	Restored      = "restored:"
 	RemovedDomain = "removed-domain:"
+	WithoutBackup = "without-backup:"
 )
 
 // Controller is the name for what the controller does by itself.

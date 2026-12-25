@@ -17,8 +17,11 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,6 +41,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 var _ = Describe("The notes about who changed an object", func() {
@@ -345,6 +349,79 @@ var _ = Describe("The notes about who changed an object", func() {
 		}
 	})
 })
+
+// Data in production is worth a refusal, whichever way it would go.
+func TestNobodyDeletesProductionDataUnsaid(t *testing.T) {
+	known := runtime.NewScheme()
+	if err := errors.Join(choristerv1alpha1.AddToScheme(known), corev1.AddToScheme(known)); err != nil {
+		t.Fatal(err)
+	}
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "cho-system"},
+		Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{{Name: "pay"}, {Name: "web"}}}}
+	db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "shop-pay"}, Spec: choristerv1alpha1.ChoDatabaseSpec{Domain: "pay"}}
+	namespace := func(name string) *corev1.Namespace {
+		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{ownership.Annotation: ownership.ApplicationOwner(app)}}}
+	}
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "shop-pay", Labels: map[string]string{"stackgres.io/cluster-name": "pay-main"}}}
+	dry := true
+	for _, tt := range []struct {
+		name    string
+		allowed string
+		refused bool
+	}{{"nobody gave it up", "", true}, {"somebody gave up another one", "web/main,pay/other", true}, {"somebody gave it up", "web/main, pay/main", false}} {
+		app := app.DeepCopy()
+		app.Annotations = map[string]string{choristerv1alpha1.WithoutBackupAnnotation: tt.allowed}
+		c := fake.NewClientBuilder().WithScheme(known).WithObjects(app, namespace("shop-pay"), namespace("shop-web"), claim).Build()
+		raw, err := json.Marshal(app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deletion := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Delete, Namespace: app.Namespace, DryRun: &dry,
+			Kind: metav1.GroupVersionKind{Group: "chorister.dev", Version: "v1alpha1", Kind: "ChoApplication"}, OldObject: runtime.RawExtension{Raw: raw}}}
+		if got := (&deletionRecorder{reader: c, writer: c}).Handle(t.Context(), deletion); got.Allowed == tt.refused ||
+			tt.refused && !strings.Contains(got.Result.Message, "no last backup of database pay/main.") {
+			t.Errorf("%s, the application is deleted: %v", tt.name, got)
+		}
+		less := app.DeepCopy()
+		less.Spec.Domains = less.Spec.Domains[1:]
+		if _, err := (&ChoApplicationCustomValidator{Reader: c}).ValidateUpdate(t.Context(), app, less); (err != nil) != tt.refused {
+			t.Errorf("%s, its domain is taken out: %v", tt.name, err)
+		}
+		less.Spec.Domains = app.Spec.Domains[:1]
+		if _, err := (&ChoApplicationCustomValidator{Reader: c}).ValidateUpdate(t.Context(), app, less); err != nil {
+			t.Errorf("%s, a domain without data is taken out: %v", tt.name, err)
+		}
+		if _, err := (&ChoDatabaseCustomValidator{Reader: c}).ValidateDelete(t.Context(), db); (err != nil) != tt.refused {
+			t.Errorf("%s, the database is deleted: %v", tt.name, err)
+		}
+	}
+}
+
+func TestWhoGaveUpADatabaseIsNoted(t *testing.T) {
+	const recorded = `"status":{"audited":{"edits":9}}`
+	update := func(user, before, after string) string {
+		got := (&editRecorder{}).Handle(t.Context(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Update,
+			UserInfo: authenticationv1.UserInfo{Username: user}, OldObject: runtime.RawExtension{Raw: []byte(before)}, Object: runtime.RawExtension{Raw: []byte(after)}}})
+		text, err := json.Marshal(got.Patches)
+		if err != nil || !got.Allowed {
+			t.Fatal(err, got)
+		}
+		return string(text)
+	}
+	object := func(given, notes string) string {
+		return fmt.Sprintf(`{"metadata":{"annotations":{%q:%q,%q:%q}},%s}`, choristerv1alpha1.WithoutBackupAnnotation, given, edits.Annotation, notes, recorded)
+	}
+	if got := update("dana", object("", "[]"), object("pay/main", "[]")); !strings.Contains(got, "dana") || !strings.Contains(got, "without-backup:pay/main") {
+		t.Errorf("no note: %s", got)
+	}
+	note := `[{"seq":9,"user":"dana","what":"without-backup:pay/main","at":"2026-01-01T00:00:00Z","count":1}]`
+	if got := update("erin", object("pay/main", note), object("pay/main", "[]")); !strings.Contains(got, "dana") {
+		t.Errorf("the name is lost while the database is there: %s", got)
+	}
+	if got := update("erin", object("pay/main", note), object("", note)); strings.Contains(got, "dana") {
+		t.Errorf("the note outlives what it is about: %s", got)
+	}
+}
 
 // Whoever has the role "edit" may impersonate chorister's account, but not add a pod to it.
 func TestEditsWebhooksKnowTheControllerByItsPod(t *testing.T) {

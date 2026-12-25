@@ -417,6 +417,10 @@ func TestFindingsFromEvents(t *testing.T) {
 				"It went between 2026-01-01 00:30:00 and 2026-01-01 02:00:00. chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 02:00:00 (see event 2)"},
 			ended: []string{"At 2026-01-01 01:00:00: **The namespace of a domain was deleted, and not by chorister**: shop-web, with everything in it. " +
 				"Somebody deleted it at 2026-01-01 00:59:00. chorister can't tell who did it, only the log of the Kubernetes API server can (see event 1)"}},
+		"data without a last backup": {events: []audit.Event{event("DomainNamespaceDeleted", "namespace", "shop-api"),
+			event("DomainNamespaceDeleted", "namespace", "shop-web", "withoutBackup", "web/main, allowed by dana@x at 2026-01-01T00:59:00Z")}, ended: []string{
+			"At 2026-01-01 02:00:00: **Production data was deleted without a last backup**: database web/main, allowed by dana@x at 2026-01-01T00:59:00Z. " +
+				"What went is namespace shop-web (see event 2)"}},
 		"a sandbox without its namespace": {events: []audit.Event{event("SandboxNamespaceGone", "namespace", "shop-web-sandbox-dana", "name", "dana", "owner", "dana@x", "goneAfter", "2026-01-01T00:30:00Z", "goneBefore", "2026-01-01T01:00:00Z")}, ended: []string{
 			"At 2026-01-01 01:00:00: **The namespace of a sandbox was deleted, and not by chorister**: shop-web-sandbox-dana of dana@x, with everything in it. " +
 				"It went between 2026-01-01 00:30:00 and 2026-01-01 01:00:00. chorister can't tell who did it, only the log of the Kubernetes API server can (see event 1)"}},

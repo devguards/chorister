@@ -84,10 +84,6 @@ type ChoDatabaseStatus struct {
 	// +optional
 	DeletableAfter *metav1.Time `json:"deletableAfter,omitempty"`
 
-	// finalSnapshotRef is the reference to the final backup snapshot.
-	// +optional
-	FinalSnapshotRef string `json:"finalSnapshotRef,omitempty"`
-
 	// compiledWithRevision is the controller revision that compiled this resource.
 	// +optional
 	CompiledWithRevision string `json:"compiledWithRevision,omitempty"`

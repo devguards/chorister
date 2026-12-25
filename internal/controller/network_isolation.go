@@ -43,6 +43,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/encryption"
+	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -749,6 +750,9 @@ func (r *ChoApplicationReconciler) notRecorded(ctx context.Context, app *chorist
 	return goerrors.Join(closeErr, auditErr)
 }
 
+// reasonNoLastBackup says that something waits, because production data would be gone for good.
+const reasonNoLastBackup = "NoLastBackup"
+
 // reportFailure sets Ready to False when a reconcile ends in an error.
 func (r *ChoApplicationReconciler) reportFailure(ctx context.Context, app *choristerv1alpha1.ChoApplication, err error) {
 	if err == nil || errors.IsConflict(err) {
@@ -761,6 +765,9 @@ func (r *ChoApplicationReconciler) reportFailure(ctx context.Context, app *chori
 	reason := "ReconcileFailed"
 	if ownership.IsRefused(err) {
 		reason = reasonNamespaceRefused
+	}
+	if unsaved := (*lastbackup.Error)(nil); goerrors.As(err, &unsaved) {
+		reason = reasonNoLastBackup
 	}
 	setCondition(&app.Status.Conditions, metav1.Condition{
 		Type:               "Ready",

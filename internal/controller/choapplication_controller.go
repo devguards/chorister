@@ -20,6 +20,7 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,6 +48,8 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -281,6 +284,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err := r.Status().Update(ctx, app); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.forgetAllowed(ctx, app); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	if len(waiting) > 0 {
 		return ctrl.Result{RequeueAfter: linkCheckInterval}, nil // Nothing wakes us when the target writes its policy.
@@ -470,6 +476,10 @@ func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, 
 	if err := auditLastEdits(ctx, r.Client, r.AuditLogger, app); err != nil {
 		return err
 	}
+	// Before the first one goes, all have to be settled.
+	if _, err := lastbackup.Of(ctx, r.live(), app, slices.Collect(maps.Keys(app.Status.DomainNamespaces))...); err != nil {
+		return err
+	}
 	for domainName, nsName := range app.Status.DomainNamespaces {
 		if err := r.deleteNamespace(ctx, app, domainName); err != nil {
 			return err
@@ -479,11 +489,56 @@ func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, 
 	return nil
 }
 
+// withoutBackupDetail names in an event the databases that went without a last backup, and who allowed it.
+const withoutBackupDetail = "withoutBackup"
+
+// forgetAllowed takes the databases that are gone out of the annotation that allows to delete them.
+// A new one with the same name must not go because somebody gave up the old one.
+func (r *ChoApplicationReconciler) forgetAllowed(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
+	names := app.WithoutBackup()
+	if len(names) == 0 {
+		return nil
+	}
+	there, err := lastbackup.Of(ctx, r.live(), app, lastbackup.Domains(app)...)
+	if unsaved := (*lastbackup.Error)(nil); err != nil && !goerrors.As(err, &unsaved) {
+		return err
+	}
+	kept := slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		domain, database, _ := strings.Cut(name, "/")
+		for _, c := range app.Status.Promoted[domain].Resources {
+			if c.Kind == kindDatabase && c.Name == database {
+				// A promotion after that put it there, perhaps while the old one was still going. Otherwise
+				// the event that it is gone needs the name of who allowed it.
+				return slices.ContainsFunc(edits.Of(app), func(e edits.Edit) bool {
+					return e.What == edits.WithoutBackup+name && c.SeenAt != nil && e.At.Before(c.SeenAt.Time)
+				})
+			}
+		}
+		return !slices.Contains(there, name)
+	})
+	if len(kept) == len(names) {
+		return nil
+	}
+	before := app.DeepCopy()
+	app.Annotations[choristerv1alpha1.WithoutBackupAnnotation] = strings.Join(kept, ",")
+	if len(kept) == 0 {
+		delete(app.Annotations, choristerv1alpha1.WithoutBackupAnnotation)
+	}
+	return r.Patch(ctx, app, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+}
+
 // deleteNamespace records and deletes the namespace of a domain if it exists and
-// belongs to it.
+// belongs to it. It returns a *lastbackup.Error if that has production data to lose.
 func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *choristerv1alpha1.ChoApplication, domainName string) error {
 	err := deleteClaimed(ctx, r.Client, ownership.ForDomain(app, domainName), func(ns *corev1.Namespace) error {
+		databases, err := lastbackup.Of(ctx, r.live(), app, domainName)
+		if err != nil {
+			return err
+		}
 		details := map[string]string{"namespace": ns.Name, "reason": "domain removed from the application"}
+		if len(databases) > 0 {
+			details[withoutBackupDetail] = lastbackup.AllowedBy(app, databases...)
+		}
 		var actor string
 		if app.DeletionTimestamp.IsZero() {
 			actor = remover(app, domainName, details)

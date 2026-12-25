@@ -36,14 +36,17 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -82,7 +85,7 @@ type ChoDatabaseReconciler struct {
 // +kubebuilder:rbac:groups=stackgres.io,resources=sginstanceprofiles,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgscripts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
-// +kubebuilder:rbac:groups=stackgres.io,resources=sgbackups,verbs=get;list;watch;create
+// +kubebuilder:rbac:groups=stackgres.io,resources=sgbackups,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=endpoints,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=list
@@ -237,51 +240,16 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		return ctrl.Result{}, r.Update(ctx, db)
 	}
 
-	// Production: trigger StackGres SGBackup before removing finalizer.
-	if db.Status.FinalSnapshotRef == "" {
-		backupName := fmt.Sprintf("final-%s-%s", db.Name, time.Now().Format("20060102-150405"))
-		sgBackup := &unstructured.Unstructured{
-			Object: map[string]any{
-				"apiVersion": "stackgres.io/v1",
-				"kind":       "SGBackup",
-				"metadata": map[string]any{
-					"name":      backupName,
-					"namespace": db.Namespace,
-				},
-				"spec": map[string]any{
-					"sgCluster":        sgClusterName(db),
-					"managedLifecycle": false,
-				},
-			},
-		}
-		if err := r.Create(ctx, sgBackup); err != nil {
-			// If the SGBackup already exists or SGCluster is gone, record the name anyway.
-			// If StackGres CRDs are not installed, skip the backup gracefully.
-			if !errors.IsAlreadyExists(err) && !errors.IsNotFound(err) && !runtime.IsNotRegisteredError(err) && !isNoMatchError(err) {
-				return ctrl.Result{}, fmt.Errorf("creating final SGBackup: %w", err)
-			}
-		}
-		db.Status.FinalSnapshotRef = backupName
-		if err := r.Status().Update(ctx, db); err != nil {
-			return ctrl.Result{}, err
-		}
-		log.Info("Triggered final SGBackup for ChoDatabase", "name", db.Name, "backup", backupName)
-		// Requeue to check backup completion before removing finalizer.
-		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	// Nobody makes a last backup yet, so the data of production goes only if an administrator said so.
+	var unsaved *lastbackup.Error
+	if err := lastbackup.OfDatabase(ctx, liveReader{r.Client}, db, sgClusterName(db)); stderrors.As(err, &unsaved) {
+		db.Status.Ready = false
+		setCondition(&db.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse,
+			Reason: reasonNoLastBackup, Message: "It is being deleted, and waits: " + err.Error(), ObservedGeneration: db.Generation})
+		return ctrl.Result{RequeueAfter: deletionCheckInterval}, r.Status().Update(ctx, db)
+	} else if err != nil {
+		return ctrl.Result{}, err
 	}
-
-	// Check if backup is complete before removing finalizer.
-	existing := &unstructured.Unstructured{}
-	existing.SetGroupVersionKind(sgBackupGVK)
-	if err := r.Get(ctx, types.NamespacedName{Name: db.Status.FinalSnapshotRef, Namespace: db.Namespace}, existing); err == nil {
-		phase, _, _ := unstructured.NestedString(existing.Object, "status", "process", "status")
-		if phase != "Completed" && phase != "Failed" {
-			log.Info("Waiting for final SGBackup to complete", "backup", db.Status.FinalSnapshotRef, "phase", phase)
-			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
-		}
-	}
-	// Backup completed, not found, or failed — proceed with deletion.
-
 	if err := r.deleteCluster(ctx, db); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -484,6 +452,9 @@ func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(r.databaseOf)).
 		Watches(&storagev1.StorageClass{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{})).
 		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{}), componentWakers).
+		// Somebody may have allowed to delete one without a last backup.
+		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{}),
+			builder.WithPredicates(predicate.AnnotationChangedPredicate{})).
 		Named("chodatabase").
 		Build(r)
 	if err != nil {

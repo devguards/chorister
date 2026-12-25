@@ -33,6 +33,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -498,7 +499,10 @@ var _ = Describe("Audit events", func() {
 			recorded = audited.Edits
 		}
 		note := func(what string, generation int64) {
-			list := slices.DeleteFunc(edits.Of(obj), func(e edits.Edit) bool { return e.Seq <= recorded })
+			list := slices.DeleteFunc(edits.Of(obj), func(e edits.Edit) bool {
+				// As the webhook does, which keeps these two until what they are about is gone.
+				return e.Seq <= recorded && !strings.HasPrefix(e.What, edits.WithoutBackup) && !strings.HasPrefix(e.What, edits.RemovedDomain)
+			})
 			list, err := edits.Add(list, recorded, edits.Edit{User: user, What: what, At: time.Now(), Generation: generation})
 			ExpectWithOffset(2, err).NotTo(HaveOccurred())
 			annotations := map[string]string{}
@@ -579,6 +583,90 @@ var _ = Describe("Audit events", func() {
 		edit(app, "frank", edits.Deletion, func() {})
 		settle(r, app)
 		Expect(events()).To(Equal([]string{"ApplicationEdited by erin", "DomainNamespaceDeleted by frank", "ApplicationDeleted by frank"}))
+	})
+
+	It("keeps a domain and an application with a database in production until somebody gives that up by name", func() {
+		app := newApp("api", "web", "db")
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		for _, domain := range []string{"web", "db"} {
+			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: name + "-" + domain,
+				Labels: map[string]string{"stackgres.io/cluster-name": domain + "-main"}},
+				Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
+			Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+		}
+		going := func(domain string) bool {
+			GinkgoHelper()
+			namespace := &corev1.Namespace{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: name + "-" + domain}, namespace)).To(Succeed())
+			return !namespace.DeletionTimestamp.IsZero()
+		}
+		waitsFor := func(what string) {
+			GinkgoHelper()
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+			Expect(err).To(MatchError(ContainSubstring("no last backup of database " + what + ". ")))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			ready := meta.FindStatusCondition(app.Status.Conditions, "Ready")
+			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			Expect(ready.Reason).To(Equal("NoLastBackup"))
+			Expect(ready.Message).To(And(ContainSubstring("choapplication "+name+" -n "+ns+" chorister.dev/delete-without-backup="), HaveSuffix(what)))
+		}
+		giveUp := func(user, database string) {
+			GinkgoHelper()
+			edit(app, user, edits.WithoutBackup+database, func() {
+				app.Annotations[choristerv1alpha1.WithoutBackupAnnotation] = database
+			})
+		}
+		log.Events = nil
+
+		By("a domain is taken out")
+		edit(app, "dave", edits.RemovedDomain+"web", func() {
+			app.Spec.Domains = slices.Delete(app.Spec.Domains, 1, 2)
+		})
+		waitsFor("web/main")
+		Expect(going("web")).To(BeFalse())
+		Expect(app.Status.DomainNamespaces).To(HaveKey("web"))
+		giveUp("erin", "db/main")
+		waitsFor("web/main")
+		Expect(going("web")).To(BeFalse(), "another one was given up")
+		log.Events = nil
+		giveUp("erin", "web/main")
+		settle(r, app)
+		Expect(going("web")).To(BeTrue())
+		Expect(events()).To(Equal([]string{"DomainNamespaceDeleted by dave"}))
+		settle(r, app)
+		Expect(app.Annotations).NotTo(HaveKey(choristerv1alpha1.WithoutBackupAnnotation), "the next one with this name isn't given up")
+
+		By("a promotion puts a database there again before the old one is gone")
+		for _, seen := range []time.Duration{-time.Hour, time.Hour} { // In this order: the second one takes the name off.
+			giveUp("erin", "db/main")
+			at := metav1.NewTime(time.Now().Add(seen))
+			app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"db": {Resources: []choristerv1alpha1.PromotedComponent{
+				{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "main"}, SeenAt: &at}}}}
+			Expect(r.forgetAllowed(ctx, app)).To(Succeed())
+			Expect(app.WithoutBackup()).To(HaveLen(map[bool]int{true: 1}[seen < 0]), "seen %s after it was given up", seen)
+		}
+
+		By("the application is deleted")
+		log.Events = nil
+		edit(app, "frank", edits.Deletion, func() {})
+		waitsFor("db/main")
+		Expect(going("db")).To(BeFalse())
+		Expect(going("api")).To(BeFalse(), "none goes before all are settled")
+		Expect(log.GetEvents()).To(BeEmpty())
+		giveUp("grace", "db/main")
+		settle(r, app)
+		Expect(going("db")).To(BeTrue())
+		Expect(going("api")).To(BeTrue())
+		for _, e := range log.GetEvents() {
+			if e.Domain == "db" {
+				Expect(e.Details).To(HaveKeyWithValue("withoutBackup", HavePrefix("db/main, allowed by grace at 20")))
+			} else {
+				Expect(e.Details).NotTo(HaveKey("withoutBackup"))
+			}
+		}
+		log.Events = nil
 	})
 
 	It("takes along what names a deleted application, and tells who deleted that and why each one went", func() {

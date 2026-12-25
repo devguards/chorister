@@ -314,7 +314,6 @@ rules:
   resources:
   - sgbackups
   verbs:
-  - create
   - get
   - list
   - watch

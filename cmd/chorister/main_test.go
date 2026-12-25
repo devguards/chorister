@@ -34,6 +34,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/report"
 	"github.com/chorister-dev/chorister/internal/scanning"
@@ -76,6 +77,7 @@ func executeCmd(args ...string) (string, error) {
 func testScheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	_ = choristerv1alpha1.AddToScheme(s)
+	_ = corev1.AddToScheme(s)
 	return s
 }
 
@@ -744,6 +746,26 @@ Promotion requests to be deleted: 1
 `
 	if !strings.Contains(out, want) {
 		t.Errorf("got:\n%s\nwant in it:\n%s", out, want)
+	}
+}
+
+func TestCLI_DeletingSaysThatProductionDataWouldGo(t *testing.T) {
+	app := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay"}, {Name: "web"}}, "Ready", "essential")
+	claim := ownership.ForDomain(app, "pay")
+	owned := metav1.ObjectMeta{Name: claim.Namespace, Annotations: map[string]string{ownership.Annotation: claim.Owner}}
+	volume := metav1.ObjectMeta{Name: "x", Namespace: claim.Namespace,
+		Labels: map[string]string{"stackgres.io/cluster-name": "pay-main"}}
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(app,
+		&corev1.Namespace{ObjectMeta: owned}, &corev1.PersistentVolumeClaim{ObjectMeta: volume}).Build()
+	for _, args := range [][]string{
+		{"admin", "app", "delete", "shop"}, {"admin", "domain", "delete", "pay", "--app", "shop"},
+	} {
+		for _, how := range []string{"--dry-run", "--confirm"} {
+			_, err := executeCmdWithClient(fc, append(args, how)...)
+			if err == nil || !strings.Contains(err.Error(), "no last backup of database pay/main") {
+				t.Errorf("%v %s: %v", args, how, err)
+			}
+		}
 	}
 }
 

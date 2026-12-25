@@ -988,7 +988,7 @@ Active → Archived (resource removed from DSL + promoted)
 3. **Bringing it back is a promotion.** One that has the resource again makes it `Active`, with its data and the new spec, also when it is `Deletable` already. It fails, before it copies anything, if the resource is being deleted or if there is no volume with its data: otherwise an empty database would start under the name of the old one.
 4. **30-day retention is mandatory.** The controller enforces a minimum 30-day archive period before the resource becomes `Deletable`. Configurable upward at the Application level (`policy.archiveRetention`), never downward.
 5. **Deletion is explicit.** After the retention period, the resource moves to `Deletable` but is NOT automatically deleted. A platform admin must run `chorister admin resource delete --archived <resource>` to finalize. This is an audited action.
-6. **Final snapshot.** On transition to `Deleted`, the controller takes a final backup snapshot (StackGres backup, NATS stream snapshot) to object storage. Snapshot retention follows the Application's `auditRetention` policy.
+6. **Final snapshot** (not built: until then a database with production data is only deleted after an administrator gave it up by name). On transition to `Deleted`, the controller takes a final backup snapshot (StackGres backup, NATS stream snapshot) to object storage. Snapshot retention follows the Application's `auditRetention` policy.
 7. **Sandboxes are exempt.** Sandbox stateful resources are deleted immediately on sandbox destruction. No archive lifecycle — sandboxes are disposable by design.
 
 ### CRD status

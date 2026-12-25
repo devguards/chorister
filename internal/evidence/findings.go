@@ -934,6 +934,14 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			found.title = "The namespace of a domain was deleted, and not by chorister"
 			found.detail = e.Details["namespace"] + ", with everything in it" + lost(func(name string) string { return e.Details[name] })
 			found.about, found.advice = []string{e.Details["namespace"]}, whoDidIt
+		case "DomainNamespaceDeleted", "ArchivedComponentDeleted":
+			databases := e.Details["withoutBackup"]
+			if databases == "" {
+				continue
+			}
+			found.rank = changeFailed // Data is lost, but nobody has more access by that.
+			found.title = "Production data was deleted without a last backup"
+			found.detail = "database " + databases + ". What went is " + cmp.Or(e.Details["component"], "namespace "+e.Details["namespace"])
 		case "SandboxNamespaceGone":
 			found.rank = changeFailed // It is no production, and nobody has more access by that.
 			found.title = "The namespace of a sandbox was deleted, and not by chorister"

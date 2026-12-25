@@ -227,10 +227,6 @@ spec:
                   for explicit deletion.
                 format: date-time
                 type: string
-              finalSnapshotRef:
-                description: finalSnapshotRef is the reference to the final backup
-                  snapshot.
-                type: string
               instances:
                 description: instances is the number of instances StackGres was asked
                   for.

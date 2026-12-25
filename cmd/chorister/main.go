@@ -49,6 +49,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/diff"
+	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/loader"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/report"
@@ -1455,8 +1456,9 @@ func newAdminAppDeleteCmd() *cobra.Command {
 		Short: "Delete an application",
 		Long: `Deletes the ChoApplication and all that belongs to it: the namespaces of its
 domains, its sandboxes, memberships and promotion requests. The controller does
-it, rights first, and puts each into the audit log. Use --dry-run to preview
-impact. Requires --confirm to proceed.`,
+it, rights first, and puts each into the audit log. A database with production
+data has no last backup, so an administrator has to allow that first; the refusal
+says how. Use --dry-run to preview impact. Requires --confirm to proceed.`,
 		Example: `  chorister admin app delete myproduct --dry-run
   chorister admin app delete myproduct --confirm`,
 		Args: cobra.ExactArgs(1),
@@ -1494,6 +1496,9 @@ impact. Requires --confirm to proceed.`,
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  - %s (namespace: %s)\n", safeText(d.Name), safeText(ns))
 			}
 			_, _ = fmt.Fprint(cmd.OutOrStdout(), dependents)
+			if _, err := lastbackup.Of(cmd.Context(), c, app, lastbackup.Domains(app)...); err != nil {
+				return err
+			}
 
 			if dryRun {
 				fmt.Fprintln(cmd.OutOrStdout(), "\nDry run: no changes made")
@@ -1802,7 +1807,9 @@ func newAdminDomainDeleteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "delete <name>",
 		Short: "Delete a domain from an application",
-		Long:  `Removes the domain from ChoApplication.spec.domains. The controller handles namespace cleanup. Stateful resources enter the archive lifecycle. Use --dry-run to preview impact.`,
+		Long: `Removes the domain from ChoApplication.spec.domains. The controller deletes its
+namespace, with the data of its databases, queues, caches and storage. Use
+--dry-run to preview impact.`,
 		Example: `  chorister admin domain delete payments --app myproduct --dry-run
   chorister admin domain delete payments --app myproduct --confirm`,
 		Args: cobra.ExactArgs(1),
@@ -1855,9 +1862,13 @@ func newAdminDomainDeleteCmd() *cobra.Command {
 				if resErr == nil && resources.TotalCount() > 0 {
 					fmt.Fprintf(cmd.OutOrStdout(), "Resources in namespace: %d\n", resources.TotalCount())
 					if len(resources.Databases) > 0 || len(resources.Queues) > 0 || len(resources.Storages) > 0 {
-						fmt.Fprintln(cmd.OutOrStdout(), "⚠ Warning: stateful resources (databases, queues, storage) will enter archive lifecycle")
+						_, _ = fmt.Fprintln(cmd.OutOrStdout(),
+							"⚠ Warning: the data in databases, queues and storage is deleted too, and not archived")
 					}
 				}
+			}
+			if _, err := lastbackup.Of(cmd.Context(), c, app, domainName); err != nil {
+				return err
 			}
 
 			if dryRun {

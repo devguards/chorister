@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -73,6 +74,15 @@ func (v *ChoApplicationCustomValidator) ValidateUpdate(ctx context.Context, oldO
 	// finalizer, or it could never be deleted.
 	if equality.Semantic.DeepEqual(oldObj.Spec, newObj.Spec) {
 		return nil, nil
+	}
+	var removed []string
+	for _, domain := range oldObj.Spec.Domains {
+		if !slices.ContainsFunc(newObj.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain.Name }) {
+			removed = append(removed, domain.Name)
+		}
+	}
+	if _, err := lastbackup.Of(ctx, v.Reader, newObj, removed...); err != nil {
+		return nil, err
 	}
 	return nil, v.validate(ctx, oldObj, newObj)
 }

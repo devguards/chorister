@@ -37,11 +37,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       SGStream copies its changes elsewhere, an SGDbOps restarts or upgrades it, and the SGObjectStorage and SGPoolingConfig
       that every SGCluster names are made by people. Decide how those get into production: by chorister, or by a promotion.
 
-- [ ] **Deleting an application with a database in production destroys the data and never ends (seen).** The namespace goes
-      first and takes the database, its volume and the SGBackups along. Then nobody can make the last backup that the
-      ChoDatabase waits for ("unable to create new content in namespace"), and the application is gone already, so nobody says
-      so. Make that backup first. If there can't be one, say so and what to do, and still come to an end.
-
 - [ ] **A database whose SGCluster was lost comes back with its data, but StackGres' work on it then fails at each round
       (seen).** The volume claim keeps the old StatefulSet as its owner next to the new one ("Only one reference can have
       Controller set to true"). Take the dead owner off. Only the rule `chorister-volumes` saves the data: StackGres' claims go
@@ -50,9 +45,9 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **Try the attacks on SGCluster, its Secrets and claims again with StackGres running.** Starting a database, a restart of
       its pod and a backup met no refusal by the admission rules.
 
-- [ ] **Anybody with the rights can delete the last backup of a database, or call it finished** (found by reading). chorister
-      makes the SGBackup without a label, so the rule `chorister-parts` takes it for somebody's own. With the label nobody could
-      delete it later either, so decide first who may, and when.
+- [ ] **An administrator who has the data elsewhere can only give it up by name.** chorister makes no last backup before a
+      deletion, and knows none that others made. With backups (section 5): make one before the namespace goes, count it only once it
+      is complete, and decide who may delete it (an SGBackup without a label counts as somebody's own).
 
 - [ ] **A promotion can't get into a second cluster that has the admission rules** (found by reading). The chorister over
       there makes the namespaces of the domains, and `chorister setup` installs it together with the rules. The rule
@@ -61,6 +56,9 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       nothing protects production there, and the chorister over there says that no promotion made it (`AsPromoted`),
       because the record of what was promoted is in the application at home. For the same reason the rule `namespaces` refuses
       the chorister at home when it makes or deletes the namespace of a sandbox there.
+
+- [ ] **Deleting an application doesn't look for databases in a second cluster** (found by reading), so nobody is asked about
+      the data there.
 
 - [ ] **Nobody looks whether production in a second cluster is as promoted.** What somebody changes or deletes there leaves no
       event, and `AsPromoted` is Unknown. The chorister at home has a connection, but would have to look every few

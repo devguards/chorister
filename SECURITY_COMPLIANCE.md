@@ -99,7 +99,7 @@ The disks behind the claims (PersistentVolumes) belong to the whole cluster, and
 
 chorister also sees no change in the storage behind the cluster, such as a disk that somebody deletes at the cloud provider.
 
-**What a component is made of besides that:** the Secret with its password, the ConfigMap with its settings, and the SGCluster that StackGres makes a database from. Only chorister and operators change or delete those, or give them an owner (rule `chorister-parts`). It knows them by a label or an owner of `chorister.dev` or `stackgres.io`. A Secret, a ConfigMap or an object of StackGres that people put there themselves has neither and stays theirs, except under the name of a password that chorister would use (`<domain>--database--<name>-credentials`, the same with `queue` and `cache`). An operator counts only with a token that belongs to a pod. Only chorister deletes an SGCluster, together with its ChoDatabase, and after the last backup. If one goes nevertheless, chorister makes it again, the audit log has `ProductionDatabaseLost`, and `AsPromoted=False` names it until a promotion puts the database there again. For Secrets and ConfigMaps there is no such event: chorister makes them again if they are gone, and `AdmissionRulesMissing` says that the rule was off.
+**What a component is made of besides that:** the Secret with its password, the ConfigMap with its settings, and the SGCluster that StackGres makes a database from. Only chorister and operators change or delete those, or give them an owner (rule `chorister-parts`). It knows them by a label or an owner of `chorister.dev` or `stackgres.io`. A Secret, a ConfigMap or an object of StackGres that people put there themselves has neither and stays theirs, except under the name of a password that chorister would use (`<domain>--database--<name>-credentials`, the same with `queue` and `cache`). An operator counts only with a token that belongs to a pod. Only chorister deletes an SGCluster, together with its ChoDatabase, and only if an administrator gave up its data. If one goes nevertheless, chorister makes it again, the audit log has `ProductionDatabaseLost`, and `AsPromoted=False` names it until a promotion puts the database there again. For Secrets and ConfigMaps there is no such event: chorister makes them again if they are gone, and `AdmissionRulesMissing` says that the rule was off.
 
 **The way of a database out of its domain.** The pods of a database need the Kubernetes API server, because Patroni keeps there which instance is the primary one. chorister opens that, and only that: the port of the API server, for pods that have the label of StackGres and also run under the service account that StackGres made for this database. In production only operators start pods. In a sandbox somebody who may start pods, such as an administrator, can write the label on one, but the rule `chorister-rights` lets no person give it that account, so the way stays closed for it (both tried). Even with it, such a pod would reach the API server and nothing else, and the API server asks everybody for a login. An isolated domain has no such way. Its database then stops within about 30 seconds, also for the computes of its own domain, and works again by itself when the isolation ends (tried for two minutes, with one instance).
 
@@ -107,7 +107,15 @@ chorister also sees no change in the storage behind the cluster, such as a disk 
 
 StackGres keeps the password of its own superuser in the Secret `<domain>-<name>` next to it. In production no member reads Secrets. In a sandbox whoever may read Secrets there can be superuser of the database in that sandbox.
 
-**Databases have no backups yet** ([CHECKLIST.md](CHECKLIST.md)). The rules were tried with StackGres 1.19.8. The admission rules refused nothing that StackGres did to start a database, to start its pod again and to make a backup. When the SGCluster was deleted, the rule `chorister-volumes` kept the volume, and the new one found its data. The attacks on it were tried with StackGres' definitions only.
+**Databases have no backups yet** ([CHECKLIST.md](CHECKLIST.md)), so nobody deletes production data in passing. Deleting an application, taking a domain out of it, and deleting an archived database are refused while a volume or an SGCluster of a database would go with it. If the webhooks were off, chorister waits before the first namespace goes, and `Ready` says for what (reason `NoLastBackup`). What that loses is said by name:
+
+```bash
+kubectl annotate --overwrite choapplication shop -n cho-system chorister.dev/delete-without-backup=pay/main
+```
+
+This holds for that database only, until it is gone. Everybody who may change the ChoApplication may do it. The audit log has the name of whoever did, in the event of the deletion, and part 1 of the evidence shows it as "Production data was deleted without a last backup". A namespace that somebody deletes past chorister (see "Break-glass") can't be held up any more. Production in a second cluster isn't looked at.
+
+ The rules were tried with StackGres 1.19.8. The admission rules refused nothing that StackGres did to start a database, to start its pod again and to make a backup. When the SGCluster was deleted, the rule `chorister-volumes` kept the volume, and the new one found its data. The attacks on it were tried with StackGres' definitions only.
 
 **Not refused:**
 
@@ -235,7 +243,7 @@ Earlier versions of this document claimed these. They don't exist, or do nothing
 | Alerts | Nobody is alerted. Grafana has no data sources |
 | Runtime detection | Policies for Tetragon are written; nobody reads what it finds, and the report never says Pass |
 | Results of kube-bench | It is scheduled every week, but its pod can't see the settings of the node, so the result would be wrong. Nobody collects it, and the check is Unknown |
-| Databases and their backups | No backup of a database is made, not even the last one before a deletion. The rest has no backups either |
+| Databases and their backups | No backup of a database is made. So one with production data is only deleted after an administrator gave it up by name, on record. The rest has no backups either |
 | High availability required by a profile | `policy.ha` has no effect |
 | Removing people who left an OIDC group | Access ends with the membership or its expiry date only |
 | Access reviews | `chorister admin member audit` lists memberships that expired or have no end. Nobody is reminded |

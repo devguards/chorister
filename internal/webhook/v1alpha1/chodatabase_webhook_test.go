@@ -23,6 +23,8 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
 
@@ -30,7 +32,7 @@ var _ = Describe("ChoDatabase Webhook", func() {
 	var validator ChoDatabaseCustomValidator
 
 	BeforeEach(func() {
-		validator = ChoDatabaseCustomValidator{}
+		validator = ChoDatabaseCustomValidator{Reader: k8sClient}
 	})
 
 	Context("When validating ChoDatabase", func() {
@@ -141,7 +143,7 @@ var _ = Describe("ChoDatabase Webhook", func() {
 		})
 
 		It("Should allow delete", func() {
-			obj := &choristerv1alpha1.ChoDatabase{}
+			obj := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "default"}}
 			_, err := validator.ValidateDelete(ctx, obj)
 			Expect(err).NotTo(HaveOccurred())
 		})

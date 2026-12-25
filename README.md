@@ -306,7 +306,7 @@ kill $!
 chorister admin compliance report --app shop
 ```
 
-**Take it away again.** Deleting an application takes its sandboxes, memberships and promotion requests along, also with `kubectl delete`. `--dry-run` lists them first. `uninstall` refuses while anything is left, and keeps the audit log:
+**Take it away again.** Deleting an application takes its sandboxes, memberships and promotion requests along, also with `kubectl delete`. `--dry-run` lists them first. An application with a database in production is only deleted after an administrator gave up its data, because there is no backup: the refusal says how. `uninstall` refuses while anything is left, and keeps the audit log:
 
 ```bash
 chorister admin app delete shop --confirm

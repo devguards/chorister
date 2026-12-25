@@ -33,6 +33,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -369,6 +370,9 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 	}
 	if until != nil {
 		details["archivedUntil"] = until.UTC().Format(time.RFC3339)
+	}
+	if action == actionArchiveDeleted && one.volume == nil && one.component.Kind == kindDatabase {
+		details[withoutBackupDetail] = lastbackup.AllowedBy(app, one.domain+"/"+one.component.Name)
 	}
 	event := newAuditEvent(app, action, auditActorUnknown, auditResultSuccess, details, key, details["uid"], one.state)
 	event.Domain = one.domain

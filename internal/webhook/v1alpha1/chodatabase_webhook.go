@@ -23,11 +23,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -37,13 +39,15 @@ var chodatabaselog = logf.Log.WithName("chodatabase-resource")
 // SetupChoDatabaseWebhookWithManager registers the webhook for ChoDatabase in the manager.
 func SetupChoDatabaseWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoDatabase{}).
-		WithValidator(&ChoDatabaseCustomValidator{}).
+		WithValidator(&ChoDatabaseCustomValidator{Reader: mgr.GetAPIReader()}).
 		Complete()
 }
 
-// +kubebuilder:webhook:path=/validate-chorister-dev-v1alpha1-chodatabase,mutating=false,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=chodatabases,verbs=create;update,versions=v1alpha1,name=vchodatabase-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-chorister-dev-v1alpha1-chodatabase,mutating=false,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=chodatabases,verbs=create;update;delete,versions=v1alpha1,name=vchodatabase-v1alpha1.kb.io,admissionReviewVersions=v1
 
-type ChoDatabaseCustomValidator struct{}
+type ChoDatabaseCustomValidator struct {
+	Reader client.Reader // not from a cache
+}
 
 func (v *ChoDatabaseCustomValidator) ValidateCreate(_ context.Context, obj *choristerv1alpha1.ChoDatabase) (admission.Warnings, error) {
 	chodatabaselog.Info("Validation for ChoDatabase upon creation", "name", obj.GetName())
@@ -62,9 +66,9 @@ func (v *ChoDatabaseCustomValidator) ValidateUpdate(_ context.Context, _, newObj
 	return nil, validateChoDatabase(newObj)
 }
 
-func (v *ChoDatabaseCustomValidator) ValidateDelete(_ context.Context, obj *choristerv1alpha1.ChoDatabase) (admission.Warnings, error) {
+func (v *ChoDatabaseCustomValidator) ValidateDelete(ctx context.Context, obj *choristerv1alpha1.ChoDatabase) (admission.Warnings, error) {
 	chodatabaselog.Info("Validation for ChoDatabase upon deletion", "name", obj.GetName())
-	return nil, nil
+	return nil, lastbackup.OfDatabase(ctx, v.Reader, obj, compiler.StackGresName(obj))
 }
 
 func validateChoDatabase(db *choristerv1alpha1.ChoDatabase) error {

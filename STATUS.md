@@ -206,8 +206,13 @@ means:
   of other operators are named too. A sandbox in another cluster is looked at once an hour.
 - **ChoDatabase** runs, and a compute reads and writes in it (tried with StackGres 1.19.8 on 2026-12-25), but
   **no backup is made**. chorister picks an encrypted StorageClass and makes an `SGCluster`, an instance profile
-  and an `SGScript`; StackGres does the rest. Deleting an application with a database in
-  production never ends. `CHECKLIST.md` lists what is missing.
+  and an `SGScript`; StackGres does the rest. `CHECKLIST.md` lists what is missing.
+  As there is no last backup, an application, a domain or an archived database isn't deleted while production data would go with
+  it. The webhooks refuse it, and if they were off, chorister waits: no namespace goes, and `Ready` is `False` with the reason
+  `NoLastBackup`, the names, and what to do. An administrator gives a database up by name, in the annotation
+  `chorister.dev/delete-without-backup` of the application (`<domain>/<database>`). The event of the deletion
+  (`DomainNamespaceDeleted`, `ArchivedComponentDeleted`) says who did that and when, in `withoutBackup`, and so does part 1
+  of the evidence. When the database is gone, chorister takes the name off again.
   The Secret `<domain>--database--<name>-credentials` opens it, with the keys `uri`, `host`, `port`, `database`, `username`
   and `password`. A compute names it in `env` (`valueFrom.secretKeyRef`). Database and user are called `<domain>-<name>`,
   at most 44 characters. The user may do everything in that database, but isn't its owner and no superuser: extensions
@@ -587,7 +592,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | **ChoCluster** | `gatewayClassName`, `dns`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `cloudProvider`: says where the buckets for logs, metrics and traces are; chorister doesn't make them. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
 | its status | `audited`, `observabilityReady`, `requirements`, conditions `AuditReady`, `RequirementsMet`, `AdmissionRulesInstalled`, `WebhooksInstalled`, `SchemasInstalled`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied and what it requires is there; the message says if the monitoring stack doesn't run. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
 | **ChoDatabase** | `application`, `domain` | `engine` (only postgres), `size` small, medium or large, `ha`: StackGres is asked for it (only one instance was tried) | Backups. `resources`*, any other `size`* |
-| its status | `Ready`, `credentialsSecretRef`, `lifecycle`, `archivedAt`, `deletableAfter`, condition `DiskEncrypted` | `instances`: how many were asked for. `finalSnapshotRef`: see backups | |
+| its status | `Ready`, `credentialsSecretRef`, `lifecycle`, `archivedAt`, `deletableAfter`, condition `DiskEncrypted` | `instances`: how many were asked for | |
 | **ChoCompute** | `image`, `variant`, `replicas`, `port`, `schedule`, `resources`, `env`, `command`, `args`, `runAsUser`, `gpu` (`count`, `type`). Status `ready`, `readyReplicas` | `port`, `replicas`: not for jobs. `autoscaling`: an autoscaler that decides how many pods run; it needs the metrics server and `resources`, which nobody checks, and wasn't tried on a real cluster | `size`*, `gpu.memory`*, `gpu` for jobs* |
 | **ChoCache** | `size` small, medium or large, `resources`, `persistence`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `replicas`: more than one* start, each with its own data | `ha`* (the same), any other `size`* |
 | **ChoQueue** | `type` nats, `size` small, medium or large, `resources`, `storageSize`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `jetStream.maxBytes`*: limits only streams in memory | `type` streaming* (`Ready` is False), `jetStream.retention`* other than limits, `jetStream.maxAge`*, any other `size`* |

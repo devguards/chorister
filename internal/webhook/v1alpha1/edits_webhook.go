@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -42,7 +43,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/lastbackup"
 )
 
 var editslog = logf.Log.WithName("edits")
@@ -167,6 +170,10 @@ func (r *editRecorder) Handle(_ context.Context, req admission.Request) admissio
 		if domain, ok := strings.CutPrefix(e.What, edits.RemovedDomain); ok {
 			return after.hasDomain(domain) || !before.hasNamespace(domain)
 		}
+		// Who gave up a database is needed until that is gone.
+		if name, ok := strings.CutPrefix(e.What, edits.WithoutBackup); ok {
+			return !slices.Contains(after.withoutBackup(), name)
+		}
 		return e.Seq <= recorded && (e.What != edits.Deletion || after.Metadata.DeletionTimestamp.IsZero())
 	})
 
@@ -217,6 +224,11 @@ func changedBetween(before, after *auditedObject) []string {
 			changes = append(changes, edits.RemovedDomain+domain)
 		}
 	}
+	for _, name := range after.withoutBackup() {
+		if !slices.Contains(before.withoutBackup(), name) {
+			changes = append(changes, edits.WithoutBackup+name)
+		}
+	}
 	keys := maps.Clone(before.Metadata.Annotations)
 	if keys == nil {
 		keys = map[string]string{}
@@ -259,6 +271,10 @@ func (o *auditedObject) parse(raw []byte) error {
 	delete(o.content, "status")
 	delete(o.content, "metadata")
 	return nil
+}
+
+func (o *auditedObject) withoutBackup() []string {
+	return choristerv1alpha1.DatabaseNames(o.Metadata.Annotations[choristerv1alpha1.WithoutBackupAnnotation])
 }
 
 func (o *auditedObject) recordedEdits() int64 {
@@ -305,6 +321,18 @@ const sameDeletion = time.Minute
 
 // Handle implements admission.Handler.
 func (r *deletionRecorder) Handle(ctx context.Context, req admission.Request) admission.Response {
+	if req.Kind.Kind == "ChoApplication" {
+		app := &choristerv1alpha1.ChoApplication{}
+		if err := json.Unmarshal(req.OldObject.Raw, app); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+		var unsaved *lastbackup.Error
+		if _, err := lastbackup.Of(ctx, r.reader, app, lastbackup.Domains(app)...); errors.As(err, &unsaved) {
+			return admission.Denied(err.Error())
+		} else if err != nil {
+			return admission.Errored(http.StatusInternalServerError, err)
+		}
+	}
 	if req.DryRun != nil && *req.DryRun {
 		return admission.Allowed("")
 	}

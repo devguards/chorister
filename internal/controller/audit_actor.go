@@ -52,7 +52,8 @@ func unrecordedEdits(obj client.Object) []edits.Edit {
 		recorded = audited.Edits
 	}
 	return slices.DeleteFunc(edits.Of(obj), func(e edits.Edit) bool {
-		return e.Seq <= recorded || e.What == edits.Deletion || strings.HasPrefix(e.What, edits.RemovedDomain)
+		return e.Seq <= recorded || e.What == edits.Deletion || strings.HasPrefix(e.What, edits.RemovedDomain) ||
+			strings.HasPrefix(e.What, edits.WithoutBackup) // In the event of the deletion, see lastbackup.AllowedBy.
 	})
 }
 
