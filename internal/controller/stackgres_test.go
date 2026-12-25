@@ -1045,9 +1045,60 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(log.GetEvents()).To(HaveExactElements(And(HaveField("Action", "DatabasePasswordWorks"), HaveField("Resource", "ChoApplication/bank"), HaveField("Domain", "pay"),
 				HaveField("Details", And(HaveKeyWithValue("requestedBy", "dana"), HaveKeyWithValue("database", "pay/main"))))), "once")
 
+			By("the database being archived before two others are made")
+			askFor := func(seq, audited int64) {
+				ask(edits.Edit{Seq: seq - 1, User: "erin", What: edits.NewPassword + "pay/main"}, edits.Edit{Seq: seq, User: "frank", What: edits.NewPassword + "pay/main/shop.web"})
+				app.Annotations[choristerv1alpha1.NewPasswordAnnotation], app.Status.Audited.Edits = "web/main,pay/main,pay/main/shop.web", audited
+				Expect(c.Update(ctx, app)).To(Succeed())
+			}
+			made := &corev1.Secret{}
+			Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: strings.TrimSuffix(secret, "=")}, made)).To(Succeed())
+			made.Annotations[passwordAskedByAnnotation] = "dana"
+			Expect(c.Update(ctx, made)).To(Succeed())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			active := db.DeepCopy()
+			db.Status.Lifecycle, db.Status.DeletableAfter = lifecycleArchived, ptr.To(metav1.NewTime(time.Now().Add(time.Hour)))
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			archived := func() (result reconcile.Result, said []string) {
+				GinkgoHelper()
+				result, err := databases.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+				for _, e := range log.GetEvents()[1:] {
+					said = append(said, e.Action+" "+e.Domain+" "+e.Details["database"]+" by "+e.Details["requestedBy"]+": "+e.Details["reason"])
+				}
+				return result, said
+			}
+			askFor(10, 8)
+			result, said := archived()
+			Expect(result.RequeueAfter).To(Equal(appliedCheck), "the log doesn't have yet that somebody asked for the second one")
+			want := []string{"DatabasePasswordRequestEnded pay pay/main by dana: The database was archived before chorister saw that the new password opens it",
+				"DatabasePasswordRequestEnded pay pay/main by erin: The database was archived before it got a new password",
+				"DatabasePasswordRequestEnded pay pay/main/shop.web by frank: The database was archived before it got a new password"}
+			Expect(said).To(Equal(want[:1]))
+			askFor(10, 10)
+			_, said = archived()
+			Expect(said).To(Equal(want))
+			Expect(app.Annotations).To(HaveKeyWithValue(choristerv1alpha1.NewPasswordAnnotation, "web/main"))
+			_, said = archived()
+			Expect(said).To(Equal(want), "once")
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			db.Status = active.Status
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+
 			By("the Secret being gone for a moment")
 			Expect(c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay--database--main-credentials"}})).To(Succeed())
 			Expect(computes.passwordTimes(ctx, compute, pods)).To(Equal(pods))
+
+			By("the database being deleted before another one is made")
+			askFor(12, 12)
+			app.Annotations[choristerv1alpha1.WithoutBackupAnnotation] = "pay/main"
+			Expect(c.Update(ctx, app)).To(Succeed())
+			Expect(c.Delete(ctx, db)).To(Succeed())
+			_, err = databases.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(log.GetEvents()).To(ContainElement(HaveField("Details", HaveKeyWithValue("reason", "The database was deleted before it got a new password"))))
+			Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(db), db))).To(BeTrue())
 		})
 
 		It("and each consumer gets a login of its own, which ends with its way", func() {

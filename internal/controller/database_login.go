@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -268,6 +269,63 @@ func (r *ChoDatabaseReconciler) passwordMade(ctx context.Context, app *chorister
 		}
 		return r.Patch(ctx, app, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	})
+}
+
+// endPasswordRequest writes to the audit log that nothing came of a new password that somebody asked for, because the
+// database was archived or deleted before that, and forgets the request. Otherwise the log would only have who asked. It
+// returns false if the log doesn't have that yet.
+func (r *ChoDatabaseReconciler) endPasswordRequest(ctx context.Context, db *choristerv1alpha1.ChoDatabase, what string) (done bool, err error) {
+	plan, err := r.planOf(ctx, db)
+	if err != nil || plan.app == nil || !plan.app.DeletionTimestamp.IsZero() {
+		return true, err
+	}
+	name := db.Spec.Domain + "/" + db.Name
+	end := func(login, askedBy, before string, id ...string) error {
+		details := map[string]string{databaseDetail: login, "requestedBy": askedBy, "reason": "The database was " + what + " before " + before}
+		event := newAuditEvent(plan.app, "DatabasePasswordRequestEnded", auditActorController, auditResultFailure, details, append(id, string(db.UID))...)
+		event.Domain = db.Spec.Domain
+		return writeAudit(ctx, r.Client, r.AuditLogger, plan.app, event)
+	}
+
+	secret := &corev1.Secret{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: loginSecret(db)}, secret); client.IgnoreNotFound(err) != nil {
+		return false, err
+	}
+	if askedBy := secret.Annotations[passwordAskedByAnnotation]; askedBy != "" {
+		if err := end(name, askedBy, "chorister saw that the new password opens it", secret.Annotations[passwordChangedAnnotation]); err != nil {
+			return false, err
+		}
+		before := secret.DeepCopy()
+		delete(secret.Annotations, passwordAskedByAnnotation)
+		if err := r.Patch(ctx, secret, client.MergeFrom(before)); err != nil {
+			return false, err
+		}
+	}
+
+	app := &choristerv1alpha1.ChoApplication{}
+	if err := liveGet(ctx, r.Client, client.ObjectKeyFromObject(plan.app), app); err != nil {
+		return true, client.IgnoreNotFound(err)
+	}
+	notes := edits.Of(app)
+	for _, login := range choristerv1alpha1.DatabaseNames(app.Annotations[choristerv1alpha1.NewPasswordAnnotation]) {
+		if login != name && !strings.HasPrefix(login, name+"/") { // The owner's, or that of a consumer.
+			continue
+		}
+		asked := edits.Edit{User: auditActorUnknown}
+		if at := slices.IndexFunc(notes, func(e edits.Edit) bool { return e.What == edits.NewPassword+login }); at >= 0 {
+			asked = notes[at]
+		}
+		if app.Status.Audited == nil || asked.Seq > app.Status.Audited.Edits {
+			return false, nil
+		}
+		if err := end(login, asked.User, "it got a new password", strconv.FormatInt(asked.Seq, 10)); err != nil {
+			return false, err
+		}
+		if err := r.passwordMade(ctx, app, login); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // loginScripts returns the entries of an SGScript that make the user and the database called

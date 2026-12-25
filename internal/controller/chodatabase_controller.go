@@ -148,6 +148,11 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if err := r.endLogins(ctx, production.app, db, false); err != nil {
 			log.Error(err, "Failed to end the logins of other domains", "name", db.Name)
 		}
+		if done, err := r.endPasswordRequest(ctx, db, "archived"); err != nil {
+			return ctrl.Result{}, err
+		} else if !done {
+			return ctrl.Result{RequeueAfter: appliedCheck}, nil
+		}
 		leaves, err := r.backUpLast(ctx, db)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -415,6 +420,11 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		return ctrl.Result{RequeueAfter: wait}, r.Status().Update(ctx, db)
 	} else if err != nil {
 		return ctrl.Result{}, err
+	}
+	if done, err := r.endPasswordRequest(ctx, db, "deleted"); err != nil {
+		return ctrl.Result{}, err
+	} else if !done {
+		return ctrl.Result{RequeueAfter: appliedCheck}, nil
 	}
 	if err := r.deleteCluster(ctx, db); err != nil {
 		return ctrl.Result{}, err

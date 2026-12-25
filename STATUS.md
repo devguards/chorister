@@ -372,7 +372,8 @@ means:
   **A new password** in production: write `<domain>/<database>` into the annotation `chorister.dev/new-password` of the application.
   chorister makes one once the audit log has who asked (`DatabasePasswordRequested`) and the database runs, and takes the name off again.
   Until then `Ready` says what it waits for. A second request while the first one waits is the same one. When the database takes the
-  password, `DatabasePasswordWorks` says so in the audit log, with who asked. A name that production in this cluster doesn't have is refused.
+  password, `DatabasePasswordWorks` says so in the audit log, with who asked. If the database is archived or deleted before that,
+  `DatabasePasswordRequestEnded` says so, and the request is over: ask again if the database comes back. A name that production in this cluster doesn't have is refused.
   In a sandbox, delete the Secret, or write another `password` into it: visible ASCII, up to 128 characters,
   anything else is replaced. chorister corrects the other keys.
   The database takes the new password within about a minute, and until then the old one goes on working: `Ready` stays `True` and says so,
