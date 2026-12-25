@@ -579,7 +579,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	}
 	if !asked.IsZero() && (have.last == nil || have.last.StartedAt.Time.Before(asked)) {
 		if !runs {
-			return say(metav1.ConditionFalse, "NotRunning", last+". It can't get a last one while it doesn't run")
+			return say(metav1.ConditionFalse, reasonNotRunning, last+". It can't get a last one while it doesn't run")
 		}
 		if have.failed == nil && have.unfinished != nil {
 			last += fmt.Sprintf(". StackGres was asked for a last one at %s, and it isn't complete. If that takes long, look at the database's way to the bucket and at SGBackup %s/%s",

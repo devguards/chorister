@@ -85,7 +85,7 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionCompleted, "PromotionComplete", cond.Message)
 	}
 
-	cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, "NotRunning", strings.Join(waiting, "; ")
+	cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, reasonNotRunning, strings.Join(waiting, "; ")
 	if paused {
 		cond.Status, cond.Reason = metav1.ConditionUnknown, reasonBackupRuns
 	}

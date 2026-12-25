@@ -256,6 +256,23 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(err).To(MatchError(ContainSubstring("audit write failed")))
 			Expect(image("loki")).To(Equal("grafana/loki:3.0.1"))
 			Expect(image("grafana")).To(Equal(grafana), "the others are not needed for the log, so they wait for it")
+
+			By("saying why it doesn't run")
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "loki-0", Namespace: "audit-repair-mon", Labels: map[string]string{"app": "loki"}}}
+			pod.Spec.Containers = []corev1.Container{{Name: "loki", Image: "grafana/loki:3.0.1"}}
+			Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse,
+				Reason: corev1.PodReasonUnschedulable, Message: "0/1 nodes are available: 1 Insufficient cpu."}}
+			Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+			_, err = reconciler.Reconcile(ctx, request)
+			Expect(err).To(MatchError(ContainSubstring("audit write failed")))
+			Expect(k8sClient.Get(ctx, request.NamespacedName, cluster)).To(Succeed())
+			running := meta.FindStatusCondition(cluster.Status.Conditions, "MonitoringRunning")
+			Expect(running).NotTo(BeNil())
+			Expect(running.Status).To(Equal(metav1.ConditionFalse))
+			Expect(running.Message).To(HavePrefix("loki: pod loki-0 has no node: 0/1 nodes are available: 1 Insufficient cpu.; mimir: "))
+			meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{Type: conditionRequirements, Status: metav1.ConditionTrue, Reason: "Met"})
+			Expect(clusterReady(cluster).Message).To(ContainSubstring("Not running: the monitoring stack (loki: pod loki-0 has no node"))
 		})
 
 		It("should run Loki on a volume, also where Pod Security is restricted", func() {

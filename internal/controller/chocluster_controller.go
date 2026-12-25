@@ -57,6 +57,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/multicluster"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/query"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/requirements"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -276,6 +277,10 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 }
 
 const (
+	// conditionMonitoringRunning names the parts of the monitoring stack that don't run, and why.
+	// Without Loki chorister opens nothing, and a node without room for it doesn't say so by itself.
+	conditionMonitoringRunning = "MonitoringRunning"
+
 	conditionRequirements = "RequirementsMet"
 	requirementsInterval  = 5 * time.Minute
 )
@@ -335,6 +340,9 @@ func clusterReady(cluster *choristerv1alpha1.ChoCluster) metav1.Condition {
 		Message: "What chorister has for this cluster is applied"}
 	if !cluster.Status.ObservabilityReady {
 		ready.Message += ". Not running: the monitoring stack"
+		if running := meta.FindStatusCondition(cluster.Status.Conditions, conditionMonitoringRunning); running != nil {
+			ready.Message += " (" + running.Message + ")"
+		}
 	}
 	if met := meta.FindStatusCondition(cluster.Status.Conditions, conditionRequirements); met.Status != metav1.ConditionTrue {
 		ready.Status, ready.Reason, ready.Message = met.Status, "Requirement"+met.Reason, met.Message
@@ -389,18 +397,6 @@ func (r *ChoClusterReconciler) reconcileKubeBench(ctx context.Context, cluster *
 	return nil
 }
 
-// deploymentAvailable reports whether the Deployment has an Available
-// condition observed true. Status claims must reflect verified state, never
-// just the fact that a manifest was applied.
-func deploymentAvailable(d *appsv1.Deployment) bool {
-	for _, c := range d.Status.Conditions {
-		if c.Type == appsv1.DeploymentAvailable && c.Status == corev1.ConditionTrue {
-			return true
-		}
-	}
-	return false
-}
-
 // ---------------------------------------------------------------------------
 // Phase 11.1: Observability stack (Grafana LGTM)
 // ---------------------------------------------------------------------------
@@ -411,6 +407,7 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 	monNs := audit.MonitoringNamespace(cluster)
 	if monNs == "" { // switched off
 		cluster.Status.ObservabilityReady = false
+		meta.RemoveStatusCondition(&cluster.Status.Conditions, conditionMonitoringRunning)
 		return nil
 	}
 
@@ -474,7 +471,7 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		{name: "grafana", port: 3000, config: grafanaConf + grafanaPassword, pod: grafanaPod(inVersion(grafanaImage, versions.Grafana))},
 	}
 
-	allAvailable := true
+	var problems []string
 	for _, comp := range components {
 		if !onlyLoki || comp.name == "loki" {
 			if err := r.ensureComponentDeployment(ctx, monNs, comp); err != nil {
@@ -485,15 +482,23 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 			}
 		}
 
-		d := &appsv1.Deployment{}
-		if err := r.Get(ctx, types.NamespacedName{Name: comp.name, Namespace: monNs}, d); err != nil || !deploymentAvailable(d) {
-			allAvailable = false
+		problem, err := workloadProblem(ctx, r.Client, types.NamespacedName{Name: comp.name, Namespace: monNs}, &appsv1.Deployment{})
+		if err != nil {
+			return err
+		}
+		if problem != "" {
+			problems = append(problems, comp.name+": "+redact.Text(problem))
 		}
 	}
 
-	// ObservabilityReady means the LGTM components were observed available —
-	// not merely that their manifests were applied.
-	cluster.Status.ObservabilityReady = allAvailable
+	// Seen to run in the version that was applied, not merely applied.
+	cluster.Status.ObservabilityReady = len(problems) == 0
+	running := metav1.Condition{Type: conditionMonitoringRunning, Status: metav1.ConditionTrue, Reason: "Running",
+		Message: "Every part of the monitoring stack runs", ObservedGeneration: cluster.Generation}
+	if len(problems) > 0 {
+		running.Status, running.Reason, running.Message = metav1.ConditionFalse, reasonNotRunning, joinMessages(problems)
+	}
+	setCondition(&cluster.Status.Conditions, running)
 	return nil
 }
 

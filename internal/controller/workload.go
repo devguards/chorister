@@ -123,6 +123,8 @@ func podProblem(ctx context.Context, c client.Client, namespace string, labels m
 	return fmt.Sprintf("%d of %d pods of this version are ready", ready, want), nil
 }
 
+const reasonNotRunning = "NotRunning"
+
 // workloadCondition is the condition Ready of a resource that runs pods, and when to
 // look at it again.
 func workloadCondition(obj client.Object, problem string) (metav1.Condition, ctrl.Result) {
@@ -136,7 +138,7 @@ func workloadCondition(obj client.Object, problem string) (metav1.Condition, ctr
 	if problem == "" {
 		return cond, ctrl.Result{}
 	}
-	cond.Status, cond.Reason = metav1.ConditionFalse, "NotRunning"
+	cond.Status, cond.Reason = metav1.ConditionFalse, reasonNotRunning
 	cond.Message = "Doesn't run: " + redact.Text(problem) // A node quotes the address of an image.
 	return cond, ctrl.Result{RequeueAfter: notRunningRetry}
 }
