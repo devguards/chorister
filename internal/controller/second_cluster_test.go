@@ -19,7 +19,6 @@ package controller
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -52,11 +51,7 @@ var _ = Describe("Work for a second cluster", Ordered, func() {
 	ctx := context.Background()
 
 	BeforeAll(func() {
-		env := &envtest.Environment{
-			CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases"), filepath.Join("testdata", "crds")},
-			ErrorIfCRDPathMissing: true,
-			BinaryAssetsDirectory: testEnv.BinaryAssetsDirectory,
-		}
+		env := newAPIServer()
 		config, err := env.Start()
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { Eventually(env.Stop, time.Minute, time.Second).Should(Succeed()) })

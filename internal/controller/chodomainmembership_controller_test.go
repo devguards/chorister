@@ -563,8 +563,9 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			sandboxNs := name + "-eng-sandbox-s"
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sandboxNs, Annotations: madeByChorister(sandboxNs)}})).To(Succeed())
 			as := func(user string) client.Client {
-				c, err := client.New(&rest.Config{Host: cfg.Host, TLSClientConfig: cfg.TLSClientConfig,
-					Impersonate: rest.ImpersonationConfig{UserName: user}}, client.Options{Scheme: k8sClient.Scheme()})
+				own := rest.CopyConfig(cfg)
+				own.Impersonate = rest.ImpersonationConfig{UserName: user}
+				c, err := client.New(own, client.Options{Scheme: k8sClient.Scheme()})
 				Expect(err).NotTo(HaveOccurred())
 				return c
 			}
