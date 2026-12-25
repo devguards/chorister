@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -36,10 +37,12 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 var _ = Describe("What promotions put into production", func() {
@@ -407,6 +410,89 @@ var _ = Describe("What promotions put into production", func() {
 		reconcileApp()
 		Expect(about()).To(Equal([]string{"ProductionDatabaseSettled promotion " + again + " put the component there since, with the SGCluster that is there now. chorister can't tell what is on it"}))
 		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("isn't Ready while its data is lost, until a promotion puts it there again", func() {
+		named := metav1.ObjectMeta{Name: "keep", Namespace: production}
+		one := resource.MustParse("1Gi")
+		class := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: production, Annotations: map[string]string{validation.EncryptedAnnotation: "true"}}, Provisioner: "example.com/none"}
+		Expect(k8sClient.Create(ctx, class)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(ctx, class)).To(Succeed()) })
+		c, scheme := k8sClient, k8sClient.Scheme()
+
+		By("with what the controller of the application finds")
+		promote()
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		bound("data-jobs-0", corev1.ClaimBound)
+		jobs := func() *metav1.Condition {
+			GinkgoHelper()
+			_, err := (&ChoQueueReconciler{Client: c, Scheme: scheme}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: production, Name: "jobs"}})
+			Expect(err).NotTo(HaveOccurred())
+			return meta.FindStatusCondition(inProduction("jobs").Status.Conditions, "Ready")
+		}
+		Expect(jobs().Reason).To(Equal("NotRunning"))
+		letGo(claimOf("data-jobs-0"))
+		reconcileApp()
+		Expect(jobs().Message).To(HavePrefix("Its data is lost: PersistentVolumeClaim " + production + "/data-jobs-0 was deleted. "))
+		promote()
+		Expect(jobs().Reason).To(Equal("NotRunning"))
+
+		for holder, tt := range map[string]struct {
+			obj        client.Object
+			reconciler reconcile.Reconciler
+			otherwise  string // the reason when nothing is lost: nothing runs here
+		}{
+			"PersistentVolumeClaim/" + production + "/data-keep-0": {&choristerv1alpha1.ChoQueue{ObjectMeta: named,
+				Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats", Size: "small"}}, &ChoQueueReconciler{Client: c, Scheme: scheme}, "NotRunning"},
+			"PersistentVolumeClaim/" + production + "/data-keep-1": {&choristerv1alpha1.ChoCache{ObjectMeta: named,
+				Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api"}}, &ChoCacheReconciler{Client: c, Scheme: scheme}, "NotRunning"},
+			"PersistentVolumeClaim/" + production + "/keep": {&choristerv1alpha1.ChoStorage{ObjectMeta: named,
+				Spec: choristerv1alpha1.ChoStorageSpec{Application: app.Name, Domain: "api", Variant: "block", Size: &one, StorageClass: class.Name}}, &ChoStorageReconciler{Client: c, Scheme: scheme}, "Reconciled"},
+			"SGCluster/" + production + "/api-keep": {&choristerv1alpha1.ChoDatabase{ObjectMeta: named,
+				Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}}, &ChoDatabaseReconciler{Client: c, Scheme: scheme}, "NotCreated"},
+		} {
+			kind := lifecycleOf(tt.obj).kind
+			By(kind)
+			Expect(k8sClient.Create(ctx, tt.obj)).To(Succeed())
+			ready := func() *metav1.Condition {
+				GinkgoHelper()
+				_, err := tt.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(tt.obj)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(tt.obj), tt.obj)).To(Succeed())
+				l := lifecycleOf(tt.obj)
+				is := meta.FindStatusCondition(*l.conditions, "Ready")
+				Expect(*l.ready).To(Equal(is.Status == metav1.ConditionTrue))
+				return is
+			}
+			// record is what the controller of the application notes.
+			record := func(missing map[string]string, promotion string) {
+				GinkgoHelper()
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+				before := app.DeepCopy()
+				app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"api": {Request: promotion, Resources: []choristerv1alpha1.PromotedComponent{
+					{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kind, Name: "keep"}, Request: promotion}}}}
+				app.Status.Volumes = map[string]choristerv1alpha1.PromotedVolume{holder: {Component: kind + "/" + production + "/keep", UID: "u", Request: "first"}}
+				app.Status.Missing = missing
+				Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+				Expect(losesData.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: app})).To(BeTrue(), "its controller hears of it")
+				Expect(losesData.Update(event.UpdateEvent{ObjectOld: app, ObjectNew: app})).To(BeFalse())
+			}
+			Expect(ready().Reason).To(Equal(tt.otherwise))
+			record(map[string]string{holder: volumeDeleted}, "first")
+			Expect(ready()).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Reason", "DataLost"),
+				HaveField("Message", HavePrefix("Its data is lost: "+ruleName(holder)+" was deleted. It counts as lost until a promotion puts the component there again"))))
+			record(map[string]string{holder: volumeDeleted}, "second")
+			Expect(ready().Reason).To(Equal(tt.otherwise), "that promotion took what is there now")
+
+			l := lifecycleOf(tt.obj)
+			*l.state, *l.deletableAfter = lifecycleArchived, &metav1.Time{Time: time.Now().Add(time.Hour)}
+			Expect(k8sClient.Status().Update(ctx, tt.obj)).To(Succeed())
+			Expect(ready().Message).To(ContainSubstring("data preserved"))
+			record(map[string]string{holder: volumeDeleted}, "first")
+			Expect(ready()).To(And(HaveField("Reason", lifecycleArchived), HaveField("Message", HaveSuffix("but its data is lost: "+ruleName(holder)+" was deleted"))))
+			record(nil, "first")
+		}
 	})
 
 	It("doesn't stay on record as lost when a promotion needs that volume no more", func() {

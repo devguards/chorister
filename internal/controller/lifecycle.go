@@ -127,11 +127,19 @@ func reconcileArchived(ctx context.Context, c client.Client, obj client.Object) 
 		return ctrl.Result{}, nil
 	}
 	*l.ready = false
+	lost, err := lostData(ctx, c, obj)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	message := l.kind + " is archived; data preserved but not actively managed"
+	if lost != "" {
+		message = l.kind + " is archived, but its data is lost: " + lost
+	}
 	setCondition(l.conditions, metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionFalse,
 		Reason:             lifecycleArchived,
-		Message:            l.kind + " is archived; data preserved but not actively managed",
+		Message:            message,
 		ObservedGeneration: obj.GetGeneration(),
 	})
 	left := time.Hour

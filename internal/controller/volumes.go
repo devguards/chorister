@@ -26,6 +26,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -36,6 +37,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 const (
@@ -225,6 +227,67 @@ func volumeLoss(component choristerv1alpha1.PromotedComponent, was *choristerv1a
 	}
 	return one
 }
+
+// lostData names what obj, a component in production, had its data on, if that isn't there any
+// more as the last promotion of it left it. It goes by what the application has on record. A
+// later promotion takes what is there then, so the loss counts until that has copied obj.
+func lostData(ctx context.Context, c client.Reader, obj client.Object) (string, error) {
+	ns := &corev1.Namespace{}
+	if err := c.Get(ctx, client.ObjectKey{Name: obj.GetNamespace()}, ns); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	owner := strings.Split(ns.Annotations[ownership.Annotation], "/")
+	if len(owner) != 3 || owner[0] != "ChoApplication" {
+		return "", nil // Nothing in a sandbox is on record.
+	}
+	app := &choristerv1alpha1.ChoApplication{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: owner[1], Name: owner[2]}, app); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	kind := lifecycleOf(obj).kind
+	last := app.Status.Promoted[strings.TrimPrefix(obj.GetNamespace(), app.Name+"-")]
+	at := slices.IndexFunc(last.Resources, func(r choristerv1alpha1.PromotedComponent) bool { return r.Kind == kind && r.Name == obj.GetName() })
+	if at < 0 {
+		return "", nil
+	}
+	var lost []string
+	for _, key := range slices.Sorted(maps.Keys(app.Status.Missing)) {
+		volume, ok := app.Status.Volumes[key]
+		if ok && volume.Component == kind+"/"+obj.GetNamespace()+"/"+obj.GetName() && volume.Request == last.Resources[at].Request {
+			lost = append(lost, ruleName(key)+" "+app.Status.Missing[key])
+		}
+	}
+	return joinMessages(lost), nil
+}
+
+// sayLost makes the condition Ready of a component False if its data is lost, see lostData.
+func sayLost(ready *metav1.Condition, lost string) {
+	if lost == "" {
+		return
+	}
+	message := "Its data is lost: " + lost + ". It counts as lost until a promotion puts the component there again"
+	if ready.Status == metav1.ConditionFalse {
+		message += ". " + ready.Message
+	}
+	ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "DataLost", message
+}
+
+// losesData lets through the moment when an application finds data lost, and when a promotion
+// may have settled that. It wakes the components, which say so.
+var losesData = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		was, ok := e.ObjectOld.(*choristerv1alpha1.ChoApplication)
+		is, ok2 := e.ObjectNew.(*choristerv1alpha1.ChoApplication)
+		return ok && ok2 && (!maps.Equal(was.Status.Missing, is.Status.Missing) ||
+			len(is.Status.Missing) > 0 && !equality.Semantic.DeepEqual(was.Status.Promoted, is.Status.Promoted))
+	},
+}
+
+// componentWakers are the changes of an application that matter to what holds data.
+var componentWakers = builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, getsOnRecord, losesData))
 
 // holderDetail is the detail of an event that names what had the data.
 func holderDetail(key string) string {

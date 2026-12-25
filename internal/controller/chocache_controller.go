@@ -34,11 +34,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/validation"
@@ -189,8 +187,13 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	lost, err := lostData(ctx, r.Client, cache)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	cond, res := workloadCondition(cache, problem)
-	cache.Status.Ready = problem == ""
+	sayLost(&cond, lost)
+	cache.Status.Ready = cond.Status == metav1.ConditionTrue
 	if cache.Status.Lifecycle == "" {
 		cache.Status.Lifecycle = lifecycleActive
 	}
@@ -560,8 +563,7 @@ func (r *ChoCacheReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.Secret{}).
 		Watches(&storagev1.StorageClass{}, enqueueAll(r.Client, &choristerv1alpha1.ChoCacheList{})).
-		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoCacheList{}),
-			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, getsOnRecord))).
+		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoCacheList{}), componentWakers).
 		Named("chocache").
 		Complete(r)
 }

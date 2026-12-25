@@ -28,11 +28,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/validation"
@@ -143,6 +141,11 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		ready.Status, ready.Reason = metav1.ConditionFalse, reasonNotEnforced
 		ready.Message = "There is no bucket: chorister can't make one yet"
 	}
+	lost, err := lostData(ctx, r.Client, storage)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	sayLost(&ready, lost)
 	storage.Status.Ready = ready.Status == metav1.ConditionTrue
 	setCondition(&storage.Status.Conditions, ready)
 	reportNotEnforced(storage, &storage.Status.Conditions)
@@ -228,8 +231,7 @@ func (r *ChoStorageReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&choristerv1alpha1.ChoStorage{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Watches(&storagev1.StorageClass{}, enqueueAll(r.Client, &choristerv1alpha1.ChoStorageList{})).
-		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoStorageList{}),
-			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, getsOnRecord))).
+		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoStorageList{}), componentWakers).
 		Named("chostorage").
 		Complete(r)
 }
