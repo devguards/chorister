@@ -62,7 +62,7 @@
     {
       "from": "bank-payments-sandbox-dana/StackGresBackup (none runs now) (pods labelled app=StackGresBackup, io.cilium.k8s.policy.serviceaccount=payments-ledger-backup)",
       "to": "the Kubernetes API server",
-      "ports": "TCP 39323",
+      "ports": "TCP 44803",
       "declaredBy": [
         "ChoDatabase, which needs the API server to run"
       ],
@@ -75,7 +75,7 @@
     {
       "from": "bank-payments-sandbox-dana/StackGresBackup (none runs now) (pods labelled app=StackGresBackup, io.cilium.k8s.policy.serviceaccount=payments-ledger-patroni)",
       "to": "the Kubernetes API server",
-      "ports": "TCP 39323",
+      "ports": "TCP 44803",
       "declaredBy": [
         "ChoDatabase, which needs the API server to run"
       ],
@@ -88,7 +88,7 @@
     {
       "from": "bank-payments-sandbox-dana/StackGresCluster (none runs now) (pods labelled app=StackGresCluster, io.cilium.k8s.policy.serviceaccount=payments-ledger-backup)",
       "to": "the Kubernetes API server",
-      "ports": "TCP 39323",
+      "ports": "TCP 44803",
       "declaredBy": [
         "ChoDatabase, which needs the API server to run"
       ],
@@ -101,7 +101,7 @@
     {
       "from": "bank-payments-sandbox-dana/StackGresCluster (none runs now) (pods labelled app=StackGresCluster, io.cilium.k8s.policy.serviceaccount=payments-ledger-patroni)",
       "to": "the Kubernetes API server",
-      "ports": "TCP 39323",
+      "ports": "TCP 44803",
       "declaredBy": [
         "ChoDatabase, which needs the API server to run"
       ],
@@ -130,7 +130,7 @@
     {
       "from": "bank-payments/StackGresBackup (none runs now) (pods labelled app=StackGresBackup, io.cilium.k8s.policy.serviceaccount=payments-ledger-backup)",
       "to": "the Kubernetes API server",
-      "ports": "TCP 39323",
+      "ports": "TCP 44803",
       "declaredBy": [
         "ChoDatabase, which needs the API server to run"
       ],
@@ -159,7 +159,7 @@
     {
       "from": "bank-payments/StackGresBackup (none runs now) (pods labelled app=StackGresBackup, io.cilium.k8s.policy.serviceaccount=payments-ledger-patroni)",
       "to": "the Kubernetes API server",
-      "ports": "TCP 39323",
+      "ports": "TCP 44803",
       "declaredBy": [
         "ChoDatabase, which needs the API server to run"
       ],
@@ -203,7 +203,7 @@
     {
       "from": "bank-payments/StackGresCluster (none runs now) (pods labelled app=StackGresCluster, io.cilium.k8s.policy.serviceaccount=payments-ledger-backup)",
       "to": "the Kubernetes API server",
-      "ports": "TCP 39323",
+      "ports": "TCP 44803",
       "declaredBy": [
         "ChoDatabase, which needs the API server to run"
       ],
@@ -247,7 +247,7 @@
     {
       "from": "bank-payments/StackGresCluster (none runs now) (pods labelled app=StackGresCluster, io.cilium.k8s.policy.serviceaccount=payments-ledger-patroni)",
       "to": "the Kubernetes API server",
-      "ports": "TCP 39323",
+      "ports": "TCP 44803",
       "declaredBy": [
         "ChoDatabase, which needs the API server to run"
       ],

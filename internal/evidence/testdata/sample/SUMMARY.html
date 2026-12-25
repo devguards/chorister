@@ -77,7 +77,7 @@ td strong { color: #a4161a; }
 <ul>
 <li><strong>Open, but nobody declared it</strong>: outside (all pods) can reach store-auth (all pods), any port. The reason: NetworkPolicy store-auth/emergency, which lets in namespace outside, any port. Since 2026-12-24 13:52:52 (see part 2, event 22)</li>
 <li><strong>Rights that no membership gives</strong>: RoleBinding store-payments/helper in domain payments gives eve@example.com the role edit. Since 2026-12-24 13:52:59 (see event 26)</li>
-<li><strong>Check failed: Audit events stored in Loki, with a retention set</strong>: auditRetention is not set in the application policy (see part 6, audit-log-stored)</li>
+<li><strong>Check failed: Audit events stored in Loki, with a retention set</strong>: auditRetention is not set in the application policy. Say in the application how long events have to stay (policy.auditRetention, such as 2y) (see part 6, audit-log-stored)</li>
 </ul>
 <p>Wrong for a while in the period, and over, the worst first:</p>
 <ul>
@@ -266,7 +266,7 @@ td strong { color: #a4161a; }
 <li>With the digest: <code>chorister admin evidence verify BUNDLE --digest DIGEST</code></li>
 <li>With the public key, if the bundle is signed: <code>chorister admin evidence verify BUNDLE --public-key FILE</code></li>
 </ul>
-<p>BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 17 of bundles, as the version named at the top does.</p>
+<p>BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 18 of bundles, as the version named at the top does.</p>
 <p>Without chorister: the SHA-256 checksum of <code>manifest.json</code> has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.</p>
 </body>
 </html>

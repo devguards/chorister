@@ -314,7 +314,7 @@
       ],
       "Description": "Audit events stored in Loki, with a retention set",
       "Status": "Fail",
-      "Evidence": "Read the application's condition AuditReady, the time of the controller's last check and the application's policy; how long the log store really keeps events was not checked. failed: auditRetention is not set in the application policy. ok: Loki took a line at 2026-12-25T14:54:21Z"
+      "Evidence": "Read the application's condition AuditReady, the time of the controller's last check and the application's policy; how long the log store really keeps events was not checked. failed: auditRetention is not set in the application policy. ok: Loki took a line at 2026-12-25T15:09:27Z"
     },
     {
       "Framework": "chorister",

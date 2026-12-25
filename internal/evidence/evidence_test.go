@@ -249,9 +249,12 @@ func TestFindings(t *testing.T) {
 		"failed promotion": {func(c *content) {
 			c.promotions = []choristerv1alpha1.ChoPromotionRequest{{Status: choristerv1alpha1.ChoPromotionRequestStatus{Phase: "Failed"}}}
 		}, wrong, "A change to production failed"},
-		"critical vulnerability":          {scan(choristerv1alpha1.ChoVulnerabilityReportStatus{Phase: "FindingsPresent", CriticalCount: 2}), wrong, "2 critical vulnerabilities"},
-		"scan that failed":                {scan(choristerv1alpha1.ChoVulnerabilityReportStatus{Phase: "Incomplete"}), unknown, "Not every image could be scanned"},
-		"failed check":                    {check(report.CheckFail), wrong, "the evidence"},
+		"critical vulnerability": {scan(choristerv1alpha1.ChoVulnerabilityReportStatus{Phase: "FindingsPresent", CriticalCount: 2}), wrong, "2 critical vulnerabilities"},
+		"scan that failed":       {scan(choristerv1alpha1.ChoVulnerabilityReportStatus{Phase: "Incomplete"}), unknown, "Not every image could be scanned"},
+		"failed check":           {check(report.CheckFail), wrong, "the evidence"},
+		"what to do about a failed check": {func(c *content) {
+			c.compliance.Checks = []report.ComplianceCheck{{ControlID: "audit-log-stored", Status: report.CheckFail, Evidence: "auditRetention is not set in the application policy"}}
+		}, wrong, "auditRetention is not set in the application policy. Say in the application how long events have to stay (policy.auditRetention, such as 2y) (see part 6, audit-log-stored)"},
 		"check without a result":          {check(report.CheckUnknown), unknown, "the evidence"},
 		"check with a new kind of result": {check("Perhaps"), unknown, "the evidence"},
 		"log without its end":             {func(c *content) { c.log.Head.Time = c.log.Read }, wrong, "The audit log is not intact"},
@@ -333,8 +336,12 @@ func TestEventsAreShort(t *testing.T) {
 
 // Without anything that happened several times there is no heading for it, and no gap in the numbers.
 func TestNoEmptyPart(t *testing.T) {
-	summary := string(sample(t).Files[SummaryFile])
-	expectText(t, summary, []string{"\n## 8. About this bundle\n", "\n## 9. How to check that this bundle is genuine\n"}, []string{"Every single time"})
+	b := sample(t)
+	summary, err := render(b.Manifest, b.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectText(t, string(summary), []string{"\n## 8. About this bundle\n", "\n## 9. How to check that this bundle is genuine\n"}, []string{"Every single time"})
 }
 
 // A log can be intact and still not have everything.

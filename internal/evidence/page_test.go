@@ -82,13 +82,18 @@ func TestNamesStayTextOnThePage(t *testing.T) {
 		s.list([]string{text(name)})
 		s.table([]string{"Who", "What"}, [][]string{{text(name), text(name)}, {"**" + text(name) + "**", "-"}})
 	}
-	page := page([]byte(s.String()))
+	pageOf := func(text string) []byte { return page([]byte(text)) }
+	page := pageOf(s.String())
 	said := readPage(t, page)
 	for _, name := range names {
 		// In the heading and the list of parts, twice in the line, in the list, three times in the table.
 		if n := strings.Count(said, report.SafeText(name)); n < 8 {
 			t.Errorf("%q is there %d times", name, n)
 		}
+	}
+	// Should anything ever miss text, the page still doesn't take it for HTML.
+	if raw := `<b>"x"</b> & y`; !strings.Contains(readPage(t, pageOf(raw)), raw) {
+		t.Errorf("%s isn't text any more", raw)
 	}
 	if n := bytes.Count(page, []byte("<table>")); n != len(names) {
 		t.Errorf("%d names made %d tables", len(names), n)
@@ -102,7 +107,7 @@ func TestNamesStayTextOnThePage(t *testing.T) {
 func TestThePageSaysWhatTheSummarySays(t *testing.T) {
 	for _, name := range samples {
 		b := bundleIn(t, name)
-		said := readPage(t, b.Files[PageFile])
+		said := readPage(t, page(b.Files[SummaryFile]))
 		words := func(text string) string {
 			return strings.Join(strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(" \n|#*`-\\", r) }), "") // Two cells have nothing between them on the page.
 		}

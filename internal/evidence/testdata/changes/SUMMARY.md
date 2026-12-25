@@ -13,12 +13,12 @@ What this bundle can't show: who used a path, whether the cluster told the truth
 
 Links between domains that were declared or taken back in the period: 2 links, 1 of them taken back or changed. The table of links in part 2 says by whom and when.
 
-Collected at 2026-12-25 14:54:22 by ada@example.com. All times are UTC.
+Collected at 2026-12-25 15:09:28 by ada@example.com. All times are UTC.
 
-- What happened: from 2026-09-26 14:54:22 to 2026-12-25 14:54:22.
-- The application was made at 2026-12-25 14:53:55, so there is nothing about it from before.
+- What happened: from 2026-09-26 15:09:28 to 2026-12-25 15:09:28.
+- The application was made at 2026-12-25 15:09:00, so there is nothing about it from before.
 - Everything else: as it was at the time of collection, not over the whole period.
-- Cluster: `04438444-4ebf-4937-9ab9-ee4468c85c7e`. Made by chorister dev.
+- Cluster: `aa9b6df4-a613-496b-ad2d-d69b35c010d1`. Made by chorister dev.
 - **This bundle holds personal data**: names and addresses of people who asked, approved or have access. Pass it on with care.
 
 An application is divided into domains, and nothing gets from one to another unless it is declared. A sandbox is a copy of a domain for trying things out. A pod is a running program. A network policy is a rule that opens or closes paths between pods, and a RoleBinding gives somebody rights.
@@ -31,8 +31,8 @@ In names of places, `bank-x` is the domain x of this application, `bank-x-sandbo
 
 Wrong now, the worst first:
 
-- **Check failed: Rules and webhooks installed that let only chorister change network policies, people's access and production components**: ValidatingAdmissionPolicy chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicy chorister-rights is missing; and 23 more, see there (see part 6, admission-rules-installed)
-- **Check failed: Audit events stored in Loki, with a retention set**: auditRetention is not set in the application policy (see part 6, audit-log-stored)
+- **Check failed: Rules and webhooks installed that let only chorister change network policies, people's access and production components**: ValidatingAdmissionPolicy chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicy chorister-rights is missing; and 23 more, see there. One that somebody deleted stays away until an administrator runs "chorister setup" again (see part 6, admission-rules-installed)
+- **Check failed: Audit events stored in Loki, with a retention set**: auditRetention is not set in the application policy. Say in the application how long events have to stay (policy.auditRetention, such as 2y) (see part 6, audit-log-stored)
 
 Allowed, but look at it:
 
@@ -48,7 +48,7 @@ Not checked, so it may be right or wrong:
 - **Check without a result: CIS Kubernetes Benchmark (kube-bench)**: No benchmark result was collected: chorister starts this check of the cluster's own settings, but doesn't read the result yet. Read ChoCluster status.cisBenchmark: "" (see part 6, kube-bench-result)
 - **Check without a result: Images in production scanned every day, without critical vulnerabilities**: the controller hasn't said whether it scans images (no condition VulnerabilityScanningReady); domain payments: runs images that no report is about: registry.example.com/api:3@sha256:333333333333; domain reports: runs images that no report is about: registry.example.com/web:2@sha256:222222222222 (see part 6, images-scanned)
 - **Check without a result: Only the controller reaches the audit log**: cho-monitoring (namespaces "cho-monitoring" not found) (see part 6, audit-log-access)
-- **There is no audit log before 2026-12-25 14:53:59**: the period begins at 2026-09-26 14:54:22, but chorister began the log then. Either it was new in this cluster, or the old log was removed (see part 7)
+- **There is no audit log before 2026-12-25 15:09:02**: the period begins at 2026-09-26 15:09:28, but chorister began the log then. Either it was new in this cluster, or the old log was removed (see part 7)
 
 ## 2. Who can reach what
 
@@ -77,7 +77,7 @@ chorister opens these by itself where programs need them.
 | From | To | Port | Declared by |
 |---|---|---|---|
 | bank-payments (other pods); bank-payments-sandbox-dana (all pods); what starts the backups of the databases in bank-payments; bank-payments/payments-ledger; bank-reports (all pods); bank-reports-sandbox-erin (all pods) | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local) | dns |
-| what starts the backups of the databases in bank-payments-sandbox-dana; the databases of bank-payments-sandbox-dana; what starts the backups of the databases in bank-payments; the databases of bank-payments | the Kubernetes API server | TCP 39323 | ChoDatabase, which needs the API server to run |
+| what starts the backups of the databases in bank-payments-sandbox-dana; the databases of bank-payments-sandbox-dana; what starts the backups of the databases in bank-payments; the databases of bank-payments | the Kubernetes API server | TCP 44803 | ChoDatabase, which needs the API server to run |
 | the databases of bank-payments | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local; lookups of s3.example.com) | dns |
 
 ### Inside one domain or sandbox
@@ -113,14 +113,14 @@ From `audit-log.json` alone, so links that are gone today are here too. A link i
 
 | From | To | Declared | Taken back | Open at most |
 |---|---|---|---|---|
-| bank-reports (all programs) | bank-payments: database ledger (may read), port 5432 | by ada@example.com at 2026-12-25 14:53:55 (event 1) | no | since 2026-12-25 14:53:59. Login to the database made at 2026-12-25 14:54:21 (event 30) |
-| bank-reports/web | bank-payments: api, port 8080 | by ada@example.com at 2026-12-25 14:54:17 (event 28) | by olga@example.com at 2026-12-25 14:54:19 (event 29) | from 2026-12-25 14:54:17 to 2026-12-25 14:54:19 |
+| bank-reports (all programs) | bank-payments: database ledger (may read), port 5432 | by ada@example.com at 2026-12-25 15:09:00 (event 1) | no | since 2026-12-25 15:09:02. Login to the database made at 2026-12-25 15:09:27 (event 30) |
+| bank-reports/web | bank-payments: api, port 8080 | by ada@example.com at 2026-12-25 15:09:23 (event 28) | by olga@example.com at 2026-12-25 15:09:25 (event 29) | from 2026-12-25 15:09:23 to 2026-12-25 15:09:25 |
 
 What the log can't tell:
 
 - The moment when a link opened or closed. chorister opens one only after the event is written, and only when what it leads to is there, so "Open at most" is the longest it can have been. It closes one before it writes the event, usually seconds after somebody took it back. It compares every minute. If twice in a row a link isn't as declared, there is an event, and the line names it.
 - What was declared for a moment only. If somebody changes an application twice before chorister looks, the log has what it said in the end, and names of the others in events of their own. chorister opened nothing for what was in between.
-- Anything before 2026-12-25 14:53:59, when the log begins.
+- Anything before 2026-12-25 15:09:02, when the log begins.
 
 ## 3. Who approved changes to production
 
@@ -134,9 +134,9 @@ Each request is compared with the audit log: who asked, who approved in which ro
 
 | Asked at | Domain | Asked by | Decided | State | What | Request |
 |---|---|---|---|---|---|---|
-| 2026-12-25 14:54:07 | payments | dana@example.com (event 10) | approved by olga@example.com (org-admin) at 2026-12-25 14:54:09 (event 11) | Completed | ChoCompute/api registry.example.com/api:1@sha256:111111111111; ChoDatabase/ledger | bank-payments-first |
-| 2026-12-25 14:54:12 | reports | erin@example.com (event 16) | approved by olga@example.com (org-admin) at 2026-12-25 14:54:12 (event 17) | Completed | ChoCompute/web registry.example.com/web:2@sha256:222222222222 | bank-reports-first |
-| 2026-12-25 14:54:14 | payments | dana@example.com (event 23) | approved by olga@example.com (org-admin) at 2026-12-25 14:54:15 (event 24) | Completed | ChoCompute/api registry.example.com/api:3@sha256:333333333333; ChoDatabase/ledger | bank-payments-second |
+| 2026-12-25 15:09:13 | payments | dana@example.com (event 10) | approved by olga@example.com (org-admin) at 2026-12-25 15:09:14 (event 11) | Completed | ChoCompute/api registry.example.com/api:1@sha256:111111111111; ChoDatabase/ledger | bank-payments-first |
+| 2026-12-25 15:09:17 | reports | erin@example.com (event 16) | approved by olga@example.com (org-admin) at 2026-12-25 15:09:17 (event 17) | Completed | ChoCompute/web registry.example.com/web:2@sha256:222222222222 | bank-reports-first |
+| 2026-12-25 15:09:20 | payments | dana@example.com (event 23) | approved by olga@example.com (org-admin) at 2026-12-25 15:09:21 (event 24) | Completed | ChoCompute/api registry.example.com/api:3@sha256:333333333333; ChoDatabase/ledger | bank-payments-second |
 
 Who changed what these requests copy, in the sandbox, since it was made or since the last promotion from it that was complete when they were asked for. A change counts even if it was undone again, so a request can name somebody whose change it no longer has. "unknown" is somebody whom chorister didn't see, because its webhooks were off.
 
@@ -164,10 +164,10 @@ Access that was given through chorister. Administrators of the cluster can do ev
 
 | Who | Domain | Role | State | Since | Until | Last event |
 |---|---|---|---|---|---|---|
-| dana@example.com | payments | developer | Active | 2026-12-25 14:54:02 | - | Granted, ada@example.com (event 2) |
-| olga@example.com | payments | org-admin | Active | 2026-12-25 14:54:05 | - | Granted, ada@example.com (event 6) |
-| erin@example.com | reports | developer | Active | 2026-12-25 14:54:04 | - | Granted, ada@example.com (event 4) |
-| olga@example.com | reports | org-admin | Active | 2026-12-25 14:54:05 | - | Granted, ada@example.com (event 7) |
+| dana@example.com | payments | developer | Active | 2026-12-25 15:09:07 | - | Granted, ada@example.com (event 2) |
+| olga@example.com | payments | org-admin | Active | 2026-12-25 15:09:10 | - | Granted, ada@example.com (event 6) |
+| erin@example.com | reports | developer | Active | 2026-12-25 15:09:09 | - | Granted, ada@example.com (event 4) |
+| olga@example.com | reports | org-admin | Active | 2026-12-25 15:09:11 | - | Granted, ada@example.com (event 7) |
 
 Other programs could change what these people wrote before it was stored, with these mutating webhooks or policies: mutating-webhook-configuration (4 events from 2 to 7). chorister can't tell whether they did, so what they changed has the name of the person here.
 
@@ -177,9 +177,9 @@ From `scans.json`.
 
 | Scanned at | Domain | Reason | Images | Scanner | Result |
 |---|---|---|---|---|---|
-| 2026-12-25 14:54:09 | payments | promotion | registry.example.com/api:1@sha256:111111111111 | signature-scanner | no critical ones |
-| 2026-12-25 14:54:12 | reports | promotion | registry.example.com/web:2@sha256:222222222222 | signature-scanner | no critical ones |
-| 2026-12-25 14:54:15 | payments | promotion | registry.example.com/api:3@sha256:333333333333 | signature-scanner | no critical ones |
+| 2026-12-25 15:09:14 | payments | promotion | registry.example.com/api:1@sha256:111111111111 | signature-scanner | no critical ones |
+| 2026-12-25 15:09:18 | reports | promotion | registry.example.com/web:2@sha256:222222222222 | signature-scanner | no critical ones |
+| 2026-12-25 15:09:21 | payments | promotion | registry.example.com/api:3@sha256:333333333333 | signature-scanner | no critical ones |
 
 ## 6. Checks
 
@@ -201,7 +201,7 @@ A check supports the controls named with it; it doesn't satisfy them. It looks a
 | traffic-encrypted | Encryption between nodes for confidential and restricted domains | NotApplicable | SOC 2 CC6.7; ISO 27001 A.8.20, A.8.24 | Read the sensitivity of each domain: none is confidential or restricted |
 | spec-enforced | No setting in use that chorister doesn't act on | NotApplicable | none | Compared what the application, its memberships and the resources in its domain namespaces set with the list of settings that chorister knows it doesn't act on; whether the others have an effect was not looked at here |
 | images-scanned | Images in production scanned every day, without critical vulnerabilities | **Unknown** | SOC 2 CC7.1; ISO 27001 A.8.8 | Read the conditions VulnerabilityScanningReady and NoCriticalVulnerabilities, the report of the last scan of each domain, and the images of the pods and ChoComputes in its namespace in this cluster. Images are compared by address: where the node doesn't say which digest it runs behind a tag, that tag can have changed since the scan. Compliance standard also asks for a scan before every promotion. could not check: the controller hasn't said whether it scans images (no condition VulnerabilityScanningReady); domain payments: runs images that no report is about: registry.example.com/api:3@sha256:333333333333; domain reports: runs images that no report is about: registry.example.com/web:2@sha256:222222222222 |
-| audit-log-stored | Audit events stored in Loki, with a retention set | **Fail** | SOC 2 CC7.2; ISO 27001 A.8.15 | Read the application's condition AuditReady, the time of the controller's last check and the application's policy; how long the log store really keeps events was not checked. failed: auditRetention is not set in the application policy. ok: Loki took a line at 2026-12-25T14:54:21Z |
+| audit-log-stored | Audit events stored in Loki, with a retention set | **Fail** | SOC 2 CC7.2; ISO 27001 A.8.15 | Read the application's condition AuditReady, the time of the controller's last check and the application's policy; how long the log store really keeps events was not checked. failed: auditRetention is not set in the application policy. ok: Loki took a line at 2026-12-25T15:09:27Z |
 | audit-log-access | Only the controller reaches the audit log | **Unknown** | SOC 2 CC6.1; ISO 27001 A.8.3, A.8.15 | Read the network policies of the Loki that the ChoCluster runs, and whether the Cilium agents enforce them. No traffic was sent. Whoever may create pods or policies in its namespace, or pods on the network of its node, can still write to it: "chorister admin audit verify" finds events added that way, and wasn't run here. could not check: cho-monitoring (namespaces "cho-monitoring" not found) |
 
 ## 7. What happened
@@ -218,36 +218,36 @@ Other programs could change what these people wrote before it was stored, with t
 
 | Nr | Time | What | Who | Domain | Object | Details |
 |---|---|---|---|---|---|---|
-| 1 | 2026-12-25 14:53:59 | Application created | ada@example.com | - | ChoApplication/bank | - |
-| 2 | 2026-12-25 14:54:03 | Membership granted | ada@example.com | payments | ChoDomainMembership/dana-payments | identity: dana@example.com. role: developer |
-| 3 | 2026-12-25 14:54:04 | Sandbox created | ada@example.com | payments | ChoSandbox/bank-payments-dana | name: dana. owner: dana@example.com |
-| 4 | 2026-12-25 14:54:04 | Membership granted | ada@example.com | reports | ChoDomainMembership/erin-reports | identity: erin@example.com. role: developer |
-| 5 | 2026-12-25 14:54:04 | Sandbox created | ada@example.com | reports | ChoSandbox/bank-reports-erin | name: erin. owner: erin@example.com |
-| 6 | 2026-12-25 14:54:05 | Membership granted | ada@example.com | payments | ChoDomainMembership/olga-payments | identity: olga@example.com. role: org-admin |
-| 7 | 2026-12-25 14:54:05 | Membership granted | ada@example.com | reports | ChoDomainMembership/olga-reports | identity: olga@example.com. role: org-admin |
-| 8 | 2026-12-25 14:54:07 | Sandbox component created | dana@example.com | payments | ChoCompute/api | sandbox: dana |
-| 9 | 2026-12-25 14:54:07 | Sandbox component created | dana@example.com | payments | ChoDatabase/ledger | sandbox: dana |
-| 10 | 2026-12-25 14:54:07 | Promotion requested | dana@example.com | payments | ChoPromotionRequest/bank-payments-first | resources: ChoCompute/api registry.example.com/api:1@sha256:111111111111, ChoDatabase/ledger. restores: ChoDatabase/ledger begins with the backup s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16. sandbox: dana |
-| 11 | 2026-12-25 14:54:09 | Promotion approval given | olga@example.com | payments | ChoPromotionRequest/bank-payments-first | role: org-admin |
-| 12 | 2026-12-25 14:54:09 | Promotion approved | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-first | message: 1 of 1 required approvals received |
-| 13 | 2026-12-25 14:54:10 | Promotion executing | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-first | message: Started copying sandbox resources to production namespace |
-| 14 | 2026-12-25 14:54:10 | Promotion completed | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-first | message: The promoted resources run in production |
-| 15 | 2026-12-25 14:54:12 | Sandbox component created | erin@example.com | reports | ChoCompute/web | sandbox: erin |
-| 16 | 2026-12-25 14:54:12 | Promotion requested | erin@example.com | reports | ChoPromotionRequest/bank-reports-first | resources: ChoCompute/web registry.example.com/web:2@sha256:222222222222. sandbox: erin. ways: may reach ledger in domain payments, port 5432: all programs of domain reports |
-| 17 | 2026-12-25 14:54:12 | Promotion approval given | olga@example.com | reports | ChoPromotionRequest/bank-reports-first | role: org-admin |
-| 18 | 2026-12-25 14:54:12 | Promotion approved | system:chorister-controller | reports | ChoPromotionRequest/bank-reports-first | message: 1 of 1 required approvals received |
-| 19 | 2026-12-25 14:54:12 | Promotion executing | system:chorister-controller | reports | ChoPromotionRequest/bank-reports-first | message: Started copying sandbox resources to production namespace |
-| 20 | 2026-12-25 14:54:13 | Promotion completed | system:chorister-controller | reports | ChoPromotionRequest/bank-reports-first | message: The promoted resources run in production |
-| 21 | 2026-12-25 14:54:14 | Sandbox component changed | dana@example.com | payments | ChoCompute/api | changed fields: image, replicas. sandbox: dana |
-| 22 | 2026-12-25 14:54:14 | Sandbox component changed | olga@example.com | payments | ChoDatabase/ledger | changed fields: size. sandbox: dana |
-| 23 | 2026-12-25 14:54:14 | Promotion requested | dana@example.com | payments | ChoPromotionRequest/bank-payments-second | resources: ChoCompute/api registry.example.com/api:3@sha256:333333333333, ChoDatabase/ledger. sandbox: dana. warnings: ChoDatabase ledger gets the size medium instead of small. The database is away for about half a minute while it starts again |
-| 24 | 2026-12-25 14:54:15 | Promotion approval given | olga@example.com | payments | ChoPromotionRequest/bank-payments-second | role: org-admin |
-| 25 | 2026-12-25 14:54:15 | Promotion approved | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-second | message: 1 of 1 required approvals received |
-| 26 | 2026-12-25 14:54:15 | Promotion executing | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-second | message: Started copying sandbox resources to production namespace |
-| 27 | 2026-12-25 14:54:15 | Promotion completed | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-second | message: The promoted resources run in production |
-| 28 | 2026-12-25 14:54:17 | Application changed | ada@example.com | - | ChoApplication/bank | changed: domains\[payments\], domains\[reports\]. changed fields: domains\[payments\]/supplies, domains\[reports\]/consumes |
-| 29 | 2026-12-25 14:54:19 | Application changed | olga@example.com | - | ChoApplication/bank | changed: domains\[reports\], domains\[payments\]. changed fields: domains\[payments\]/supplies, domains\[reports\]/consumes |
-| 30 | 2026-12-25 14:54:21 | Database login made | system:chorister-controller | payments | ChoApplication/bank | access: read. consumer: bank/reports. database: payments/ledger. promoted by: dana@example.com. promotion: bank-payments-second. user: bank.reports |
+| 1 | 2026-12-25 15:09:02 | Application created | ada@example.com | - | ChoApplication/bank | - |
+| 2 | 2026-12-25 15:09:08 | Membership granted | ada@example.com | payments | ChoDomainMembership/dana-payments | identity: dana@example.com. role: developer |
+| 3 | 2026-12-25 15:09:09 | Sandbox created | ada@example.com | payments | ChoSandbox/bank-payments-dana | name: dana. owner: dana@example.com |
+| 4 | 2026-12-25 15:09:09 | Membership granted | ada@example.com | reports | ChoDomainMembership/erin-reports | identity: erin@example.com. role: developer |
+| 5 | 2026-12-25 15:09:10 | Sandbox created | ada@example.com | reports | ChoSandbox/bank-reports-erin | name: erin. owner: erin@example.com |
+| 6 | 2026-12-25 15:09:10 | Membership granted | ada@example.com | payments | ChoDomainMembership/olga-payments | identity: olga@example.com. role: org-admin |
+| 7 | 2026-12-25 15:09:11 | Membership granted | ada@example.com | reports | ChoDomainMembership/olga-reports | identity: olga@example.com. role: org-admin |
+| 8 | 2026-12-25 15:09:13 | Sandbox component created | dana@example.com | payments | ChoCompute/api | sandbox: dana |
+| 9 | 2026-12-25 15:09:13 | Sandbox component created | dana@example.com | payments | ChoDatabase/ledger | sandbox: dana |
+| 10 | 2026-12-25 15:09:13 | Promotion requested | dana@example.com | payments | ChoPromotionRequest/bank-payments-first | resources: ChoCompute/api registry.example.com/api:1@sha256:111111111111, ChoDatabase/ledger. restores: ChoDatabase/ledger begins with the backup s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16. sandbox: dana |
+| 11 | 2026-12-25 15:09:14 | Promotion approval given | olga@example.com | payments | ChoPromotionRequest/bank-payments-first | role: org-admin |
+| 12 | 2026-12-25 15:09:14 | Promotion approved | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-first | message: 1 of 1 required approvals received |
+| 13 | 2026-12-25 15:09:14 | Promotion executing | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-first | message: Started copying sandbox resources to production namespace |
+| 14 | 2026-12-25 15:09:15 | Promotion completed | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-first | message: The promoted resources run in production |
+| 15 | 2026-12-25 15:09:17 | Sandbox component created | erin@example.com | reports | ChoCompute/web | sandbox: erin |
+| 16 | 2026-12-25 15:09:17 | Promotion requested | erin@example.com | reports | ChoPromotionRequest/bank-reports-first | resources: ChoCompute/web registry.example.com/web:2@sha256:222222222222. sandbox: erin. ways: may reach ledger in domain payments, port 5432: all programs of domain reports |
+| 17 | 2026-12-25 15:09:17 | Promotion approval given | olga@example.com | reports | ChoPromotionRequest/bank-reports-first | role: org-admin |
+| 18 | 2026-12-25 15:09:18 | Promotion approved | system:chorister-controller | reports | ChoPromotionRequest/bank-reports-first | message: 1 of 1 required approvals received |
+| 19 | 2026-12-25 15:09:18 | Promotion executing | system:chorister-controller | reports | ChoPromotionRequest/bank-reports-first | message: Started copying sandbox resources to production namespace |
+| 20 | 2026-12-25 15:09:18 | Promotion completed | system:chorister-controller | reports | ChoPromotionRequest/bank-reports-first | message: The promoted resources run in production |
+| 21 | 2026-12-25 15:09:20 | Sandbox component changed | dana@example.com | payments | ChoCompute/api | changed fields: image, replicas. sandbox: dana |
+| 22 | 2026-12-25 15:09:20 | Sandbox component changed | olga@example.com | payments | ChoDatabase/ledger | changed fields: size. sandbox: dana |
+| 23 | 2026-12-25 15:09:20 | Promotion requested | dana@example.com | payments | ChoPromotionRequest/bank-payments-second | resources: ChoCompute/api registry.example.com/api:3@sha256:333333333333, ChoDatabase/ledger. sandbox: dana. warnings: ChoDatabase ledger gets the size medium instead of small. The database is away for about half a minute while it starts again |
+| 24 | 2026-12-25 15:09:21 | Promotion approval given | olga@example.com | payments | ChoPromotionRequest/bank-payments-second | role: org-admin |
+| 25 | 2026-12-25 15:09:21 | Promotion approved | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-second | message: 1 of 1 required approvals received |
+| 26 | 2026-12-25 15:09:21 | Promotion executing | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-second | message: Started copying sandbox resources to production namespace |
+| 27 | 2026-12-25 15:09:21 | Promotion completed | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-second | message: The promoted resources run in production |
+| 28 | 2026-12-25 15:09:23 | Application changed | ada@example.com | - | ChoApplication/bank | changed: domains\[payments\], domains\[reports\]. changed fields: domains\[payments\]/supplies, domains\[reports\]/consumes |
+| 29 | 2026-12-25 15:09:25 | Application changed | olga@example.com | - | ChoApplication/bank | changed: domains\[reports\], domains\[payments\]. changed fields: domains\[payments\]/supplies, domains\[reports\]/consumes |
+| 30 | 2026-12-25 15:09:27 | Database login made | system:chorister-controller | payments | ChoApplication/bank | access: read. consumer: bank/reports. database: payments/ledger. promoted by: dana@example.com. promotion: bank-payments-second. user: bank.reports |
 
 ## 8. About this bundle
 
@@ -274,6 +274,6 @@ This page alone proves nothing: whoever passes it on can change it. Checking tak
 - With the digest: `chorister admin evidence verify BUNDLE --digest DIGEST`
 - With the public key, if the bundle is signed: `chorister admin evidence verify BUNDLE --public-key FILE`
 
-BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 17 of bundles, as the version named at the top does.
+BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 18 of bundles, as the version named at the top does.
 
 Without chorister: the SHA-256 checksum of `manifest.json` has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.

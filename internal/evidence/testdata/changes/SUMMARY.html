@@ -61,12 +61,12 @@ td strong { color: #a4161a; }
 <p>How often chorister looks: while it runs, it compares what is open with what is declared about once a minute, in a very large cluster less often, and records a difference that it finds twice in a row, so one that was over within two minutes can be missing here, unless it came from a network policy that somebody else made or changed: those it records at once.</p>
 <p>What this bundle can&#39;t show: who used a path, whether the cluster told the truth, what administrators did past chorister unless an event says so, and anything from before the period.</p>
 <p>Links between domains that were declared or taken back in the period: 2 links, 1 of them taken back or changed. The table of links in part 2 says by whom and when.</p>
-<p>Collected at 2026-12-25 14:54:22 by ada@example.com. All times are UTC.</p>
+<p>Collected at 2026-12-25 15:09:28 by ada@example.com. All times are UTC.</p>
 <ul>
-<li>What happened: from 2026-09-26 14:54:22 to 2026-12-25 14:54:22.</li>
-<li>The application was made at 2026-12-25 14:53:55, so there is nothing about it from before.</li>
+<li>What happened: from 2026-09-26 15:09:28 to 2026-12-25 15:09:28.</li>
+<li>The application was made at 2026-12-25 15:09:00, so there is nothing about it from before.</li>
 <li>Everything else: as it was at the time of collection, not over the whole period.</li>
-<li>Cluster: <code>04438444-4ebf-4937-9ab9-ee4468c85c7e</code>. Made by chorister dev.</li>
+<li>Cluster: <code>aa9b6df4-a613-496b-ad2d-d69b35c010d1</code>. Made by chorister dev.</li>
 <li><strong>This bundle holds personal data</strong>: names and addresses of people who asked, approved or have access. Pass it on with care.</li>
 </ul>
 <p>An application is divided into domains, and nothing gets from one to another unless it is declared. A sandbox is a copy of a domain for trying things out. A pod is a running program. A network policy is a rule that opens or closes paths between pods, and a RoleBinding gives somebody rights.</p>
@@ -75,8 +75,8 @@ td strong { color: #a4161a; }
 <h2 id="part-1">1. What is wrong, and what could not be checked</h2>
 <p>Wrong now, the worst first:</p>
 <ul>
-<li><strong>Check failed: Rules and webhooks installed that let only chorister change network policies, people&#39;s access and production components</strong>: ValidatingAdmissionPolicy chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicy chorister-rights is missing; and 23 more, see there (see part 6, admission-rules-installed)</li>
-<li><strong>Check failed: Audit events stored in Loki, with a retention set</strong>: auditRetention is not set in the application policy (see part 6, audit-log-stored)</li>
+<li><strong>Check failed: Rules and webhooks installed that let only chorister change network policies, people&#39;s access and production components</strong>: ValidatingAdmissionPolicy chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicy chorister-rights is missing; and 23 more, see there. One that somebody deleted stays away until an administrator runs &#34;chorister setup&#34; again (see part 6, admission-rules-installed)</li>
+<li><strong>Check failed: Audit events stored in Loki, with a retention set</strong>: auditRetention is not set in the application policy. Say in the application how long events have to stay (policy.auditRetention, such as 2y) (see part 6, audit-log-stored)</li>
 </ul>
 <p>Allowed, but look at it:</p>
 <ul>
@@ -92,7 +92,7 @@ td strong { color: #a4161a; }
 <li><strong>Check without a result: CIS Kubernetes Benchmark (kube-bench)</strong>: No benchmark result was collected: chorister starts this check of the cluster&#39;s own settings, but doesn&#39;t read the result yet. Read ChoCluster status.cisBenchmark: &#34;&#34; (see part 6, kube-bench-result)</li>
 <li><strong>Check without a result: Images in production scanned every day, without critical vulnerabilities</strong>: the controller hasn&#39;t said whether it scans images (no condition VulnerabilityScanningReady); domain payments: runs images that no report is about: registry.example.com/api:3@sha256:333333333333; domain reports: runs images that no report is about: registry.example.com/web:2@sha256:222222222222 (see part 6, images-scanned)</li>
 <li><strong>Check without a result: Only the controller reaches the audit log</strong>: cho-monitoring (namespaces &#34;cho-monitoring&#34; not found) (see part 6, audit-log-access)</li>
-<li><strong>There is no audit log before 2026-12-25 14:53:59</strong>: the period begins at 2026-09-26 14:54:22, but chorister began the log then. Either it was new in this cluster, or the old log was removed (see part 7)</li>
+<li><strong>There is no audit log before 2026-12-25 15:09:02</strong>: the period begins at 2026-09-26 15:09:28, but chorister began the log then. Either it was new in this cluster, or the old log was removed (see part 7)</li>
 </ul>
 <h2 id="part-2">2. Who can reach what</h2>
 <p>From <code>access.json</code>.</p>
@@ -116,7 +116,7 @@ td strong { color: #a4161a; }
 <thead><tr><th>From</th><th>To</th><th>Port</th><th>Declared by</th></tr></thead>
 <tbody>
 <tr><td>bank-payments (other pods); <span class="long">bank-payments-sandbox-dana</span> (all pods); what starts the backups of the databases in bank-payments; <span class="long">bank-payments/payments-ledger;</span> bank-reports (all pods); <span class="long">bank-reports-sandbox-erin</span> (all pods)</td><td><span class="long">kube-system/kube-dns</span></td><td>TCP 53, UDP 53 (only lookups of names in cluster.local)</td><td>dns</td></tr>
-<tr><td>what starts the backups of the databases in <span class="long">bank-payments-sandbox-dana;</span> the databases of <span class="long">bank-payments-sandbox-dana;</span> what starts the backups of the databases in bank-payments; the databases of bank-payments</td><td>the Kubernetes API server</td><td>TCP 39323</td><td>ChoDatabase, which needs the API server to run</td></tr>
+<tr><td>what starts the backups of the databases in <span class="long">bank-payments-sandbox-dana;</span> the databases of <span class="long">bank-payments-sandbox-dana;</span> what starts the backups of the databases in bank-payments; the databases of bank-payments</td><td>the Kubernetes API server</td><td>TCP 44803</td><td>ChoDatabase, which needs the API server to run</td></tr>
 <tr><td>the databases of bank-payments</td><td><span class="long">kube-system/kube-dns</span></td><td>TCP 53, UDP 53 (only lookups of names in cluster.local; lookups of s3.example.com)</td><td>dns</td></tr>
 </tbody></table></div>
 <h3>Inside one domain or sandbox</h3>
@@ -149,14 +149,14 @@ td strong { color: #a4161a; }
 <div class="table"><table>
 <thead><tr><th>From</th><th>To</th><th>Declared</th><th>Taken back</th><th>Open at most</th></tr></thead>
 <tbody>
-<tr><td>bank-reports (all programs)</td><td>bank-payments: database ledger (may read), port 5432</td><td>by ada@example.com at 2026-12-25 14:53:55 (event 1)</td><td>no</td><td>since 2026-12-25 14:53:59. Login to the database made at 2026-12-25 14:54:21 (event 30)</td></tr>
-<tr><td>bank-reports/web</td><td>bank-payments: api, port 8080</td><td>by ada@example.com at 2026-12-25 14:54:17 (event 28)</td><td>by olga@example.com at 2026-12-25 14:54:19 (event 29)</td><td>from 2026-12-25 14:54:17 to 2026-12-25 14:54:19</td></tr>
+<tr><td>bank-reports (all programs)</td><td>bank-payments: database ledger (may read), port 5432</td><td>by ada@example.com at 2026-12-25 15:09:00 (event 1)</td><td>no</td><td>since 2026-12-25 15:09:02. Login to the database made at 2026-12-25 15:09:27 (event 30)</td></tr>
+<tr><td>bank-reports/web</td><td>bank-payments: api, port 8080</td><td>by ada@example.com at 2026-12-25 15:09:23 (event 28)</td><td>by olga@example.com at 2026-12-25 15:09:25 (event 29)</td><td>from 2026-12-25 15:09:23 to 2026-12-25 15:09:25</td></tr>
 </tbody></table></div>
 <p>What the log can&#39;t tell:</p>
 <ul>
 <li>The moment when a link opened or closed. chorister opens one only after the event is written, and only when what it leads to is there, so &#34;Open at most&#34; is the longest it can have been. It closes one before it writes the event, usually seconds after somebody took it back. It compares every minute. If twice in a row a link isn&#39;t as declared, there is an event, and the line names it.</li>
 <li>What was declared for a moment only. If somebody changes an application twice before chorister looks, the log has what it said in the end, and names of the others in events of their own. chorister opened nothing for what was in between.</li>
-<li>Anything before 2026-12-25 14:53:59, when the log begins.</li>
+<li>Anything before 2026-12-25 15:09:02, when the log begins.</li>
 </ul>
 <h2 id="part-3">3. Who approved changes to production</h2>
 <p>From <code>promotions.json</code>.</p>
@@ -166,9 +166,9 @@ td strong { color: #a4161a; }
 <div class="table"><table>
 <thead><tr><th>Asked at</th><th>Domain</th><th>Asked by</th><th>Decided</th><th>State</th><th>What</th><th>Request</th></tr></thead>
 <tbody>
-<tr><td class="time">2026-12-25 14:54:07</td><td>payments</td><td>dana@example.com (event 10)</td><td>approved by olga@example.com (org-admin) at 2026-12-25 14:54:09 (event 11)</td><td>Completed</td><td>ChoCompute/api <span class="long">registry.example.com/api:1@sha256:111111111111;</span> ChoDatabase/ledger</td><td>bank-payments-first</td></tr>
-<tr><td class="time">2026-12-25 14:54:12</td><td>reports</td><td>erin@example.com (event 16)</td><td>approved by olga@example.com (org-admin) at 2026-12-25 14:54:12 (event 17)</td><td>Completed</td><td>ChoCompute/web <span class="long">registry.example.com/web:2@sha256:222222222222</span></td><td>bank-reports-first</td></tr>
-<tr><td class="time">2026-12-25 14:54:14</td><td>payments</td><td>dana@example.com (event 23)</td><td>approved by olga@example.com (org-admin) at 2026-12-25 14:54:15 (event 24)</td><td>Completed</td><td>ChoCompute/api <span class="long">registry.example.com/api:3@sha256:333333333333;</span> ChoDatabase/ledger</td><td><span class="long">bank-payments-second</span></td></tr>
+<tr><td class="time">2026-12-25 15:09:13</td><td>payments</td><td>dana@example.com (event 10)</td><td>approved by olga@example.com (org-admin) at 2026-12-25 15:09:14 (event 11)</td><td>Completed</td><td>ChoCompute/api <span class="long">registry.example.com/api:1@sha256:111111111111;</span> ChoDatabase/ledger</td><td>bank-payments-first</td></tr>
+<tr><td class="time">2026-12-25 15:09:17</td><td>reports</td><td>erin@example.com (event 16)</td><td>approved by olga@example.com (org-admin) at 2026-12-25 15:09:17 (event 17)</td><td>Completed</td><td>ChoCompute/web <span class="long">registry.example.com/web:2@sha256:222222222222</span></td><td>bank-reports-first</td></tr>
+<tr><td class="time">2026-12-25 15:09:20</td><td>payments</td><td>dana@example.com (event 23)</td><td>approved by olga@example.com (org-admin) at 2026-12-25 15:09:21 (event 24)</td><td>Completed</td><td>ChoCompute/api <span class="long">registry.example.com/api:3@sha256:333333333333;</span> ChoDatabase/ledger</td><td><span class="long">bank-payments-second</span></td></tr>
 </tbody></table></div>
 <p>Who changed what these requests copy, in the sandbox, since it was made or since the last promotion from it that was complete when they were asked for. A change counts even if it was undone again, so a request can name somebody whose change it no longer has. &#34;unknown&#34; is somebody whom chorister didn&#39;t see, because its webhooks were off.</p>
 <ul>
@@ -193,10 +193,10 @@ td strong { color: #a4161a; }
 <div class="table"><table>
 <thead><tr><th>Who</th><th>Domain</th><th>Role</th><th>State</th><th>Since</th><th>Until</th><th>Last event</th></tr></thead>
 <tbody>
-<tr><td>dana@example.com</td><td>payments</td><td>developer</td><td>Active</td><td class="time">2026-12-25 14:54:02</td><td>-</td><td>Granted, ada@example.com (event 2)</td></tr>
-<tr><td>olga@example.com</td><td>payments</td><td>org-admin</td><td>Active</td><td class="time">2026-12-25 14:54:05</td><td>-</td><td>Granted, ada@example.com (event 6)</td></tr>
-<tr><td>erin@example.com</td><td>reports</td><td>developer</td><td>Active</td><td class="time">2026-12-25 14:54:04</td><td>-</td><td>Granted, ada@example.com (event 4)</td></tr>
-<tr><td>olga@example.com</td><td>reports</td><td>org-admin</td><td>Active</td><td class="time">2026-12-25 14:54:05</td><td>-</td><td>Granted, ada@example.com (event 7)</td></tr>
+<tr><td>dana@example.com</td><td>payments</td><td>developer</td><td>Active</td><td class="time">2026-12-25 15:09:07</td><td>-</td><td>Granted, ada@example.com (event 2)</td></tr>
+<tr><td>olga@example.com</td><td>payments</td><td>org-admin</td><td>Active</td><td class="time">2026-12-25 15:09:10</td><td>-</td><td>Granted, ada@example.com (event 6)</td></tr>
+<tr><td>erin@example.com</td><td>reports</td><td>developer</td><td>Active</td><td class="time">2026-12-25 15:09:09</td><td>-</td><td>Granted, ada@example.com (event 4)</td></tr>
+<tr><td>olga@example.com</td><td>reports</td><td>org-admin</td><td>Active</td><td class="time">2026-12-25 15:09:11</td><td>-</td><td>Granted, ada@example.com (event 7)</td></tr>
 </tbody></table></div>
 <p>Other programs could change what these people wrote before it was stored, with these mutating webhooks or policies: mutating-webhook-configuration (4 events from 2 to 7). chorister can&#39;t tell whether they did, so what they changed has the name of the person here.</p>
 <h2 id="part-5">5. Scans for vulnerabilities</h2>
@@ -204,9 +204,9 @@ td strong { color: #a4161a; }
 <div class="table"><table>
 <thead><tr><th>Scanned at</th><th>Domain</th><th>Reason</th><th>Images</th><th>Scanner</th><th>Result</th></tr></thead>
 <tbody>
-<tr><td class="time">2026-12-25 14:54:09</td><td>payments</td><td>promotion</td><td><span class="long">registry.example.com/api:1@sha256:111111111111</span></td><td>signature-scanner</td><td>no critical ones</td></tr>
-<tr><td class="time">2026-12-25 14:54:12</td><td>reports</td><td>promotion</td><td><span class="long">registry.example.com/web:2@sha256:222222222222</span></td><td>signature-scanner</td><td>no critical ones</td></tr>
-<tr><td class="time">2026-12-25 14:54:15</td><td>payments</td><td>promotion</td><td><span class="long">registry.example.com/api:3@sha256:333333333333</span></td><td>signature-scanner</td><td>no critical ones</td></tr>
+<tr><td class="time">2026-12-25 15:09:14</td><td>payments</td><td>promotion</td><td><span class="long">registry.example.com/api:1@sha256:111111111111</span></td><td>signature-scanner</td><td>no critical ones</td></tr>
+<tr><td class="time">2026-12-25 15:09:18</td><td>reports</td><td>promotion</td><td><span class="long">registry.example.com/web:2@sha256:222222222222</span></td><td>signature-scanner</td><td>no critical ones</td></tr>
+<tr><td class="time">2026-12-25 15:09:21</td><td>payments</td><td>promotion</td><td><span class="long">registry.example.com/api:3@sha256:333333333333</span></td><td>signature-scanner</td><td>no critical ones</td></tr>
 </tbody></table></div>
 <h2 id="part-6">6. Checks</h2>
 <p>From <code>compliance.json</code>.</p>
@@ -225,7 +225,7 @@ td strong { color: #a4161a; }
 <tr><td>traffic-encrypted</td><td>Encryption between nodes for confidential and restricted domains</td><td>NotApplicable</td><td>SOC 2 CC6.7; ISO 27001 A.8.20, A.8.24</td><td>Read the sensitivity of each domain: none is confidential or restricted</td></tr>
 <tr><td>spec-enforced</td><td>No setting in use that chorister doesn&#39;t act on</td><td>NotApplicable</td><td>none</td><td>Compared what the application, its memberships and the resources in its domain namespaces set with the list of settings that chorister knows it doesn&#39;t act on; whether the others have an effect was not looked at here</td></tr>
 <tr><td>images-scanned</td><td>Images in production scanned every day, without critical vulnerabilities</td><td><strong>Unknown</strong></td><td>SOC 2 CC7.1; ISO 27001 A.8.8</td><td>Read the conditions <span class="long">VulnerabilityScanningReady</span> and <span class="long">NoCriticalVulnerabilities,</span> the report of the last scan of each domain, and the images of the pods and ChoComputes in its namespace in this cluster. Images are compared by address: where the node doesn&#39;t say which digest it runs behind a tag, that tag can have changed since the scan. Compliance standard also asks for a scan before every promotion. could not check: the controller hasn&#39;t said whether it scans images (no condition <span class="long">VulnerabilityScanningReady);</span> domain payments: runs images that no report is about: <span class="long">registry.example.com/api:3@sha256:333333333333;</span> domain reports: runs images that no report is about: <span class="long">registry.example.com/web:2@sha256:222222222222</span></td></tr>
-<tr><td>audit-log-stored</td><td>Audit events stored in Loki, with a retention set</td><td><strong>Fail</strong></td><td>SOC 2 CC7.2; ISO 27001 A.8.15</td><td>Read the application&#39;s condition AuditReady, the time of the controller&#39;s last check and the application&#39;s policy; how long the log store really keeps events was not checked. failed: auditRetention is not set in the application policy. ok: Loki took a line at <span class="long">2026-12-25T14:54:21Z</span></td></tr>
+<tr><td>audit-log-stored</td><td>Audit events stored in Loki, with a retention set</td><td><strong>Fail</strong></td><td>SOC 2 CC7.2; ISO 27001 A.8.15</td><td>Read the application&#39;s condition AuditReady, the time of the controller&#39;s last check and the application&#39;s policy; how long the log store really keeps events was not checked. failed: auditRetention is not set in the application policy. ok: Loki took a line at <span class="long">2026-12-25T15:09:27Z</span></td></tr>
 <tr><td>audit-log-access</td><td>Only the controller reaches the audit log</td><td><strong>Unknown</strong></td><td>SOC 2 CC6.1; ISO 27001 A.8.3, A.8.15</td><td>Read the network policies of the Loki that the ChoCluster runs, and whether the Cilium agents enforce them. No traffic was sent. Whoever may create pods or policies in its namespace, or pods on the network of its node, can still write to it: &#34;chorister admin audit verify&#34; finds events added that way, and wasn&#39;t run here. could not check: cho-monitoring (namespaces <span class="long">&#34;cho-monitoring&#34;</span> not found)</td></tr>
 </tbody></table></div>
 <h2 id="part-7">7. What happened</h2>
@@ -237,36 +237,36 @@ td strong { color: #a4161a; }
 <div class="table"><table>
 <thead><tr><th>Nr</th><th>Time</th><th>What</th><th>Who</th><th>Domain</th><th>Object</th><th>Details</th></tr></thead>
 <tbody>
-<tr><td>1</td><td class="time">2026-12-25 14:53:59</td><td>Application created</td><td>ada@example.com</td><td>-</td><td>ChoApplication/bank</td><td>-</td></tr>
-<tr><td>2</td><td class="time">2026-12-25 14:54:03</td><td>Membership granted</td><td>ada@example.com</td><td>payments</td><td><span class="long">ChoDomainMembership/dana-payments</span></td><td>identity: dana@example.com. role: developer</td></tr>
-<tr><td>3</td><td class="time">2026-12-25 14:54:04</td><td>Sandbox created</td><td>ada@example.com</td><td>payments</td><td><span class="long">ChoSandbox/bank-payments-dana</span></td><td>name: dana. owner: dana@example.com</td></tr>
-<tr><td>4</td><td class="time">2026-12-25 14:54:04</td><td>Membership granted</td><td>ada@example.com</td><td>reports</td><td><span class="long">ChoDomainMembership/erin-reports</span></td><td>identity: erin@example.com. role: developer</td></tr>
-<tr><td>5</td><td class="time">2026-12-25 14:54:04</td><td>Sandbox created</td><td>ada@example.com</td><td>reports</td><td><span class="long">ChoSandbox/bank-reports-erin</span></td><td>name: erin. owner: erin@example.com</td></tr>
-<tr><td>6</td><td class="time">2026-12-25 14:54:05</td><td>Membership granted</td><td>ada@example.com</td><td>payments</td><td><span class="long">ChoDomainMembership/olga-payments</span></td><td>identity: olga@example.com. role: org-admin</td></tr>
-<tr><td>7</td><td class="time">2026-12-25 14:54:05</td><td>Membership granted</td><td>ada@example.com</td><td>reports</td><td><span class="long">ChoDomainMembership/olga-reports</span></td><td>identity: olga@example.com. role: org-admin</td></tr>
-<tr><td>8</td><td class="time">2026-12-25 14:54:07</td><td>Sandbox component created</td><td>dana@example.com</td><td>payments</td><td>ChoCompute/api</td><td>sandbox: dana</td></tr>
-<tr><td>9</td><td class="time">2026-12-25 14:54:07</td><td>Sandbox component created</td><td>dana@example.com</td><td>payments</td><td>ChoDatabase/ledger</td><td>sandbox: dana</td></tr>
-<tr><td>10</td><td class="time">2026-12-25 14:54:07</td><td>Promotion requested</td><td>dana@example.com</td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-first</span></td><td>resources: ChoCompute/api <span class="long">registry.example.com/api:1@sha256:111111111111,</span> ChoDatabase/ledger. restores: ChoDatabase/ledger begins with the backup <span class="long">s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16.</span> sandbox: dana</td></tr>
-<tr><td>11</td><td class="time">2026-12-25 14:54:09</td><td>Promotion approval given</td><td>olga@example.com</td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-first</span></td><td>role: org-admin</td></tr>
-<tr><td>12</td><td class="time">2026-12-25 14:54:09</td><td>Promotion approved</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-first</span></td><td>message: 1 of 1 required approvals received</td></tr>
-<tr><td>13</td><td class="time">2026-12-25 14:54:10</td><td>Promotion executing</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-first</span></td><td>message: Started copying sandbox resources to production namespace</td></tr>
-<tr><td>14</td><td class="time">2026-12-25 14:54:10</td><td>Promotion completed</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-first</span></td><td>message: The promoted resources run in production</td></tr>
-<tr><td>15</td><td class="time">2026-12-25 14:54:12</td><td>Sandbox component created</td><td>erin@example.com</td><td>reports</td><td>ChoCompute/web</td><td>sandbox: erin</td></tr>
-<tr><td>16</td><td class="time">2026-12-25 14:54:12</td><td>Promotion requested</td><td>erin@example.com</td><td>reports</td><td><span class="long">ChoPromotionRequest/bank-reports-first</span></td><td>resources: ChoCompute/web <span class="long">registry.example.com/web:2@sha256:222222222222.</span> sandbox: erin. ways: may reach ledger in domain payments, port 5432: all programs of domain reports</td></tr>
-<tr><td>17</td><td class="time">2026-12-25 14:54:12</td><td>Promotion approval given</td><td>olga@example.com</td><td>reports</td><td><span class="long">ChoPromotionRequest/bank-reports-first</span></td><td>role: org-admin</td></tr>
-<tr><td>18</td><td class="time">2026-12-25 14:54:12</td><td>Promotion approved</td><td><span class="long">system:chorister-controller</span></td><td>reports</td><td><span class="long">ChoPromotionRequest/bank-reports-first</span></td><td>message: 1 of 1 required approvals received</td></tr>
-<tr><td>19</td><td class="time">2026-12-25 14:54:12</td><td>Promotion executing</td><td><span class="long">system:chorister-controller</span></td><td>reports</td><td><span class="long">ChoPromotionRequest/bank-reports-first</span></td><td>message: Started copying sandbox resources to production namespace</td></tr>
-<tr><td>20</td><td class="time">2026-12-25 14:54:13</td><td>Promotion completed</td><td><span class="long">system:chorister-controller</span></td><td>reports</td><td><span class="long">ChoPromotionRequest/bank-reports-first</span></td><td>message: The promoted resources run in production</td></tr>
-<tr><td>21</td><td class="time">2026-12-25 14:54:14</td><td>Sandbox component changed</td><td>dana@example.com</td><td>payments</td><td>ChoCompute/api</td><td>changed fields: image, replicas. sandbox: dana</td></tr>
-<tr><td>22</td><td class="time">2026-12-25 14:54:14</td><td>Sandbox component changed</td><td>olga@example.com</td><td>payments</td><td>ChoDatabase/ledger</td><td>changed fields: size. sandbox: dana</td></tr>
-<tr><td>23</td><td class="time">2026-12-25 14:54:14</td><td>Promotion requested</td><td>dana@example.com</td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-second</span></td><td>resources: ChoCompute/api <span class="long">registry.example.com/api:3@sha256:333333333333,</span> ChoDatabase/ledger. sandbox: dana. warnings: ChoDatabase ledger gets the size medium instead of small. The database is away for about half a minute while it starts again</td></tr>
-<tr><td>24</td><td class="time">2026-12-25 14:54:15</td><td>Promotion approval given</td><td>olga@example.com</td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-second</span></td><td>role: org-admin</td></tr>
-<tr><td>25</td><td class="time">2026-12-25 14:54:15</td><td>Promotion approved</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-second</span></td><td>message: 1 of 1 required approvals received</td></tr>
-<tr><td>26</td><td class="time">2026-12-25 14:54:15</td><td>Promotion executing</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-second</span></td><td>message: Started copying sandbox resources to production namespace</td></tr>
-<tr><td>27</td><td class="time">2026-12-25 14:54:15</td><td>Promotion completed</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-second</span></td><td>message: The promoted resources run in production</td></tr>
-<tr><td>28</td><td class="time">2026-12-25 14:54:17</td><td>Application changed</td><td>ada@example.com</td><td>-</td><td>ChoApplication/bank</td><td>changed: domains[payments], domains[reports]. changed fields: <span class="long">domains[payments]/supplies,</span> <span class="long">domains[reports]/consumes</span></td></tr>
-<tr><td>29</td><td class="time">2026-12-25 14:54:19</td><td>Application changed</td><td>olga@example.com</td><td>-</td><td>ChoApplication/bank</td><td>changed: domains[reports], domains[payments]. changed fields: <span class="long">domains[payments]/supplies,</span> <span class="long">domains[reports]/consumes</span></td></tr>
-<tr><td>30</td><td class="time">2026-12-25 14:54:21</td><td>Database login made</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td>ChoApplication/bank</td><td>access: read. consumer: bank/reports. database: payments/ledger. promoted by: dana@example.com. promotion: <span class="long">bank-payments-second.</span> user: bank.reports</td></tr>
+<tr><td>1</td><td class="time">2026-12-25 15:09:02</td><td>Application created</td><td>ada@example.com</td><td>-</td><td>ChoApplication/bank</td><td>-</td></tr>
+<tr><td>2</td><td class="time">2026-12-25 15:09:08</td><td>Membership granted</td><td>ada@example.com</td><td>payments</td><td><span class="long">ChoDomainMembership/dana-payments</span></td><td>identity: dana@example.com. role: developer</td></tr>
+<tr><td>3</td><td class="time">2026-12-25 15:09:09</td><td>Sandbox created</td><td>ada@example.com</td><td>payments</td><td><span class="long">ChoSandbox/bank-payments-dana</span></td><td>name: dana. owner: dana@example.com</td></tr>
+<tr><td>4</td><td class="time">2026-12-25 15:09:09</td><td>Membership granted</td><td>ada@example.com</td><td>reports</td><td><span class="long">ChoDomainMembership/erin-reports</span></td><td>identity: erin@example.com. role: developer</td></tr>
+<tr><td>5</td><td class="time">2026-12-25 15:09:10</td><td>Sandbox created</td><td>ada@example.com</td><td>reports</td><td><span class="long">ChoSandbox/bank-reports-erin</span></td><td>name: erin. owner: erin@example.com</td></tr>
+<tr><td>6</td><td class="time">2026-12-25 15:09:10</td><td>Membership granted</td><td>ada@example.com</td><td>payments</td><td><span class="long">ChoDomainMembership/olga-payments</span></td><td>identity: olga@example.com. role: org-admin</td></tr>
+<tr><td>7</td><td class="time">2026-12-25 15:09:11</td><td>Membership granted</td><td>ada@example.com</td><td>reports</td><td><span class="long">ChoDomainMembership/olga-reports</span></td><td>identity: olga@example.com. role: org-admin</td></tr>
+<tr><td>8</td><td class="time">2026-12-25 15:09:13</td><td>Sandbox component created</td><td>dana@example.com</td><td>payments</td><td>ChoCompute/api</td><td>sandbox: dana</td></tr>
+<tr><td>9</td><td class="time">2026-12-25 15:09:13</td><td>Sandbox component created</td><td>dana@example.com</td><td>payments</td><td>ChoDatabase/ledger</td><td>sandbox: dana</td></tr>
+<tr><td>10</td><td class="time">2026-12-25 15:09:13</td><td>Promotion requested</td><td>dana@example.com</td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-first</span></td><td>resources: ChoCompute/api <span class="long">registry.example.com/api:1@sha256:111111111111,</span> ChoDatabase/ledger. restores: ChoDatabase/ledger begins with the backup <span class="long">s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16.</span> sandbox: dana</td></tr>
+<tr><td>11</td><td class="time">2026-12-25 15:09:14</td><td>Promotion approval given</td><td>olga@example.com</td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-first</span></td><td>role: org-admin</td></tr>
+<tr><td>12</td><td class="time">2026-12-25 15:09:14</td><td>Promotion approved</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-first</span></td><td>message: 1 of 1 required approvals received</td></tr>
+<tr><td>13</td><td class="time">2026-12-25 15:09:14</td><td>Promotion executing</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-first</span></td><td>message: Started copying sandbox resources to production namespace</td></tr>
+<tr><td>14</td><td class="time">2026-12-25 15:09:15</td><td>Promotion completed</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-first</span></td><td>message: The promoted resources run in production</td></tr>
+<tr><td>15</td><td class="time">2026-12-25 15:09:17</td><td>Sandbox component created</td><td>erin@example.com</td><td>reports</td><td>ChoCompute/web</td><td>sandbox: erin</td></tr>
+<tr><td>16</td><td class="time">2026-12-25 15:09:17</td><td>Promotion requested</td><td>erin@example.com</td><td>reports</td><td><span class="long">ChoPromotionRequest/bank-reports-first</span></td><td>resources: ChoCompute/web <span class="long">registry.example.com/web:2@sha256:222222222222.</span> sandbox: erin. ways: may reach ledger in domain payments, port 5432: all programs of domain reports</td></tr>
+<tr><td>17</td><td class="time">2026-12-25 15:09:17</td><td>Promotion approval given</td><td>olga@example.com</td><td>reports</td><td><span class="long">ChoPromotionRequest/bank-reports-first</span></td><td>role: org-admin</td></tr>
+<tr><td>18</td><td class="time">2026-12-25 15:09:18</td><td>Promotion approved</td><td><span class="long">system:chorister-controller</span></td><td>reports</td><td><span class="long">ChoPromotionRequest/bank-reports-first</span></td><td>message: 1 of 1 required approvals received</td></tr>
+<tr><td>19</td><td class="time">2026-12-25 15:09:18</td><td>Promotion executing</td><td><span class="long">system:chorister-controller</span></td><td>reports</td><td><span class="long">ChoPromotionRequest/bank-reports-first</span></td><td>message: Started copying sandbox resources to production namespace</td></tr>
+<tr><td>20</td><td class="time">2026-12-25 15:09:18</td><td>Promotion completed</td><td><span class="long">system:chorister-controller</span></td><td>reports</td><td><span class="long">ChoPromotionRequest/bank-reports-first</span></td><td>message: The promoted resources run in production</td></tr>
+<tr><td>21</td><td class="time">2026-12-25 15:09:20</td><td>Sandbox component changed</td><td>dana@example.com</td><td>payments</td><td>ChoCompute/api</td><td>changed fields: image, replicas. sandbox: dana</td></tr>
+<tr><td>22</td><td class="time">2026-12-25 15:09:20</td><td>Sandbox component changed</td><td>olga@example.com</td><td>payments</td><td>ChoDatabase/ledger</td><td>changed fields: size. sandbox: dana</td></tr>
+<tr><td>23</td><td class="time">2026-12-25 15:09:20</td><td>Promotion requested</td><td>dana@example.com</td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-second</span></td><td>resources: ChoCompute/api <span class="long">registry.example.com/api:3@sha256:333333333333,</span> ChoDatabase/ledger. sandbox: dana. warnings: ChoDatabase ledger gets the size medium instead of small. The database is away for about half a minute while it starts again</td></tr>
+<tr><td>24</td><td class="time">2026-12-25 15:09:21</td><td>Promotion approval given</td><td>olga@example.com</td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-second</span></td><td>role: org-admin</td></tr>
+<tr><td>25</td><td class="time">2026-12-25 15:09:21</td><td>Promotion approved</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-second</span></td><td>message: 1 of 1 required approvals received</td></tr>
+<tr><td>26</td><td class="time">2026-12-25 15:09:21</td><td>Promotion executing</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-second</span></td><td>message: Started copying sandbox resources to production namespace</td></tr>
+<tr><td>27</td><td class="time">2026-12-25 15:09:21</td><td>Promotion completed</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/bank-payments-second</span></td><td>message: The promoted resources run in production</td></tr>
+<tr><td>28</td><td class="time">2026-12-25 15:09:23</td><td>Application changed</td><td>ada@example.com</td><td>-</td><td>ChoApplication/bank</td><td>changed: domains[payments], domains[reports]. changed fields: <span class="long">domains[payments]/supplies,</span> <span class="long">domains[reports]/consumes</span></td></tr>
+<tr><td>29</td><td class="time">2026-12-25 15:09:25</td><td>Application changed</td><td>olga@example.com</td><td>-</td><td>ChoApplication/bank</td><td>changed: domains[reports], domains[payments]. changed fields: <span class="long">domains[payments]/supplies,</span> <span class="long">domains[reports]/consumes</span></td></tr>
+<tr><td>30</td><td class="time">2026-12-25 15:09:27</td><td>Database login made</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td>ChoApplication/bank</td><td>access: read. consumer: bank/reports. database: payments/ledger. promoted by: dana@example.com. promotion: <span class="long">bank-payments-second.</span> user: bank.reports</td></tr>
 </tbody></table></div>
 <h2 id="part-8">8. About this bundle</h2>
 <div class="table"><table>
@@ -290,7 +290,7 @@ td strong { color: #a4161a; }
 <li>With the digest: <code>chorister admin evidence verify BUNDLE --digest DIGEST</code></li>
 <li>With the public key, if the bundle is signed: <code>chorister admin evidence verify BUNDLE --public-key FILE</code></li>
 </ul>
-<p>BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 17 of bundles, as the version named at the top does.</p>
+<p>BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 18 of bundles, as the version named at the top does.</p>
 <p>Without chorister: the SHA-256 checksum of <code>manifest.json</code> has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.</p>
 </body>
 </html>

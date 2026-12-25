@@ -1818,6 +1818,26 @@ func cut(reason string) string {
 	return strings.Join(all, "; ")
 }
 
+// remedies say what to do about a check that failed, if its reason doesn't say it. What stands second has to be in the reason.
+var remedies = []struct{ control, reason, does string }{
+	{report.AdmissionRulesControl, "", "One that somebody deleted stays away until an administrator runs \"chorister setup\" again"},
+	{report.BackupsControl, "", "Look at the condition of the ChoDatabase that is named. Where backups go is in spec.databaseBackups of the ChoCluster"},
+	{"audit-log-stored", "auditRetention", "Say in the application how long events have to stay (policy.auditRetention, such as 2y)"},
+	{"audit-log-access", "lets somebody in", "Whoever made this policy has to say what it is for. Delete it if nobody needs it"},
+	{"restricted-access-expires", "expiry", "Give each of these memberships an end within a year (spec.expiresAt)"},
+	{"restricted-access-expires", "more than a year", "Give each of these memberships an end within a year (spec.expiresAt)"},
+	{"volumes-encrypted", "turns encryption off", "A volume keeps what it was made with, so the data has to move to one of a StorageClass that encrypts"},
+}
+
+func remedy(c *report.ComplianceCheck) string {
+	for _, r := range remedies {
+		if r.control == c.ControlID && strings.Contains(c.Reason(), r.reason) {
+			return r.does
+		}
+	}
+	return ""
+}
+
 func (s *summary) findChecks(f *findings) {
 	if s.c.compliance == nil {
 		return
@@ -1828,7 +1848,7 @@ func (s *summary) findChecks(f *findings) {
 		switch c.Status {
 		case report.CheckPass, report.CheckNotApplicable:
 		case report.CheckFail:
-			f.add(finding{rank: checkFailed, title: "Check failed: " + c.Description, detail: cut(c.Reason()), look: []string{look}})
+			f.add(finding{rank: checkFailed, title: "Check failed: " + c.Description, detail: cut(c.Reason()), look: []string{look}, advice: remedy(c)})
 		default:
 			f.doubt("Check without a result: "+c.Description, cut(c.Reason()), look)
 		}
