@@ -360,6 +360,22 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(content.Details()["changes"]).NotTo(Equal(text))
 	})
 
+	It("names the backup that a database begins with before all else, also when there is no room for more", func() {
+		full := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{}}}
+		for i := range maxChangesLen / 100 {
+			full.Labels[fmt.Sprintf("%0100d", i)] = "x"
+		}
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "ledger"}, Spec: choristerv1alpha1.ChoDatabaseSpec{
+			Engine: "postgres", RestoreFrom: "s3://safe/backup"}}
+		changes, err := promotionContent{{kindDatabase, db}}.changes(nil, &choristerv1alpha1.ChoPromotionRequest{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(changes[0].Fields[0].Path).To(Equal("restoreFrom"))
+		Expect(len(changes[0].Fields)).To(BeNumerically(">", 1))
+		changes, err = promotionContent{{"ChoCompute", full}, {kindDatabase, db}}.changes(nil, &choristerv1alpha1.ChoPromotionRequest{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(changes[1].Fields).To(Equal([]choristerv1alpha1.FieldChange{{Path: "restoreFrom", To: `"s3://safe/backup"`}}))
+	})
+
 	It("removes and archives in production what the approvers saw, and nothing else", func() {
 		put := func(obj client.Object, name string) client.Object {
 			obj.SetName(name)

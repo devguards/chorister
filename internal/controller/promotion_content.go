@@ -163,14 +163,17 @@ func (content promotionContent) changes(production promotionContent, pr *chorist
 		if err != nil {
 			return nil, err
 		}
-		// Anybody can make up any number of labels, so they come after what runs.
-		label := func(f choristerv1alpha1.FieldChange) int {
-			if strings.HasPrefix(f.Path, "labels") {
-				return 1
+		// The backup that production begins with comes first. Anybody can make up any number of labels, so they come after what runs.
+		place := func(f choristerv1alpha1.FieldChange) int {
+			switch {
+			case f.Path == "spec."+choristerv1alpha1.RestoreFromPath:
+				return 0
+			case strings.HasPrefix(f.Path, "labels"):
+				return 2
 			}
-			return 0
+			return 1
 		}
-		slices.SortStableFunc(fields, func(a, b choristerv1alpha1.FieldChange) int { return label(a) - label(b) })
+		slices.SortStableFunc(fields, func(a, b choristerv1alpha1.FieldChange) int { return place(a) - place(b) })
 		for _, field := range fields {
 			field.Path = strings.TrimPrefix(field.Path, "spec.")
 			if before == nil && (field.Path == "kind" || field.Path == "name" ||
@@ -178,7 +181,7 @@ func (content promotionContent) changes(production promotionContent, pr *chorist
 				field.Path == "domain" && field.To == strconv.Quote(pr.Spec.Domain)) {
 				continue // The request says that already.
 			}
-			if room -= len(field.Path) + len(field.From) + len(field.To); room < 0 {
+			if room -= len(field.Path) + len(field.From) + len(field.To); room < 0 && field.Path != choristerv1alpha1.RestoreFromPath {
 				change.NotShown++
 				continue
 			}

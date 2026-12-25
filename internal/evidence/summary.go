@@ -342,6 +342,7 @@ func (s *summary) changes() {
 		if content == nil {
 			continue
 		}
+		items = append(items, restores(s.c.promotions[i].Name, content.Details())...)
 		room := maxShownChanges
 		left := 0
 		for j := range content.Changes {
@@ -365,6 +366,14 @@ func (s *summary) changes() {
 		s.line("What these requests change in production if they are carried out, as they show it to those who decide. They also show the values of variables, commands and labels, which are left out here.\n")
 		s.list(items)
 	}
+}
+
+// restores says with which backups a request lets databases begin, or nothing.
+func restores(request string, details map[string]string) []string {
+	if backups := details["restores"]; backups != "" {
+		return []string{text(request + ": " + backups)}
+	}
+	return nil
 }
 
 // besides says what a request does in production apart from changing components, and what it warned of, going by the

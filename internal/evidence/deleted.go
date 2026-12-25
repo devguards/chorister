@@ -473,6 +473,7 @@ func (s *summary) loggedPromotions() {
 		}
 		e := &r.events[0]
 		rows = append(rows, []string{asked, text(e.Domain), by, strings.Join(decided, "; "), text(state), text(what), text(nameIn(e))})
+		took = append(took, restores(nameIn(e), content)...)
 		took = append(took, besides(nameIn(e), content, slices.ContainsFunc(r.events, func(e audit.Record) bool { return e.Action == approved }))...)
 	}
 	if len(rows) == 0 {
@@ -482,7 +483,7 @@ func (s *summary) loggedPromotions() {
 	s.table([]string{"Asked at", "Domain", "Asked by", "Decided", "Last state", "What", "Request"}, rows)
 	s.authorSection()
 	if len(took) > 0 {
-		s.line("What these requests take out of production or leave there if they are carried out, and what they warned of.\n")
+		s.line("What these requests restore in production, take out of it or leave there if they are carried out, and what they warned of.\n")
 		s.list(took)
 	}
 }

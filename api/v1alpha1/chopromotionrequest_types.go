@@ -205,6 +205,7 @@ func (c *PromotionContent) Unchanged() int { return len(c.Resources) - len(c.Cha
 func (c *PromotionContent) Details() map[string]string {
 	details := map[string]string{"contentHash": c.Hash, "resources": texts(c.Resources, ", ")}
 	for name, text := range map[string]string{
+		"restores":   c.restoresText(),
 		"changes":    c.changesText(),
 		"archives":   texts(c.Archives, "; "),
 		"removes":    texts(c.Removes, ", "),
@@ -220,6 +221,22 @@ func (c *PromotionContent) Details() map[string]string {
 		details["readAt"] = c.ReadAt.UTC().Format(metav1.RFC3339Micro)
 	}
 	return details
+}
+
+// RestoreFromPath is the path of spec.restoreFrom of a ChoDatabase in a FieldChange.
+const RestoreFromPath = "restoreFrom"
+
+// restoresText names the databases that begin with a backup, apart from the other changes, among which nobody would find them.
+func (c *PromotionContent) restoresText() string {
+	var all []string
+	for i := range c.Changes {
+		for _, f := range c.Changes[i].Fields {
+			if c.Changes[i].Kind == "ChoDatabase" && f.Path == RestoreFromPath && f.To != "" {
+				all = append(all, "ChoDatabase/"+c.Changes[i].Name+" begins with the backup "+strings.Trim(f.To, `"`))
+			}
+		}
+	}
+	return strings.Join(all, "; ")
 }
 
 // maxChangesText is how much of the changes an event shows. The audit log cuts a longer text.

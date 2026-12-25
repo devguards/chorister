@@ -17,7 +17,9 @@ limitations under the License.
 package evidence
 
 import (
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -213,7 +215,7 @@ func TestWhatARequestTakesAway(t *testing.T) {
 	gone := func() string {
 		return string(mustCollectDeleted(t, chainOf(t, 120, founded(life)...), 0).Files[SummaryFile])
 	}
-	const loggedHeading = "What these requests take out of production or leave there if they are carried out, and what they warned of."
+	const loggedHeading = "What these requests restore in production, take out of it or leave there if they are carried out, and what they warned of."
 	expectText(t, gone(), append(approvers, loggedHeading), nil)
 	for i := range life {
 		if life[i].Action == approved {
@@ -221,6 +223,31 @@ func TestWhatARequestTakesAway(t *testing.T) {
 		}
 	}
 	expectText(t, gone(), append(nobody, loggedHeading), []string{"the approvers of"})
+}
+
+// That production begins with an old backup is said before all else, however much changes, and after the application is gone.
+func TestRequestNamesTheBackup(t *testing.T) {
+	compute := choristerv1alpha1.ComponentChange{Kind: "ChoCompute", Name: "web"}
+	for i := range 2 * maxShownChanges {
+		compute.Fields = append(compute.Fields, choristerv1alpha1.FieldChange{Path: fmt.Sprintf("env[A%03d]", i), To: "1"})
+	}
+	const backup = "s3://safe/sgbackups.stackgres.io/bank-pay/bank-pay-ledger/16/1"
+	restores := &choristerv1alpha1.PromotionContent{Hash: "h", Changes: []choristerv1alpha1.ComponentChange{compute,
+		{Kind: "ChoDatabase", Name: "ledger", Fields: []choristerv1alpha1.FieldChange{{Path: "engine", To: `"postgres"`}, {Path: "restoreFrom", To: strconv.Quote(backup)}}},
+		{Kind: "ChoDatabase", Name: "other", Replaces: "h", Fields: []choristerv1alpha1.FieldChange{{Path: "restoreFrom", From: strconv.Quote(backup)}}}}}
+	const says = "\n\n- first: ChoDatabase/ledger begins with the backup " + backup + "\n"
+	s := newSummary(&Manifest{}, &content{promotions: []choristerv1alpha1.ChoPromotionRequest{{ObjectMeta: metav1.ObjectMeta{Name: "first"},
+		Status: choristerv1alpha1.ChoPromotionRequestStatus{Content: restores}}}})
+	s.promotionSection()
+	expectText(t, s.String(), []string{says}, []string{"ChoDatabase/other begins"})
+
+	life := aLife()
+	for i := range life {
+		if life[i].Action == approved {
+			life[i].Details = restores.Details()
+		}
+	}
+	expectText(t, string(mustCollectDeleted(t, chainOf(t, 120, founded(life)...), 0).Files[SummaryFile]), []string{says}, nil)
 }
 
 // What changed in a membership without an edit goes on as long as its record says so.
