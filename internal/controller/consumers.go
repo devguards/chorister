@@ -32,6 +32,7 @@ type consumer struct {
 	who      string   // "domain web" or "domain web of application shop"
 	by       string   // where it says so
 	services []string // what it may use there
+	kind     string   // which stores its port leads to, or "" for none
 	computes []choristerv1alpha1.ChoCompute
 }
 
@@ -40,7 +41,7 @@ type consumer struct {
 func (c *consumer) uses(r promotedResource) []string {
 	var uses []string
 	name := r.object.GetName()
-	if _, serves := servingDomain(r); serves && slices.Contains(c.services, name) {
+	if r.kind == c.kind && slices.Contains(c.services, name) {
 		uses = append(uses, fmt.Sprintf("%s uses %s %s by its %s", c.who, r.kind, name, c.by))
 	}
 	for i := range c.computes {
@@ -53,7 +54,8 @@ func (c *consumer) uses(r promotedResource) []string {
 
 // consumers returns the domains of this and of other applications that may use the domain
 // of the promotion. A link that this application hasn't agreed to doesn't count: otherwise
-// anybody could stop its promotions with one. An isolated consumer does, it comes back.
+// anybody could stop its promotions with one. An isolated consumer does, it comes back. A store is
+// used only by who comes on the port of its kind, and in a restricted domain by no other domain.
 func (r *ChoPromotionRequestReconciler) consumers(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, target client.Client) ([]consumer, error) {
 	list := &choristerv1alpha1.ChoApplicationList{}
 	if err := r.List(ctx, list, client.InNamespace(pr.Namespace)); err != nil {
@@ -68,6 +70,9 @@ func (r *ChoPromotionRequestReconciler) consumers(ctx context.Context, pr *chori
 	add := func(application, domain string, c consumer) error {
 		production, err := productionOf(ctx, target, pr.Namespace, application, domain)
 		c.computes = production.computes()
+		if compiler.IsRestricted(app, pr.Spec.Domain) {
+			c.kind = ""
+		}
 		consumers = append(consumers, c)
 		return err
 	}
@@ -76,7 +81,7 @@ func (r *ChoPromotionRequestReconciler) consumers(ctx context.Context, pr *chori
 		if path.Supplier != pr.Spec.Domain || path.Consumer == pr.Spec.Domain {
 			continue
 		}
-		if err := add(app.Name, path.Consumer, consumer{who: "domain " + path.Consumer, by: "consumes", services: path.Services}); err != nil {
+		if err := add(app.Name, path.Consumer, consumer{who: "domain " + path.Consumer, by: "consumes", services: path.Services, kind: path.Kind}); err != nil {
 			return nil, err
 		}
 	}
@@ -84,7 +89,6 @@ func (r *ChoPromotionRequestReconciler) consumers(ctx context.Context, pr *chori
 	if at < 0 || app.Spec.Domains[at].Supplies == nil {
 		return consumers, nil
 	}
-	supplies := app.Spec.Domains[at].Supplies
 	for i := range list.Items {
 		other := &list.Items[i]
 		if other.Name == app.Name || !other.DeletionTimestamp.IsZero() {
@@ -98,8 +102,11 @@ func (r *ChoPromotionRequestReconciler) consumers(ctx context.Context, pr *chori
 				if !agreed(app, pr.Spec.Domain, other.Name, domain) {
 					continue
 				}
-				if err := add(other.Name, domain, consumer{who: fmt.Sprintf("domain %s of application %s", domain, other.Name),
-					by: "link " + link.Name, services: supplies.Services}); err != nil {
+				c := consumer{who: fmt.Sprintf("domain %s of application %s", domain, other.Name), by: "link " + link.Name}
+				if paths, _ := compiler.LinkPaths(other, link, app, compiler.Undiscovered); len(paths) > 0 { // One for each program, to the same.
+					c.services, c.kind = paths[0].Services, paths[0].Kind
+				}
+				if err := add(other.Name, domain, c); err != nil {
 					return nil, err
 				}
 			}

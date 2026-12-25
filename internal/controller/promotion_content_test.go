@@ -915,6 +915,21 @@ var _ = Describe("What was approved is what runs", func() {
 			app.Spec.Domains[0].Supplies.Consumers = []choristerv1alpha1.SupplyConsumer{{Application: other.Name, Domain: "till"}}
 			other.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "orders", Target: app.Name, TargetDomain: "api", Port: 4222, Consumers: []string{"till"}}}
 		}, false, "domain till of application APP-other uses ChoQueue jobs by its link orders, and this promotion archives that"),
+		Entry("another application with a link on a port that doesn't lead to it", func(_ *choristerv1alpha1.ChoCompute, other *choristerv1alpha1.ChoApplication) {
+			app.Spec.Domains[0].Supplies.Port, app.Spec.Domains[1].Consumes[0].Port = 8080, 8080
+			app.Spec.Domains[0].Supplies.Consumers = []choristerv1alpha1.SupplyConsumer{{Application: other.Name, Domain: "till"}}
+			other.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "orders", Target: app.Name, TargetDomain: "api", Port: 8080, Consumers: []string{"till"}},
+				{Name: "cache", Target: app.Name, TargetDomain: "api", Port: 6379, Consumers: []string{"till"}}}
+		}, false, ""),
+		Entry("a domain that consumes it on a port that doesn't lead to it", func(_ *choristerv1alpha1.ChoCompute, _ *choristerv1alpha1.ChoApplication) {
+			app.Spec.Domains[0].Supplies.Port = 8080
+			app.Spec.Domains[1].Consumes[0] = choristerv1alpha1.ConsumeRef{Domain: "api", Services: []string{"jobs"}, Port: 8080}
+		}, false, ""),
+		Entry("another application with a link into a restricted domain", func(_ *choristerv1alpha1.ChoCompute, other *choristerv1alpha1.ChoApplication) {
+			app.Spec.Domains[0].Sensitivity = "restricted"
+			app.Spec.Domains[0].Supplies.Consumers = []choristerv1alpha1.SupplyConsumer{{Application: other.Name, Domain: "till"}}
+			other.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "orders", Target: app.Name, TargetDomain: "api", Port: 4222, Consumers: []string{"till"}}}
+		}, false, ""),
 		Entry("one of its own computes, for a way that names it", func(_ *choristerv1alpha1.ChoCompute, _ *choristerv1alpha1.ChoApplication) {
 			gone := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: app.Name + "-api"},
 				Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "api", Image: "good:1"}}
