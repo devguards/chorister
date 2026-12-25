@@ -76,13 +76,13 @@ func TestQueryAuditLog_ReadsWhatTheControllerWrote(t *testing.T) {
 	}
 }
 
-// Loki answers at most 5000 lines and 30 days per query. The reader has to get
-// past both and return the newest events, or say that it left some out.
+// Loki answers at most 5000 lines and 30 days per query, and where it cuts, a line
+// in the middle can be missing. The reader has to get past all that and return the newest events, or say that it left some out.
 func TestQueryAuditLog_LongLogs(t *testing.T) {
 	loki := lokitest.New(t)
 	now := time.Now().Add(-time.Minute)
 	const total = 2500
-	// Three events share each instant, so that a page of 1000 ends between them.
+	// Three events share each instant, so that a page of 1000 can end between them.
 	// The first 2200 fill several pages, the others are two months older.
 	for i := range total {
 		at := now.Add(-time.Duration(i/3) * time.Minute)
@@ -119,7 +119,8 @@ func TestQueryAuditLog_LongLogs(t *testing.T) {
 }
 
 // Loki splits a period into hours, and each costs time even if it is empty. A
-// year with one month of events must not cost a year of queries.
+// year with two days of events must not cost a year of queries, only the days of
+// their two months.
 func TestQueryAuditLog_SkipsEmptyPeriods(t *testing.T) {
 	loki := lokitest.New(t)
 	now := time.Now()
@@ -138,9 +139,9 @@ func TestQueryAuditLog_SkipsEmptyPeriods(t *testing.T) {
 				data = `[{"job":"chorister-audit"}]`
 			}
 			_, _ = fmt.Fprintf(w, `{"status":"success","data":%s}`, data)
-		}, 2},
-		{"index doesn't answer", func(w http.ResponseWriter, _, _ int64) { http.Error(w, "no", http.StatusNotFound) }, 13},
-		{"index answers something else", func(w http.ResponseWriter, _, _ int64) { _, _ = w.Write([]byte("{}")) }, 13},
+		}, 62},
+		{"index doesn't answer", func(w http.ResponseWriter, _, _ int64) { http.Error(w, "no", http.StatusNotFound) }, 378},
+		{"index answers something else", func(w http.ResponseWriter, _, _ int64) { _, _ = w.Write([]byte("{}")) }, 378},
 	} {
 		var queries atomic.Int32
 		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -173,6 +174,8 @@ func TestQueryAuditLog_SkipsEmptyPeriods(t *testing.T) {
 func TestQueryAuditLog_LokiFails(t *testing.T) {
 	defer func(d time.Duration) { lokiTimeout = d }(lokiTimeout)
 	lokiTimeout = 200 * time.Millisecond
+	defer func(d time.Duration) { lokiPause = d }(lokiPause)
+	lokiPause = time.Millisecond
 	release := make(chan struct{})
 	for name, tc := range map[string]struct {
 		handler http.HandlerFunc
@@ -197,8 +200,63 @@ func TestQueryAuditLog_LokiFails(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: want an error with %q, got %v", name, tc.want, err)
 		}
+		if err != nil && strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: the summary of the evidence shows a line break as \\n: %v", name, err)
+		}
 	}
 	close(release)
+}
+
+// Loki breaks the connection when a period takes it longer than 30 seconds, and a
+// busy one refuses for a moment. The log must come complete all the same.
+func TestQueryAuditLog_BusyLoki(t *testing.T) {
+	defer func(pause, every time.Duration) { lokiPause, progressEvery = pause, every }(lokiPause, progressEvery)
+	lokiPause, progressEvery = time.Millisecond, 0
+	loki := lokitest.New(t)
+	now := time.Now()
+	const total = 400
+	for i := range total {
+		loki.Add(now.Add(-time.Duration(i)*5*time.Hour-time.Minute), fmt.Sprintf(`{"action":"a","resource":"r%d"}`, i))
+	}
+	var asked atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/loki/api/v1/query_range" {
+			var start, end int64
+			_, _ = fmt.Sscan(r.FormValue("start"), &start)
+			_, _ = fmt.Sscan(r.FormValue("end"), &end)
+			if first, last := time.Unix(0, start).UTC(), time.Unix(0, end-1).UTC(); first.YearDay() != last.YearDay() {
+				t.Errorf("one question about more than a day: %s to %s", first, last)
+			}
+			if n := asked.Add(1); time.Duration(end-start) > 7*time.Hour {
+				panic(http.ErrAbortHandler)
+			} else if n%50 == 0 {
+				http.Error(w, "too many outstanding requests", http.StatusTooManyRequests)
+				return
+			}
+		}
+		loki.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer proxy.Close()
+
+	var said []string
+	q := &Querier{Progress: func(s string) { said = append(said, s) }}
+	entries, _, err := q.QueryAuditLog(context.Background(), proxy.URL, AuditFilter{Since: 90 * 24 * time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != total {
+		t.Fatalf("got %d events, want %d", len(entries), total)
+	}
+	for i, e := range entries {
+		if e.Resource != fmt.Sprintf("r%d", i) {
+			t.Fatalf("number %d is %s, want them newest first", i, e.Resource)
+		}
+	}
+	for _, want := range []string{"Trying again in 1ms: ", fmt.Sprintf(" %d events so far, back to ", total)} {
+		if !strings.Contains(strings.Join(said, "\n"), want) {
+			t.Errorf("nobody was told %q", want)
+		}
+	}
 }
 
 func TestQueryAuditLog_NeverPrintsCredentials(t *testing.T) {

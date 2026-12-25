@@ -60,6 +60,7 @@ func New(t testing.TB) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /loki/api/v1/push", s.push)
 	mux.HandleFunc("GET /loki/api/v1/query_range", s.query)
+	mux.HandleFunc("GET /loki/api/v1/series", s.series)
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "//") { // Loki redirects these, and the redirected push ends in 405
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -196,7 +197,9 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i].Time > hits[j].Time })
 	if len(hits) > limit {
-		hits = hits[:limit]
+		// Loki cuts per group of lines with the same labels, and gives each line a level that it
+		// guesses from the text. So where it cuts, a newer line can be missing and an older one there.
+		hits = append(hits[:limit-1:limit-1], hits[limit])
 	}
 
 	// One stream per line, oldest first: nothing may rely on the stream order.
@@ -211,4 +214,19 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 		"status": "success",
 		"data":   map[string]any{"resultType": "streams", "result": result},
 	})
+}
+
+// series returns the labels of the lines in a period, whatever job is asked for.
+func (s *Server) series(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	start, _ := strconv.ParseInt(r.FormValue("start"), 10, 64)
+	end, _ := strconv.ParseInt(r.FormValue("end"), 10, 64)
+	series := []map[string]string{}
+	for _, l := range s.lines {
+		if l.Time >= start && l.Time < end {
+			series = append(series, l.Labels)
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": series})
 }

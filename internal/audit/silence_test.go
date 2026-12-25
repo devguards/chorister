@@ -232,8 +232,19 @@ func TestMovedLog(t *testing.T) {
 	}
 }
 
-// An empty Loki took 2 to 5 seconds for a month, and chorister waits 5.
+// An empty Loki took 2 to 13 seconds for a month, and chorister waits 5. So it goes back no
+// further than to the last event, and asks day by day.
 func TestMovedLogAsksForAShortPeriod(t *testing.T) {
+	for _, tc := range []struct{ last, questions int }{{0, 1}, {10, 11}} { // days ago
+		periods := askedOfMovedLog(t, time.Now().AddDate(0, 0, -tc.last))
+		if len(periods) != tc.questions || slices.Max(periods) > 24*time.Hour {
+			t.Errorf("last event %d days ago: asked for %v, want %d questions of a day at most", tc.last, periods, tc.questions)
+		}
+	}
+}
+
+func askedOfMovedLog(t *testing.T, last time.Time) (periods []time.Duration) {
+	t.Helper()
 	loki, empty, cluster := lokitest.New(t), lokitest.New(t), newCluster("prod")
 	mustLog(t, started(t, "auto", cluster, loki), audit.Event{Action: "before"})
 	cm := &corev1.ConfigMap{}
@@ -244,7 +255,7 @@ func TestMovedLogAsksForAShortPeriod(t *testing.T) {
 	if err := json.Unmarshal([]byte(cm.Data["head"]), &head); err != nil {
 		t.Fatal(err)
 	}
-	head["began"] = time.Now().AddDate(-1, 0, 0)
+	head["began"], head["time"] = time.Now().AddDate(-1, 0, 0), last
 	text, err := json.Marshal(head)
 	if err != nil {
 		t.Fatal(err)
@@ -254,19 +265,17 @@ func TestMovedLogAsksForAShortPeriod(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var periods []time.Duration
 	answer := empty.Config.Handler
 	empty.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if q := r.URL.Query(); q.Has("start") {
 			start, _ := strconv.ParseInt(q.Get("start"), 10, 64)
-			periods = append(periods, time.Since(time.Unix(0, start)))
+			end, _ := strconv.ParseInt(q.Get("end"), 10, 64)
+			periods = append(periods, time.Duration(end-start))
 		}
 		answer.ServeHTTP(w, r)
 	})
 	if err := started(t, "auto", cluster, empty).Log(t.Context(), audit.Event{Action: "x"}); err == nil || !strings.Contains(err.Error(), "doesn't have the last audit event") {
 		t.Errorf("got %v", err)
 	}
-	if len(periods) != 1 || periods[0] > 2*time.Hour {
-		t.Errorf("asked for %v, though the last event is new", periods)
-	}
+	return periods
 }

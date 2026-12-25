@@ -2648,6 +2648,7 @@ the cluster. From outside, and when chorister was uninstalled and no ChoCluster 
 				return err
 			}
 
+			q.Progress = progress(cmd)
 			entries, more, err := q.QueryAuditLog(cmd.Context(), lokiURL, query.AuditFilter{
 				Domain: domain,
 				Action: action,
@@ -2705,6 +2706,7 @@ event's number and hash, which this command prints, in a place they can't reach,
 				return err
 			}
 			q := query.NewQuerier(c)
+			q.Progress = progress(cmd)
 			var since time.Duration // the whole log
 			if cmd.Flags().Changed("since") {
 				if since, err = auditSince(cmd); err != nil {

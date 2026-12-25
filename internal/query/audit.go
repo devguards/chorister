@@ -36,6 +36,10 @@ import (
 const (
 	// lokiPageSize stays below Loki's default max_entries_limit_per_query (5000).
 	lokiPageSize = 1000
+	// lokiSpan is the longest period of one query for lines.
+	lokiSpan = 24 * time.Hour
+	// lokiTries is how often in a row Loki may fail before that is an error.
+	lokiTries = 3
 	// lokiMaxRange stays below Loki's default max_query_length (30d1h).
 	lokiMaxRange = 30 * 24 * time.Hour
 	// lokiClockSkew is how far into the future Loki accepts entries by default
@@ -50,10 +54,16 @@ const (
 	unreadable = "unreadable"
 )
 
-// lokiTimeout limits one request, so that a Loki which hangs is noticed. It is
-// long because Loki may take a minute (query_timeout) for a busy period. A
-// variable for the tests.
-var lokiTimeout = time.Minute
+// Variables for the tests.
+var (
+	// lokiTimeout limits one request, so that a Loki which hangs is noticed. It is
+	// long because Loki may take a minute (query_timeout) for a busy period.
+	lokiTimeout = time.Minute
+	// lokiPause is how long a Loki that failed is left alone, times the failures so far.
+	lokiPause = 2 * time.Second
+	// progressEvery is the time between two calls of Querier.Progress.
+	progressEvery = 5 * time.Second
+)
 
 // AuditFilter defines filtering criteria for audit log queries.
 type AuditFilter struct {
@@ -108,7 +118,7 @@ func (q *Querier) QueryAuditLog(ctx context.Context, lokiURL string, filters Aud
 	}
 
 	now := time.Now()
-	lines, more, err := fetchAuditLines(ctx, lokiURL, logql.String(), now.Add(-since), now.Add(lokiClockSkew), filters.Limit)
+	lines, more, err := q.fetchAuditLines(ctx, lokiURL, logql.String(), now.Add(-since), now.Add(lokiClockSkew), filters.Limit)
 	if err != nil {
 		return nil, false, err
 	}
@@ -144,7 +154,7 @@ func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.D
 			from = head.Began.Add(-beforeChain)
 		}
 	}
-	found, _, err := fetchAuditLines(ctx, lokiURL, fmt.Sprintf("{job=%q}", audit.LokiJob), from, now.Add(lokiClockSkew), 0)
+	found, _, err := q.fetchAuditLines(ctx, lokiURL, fmt.Sprintf("{job=%q}", audit.LokiJob), from, now.Add(lokiClockSkew), 0)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +170,7 @@ func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.D
 	if since == 0 || head == nil || len(earlier) == 0 {
 		return log, nil
 	}
-	found, _, err = fetchAuditLines(ctx, lokiURL, fmt.Sprintf("{job=%q} |~ `\"action\":\"(%s)\"`", audit.LokiJob, strings.Join(earlier, "|")),
+	found, _, err = q.fetchAuditLines(ctx, lokiURL, fmt.Sprintf("{job=%q} |~ `\"action\":\"(%s)\"`", audit.LokiJob, strings.Join(earlier, "|")),
 		head.Began.Add(-beforeChain), from, 0)
 	if err != nil {
 		return nil, err
@@ -172,38 +182,38 @@ func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.D
 }
 
 // fetchAuditLines reads the lines filed in [start, end), newest first, up to
-// limit (0 means all). It asks in pages and in periods Loki accepts by default.
-// The same line filed twice is one event sent twice, and is returned once.
-func fetchAuditLines(ctx context.Context, lokiURL, logql string, start, end time.Time, limit int) ([]auditLine, bool, error) {
+// limit (0 means all). The same line filed twice is one event sent twice, and
+// is returned once.
+//
+// It asks day by day. Loki takes time for every hour of a period, also for an
+// empty one, so one question about a month can take longer than Loki may answer.
+func (q *Querier) fetchAuditLines(ctx context.Context, lokiURL, logql string, start, end time.Time, limit int) ([]auditLine, bool, error) {
 	loki, err := newLokiClient(lokiURL)
 	if err != nil {
 		return nil, false, err
 	}
+	loki.tell, loki.told, loki.start = q.Progress, time.Now(), start
+	if loki.tell == nil {
+		loki.tell = func(string) {}
+	}
 	var lines []auditLine
 	seen := map[string]bool{}
-	for first := true; start.Before(end); first = false {
-		from := end.Add(-lokiMaxRange)
-		if from.Before(start) {
-			from = start
-		}
-		// The newest period nearly always has events. For the others it is much
+	for start.Before(end) {
+		window := later(start, end.Add(-lokiMaxRange))
+		// The period up to now nearly always has events. For the others it is much
 		// cheaper to ask the index first.
-		if !first {
-			empty, err := loki.isEmpty(ctx, from.UnixNano(), end.UnixNano())
-			if err != nil {
-				return nil, false, err
-			}
-			if empty {
-				end = from
-				continue
-			}
+		if end.Before(time.Now()) && loki.isEmpty(ctx, window.UnixNano(), end.UnixNano()) {
+			end = window
+			continue
 		}
-		for to := end.UnixNano(); ; {
-			page, err := loki.fetchPage(ctx, logql, from.UnixNano(), to)
+		for window.Before(end) {
+			// Days of UTC, because Loki files by those.
+			from := later(window, end.Add(-1).UTC().Truncate(lokiSpan))
+			found, err := loki.fetch(ctx, logql, from.UnixNano(), end.UnixNano())
 			if err != nil {
 				return nil, false, err
 			}
-			for _, line := range page {
+			for _, line := range found {
 				if !seen[line.text] {
 					seen[line.text] = true
 					lines = append(lines, line)
@@ -212,21 +222,17 @@ func fetchAuditLines(ctx context.Context, lokiURL, logql string, start, end time
 			if limit > 0 && len(lines) > limit {
 				return lines[:limit], true, nil
 			}
-			if len(page) < lokiPageSize {
-				break
-			}
-			// The page may end between lines filed at the same nanosecond, so
-			// ask for that nanosecond again (the end of a range is exclusive).
-			next := page[len(page)-1].time + 1
-			if next >= to {
-				return nil, false, fmt.Errorf("more than %d audit lines at one instant (%s): can't read past them",
-					lokiPageSize, time.Unix(0, next-1).UTC().Format(time.RFC3339Nano))
-			}
-			to = next
+			end = from
 		}
-		end = from
 	}
 	return lines, false, nil
+}
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // lokiClient asks one Loki. Its errors never contain the credentials that the
@@ -234,6 +240,22 @@ func fetchAuditLines(ctx context.Context, lokiURL, logql string, start, end time
 type lokiClient struct {
 	base *url.URL
 	http http.Client
+
+	tell  func(string) // see Querier.Progress
+	told  time.Time    // when it last said how far it is
+	start time.Time    // how far back it will go
+	lines int          // how many it has read
+}
+
+// progress says how far back the log is read, if that wasn't said just now.
+func (l *lokiClient) progress(at int64) {
+	if time.Since(l.told) < progressEvery {
+		return
+	}
+	l.told = time.Now()
+	const minute = "2006-01-02 15:04"
+	l.tell(fmt.Sprintf("Reading the audit log: %d events so far, back to %s, going back to %s UTC",
+		l.lines, time.Unix(0, at).UTC().Format(minute), l.start.UTC().Format(minute)))
 }
 
 func newLokiClient(lokiURL string) (*lokiClient, error) {
@@ -261,6 +283,11 @@ func (e *lokiStatusError) Error() string {
 	return fmt.Sprintf("the Loki server returned HTTP %d: %s", e.code, e.body)
 }
 
+// passing is a failure that may be over at the next try, or with a shorter period.
+type passing struct{ error }
+
+func (p *passing) Unwrap() error { return p.error }
+
 // get asks Loki and decodes the answer into result.
 func (l *lokiClient) get(ctx context.Context, path string, params url.Values, result any) error {
 	target := l.base.JoinPath(path)
@@ -271,17 +298,25 @@ func (l *lokiClient) get(ctx context.Context, path string, params url.Values, re
 	}
 	resp, err := l.http.Do(req)
 	if err != nil {
-		return l.connectionError(err)
+		err := l.connectionError(err)
+		if refused := (*net.OpError)(nil); errors.As(err, &refused) && refused.Op == "dial" {
+			return err // Nobody is there. A second try would only delay the tip.
+		}
+		return &passing{err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return &lokiStatusError{resp.StatusCode, strings.TrimSpace(string(body))}
+		err := &lokiStatusError{resp.StatusCode, strings.TrimSpace(string(body))}
+		if err.code == http.StatusTooManyRequests || err.code >= http.StatusInternalServerError {
+			return &passing{err}
+		}
+		return err
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return l.connectionError(err)
+		return &passing{l.connectionError(err)}
 	}
 	if err := json.Unmarshal(body, result); err != nil {
 		return fmt.Errorf("decode Loki response: %w", err)
@@ -309,15 +344,15 @@ func (l *lokiClient) connectionError(err error) error {
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		return fmt.Errorf("the Loki at %s did not answer within %s: is it overloaded? A shorter --since asks less of it\n%s",
+		return fmt.Errorf("the Loki at %s did not answer within %s: is it overloaded? %s",
 			l, lokiTimeout, tip)
 	}
-	return fmt.Errorf("can't reach Loki at %s: %w\n%s", l, err, tip)
+	return fmt.Errorf("can't reach Loki at %s: %w. %s", l, err, tip)
 }
 
 // isEmpty asks the index whether [from, to) has no audit line at all. If Loki
 // can't say, the period counts as not empty and is read.
-func (l *lokiClient) isEmpty(ctx context.Context, from, to int64) (bool, error) {
+func (l *lokiClient) isEmpty(ctx context.Context, from, to int64) bool {
 	var answer struct {
 		Data []map[string]string `json:"data"`
 	}
@@ -326,11 +361,57 @@ func (l *lokiClient) isEmpty(ctx context.Context, from, to int64) (bool, error) 
 		"start":   []string{strconv.FormatInt(from, 10)},
 		"end":     []string{strconv.FormatInt(to, 10)},
 	}, &answer)
-	if refused := (*lokiStatusError)(nil); errors.As(err, &refused) {
-		return false, nil
-	}
-	return answer.Data != nil && len(answer.Data) == 0, err
+	l.progress(to)
+	return err == nil && answer.Data != nil && len(answer.Data) == 0
 }
+
+// fetch returns all lines filed in [from, to), newest first. If Loki fails, or
+// has more than a page, it asks for the two halves instead.
+//
+// A full page is not used: Loki cuts it per group of lines with the same labels,
+// so a line in the middle may be missing (seen with 3.5.5, whose detected_level
+// makes such groups). Reading on from its last line would lose that event.
+func (l *lokiClient) fetch(ctx context.Context, logql string, from, to int64) (lines []auditLine, err error) {
+	type period struct{ from, to int64 }
+	failed := 0
+	for left := []period{{from, to}}; len(left) > 0; {
+		p := left[len(left)-1]
+		page, err := l.fetchPage(ctx, logql, p.from, p.to)
+		if err == nil && len(page) < lokiPageSize {
+			failed = 0
+			lines = append(lines, page...)
+			left = left[:len(left)-1]
+			l.lines += len(page)
+			l.progress(p.from)
+			continue
+		}
+		if err != nil {
+			failed++
+			if again := (*passing)(nil); !errors.As(err, &again) || ctx.Err() != nil {
+				return nil, err
+			}
+			if failed == lokiTries {
+				return nil, fmt.Errorf("asked %d times for the audit log around %s: %w", failed, stamp(p.from), err)
+			}
+			pause := time.Duration(failed) * lokiPause
+			l.tell(fmt.Sprintf("Trying again in %s: %v", pause, err))
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(pause):
+			}
+		}
+		middle := p.from + (p.to-p.from)/2
+		if middle > p.from {
+			left = append(left[:len(left)-1], period{p.from, middle}, period{middle, p.to})
+		} else if err == nil {
+			return nil, fmt.Errorf("%d audit lines or more at one instant (%s): can't read past them", lokiPageSize, stamp(p.from))
+		}
+	}
+	return lines, nil
+}
+
+func stamp(ns int64) string { return time.Unix(0, ns).UTC().Format(time.RFC3339Nano) }
 
 // fetchPage runs one query for [from, to) and returns its lines newest first.
 func (l *lokiClient) fetchPage(ctx context.Context, logql string, from, to int64) ([]auditLine, error) {

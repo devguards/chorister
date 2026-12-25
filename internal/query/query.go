@@ -28,6 +28,8 @@ import (
 // with chorister-specific context (resource kind, name, namespace).
 type Querier struct {
 	client client.Client
+	// Progress, if set, is told every few seconds how far a long read has come.
+	Progress func(string)
 }
 
 // NewQuerier creates a new Querier with the given client.

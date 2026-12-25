@@ -156,6 +156,12 @@ func renderStatusSummary(w io.Writer, ss *report.StatusSummary) {
 // safeText is report.SafeText.
 func safeText(s string) string { return report.SafeText(s) }
 
+// progress returns a function that tells whoever waits how far a command has come. It writes
+// to stderr, so that the output can still be read by a program.
+func progress(cmd *cobra.Command) func(string) {
+	return func(s string) { cmd.PrintErrln(safeText(s)) }
+}
+
 // safeError is safeText for an error. Our own messages may have several lines, so
 // the ones after the first are indented to tell them from output.
 func safeError(err error) string {

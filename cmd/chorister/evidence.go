@@ -98,6 +98,7 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 				return err
 			}
 			q := query.NewQuerier(c)
+			q.Progress = progress(cmd)
 			deletion, _ := cmd.Flags().GetUint64("deletion")
 			app, err := q.GetApplication(cmd.Context(), name)
 			deleted := deletion > 0 || notKnown(err)

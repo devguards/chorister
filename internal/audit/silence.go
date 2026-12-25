@@ -182,14 +182,14 @@ func withoutLogin(address string) string {
 	return strings.TrimRight(u.String(), "/")
 }
 
-// maxQuery is the longest period Loki accepts by default, less a day.
-const maxQuery = 29 * 24 * time.Hour
+// maxQuery is the longest period of one question. Loki takes time for every hour of it, also
+// for an empty one: with a month it doesn't answer within lokiTimeout.
+const maxQuery = 24 * time.Hour
 
 // has tells whether Loki has the event with this hash, filed after since.
 func (l *LokiLogger) has(ctx context.Context, hash string, since time.Time) (bool, error) {
 	since = since.Add(-time.Hour) // The clocks can differ.
 	for end := time.Now().Add(time.Hour); end.After(since); end = end.Add(-maxQuery) {
-		// Not longer than needed: Loki takes seconds for a month, even if it has nothing.
 		start := end.Add(-maxQuery)
 		if start.Before(since) {
 			start = since
