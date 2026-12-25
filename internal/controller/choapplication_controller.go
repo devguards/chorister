@@ -303,13 +303,13 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
+	again := ctrl.Result{}
 	if len(waiting) > 0 {
-		return ctrl.Result{RequeueAfter: linkCheckInterval}, nil // Nothing wakes us when the target writes its policy.
+		again.RequeueAfter = linkCheckInterval // Nothing wakes us when the target writes its policy.
+	} else if encrypted != nil {
+		again.RequeueAfter = encryptionCheckInterval
 	}
-	if encrypted != nil {
-		return ctrl.Result{RequeueAfter: encryptionCheckInterval}, nil
-	}
-	return ctrl.Result{}, nil
+	return lookAgain(app, again), nil
 }
 
 // holdBack reports that the spec of an application changed without an edit. What that takes

@@ -443,6 +443,13 @@ func TestFindingsFromEvents(t *testing.T) {
 			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"who calls itself \"kubectl\"","fields":"spec.template.spec.containers[api].command"}}`),
 		}, holds: []string{"**Somebody changed what chorister made for a component in production**: Deployment shop-web/api in domain web differed from what was promoted in " +
 			`spec.template.spec.containers\[api\].command, changed by who calls itself "kubectl". Since 2026-01-01 01:00:00 (see event 1)`}},
+		"what a program does again and again": {events: []audit.Event{
+			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"argocd","fields":"spec.replicas"}}`, "repeated", "57 times since 2026-01-01T00:50:00Z"),
+			event("NetworkRulesChanged", "changed", "NetworkPolicy shop-web/default-deny was changed. chorister put it back", "repeated", "90 times since 2026-01-01T00:50:00Z"),
+		}, holds: []string{"**Somebody changed what chorister made for a component in production**: Deployment shop-web/api in domain web differed from what was promoted in " +
+			"spec.replicas, changed by argocd. It came again and again: 57 times since 2026-01-01T00:50:00Z. Since 2026-01-01 01:00:00 (see event 1)"},
+			ended: []string{"At 2026-01-01 02:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/default-deny in domain web. " +
+				"chorister put this right at once. It came again and again: 90 times since 2026-01-01T00:50:00Z (see event 2)"}},
 		"what is missing": {events: []audit.Event{
 			event("DomainNamespaceGone", "namespace", "shop-web", "deletedAt", "2026-01-01T00:59:00Z"),
 			event("PromotedComponentMissing", "component", "ChoDatabase shop-web/main", "promotion", "p1", "goneAfter", "2026-01-01T00:30:00Z", "goneBefore", "2026-01-01T02:00:00Z"),

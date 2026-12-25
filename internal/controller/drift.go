@@ -117,8 +117,8 @@ type alteredRule struct {
 
 // checkAltered compares a rule in the cluster with what it should say, if chorister wrote it
 // for the present declaration: then something changed it on its way in. The entry of an altered
-// one is empty from then on, and it is on record as foreign. So write tries again at each look,
-// and that is never taken for a change by somebody.
+// one is empty from then on, and it is on record as foreign. So write tries again, at most once
+// a minute, and that is never taken for a change by somebody.
 func (k *ruleKeeper) checkAltered(want, found *unstructured.Unstructured) error {
 	if want == nil || found == nil {
 		return nil
@@ -132,7 +132,50 @@ func (k *ruleKeeper) checkAltered(want, found *unstructured.Unstructured) error 
 		return err
 	}
 	k.altered[key], written[key] = alteredRule{found, strings.Join(fields, ", ")}, ""
+	if declared, _, _ := strings.Cut(k.rules().Tried[key], "/"); declared != declaredHash(want) {
+		k.tried(want)
+	}
 	return nil
+}
+
+// tried notes that chorister wrote a rule just now and that it says something else.
+func (k *ruleKeeper) tried(want *unstructured.Unstructured) {
+	rules := k.rules()
+	if rules.Tried == nil {
+		rules.Tried = map[string]string{}
+	}
+	rules.Tried[ruleKey(want)] = declaredHash(want) + "/" + time.Now().UTC().Format(time.RFC3339)
+}
+
+// triedAt returns when chorister wrote exactly this rule and something changed it on its way in,
+// or nil. Whoever deletes such a rule goes round in circles with whatever changes it.
+func triedAt(rules *choristerv1alpha1.NetworkRules, want *unstructured.Unstructured) *time.Time {
+	declared, at, _ := strings.Cut(rules.Tried[ruleKey(want)], "/")
+	last, err := time.Parse(time.RFC3339, at)
+	if err != nil || declared != declaredHash(want) {
+		return nil
+	}
+	return &last
+}
+
+// isRecent tells whether at is less than the interval ago. A time to come is none of chorister.
+func isRecent(at time.Time, interval time.Duration) bool {
+	age := time.Since(at)
+	return age >= 0 && age < interval
+}
+
+// lookAgain returns res, or an earlier look if a rule has to be written again or an event
+// waits: nothing wakes chorister then.
+func lookAgain(obj client.Object, res ctrl.Result) ctrl.Result {
+	rules := networkRulesOf(obj)
+	next := nextRelease(rules)
+	if len(rules.Tried) > 0 && (next == 0 || next > uneditedInterval) {
+		next = uneditedInterval
+	}
+	if next > 0 && (res.RequeueAfter == 0 || res.RequeueAfter > next) {
+		res.RequeueAfter = next
+	}
+	return res
 }
 
 // ruleChange is what somebody else did to one rule.
@@ -331,10 +374,11 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 		found = nil // An altered one may be among them.
 	}
 
-	events := append(gone, k.changeEvents(changes)...)
+	events := k.changeEvents(changes)
 	if found != nil {
 		events = append(events, k.foreignEvents(rules, found, where)...)
 	}
+	events = append(gone, k.calm(events)...)
 	if len(events) > 0 {
 		if err := k.upToDate(ctx); err != nil {
 			return err
@@ -473,6 +517,7 @@ func (k *ruleKeeper) mark(wanted []*unstructured.Unstructured) {
 			written[key] = ""
 		}
 	}
+	maps.DeleteFunc(k.rules().Tried, func(key, _ string) bool { return !keep[key] })
 }
 
 // prepare is mark and saving it, for rules that weren't known yet at the time of inspect.
@@ -512,16 +557,24 @@ func (k *ruleKeeper) write(ctx context.Context, wanted []*unstructured.Unstructu
 			continue
 		}
 		want := o.DeepCopy()
+		if last := triedAt(k.rules(), want); last != nil && isRecent(*last, uneditedInterval) {
+			if found, err := k.readRule(ctx, key); err != nil || found != nil {
+				errs = append(errs, err)
+				continue
+			}
+		}
 		if err := ensureUnstructured(ctx, k.target, o); err != nil {
 			errs = append(errs, fmt.Errorf("%s %s/%s: %w", o.GetKind(), o.GetNamespace(), o.GetName(), err))
 			continue
 		}
 		if k.rules().Foreign[key] != "" {
 			if fields, err := alteredFields(want, o); err != nil || len(fields) > 0 {
+				k.tried(want)
 				errs = append(errs, err)
 				continue // Still altered, see checkAltered.
 			}
 		}
+		delete(k.rules().Tried, key)
 		k.rules().Written[key] = declared + "/" + ruleState(o)
 	}
 	return goerrors.Join(errs...)
@@ -757,8 +810,8 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 	for _, key := range slices.Sorted(maps.Keys(found)) {
 		now[key] = ruleState(found[key])
 		rule, isAltered := k.altered[key]
-		if isAltered { // chorister itself writes it again and again.
-			now[key] = strings.Join([]string{stateFormat, shortHash(rule.found.GetUID(), rule.fields), shortHash(rule.found.Object["spec"])}, ".")
+		if isAltered { // chorister itself writes it again and again, and makes a new one if it is gone.
+			now[key] = strings.Join([]string{stateFormat, shortHash(rule.fields), shortHash(rule.found.Object["spec"])}, ".")
 		}
 		if sameState(rules.Foreign[key], now[key]) {
 			continue

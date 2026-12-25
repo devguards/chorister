@@ -66,6 +66,8 @@ var _ = Describe("Changes by others", func() {
 		behind bool
 		ending *rbacv1.RoleBinding
 		full   bool // the API server takes no new policy
+		// webhook is somebody else's, which changes policies on their way in.
+		webhook func(policy *unstructured.Unstructured)
 	)
 	BeforeEach(func() {
 		run++
@@ -82,7 +84,7 @@ var _ = Describe("Changes by others", func() {
 				writes = append(writes, verb+" "+u.GetKind()+"/"+u.GetName())
 			}
 		}
-		databases, behind, ending, full = nil, false, nil, false
+		databases, behind, ending, full, webhook = nil, false, nil, false, nil
 		c = interceptor.NewClient(direct, interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
 				notFound := apierrors.NewNotFound(schema.GroupResource{Resource: "chodomainmemberships"}, key.Name)
@@ -108,10 +110,16 @@ var _ = Describe("Changes by others", func() {
 					return apierrors.NewTooManyRequestsError("no new policy")
 				}
 				note("create", o)
+				if u, ok := o.(*unstructured.Unstructured); ok && webhook != nil {
+					webhook(u)
+				}
 				return c.Create(ctx, o, options...)
 			},
 			Update: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.UpdateOption) error {
 				note("update", o)
+				if u, ok := o.(*unstructured.Unstructured); ok && webhook != nil {
+					webhook(u)
+				}
 				return c.Update(ctx, o, options...)
 			},
 		})
@@ -452,6 +460,158 @@ var _ = Describe("Changes by others", func() {
 		Expect(k8sClient.Get(ctx, keyOf(app.Name+"-pay", "allow-egress-to-auth-8080"), &networkingv1.NetworkPolicy{})).NotTo(Succeed())
 		settle(app)
 		Expect(said()).To(HaveLen(1))
+	})
+
+	It("don't go round in circles when something changes them on their way in", func() {
+		app := newApp()
+		const name = "allow-ingress-from-pay-8080"
+		rule := keyOf(app.Name+"-auth", name)
+		webhook = func(policy *unstructured.Unstructured) {
+			if policy.GetName() == name {
+				Expect(unstructured.SetNestedSlice(policy.Object, []any{map[string]any{}}, "spec", "ingress")).To(Succeed())
+			}
+		}
+		// waited lets the minute pass that chorister waits between two tries.
+		waited := func() {
+			GinkgoHelper()
+			Expect(app.Status.Rules.Tried).To(HaveLen(1))
+			for key, tried := range app.Status.Rules.Tried {
+				declared, _, _ := strings.Cut(tried, "/")
+				app.Status.Rules.Tried[key] = declared + "/" + time.Now().Add(-uneditedInterval).Format(time.RFC3339)
+			}
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		}
+		settle(app)
+		what := " NetworkPolicy " + app.Name + "-auth/" + name
+		Expect(said()).To(Equal([]string{"auth: ForeignNetworkPolicyFound" + what}))
+		Expect(isolated(app.Status.Conditions).Status).To(Equal(metav1.ConditionFalse))
+		policy := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, rule, policy)).To(Succeed())
+		result, err := apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", uneditedInterval)))
+
+		By("trying again after a minute")
+		waited()
+		writes = nil
+		settle(app)
+		Expect(writes).To(Equal([]string{"update NetworkPolicy/" + name}))
+		Expect(said()).To(BeEmpty())
+
+		By("putting it there at once if it is gone")
+		Expect(k8sClient.Delete(ctx, policy)).To(Succeed())
+		settle(app)
+		Expect(k8sClient.Get(ctx, rule, policy)).To(Succeed())
+		Expect(said()).To(Equal([]string{"auth: ForeignNetworkPolicyGone" + what, "auth: ForeignNetworkPolicyFound" + what}))
+
+		By("closing at once what isn't declared any more")
+		consumes := app.Spec.Domains[0].Consumes
+		app.Spec.Domains[0].Consumes = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		log.broken = true
+		Expect(reconcileOnce(app)).NotTo(Succeed())
+		Expect(k8sClient.Get(ctx, rule, policy)).NotTo(Succeed())
+		log.broken = false
+		settle(app)
+		Expect(app.Status.Rules.Tried).To(BeEmpty())
+		Expect(said()).To(Equal([]string{"auth: ForeignNetworkPolicyGone" + what}))
+		app.Spec.Domains[0].Consumes = consumes
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(app)
+		Expect(said()).To(Equal([]string{"auth: ForeignNetworkPolicyFound" + what}))
+
+		By("ending when nothing changes it any more")
+		webhook = nil
+		waited()
+		settle(app)
+		Expect(said()).To(Equal([]string{"auth: ForeignNetworkPolicyGone" + what}))
+		Expect(isolated(app.Status.Conditions).Status).To(Equal(metav1.ConditionTrue))
+		Expect(app.Status.Rules.Tried).To(BeEmpty())
+	})
+
+	It("don't fill the audit log when they come again and again", func() {
+		app := newApp()
+		settle(app)
+		Expect(said()).To(BeEmpty())
+		namespace := app.Name + "-pay"
+		mine := cilium("CiliumNetworkPolicy", namespace, "mine")
+		there, gone := "pay: ForeignNetworkPolicyFound CiliumNetworkPolicy "+namespace+"/mine", "pay: ForeignNetworkPolicyGone CiliumNetworkPolicy "+namespace+"/mine"
+		putThere := func() {
+			GinkgoHelper()
+			mine.SetResourceVersion("")
+			mine.SetUID("")
+			Expect(k8sClient.Create(ctx, mine)).To(Succeed())
+			Expect(reconcileOnce(app)).To(Succeed())
+		}
+		takeAway := func() {
+			GinkgoHelper()
+			Expect(k8sClient.Delete(ctx, mine)).To(Succeed())
+			Expect(reconcileOnce(app)).To(Succeed())
+		}
+		// waited lets ten minutes pass.
+		waited := func() {
+			GinkgoHelper()
+			for thing, r := range app.Status.Rules.Repeated {
+				r.Last = metav1.NewTime(time.Now().Add(-repeatInterval))
+				app.Status.Rules.Repeated[thing] = r
+			}
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+			Expect(reconcileOnce(app)).To(Succeed())
+		}
+		repeated := func() (all []string) {
+			for _, e := range log.GetEvents() {
+				if how, _, _ := strings.Cut(e.Details["repeated"], " since "); how != "" {
+					all = append(all, how)
+				}
+			}
+			return all
+		}
+		for range 20 {
+			putThere()
+			takeAway()
+		}
+		all := said()
+		Expect(all).To(HaveLen(11))
+		Expect(all[10]).To(Equal(there), "The log must not say that it is over while it comes back again and again")
+		result, err := apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(And(BeNumerically(">", 9*time.Minute), BeNumerically("<=", repeatInterval)))
+
+		By("saying how often it was")
+		waited()
+		Expect(repeated()).To(Equal([]string{"14 times"}))
+		Expect(said()).To(Equal([]string{gone}))
+		putThere()
+		Expect(said()).To(Equal([]string{there}))
+		takeAway()
+		Expect(said()).To(BeEmpty())
+
+		By("and at once what is new about it")
+		mine.Object["spec"].(map[string]any)["egress"] = []any{map[string]any{"toEntities": []any{"world"}}}
+		putThere()
+		Expect(said()).To(Equal([]string{gone, there}))
+		other := cilium("CiliumNetworkPolicy", namespace, "other")
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		Expect(reconcileOnce(app)).To(Succeed())
+		Expect(said()).To(Equal([]string{strings.ReplaceAll(there, "/mine", "/other")}))
+
+		By("also what is put back at once")
+		for range 9 {
+			policy := deny(namespace)
+			policy.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{}}
+			Expect(k8sClient.Update(ctx, policy)).To(Succeed())
+			Expect(reconcileOnce(app)).To(Succeed())
+			Expect(deny(namespace).Spec.Ingress).To(BeEmpty())
+		}
+		putBack := "pay: NetworkPolicy " + namespace + "/default-deny was changed. chorister put it back"
+		Expect(said()).To(Equal([]string{putBack, putBack, putBack, putBack, putBack}))
+
+		By("and what waits when the application goes")
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		_, err = apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(repeated()).To(Equal([]string{"4 times"}))
+		Expect(said()).To(ContainElement(putBack))
 	})
 
 	It("are named when they are policies of their own, and not deleted", func() {

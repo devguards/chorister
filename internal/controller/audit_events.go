@@ -310,12 +310,15 @@ func refusePending(obj client.Object) error {
 	if len(refused) == 0 {
 		return nil
 	}
-	claims := strings.Join(refused, "; ")
-	return addPending(obj, newAuditEvent(obj, "AuditEventsRefused", auditActorUnknown, auditResultFailure, map[string]string{
+	return addPending(obj, eventsRefused(obj, strings.Join(refused, "; ")))
+}
+
+func eventsRefused(obj client.Object, claims string) audit.Event {
+	return newAuditEvent(obj, "AuditEventsRefused", auditActorUnknown, auditResultFailure, map[string]string{
 		"claimed":          claims,
 		"reason":           vouch.NoSeal(time.Now()),
 		actorUnknownDetail: actorNotSeenReason,
-	}, claims))
+	}, claims)
 }
 
 // deliverAudit writes the events that recordChange saved, if they are not marked
@@ -332,6 +335,13 @@ func deliverAudit(ctx context.Context, c client.Client, logger audit.Logger, obj
 		return err
 	}
 	audited := *auditSubjectOf(obj).audited
+	if audited != nil && !obj.GetDeletionTimestamp().IsZero() {
+		for _, held := range released(obj) {
+			if err := addPending(obj, held); err != nil {
+				return err
+			}
+		}
+	}
 	if audited == nil || len(audited.Pending) == 0 {
 		return nil
 	}

@@ -161,13 +161,13 @@ func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choriste
 	domains := append(slices.Clone(declared.Spec.Domains), leftDomains(declared)...)
 	var errs []error
 	keeper := r.keeper(app)
-	before := maps.Clone(keeper.rules().Written)
+	before := keeper.rules().DeepCopy()
 	for _, rule := range closingRules(declared, domains, owners) {
 		if err := keeper.write(ctx, []*unstructured.Unstructured{rule}); !namespaceGoes(err) {
 			errs = append(errs, err)
 		}
 	}
-	if !maps.Equal(before, keeper.rules().Written) {
+	if !equality.Semantic.DeepEqual(before, keeper.rules()) {
 		// At once: if the audit log is down, nobody saves the status afterwards.
 		errs = append(errs, r.Status().Update(ctx, app))
 	}
@@ -480,7 +480,8 @@ func (r *ChoApplicationReconciler) checkTrafficEncrypted(ctx context.Context, ap
 // pruneDomain deletes what the application made in the namespace of a domain and
 // no longer wants there, and takes out of its policies what they open too much.
 // It knows its own objects by a label, so it leaves alone what a ChoNetwork or a
-// person made. With onlyClose it leaves everything that isn't a path, and the policy
+// person made, and one that something else changes each time chorister writes it: write
+// tries that one again after a minute. With onlyClose it leaves everything that isn't a path, and the policy
 // that cuts off an isolated domain: without that one, paths are open again.
 func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases, onlyClose bool) error {
 	namespace := app.Name + "-" + domain.Name
@@ -509,7 +510,7 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 		for i := range list.Items {
 			object := &list.Items[i]
 			if want := wanted[object.GetKind()+"/"+object.GetName()]; want != nil {
-				if !slices.Contains(pathKinds, gvk) {
+				if !slices.Contains(pathKinds, gvk) || triedAt(networkRulesOf(app), want) != nil {
 					continue
 				}
 				if narrow := narrowed(object, want); narrow != nil {

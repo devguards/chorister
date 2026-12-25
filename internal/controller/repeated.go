@@ -1,0 +1,181 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/vouch"
+)
+
+// Two programs that each put back what the other one changed can go on for ever, with
+// thousands of events an hour that all say the same. So the log gets the first ones as they
+// come, and then one every ten minutes, which says how often it was:
+//   - Only what was there before waits. Something new about the same thing goes to the log at
+//     once, after what waits.
+//   - While something comes and goes, the log says that it is there, and never that it is over
+//     when it may not be.
+//   - What waits is saved with the object, and goes to the log when the object is deleted.
+
+const (
+	// maxRepeats is how many events that say the same are for the log as they come.
+	maxRepeats = 5
+	// repeatInterval is how long the others wait, and how long something has to stay away
+	// before it starts again from the beginning.
+	repeatInterval = 10 * time.Minute
+	// maxSeen is how many contents are remembered for each thing.
+	maxSeen = 20
+
+	repeatedDetail = "repeated"
+)
+
+// foreignKinds are all that foreignOf can return.
+var foreignKinds = []foreignKind{onlyWritten, foreignPolicies, onlyPromoted, onlyMemberships, onlyComponents, onlyLimits}
+
+// aboutThing returns what an event is about, a hash of what it says of that, and whether it
+// says that it is over. Changes that were undone at once have no end.
+func aboutThing(e audit.Event) (thing, content string, gone bool) {
+	details := maps.Clone(e.Details)
+	for _, what := range foreignKinds {
+		if e.Action == what.found || e.Action == what.gone {
+			delete(details, "changed") // It only says that it was there before.
+			return what.found + "/" + details[what.detail], shortHash(details), e.Action == what.gone
+		}
+	}
+	content = shortHash(details)
+	return e.Action + "/" + details["namespace"] + "/" + content, content, false
+}
+
+// calm returns the events that are for the log now, and keeps those that wait.
+func (k *ruleKeeper) calm(events []audit.Event) []audit.Event {
+	rules := k.rules()
+	if !k.obj.GetDeletionTimestamp().IsZero() {
+		return append(released(k.obj), events...)
+	}
+	var out []audit.Event
+	for _, thing := range slices.Sorted(maps.Keys(rules.Repeated)) {
+		r := rules.Repeated[thing]
+		if isRecent(r.Last.Time, repeatInterval) {
+			continue
+		}
+		if r.Held == "" {
+			delete(rules.Repeated, thing)
+			continue
+		}
+		out = append(out, release(k.obj, &r))
+		r.Last = metav1.Now()
+		rules.Repeated[thing] = r
+	}
+	for _, e := range events {
+		thing, content, gone := aboutThing(e)
+		r := rules.Repeated[thing]
+		isNew := !slices.Contains(r.Seen, content)
+		if isNew {
+			r.Seen = append(r.Seen, content)
+			r.Seen = r.Seen[max(0, len(r.Seen)-maxSeen):]
+		} else if !gone {
+			r.Times++
+		}
+		// One that is over by the log has to be there again at once.
+		if wait := r.Times >= maxRepeats && (gone || !isNew && !r.Gone); wait {
+			k.hold(&r, e, gone)
+		} else {
+			if r.Held != "" {
+				out = append(out, release(k.obj, &r))
+			}
+			out = append(out, e)
+			r.Last, r.Gone = metav1.Now(), gone
+		}
+		if rules.Repeated == nil {
+			rules.Repeated = map[string]choristerv1alpha1.RepeatedChange{}
+		}
+		rules.Repeated[thing] = r
+	}
+	return out
+}
+
+// hold keeps the event in place of an earlier one, with how often it came since the last one
+// that was for the log.
+func (k *ruleKeeper) hold(r *choristerv1alpha1.RepeatedChange, e audit.Event, gone bool) {
+	if !gone {
+		r.HeldTimes++
+	}
+	if r.HeldTimes > 0 {
+		e.Details = maps.Clone(e.Details)
+		e.Details[repeatedDetail] = fmt.Sprintf("%d times since %s", r.HeldTimes, r.Last.UTC().Format(time.RFC3339))
+	}
+	data, _ := json.Marshal(audit.Shorten(k.asIncident(e))) // plain values can't fail
+	r.Held = string(data)
+	r.Seal = vouch.Seal(heldParts(k.obj, r.Held)...)
+}
+
+func heldParts(obj client.Object, line string) []string {
+	return append([]string{"held event"}, pendingParts(obj, line)...)
+}
+
+// release returns the event that waits, or one that says that chorister didn't write it.
+func release(obj client.Object, r *choristerv1alpha1.RepeatedChange) audit.Event {
+	e := eventIn(r.Held)
+	if !vouch.Good(r.Seal, heldParts(obj, r.Held)...) {
+		e = eventsRefused(obj, fmt.Sprintf("%s by %s", e.Action, e.Actor))
+	}
+	r.Gone = slices.ContainsFunc(foreignKinds, func(what foreignKind) bool { return what.gone == e.Action })
+	r.Held, r.Seal, r.HeldTimes = "", "", 0
+	return e
+}
+
+// released returns all events of obj that wait: it goes, and nobody will look again.
+func released(obj client.Object) []audit.Event {
+	var rules *choristerv1alpha1.NetworkRules
+	switch obj.(type) {
+	case *choristerv1alpha1.ChoApplication, *choristerv1alpha1.ChoSandbox, *choristerv1alpha1.ChoNetwork:
+		rules = networkRulesOf(obj)
+	default:
+		return nil
+	}
+	var events []audit.Event
+	for _, thing := range slices.Sorted(maps.Keys(rules.Repeated)) {
+		if r := rules.Repeated[thing]; r.Held != "" {
+			events = append(events, release(obj, &r))
+		}
+	}
+	rules.Repeated = nil
+	return events
+}
+
+// nextRelease returns in how long an event that waits is due, or 0 if none waits.
+func nextRelease(rules *choristerv1alpha1.NetworkRules) time.Duration {
+	next := time.Duration(0)
+	for _, r := range rules.Repeated {
+		if r.Held == "" {
+			continue
+		}
+		if in := max(time.Second, time.Until(r.Last.Add(repeatInterval))); next == 0 || in < next {
+			next = in
+		}
+	}
+	return min(next, repeatInterval)
+}

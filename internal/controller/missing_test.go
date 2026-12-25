@@ -371,6 +371,11 @@ var _ = Describe("What promotions put into production", func() {
 		settled()
 
 		opens = false
+		for key, tried := range app.Status.Rules.Tried { // a minute later
+			declared, _, _ := strings.Cut(tried, "/")
+			app.Status.Rules.Tried[key] = declared + "/" + time.Now().Add(-uneditedInterval).Format(time.RFC3339)
+		}
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 		reconcileApp()
 		Expect(isolated().Status).To(Equal(metav1.ConditionTrue), isolated().Message)
 		Expect(changes()).To(Equal([]string{"ForeignNetworkPolicyGone NetworkPolicy " + production + "/default-deny "}))

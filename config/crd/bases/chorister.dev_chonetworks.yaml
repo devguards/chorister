@@ -286,6 +286,57 @@ spec:
                       foreign are the policies of others that the audit log knows about, with a hash of
                       the state they were in.
                     type: object
+                  repeated:
+                    additionalProperties:
+                      description: RepeatedChange is what others do to the same thing
+                        again and again.
+                      properties:
+                        gone:
+                          description: gone says that according to that event it is
+                            over.
+                          type: boolean
+                        held:
+                          description: held is the latest event, as JSON, if it waits,
+                            and heldTimes how often it came since last.
+                          type: string
+                        heldTimes:
+                          format: int64
+                          type: integer
+                        last:
+                          description: last is when the last event about it was for
+                            the log.
+                          format: date-time
+                          type: string
+                        seal:
+                          description: seal shows that chorister itself wrote held.
+                          type: string
+                        seen:
+                          description: seen are hashes of what the events said. Anything
+                            else is new and never waits.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        times:
+                          description: times is how often something came that had
+                            been there before.
+                          format: int64
+                          type: integer
+                      required:
+                      - last
+                      type: object
+                    description: |-
+                      repeated are the changes by others that came more than once in the last ten minutes.
+                      After five times the log has them at most every ten minutes, with how often it was.
+                    type: object
+                  tried:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      tried are the rules that say something else than chorister wrote, because something
+                      changes them on their way in. The value is a hash of what was declared, a slash, and
+                      when chorister wrote it last. It writes the same again after a minute.
+                    type: object
                   written:
                     additionalProperties:
                       type: string

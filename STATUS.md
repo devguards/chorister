@@ -226,8 +226,12 @@ means:
   them, and chorister makes new ones. The defaults of Kubernetes don't count; they are a list in `written.go`, and a new version
   of Kubernetes with another default would be reported until the list has it. Not compared: the size and class of claims, the Secrets with
   logins, the SGCluster of a database and what else chorister writes for one, fields that this version of chorister doesn't know, and annotations
-  other than those of the pods. A network rule of chorister that something changes on its way in is written again at each look and is `ForeignNetworkPolicyFound` with the
-  changed fields (`altered`), and `NetworkIsolated` is False.
+  other than those of the pods. A network rule of chorister that something changes on its way in is written again once a minute and is `ForeignNetworkPolicyFound` with the
+  changed fields (`altered`), and `NetworkIsolated` is False. In between it stays there as altered: a rule for a declared path that is made too wide is open that wide.
+  When others do the same to the same thing again and again (they change a network rule that chorister puts back, or something of theirs comes
+  and goes), the audit log has the first ones as they come, about five, and then one every ten minutes with how often it was
+  (`repeated`). What says something new never waits. While something comes and goes, the log says that it is there.
+  The rules and webhooks of chorister itself (`AdmissionRulesMissing`, `WebhooksMissing`) don't have this limit yet.
   `PodsFromComponents` names pods in production that no component explains, with image, account, how long they are there
   and why nothing explains them. A pod that isn't what its Deployment or the like says counts too, also for one more variable or volume (audit log: `UnexplainedPodsFound`, `UnexplainedPodsGone`; those of one Deployment or the like together).
   chorister follows the owners of each pod to its ChoCompute, ChoQueue, ChoCache or ChoDatabase, and compares what its programs are, read and may

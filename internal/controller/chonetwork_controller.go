@@ -20,10 +20,10 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -224,7 +224,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if changed != "" || meta.IsStatusConditionFalse(network.Status.Conditions, conditionNetworkIsolated) { // One of its rules is altered.
 		return ctrl.Result{RequeueAfter: uneditedInterval}, nil
 	}
-	return ctrl.Result{}, nil
+	return lookAgain(network, ctrl.Result{}), nil
 }
 
 // jwtCondition says that nobody checks the login an ingress asks for, and what is published in
@@ -301,9 +301,9 @@ func (r *ChoNetworkReconciler) reconcileRules(ctx context.Context, network *chor
 // writeRules writes rules and remembers them at once: if the audit log is down, nobody
 // saves the status afterwards.
 func (r *ChoNetworkReconciler) writeRules(ctx context.Context, keeper *ruleKeeper, network *choristerv1alpha1.ChoNetwork, rules []*unstructured.Unstructured) error {
-	before := maps.Clone(keeper.rules().Written)
+	before := keeper.rules().DeepCopy()
 	err := keeper.write(ctx, rules)
-	if maps.Equal(before, keeper.rules().Written) {
+	if equality.Semantic.DeepEqual(before, keeper.rules()) {
 		return err
 	}
 	return goerrors.Join(err, r.Status().Update(ctx, network))

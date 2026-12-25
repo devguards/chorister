@@ -284,7 +284,7 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if ready.Status != metav1.ConditionTrue {
 		again = min(again, time.Minute)
 	}
-	return ctrl.Result{RequeueAfter: again}, nil
+	return lookAgain(sandbox, ctrl.Result{RequeueAfter: again}), nil
 }
 
 // endIdle deletes a sandbox in which nobody has changed a component for longer than the

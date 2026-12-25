@@ -19,6 +19,8 @@ package v1alpha1
 import (
 	"encoding/json"
 	"reflect"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // AuditedState is what the audit log says about an object, or is about to. The
@@ -147,4 +149,44 @@ type NetworkRules struct {
 	// the state they were in.
 	// +optional
 	Foreign map[string]string `json:"foreign,omitempty"`
+
+	// tried are the rules that say something else than chorister wrote, because something
+	// changes them on their way in. The value is a hash of what was declared, a slash, and
+	// when chorister wrote it last. It writes the same again after a minute.
+	// +optional
+	Tried map[string]string `json:"tried,omitempty"`
+
+	// repeated are the changes by others that came more than once in the last ten minutes.
+	// After five times the log has them at most every ten minutes, with how often it was.
+	// +optional
+	Repeated map[string]RepeatedChange `json:"repeated,omitempty"`
+}
+
+// RepeatedChange is what others do to the same thing again and again.
+type RepeatedChange struct {
+	// times is how often something came that had been there before.
+	// +optional
+	Times int64 `json:"times,omitempty"`
+
+	// last is when the last event about it was for the log.
+	Last metav1.Time `json:"last"`
+
+	// gone says that according to that event it is over.
+	// +optional
+	Gone bool `json:"gone,omitempty"`
+
+	// seen are hashes of what the events said. Anything else is new and never waits.
+	// +listType=atomic
+	// +optional
+	Seen []string `json:"seen,omitempty"`
+
+	// held is the latest event, as JSON, if it waits, and heldTimes how often it came since last.
+	// +optional
+	Held string `json:"held,omitempty"`
+	// +optional
+	HeldTimes int64 `json:"heldTimes,omitempty"`
+
+	// seal shows that chorister itself wrote held.
+	// +optional
+	Seal string `json:"seal,omitempty"`
 }

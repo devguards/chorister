@@ -486,6 +486,8 @@ type episode struct {
 	over     time.Time
 	events   []uint64
 	problems []string
+	// repeated says how often it came and went without an event of its own each time.
+	repeated string
 }
 
 func (e *episode) finding(rank rank, title, detail string) finding {
@@ -494,6 +496,9 @@ func (e *episode) finding(rank rank, title, detail string) finding {
 		f.from = e.first.Timestamp
 	}
 	f.noStart = e.first == nil
+	if e.repeated != "" {
+		f.detail += ". It came again and again: " + e.repeated
+	}
 	switch {
 	case e.end != nil:
 		f.until = e.end.Timestamp
@@ -661,6 +666,9 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 			// The end alone means that no event here says when it began.
 			now = &episode{name: name}
 			all = append(all, now)
+		}
+		if repeated := e.Details["repeated"]; repeated != "" && now != nil && (e.Action == found || e.Action == gone) {
+			now.repeated = repeated
 		}
 		switch {
 		case e.Action == found:
@@ -1394,7 +1402,7 @@ func isSetup(events []audit.Record, end *audit.Record) bool {
 func (s *summary) findChanges(f *findings, events []audit.Record) {
 	var last *finding
 	var changed, domains []string
-	repaired := true
+	repaired, repeated := true, ""
 	flush := func() {
 		if last == nil {
 			return
@@ -1410,9 +1418,12 @@ func (s *summary) findChanges(f *findings, events []audit.Record) {
 		if what += ". chorister put this right at once"; !repaired {
 			what = strings.TrimSuffix(what, " at once") + ", but not all of it at once"
 		}
+		if repeated != "" {
+			what += ". It came again and again: " + repeated
+		}
 		last.detail, last.about = what, changed
 		f.add(*last)
-		last, changed, domains, repaired = nil, nil, nil, true
+		last, changed, domains, repaired, repeated = nil, nil, nil, true, ""
 	}
 	for i := range events {
 		e := &events[i]
@@ -1427,6 +1438,9 @@ func (s *summary) findChanges(f *findings, events []audit.Record) {
 		}
 		last.until = e.Timestamp
 		last.events = append(last.events, e.Seq)
+		if again := e.Details["repeated"]; again != "" {
+			repeated = again
+		}
 		for change := range strings.SplitSeq(e.Details["changed"], "; ") {
 			what, then, _ := strings.Cut(change, ". ")
 			for _, verb := range []string{" was changed", " was deleted", " was added"} {
