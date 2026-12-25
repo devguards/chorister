@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -234,29 +235,64 @@ func (g *SchemaGuard) putRight(ctx context.Context) (changed bool, _ error) {
 	if err != nil {
 		return false, err
 	}
-	kinds, err := admission.Look(ctx, g.Client, shipped)
+	return putSpecsRight(ctx, g.Client, shipped, true, &g.changes)
+}
+
+// PolicyGuard does the same for the admission policies and their bindings. It leaves one that
+// is gone away: that is how an administrator gets past them in an emergency, see "Break-glass"
+// in SECURITY_COMPLIANCE.md. A changed one is no such sign, it looks as if it still protected.
+type PolicyGuard struct {
+	// Client must not read from a cache.
+	Client client.Client
+	Cache  cache.Cache
+
+	changes changesSeen
+}
+
+// Kubernetes can't limit "create" by name, and with it chorister could make rules for everything.
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,resourceNames=chorister-network-policies;chorister-rights;chorister-namespaces;chorister-promotions;chorister-components;chorister-volumes;chorister-parts;chorister-services;chorister-connections;chorister-own-namespace;chorister-schemas,verbs=update
+
+// Start looks whenever something happens to a policy or a binding, and every minute.
+func (g *PolicyGuard) Start(ctx context.Context) error {
+	return keepRight(ctx, g.Cache, "admission policies", g.putBack, admission.Kinds...)
+}
+
+// putBack makes the policies and bindings that are there what chorister ships.
+func (g *PolicyGuard) putBack(ctx context.Context) error {
+	shipped, err := admission.Objects(Namespace())
+	if err != nil {
+		return err
+	}
+	_, err = putSpecsRight(ctx, g.Client, shipped, false, &g.changes)
+	return err
+}
+
+// putSpecsRight gives the objects in the cluster the spec of those that chorister ships, and
+// makes the missing ones if create is set.
+func putSpecsRight(ctx context.Context, c client.Client, shipped []*unstructured.Unstructured, create bool, changes *changesSeen) (changed bool, _ error) {
+	rules, err := admission.Look(ctx, c, shipped)
 	if err != nil {
 		return false, err
 	}
-	log := logf.FromContext(ctx).WithName("schema-guard")
-	for i, kind := range kinds {
+	log := logf.FromContext(ctx).WithName("guard")
+	for i, rule := range rules {
 		switch {
-		case kind.Problem == "":
-		case kind.Object == nil:
-			if err := g.Client.Create(ctx, shipped[i].DeepCopy()); err != nil && !errors.IsAlreadyExists(err) {
-				return changed, err
-			}
-			changed = true
-			log.Info("Put back a kind that was missing", "rule", kind.Name)
-		default:
-			fixed := kind.Object.DeepCopy()
+		case rule.Problem == "":
+		case rule.Object != nil:
+			fixed := rule.Object.DeepCopy()
 			fixed.Object["spec"] = shipped[i].DeepCopy().Object["spec"]
-			if err := g.Client.Update(ctx, fixed); err != nil {
+			if err := c.Update(ctx, fixed); err != nil {
 				return changed, err
 			}
 			changed = true
-			g.changes.note(shipped[i], kind.Object)
-			log.Info("Put right a kind that was changed", "rule", kind.Name)
+			changes.note(shipped[i], rule.Object)
+			log.Info("Put right a rule that was changed", "rule", rule.Name)
+		case create:
+			if err := c.Create(ctx, shipped[i].DeepCopy()); err != nil && !errors.IsAlreadyExists(err) {
+				return changed, err
+			}
+			changed = true
+			log.Info("Put back a rule that was missing", "rule", rule.Name)
 		}
 	}
 	return changed, nil
@@ -282,7 +318,7 @@ func (c *changesSeen) note(shipped, object *unstructured.Unstructured) {
 		return
 	}
 	text := fmt.Sprintf("%s at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
-	if shipped.GroupVersionKind() == admission.SchemaKind {
+	if !slices.Contains(admission.WebhookKinds, shipped.GroupVersionKind()) {
 		text += fmt.Sprintf(" in %s: %s", shipped.GetName(), admission.Differences(shipped, object))
 	}
 	c.mu.Lock()

@@ -75,6 +75,25 @@ rules:
 - apiGroups:
   - admissionregistration.k8s.io
   resourceNames:
+  - chorister-components
+  - chorister-connections
+  - chorister-namespaces
+  - chorister-network-policies
+  - chorister-own-namespace
+  - chorister-parts
+  - chorister-promotions
+  - chorister-rights
+  - chorister-schemas
+  - chorister-services
+  - chorister-volumes
+  resources:
+  - validatingadmissionpolicies
+  - validatingadmissionpolicybindings
+  verbs:
+  - update
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
   - chorister-validating-webhook-configuration
   resources:
   - validatingwebhookconfigurations

@@ -227,10 +227,8 @@ func (i *installer) setup(ctx context.Context) error {
 	if err := i.waitForController(ctx); err != nil {
 		return err
 	}
-	if count[left] > 0 {
-		if err := i.waitForSchemas(ctx); err != nil {
-			return err
-		}
+	if err := i.waitForRules(ctx); err != nil {
+		return err
 	}
 	if err := i.ensureCluster(ctx); err != nil {
 		return err
@@ -384,8 +382,10 @@ const (
 	created   = "created"
 	updated   = "updated"
 	unchanged = "unchanged"
-	// left is for kinds that differ from those of this version. The API server lets only the
-	// controller change them (admission policy "schemas"), and a new one does when it starts.
+	// left is for kinds and admission policies that differ from those of this version. The
+	// controller puts them right, and a new one does when it starts. The API server lets nobody
+	// else change the kinds (admission policy "schemas"). The policies setup could change, but
+	// the controller of before would put its own back, and what somebody added to a list would stay.
 	left = "left to the controller"
 )
 
@@ -399,6 +399,15 @@ func (i *installer) apply(ctx context.Context, object *unstructured.Unstructured
 		return "", err
 	}
 	exists := err == nil
+	if exists && slices.Contains(admission.Kinds, object.GroupVersionKind()) {
+		rules, err := admission.Look(ctx, i.Client, []*unstructured.Unstructured{object})
+		if err != nil {
+			return "", err
+		}
+		if rules[0].Problem != "" {
+			return left, nil
+		}
+	}
 	options := []client.ApplyOption{client.FieldOwner(setupManager), client.ForceOwnership}
 	if i.dryRun {
 		// The API server can't try to make something in a namespace that isn't there.
@@ -505,27 +514,37 @@ func (i *installer) waitForKinds(ctx context.Context) error {
 	return nil
 }
 
-// waitForSchemas waits until the controller has made its kinds those of this version.
-func (i *installer) waitForSchemas(ctx context.Context) error {
-	i.say("Waiting until the controller has updated its kinds")
-	shipped, err := admission.Schemas()
+// waitForRules waits until the controller has made its kinds and the admission policies those
+// of this version. The one of before may have changed even what setup has just made.
+func (i *installer) waitForRules(ctx context.Context) error {
+	kinds, err := admission.Schemas()
 	if err != nil {
 		return err
 	}
+	policies, err := admission.Objects(controlPlaneNamespace)
+	if err != nil {
+		return err
+	}
+	said := false
 	err = until(ctx, waitForRollout, func(ctx context.Context) (string, error) {
-		kinds, err := admission.Look(ctx, i.Client, shipped)
+		rules, err := admission.Look(ctx, i.Client, slices.Concat(kinds, policies))
 		if err != nil {
 			return "", err
 		}
-		for _, kind := range kinds {
-			if kind.Problem != "" {
-				return kind.Problem, nil
+		for _, rule := range rules {
+			if rule.Problem == "" {
+				continue
 			}
+			if !said {
+				i.say("Waiting until the controller has updated its kinds and the admission policies")
+				said = true
+			}
+			return rule.Problem, nil
 		}
 		return "", nil
 	})
 	if err != nil {
-		return fmt.Errorf("the controller didn't update its kinds: %w. "+
+		return fmt.Errorf("the controller didn't update its kinds and the admission policies: %w. "+
 			"The image and this program have to be of the same version", err)
 	}
 	return nil

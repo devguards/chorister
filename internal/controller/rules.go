@@ -72,7 +72,7 @@ var (
 	policyRules = ruleGroup{
 		condition: conditionAdmissionRules, fact: "admission=", events: "AdmissionRules",
 		good:  "The API server refuses changes to network policies, role bindings and components by anybody but chorister",
-		bad:   `Others may be able to open network paths now. Run "chorister setup" or apply config/admission again: `,
+		bad:   `Others may be able to open network paths now. chorister puts back what was changed. What is missing it leaves away, see "Break-glass" in SECURITY_COMPLIANCE.md; "chorister setup" installs that again: `,
 		kinds: []string{"ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"},
 	}
 	webhookRules = ruleGroup{
@@ -119,9 +119,9 @@ func readRuleFact(fact string) (name string, r ruleRecord, ok bool) {
 // weren't. Events are saved for the next deliverAudit. settling tells that it has to look
 // again soon.
 //
-// The policies stay as they are: an administrator may have taken them away on purpose, see
-// "Break-glass" in SECURITY_COMPLIANCE.md. WebhookGuard puts the webhooks back, and
-// SchemaGuard the kinds.
+// WebhookGuard puts the webhooks back, SchemaGuard the kinds, and PolicyGuard the policies that
+// were changed. A policy or a binding that is gone stays away: an administrator may have taken
+// it away on purpose, see "Break-glass" in SECURITY_COMPLIANCE.md.
 func (r *ChoClusterReconciler) checkRules(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) (settling bool, err error) {
 	var woken time.Time
 	if at := r.woken.Swap(0); at != 0 {
@@ -252,6 +252,8 @@ func (r *ChoClusterReconciler) checkRuleGroup(ctx context.Context, cluster *chor
 		changes = &r.Webhooks.changes
 	case group == &schemaRules:
 		changes = &r.Schemas.changes
+	case group == &policyRules && r.Policies != nil:
+		changes = &r.Policies.changes
 	}
 	events := ruleEvents(cluster, group, &found, recorded, seen, changes)
 	if len(events) == 0 && slices.Equal(facts, auditedFacts(cluster.Status.Audited)) {

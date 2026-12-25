@@ -364,12 +364,18 @@ func main() {
 		setupLog.Error(err, "Failed to set up the watch on the kinds of chorister")
 		os.Exit(1)
 	}
+	policyGuard := &controller.PolicyGuard{Client: directClient, Cache: mgr.GetCache()}
+	if err := mgr.Add(policyGuard); err != nil {
+		setupLog.Error(err, "Failed to set up the watch on the admission policies")
+		os.Exit(1)
+	}
 	if err := (&controller.ChoClusterReconciler{
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
 		Webhooks:       webhookGuard,
 		WebhooksOff:    webhooksOff,
 		Schemas:        schemaGuard,
+		Policies:       policyGuard,
 		Scheme:         mgr.GetScheme(),
 		AuditLogger:    auditLogger,
 		ClusterClients: clusterClients,

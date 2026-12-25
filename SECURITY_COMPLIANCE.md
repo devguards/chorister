@@ -59,9 +59,9 @@ kubectl delete validatingadmissionpolicybinding chorister-network-policies
 kubectl create -f binding.yaml   # remove resourceVersion and uid from the file first; or run "chorister setup" again
 ```
 
-The binding takes a few seconds to start and to stop working. While it is gone, or differs from the one chorister ships:
+The binding takes a few seconds to start and to stop working. Delete it, don't change it: a policy or a binding that is there with another content, also one set to `[Audit]`, chorister puts back at once, and the audit log says what was changed, with which program and when. A deleted one it leaves away until somebody installs it again, for example with `chorister setup`. The rules of a new version are put in place by its controller when it starts; until then those of the old one hold. While a binding is gone:
 
-- the ChoCluster has the condition `AdmissionRulesInstalled=False` that names it, the audit log has `AdmissionRulesMissing` and later `AdmissionRulesRestored`, and the compliance report fails `admission-rules-installed`. chorister doesn't put the rules back itself.
+- the ChoCluster has the condition `AdmissionRulesInstalled=False` that names it, the audit log has `AdmissionRulesMissing` and later `AdmissionRulesRestored`, and the compliance report fails `admission-rules-installed`.
 - chorister still puts back its own policies within seconds, so an emergency change has to be a policy of its own, not an edit of one of chorister's. The audit log says what was changed: `NetworkRulesChanged`.
 - a policy that chorister didn't write stays, but the application or sandbox has the condition `NetworkIsolated=False` that names it, the audit log has `ForeignNetworkPolicyFound` with its content and later `ForeignNetworkPolicyGone`, and `network-default-deny` doesn't pass.
 - if paths are open because of it that nobody declared, the application has the condition `AccessAsDeclared=False` within two minutes, and the audit log has `AccessDifferenceFound` with the paths and later `AccessDifferenceGone`.

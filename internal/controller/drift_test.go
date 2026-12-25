@@ -161,6 +161,7 @@ var _ = Describe("Changes by others", func() {
 		Expect(k8sClient.Status().Update(ctx, promoted)).To(Succeed())
 		return network
 	}
+	policies := &PolicyGuard{}
 	reconcileOnce := func(obj client.Object) error {
 		var r reconcile.Reconciler
 		switch obj.(type) {
@@ -175,7 +176,7 @@ var _ = Describe("Changes by others", func() {
 		case *choristerv1alpha1.ChoNetwork:
 			r = &ChoNetworkReconciler{Client: everythingPromoted{c}, Scheme: c.Scheme(), AuditLogger: log}
 		case *choristerv1alpha1.ChoCluster:
-			r = &ChoClusterReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log}
+			r = &ChoClusterReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log, Policies: policies}
 		}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
 		ExpectWithOffset(2, k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
@@ -739,20 +740,37 @@ var _ = Describe("Changes by others", func() {
 		check(metav1.ConditionTrue, "refuses changes", "AdmissionRulesRecorded ")
 
 		const binding = "ValidatingAdmissionPolicyBinding chorister-network-policies"
+		guard := policies
+		guard.Client = k8sClient
 		Expect(k8sClient.Delete(ctx, rules[1])).To(Succeed())
+		Expect(guard.putBack(ctx)).To(Succeed())
 		check(metav1.ConditionFalse, binding+" is missing", "AdmissionRulesMissing "+binding+" is missing")
 
-		By("noticing one that doesn't refuse anything any more, although it is there")
+		By("putting back one that is there and doesn't refuse anything")
 		audit := rules[1].DeepCopy()
 		audit.SetResourceVersion("")
 		audit.SetUID("")
 		Expect(unstructured.SetNestedStringSlice(audit.Object, []string{"Audit"}, "spec", "validationActions")).To(Succeed())
 		Expect(k8sClient.Create(ctx, audit)).To(Succeed())
 		check(metav1.ConditionFalse, binding+" is not the one", "AdmissionRulesMissing "+binding+" is not the one of this version of chorister")
-
-		Expect(unstructured.SetNestedStringSlice(audit.Object, []string{"Deny"}, "spec", "validationActions")).To(Succeed())
-		Expect(k8sClient.Update(ctx, audit)).To(Succeed())
+		Expect(guard.putBack(ctx)).To(Succeed())
 		check(metav1.ConditionTrue, "refuses changes", "AdmissionRulesRestored ")
+
+		By("putting back the text of a policy, with what was changed on record")
+		policy := rules[0].DeepCopy()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+		Expect(unstructured.SetNestedSlice(policy.Object, []any{map[string]any{"name": "never", "expression": "false"}}, "spec", "matchConditions")).To(Succeed())
+		Expect(unstructured.SetNestedField(policy.Object, "Ignore", "spec", "failurePolicy")).To(Succeed())
+		Expect(k8sClient.Update(ctx, policy, client.FieldOwner("kubectl-edit"))).To(Succeed())
+		guard.changes.take()
+		Expect(guard.putBack(ctx)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+		Expect(policy.Object["spec"]).To(And(Not(HaveKey("matchConditions")), HaveKeyWithValue("failurePolicy", "Fail")))
+		Expect(reconcileOnce(cluster)).To(Succeed())
+		events := log.GetEvents()
+		Expect(events).To(HaveLen(2))
+		Expect(events[0].Details["client"]).To(MatchRegexp(`^kubectl-edit at \S+ in ` + policy.GetName() + `: failurePolicy is now "Ignore", matchConditions is new: \[\{"expression":"false","name":"never"\}\]$`))
+		check(metav1.ConditionTrue, "refuses changes", "AdmissionRulesMissing ValidatingAdmissionPolicy "+policy.GetName()+" was changed 2 times, and is as it should be again", "AdmissionRulesRestored ")
 		Expect(strings.Join(cluster.Status.Audited.Facts, " ")).NotTo(ContainSubstring(policyRules.fact))
 	})
 

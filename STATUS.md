@@ -177,7 +177,8 @@ means:
   wasn't running. chorister has the UID and the generation of each policy, binding and webhook configuration on
   record. The audit log gets `WebhooksMissing` and `WebhooksRestored` (or `AdmissionRulesMissing` and
   `AdmissionRulesRestored`) with from and until as far as known, and part 1 of the evidence says so. The webhooks
-  are put back at once (condition `WebhooksInstalled`); the policies stay as they are, because taking a binding away is how an
+  are put back at once (condition `WebhooksInstalled`), and so is a policy or a binding that is there with another content; the
+  event has what was changed. One that was deleted stays away until `chorister setup`, because taking a binding away is how an
   administrator gets past them in an emergency. Nobody can tell who it was: Kubernetes only notes the program,
   and only after a change, not after a deletion. A new version of chorister with other rules is
   `WebhooksUpdated` or `AdmissionRulesUpdated` instead; the event says how often each rule was changed, but a

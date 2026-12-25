@@ -265,11 +265,27 @@ func TestSetup(t *testing.T) {
 	says(run("setup", "--dry-run"), " 1 updated",
 		"left to the controller: CustomResourceDefinition choapplications.chorister.dev")
 	waitForRollout = time.Second
-	refused(c, "the controller didn't update its kinds: not after 1s: "+
+	refused(c, "the controller didn't update its kinds and the admission policies: not after 1s: "+
 		"CustomResourceDefinition choapplications.chorister.dev is not the one", "setup")
 	waitForRollout = 20 * time.Second
 	kind.Spec = *right
 	must(connect(itself).Update(ctx, kind))
+	says(run("setup"), " 0 updated")
+
+	// A policy that somebody added to. The controller puts it right, and setup waits for that.
+	volumes := &admissionregistrationv1.ValidatingAdmissionPolicy{}
+	volumes.Name = "chorister-volumes"
+	must(c.Get(ctx, client.ObjectKeyFromObject(volumes), volumes))
+	shipped := volumes.Spec.DeepCopy()
+	change(volumes, func() {
+		volumes.Spec.MatchConditions = append(volumes.Spec.MatchConditions,
+			admissionregistrationv1.MatchCondition{Name: "never", Expression: "false"})
+	})
+	says(run("setup", "--dry-run"), "left to the controller: ValidatingAdmissionPolicy chorister-volumes")
+	waitForRollout = time.Second
+	refused(c, "ValidatingAdmissionPolicy chorister-volumes is not the one", "setup")
+	waitForRollout = 20 * time.Second
+	change(volumes, func() { volumes.Spec = *shipped })
 	says(run("setup"), " 0 updated")
 
 	// Uninstall.

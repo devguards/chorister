@@ -83,6 +83,8 @@ type ChoClusterReconciler struct {
 	WebhooksOff bool
 	// Schemas puts back the kinds of chorister. Without it nobody looks at them.
 	Schemas *SchemaGuard
+	// Policies puts back the admission policies that were changed.
+	Policies *PolicyGuard
 
 	// woken is when something first happened to the rules since the last look, in Unix
 	// nanoseconds. seen is what this process saw of them, by cluster and condition.
