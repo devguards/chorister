@@ -94,11 +94,10 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       `run-all.sh` makes a cluster without Cilium. In 07, 08, 10 and 11 fixtures have fields the API doesn't know,
       in 06 the application has.
       A missing requirement prints `[SKIP]` and counts as passed. `run.sh` of the others leaves the cluster behind when a check fails.
-- [ ] **No database starts (seen, StackGres 1.19.8).** What is in the way, in this order. With each solved by hand, one ran in a
-      sandbox and in production, and a backup reached a bucket.
-      1. The network policies keep its pods, and the one that starts a backup, from the Kubernetes API server. Patroni waits
-         for that for ever. StackGres itself needs no way in.
-      2. chorister asks for no backups, because nobody says where to put them. The database's pods can't reach a bucket either.
+- [ ] **No database has a backup.** chorister asks StackGres (1.19.8) for none. What is in the way, in this order. With each
+      solved by hand, a backup reached a bucket.
+      1. Nobody can say where to put them.
+      2. The database's pods can't reach the bucket.
       3. The pod that starts a backup breaks the Pod Security level "restricted", because StackGres gives it no
          `securityContext` and has no setting for it. It also asks for a whole CPU, which the instance profile can change.
 - [ ] **Monitoring can't reach domain pods.** Default-deny also blocks metrics scraping. Allow it by name so it shows up in the

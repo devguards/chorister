@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 )
 
 // Verdict is the result for one path.
@@ -48,6 +49,7 @@ type Input struct {
 	Sandboxes    []choristerv1alpha1.ChoSandbox
 	Networks     []choristerv1alpha1.ChoNetwork
 	DNS          choristerv1alpha1.DNSSpec
+	Databases    compiler.Databases
 
 	Namespaces      []corev1.Namespace
 	Pods            []corev1.Pod

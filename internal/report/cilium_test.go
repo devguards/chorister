@@ -58,7 +58,7 @@ func ciliumFixture(t *testing.T) (app *choristerv1alpha1.ChoApplication, objects
 	others := map[string]*choristerv1alpha1.ChoApplication{"partner": partner}
 	cilium := 0
 	for _, domain := range []string{"payments", "shop"} {
-		for _, policy := range append(compiler.CompileDomainPolicies(app, domain, owners, compiler.UsualDNS()), compiler.CompileLinkPolicies(app, domain, others, owners)...) {
+		for _, policy := range append(compiler.CompileDomainPolicies(app, domain, owners, compiler.UsualDNS(), compiler.Databases{}), compiler.CompileLinkPolicies(app, domain, others, owners)...) {
 			objects = append(objects, policy)
 			if _, ok := policy.(*unstructured.Unstructured); ok {
 				cilium++

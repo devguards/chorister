@@ -197,6 +197,12 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 			declared = append(declared, declaration{from: pods(name), to: to, ports: []portRange{port("UDP", int(server.Port)), port("TCP", int(server.Port))},
 				only: lookups[name], by: "dns", suspended: suspended})
 		}
+		if accounts := in.Databases.AccountsIn(name); len(accounts) > 0 {
+			from := pods(name, compiler.DatabasePods...)
+			from.selector.add(serviceAccountLabel, metav1.LabelSelectorOpIn, accounts...)
+			declared = append(declared, declaration{from: from, to: peer{entity: "kube-apiserver"}, ports: []portRange{port("TCP", in.Databases.APIPort)},
+				by: "ChoDatabase, which needs the API server to run", suspended: suspended})
+		}
 	}
 	return declared, notAgreed
 }

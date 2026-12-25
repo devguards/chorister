@@ -108,7 +108,7 @@ func shop(t *testing.T, change func(shop *choristerv1alpha1.ChoApplication)) *In
 	apps := map[string]*choristerv1alpha1.ChoApplication{"shop": app, "bank": bank}
 	for _, a := range apps {
 		for _, domain := range a.Spec.Domains {
-			for _, o := range slices.Concat(compiler.CompileDomainPolicies(a, domain.Name, owners(in), in.DNS), compiler.CompileLinkPolicies(a, domain.Name, apps, owners(in))) {
+			for _, o := range slices.Concat(compiler.CompileDomainPolicies(a, domain.Name, owners(in), in.DNS, in.Databases), compiler.CompileLinkPolicies(a, domain.Name, apps, owners(in))) {
 				switch o := o.(type) {
 				case *networkingv1.NetworkPolicy:
 					in.NetworkPolicies = append(in.NetworkPolicies, *o)
@@ -198,6 +198,38 @@ func TestDNSOfTheClusterIsDeclared(t *testing.T) {
 		}
 	}
 	expect(t, "closed with the policy for these servers", closed)
+}
+
+// The pods of a database need the API server. A pod that only has their label gets nothing.
+func TestWayOfADatabaseIsDeclared(t *testing.T) {
+	in := shop(t, nil)
+	in.Databases = compiler.Databases{APIPort: 6443, List: []choristerv1alpha1.ChoDatabase{{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-web", Name: "main"},
+		Spec: choristerv1alpha1.ChoDatabaseSpec{Domain: "web"}}}}
+	for name, account := range map[string]string{"web-main-0": "web-main-patroni", "posing": "default"} {
+		in.Pods = append(in.Pods, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "shop-web", Labels: map[string]string{"app": "StackGresCluster"}},
+			Spec: corev1.PodSpec{ServiceAccountName: account}, Status: corev1.PodStatus{Phase: corev1.PodRunning}})
+	}
+	ways := func(verdict Verdict) (found []string) {
+		m := Compare(in)
+		for i := range m.Rows {
+			if r := &m.Rows[i]; r.Verdict == verdict && r.To == "the Kubernetes API server" {
+				for _, end := range m.Ends {
+					if end.Name == r.From && len(end.Pods) > 0 {
+						found = append(found, strings.Join(end.Pods, ",")+" "+r.Ports)
+					}
+				}
+			}
+		}
+		return found
+	}
+	expect(t, "closed without the policy", ways(Closed), "shop-web/web-main-0 TCP 6443")
+	for _, o := range compiler.CompileDatabaseAccess("shop-web", nil, in.Databases) {
+		in.CiliumPolicies = append(in.CiliumPolicies, *o.(*unstructured.Unstructured))
+	}
+	expect(t, "open with it", ways(Open), "shop-web/web-main-0 TCP 6443")
+	if n := Compare(in).Count(); n.NotDeclared+n.Closed+n.Unknown != 0 {
+		t.Errorf("differences: %v", Compare(in).Differences())
+	}
 }
 
 func TestWhatChoristerWritesIsAsDeclared(t *testing.T) {

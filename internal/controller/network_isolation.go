@@ -130,6 +130,10 @@ func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choriste
 	if err != nil {
 		return err
 	}
+	databases, err := compiler.ReadDatabases(ctx, r.Client)
+	if err != nil {
+		return err
+	}
 	declared := stillDeclared(app)
 	domains := append(slices.Clone(declared.Spec.Domains), leftDomains(declared)...)
 	var errs []error
@@ -146,7 +150,7 @@ func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choriste
 	}
 	for _, domain := range domains {
 		if owners.HasDomain(declared, domain.Name) {
-			errs = append(errs, r.pruneDomain(ctx, declared, domain, neighbours, owners, dns, true))
+			errs = append(errs, r.pruneDomain(ctx, declared, domain, neighbours, owners, dns, databases, true))
 		}
 	}
 	return goerrors.Join(errs...)
@@ -216,6 +220,10 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 	if err != nil {
 		return owners, err
 	}
+	databases, err := compiler.ReadDatabases(ctx, r.Client)
+	if err != nil {
+		return owners, err
+	}
 
 	var errs []error
 	declared, mine := map[string]bool{}, map[string]string{}
@@ -255,13 +263,13 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 		owners[namespace] = ownership.ApplicationOwner(app) // The cache may not know yet.
 	}
 	keeper := r.keeper(app)
-	rules, others := wantedRules(app, neighbours, owners, dns)
+	rules, others := wantedRules(app, neighbours, owners, dns, databases)
 	if err := keeper.prepare(ctx, append(slices.Clone(rules), closingRules(app, leftDomains(app), owners)...)); err != nil {
 		return owners, goerrors.Join(append(errs, err)...)
 	}
 	for _, domain := range app.Spec.Domains {
 		if owners.HasDomain(app, domain.Name) {
-			errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, dns, false))
+			errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, dns, databases, false))
 		}
 	}
 	errs = append(errs, keeper.write(ctx, rules))
@@ -281,12 +289,12 @@ func (r *ChoApplicationReconciler) keeper(app *choristerv1alpha1.ChoApplication)
 
 // wantedRules returns what the application wants in the namespaces it owns: the policies
 // that open or close paths, and the others.
-func wantedRules(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec) (rules, others []*unstructured.Unstructured) {
+func wantedRules(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases) (rules, others []*unstructured.Unstructured) {
 	for _, domain := range app.Spec.Domains {
 		if !owners.HasDomain(app, domain.Name) {
 			continue
 		}
-		for _, object := range domainObjects(app, domain, neighbours, owners, dns) {
+		for _, object := range domainObjects(app, domain, neighbours, owners, dns, databases) {
 			if slices.Contains(pathKinds, object.GroupVersionKind()) {
 				rules = append(rules, object)
 			} else {
@@ -304,6 +312,10 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 	if err != nil {
 		return err
 	}
+	databases, err := compiler.ReadDatabases(ctx, r.Client)
+	if err != nil {
+		return err
+	}
 	declared := stillDeclared(app)
 	var namespaces []string
 	for _, domain := range declared.Spec.Domains {
@@ -311,7 +323,7 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 			namespaces = append(namespaces, app.Name+"-"+domain.Name)
 		}
 	}
-	rules, _ := wantedRules(declared, neighbours, owners, dns)
+	rules, _ := wantedRules(declared, neighbours, owners, dns, databases)
 	rules = append(rules, closingRules(declared, leftDomains(declared), owners)...)
 	keeper := r.keeper(app)
 	keeper.checks = []foreignCheck{
@@ -362,9 +374,9 @@ func (r *ChoApplicationReconciler) recordNamespaces(ctx context.Context, app *ch
 }
 
 // domainObjects returns everything the application wants in the namespace of a domain.
-func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec) []*unstructured.Unstructured {
+func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases) []*unstructured.Unstructured {
 	var objects []*unstructured.Unstructured
-	policies := append(compiler.CompileDomainPolicies(app, domain.Name, owners, dns), compiler.CompileLinkPolicies(app, domain.Name, neighbours, owners)...)
+	policies := append(compiler.CompileDomainPolicies(app, domain.Name, owners, dns, databases), compiler.CompileLinkPolicies(app, domain.Name, neighbours, owners)...)
 	for _, policy := range policies {
 		objects = append(objects, toUnstructured(policy))
 	}
@@ -439,10 +451,10 @@ func (r *ChoApplicationReconciler) checkTrafficEncrypted(ctx context.Context, ap
 // It knows its own objects by a label, so it leaves alone what a ChoNetwork or a
 // person made. With onlyClose it leaves everything that isn't a path, and the policy
 // that cuts off an isolated domain: without that one, paths are open again.
-func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, onlyClose bool) error {
+func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases, onlyClose bool) error {
 	namespace := app.Name + "-" + domain.Name
 	wanted := map[string]*unstructured.Unstructured{}
-	for _, object := range domainObjects(app, domain, neighbours, owners, dns) {
+	for _, object := range domainObjects(app, domain, neighbours, owners, dns, databases) {
 		wanted[object.GetKind()+"/"+object.GetName()] = object
 	}
 	kinds := isolationKinds

@@ -30,6 +30,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/chorister-dev/chorister/internal/redact"
+
+	"github.com/chorister-dev/chorister/internal/compiler"
 )
 
 // This file reads the policies of a cluster into one form, the way Cilium does: it turns
@@ -45,7 +47,7 @@ const (
 	// that namespace has.
 	namespaceLabel       = "io.kubernetes.pod.namespace"
 	namespaceLabelPrefix = "io.cilium.k8s.namespace.labels."
-	serviceAccountLabel  = "io.cilium.k8s.policy.serviceaccount"
+	serviceAccountLabel  = compiler.LabelServiceAccount
 	clusterLabel         = "io.cilium.k8s.policy.cluster"
 
 	reserved = "reserved:"

@@ -41,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -269,7 +270,7 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 
 // sgClusterName is the name of the SGCluster of db, and of its SGInstanceProfile.
 func sgClusterName(db *choristerv1alpha1.ChoDatabase) string {
-	return db.Spec.Domain + "-" + db.Name
+	return compiler.StackGresName(db)
 }
 
 // deleteCluster deletes what StackGres runs the database from. Neither has an owner, because

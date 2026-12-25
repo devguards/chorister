@@ -113,7 +113,7 @@ func ResolvePaths(app *choristerv1alpha1.ChoApplication) (paths []Path, problems
 // CompileDomainPolicies returns every network policy the application puts in the
 // namespace of one of its domains. A path to a namespace that isn't the
 // application's own (yet) stays closed.
-func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string, owners ownership.Owners, dns choristerv1alpha1.DNSSpec) []client.Object {
+func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases Databases) []client.Object {
 	namespaceOf := func(domain string) string { return app.Name + "-" + domain }
 	namespace := namespaceOf(domain)
 	labels := func(kind string) map[string]string {
@@ -128,6 +128,7 @@ func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string,
 		return append(policies, CompileIsolated(app, domain))
 	}
 	policies = append(policies, CompileAllowDNS(namespace, map[string]string{"chorister.dev/application": app.Name}, dns))
+	policies = append(policies, CompileDatabaseAccess(namespace, map[string]string{"chorister.dev/application": app.Name}, databases)...)
 	paths, _ := ResolvePaths(app)
 	for _, path := range paths {
 		if app.IsIsolated(path.Consumer) || app.IsIsolated(path.Supplier) {

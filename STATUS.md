@@ -197,10 +197,12 @@ means:
   gives and no database needs (audit log: `ForeignRoleBindingFound`). Until somebody deletes them, they
   give their rights to whoever has a token. Only the bindings of StackGres are known: those
   of other operators are named too. A sandbox in another cluster is looked at once an hour.
-- **ChoDatabase** is a placeholder: **no database starts** (tried with StackGres 1.19.8 on 2026-12-25). chorister
-  picks an encrypted StorageClass and makes an `SGCluster` and an instance profile, but StackGres makes no pod from
-  them, no backup is made, and the Secret with the password opens nothing. The promotion that was tried with a
-  database didn't complete. Deleting an application with one in production never ends. `CHECKLIST.md` lists what is in the way.
+- **ChoDatabase** starts (tried with StackGres 1.19.8 on 2026-12-25), but isn't ready for use: the Secret with the
+  password opens nothing, and **no backup is made**. chorister picks an encrypted StorageClass and makes an
+  `SGCluster` and an instance profile; StackGres does the rest. Deleting an application with a database in
+  production never ends. `CHECKLIST.md` lists what is missing. In a namespace with a ChoDatabase, the network policy
+  `databases` lets the pods of that database, and of nothing else, reach the Kubernetes API server on its own port:
+  Patroni keeps its state there. The way is in the access matrix. While a domain is isolated it is closed too.
 - **ChoCompute / ChoQueue / ChoCache / ChoStorage** → Deployments/Services/
   PDB, NATS and Dragonfly StatefulSets, PVCs. No buckets.
   Their pods meet the "restricted" pod rules that the namespaces enforce. So an
@@ -208,7 +210,7 @@ means:
   `runAsUser` in the ChoCompute. `Ready` of a ChoCompute, ChoQueue or ChoCache
   means that its pods run, and otherwise says why not. For a cron job it only
   means that it is scheduled. `Ready` of a
-  ChoDatabase only means that StackGres took what chorister wrote last. It refuses that from the second time on.
+  ChoDatabase only means that StackGres took what chorister wrote last.
   A job runs again when its image, command, arguments, environment, resources or user
   are edited, also by a promotion. The version before is stopped first if it still runs,
   so an edit can interrupt a migration.
@@ -552,7 +554,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | its status | `domainNamespaces`, `audited`, `rules`, `access`, conditions `Ready`, `Valid`, `LinksReady`, `TrafficEncrypted`, `NetworkIsolated`, `PodsFromComponents`, `AccessAsDeclared`, `AuditReady`, `VulnerabilityScanningReady`, `NoCriticalVulnerabilities`, `SpecEnforced` | `phase`: always `Active`. `DomainHealthy-*`: whether the pods are ready, at any time; Unknown without pods. A pod that failed counts until it is deleted, also if its job went well at the second try | `egressHealth`: always Unknown. `sandboxSummary`: always empty |
 | **ChoCluster** | `gatewayClassName`, `dns`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `cloudProvider`: says where the buckets for logs, metrics and traces are; chorister doesn't make them. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
 | its status | `audited`, `observabilityReady`, `requirements`, conditions `AuditReady`, `RequirementsMet`, `AdmissionRulesInstalled`, `WebhooksInstalled`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied and what it requires is there; the message says if the monitoring stack doesn't run. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
-| **ChoDatabase** | `application`, `domain` | `engine` (only postgres), `size` small, medium or large, `ha`: StackGres is asked for it, but starts nothing, because the `SGObjectStorage` `default-backup-storage` and the `SGPoolingConfig` `sgpoolingconfig1` that the request names don't exist and chorister makes neither | A running database, backups. `resources`*, any other `size`* |
+| **ChoDatabase** | `application`, `domain` | `engine` (only postgres), `size` small, medium or large, `ha`: StackGres is asked for it (only one instance was tried) | Backups. `resources`*, any other `size`* |
 | its status | `lifecycle`, `archivedAt`, `deletableAfter`, condition `DiskEncrypted` | `Ready`: StackGres took the request. `instances`: how many were asked for. `finalSnapshotRef`: see backups | `credentialsSecretRef`*: nobody gives StackGres this password |
 | **ChoCompute** | `image`, `variant`, `replicas`, `port`, `schedule`, `resources`, `env`, `command`, `args`, `runAsUser`, `gpu` (`count`, `type`). Status `ready`, `readyReplicas` | `port`, `replicas`: not for jobs. `autoscaling`: an autoscaler that decides how many pods run; it needs the metrics server and `resources`, which nobody checks, and wasn't tried on a real cluster | `size`*, `gpu.memory`*, `gpu` for jobs* |
 | **ChoCache** | `size` small, medium or large, `resources`, `persistence`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `replicas`: more than one* start, each with its own data | `ha`* (the same), any other `size`* |

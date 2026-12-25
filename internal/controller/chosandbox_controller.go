@@ -442,11 +442,18 @@ func (r *ChoSandboxReconciler) keepSandboxClosed(ctx context.Context, sandbox *c
 	if err != nil {
 		return err
 	}
+	databases, err := compiler.ReadDatabases(ctx, targetClient, client.InNamespace(nsName))
+	if err != nil {
+		return err
+	}
 	labels := map[string]string{labelApplication: sandbox.Spec.Application, labelSandbox: sandbox.Spec.Name}
 	wanted := []*unstructured.Unstructured{
 		toUnstructured(compiler.CompileDefaultDeny(nsName, labels)),
 		toUnstructured(compiler.CompileAllowSameNamespace(nsName, labels)),
 		toUnstructured(compiler.CompileAllowDNS(nsName, labels, dns)),
+	}
+	for _, policy := range compiler.CompileDatabaseAccess(nsName, labels, databases) {
+		wanted = append(wanted, toUnstructured(policy))
 	}
 	keeper := &ruleKeeper{home: r.Client, target: targetClient, obj: sandbox}
 	keeper.checks = []foreignCheck{{onlyMemberships, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
@@ -461,6 +468,9 @@ func (r *ChoSandboxReconciler) keepSandboxClosed(ctx context.Context, sandbox *c
 	inspectErr := keeper.inspect(ctx, wanted, []string{nsName})
 	if errors.IsConflict(inspectErr) {
 		return inspectErr
+	}
+	if inspectErr == nil {
+		inspectErr = keeper.remove(ctx, wanted)
 	}
 	return goerrors.Join(inspectErr, keeper.write(ctx, wanted))
 }
@@ -673,6 +683,9 @@ func (r *ChoSandboxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&choristerv1alpha1.ChoSandbox{}).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesOf)).
 		Watches(&choristerv1alpha1.ChoCluster{}, enqueueAll(r.Client, &choristerv1alpha1.ChoSandboxList{}), // for its DNS setting
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// The first database in a sandbox brings a policy with it, and the last one takes it away.
+		Watches(&choristerv1alpha1.ChoDatabase{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesOf),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("chosandbox").
 		Build(r)

@@ -44,6 +44,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/config/admission"
+	"github.com/chorister-dev/chorister/internal/compiler"
 )
 
 var _ = Describe("Changes by others", func() {
@@ -582,6 +583,37 @@ var _ = Describe("Changes by others", func() {
 		Expect(said()).To(ConsistOf("pay: UnpromotedComponentFound ChoNetwork "+network.Namespace+"/out", // edited by hand
 			"pay: CiliumNetworkPolicy "+network.Namespace+"/out-egress was added under the label of chorister. chorister removes it",
 			"pay: NetworkPolicy "+network.Namespace+"/allow-egress-to-auth-8080 was added under the label of chorister. chorister removes it"))
+	})
+
+	It("are not what comes and goes with a database", func() {
+		app := newApp()
+		settle(app)
+		sandbox := newSandbox(app.Name)
+		settle(sandbox)
+		for obj, namespace := range map[client.Object]string{app: app.Name + "-pay", sandbox: app.Name + "-pay-sandbox-al"} {
+			Expect(ciliumPolicyNames(namespace)).To(ConsistOf("allow-dns"))
+			db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: namespace},
+				Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "pay", Engine: "postgres"}}
+			Expect(k8sClient.Create(ctx, db)).To(Succeed())
+			settle(obj)
+			policy := cilium("CiliumNetworkPolicy", "", "")
+			Expect(k8sClient.Get(ctx, keyOf(namespace, compiler.DatabasePolicy), policy)).To(Succeed())
+			accounts, _, _ := unstructured.NestedSlice(policy.Object, "spec", "endpointSelector", "matchExpressions")
+			Expect(accounts).To(ContainElement(HaveKeyWithValue("values", []any{"pay-main-backup", "pay-main-patroni"})))
+			ways, _, _ := unstructured.NestedSlice(policy.Object, "spec", "egress")
+			Expect(ways).To(HaveLen(1))
+			Expect(ways[0]).To(HaveKeyWithValue("toEntities", []any{"kube-apiserver"}))
+			service := &corev1.Service{}
+			Expect(k8sClient.Get(ctx, keyOf("default", "kubernetes"), service)).To(Succeed())
+			Expect(fmt.Sprint(ways[0])).To(ContainSubstring("port:" + service.Spec.Ports[0].TargetPort.String()))
+
+			Expect(k8sClient.Delete(ctx, db)).To(Succeed())
+			settle(obj)
+			settle(obj)
+			Expect(ciliumPolicyNames(namespace)).To(ConsistOf("allow-dns"))
+		}
+		Expect(said()).To(ConsistOf("pay: UnpromotedComponentFound ChoDatabase "+app.Name+"-pay/main", // made by hand
+			"pay: UnpromotedComponentGone ChoDatabase "+app.Name+"-pay/main"))
 	})
 
 	It("are undone, and everything is closed, in what is being deleted while the audit log is down", func() {

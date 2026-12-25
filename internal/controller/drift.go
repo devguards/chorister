@@ -290,7 +290,7 @@ func (k *ruleKeeper) forget(ctx context.Context, wanted []*unstructured.Unstruct
 		if err != nil {
 			return err
 		}
-		if found == nil || k.managedBy == "" || found.GetLabels()[labelManagedBy] != k.managedBy {
+		if found == nil || k.managedBy != "" && found.GetLabels()[labelManagedBy] != k.managedBy {
 			delete(written, key)
 		}
 	}
@@ -380,6 +380,23 @@ func (k *ruleKeeper) prepare(ctx context.Context, wanted []*unstructured.Unstruc
 		return nil
 	}
 	return k.home.Status().Update(ctx, k.obj)
+}
+
+// remove deletes the rules that chorister wrote and that aren't wanted any more. inspect has
+// emptied their entries. The next forget drops them.
+func (k *ruleKeeper) remove(ctx context.Context, wanted []*unstructured.Unstructured) error {
+	var errs []error
+	for key := range k.rules().Written {
+		if slices.ContainsFunc(wanted, func(o *unstructured.Unstructured) bool { return ruleKey(o) == key }) {
+			continue
+		}
+		if found, err := k.readRule(ctx, key); err != nil {
+			errs = append(errs, err)
+		} else if found != nil {
+			errs = append(errs, client.IgnoreNotFound(k.target.Delete(ctx, found)))
+		}
+	}
+	return goerrors.Join(errs...)
 }
 
 // write writes the rules that differ from what is in the cluster, which are those with
