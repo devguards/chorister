@@ -1,20 +1,4 @@
-# The ways out to "partner". The one in the sandbox "new" gets into production with a promotion.
-apiVersion: chorister.dev/v1alpha1
-kind: ChoNetwork
-metadata: {name: out, namespace: scen17-shop-iso}
-spec: {application: scen17-shop, domain: iso, egress: {allowlist: [partner.scen17-outside.svc.cluster.local]}}
----
-apiVersion: chorister.dev/v1alpha1
-kind: ChoNetwork
-metadata: {name: out, namespace: scen17-shop-held}
-spec: {application: scen17-shop, domain: held, egress: {allowlist: [partner.scen17-outside.svc.cluster.local]}}
----
-# Nobody has approved this host yet
-apiVersion: chorister.dev/v1alpha1
-kind: ChoNetwork
-metadata: {name: out, namespace: scen17-shop-web}
-spec: {application: scen17-shop, domain: web, egress: {allowlist: [partner2.scen17-outside.svc.cluster.local]}}
----
+# The ways out of the two sandboxes to "partner". The one of "new" gets into production with a promotion.
 apiVersion: chorister.dev/v1alpha1
 kind: ChoNetwork
 metadata: {name: out, namespace: scen17-shop-pay-sandbox-al}
@@ -24,25 +8,3 @@ apiVersion: chorister.dev/v1alpha1
 kind: ChoNetwork
 metadata: {name: out, namespace: scen17-shop-pay-sandbox-new}
 spec: {application: scen17-shop, domain: pay, egress: {allowlist: [partner.scen17-outside.svc.cluster.local]}}
----
-# The internet reaches /healthz of the service "api"
-apiVersion: v1
-kind: Service
-metadata: {name: api, namespace: scen17-gone-shop}
-spec: {selector: {app: api}, ports: [{port: 8080}]}
----
-apiVersion: chorister.dev/v1alpha1
-kind: ChoNetwork
-metadata: {name: api, namespace: scen17-gone-shop}
-spec:
-  application: scen17-gone
-  domain: shop
-  ingress:
-    from: internet
-    port: 8080
-    auth: {jwt: {issuer: "https://idp.example.com", jwksUri: "https://idp.example.com/keys"}}
-    routes:
-    - {path: /healthz, auth: none}
-    - {path: /private}
-  egress:
-    allowlist: [partner.scen17-outside.svc.cluster.local]

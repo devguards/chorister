@@ -120,12 +120,33 @@ pods "$BANK" any "${BANK}-office" "${BANK}-vault" "$OUT"
 for pid in "${STARTING[@]}"; do wait "$pid"; done
 wait_for_namespace "${SHOP}-pay-sandbox-new"
 operator_kctl exec -n "${GONE}-shop" api -- sh -c 'echo ok > /tmp/www/healthz'
-chorister_kctl create -f "${SCRIPT_DIR}/fixtures/networks.yaml" >/dev/null
+kctl create -f "${SCRIPT_DIR}/fixtures/networks.yaml" >/dev/null
+chorister_kctl create -f - >/dev/null <<Y
+apiVersion: v1
+kind: Service
+metadata: {name: api, namespace: ${GONE}-shop}
+spec: {selector: {app: api}, ports: [{port: 8080}]}
+Y
+# out <domain> <host>: production of that domain gets a way out to it
+out() {
+  into_production cho-system "$SHOP" "$1" <<Y
+apiVersion: chorister.dev/v1alpha1
+kind: ChoNetwork
+metadata: {name: out}
+spec: {application: ${SHOP}, domain: $1, egress: {allowlist: [$2.${OUT}.svc.cluster.local]}}
+Y
+}
+export PROMOTED=copied # One that nobody approved, or that asks for a login, is never ready.
+out iso partner
+out held partner
+out web partner2 # Nobody has approved this host yet
+into_production cho-system "$GONE" shop < "${SCRIPT_DIR}/fixtures/network-gone.yaml"
 for who in removed short kept; do member setup "$who" viewer; done
 member setup approver org-admin
 cho --kubeconfig "$(as setup)" admin isolate --app "$SHOP" --domain held >/dev/null 2>&1
 cho --kubeconfig "$(as setup)" promote --app "$SHOP" --domain pay --sandbox new >/dev/null 2>&1
-REQUEST="$(kctl get chopromotionrequest -n cho-system -o jsonpath="{.items[?(@.spec.application=='${SHOP}')].metadata.name}")"
+REQUEST="$(kctl get chopromotionrequest -n cho-system -o jsonpath='{range .items[*]}{.spec.application}/{.spec.sandbox} {.metadata.name}{"\n"}{end}' |
+  awk -v from="${SHOP}/new" '$1 == from {print $2}')"
 wait_for_condition cho-system chopromotionrequest "$REQUEST" '{.status.phase}' Pending 60
 for _ in $(seq 60); do
   GATEWAY="$(kctl get service -n "${GONE}-shop" cilium-gateway-chorister-internet-gateway -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)"
@@ -253,8 +274,14 @@ operator_kctl delete pod -n cho-system -l control-plane=controller-manager --gra
 
 T2="$(now)"
 patch_app newlink "$SHOP" '[{"op": "add", "path": "/spec/links/-", "value": {"name": "new", "target": "scen17-bank", "targetDomain": "vault", "port": 8080, "consumers": ["pay"]}}]'
-rc=0
-SCENARIO_APPROVER=approver@scen17.test cho_approve "$REQUEST" >/dev/null 2>&1 || rc=$?
+# As in do_as: just after the kill nobody answers the webhooks. Any other refusal is one.
+for _ in $(seq 30); do
+  rc=0
+  said="$(SCENARIO_APPROVER=approver@scen17.test cho_approve "$REQUEST" 2>&1)" || rc=$?
+  if [[ "$rc" -eq 0 ]] || ! grep -q 'failed calling webhook' <<<"$said"; then break; fi
+  sleep 1
+done
+if [[ "$rc" -ne 0 ]]; then echo "$said" | tail -5; fi
 assert_eq 0 "$rc" "a promotion can be approved while the log is down"
 T2="$(now)"
 do_as destroy delete chosandbox scen17-al -n cho-system --wait=false

@@ -1,0 +1,16 @@
+# Goes into production by a promotion. The internet reaches /healthz of the service "api"
+apiVersion: chorister.dev/v1alpha1
+kind: ChoNetwork
+metadata: {name: api}
+spec:
+  application: scen17-gone
+  domain: shop
+  ingress:
+    from: internet
+    port: 8080
+    auth: {jwt: {issuer: "https://idp.example.com", jwksUri: "https://idp.example.com/keys"}}
+    routes:
+    - {path: /healthz, auth: none}
+    - {path: /private}
+  egress:
+    allowlist: [partner.scen17-outside.svc.cluster.local]
