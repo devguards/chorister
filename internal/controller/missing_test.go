@@ -562,7 +562,7 @@ var _ = Describe("What promotions put into production", func() {
 		reconcileApp()
 		Expect(isolated().Status).To(Equal(metav1.ConditionFalse))
 		Expect(isolated().Message).To(ContainSubstring("changed spec.ingress"))
-		Expect(changes()).To(Equal([]string{"NetworkRulesChanged NetworkPolicy " + production + "/default-deny was deleted. chorister put it back ",
+		Expect(changes()).To(Equal([]string{"NetworkRulesChanged NetworkPolicy " + production + "/default-deny was deleted. chorister wrote it as declared, but something changed it again on its way into the cluster ",
 			"ForeignNetworkPolicyFound NetworkPolicy " + production + "/default-deny spec.ingress"}))
 		settled()
 
