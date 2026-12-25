@@ -557,6 +557,40 @@ func TestApproverMayBeTheAuthor(t *testing.T) {
 	}
 }
 
+// One approval is enough by the rules, also by somebody who wrote the change. Part 1 has that where nobody
+// overlooks it, and doesn't call it wrong.
+func TestApproverIsTheAuthor(t *testing.T) {
+	const title, look = "**Whoever approved a change to production also wrote it**", "\nAllowed, but look at it:\n"
+	approve := func(rule string, who ...string) *summary {
+		made := logged(olga, "SandboxComponentCreated", "ChoCompute/api", "domain", web)
+		made.Namespace = "shop-web-sandbox-try"
+		events := founded([]audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", rule),
+			logged(ada, "SandboxCreated", "ChoSandbox/try", "domain", web, "name", "try"), made,
+			logged(dana, requested, "ChoPromotionRequest/first", "domain", web, "sandbox", "try", "resources", "ChoCompute/api shop/api:1"),
+		})
+		for _, name := range who {
+			events = append(events, logged(name, approved, "ChoPromotionRequest/first", "domain", web, "named", name))
+		}
+		s := newSummary(&Manifest{Application: shop}, &content{log: chainOf(t, 100, events...)})
+		s.line("%s", s.f.verdict())
+		s.findingsSection()
+		return s
+	}
+	const one, two = `{"policy":{"promotion":{"requiredApprovers":1}}}`, `{"policy":{"promotion":{"requiredApprovers":2}}}`
+
+	s := approve(one, olga)
+	expectText(t, s.String(), []string{"1 thing is allowed, but should be looked at. ", look,
+		title + ": olga@example.com in request first for domain web, which dana@example.com asked for. The application asked for 1 approval"}, nil)
+	if len(s.f.holds) > 0 {
+		t.Errorf("it counts as wrong: %v", s.f.holds)
+	}
+	expectText(t, approve(`{}`, olga).String(), []string{look, "The log doesn't say how many approvals the application asked for"}, nil)
+	expectText(t, approve(one, olga, "bob@example.com").String(), nil, []string{title, look})
+	expectText(t, approve(one, "bob@example.com").String(), nil, []string{title, look})
+	expectText(t, approve(two, olga, "bob@example.com").String(), []string{"Somebody approved their own change to production"}, []string{title, look})
+}
+
 // Whoever ends a sandbox changed nothing of what the next one of that name promotes.
 func TestAuthorsAfterTheEndOfASandbox(t *testing.T) {
 	const cleaner, net, bob, erin = "system:serviceaccount:kube-system:namespace-controller", "ChoNetwork/out", "bob@example.com", "erin@example.com"

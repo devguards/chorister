@@ -5,11 +5,11 @@
     "metadata": {
       "name": "dana-payments",
       "namespace": "cho-system",
-      "uid": "3d620bd9-d904-474d-8389-a86abdfc728a",
+      "uid": "1bedc8bc-ffdf-41ba-be54-20a16592a784",
       "generation": 1,
-      "creationTimestamp": "2026-12-25T14:28:56Z",
+      "creationTimestamp": "2026-12-25T14:54:02Z",
       "annotations": {
-        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:28:56Z\",\"first\":\"2026-12-25T14:28:56Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:54:02Z\",\"first\":\"2026-12-25T14:54:02Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
       },
       "finalizers": [
         "chorister.dev/membership-access"
@@ -28,7 +28,7 @@
           "type": "Ready",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-25T14:28:57Z",
+          "lastTransitionTime": "2026-12-25T14:54:03Z",
           "reason": "Reconciled",
           "message": "View-only RoleBinding created in production namespace bank-payments; role \"developer\" bound in owned sandbox namespaces"
         }
@@ -66,11 +66,11 @@
     "metadata": {
       "name": "erin-reports",
       "namespace": "cho-system",
-      "uid": "8b1d3a96-c329-4799-bb0e-a1ecab048081",
+      "uid": "29c964d8-db51-4ad2-a34f-cd080b42da74",
       "generation": 1,
-      "creationTimestamp": "2026-12-25T14:28:58Z",
+      "creationTimestamp": "2026-12-25T14:54:04Z",
       "annotations": {
-        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:28:58Z\",\"first\":\"2026-12-25T14:28:58Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:54:04Z\",\"first\":\"2026-12-25T14:54:04Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
       },
       "finalizers": [
         "chorister.dev/membership-access"
@@ -89,7 +89,7 @@
           "type": "Ready",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-25T14:28:58Z",
+          "lastTransitionTime": "2026-12-25T14:54:04Z",
           "reason": "Reconciled",
           "message": "View-only RoleBinding created in production namespace bank-reports; role \"developer\" bound in owned sandbox namespaces"
         }
@@ -127,11 +127,11 @@
     "metadata": {
       "name": "olga-payments",
       "namespace": "cho-system",
-      "uid": "ad212738-5a68-4525-b05c-f04e75dfdcd7",
+      "uid": "f110b3ec-c0df-4bfe-953c-ab8770072bf4",
       "generation": 1,
-      "creationTimestamp": "2026-12-25T14:28:59Z",
+      "creationTimestamp": "2026-12-25T14:54:05Z",
       "annotations": {
-        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:28:59Z\",\"first\":\"2026-12-25T14:28:59Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:54:05Z\",\"first\":\"2026-12-25T14:54:05Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
       },
       "finalizers": [
         "chorister.dev/membership-access"
@@ -150,7 +150,7 @@
           "type": "Ready",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-25T14:28:59Z",
+          "lastTransitionTime": "2026-12-25T14:54:05Z",
           "reason": "Reconciled",
           "message": "View-only RoleBinding created in production namespace bank-payments; role \"org-admin\" bound in owned sandbox namespaces"
         }
@@ -188,11 +188,11 @@
     "metadata": {
       "name": "olga-reports",
       "namespace": "cho-system",
-      "uid": "3f2295be-190c-44d5-b28d-9b95e63aafd7",
+      "uid": "c802086d-3a88-4f56-a4c3-95ff88eb33c9",
       "generation": 1,
-      "creationTimestamp": "2026-12-25T14:28:59Z",
+      "creationTimestamp": "2026-12-25T14:54:05Z",
       "annotations": {
-        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:28:59Z\",\"first\":\"2026-12-25T14:28:59Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:54:05Z\",\"first\":\"2026-12-25T14:54:05Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
       },
       "finalizers": [
         "chorister.dev/membership-access"
@@ -211,7 +211,7 @@
           "type": "Ready",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-25T14:29:00Z",
+          "lastTransitionTime": "2026-12-25T14:54:05Z",
           "reason": "Reconciled",
           "message": "View-only RoleBinding created in production namespace bank-reports; role \"org-admin\" bound in owned sandbox namespaces"
         }

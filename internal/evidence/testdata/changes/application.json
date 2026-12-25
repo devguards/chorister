@@ -3,11 +3,11 @@
     "metadata": {
       "name": "bank",
       "namespace": "cho-system",
-      "uid": "0557d18c-bf36-4626-893a-c02397af04e7",
+      "uid": "7901e06c-15ce-47a7-8f49-7bbdc3e6d7df",
       "generation": 3,
-      "creationTimestamp": "2026-12-25T14:28:51Z",
+      "creationTimestamp": "2026-12-25T14:53:55Z",
       "annotations": {
-        "chorister.dev/edits": "[{\"seq\":3,\"user\":\"olga@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:29:14Z\",\"first\":\"2026-12-25T14:29:14Z\",\"generation\":3,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+        "chorister.dev/edits": "[{\"seq\":3,\"user\":\"olga@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:54:19Z\",\"first\":\"2026-12-25T14:54:19Z\",\"generation\":3,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
       },
       "finalizers": [
         "chorister.dev/application-cleanup"
@@ -63,7 +63,7 @@
         {
           "type": "AuditReady",
           "status": "True",
-          "lastTransitionTime": "2026-12-25T14:28:53Z",
+          "lastTransitionTime": "2026-12-25T14:53:59Z",
           "reason": "Loki",
           "message": "Loki takes audit events. This is checked every 1m0s while the controller runs"
         },
@@ -71,7 +71,7 @@
           "type": "DomainHealthy-payments",
           "status": "Unknown",
           "observedGeneration": 3,
-          "lastTransitionTime": "2026-12-25T14:28:54Z",
+          "lastTransitionTime": "2026-12-25T14:53:59Z",
           "reason": "NoPods",
           "message": "Domain payments runs no pods"
         },
@@ -79,7 +79,7 @@
           "type": "DomainHealthy-reports",
           "status": "Unknown",
           "observedGeneration": 3,
-          "lastTransitionTime": "2026-12-25T14:28:54Z",
+          "lastTransitionTime": "2026-12-25T14:53:59Z",
           "reason": "NoPods",
           "message": "Domain reports runs no pods"
         },
@@ -87,7 +87,7 @@
           "type": "Valid",
           "status": "True",
           "observedGeneration": 3,
-          "lastTransitionTime": "2026-12-25T14:29:05Z",
+          "lastTransitionTime": "2026-12-25T14:54:10Z",
           "reason": "Valid",
           "message": "All consumes/supplies declarations are valid"
         },
@@ -95,7 +95,7 @@
           "type": "Ready",
           "status": "True",
           "observedGeneration": 3,
-          "lastTransitionTime": "2026-12-25T14:29:05Z",
+          "lastTransitionTime": "2026-12-25T14:54:10Z",
           "reason": "Reconciled",
           "message": "All domain namespaces reconciled"
         },
@@ -103,7 +103,7 @@
           "type": "NetworkIsolated",
           "status": "True",
           "observedGeneration": 3,
-          "lastTransitionTime": "2026-12-25T14:28:54Z",
+          "lastTransitionTime": "2026-12-25T14:54:00Z",
           "reason": "OnlyDeclared",
           "message": "chorister wrote every network policy that applies here"
         },
@@ -111,7 +111,7 @@
           "type": "RightsFromMemberships",
           "status": "True",
           "observedGeneration": 3,
-          "lastTransitionTime": "2026-12-25T14:28:54Z",
+          "lastTransitionTime": "2026-12-25T14:54:00Z",
           "reason": "RightsFromMemberships",
           "message": "Every RoleBinding here comes from a membership, or is for the pods of a database"
         },
@@ -119,7 +119,7 @@
           "type": "AsPromoted",
           "status": "True",
           "observedGeneration": 3,
-          "lastTransitionTime": "2026-12-25T14:28:55Z",
+          "lastTransitionTime": "2026-12-25T14:54:01Z",
           "reason": "AsPromoted",
           "message": "Every component in production is as a promotion put it there, and none is missing. What chorister made for them says the same"
         },
@@ -127,7 +127,7 @@
           "type": "PodsFromComponents",
           "status": "True",
           "observedGeneration": 3,
-          "lastTransitionTime": "2026-12-25T14:28:55Z",
+          "lastTransitionTime": "2026-12-25T14:54:01Z",
           "reason": "PodsFromComponents",
           "message": "Every pod in production comes from a component"
         },
@@ -135,7 +135,7 @@
           "type": "LimitsFromChorister",
           "status": "True",
           "observedGeneration": 3,
-          "lastTransitionTime": "2026-12-25T14:28:55Z",
+          "lastTransitionTime": "2026-12-25T14:54:01Z",
           "reason": "LimitsFromChorister",
           "message": "chorister made everything that scales or limits production"
         },
@@ -143,7 +143,7 @@
           "type": "DataLinks",
           "status": "False",
           "observedGeneration": 3,
-          "lastTransitionTime": "2026-12-25T14:29:05Z",
+          "lastTransitionTime": "2026-12-25T14:54:10Z",
           "reason": "LoginNotReady",
           "message": "Domain reports reaches ChoDatabase ledger at payments-ledger.bank-payments.svc:5432. Its login isn't ready yet: ChoDatabase ledger in bank-payments says what it waits for"
         }
@@ -156,16 +156,16 @@
       },
       "rules": {
         "written": {
-          "CiliumNetworkPolicy/bank-payments/allow-dns": "2c2eeca61535f1c9/2.e06256be0afaacd8.545465c3a185fac3",
-          "CiliumNetworkPolicy/bank-payments/database-backups": "c14e9d29b35a44e5/2.0c6b741566328cd0.545465c3a185fac3",
-          "CiliumNetworkPolicy/bank-payments/databases": "a2da7cd3ebb7e4d8/2.ceb8db5429dde60f.545465c3a185fac3",
-          "CiliumNetworkPolicy/bank-reports/allow-dns": "41e3409226adfcdc/2.cf405e437a99322e.863397fde793d9ea",
-          "NetworkPolicy/bank-payments/allow-same-namespace": "4ee5a76c345d140d/2.2b9e92e191b7ab1d.545465c3a185fac3",
-          "NetworkPolicy/bank-payments/database-allow-ingress-from-reports-5432": "2115d76f2a7c5d8a/2.555831869d53bb69.8c3ef5a348098c7c",
-          "NetworkPolicy/bank-payments/default-deny": "cee1c6a76245846e/2.3bd975c401783bf0.545465c3a185fac3",
-          "NetworkPolicy/bank-reports/allow-same-namespace": "509fe7dae7f632ed/2.1b2cb4050e689c97.863397fde793d9ea",
-          "NetworkPolicy/bank-reports/database-allow-egress-to-payments-5432": "37ac3e1867f8eed3/2.33a907bd4df56af0.240128493a0929ad",
-          "NetworkPolicy/bank-reports/default-deny": "28a94399a52b4e19/2.f5da78b6496c98a2.863397fde793d9ea"
+          "CiliumNetworkPolicy/bank-payments/allow-dns": "2c2eeca61535f1c9/2.073381c6c0d811ce.545465c3a185fac3",
+          "CiliumNetworkPolicy/bank-payments/database-backups": "c14e9d29b35a44e5/2.0b267f319dc0b813.545465c3a185fac3",
+          "CiliumNetworkPolicy/bank-payments/databases": "e975cba05e8080c7/2.9261f318b1825c3e.545465c3a185fac3",
+          "CiliumNetworkPolicy/bank-reports/allow-dns": "41e3409226adfcdc/2.1e851edb3914923b.863397fde793d9ea",
+          "NetworkPolicy/bank-payments/allow-same-namespace": "4ee5a76c345d140d/2.c2a69c679452eab4.545465c3a185fac3",
+          "NetworkPolicy/bank-payments/database-allow-ingress-from-reports-5432": "2115d76f2a7c5d8a/2.7bce57f22fc0d2ad.8c3ef5a348098c7c",
+          "NetworkPolicy/bank-payments/default-deny": "cee1c6a76245846e/2.977175e5d781e99a.545465c3a185fac3",
+          "NetworkPolicy/bank-reports/allow-same-namespace": "509fe7dae7f632ed/2.b5cf746b353d4667.863397fde793d9ea",
+          "NetworkPolicy/bank-reports/database-allow-egress-to-payments-5432": "37ac3e1867f8eed3/2.fcf3919afb7d891b.240128493a0929ad",
+          "NetworkPolicy/bank-reports/default-deny": "28a94399a52b4e19/2.b826ac209997d1b8.863397fde793d9ea"
         }
       },
       "phase": "Active",
@@ -182,17 +182,17 @@
               "name": "api",
               "image": "registry.example.com/api:3@sha256:3333333333333333333333333333333333333333333333333333333333333333",
               "hash": "7e527d70b31166fb81d387639369a31c163fb19439bc77dd489a57a060c41dec",
-              "uid": "ecd2bcad-0f0c-43d6-8a28-554a331cf844",
+              "uid": "5fa068d2-40d1-458a-aa1d-bfc591485ca0",
               "request": "bank-payments-second",
-              "seenAt": "2026-12-25T14:29:10Z"
+              "seenAt": "2026-12-25T14:54:15Z"
             },
             {
               "kind": "ChoDatabase",
               "name": "ledger",
               "hash": "ef46d63b4266e980b29c6800423d807e2362026b6ffe1c4f949908b0a9ef1c95",
-              "uid": "e220f828-e6e8-4d6e-865d-e7521b76202a",
+              "uid": "657c5e21-fcef-4591-afa7-a9bf63066a4d",
               "request": "bank-payments-second",
-              "seenAt": "2026-12-25T14:29:10Z"
+              "seenAt": "2026-12-25T14:54:15Z"
             }
           ]
         },
@@ -204,18 +204,18 @@
               "name": "web",
               "image": "registry.example.com/web:2@sha256:2222222222222222222222222222222222222222222222222222222222222222",
               "hash": "4050cdbf49d2158b8e594215af95cd47a8eed7a8b761f8d0d22aacbd25f8b096",
-              "uid": "eef79157-9a55-49f5-9dfd-4cbb0c8126e8",
+              "uid": "4ab5e422-d242-4d74-adae-161e5e3a5922",
               "request": "bank-reports-first",
-              "seenAt": "2026-12-25T14:29:07Z"
+              "seenAt": "2026-12-25T14:54:13Z"
             }
           ]
         }
       },
       "namespaceUIDs": {
-        "payments": "23f078ec-1032-477b-bc95-b79badb59cdf",
-        "reports": "8a495516-fc1b-475e-aab9-bbdcf6a5fceb"
+        "payments": "04b6ac83-926d-4d23-b30b-a6ca0a33b7be",
+        "reports": "02830dea-31ef-4526-9a84-df9368a47b56"
       },
-      "completeAt": "2026-12-25T14:27:52Z"
+      "completeAt": "2026-12-25T14:52:57Z"
     }
   },
   "sandboxes": [
@@ -225,11 +225,11 @@
       "metadata": {
         "name": "bank-payments-dana",
         "namespace": "cho-system",
-        "uid": "ea33a026-ce1b-433d-8631-2d48b78ebbc9",
+        "uid": "fdbf3804-747a-4a33-98c0-887942ca64ad",
         "generation": 1,
-        "creationTimestamp": "2026-12-25T14:28:58Z",
+        "creationTimestamp": "2026-12-25T14:54:04Z",
         "annotations": {
-          "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:28:58Z\",\"first\":\"2026-12-25T14:28:58Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+          "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:54:04Z\",\"first\":\"2026-12-25T14:54:04Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
         },
         "finalizers": [
           "chorister.dev/sandbox-cleanup"
@@ -247,7 +247,7 @@
             "type": "NetworkIsolated",
             "status": "True",
             "observedGeneration": 1,
-            "lastTransitionTime": "2026-12-25T14:28:58Z",
+            "lastTransitionTime": "2026-12-25T14:54:04Z",
             "reason": "OnlyDeclared",
             "message": "chorister wrote every network policy that applies here"
           },
@@ -255,7 +255,7 @@
             "type": "RightsFromMemberships",
             "status": "True",
             "observedGeneration": 1,
-            "lastTransitionTime": "2026-12-25T14:28:58Z",
+            "lastTransitionTime": "2026-12-25T14:54:04Z",
             "reason": "RightsFromMemberships",
             "message": "Every RoleBinding here comes from a membership, or is for the pods of a database"
           },
@@ -263,7 +263,7 @@
             "type": "Ready",
             "status": "True",
             "observedGeneration": 1,
-            "lastTransitionTime": "2026-12-25T14:28:58Z",
+            "lastTransitionTime": "2026-12-25T14:54:04Z",
             "reason": "NamespaceReady",
             "message": "Sandbox namespace bank-payments-sandbox-dana is ready"
           }
@@ -282,30 +282,30 @@
         },
         "components": {
           "ChoCompute/api": {
-            "uid": "869232eb-91d7-46ef-b346-722faf399dab",
+            "uid": "89405d05-b277-4f1e-9994-180697415387",
             "generation": 2,
             "edits": 2,
-            "at": "2026-12-25T14:29:09Z"
+            "at": "2026-12-25T14:54:14Z"
           },
           "ChoDatabase/ledger": {
-            "uid": "35578a9e-7de4-4fcf-a094-c99dbbdce155",
+            "uid": "764098c6-226e-4f2b-a3a9-0ccdfcfb7c98",
             "generation": 2,
             "edits": 2,
-            "at": "2026-12-25T14:29:09Z"
+            "at": "2026-12-25T14:54:14Z"
           }
         },
         "rules": {
           "written": {
-            "CiliumNetworkPolicy/bank-payments-sandbox-dana/allow-dns": "4f81803440637f77/2.d045049bbe1e042a.aac2ec206a03d2ff",
-            "CiliumNetworkPolicy/bank-payments-sandbox-dana/databases": "352e5e332447fb68/2.7c5b401524e740c4.aac2ec206a03d2ff",
-            "NetworkPolicy/bank-payments-sandbox-dana/allow-same-namespace": "2445cd5dc9cebf62/2.7fdd9312c5223739.aac2ec206a03d2ff",
-            "NetworkPolicy/bank-payments-sandbox-dana/default-deny": "02a6f9a87cefa0f5/2.daa724960baa7c73.aac2ec206a03d2ff"
+            "CiliumNetworkPolicy/bank-payments-sandbox-dana/allow-dns": "4f81803440637f77/2.f1322fa0158d1062.aac2ec206a03d2ff",
+            "CiliumNetworkPolicy/bank-payments-sandbox-dana/databases": "6f5f98bc30963fc1/2.f135209e1beb8f47.aac2ec206a03d2ff",
+            "NetworkPolicy/bank-payments-sandbox-dana/allow-same-namespace": "2445cd5dc9cebf62/2.cd3828c86f410b91.aac2ec206a03d2ff",
+            "NetworkPolicy/bank-payments-sandbox-dana/default-deny": "02a6f9a87cefa0f5/2.81347b0624a51da3.aac2ec206a03d2ff"
           }
         },
         "phase": "Active",
         "namespace": "bank-payments-sandbox-dana",
-        "namespaceUID": "6d9decf2-1122-4185-872a-89aa19dfa106",
-        "lastApplyTime": "2026-12-25T14:28:58Z",
+        "namespaceUID": "2e679b82-0d43-4bd4-a8a4-76cccd9581a5",
+        "lastApplyTime": "2026-12-25T14:54:04Z",
         "estimatedMonthlyCost": "0.00"
       }
     },
@@ -315,11 +315,11 @@
       "metadata": {
         "name": "bank-reports-erin",
         "namespace": "cho-system",
-        "uid": "c26a3f08-cc20-443f-bce7-d545ad8110bb",
+        "uid": "27b02732-08b9-4b9c-bff4-74f58d9168f0",
         "generation": 1,
-        "creationTimestamp": "2026-12-25T14:28:58Z",
+        "creationTimestamp": "2026-12-25T14:54:04Z",
         "annotations": {
-          "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:28:58Z\",\"first\":\"2026-12-25T14:28:58Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+          "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-25T14:54:04Z\",\"first\":\"2026-12-25T14:54:04Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
         },
         "finalizers": [
           "chorister.dev/sandbox-cleanup"
@@ -337,7 +337,7 @@
             "type": "NetworkIsolated",
             "status": "True",
             "observedGeneration": 1,
-            "lastTransitionTime": "2026-12-25T14:28:59Z",
+            "lastTransitionTime": "2026-12-25T14:54:05Z",
             "reason": "OnlyDeclared",
             "message": "chorister wrote every network policy that applies here"
           },
@@ -345,7 +345,7 @@
             "type": "RightsFromMemberships",
             "status": "True",
             "observedGeneration": 1,
-            "lastTransitionTime": "2026-12-25T14:28:59Z",
+            "lastTransitionTime": "2026-12-25T14:54:05Z",
             "reason": "RightsFromMemberships",
             "message": "Every RoleBinding here comes from a membership, or is for the pods of a database"
           },
@@ -353,7 +353,7 @@
             "type": "Ready",
             "status": "True",
             "observedGeneration": 1,
-            "lastTransitionTime": "2026-12-25T14:28:59Z",
+            "lastTransitionTime": "2026-12-25T14:54:05Z",
             "reason": "NamespaceReady",
             "message": "Sandbox namespace bank-reports-sandbox-erin is ready"
           }
@@ -372,23 +372,23 @@
         },
         "components": {
           "ChoCompute/web": {
-            "uid": "49b07542-880c-47e0-93de-961daa13c508",
+            "uid": "1b7b7b4d-752a-416b-8385-619946f9782e",
             "generation": 1,
             "edits": 1,
-            "at": "2026-12-25T14:29:06Z"
+            "at": "2026-12-25T14:54:12Z"
           }
         },
         "rules": {
           "written": {
-            "CiliumNetworkPolicy/bank-reports-sandbox-erin/allow-dns": "d130db6a263bbd4e/2.160544a0331fa56b.03ac19c35a33d86a",
-            "NetworkPolicy/bank-reports-sandbox-erin/allow-same-namespace": "4e06129a0ea18a1c/2.686fb30d9a1cf896.03ac19c35a33d86a",
-            "NetworkPolicy/bank-reports-sandbox-erin/default-deny": "ba8ab163191fbcc2/2.8fba23d61f45de3f.03ac19c35a33d86a"
+            "CiliumNetworkPolicy/bank-reports-sandbox-erin/allow-dns": "d130db6a263bbd4e/2.9fd3d840a95d64b7.03ac19c35a33d86a",
+            "NetworkPolicy/bank-reports-sandbox-erin/allow-same-namespace": "4e06129a0ea18a1c/2.44d910aadf1201f9.03ac19c35a33d86a",
+            "NetworkPolicy/bank-reports-sandbox-erin/default-deny": "ba8ab163191fbcc2/2.53950b4699995e0c.03ac19c35a33d86a"
           }
         },
         "phase": "Active",
         "namespace": "bank-reports-sandbox-erin",
-        "namespaceUID": "220b546c-b72b-4f35-9a48-cb67aad9d05c",
-        "lastApplyTime": "2026-12-25T14:28:59Z",
+        "namespaceUID": "f156daf9-912c-4d53-a8b7-308f33467fc2",
+        "lastApplyTime": "2026-12-25T14:54:05Z",
         "estimatedMonthlyCost": "0.00"
       }
     }

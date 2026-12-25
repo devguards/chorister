@@ -499,7 +499,8 @@ means:
     it, if the approver may read the `ChoApplication`; else the webhook does.
   - The requester can never approve their own request; each identity counts
     at most once (enforced in CLI, web, controller counting, and webhook). Somebody who changed the content in the
-    sandbox and didn't ask for the promotion can approve it; the evidence says so.
+    sandbox and didn't ask for the promotion can approve it. Part 1 of the evidence has that
+    under "Allowed, but look at it" if nobody else approved it and one approval was enough.
   - The ChoPromotionRequest validating webhook intercepts **status**
     subresource writes: appended approvals must name the authenticated
     admission user, must be backed by a live membership holding the claimed

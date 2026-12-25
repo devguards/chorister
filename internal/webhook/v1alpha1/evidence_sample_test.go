@@ -233,7 +233,7 @@ var _ = Describe("The evidence of changes to production", func() {
 		Expect(as(dana, developers).Update(ctx, api)).To(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ledger), ledger)).To(Succeed())
 		ledger.Spec.Size = "medium"
-		Expect(as(dana, developers).Update(ctx, ledger)).To(Succeed())
+		Expect(as(olga, developers).Update(ctx, ledger)).To(Succeed()) // who approves it too
 		promote("bank-payments-second", "payments", dana)
 
 		By("declaring a link and taking it back")
@@ -270,7 +270,9 @@ var _ = Describe("The evidence of changes to production", func() {
 			"- bank-payments-first: ChoDatabase/ledger begins with the backup " + backup + "\n",
 			"- bank-payments-second changes ChoDatabase/ledger: size: \"small\" -&gt; \"medium\"\n",
 			"- the approvers of bank-payments-second were warned: ChoDatabase ledger gets the size medium instead of small.",
-			"- bank-payments-second: dana@example.com changed ChoCompute/api (image, replicas), changed ChoDatabase/ledger (size) (events ",
+			"- bank-payments-second: dana@example.com changed ChoCompute/api (image, replicas) (event ",
+			"; olga@example.com changed ChoDatabase/ledger (size) (event ",
+			"**Whoever approved a change to production also wrote it**: olga@example.com in request bank-payments-second for domain payments, which dana@example.com asked for. ",
 			"ChoDatabase ledger, port 5432 of its Service, login bank.reports to ledger (read) |",
 			"No event of the period is missing or was changed",
 		} {

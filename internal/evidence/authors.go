@@ -282,11 +282,13 @@ func (s *summary) sayWebhooks(events []uint64) {
 
 // findOwnApprovals finds requests that fewer people approved than the application asked for, if
 // those who changed the content themselves don't count. With one approval the rules ask for
-// nobody besides the one who asks and the one who approves.
+// nobody besides the one who asks and the one who approves, so that isn't wrong, but somebody should look at it.
 func (s *summary) findOwnApprovals(f *findings) {
 	if s.c.log == nil {
 		return
 	}
+	var allowed []string
+	var events []uint64
 	for _, a := range s.authorships() {
 		own, others := a.ownApprovers()
 		var last audit.Record
@@ -296,6 +298,16 @@ func (s *summary) findOwnApprovals(f *findings) {
 			}
 		}
 		needed := s.approversAt(last.Timestamp)
+		if len(own) > 0 && len(others) == 0 && needed < 2 {
+			rule := "The application asked for 1 approval"
+			if needed == 0 {
+				rule = "The log doesn't say how many approvals the application asked for"
+			}
+			allowed = append(allowed, fmt.Sprintf("%s in request %s for domain %s, which %s asked for. %s", some(own, 5), nameIn(a.request.asked),
+				a.request.asked.Domain, a.request.asked.Actor, rule))
+			events = append(events, last.Seq)
+			continue
+		}
 		if len(own) == 0 || needed < 2 || len(others) >= needed || len(own)+len(others) < needed {
 			continue
 		}
@@ -304,6 +316,21 @@ func (s *summary) findOwnApprovals(f *findings) {
 				needed, nameIn(a.request.asked), a.request.asked.Domain, number(len(others), "approval", "approvals"), strings.Join(own, ", ")),
 			from: last.Timestamp, look: []string{"part 3"}, events: []uint64{last.Seq}})
 	}
+	if len(allowed) > 0 {
+		f.allowed = append(f.allowed, finding{title: "Whoever approved a change to production also wrote it", detail: firstOf(allowed),
+			advice: "No other approver saw the change. Let somebody who didn't write it look at what it did in production, which part 3 lists. " +
+				"To rule this out, let the application ask for 2 approvals (requiredApprovers)",
+			look: []string{"part 3"}, events: events})
+	}
+}
+
+// firstOf joins what is said about the first requests, and says how many more there are.
+func firstOf(requests []string) string {
+	detail := strings.Join(requests[:min(len(requests), 5)], "; ")
+	if more := len(requests) - 5; more > 0 {
+		detail += fmt.Sprintf("; and %s, see there", number(more, "more request", "more requests"))
+	}
+	return detail
 }
 
 // findUnknownAuthors finds approved requests of which the log can't say who made what they copy:
@@ -327,11 +354,7 @@ func (s *summary) findUnknownAuthors(f *findings) {
 	if len(requests) == 0 {
 		return
 	}
-	detail := strings.Join(requests[:min(len(requests), 5)], "; ")
-	if more := len(requests) - 5; more > 0 {
-		detail += fmt.Sprintf("; and %s, see there", number(more, "more request", "more requests"))
-	}
-	detail += ". Whoever approved may have made it. Ask them, and those who could change the sandbox then. The log of the Kubernetes API server can say it too, if it is turned on"
+	detail := firstOf(requests) + ". Whoever approved may have made it. Ask them, and those who could change the sandbox then. The log of the Kubernetes API server can say it too, if it is turned on"
 	if head := s.c.log.Head; head != nil && head.Began.Before(s.logFrom()) {
 		detail += ". A bundle over a longer period may show it"
 	}

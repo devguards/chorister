@@ -79,6 +79,8 @@ type findings struct {
 	// holds are wrong now, ended were wrong in the period.
 	holds, ended []finding
 	unknown      []finding
+	// allowed is within the rules, and somebody should look at it all the same.
+	allowed []finding
 	// stricter is declared and doesn't work. setup is what was only not ready yet.
 	stricter, setup []string
 }
@@ -107,13 +109,17 @@ func (f *findings) verdict() string {
 	case before > 0:
 		line = "**Nothing was found wrong now, but " + number(before, "thing was", "things were") + " wrong for a while in the period"
 	}
+	line += ".**"
+	if n := len(f.allowed); n > 0 {
+		line += " " + number(n, "thing is allowed, but should be looked at.", "things are allowed, but should be looked at.")
+	}
 	if n := len(f.unknown); n > 0 {
-		return line + ".** " + number(n, "thing", "things") + " could not be checked. Part 1 has the list."
+		line += " " + number(n, "thing", "things") + " could not be checked."
 	}
-	if len(f.holds)+len(f.ended) > 0 {
-		return line + ".** Part 1 has the list."
+	if len(f.holds)+len(f.ended)+len(f.allowed)+len(f.unknown) > 0 {
+		line += " Part 1 has the list."
 	}
-	return line + ".**"
+	return line
 }
 
 // markdown writes a finding: what, since when, and where to look.
@@ -465,6 +471,7 @@ func (s *summary) findingsSection() {
 	}
 	part(now, f.holds)
 	part("Wrong for a while in the period, and over, the worst first:", f.ended)
+	part("Allowed, but look at it:", f.allowed)
 	part("Not checked, so it may be right or wrong:", f.unknown)
 	if len(f.stricter) > 0 {
 		s.line("Declared, but closed. This gives nobody more access than declared, but something may not work:\n")
