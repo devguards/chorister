@@ -1377,6 +1377,7 @@ var _ = Describe("Audit events", func() {
 		days := 1
 		app.Spec.Policy.Sandbox = &choristerv1alpha1.SandboxPolicy{MaxIdleDays: &days}
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
 		r := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
 
 		for i, end := range []string{"SandboxDestroyed by unknown", "SandboxAutoDestroyed" + byController} {

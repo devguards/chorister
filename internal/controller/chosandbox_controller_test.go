@@ -293,6 +293,7 @@ var _ = Describe("ChoSandbox Controller", func() {
 				},
 			}
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
 			sandbox := &choristerv1alpha1.ChoSandbox{
@@ -358,6 +359,7 @@ var _ = Describe("ChoSandbox Controller", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
 			app.Spec.Policy.Sandbox.MaxIdleDays = &maxIdleDays
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			Expect(after(time.Minute, 2*day)).To(Equal("nothing"))
 
 			By("the webhooks being away for a while, when nobody noted who uses it")
@@ -632,6 +634,7 @@ var _ = Describe("ChoSandbox Controller", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
 			app.Spec.Policy.Sandbox.MaxIdleDays = &days
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			putOnRecord(app)
 			webhooksSeen(48 * time.Hour)
 			longIdle(sandbox1)
 			Expect(k8sClient.Status().Update(ctx, sandbox1)).To(Succeed())

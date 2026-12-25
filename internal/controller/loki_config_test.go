@@ -18,10 +18,12 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -152,6 +154,43 @@ func TestLokiKeepsAuditEventsAsLongAsAnyApplicationAsks(t *testing.T) {
 	cluster.Spec.Observability.Retention.Logs = "10y"
 	if got, _ = reconcileLoki(t, r, cluster); got.Limits.RetentionStream[0].Period != "3650d" {
 		t.Errorf("audit rule %+v, want 3650d like the logs", got.Limits.RetentionStream[0])
+	}
+}
+
+// Somebody who changes the kind of the applications can put a value into them, or take one out,
+// without an edit.
+func TestLokiGoesByNoRetentionThatNobodyWrote(t *testing.T) {
+	ctx := context.Background()
+	without := func(wrote, reads string) *choristerv1alpha1.ChoApplication {
+		app := appKeeping("bank", wrote)
+		app.Status.Audited = &choristerv1alpha1.AuditedState{SpecKind: kindOf(app).version, SpecParts: specHashes(app)}
+		app.Spec.Policy.AuditRetention = reads
+		return app
+	}
+	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}
+	for name, tt := range map[string]struct{ wrote, reads, want string }{
+		"put in":        {"", "90y", "2555d"},
+		"taken out":     {"7y", "", "2555d"},
+		"another field": {"8y", "8y", "2920d"},
+	} {
+		r := newLokiReconciler(t, appKeeping("other", "7y"))
+		reconcileLoki(t, r, cluster)
+		app := without(tt.wrote, tt.reads)
+		app.Spec.Policy.ArchiveRetention = "1y"
+		if err := r.Create(ctx, app); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := reconcileLoki(t, r, cluster); got.Limits.RetentionStream[0].Period != tt.want {
+			t.Errorf("%s: Loki keeps the audit log for %s, want %s", name, got.Limits.RetentionStream[0].Period, tt.want)
+		}
+	}
+
+	r := newLokiReconciler(t, without("7y", ""))
+	if err := r.reconcileObservability(ctx, cluster, false); err == nil || !strings.Contains(err.Error(), "nobody knows how long") {
+		t.Errorf("with nothing that says what it was: %v", err)
+	}
+	if err := r.Get(ctx, types.NamespacedName{Name: lokiConfigMap, Namespace: monitoringNS}, &corev1.ConfigMap{}); !errors.IsNotFound(err) {
+		t.Errorf("Loki got a configuration that deletes too early: %v", err)
 	}
 }
 

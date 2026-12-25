@@ -196,7 +196,7 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// stays running. Creating one waits.
 	exists := sandbox.Status.Namespace == nsName
 	if exists {
-		if err := r.ensureSandboxIsolation(ctx, sandbox, app, nsName, targetClient); errors.IsConflict(err) {
+		if err := r.ensureSandboxIsolation(ctx, sandbox, nsName, targetClient); errors.IsConflict(err) {
 			return ctrl.Result{}, err
 		} else if err != nil {
 			return ctrl.Result{}, goerrors.Join(err, deliverAudit(ctx, r.Client, r.AuditLogger, sandbox))
@@ -245,7 +245,7 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	// Ensure the sandbox namespace and its policies on the target cluster.
 	if !exists {
-		if err := r.ensureSandboxIsolation(ctx, sandbox, app, nsName, targetClient); err != nil {
+		if err := r.ensureSandboxIsolation(ctx, sandbox, nsName, targetClient); err != nil {
 			return ctrl.Result{}, err
 		}
 		if err := deliverAudit(ctx, r.Client, r.AuditLogger, sandbox); err != nil {
@@ -291,6 +291,9 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 // doesn't count as idle. The rights in it end with that, while its namespace stays until
 // the audit log has the reason, see auditSandboxEnd.
 func (r *ChoSandboxReconciler) endIdle(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, app *choristerv1alpha1.ChoApplication) (ended bool, err error) {
+	if app != nil && !onRecord(app) && len(unedited(app)) == 0 {
+		return false, nil // Soon it is. A warning stays, or its day would begin again with each edit.
+	}
 	if sandbox.Status.LastApplyTime == nil || app == nil || app.Spec.Policy.Sandbox == nil || app.Spec.Policy.Sandbox.MaxIdleDays == nil ||
 		*app.Spec.Policy.Sandbox.MaxIdleDays <= 0 {
 		meta.RemoveStatusCondition(&sandbox.Status.Conditions, conditionIdleWarning)
@@ -299,6 +302,9 @@ func (r *ChoSandboxReconciler) endIdle(ctx context.Context, sandbox *choristerv1
 	since, unknown, err := r.seesActivitySince(ctx, sandbox)
 	if err != nil {
 		return false, err
+	}
+	if changed := uneditedParts(app); len(changed) > 0 {
+		unknown = "its application changed although nobody edited it, so the number of days may be one that nobody wrote: " + strings.Join(changed, ", ")
 	}
 	if unknown != "" {
 		setCondition(&sandbox.Status.Conditions, metav1.Condition{
@@ -438,13 +444,9 @@ func (r *ChoSandboxReconciler) checkNamespace(ctx context.Context, sandbox *chor
 }
 
 // ensureSandboxIsolation creates the sandbox namespace and its policies, or puts
-// back what is missing or changed. app is nil when the application is unknown.
-func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, app *choristerv1alpha1.ChoApplication, nsName string, targetClient client.Client) error {
-	psaLevel := "restricted"
-	if app != nil {
-		psaLevel = psaLevelForCompliance(app.Spec.Policy.Compliance)
-	}
-	if err := ensureIsolatedNamespace(ctx, targetClient, ownership.ForSandbox(sandbox), psaLevel); err != nil {
+// back what is missing or changed.
+func (r *ChoSandboxReconciler) ensureSandboxIsolation(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, nsName string, targetClient client.Client) error {
+	if err := ensureIsolatedNamespace(ctx, targetClient, ownership.ForSandbox(sandbox)); err != nil {
 		return err
 	}
 	return r.keepSandboxClosed(ctx, sandbox, nsName, targetClient)

@@ -355,20 +355,6 @@ func uniqueImagesFromComputes(computes []choristerv1alpha1.ChoCompute) []string 
 	return images
 }
 
-// psaLevelForCompliance maps a compliance profile to a Pod Security Admission level.
-func psaLevelForCompliance(compliance string) string {
-	switch compliance {
-	case "regulated":
-		return "restricted"
-	case "standard":
-		return "restricted"
-	case "essential":
-		return "restricted"
-	default:
-		return "baseline"
-	}
-}
-
 // ensureResourceQuota creates a ResourceQuota in the domain namespace if quotas are configured.
 func (r *ChoApplicationReconciler) ensureResourceQuota(ctx context.Context, app *choristerv1alpha1.ChoApplication, nsName string) error {
 	if app.Spec.Policy.Quotas == nil || app.Spec.Policy.Quotas.DefaultPerDomain == nil {

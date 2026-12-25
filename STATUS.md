@@ -93,9 +93,8 @@ means:
   compliance report asks the nodes itself. Traffic goes on if it is off. Compared with
   what is on the wire between two nodes: on and off, with WireGuard only.
   Between pods on one node nothing is encrypted.
-- **ChoSandbox** → own namespace, closed except for traffic within it, and the Pod Security level of
-  the application's production namespaces ("restricted" when the application is
-  unknown). `Ready` is False while a pod uses the network of its node, because no
+- **ChoSandbox** → own namespace, closed except for traffic within it, and the Pod Security level
+  "restricted", as in production. `Ready` is False while a pod uses the network of its node, because no
   network policy applies to such a pod. Its application, domain and name can't be
   changed later, because its namespace is named after them.
 - **Kubernetes 1.33 or later** → `chorister setup` changes nothing on an older cluster, and
@@ -163,7 +162,9 @@ means:
   same generation, no path opens because of it, nothing is promoted and no membership of the application gets new rights. `Ready` is
   `False` with `ChangedWithoutEdit` and names the fields, the audit log has `SpecChangedWithoutEdit` (and `SpecChangedWithoutEditOver`),
   and part 1 of the evidence says so. That lasts until somebody edits the same part, such as `domains[shop]`. If that edit keeps the value,
-  it counts as edited, and the event names every field that differs. What it took away closes at once. After an update of chorister that
+  it counts as edited, and the event names every field that differs. What it took away closes at once.
+  It destroys nothing either: no sandbox is removed for a `maxIdleDays` that nobody wrote (its condition `IdleWarning` says so), and such an
+  `auditRetention` neither shortens nor lengthens how long Loki keeps the audit log. After an update of chorister that
   reads an object differently, the audit log has `ApplicationReadDifferently` once, and the object works on. Limits: an edit before
   chorister has looked counts for everything that changed until then, and the event shows all of it.
   **Production runs what a promotion put there.** Each controller compares a component with `status.promoted` of the application right before

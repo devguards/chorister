@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -171,6 +172,16 @@ func (r *ChoClusterReconciler) auditRetention(ctx context.Context, logs time.Dur
 	}
 	for i := range apps.Items {
 		app := &apps.Items[i]
+		if _, changed := unedited(app)["policy"]; changed &&
+			slices.Contains(changedParts(auditedOf(app).SpecParts, specHashes(app), true), "policy/auditRetention") {
+			// Nobody wrote what is there now. What was there before is in before. Without that,
+			// nobody knows it, and Loki would delete what it should keep.
+			if before == "" {
+				return 0, fmt.Errorf("nobody knows how long to keep the audit log: auditRetention of ChoApplication %s/%s changed although nobody edited it, "+
+					"and ConfigMap %s, which had the longest one, is gone. Set auditRetention again with an edit", app.Namespace, app.Name, lokiConfigMap)
+			}
+			continue
+		}
 		if errs := validation.ValidateAuditRetention(app); len(errs) > 0 {
 			// The webhook refuses these. One that got in must not stop the cluster.
 			logf.FromContext(ctx).Info("Ignored the audit retention of ChoApplication",

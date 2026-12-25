@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -29,6 +30,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -264,6 +266,52 @@ var _ = Describe("Content that changed without an edit", func() {
 		settle(ar, app)
 		settle(r, network)
 		Expect(rules()).To(ConsistOf("shop-ingress", "shop-egress"))
+	})
+
+	It("removes no sandbox because of days that nobody wrote", func() {
+		app := newApp()
+		ar := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(ar, app)
+		r := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: name, Domain: "a", Name: "try", Owner: "owner@example.com"}}
+		Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
+		settle(r, sandbox)
+		webhooksSeen(48 * time.Hour)
+		look := func() {
+			GinkgoHelper()
+			longIdle(sandbox)
+			Expect(k8sClient.Status().Update(ctx, sandbox)).To(Succeed())
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(sandbox)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox)).To(Succeed())
+		}
+
+		cure := addDefault("choapplications", map[string]any{"maxIdleDays": 1}, "policy", "sandbox")
+		Eventually(func() *choristerv1alpha1.SandboxPolicy {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			return app.Spec.Policy.Sandbox
+		}).ShouldNot(BeNil())
+		look()
+		Expect(sandbox.DeletionTimestamp).To(BeNil())
+		warning := meta.FindStatusCondition(sandbox.Status.Conditions, conditionIdleWarning)
+		Expect(warning.Status).To(Equal(metav1.ConditionUnknown))
+		Expect(warning.Message).To(ContainSubstring("nobody edited it, so the number of days may be one that nobody wrote: policy (sandbox)"))
+
+		By("days that somebody wrote, before they are on record and after")
+		cure()
+		Eventually(func() *choristerv1alpha1.SandboxPolicy {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			return app.Spec.Policy.Sandbox
+		}).Should(BeNil())
+		app.Spec.Policy.Sandbox = &choristerv1alpha1.SandboxPolicy{MaxIdleDays: ptr.To(1)}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		look()
+		Expect(sandbox.DeletionTimestamp).To(BeNil())
+		Expect(meta.FindStatusCondition(sandbox.Status.Conditions, conditionIdleWarning).Status).To(Equal(metav1.ConditionTrue), "the warning stays")
+		settle(ar, app)
+		look()
+		Expect(sandbox.DeletionTimestamp).NotTo(BeNil())
 	})
 
 	It("goes on after an update of chorister that reads the same differently", func() {

@@ -280,8 +280,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 		}
 	}
 	for domain, namespace := range mine {
-		if err := ensureIsolatedNamespace(ctx, r.Client, ownership.ForDomain(app, domain),
-			psaLevelForCompliance(app.Spec.Policy.Compliance)); err != nil {
+		if err := ensureIsolatedNamespace(ctx, r.Client, ownership.ForDomain(app, domain)); err != nil {
 			errs = append(errs, err)
 			delete(mine, domain)
 			continue
@@ -847,7 +846,8 @@ func (r *ChoApplicationReconciler) reportWaitingLinks(ctx context.Context, app *
 // ensureIsolatedNamespace creates the namespace of a claim, or puts back labels that
 // are missing or changed. The Pod Security labels matter for the network as well: a
 // pod on the network of its node is outside the reach of every network policy.
-func ensureIsolatedNamespace(ctx context.Context, c client.Client, claim ownership.Claim, psaLevel string) error {
+func ensureIsolatedNamespace(ctx context.Context, c client.Client, claim ownership.Claim) error {
+	const psaLevel = "restricted" // whatever the application says
 	desired := map[string]string{
 		"pod-security.kubernetes.io/enforce": psaLevel,
 		"pod-security.kubernetes.io/audit":   psaLevel,
