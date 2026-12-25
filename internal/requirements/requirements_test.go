@@ -53,6 +53,12 @@ func podOnA(label, value string, ready corev1.ConditionStatus) client.Object {
 	}
 }
 
+func controllerOn(node, name string) client.Object {
+	pod := podOnA("control-plane", "controller-manager", corev1.ConditionTrue).(*corev1.Pod)
+	pod.Namespace, pod.Name, pod.Spec.NodeName = "cho-system", name, node
+	return pod
+}
+
 func settings(data map[string]string) client.Object {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "cilium-config"}, Data: data}
 }
@@ -121,6 +127,13 @@ func TestCheck(t *testing.T) {
 		"StackGres is starting":        {StackGres, []string{stackgres}, []client.Object{podOnA("app", "stackgres-operator", corev1.ConditionFalse)}, broken, "no pod that is ready"},
 		"StackGres, on one node":       {StackGres, []string{stackgres}, []client.Object{node("b"), podOnA("app", "stackgres-operator", corev1.ConditionTrue)}, works, ""},
 		"Tetragon on one node of two":  {Tetragon, []string{tetragon}, []client.Object{node("b"), podOnA("app.kubernetes.io/name", "tetragon", corev1.ConditionTrue)}, broken, "1 of 2 nodes"},
+		"both controllers on one of two machines": {Controllers, nil, []client.Object{node("b"), controllerOn("a", "x"), controllerOn("a", "y")}, broken,
+			"only on the machine a, and there is another one for its second controller. If both pods are there, delete one: kubectl -n cho-system delete pod x. Without it a lost machine"},
+		"a controller on each machine":          {Controllers, nil, []client.Object{node("b"), controllerOn("a", "x"), controllerOn("b", "y")}, works, ""},
+		"two controllers, and only one machine": {Controllers, nil, []client.Object{controllerOn("a", "x"), controllerOn("a", "y")}, works, ""},
+		"the other machine isn't for them": {Controllers, nil, []client.Object{&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "b"},
+			Spec: corev1.NodeSpec{Taints: []corev1.Taint{{Key: "node-role.kubernetes.io/control-plane", Effect: corev1.TaintEffectNoSchedule}}}},
+			controllerOn("a", "x"), controllerOn("a", "y")}, works, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			known := runtime.NewScheme() // The fake cluster adds kinds to it.

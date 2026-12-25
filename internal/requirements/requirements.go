@@ -34,6 +34,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/access"
+	"github.com/chorister-dev/chorister/internal/query"
 )
 
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gatewayclasses,verbs=get;list;watch
@@ -47,6 +48,7 @@ const (
 	Gateway      = "gateway-class"
 	StackGres    = "stackgres"
 	Tetragon     = "tetragon"
+	Controllers  = "two-controllers"
 )
 
 // DefaultGatewayClass is the one Cilium makes.
@@ -115,6 +117,11 @@ var requirements = []requirement{{
 	},
 	repair: []string{"kubectl describe pods --all-namespaces --selector app.kubernetes.io/name=tetragon"},
 	check:  checkOperator("Tetragon", schema.GroupKind{Group: "cilium.io", Kind: "TracingPolicyNamespaced"}, "v1alpha1", "app.kubernetes.io/name", "tetragon", true),
+}, {
+	name:    Controllers,
+	without: "a lost machine can stop chorister for several minutes. The network rules hold meanwhile, but nobody can change them, or isolate a domain",
+	repair:  []string{"kubectl -n " + query.ControlPlaneNamespace + " get pods --selector control-plane=controller-manager --output wide"},
+	check:   checkControllers,
 }}
 
 // cluster is what the checks look at.
@@ -145,6 +152,9 @@ func Check(ctx context.Context, c client.Client, logs *access.AgentLogs, gateway
 		state, problem, err := r.check(ctx, now)
 		if err != nil {
 			state, problem = choristerv1alpha1.RequirementUnknown, "It can't be checked: "+text(err)
+		}
+		if state == "" {
+			continue // It isn't there to be looked at yet.
 		}
 		status := choristerv1alpha1.RequirementStatus{Name: r.name, Required: r.required, State: state}
 		if state != choristerv1alpha1.RequirementWorks {
@@ -262,9 +272,7 @@ func checkOperator(title string, kind schema.GroupKind, version, label, value st
 		ready := map[string]bool{}
 		for i := range c.pods {
 			pod := &c.pods[i]
-			if pod.Labels[label] == value && slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
-				return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-			}) {
+			if pod.Labels[label] == value && isReady(pod) {
 				ready[pod.Spec.NodeName] = true
 			}
 		}
@@ -276,6 +284,41 @@ func checkOperator(title string, kind schema.GroupKind, version, label, value st
 		}
 		return choristerv1alpha1.RequirementWorks, "", nil
 	}
+}
+
+func isReady(pod *corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	})
+}
+
+// checkControllers says when chorister would be gone with one machine although there is another one for it.
+// Kubernetes puts its two pods on two machines when they start, and leaves them where they are when a machine comes back.
+func checkControllers(_ context.Context, c *cluster) (state, problem string, err error) {
+	var on, pods []string
+	for i := range c.pods {
+		pod := &c.pods[i]
+		if pod.Namespace != query.ControlPlaneNamespace || pod.Labels["control-plane"] != "controller-manager" {
+			continue
+		}
+		pods = append(pods, pod.Name)
+		if isReady(pod) && pod.DeletionTimestamp == nil && !slices.Contains(on, pod.Spec.NodeName) {
+			on = append(on, pod.Spec.NodeName)
+		}
+	}
+	if len(pods) == 0 {
+		return "", "", nil
+	}
+	free := slices.ContainsFunc(c.nodes, func(n corev1.Node) bool {
+		return !slices.Contains(on, n.Name) && !n.Spec.Unschedulable &&
+			!slices.ContainsFunc(n.Spec.Taints, func(t corev1.Taint) bool { return t.Effect != corev1.TaintEffectPreferNoSchedule })
+	})
+	if len(on) != 1 || !free {
+		return choristerv1alpha1.RequirementWorks, "", nil
+	}
+	slices.Sort(pods)
+	return choristerv1alpha1.RequirementNotWorking, fmt.Sprintf("chorister runs only on the machine %s, and there is another one for its second controller. "+
+		"If both pods are there, delete one: kubectl -n %s delete pod %s", on[0], query.ControlPlaneNamespace, pods[0]), nil
 }
 
 func (c *cluster) serves(kind schema.GroupKind, version string) (bool, error) {
