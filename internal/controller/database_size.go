@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -36,19 +37,29 @@ const (
 	conditionApplied = "Applied"
 	// reasonBackupRuns is why a change of a database waits for StackGres.
 	reasonBackupRuns = "WaitsForBackup"
+	// reasonNoVolume is why nobody can say whether the volume has the right size. Nothing is wrong with
+	// the volume: usually it waits for the pod to get a node.
+	reasonNoVolume = "NoVolume"
+	// reasonNewPassword is why the Secret doesn't open the database for a moment.
+	reasonNewPassword = "NewPassword"
 	// appliedCheck is how often a database is looked at that doesn't run the way its spec says.
 	appliedCheck = 10 * time.Second
 )
 
 // hasOldSize says whether a pod of db has another size than its spec says. StackGres starts pods
-// again only when it is told to, see buildSGCluster. ok is false if there is no pod.
-func hasOldSize(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase) (old, ok bool, err error) {
+// again only when it is told to, see buildSGCluster. ok is false if there is no pod, and noNode is true if
+// there are some and none of them has a place to run.
+func hasOldSize(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase) (old, ok, noNode bool, err error) {
 	pods := &corev1.PodList{}
 	if err := c.List(ctx, pods, client.InNamespace(db.Namespace), client.MatchingLabels{"stackgres.io/cluster-name": sgClusterName(db)}); err != nil {
-		return false, false, fmt.Errorf("read the pods of the database: %w", err)
+		return false, false, false, fmt.Errorf("read the pods of the database: %w", err)
 	}
 	cpu, memory := dbProfileResources(db.Spec.Size)
+	noNode = len(pods.Items) > 0
 	for i := range pods.Items {
+		noNode = noNode && slices.ContainsFunc(pods.Items[i].Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse
+		})
 		for _, container := range pods.Items[i].Spec.Containers {
 			if container.Name != "patroni" {
 				continue
@@ -58,7 +69,7 @@ func hasOldSize(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoD
 			old = old || has.Cpu().Cmp(resource.MustParse(cpu)) != 0 || has.Memory().Cmp(resource.MustParse(memory)) != 0
 		}
 	}
-	return old, ok, nil
+	return old, ok, noNode, nil
 }
 
 // appliedCondition says whether db, which runs, does that the way its spec says. locked is whether
@@ -88,6 +99,10 @@ func appliedCondition(ctx context.Context, c client.Client, db *choristerv1alpha
 		has := claims.Items[i].Status.Capacity.Storage()
 		if !isIts(&claims.Items[i]) || has.Cmp(wants) >= 0 {
 			continue
+		}
+		if has.IsZero() {
+			applied.Reason, applied.Message = reasonNoVolume, "Its volume isn't there yet"
+			return applied, nil
 		}
 		applied.Reason = "VolumeTooSmall"
 		applied.Message = fmt.Sprintf("Its volume has %s, and the size %s has %s", has, size, &wants)

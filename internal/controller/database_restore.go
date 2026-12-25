@@ -95,8 +95,8 @@ func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *chorist
 }
 
 // sayRestored adds to ready, the condition of db, what became of the backup that db names, and
-// notes in its status once it runs with it.
-func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan, ready *metav1.Condition) error {
+// notes in its status once it runs with it. noNode is whether its pod has none: the backup isn't the reason then.
+func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan, noNode bool, ready *metav1.Condition) error {
 	if db.Spec.RestoreFrom == "" {
 		return nil
 	}
@@ -113,6 +113,9 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 		if from, _, _ := unstructured.NestedString(cluster.Object, "spec", "initialData", "restore", "fromBackup", "name"); from != restoredName(db) {
 			ready.Status, ready.Reason = metav1.ConditionFalse, "NotRestored"
 			ready.Message = "It had data already, so it didn't begin with the backup in spec.restoreFrom. " + ready.Message
+			return nil
+		}
+		if noNode && ready.Status != metav1.ConditionTrue {
 			return nil
 		}
 		if ready.Status != metav1.ConditionTrue {

@@ -192,6 +192,9 @@ func passwordWaits(secret *corev1.Secret) bool {
 	return works != "" && works != secret.Annotations[passwordChangedAnnotation]
 }
 
+// newPasswordComes is what a database says after passwordWaits, while StackGres is on time.
+const newPasswordComes = "Its new password works within about a minute. Until then the one before opens it"
+
 // getsPassword begins what a database says while a request for a new password waits.
 const getsPassword = "It gets the new password that somebody asked for "
 
@@ -219,6 +222,8 @@ func (r *ChoDatabaseReconciler) passwordAsked(ctx context.Context, db *chorister
 		return nil, "", getsPassword + "when that is in the audit log", nil
 	case !db.Status.Ready:
 		return nil, "", getsPassword + "when it runs", nil
+	case slices.ContainsFunc(db.Status.Conditions, func(c metav1.Condition) bool { return c.Type == conditionApplied && c.Reason == reasonNewPassword }):
+		return nil, "", getsPassword + "when the one that is on its way works", nil
 	}
 	return app, notes[at].User, "", nil
 }

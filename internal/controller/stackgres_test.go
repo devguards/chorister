@@ -659,10 +659,11 @@ var _ = Describe("A database with StackGres", func() {
 			name, _, _ := unstructured.NestedString(cluster.Object, "spec", "initialData", "restore", "fromBackup", "name")
 			return name
 		}
+		noNode := false
 		says := func(c client.Client, db *choristerv1alpha1.ChoDatabase, plan *backupPlan, runs ...metav1.ConditionStatus) metav1.Condition {
 			GinkgoHelper()
 			ready := metav1.Condition{Status: append(runs, metav1.ConditionTrue)[0], Message: "Runs"}
-			Expect((&ChoDatabaseReconciler{Client: c}).sayRestored(ctx, db, plan, &ready)).To(Succeed())
+			Expect((&ChoDatabaseReconciler{Client: c}).sayRestored(ctx, db, plan, noNode, &ready)).To(Succeed())
 			return ready
 		}
 
@@ -680,6 +681,9 @@ var _ = Describe("A database with StackGres", func() {
 
 			Expect(says(c, db, plan, metav1.ConditionFalse).Message).To(ContainSubstring("doesn't start if that isn't in the bucket"))
 			Expect(db.Status.Restored).To(BeNil(), "it doesn't run yet")
+			noNode = true
+			Expect(says(c, db, plan, metav1.ConditionFalse).Message).To(Equal("Runs"), "nobody has looked into the bucket")
+			noNode = false
 			Expect(says(c, db, plan).Message).To(Equal("Runs. It began with the backup " + of))
 			Expect(db.Status.Restored.Path).To(Equal(of))
 		})
@@ -778,6 +782,7 @@ var _ = Describe("A database with StackGres", func() {
 			lease   *corev1.Endpoints //nolint:staticcheck // Patroni writes to this kind.
 			cluster *unstructured.Unstructured
 			event   *corev1.Event
+			pod     []client.Object // With its volume claim.
 			db      *choristerv1alpha1.ChoDatabase
 		}
 		ran := func(w *world, scripts ...any) {
@@ -1001,10 +1006,21 @@ var _ = Describe("A database with StackGres", func() {
 			pods, second, took := look()
 			Expect([]string{pods, took}).To(Equal([]string{first, ""}), "it doesn't work yet")
 			Expect(second).NotTo(Equal(password))
-			Expect(db.Status.Ready).To(BeFalse())
+			// The programs that run go on with the one before. Only a promotion waits.
+			Expect(db.Status.Ready).To(BeTrue())
+			Expect(meta.FindStatusCondition(db.Status.Conditions, "Ready").Message).To(HavePrefix("Runs. " + newPasswordComes))
+			Expect(meta.FindStatusCondition(db.Status.Conditions, "Applied").Reason).To(Equal(reasonNewPassword))
 			Expect(app.Annotations).To(HaveKeyWithValue(choristerv1alpha1.NewPasswordAnnotation, "web/main"))
 			pods, same, _ = look()
 			Expect([]string{pods, same}).To(Equal([]string{first, second}))
+
+			By("another one asked for before that")
+			app.Annotations[choristerv1alpha1.NewPasswordAnnotation] = "web/main,pay/main"
+			Expect(c.Update(ctx, app)).To(Succeed())
+			pods, same, took = look()
+			Expect([]string{pods, same, took}).To(Equal([]string{first, second, ""}), "one after the other, or nobody could say who asked for which")
+			app.Annotations[choristerv1alpha1.NewPasswordAnnotation] = "web/main"
+			Expect(c.Update(ctx, app)).To(Succeed())
 
 			By("the database taking it")
 			w = atWork(c, db)
@@ -1094,9 +1110,15 @@ var _ = Describe("A database with StackGres", func() {
 			if w.event != nil {
 				Expect(c.Create(ctx, w.event)).To(Succeed())
 			}
+			for _, o := range w.pod {
+				Expect(c.Create(ctx, o)).To(Succeed())
+			}
 
 			condition, result = ready()
 			Expect(condition.Message).To(ContainSubstring(want))
+			if len(w.pod) > 0 {
+				Expect(condition.Message).To(Equal(want), "nothing about the volume, which waits for the pod")
+			}
 			Expect(strings.Contains(condition.Message, "StackGres says")).To(Equal(strings.Contains(want, "StackGres says")))
 			if strings.HasPrefix(want, "Runs") {
 				Expect(condition.Status).To(Equal(metav1.ConditionTrue))
@@ -1124,6 +1146,15 @@ var _ = Describe("A database with StackGres", func() {
 				w.event = &corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "e"}, Type: "Warning", Message: "no such thing",
 					InvolvedObject: corev1.ObjectReference{Kind: "SGCluster", Name: "pay-main"}, LastTimestamp: metav1.NewTime(time.Now().Add(-time.Hour))}
 			}, "0 of 1 pods of this version are ready"),
+			Entry("no node with room, and so no volume yet", func(w *world) {
+				w.set.Status.ReadyReplicas = 0
+				w.set.Spec.Template.Labels = map[string]string{"stackgres.io/cluster-name": "pay-main"}
+				its := metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-0", Labels: w.set.Spec.Template.Labels}
+				w.pod = []client.Object{&corev1.PersistentVolumeClaim{ObjectMeta: its}, &corev1.Pod{ObjectMeta: its,
+					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "patroni", Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1"), corev1.ResourceMemory: resource.MustParse("2Gi")}}}}},
+					Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Message: "0/1 nodes are available: 1 Insufficient cpu"}}}}}
+			}, "Can't be used: pod pay-main-0 has no node: 0/1 nodes are available: 1 Insufficient cpu"),
 			Entry("two instances, and none of them ready", func(w *world) { w.db.Spec.HA, w.set.Status.ReadyReplicas = true, 0 }, "Can't be used: 0 of 2 pods of this version are ready"),
 			Entry("no primary instance", func(w *world) { delete(w.lease.Annotations, "leader") }, "no instance is the primary one yet"),
 			Entry("a primary instance that is cut off", func(w *world) { w.lease.Annotations["renewTime"] = "2026-12-25T01:53:30.123456+00:00" },

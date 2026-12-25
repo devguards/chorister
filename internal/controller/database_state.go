@@ -144,6 +144,9 @@ func primaryProblem(ctx context.Context, c client.Client, key client.ObjectKey) 
 	return "", nil
 }
 
+// loginWaits begins what loginProblem says when nothing is wrong and StackGres only has to get to it.
+const loginWaits = "StackGres hasn't set up the "
+
 // loginProblem says why the login in the Secret doesn't work yet. StackGres notes the version of
 // each script that it ran last.
 func loginProblem(name string, cluster, script *sgClusterState) string {
@@ -167,7 +170,7 @@ func loginProblem(name string, cluster, script *sgClusterState) string {
 		}
 		for _, want := range script.Spec.Scripts {
 			if version, ok := done[want.ID]; !ok || version != want.Version {
-				return fmt.Sprintf("StackGres hasn't set up the %s yet. It does so once a minute", want.Name)
+				return fmt.Sprintf(loginWaits+"%s yet. It does so once a minute", want.Name)
 			}
 		}
 		return ""

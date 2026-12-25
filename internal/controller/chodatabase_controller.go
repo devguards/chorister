@@ -213,7 +213,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			log.Info("Made a new password", "name", db.Name)
 		}
 	}
-	old, hasPods, err := hasOldSize(ctx, r.Client, db)
+	old, hasPods, noNode, err := hasOldSize(ctx, r.Client, db)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -248,11 +248,16 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		at, err := time.Parse(time.RFC3339, changed)
+		// The programs that run have the password of before, and that works until the new one does.
+		comes := strings.HasPrefix(problem, loginWaits) && passwordWaits(secret) && err == nil && time.Since(at) < 5*time.Minute
+		if comes {
+			problem = ""
+		}
 		if ready, result = workloadCondition(db, problem); problem != "" {
 			ready.Message = "Can't be used: " + redact.Text(problem)
-			if at, err := time.Parse(time.RFC3339, changed); err == nil && time.Since(at) < 5*time.Minute && passwordWaits(secret) {
-				result.RequeueAfter = passwordCheck
-			}
+		} else if comes {
+			result.RequeueAfter = passwordCheck
 		} else {
 			if err := r.notePassword(ctx, secret, changed, "", true); err != nil {
 				return ctrl.Result{}, err
@@ -263,20 +268,24 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			result.RequeueAfter = databaseCheck
 			ready.Message = "Runs, and the Secret " + secretName + " opens it"
 		}
-		if hasPods || lacks != "" {
+		if hasPods || lacks != "" || comes {
 			applied, err := appliedCondition(ctx, r.Client, db, old, locked, lacks)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
+			if comes {
+				applied.Status, applied.Reason, applied.Message = metav1.ConditionFalse, reasonNewPassword, newPasswordComes
+			}
 			applied.Message = redact.Text(applied.Message)
 			setCondition(&db.Status.Conditions, applied)
-			if applied.Status == metav1.ConditionFalse {
+			// Without a volume, the problem is why.
+			if applied.Status == metav1.ConditionFalse && (problem == "" || applied.Reason != reasonNoVolume) {
 				says := applied.Message
 				if problem != "" { // It ends with what StackGres says already.
 					says, _, _ = strings.Cut(says, ". StackGres says: ")
 				}
 				ready.Message += ". " + says
-				result.RequeueAfter = appliedCheck
+				result.RequeueAfter = min(result.RequeueAfter, appliedCheck)
 				restart = false
 			}
 		}
@@ -290,7 +299,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if problem == "" {
 			ready.Message += ". " + backedUp
 		}
-		if err := r.sayRestored(ctx, db, plan, &ready); err != nil {
+		if err := r.sayRestored(ctx, db, plan, noNode, &ready); err != nil {
 			return ctrl.Result{}, err
 		}
 	} else {

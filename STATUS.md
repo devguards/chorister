@@ -352,7 +352,8 @@ means:
   password, `DatabasePasswordWorks` says so in the audit log, with who asked. A name that production in this cluster doesn't have is refused.
   In a sandbox, delete the Secret, or write another `password` into it: visible ASCII, up to 128 characters,
   anything else is replaced. chorister corrects the other keys.
-  The database takes the new password within about a minute, and until then the old one goes on working. Then chorister starts the
+  The database takes the new password within about a minute, and until then the old one goes on working: `Ready` stays `True` and says so,
+  `Applied` is `False` (`NewPassword`), and a promotion or another request waits. Then chorister starts the
   computes of the domain that name the Secret again, a quarter of their pods at a time (at least one) and never fewer than
   `replicas`. That needs room for these pods beside the others. What a program notices: connections that are open go on until its pod stops. New ones with the old
   password are refused from the moment the database has the new one until the pod is replaced: seen on 2026-12-25 with
