@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -26,6 +27,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -33,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 // The namespaces of domains enforce the Pod Security level "restricted". Here the API
@@ -87,6 +90,67 @@ func TestWorkloadConditionHidesLogin(t *testing.T) {
 	cond, _ := workloadCondition(&appsv1.Deployment{}, `pod p: InvalidImageName: Failed to apply default image tag "bob:hunter2@reg.example.com/app": invalid reference format`)
 	if strings.Contains(cond.Message, "hunter2") || !strings.Contains(cond.Message, `"***@reg.example.com/app"`) {
 		t.Error(cond.Message)
+	}
+}
+
+// The scheduler only says that "1 node(s) didn't match PersistentVolume's node affinity". That there is no such node
+// any more, and which one it was, nobody can guess from that.
+func TestVolumeOnALostMachine(t *testing.T) {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "db-0", Namespace: "n", Labels: map[string]string{"app": "db"}},
+		Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "tmp"}, {Name: "data", VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data-db-0"}}}}},
+		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Message: "0/2 nodes are available"}}}}
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-db-0", Namespace: "n"}, Spec: corev1.PersistentVolumeClaimSpec{VolumeName: "pv"}}
+	volume := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "pv"}, Spec: corev1.PersistentVolumeSpec{NodeAffinity: &corev1.VolumeNodeAffinity{
+		Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{
+			{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"m2"}}}}}}}}}
+	node := func(name string) client.Object {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-" + name, Labels: map[string]string{corev1.LabelHostname: name}}}
+	}
+	for want, objs := range map[string][]client.Object{
+		"pod db-0 has no node: its data is on the machine m2, which isn't in the cluster any more. It is there again if that machine comes back with the same name. " +
+			`If it doesn't, see "When a machine is lost for good" in docs/restore-a-database.md`: {pod, claim, volume, node("m1")},
+		"pod db-0 has no node: 0/2 nodes are available":  {pod, claim, volume, node("m1"), node("m2")},
+		"pod db-0 has no node: 0/2 nodes are available ": {pod, claim, node("m1")},
+	} {
+		cl := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(objs...).Build()
+		if got, err := podProblem(t.Context(), cl, "n", pod.Labels, 0, 1); err != nil || got != strings.TrimSpace(want) {
+			t.Errorf("got %q, %v, want %q", got, err, want)
+		}
+	}
+}
+
+// One of two instances got a new volume because its machine was lost for good. The other one has all the data.
+func TestDataOfADatabaseWithTwoInstances(t *testing.T) {
+	const claim = "PersistentVolumeClaim/shop-pay/pay-main-data-pay-main-"
+	ours := runtime.NewScheme()
+	if err := errors.Join(corev1.AddToScheme(ours), choristerv1alpha1.AddToScheme(ours)); err != nil {
+		t.Fatal(err)
+	}
+	for want, c := range map[string]struct {
+		ha      bool
+		missing []string
+	}{
+		"":                                   {true, []string{"1"}},
+		ruleName(claim+"1") + " was deleted": {false, []string{"1"}}, // what is left of a second instance can be old
+		ruleName(claim+"0") + " was deleted; " + ruleName(claim+"1") + " was deleted": {true, []string{"0", "1"}},
+	} {
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "home"}}
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay", Annotations: map[string]string{ownership.Annotation: ownership.ApplicationOwner(app)}}}
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: ns.Name}, Spec: choristerv1alpha1.ChoDatabaseSpec{HA: c.ha}}
+		app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{
+			{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "main"}, Request: "p1"}}}}
+		app.Status.Volumes, app.Status.Missing = map[string]choristerv1alpha1.PromotedVolume{}, map[string]string{}
+		for _, instance := range []string{"0", "1"} {
+			app.Status.Volumes[claim+instance] = choristerv1alpha1.PromotedVolume{Component: kindDatabase + "/shop-pay/main", UID: "u", Request: "p1"}
+		}
+		for _, instance := range c.missing {
+			app.Status.Missing[claim+instance] = volumeDeleted
+		}
+		cl := fake.NewClientBuilder().WithScheme(ours).WithObjects(app, ns).Build()
+		if got, err := lostData(t.Context(), cl, db); err != nil || got != want {
+			t.Errorf("ha %v, lost %v: got %q, %v, want %q", c.ha, c.missing, got, err, want)
+		}
 	}
 }
 

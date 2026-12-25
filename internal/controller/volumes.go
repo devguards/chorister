@@ -415,9 +415,12 @@ func lostData(ctx context.Context, c client.Reader, obj client.Object) (string, 
 		_, missing := app.Status.Missing[key]
 		claimsThere = claimsThere || uses(volume) && !missing && volume.UID != "" && strings.HasPrefix(key, kindClaim+"/")
 	}
+	// Each instance of one with ha has all of it on its own claim. Without ha, a second claim is of an instance that is gone.
+	db, ok := obj.(*choristerv1alpha1.ChoDatabase)
+	twice := ok && db.Spec.HA
 	var lost []string
 	for _, key := range slices.Sorted(maps.Keys(app.Status.Missing)) {
-		if strings.HasPrefix(key, sgClusterGVK.Kind+"/") && claimsThere {
+		if claimsThere && (twice || strings.HasPrefix(key, sgClusterGVK.Kind+"/")) {
 			continue
 		}
 		if volume, ok := app.Status.Volumes[key]; ok && uses(volume) && volume.Request == component.Request {

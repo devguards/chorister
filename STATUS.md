@@ -333,7 +333,8 @@ means:
   The same for the SGCluster of a database is `ProductionDatabaseLost` and `ProductionDatabaseSettled`. If a claim with the data is still
   there when something is found missing, the event names it as `dataStillOn`.
   Until a promotion has put the component there again, its own `Ready` is False too (`DataLost`) and names the claim or the SGCluster.
-  Not so for a database that lost only its SGCluster: chorister makes the next one on the volume that is still there, with the rows and
+  Not so for a database with `ha` that lost the claim of one of its instances: the other one has all the data (tried).
+  Nor for a database that lost only its SGCluster: chorister makes the next one on the volume that is still there, with the rows and
   the login of before (tried with StackGres 1.19.8).
   `AsPromoted` also covers what chorister makes for these components: Deployments, StatefulSets, Jobs, CronJobs, Services, autoscalers,
   disruption budgets, the settings of a queue and the claims of a ChoStorage. chorister compares what the API server has with what it
@@ -404,7 +405,11 @@ means:
     names the machine, and `AccessAsDeclared` says that chorister can't check the rules there, and the audit log as well. `admin access` and the evidence
     say it from the first second, because they ask each machine (tried with one that was off and with one that was frozen). Evidence that was
     collected 5, 80 and 350 seconds after the loss passes `evidence verify`. If the audit log is on the lost machine, the evidence isn't
-    complete, says so and doesn't pass. Not tried: a machine or a volume that never comes back.
+    complete, says so and doesn't pass. An outage of a database in that time gets on record later, once and with the right times.
+  - **A machine that never comes back** (`kubectl delete node`, tried once): Kubernetes gives its pods up after about 45 seconds. The only instance of a
+    database has no node then, and `Ready` names the machine that has its data. With `ha` the other instance goes on, and `Applied` says it.
+    How to give the lost instance a new volume is in docs/restore-a-database.md, "When a machine is lost for good" (tried). Not tried: getting the
+    backup of a single instance into the database that is still there.
   - **A database that was away** is in the audit log, for production: `DatabaseAway` with since when and why, and `DatabaseAwayOver` with until when and
     which instance takes writes now. Since when is when the primary instance last said that it is one (it does so every ten seconds). `DatabasePrimaryChanged`
     is there when another instance took over, or the same one began anew, without chorister seeing the database away: it doesn't know for how long that was. If

@@ -114,7 +114,12 @@ func podProblem(ctx context.Context, c client.Client, namespace string, labels m
 		for _, cond := range pod.Status.Conditions {
 			is[cond.Type] = cond.Status
 			if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse {
-				return fmt.Sprintf("pod %s has no node: %s", pod.Name, cond.Message), nil
+				why := cond.Message
+				if machine := lostMachine(ctx, c, pod); machine != "" {
+					why = fmt.Sprintf("its data is on the machine %s, which isn't in the cluster any more. It is there again if that machine comes back with the same name. "+
+						`If it doesn't, see "When a machine is lost for good" in docs/restore-a-database.md`, machine)
+				}
+				return fmt.Sprintf("pod %s has no node: %s", pod.Name, why), nil
 			}
 		}
 		// The node says both. When it stops answering, Kubernetes changes only the first.
@@ -128,6 +133,29 @@ func podProblem(ctx context.Context, c client.Client, namespace string, labels m
 		}
 	}
 	return fmt.Sprintf("%d of %d pods of this version are ready", ready, want) + lost, nil
+}
+
+// lostMachine names the machine that has a volume of pod on its own disk and isn't in the cluster any more. It is empty
+// if there is none, or if that can't be read: what the scheduler says is right too.
+func lostMachine(ctx context.Context, c client.Client, pod *corev1.Pod) string {
+	for _, v := range pod.Spec.Volumes {
+		claim, volume := &corev1.PersistentVolumeClaim{}, &corev1.PersistentVolume{}
+		if v.PersistentVolumeClaim == nil ||
+			c.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: v.PersistentVolumeClaim.ClaimName}, claim) != nil || claim.Spec.VolumeName == "" ||
+			liveGet(ctx, c, client.ObjectKey{Name: claim.Spec.VolumeName}, volume) != nil || volume.Spec.NodeAffinity == nil || volume.Spec.NodeAffinity.Required == nil {
+			continue
+		}
+		for _, term := range volume.Spec.NodeAffinity.Required.NodeSelectorTerms {
+			for _, on := range term.MatchExpressions {
+				nodes := &corev1.NodeList{}
+				if on.Key == corev1.LabelHostname && on.Operator == corev1.NodeSelectorOpIn && len(on.Values) == 1 &&
+					c.List(ctx, nodes, client.MatchingLabels{on.Key: on.Values[0]}) == nil && len(nodes.Items) == 0 {
+					return on.Values[0]
+				}
+			}
+		}
+	}
+	return ""
 }
 
 const reasonNotRunning = "NotRunning"
