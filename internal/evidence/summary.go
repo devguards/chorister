@@ -433,24 +433,54 @@ func (s *summary) promotionSection() {
 			strings.Join(decided, "; "), state, texts(what), text(p.Name)})
 	}
 	s.table([]string{"Asked at", "Domain", "Asked by", "Decided", "State", "What", "Request"}, rows)
-	if s.c.log != nil {
-		s.authorSection()
+	about := &aboutRequests{}
+	for i := range s.c.promotions { // the order of the table
+		about.add(s.c.promotions[i].Name)
 	}
-	s.changes()
+	if s.c.log != nil {
+		s.authorSection(about)
+	}
+	s.changes(about)
+	s.blocks(about)
+}
+
+// aboutRequests has what part 3 says about each request below its table.
+type aboutRequests struct {
+	names []string
+	items map[string][]string
+}
+
+func (a *aboutRequests) add(request string, items ...string) {
+	if _, there := a.items[request]; !there {
+		if a.items == nil {
+			a.items = map[string][]string{}
+		}
+		a.names = append(a.names, request)
+	}
+	a.items[request] = append(a.items[request], items...)
+}
+
+func (s *summary) blocks(about *aboutRequests) {
+	for _, name := range about.names {
+		if items := about.items[name]; len(items) > 0 {
+			s.line("### Request %s\n", text(name))
+			s.list(items)
+		}
+	}
 }
 
 // maxShownChanges is how many fields of one request the summary has room for.
 const maxShownChanges = 20
 
-// changes lists what each request says that it changes in production.
-func (s *summary) changes() {
-	var items []string
+// changes adds what each request says that it changes in production.
+func (s *summary) changes(about *aboutRequests) {
+	some := false
 	for i := range s.c.promotions {
 		content := s.c.promotions[i].Status.Content
 		if content == nil {
 			continue
 		}
-		items = append(items, restores(s.c.promotions[i].Name, content.Details())...)
+		items := restores(content.Details())
 		room := maxShownChanges
 		left := 0
 		for j := range content.Changes {
@@ -459,45 +489,49 @@ func (s *summary) changes() {
 			shown := lines[:min(len(lines), room)]
 			room -= len(shown)
 			left += len(lines) - len(shown) + int(change.NotShown)
-			item := s.c.promotions[i].Name + " " + change.What()
+			item := begin(change.What())
 			if len(shown) > 0 {
 				item += ": " + short(strings.Join(shown, "; "))
 			}
 			items = append(items, text(item))
 		}
 		if left > 0 {
-			items = append(items, text(fmt.Sprintf("%s: and %s, see %s", s.c.promotions[i].Name, number(left, "more field", "more fields"), promotionsFile)))
+			items = append(items, text(fmt.Sprintf("And %s, see %s", number(left, "more field", "more fields"), promotionsFile)))
 		}
-		items = append(items, besides(s.c.promotions[i].Name, content.Details(), len(s.c.promotions[i].Status.Approvals) > 0)...)
+		items = append(items, besides(content.Details(), len(s.c.promotions[i].Status.Approvals) > 0)...)
+		about.add(s.c.promotions[i].Name, items...)
+		some = some || len(items) > 0
 	}
-	if len(items) > 0 {
+	if some {
 		s.line("What these requests change in production if they are carried out, as they show it to those who decide. They also show the values of variables, commands and labels, which are left out here.\n")
-		s.list(items)
 	}
 }
 
+// begin writes the first letter as at the beginning of a sentence.
+func begin(sentence string) string { return strings.ToUpper(sentence[:1]) + sentence[1:] }
+
 // restores says with which backups a request lets databases begin, or nothing.
-func restores(request string, details map[string]string) []string {
+func restores(details map[string]string) []string {
 	if backups := details["restores"]; backups != "" {
-		return []string{text(request + ": " + backups)}
+		return []string{text(backups)}
 	}
 	return nil
 }
 
 // besides says what a request does in production apart from changing components, and what it warned of, going by the
 // details that its events have. Only somebody who approved it is known to have been warned.
-func besides(request string, details map[string]string, approved bool) (items []string) {
+func besides(details map[string]string, approved bool) (items []string) {
 	for _, what := range []struct{ detail, does string }{
-		{"archives", " archives "}, {"removes", " removes "}, {"leaves", " doesn't use any more: "}, {"startsWith", ": "},
+		{"archives", "Archives "}, {"removes", "Removes "}, {"leaves", "Doesn't use any more: "}, {"startsWith", ""},
 	} {
 		if value := details[what.detail]; value != "" {
-			items = append(items, text(request+what.does+short(value)))
+			items = append(items, text(what.does+short(value)))
 		}
 	}
 	if warnings := details["warnings"]; warnings != "" {
-		who := "the request " + request + " warned: "
+		who := "The request warned: "
 		if approved {
-			who = "the approvers of " + request + " were warned: "
+			who = "The approvers were warned: "
 		}
 		items = append(items, text(who+short(warnings)))
 	}

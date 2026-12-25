@@ -216,10 +216,9 @@ func (s *summary) approversAt(t time.Time) int {
 	return needed
 }
 
-// authorSection lists who changed what the requests copy.
-func (s *summary) authorSection() {
+// authorSection adds who changed what the requests copy.
+func (s *summary) authorSection(about *aboutRequests) {
 	all := s.authorships()
-	items := make([]string, 0, len(all))
 	for _, a := range all {
 		var parts []string
 		for _, w := range a.authors {
@@ -240,10 +239,10 @@ func (s *summary) authorSection() {
 			}
 			parts = append(parts, fmt.Sprintf("approved by %s, who changed it too, and by %s", strings.Join(own, ", "), rest))
 		}
-		items = append(items, text(nameIn(a.request.asked)+": "+strings.Join(parts, "; ")))
+		about.add(nameIn(a.request.asked), text("Authors: "+strings.Join(parts, "; ")))
 	}
-	if len(items) > 0 {
-		s.line("Who changed what these requests copy, in the sandbox, since it was made or since the last promotion from it that was complete when they were asked for. " +
+	if len(all) > 0 {
+		s.line("The authors of a request are those who changed what it copies in the sandbox, since the sandbox was made or since the last promotion from it that was complete when they were asked for. " +
 			"A change counts even if it was undone again, so a request can name somebody whose change it no longer has. " +
 			"\"unknown\" is somebody whom chorister didn't see, because its webhooks were off.\n")
 		if slices.ContainsFunc(all, func(a *authorship) bool {
@@ -251,7 +250,6 @@ func (s *summary) authorSection() {
 		}) {
 			s.line(ownAccountLine)
 		}
-		s.list(items)
 		events := make([]uint64, 0, len(all))
 		for _, a := range all {
 			for _, w := range a.authors {

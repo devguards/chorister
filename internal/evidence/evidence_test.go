@@ -205,7 +205,8 @@ func TestCollectSaysWhatIsMissing(t *testing.T) {
 func TestFindings(t *testing.T) {
 	const (
 		wrong    = "\nWrong now"
-		unknown  = "\nNot checked"
+		unknown  = "\nNot checked, so it may"
+		links    = "\nNot checked, so a path may be open"
 		stricter = "\nDeclared, but closed"
 	)
 	began := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -243,9 +244,9 @@ func TestFindings(t *testing.T) {
 		heading, want string
 	}{
 		"undeclared path": {row(access.NotDeclared), wrong, "a can reach b, any port"},
-		"unknown path":    {row(access.Unknown), unknown, "a to b, any port"},
+		"unknown path":    {row(access.Unknown), links, "a to b, any port"},
 		"closed path":     {row(access.Closed), stricter, "a to b, any port"},
-		"not enforced":    {func(c *content) { c.access.Unchecked = []string{"whether it counts"} }, unknown, "whether it counts"},
+		"not enforced":    {func(c *content) { c.access.Unchecked = []string{"whether it counts"} }, links, "whether it counts"},
 		"failed promotion": {func(c *content) {
 			c.promotions = []choristerv1alpha1.ChoPromotionRequest{{Status: choristerv1alpha1.ChoPromotionRequestStatus{Phase: "Failed"}}}
 		}, wrong, "A change to production failed"},
@@ -255,6 +256,12 @@ func TestFindings(t *testing.T) {
 		"what to do about a failed check": {func(c *content) {
 			c.compliance.Checks = []report.ComplianceCheck{{ControlID: "audit-log-stored", Status: report.CheckFail, Evidence: "auditRetention is not set in the application policy"}}
 		}, wrong, "auditRetention is not set in the application policy. Say in the application how long events have to stay (policy.auditRetention, such as 2y) (see part 6, audit-log-stored)"},
+		"check of the network without a result": {func(c *content) {
+			c.compliance.Checks = []report.ComplianceCheck{{ControlID: report.DefaultDenyControl, Status: report.CheckUnknown, Evidence: "the evidence"}}
+		}, links, "the evidence"},
+		"rules without a result": {func(c *content) {
+			c.compliance.Checks = []report.ComplianceCheck{{ControlID: report.AdmissionRulesControl, Status: report.CheckUnknown, Evidence: "the evidence"}}
+		}, links, "the evidence"},
 		"check without a result":          {check(report.CheckUnknown), unknown, "the evidence"},
 		"check with a new kind of result": {check("Perhaps"), unknown, "the evidence"},
 		"log without its end":             {func(c *content) { c.log.Head.Time = c.log.Read }, wrong, "The audit log is not intact"},
@@ -280,13 +287,18 @@ func TestFindings(t *testing.T) {
 			c.change(changed)
 			out := top(changed)
 			_, under, _ := strings.Cut(out, c.heading)
-			for _, next := range []string{wrong, unknown, stricter} {
+			for _, next := range []string{wrong, links, unknown, stricter} {
 				under, _, _ = strings.Cut(under, next)
 			}
 			if !strings.Contains(under, c.want) {
 				t.Errorf("%q should be under %q:\n%s", c.want, strings.TrimSpace(c.heading), out)
 			}
 		})
+	}
+	s := newSummary(&Manifest{Missing: []Missing{{File: scansFile}, {File: policiesFile}}}, start())
+	s.findingsSection()
+	if first, then, _ := strings.Cut(s.String(), unknown); !strings.Contains(first, links) || !strings.Contains(first, policiesFile) || !strings.Contains(then, scansFile) {
+		t.Errorf("what matters for the paths should come first:\n%s", s)
 	}
 }
 

@@ -304,7 +304,7 @@ func (s *summary) sayBefore() {
 // findDeleted adds what the other parts say about an application that is there, as far as the
 // log has it, and says what it doesn't have.
 func (s *summary) findDeleted(f *findings) {
-	f.doubt("What only the cluster could show", "the application is gone, so nobody looked at who could reach what, the network policies, the scans and the checks. "+
+	f.doubtPath("What only the cluster could show", "the application is gone, so nobody looked at who could reach what, the network policies, the scans and the checks. "+
 		"Requests and memberships are as the audit log has them", "parts 2, 5 and 6")
 	if s.life.life == nil {
 		return // Verify says that nothing shows the deletion.
@@ -421,7 +421,7 @@ func (s *summary) loggedPromotions() {
 		"These are all requests that the audit log of the period has events about. Images are named with the beginning of their checksum.\n")
 	requests := s.requests()
 	rows := make([][]string, 0, len(requests))
-	took := make([]string, 0, len(requests))
+	about, took := &aboutRequests{}, map[string][]string{}
 	for _, r := range requests {
 		content := map[string]string{}
 		asked, by, state, what := "before the period", "", "waited", ""
@@ -473,19 +473,25 @@ func (s *summary) loggedPromotions() {
 		}
 		e := &r.events[0]
 		rows = append(rows, []string{asked, text(e.Domain), by, strings.Join(decided, "; "), text(state), text(what), text(nameIn(e))})
-		took = append(took, restores(nameIn(e), content)...)
-		took = append(took, besides(nameIn(e), content, slices.ContainsFunc(r.events, func(e audit.Record) bool { return e.Action == approved }))...)
+		about.add(nameIn(e))
+		items := append(restores(content), besides(content, slices.ContainsFunc(r.events, func(e audit.Record) bool { return e.Action == approved }))...)
+		if len(items) > 0 {
+			took[nameIn(e)] = append(took[nameIn(e)], items...)
+		}
 	}
 	if len(rows) == 0 {
 		s.line("The audit log of the period has none.\n")
 		return
 	}
 	s.table([]string{"Asked at", "Domain", "Asked by", "Decided", "Last state", "What", "Request"}, rows)
-	s.authorSection()
+	s.authorSection(about)
 	if len(took) > 0 {
 		s.line("What these requests restore in production, take out of it or leave there if they are carried out, and what they warned of.\n")
-		s.list(took)
 	}
+	for name, items := range took {
+		about.add(name, items...)
+	}
+	s.blocks(about)
 }
 
 // given is an event that gave access, and the next one about the same membership. That ends

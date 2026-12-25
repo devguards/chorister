@@ -501,17 +501,17 @@ func TestWhoMadeWhatWasPromoted(t *testing.T) {
 	b := mustCollectDeleted(t, chainOf(t, 100, events...), 0)
 	summary, _, _ := strings.Cut(string(b.Files[SummaryFile]), "## 4")
 	expectText(t, summary, []string{
-		`first: bob@example.com made ChoCompute/api, changed ChoCompute/api (image, env`,
+		"### Request first\n\n- Authors: bob@example.com made ChoCompute/api, changed ChoCompute/api (image, env",
 		`the audit log of the period doesn't say who made ChoCache/hot; approved by bob@example.com, who changed it too, and by nobody else`,
 		`; olga@example.com made ChoNetwork/in`,
 		`unknown deleted ChoCache/hot`,
-		`third: nobody changed anything`,
-		`fourth: olga@example.com changed ChoCompute/api`,
+		"### Request third\n\n- Authors: nobody changed anything",
+		"### Request fourth\n\n- Authors: olga@example.com changed ChoCompute/api",
 		`and by 2 others`,
-		`fifth: bob@example.com changed ChoCompute/api`,
-		`sixth: bob@example.com changed ChoCompute/api`,
+		"### Request fifth\n\n- Authors: bob@example.com changed ChoCompute/api",
+		"### Request sixth\n\n- Authors: bob@example.com changed ChoCompute/api",
 		`the application asks for 2 approvals. Request second for domain web has 1 approval by somebody who changed nothing of it in the sandbox. olga@example.com changed it and approved it`,
-		`second: late@example.com changed ChoCompute/api (event 7); system:chorister-controller changed ChoCompute/api (args) (event 12)`,
+		"### Request second\n\n- Authors: late@example.com changed ChoCompute/api (event 7); system:chorister-controller changed ChoCompute/api (args) (event 12)",
 		`"system:chorister-controller" is somebody who used chorister's own account`,
 		`with these mutating webhooks or policies: mesh and sizes (event 13). chorister can't tell whether they did`,
 		`Somebody used chorister's own account**: changed ChoCompute/api in shop-web-sandbox-try`,
@@ -623,6 +623,6 @@ func TestAuthorsAfterTheEndOfASandbox(t *testing.T) {
 		logged(ada, actionApplicationDeleted, appShop),
 	})...), 0)
 	summary, _, _ := strings.Cut(string(b.Files[SummaryFile]), "## 4")
-	expectText(t, summary, []string{"- before: bob@example.com made ChoNetwork/out (event ", "- between: the sandbox had been deleted already\n",
-		"- after: erin@example.com made ChoNetwork/out (event ", "- last: the sandbox had been deleted already\n"}, []string{cleaner})
+	expectText(t, summary, []string{"### Request before\n\n- Authors: bob@example.com made ChoNetwork/out (event ", "### Request between\n\n- Authors: the sandbox had been deleted already\n",
+		"### Request after\n\n- Authors: erin@example.com made ChoNetwork/out (event ", "### Request last\n\n- Authors: the sandbox had been deleted already\n"}, []string{cleaner})
 }

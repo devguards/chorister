@@ -187,13 +187,13 @@ func TestWhatARequestTakesAway(t *testing.T) {
 		StartsWith: []choristerv1alpha1.FoundClaim{{Component: "ChoQueue/jobs", Claim: "data-jobs-0", CreatedAt: until, DataOf: "ChoQueue/jobs"}},
 		Warnings:   []string{"ChoDatabase/ledger gets no backups", "Production will run whatever these tags stand for"}}
 	want := []string{
-		"- first archives ChoCache/hot, kept at least until 2027-01-02; ChoStorage/files, kept at least until 2027-01-02\n",
-		"- first removes ChoCompute/old\n",
-		"- first doesn't use any more: ChoCache/shards: volume claim data-shards-1, kept at least until 2027-01-02\n",
-		"- first: ChoQueue/jobs starts with the data of ChoQueue/jobs on volume claim data-jobs-0 of 2027-01-02\n",
+		"- Archives ChoCache/hot, kept at least until 2027-01-02; ChoStorage/files, kept at least until 2027-01-02\n",
+		"- Removes ChoCompute/old\n",
+		"- Doesn't use any more: ChoCache/shards: volume claim data-shards-1, kept at least until 2027-01-02\n",
+		"- ChoQueue/jobs starts with the data of ChoQueue/jobs on volume claim data-jobs-0 of 2027-01-02\n",
 	}
 	const warnings = ": ChoDatabase/ledger gets no backups; Production will run whatever these tags stand for\n"
-	approvers, nobody := append(want, "- the approvers of first were warned"+warnings), append(want[:len(want):len(want)], "- the request first warned"+warnings)
+	approvers, nobody := append(want, "- The approvers were warned"+warnings), append(want[:len(want):len(want)], "- The request warned"+warnings)
 	content := &content{promotions: []choristerv1alpha1.ChoPromotionRequest{{ObjectMeta: metav1.ObjectMeta{Name: "first"},
 		Status: choristerv1alpha1.ChoPromotionRequestStatus{Content: takes}}}}
 	live := func() string {
@@ -202,7 +202,7 @@ func TestWhatARequestTakesAway(t *testing.T) {
 		return s.String()
 	}
 	const heading = "What these requests change in production if they are carried out, as they show it to those who decide."
-	expectText(t, live(), append(nobody, heading), []string{"approvers"})
+	expectText(t, live(), append(nobody, heading), []string{"The approvers were"})
 	content.promotions[0].Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: "bea"}}
 	expectText(t, live(), append(approvers, heading), nil)
 
@@ -222,7 +222,7 @@ func TestWhatARequestTakesAway(t *testing.T) {
 			life[i].Action = requested
 		}
 	}
-	expectText(t, gone(), append(nobody, loggedHeading), []string{"the approvers of"})
+	expectText(t, gone(), append(nobody, loggedHeading), []string{"The approvers were"})
 }
 
 // That production begins with an old backup is said before all else, however much changes, and after the application is gone.
@@ -235,7 +235,7 @@ func TestRequestNamesTheBackup(t *testing.T) {
 	restores := &choristerv1alpha1.PromotionContent{Hash: "h", Changes: []choristerv1alpha1.ComponentChange{compute,
 		{Kind: "ChoDatabase", Name: "ledger", Fields: []choristerv1alpha1.FieldChange{{Path: "engine", To: `"postgres"`}, {Path: "restoreFrom", To: strconv.Quote(backup)}}},
 		{Kind: "ChoDatabase", Name: "other", Replaces: "h", Fields: []choristerv1alpha1.FieldChange{{Path: "restoreFrom", From: strconv.Quote(backup)}}}}}
-	const says = "\n\n- first: ChoDatabase/ledger begins with the backup " + backup + "\n"
+	const says = "\n\n- ChoDatabase/ledger begins with the backup " + backup + "\n"
 	s := newSummary(&Manifest{}, &content{promotions: []choristerv1alpha1.ChoPromotionRequest{{ObjectMeta: metav1.ObjectMeta{Name: "first"},
 		Status: choristerv1alpha1.ChoPromotionRequestStatus{Content: restores}}}})
 	s.promotionSection()

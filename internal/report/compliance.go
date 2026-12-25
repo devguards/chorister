@@ -588,11 +588,14 @@ func checkNonRoot(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 	return check
 }
 
+// DefaultDenyControl is the check that the network of the domains is closed by default.
+const DefaultDenyControl = "network-default-deny"
+
 // checkDefaultDeny reads the NetworkPolicies and the Cilium policies that apply to
 // every domain namespace, and whether anything enforces them.
 func checkDefaultDeny(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, network *access.Cluster, networkErr error) ComplianceCheck {
 	check := ComplianceCheck{
-		ControlID:   "network-default-deny",
+		ControlID:   DefaultDenyControl,
 		Description: "Network of all domain namespaces closed by default, and the policies enforced",
 	}
 	var f findings

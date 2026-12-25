@@ -38,11 +38,14 @@ Allowed, but look at it:
 
 - **Whoever approved a change to production also wrote it**: olga@example.com in request bank-payments-second for domain payments, which dana@example.com asked for. The application asked for 1 approval. No other approver saw the change. Let somebody who didn't write it look at what it did in production, which part 3 lists. To rule this out, let the application ask for 2 approvals (requiredApprovers) (see part 3, event 24)
 
-Not checked, so it may be right or wrong:
+Not checked, so a path may be open that nobody declared:
 
 - **Access**: whether these nodes enforce the network policies, because no agent of Cilium is ready there: no nodes found (see part 2)
 - **Access**: which pods Cilium manages: its list of endpoints can't be read (see part 2)
 - **Check without a result: Network of all domain namespaces closed by default, and the policies enforced**: whether these nodes enforce the network policies, because no agent of Cilium is ready there: no nodes found; which pods Cilium manages: its list of endpoints can't be read (see part 6, network-default-deny)
+
+Not checked, so it may be right or wrong. This is not about open paths:
+
 - **Check without a result: Encryption at rest for persistent storage**: database bank-payments/ledger (no volume found) (see part 6, volumes-encrypted)
 - **Check without a result: Backups of each database in production work, with a complete one of the last two days**: bank-payments/ledger (It has no backup yet) (see part 6, databases-backed-up)
 - **Check without a result: CIS Kubernetes Benchmark (kube-bench)**: No benchmark result was collected: chorister starts this check of the cluster's own settings, but doesn't read the result yet. Read ChoCluster status.cisBenchmark: "" (see part 6, kube-bench-result)
@@ -138,23 +141,30 @@ Each request is compared with the audit log: who asked, who approved in which ro
 | 2026-12-25 15:09:17 | reports | erin@example.com (event 16) | approved by olga@example.com (org-admin) at 2026-12-25 15:09:17 (event 17) | Completed | ChoCompute/web registry.example.com/web:2@sha256:222222222222 | bank-reports-first |
 | 2026-12-25 15:09:20 | payments | dana@example.com (event 23) | approved by olga@example.com (org-admin) at 2026-12-25 15:09:21 (event 24) | Completed | ChoCompute/api registry.example.com/api:3@sha256:333333333333; ChoDatabase/ledger | bank-payments-second |
 
-Who changed what these requests copy, in the sandbox, since it was made or since the last promotion from it that was complete when they were asked for. A change counts even if it was undone again, so a request can name somebody whose change it no longer has. "unknown" is somebody whom chorister didn't see, because its webhooks were off.
-
-- bank-payments-first: dana@example.com made ChoCompute/api, made ChoDatabase/ledger (events 8 and 9)
-- bank-reports-first: erin@example.com made ChoCompute/web (event 15)
-- bank-payments-second: dana@example.com changed ChoCompute/api (image, replicas) (event 21); olga@example.com changed ChoDatabase/ledger (size) (event 22); approved by olga@example.com, who changed it too, and by nobody else
+The authors of a request are those who changed what it copies in the sandbox, since the sandbox was made or since the last promotion from it that was complete when they were asked for. A change counts even if it was undone again, so a request can name somebody whose change it no longer has. "unknown" is somebody whom chorister didn't see, because its webhooks were off.
 
 Other programs could change what these people wrote before it was stored, with these mutating webhooks or policies: mutating-webhook-configuration (5 events from 8 to 22). chorister can't tell whether they did, so what they changed has the name of the person here.
 
 What these requests change in production if they are carried out, as they show it to those who decide. They also show the values of variables, commands and labels, which are left out here.
 
-- bank-payments-first: ChoDatabase/ledger begins with the backup s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16
-- bank-payments-first adds ChoCompute/api: image: "registry.example.com/api:1@sha256:111111111111"; port: 8080; replicas: 1; variant: "long-running"
-- bank-payments-first adds ChoDatabase/ledger: restoreFrom: "s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16"; engine: "postgres"; size: "small"
-- bank-reports-first adds ChoCompute/web: image: "registry.example.com/web:2@sha256:222222222222"; port: 8080; replicas: 1; variant: "long-running"
-- bank-payments-second changes ChoCompute/api: image: "registry.example.com/api:1@sha256:111111111111" -&gt; "registry.example.com/api:3@sha256:333333333333"; replicas: 1 -&gt; 3
-- bank-payments-second changes ChoDatabase/ledger: size: "small" -&gt; "medium"
-- the approvers of bank-payments-second were warned: ChoDatabase ledger gets the size medium instead of small. The database is away for about half a minute while it starts again
+### Request bank-payments-first
+
+- Authors: dana@example.com made ChoCompute/api, made ChoDatabase/ledger (events 8 and 9)
+- ChoDatabase/ledger begins with the backup s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16
+- Adds ChoCompute/api: image: "registry.example.com/api:1@sha256:111111111111"; port: 8080; replicas: 1; variant: "long-running"
+- Adds ChoDatabase/ledger: restoreFrom: "s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16"; engine: "postgres"; size: "small"
+
+### Request bank-reports-first
+
+- Authors: erin@example.com made ChoCompute/web (event 15)
+- Adds ChoCompute/web: image: "registry.example.com/web:2@sha256:222222222222"; port: 8080; replicas: 1; variant: "long-running"
+
+### Request bank-payments-second
+
+- Authors: dana@example.com changed ChoCompute/api (image, replicas) (event 21); olga@example.com changed ChoDatabase/ledger (size) (event 22); approved by olga@example.com, who changed it too, and by nobody else
+- Changes ChoCompute/api: image: "registry.example.com/api:1@sha256:111111111111" -&gt; "registry.example.com/api:3@sha256:333333333333"; replicas: 1 -&gt; 3
+- Changes ChoDatabase/ledger: size: "small" -&gt; "medium"
+- The approvers were warned: ChoDatabase ledger gets the size medium instead of small. The database is away for about half a minute while it starts again
 
 ## 4. Who has access
 
@@ -274,6 +284,6 @@ This page alone proves nothing: whoever passes it on can change it. Checking tak
 - With the digest: `chorister admin evidence verify BUNDLE --digest DIGEST`
 - With the public key, if the bundle is signed: `chorister admin evidence verify BUNDLE --public-key FILE`
 
-BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 18 of bundles, as the version named at the top does.
+BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 19 of bundles, as the version named at the top does.
 
 Without chorister: the SHA-256 checksum of `manifest.json` has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.

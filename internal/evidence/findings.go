@@ -97,6 +97,11 @@ func (f *findings) doubt(title, detail string, look ...string) {
 	f.unknown = append(f.unknown, finding{title: title, detail: detail, look: look})
 }
 
+// doubtPath is for what leaves open whether only declared links are open. It comes before the rest.
+func (f *findings) doubtPath(title, detail string, look ...string) {
+	f.unknown = append(f.unknown, finding{rank: pathOpen, title: title, detail: detail, look: look})
+}
+
 // verdict is the first line of the summary.
 func (f *findings) verdict() string {
 	line := "**Nothing was found wrong"
@@ -199,7 +204,11 @@ func (s *summary) find() *findings {
 		s.findDeleted(f)
 	} else {
 		for _, missing := range s.m.Missing {
-			f.doubt(missing.File+" is missing", missing.Reason)
+			if slices.Contains([]string{applicationFile, accessFile, policiesFile}, missing.File) {
+				f.doubtPath(missing.File+" is missing", missing.Reason)
+			} else {
+				f.doubt(missing.File+" is missing", missing.Reason)
+			}
 		}
 	}
 	if s.c.log != nil {
@@ -476,7 +485,16 @@ func (s *summary) findingsSection() {
 	part(now, f.holds)
 	part("Wrong for a while in the period, and over, the worst first:", f.ended)
 	part("Allowed, but look at it:", f.allowed)
-	part("Not checked, so it may be right or wrong:", f.unknown)
+	paths, rest := []finding{}, []finding{}
+	for _, one := range f.unknown {
+		if one.rank == pathOpen {
+			paths = append(paths, one)
+		} else {
+			rest = append(rest, one)
+		}
+	}
+	part("Not checked, so a path may be open that nobody declared:", paths)
+	part("Not checked, so it may be right or wrong. This is not about open paths:", rest)
 	if len(f.stricter) > 0 {
 		s.line("Declared, but closed. This gives nobody more access than declared, but something may not work:\n")
 		s.list(f.stricter)
@@ -1261,17 +1279,17 @@ func (s *summary) findUnsure(f *findings) {
 	}
 	for _, c := range conditions {
 		if c.Status == metav1.ConditionUnknown && slices.Contains([]string{"RightsFromMemberships", "AsPromoted", "PodsFromComponents", "LimitsFromChorister", "NetworkIsolated"}, c.Type) {
-			f.doubt("Whether there is something that did not come from chorister", c.Message)
+			f.doubtPath("Whether there is something that did not come from chorister", c.Message)
 		}
 	}
 	const title = stillLooks
 	const about = "Without it, nobody notices rights that no membership gives and components that nobody promoted"
 	if status.Rules == nil {
-		f.doubt(title, "it has not compared anything yet. "+about)
+		f.doubtPath(title, "it has not compared anything yet. "+about)
 	} else if status.Access == nil { // The first comparison takes a minute or two.
 		return
 	} else if last := status.Access.CheckedAt.Time; last.Before(s.m.CollectedAt.Add(-maxSilence)) {
-		f.doubt(title, "its last sign of life is from "+at(last)+", and there should be one every hour. "+about)
+		f.doubtPath(title, "its last sign of life is from "+at(last)+", and there should be one every hour. "+about)
 	}
 }
 
@@ -1731,10 +1749,10 @@ func (s *summary) findPaths(f *findings, strays []stray) {
 		f.add(stray.finding)
 	}
 	for _, g := range unclear {
-		f.doubt("Open or not", strings.TrimSuffix(g.words("to")+". "+g.cause, ". "), "part 2")
+		f.doubtPath("Open or not", strings.TrimSuffix(g.words("to")+". "+g.cause, ". "), "part 2")
 	}
 	for _, reason := range m.Unchecked {
-		f.doubt("Access", reason, "part 2")
+		f.doubtPath("Access", reason, "part 2")
 	}
 	for _, g := range closed {
 		f.stricter = append(f.stricter, text(strings.TrimSuffix(g.words("to")+". The reason: "+g.cause, ". The reason: "))+" (see part 2)")
@@ -1868,7 +1886,11 @@ func (s *summary) findChecks(f *findings) {
 		case report.CheckFail:
 			f.add(finding{rank: checkFailed, title: "Check failed: " + c.Description, detail: cut(c.Reason()), look: []string{look}, advice: remedy(c)})
 		default:
-			f.doubt("Check without a result: "+c.Description, cut(c.Reason()), look)
+			doubt := f.doubt
+			if c.ControlID == report.DefaultDenyControl || c.ControlID == report.AdmissionRulesControl {
+				doubt = f.doubtPath
+			}
+			doubt("Check without a result: "+c.Description, cut(c.Reason()), look)
 		}
 	}
 }

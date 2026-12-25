@@ -41,10 +41,13 @@ Wrong for a while in the period, and over, the worst first:
 - From 2026-12-24 13:52:55 to 13:52:58: **The network rules of chorister were changed**: NetworkPolicy store-auth/default-deny and NetworkPolicy store-payments/default-deny in the domains auth and payments. chorister put this right at once (see events 24 and 25)
 - From 2026-12-24 13:52:46 to 13:53:09: **The rules that let only chorister change the network, access and production were not all in force**: chorister-network-policies and chorister-rights. An administrator could change things in that time without a record. Look at these in the namespaces of store: network policies, Ingresses and routes; Roles, RoleBindings, Secrets and pods with a service account. By itself, chorister only reports network policies, RoleBindings, components, their volumes and database clusters that differ there now, and namespaces that were deleted, not the rest, and not what was undone before it looked (see events 21 and 28)
 
-Not checked, so it may be right or wrong:
+Not checked, so a path may be open that nobody declared:
+
+- **Check without a result: NetworkPolicy default-deny on all domain namespaces**: store-auth (policy emergency allows some ingress that chorister didn't declare) (see part 6, network-default-deny)
+
+Not checked, so it may be right or wrong. This is not about open paths:
 
 - **Whether somebody approved their own change to production**: the audit log of the period doesn't say who made ChoCompute/api in request store-payments-hccbq, which olga@example.com approved. Whoever approved may have made it. Ask them, and those who could change the sandbox then. The log of the Kubernetes API server can say it too, if it is turned on (see part 3)
-- **Check without a result: NetworkPolicy default-deny on all domain namespaces**: store-auth (policy emergency allows some ingress that chorister didn't declare) (see part 6, network-default-deny)
 - **Check without a result: CIS Kubernetes Benchmark (kube-bench)**: Read ChoCluster status.cisBenchmark: "kube-bench scheduled weekly, results not collected"; no benchmark result was collected (see part 6, kube-bench-result)
 - **There is no audit log before 2026-12-24 13:50:53**: the period begins at 2026-09-25 13:53:22, but chorister began the log then. Either it was new in this cluster, or the old log was removed (see part 7)
 
@@ -143,9 +146,11 @@ Each request is compared with the audit log: who asked, who approved in which ro
 |---|---|---|---|---|---|---|
 | 2026-12-24 13:52:35 | payments | dana@example.com (event 16) | approved by olga@example.com (org-admin) at 2026-12-24 13:52:37 (event 17) | Completed | ChoCompute/api busybox:1.36@sha256:73aaf090f3d8 | store-payments-hccbq |
 
-Who changed what these requests copy, in the sandbox, since it was made or since the last promotion from it that was complete when they were asked for. A change counts even if it was undone again, so a request can name somebody whose change it no longer has. "unknown" is somebody whom chorister didn't see, because its webhooks were off.
+The authors of a request are those who changed what it copies in the sandbox, since the sandbox was made or since the last promotion from it that was complete when they were asked for. A change counts even if it was undone again, so a request can name somebody whose change it no longer has. "unknown" is somebody whom chorister didn't see, because its webhooks were off.
 
-- store-payments-hccbq: the audit log of the period doesn't say who made ChoCompute/api
+### Request store-payments-hccbq
+
+- Authors: the audit log of the period doesn't say who made ChoCompute/api
 
 ## 4. Who has access
 
@@ -254,6 +259,6 @@ This page alone proves nothing: whoever passes it on can change it. Checking tak
 - With the digest: `chorister admin evidence verify BUNDLE --digest DIGEST`
 - With the public key, if the bundle is signed: `chorister admin evidence verify BUNDLE --public-key FILE`
 
-BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 18 of bundles, as the version named at the top does.
+BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 19 of bundles, as the version named at the top does.
 
 Without chorister: the SHA-256 checksum of `manifest.json` has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.
