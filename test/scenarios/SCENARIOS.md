@@ -52,6 +52,10 @@ slowest of 28 took 1.1 s at a load of 20 to 50 on 4 cores, 2.6 s at 75 to 115 an
 come takes longer than 2 s, every path gets 10 s from the next round on. Also those that have to be closed, because
 an open path that is as slow would look closed. Scenario 04 then takes up to 5 minutes instead of 2.
 
+The audit log gets alarms from 04, 09, 12, 14 and 17 that are true and belong to them: `UnexplainedPodsFound` for the pods `api` and `db`
+in each namespace, because the scenario starts them itself and no component owns them, and for `broken` in 12. There is no `UnexplainedPodsGone` for those
+that go with their application.
+
 Don't run 03 beside other applications in which `approver@scenario.test` is a member: it then asks for approval
 before its own membership counts.
 
