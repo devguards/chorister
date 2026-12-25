@@ -143,6 +143,10 @@ func (o *podOrigins) leftOver(pod *corev1.Pod, owner types.UID) (explained bool,
 		if !pod.CreationTimestamp.After(gone.At.Time) && (ended || time.Since(gone.At.Time) < leftOverTime) {
 			return true, ""
 		}
+		if pod.CreationTimestamp.After(gone.At.Time) {
+			return false, fmt.Sprintf(". That belonged to %s, which was gone at %s. The pod was made after that, at %s, so it isn't left over from it",
+				ruleName(gone.Database), gone.At.UTC().Format(time.RFC3339), pod.CreationTimestamp.UTC().Format(time.RFC3339))
+		}
 		return false, fmt.Sprintf(". That is probably left over from %s, which was gone at %s, but it should have ended", ruleName(gone.Database), gone.At.UTC().Format(time.RFC3339))
 	}
 	return false, ""

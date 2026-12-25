@@ -486,7 +486,9 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(explained("last", corev1.PodSucceeded, at.Add(-time.Hour))).To(Equal("true false"))
 		Expect(explained("last", corev1.PodRunning, at.Add(-time.Hour))).To(Equal("false true"))
 		Expect(explained("last", corev1.PodSucceeded, at.Add(-time.Hour), corev1.ContainerStatus{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}})).To(Equal("false true"), "it only says that it ended")
-		Expect(explained("last", corev1.PodSucceeded, at.Add(time.Minute))).To(Equal("false true"), "it was made later")
+		Expect(explained("last", corev1.PodSucceeded, at.Add(time.Minute))).To(Equal("false false"), "it was made later")
+		_, note := origins.leftOver(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(at.Add(time.Minute))}}, "last")
+		Expect(note).To(ContainSubstring("which was gone at " + at.UTC().Format(time.RFC3339) + ". The pod was made after that"))
 		Expect(explained("other", corev1.PodSucceeded, at.Add(-time.Hour))).To(Equal("false false"), "chorister didn't ask for that backup")
 	},
 		Entry("when the database goes", false),
