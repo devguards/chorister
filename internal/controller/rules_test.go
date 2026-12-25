@@ -98,7 +98,7 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 	ignoreFailures := func(kind string) {
 		o := get(kind)
 		hooks := o.Object["webhooks"].([]any)
-		hooks[len(hooks)-1].(map[string]any)["failurePolicy"] = "Ignore" // The first one of the mutating ones has it anyway.
+		hooks[len(hooks)-1].(map[string]any)["failurePolicy"] = "Ignore" // The first one has it anyway.
 		ExpectWithOffset(1, c.Update(ctx, o)).To(Succeed())
 	}
 	look := func() reconcile.Result {
@@ -418,7 +418,8 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 		Expect(look().RequeueAfter).To(Equal(settlingTime / 3))
 		Expect(state().Status).To(Equal(metav1.ConditionFalse))
 		Expect(guard.putBack(ctx)).To(Succeed())
-		Expect(get("Validating").Object["webhooks"].([]any)[0].(map[string]any)["failurePolicy"]).To(Equal("Fail"))
+		hooks := get("Validating").Object["webhooks"].([]any)
+		Expect(hooks[len(hooks)-1].(map[string]any)["failurePolicy"]).To(Equal("Fail"), "the one that ignoreFailures changed")
 		look()
 		Expect(state().Status).To(Equal(metav1.ConditionUnknown), "it isn't clear yet what this was")
 		Expect(events()).To(BeEmpty())
