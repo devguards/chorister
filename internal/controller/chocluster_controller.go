@@ -422,9 +422,10 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		}
 	}
 
+	written := cluster.Written().Observability
 	versions := defaultVersions()
-	if cluster.Spec.Observability != nil && cluster.Spec.Observability.Versions != nil {
-		v := cluster.Spec.Observability.Versions
+	if written != nil && written.Versions != nil {
+		v := written.Versions
 		if v.Alloy != "" {
 			versions.Alloy = v.Alloy
 		}
@@ -448,8 +449,8 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		Logs:    "14d",
 		Traces:  "7d",
 	}
-	if cluster.Spec.Observability != nil && cluster.Spec.Observability.Retention != nil {
-		ret := cluster.Spec.Observability.Retention
+	if written != nil && written.Retention != nil {
+		ret := written.Retention
 		if ret.Metrics != "" {
 			retention.Metrics = ret.Metrics
 		}

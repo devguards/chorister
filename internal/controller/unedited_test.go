@@ -24,6 +24,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -37,6 +38,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
 )
 
 // addDefault does what an administrator can do to a kind: every object reads differently from
@@ -312,6 +314,66 @@ var _ = Describe("Content that changed without an edit", func() {
 		settle(ar, app)
 		look()
 		Expect(sandbox.DeletionTimestamp).NotTo(BeNil())
+	})
+
+	It("counts for nothing in the ChoCluster that decides about paths or logs", func() {
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
+		cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{Retention: &choristerv1alpha1.RetentionSpec{Logs: "20d"}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { deleteCluster(cluster) })
+		r := &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, cluster)
+		events()
+		dns := func() choristerv1alpha1.DNSSpec {
+			GinkgoHelper()
+			found, err := compiler.ClusterDNS(ctx, k8sClient)
+			Expect(err).NotTo(HaveOccurred())
+			return found
+		}
+		logs := func() string {
+			GinkgoHelper()
+			cm := &corev1.ConfigMap{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: lokiConfigMap, Namespace: "cho-monitoring"}, cm)).To(Succeed())
+			return cm.Data[lokiConfigFile]
+		}
+		Expect(logs()).To(ContainSubstring("retention_period: 20d"))
+
+		By("a DNS server that nobody named, another period, and no need for a log")
+		evil := map[string]any{"servers": []map[string]any{{"namespace": "evil", "podLabels": map[string]string{"a": "b"}, "port": 53}}}
+		cure := addDefault("choclusters", evil, "dns")
+		cureLogs := addDefault("choclusters", "1d", "observability", "retention", "traces")
+		cureNone := addDefault("choclusters", true, "withoutAuditLog")
+		Eventually(func() bool {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+			return cluster.Spec.WithoutAuditLog && cluster.Spec.DNS != nil && cluster.Spec.Observability.Retention.Traces == "1d"
+		}).Should(BeTrue())
+		Expect(dns()).To(Equal(compiler.UsualDNS()), "also before chorister has looked at the ChoCluster")
+		Expect(cluster.Written().Observability.Retention).To(Equal(&choristerv1alpha1.RetentionSpec{Logs: "20d"}))
+		Expect(cluster.Written().WithoutAuditLog).To(BeFalse())
+		settle(r, cluster)
+		Expect(dns()).To(Equal(compiler.UsualDNS()))
+		names, all := events()
+		Expect(names).To(Equal([]string{"SpecChangedWithoutEdit by unknown"}))
+		Expect(all[0].Details["reason"]).To(ContainSubstring("go on as somebody wrote them last"))
+
+		By("an edit of something else, while the ChoCluster keeps what was put in")
+		Expect(k8sClient.Update(ctx, cluster)).To(Succeed()) // This stores it.
+		cure()
+		cureLogs()
+		cureNone()
+		cluster.Spec.GatewayClassName = "ours"
+		Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
+		Expect(dns()).To(Equal(compiler.UsualDNS()))
+		settle(r, cluster)
+		Expect(cluster.Spec.DNS).NotTo(BeNil())
+		Expect(dns()).To(Equal(compiler.UsualDNS()))
+
+		By("an edit of the DNS setting")
+		cluster.Spec.DNS.Servers[0].Namespace = "openshift-dns"
+		Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
+		settle(r, cluster)
+		Expect(dns().Servers[0].Namespace).To(Equal("openshift-dns"))
+		Expect(isOurRecord(cluster)).To(BeTrue())
 	})
 
 	It("goes on after an update of chorister that reads the same differently", func() {

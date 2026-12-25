@@ -230,6 +230,14 @@ func saveChange(ctx context.Context, c client.Client, obj client.Object, next ch
 	if next.SpecParts == nil && *audited != nil {
 		// Unchanged, as only specEvents sets them.
 		next.SpecParts, next.SpecKind, next.Unedited = (*audited).SpecParts, (*audited).SpecKind, (*audited).Unedited
+		next.Written = (*audited).Written
+	} else if cluster, ok := obj.(*choristerv1alpha1.ChoCluster); ok {
+		next.Written = cluster.WrittenParts()
+		for part := range next.Unedited {
+			if _, kept := next.Written[part]; kept {
+				next.Written[part] = (*audited).Written[part]
+			}
+		}
 	}
 	if next.Edits == 0 && *audited != nil {
 		next.Edits = (*audited).Edits

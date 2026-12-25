@@ -210,6 +210,13 @@ func (in *AuditedState) DeepCopyInto(out *AuditedState) {
 			(*out)[key] = val
 		}
 	}
+	if in.Written != nil {
+		in, out := &in.Written, &out.Written
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	if in.Pending != nil {
 		in, out := &in.Pending, &out.Pending
 		*out = make([]string, len(*in))

@@ -84,9 +84,9 @@ Nothing left here.
       `run-all.sh` makes a cluster without Cilium. In 07, 08, 10 and 11 fixtures have fields the API doesn't know,
       in 06 the application has.
       A missing requirement prints `[SKIP]` and counts as passed. `run.sh` of the others leaves the cluster behind when a check fails.
-- [ ] **What changed without an edit still counts in some objects (seen).** Applications, ChoNetworks and components are safe.
-      The ChoCluster gets an event, but its DNS setting still opens paths. A membership that lost its expiry date this way
-      never ends, and the log says that chorister changed it.
+- [ ] **What changed without an edit still counts in some objects (seen).** Applications, ChoNetworks, components and what the
+      ChoCluster says about DNS, logs and backups are safe. A membership that lost its expiry date this way
+      never ends, and the log says that chorister changed it. Sandboxes aren't compared either.
 - [ ] **A backup is restored only as a whole, and only into an empty place.** Whoever deleted rows by mistake needs the database as it was at
       a certain time (StackGres can: `pointInTimeRecovery`), or beside the one that runs. After a wrong path in `spec.restoreFrom`, or when
       only the volume was lost, the database has to be archived and deleted before the next try.

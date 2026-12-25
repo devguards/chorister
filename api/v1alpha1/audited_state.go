@@ -16,6 +16,11 @@ limitations under the License.
 
 package v1alpha1
 
+import (
+	"encoding/json"
+	"reflect"
+)
+
 // AuditedState is what the audit log says about an object, or is about to. The
 // controller compares it with the object to write one event per change, also
 // after a restart.
@@ -55,6 +60,11 @@ type AuditedState struct {
 	// +optional
 	Unedited map[string]string `json:"unedited,omitempty"`
 
+	// written are parts of the spec as somebody wrote them last, as JSON. Only the ChoCluster
+	// has them, with what paths, logs and backups go by.
+	// +optional
+	Written map[string]string `json:"written,omitempty"`
+
 	// pending are events, as JSON, that the log may not have yet. They are saved
 	// here before they are written, so that a change can't get lost even if it is
 	// undone before the log has taken it.
@@ -84,6 +94,43 @@ const (
 // Covers tells whether the audit log has every change of an object up to generation.
 func (a *AuditedState) Covers(generation int64) bool {
 	return a != nil && a.Generation == generation && len(a.Pending) == 0
+}
+
+// writtenParts returns where the parts are that status.audited.written has.
+func (s *ChoClusterSpec) writtenParts() map[string]any {
+	return map[string]any{"dns": &s.DNS, "observability": &s.Observability, "databaseBackups": &s.DatabaseBackups,
+		"withoutAuditLog": &s.WithoutAuditLog}
+}
+
+// WrittenParts returns the parts of the spec that chorister keeps as they are now, as JSON.
+func (c *ChoCluster) WrittenParts() map[string]string {
+	parts := map[string]string{}
+	for name, part := range c.Spec.writtenParts() {
+		text, _ := json.Marshal(part) // plain values can't fail
+		parts[name] = string(text)
+	}
+	return parts
+}
+
+// Written returns the spec to go by. The API server can put something into the ChoCluster, or
+// leave something out, although nobody edited it, if somebody changed the kind. In the parts
+// that decide about paths, logs and backups, that doesn't count: they are as
+// on record, unless somebody edited the ChoCluster since.
+func (c *ChoCluster) Written() ChoClusterSpec {
+	spec := *c.Spec.DeepCopy()
+	audited := c.Status.Audited
+	if audited == nil {
+		return spec
+	}
+	for name, part := range spec.writtenParts() {
+		text, known := audited.Written[name]
+		if _, held := audited.Unedited[name]; known && (held || audited.Generation == c.Generation) {
+			// What isn't there stays as it was, so it has to be empty first.
+			reflect.ValueOf(part).Elem().SetZero()
+			_ = json.Unmarshal([]byte(text), part) // chorister wrote it, and the record has a seal
+		}
+	}
+	return spec
 }
 
 // NetworkRules is what a controller remembers about the network policies and routes in

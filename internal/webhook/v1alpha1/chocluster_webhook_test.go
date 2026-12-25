@@ -161,6 +161,13 @@ var _ = Describe("ChoCluster Webhook", func() {
 				}
 				return c
 			}
+			// lost is one that ran elsewhere, and whose kind doesn't have that field any more.
+			lost := func() *choristerv1alpha1.ChoCluster {
+				c := cluster("elsewhere", "")
+				c.Status.Audited.Written = c.WrittenParts()
+				c.Spec.Observability = nil
+				return c
+			}
 			off := cluster("elsewhere", "")
 			off.Spec.Observability.Enabled = new(bool)
 			for name, tc := range map[string]struct {
@@ -170,6 +177,9 @@ var _ = Describe("ChoCluster Webhook", func() {
 				"another namespace":            {cluster("", ""), cluster("elsewhere", ""), "from cho-monitoring to elsewhere"},
 				"back to the default one":      {cluster("elsewhere", ""), cluster("", ""), "from elsewhere to cho-monitoring"},
 				"another one, switched off":    {cluster("", ""), off, "from cho-monitoring to elsewhere"},
+				"what nobody wrote stays":      {lost(), cluster("", ""), ""},
+				"what somebody wrote is back":  {lost(), cluster("elsewhere", ""), ""},
+				"another than that":            {lost(), cluster("third", ""), "from elsewhere to third"},
 				"another bucket":               {cluster("", "aws"), cluster("", "gcp"), "can't change from aws"},
 				"no bucket":                    {cluster("", "gcp"), cluster("", ""), "can't change from gcp"},
 				"the default, said explicitly": {cluster("", "aws"), cluster("cho-monitoring", "aws"), ""},

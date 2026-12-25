@@ -128,7 +128,7 @@ func (l *NoopLogger) Log(_ context.Context, _ Event) error {
 // MonitoringNamespace returns where the given cluster runs its observability stack,
 // or "" if that is switched off.
 func MonitoringNamespace(cluster *choristerv1alpha1.ChoCluster) string {
-	if obs := cluster.Spec.Observability; obs != nil {
+	if obs := cluster.Written().Observability; obs != nil {
 		if obs.Enabled != nil && !*obs.Enabled {
 			return ""
 		}

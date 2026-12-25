@@ -216,6 +216,13 @@ spec:
                       unedited are the parts of the spec that changed although nobody edited the object,
                       with the hash of what they are now. specParts keeps what somebody made of them last.
                     type: object
+                  written:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      written are parts of the spec as somebody wrote them last, as JSON. Only the ChoCluster
+                      has them, with what paths, logs and backups go by.
+                    type: object
                 required:
                 - revision
                 type: object

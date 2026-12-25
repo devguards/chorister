@@ -42,7 +42,7 @@ func ClusterDNS(ctx context.Context, c client.Reader) (choristerv1alpha1.DNSSpec
 		return choristerv1alpha1.DNSSpec{}, fmt.Errorf("read the DNS setting of the ChoCluster: %w", err)
 	}
 	for i := range clusters.Items {
-		if dns := clusters.Items[i].Spec.DNS; dns != nil {
+		if dns := clusters.Items[i].Written().DNS; dns != nil {
 			return DNSOrUsual(*dns), nil
 		}
 	}

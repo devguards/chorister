@@ -69,7 +69,10 @@ func validateLogStays(old, cluster *choristerv1alpha1.ChoCluster) error {
 	}
 	const why = "the audit log is there and doesn't move along. To start another one, delete this ChoCluster, which the old one records, and create it anew with spec.withoutAuditLog"
 	var allErrs field.ErrorList
-	if before, after := monitoringNamespace(old), monitoringNamespace(cluster); before != after {
+	// The one there now can be one that nobody wrote. Whoever leaves that alone changes nothing, and
+	// whoever puts back what was written before may.
+	before, after := monitoringNamespace(old.Written()), monitoringNamespace(cluster.Spec)
+	if after != before && after != monitoringNamespace(old.Spec) {
 		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "observability", "monitoringNamespace"),
 			fmt.Sprintf("can't change from %s to %s: %s", before, after, why)))
 	}
@@ -86,8 +89,8 @@ func validateLogStays(old, cluster *choristerv1alpha1.ChoCluster) error {
 
 // monitoringNamespace returns where the monitoring stack of a cluster is, also if it is
 // switched off.
-func monitoringNamespace(cluster *choristerv1alpha1.ChoCluster) string {
-	cluster = cluster.DeepCopy()
+func monitoringNamespace(spec choristerv1alpha1.ChoClusterSpec) string {
+	cluster := &choristerv1alpha1.ChoCluster{Spec: *spec.DeepCopy()}
 	if cluster.Spec.Observability != nil {
 		cluster.Spec.Observability.Enabled = nil
 	}

@@ -73,7 +73,7 @@ func DatabaseBucket(ctx context.Context, c client.Reader) (*choristerv1alpha1.Da
 		return nil, fmt.Errorf("read where databases are backed up to: %w", err)
 	}
 	for i := range clusters.Items {
-		if bucket := clusters.Items[i].Spec.DatabaseBackups; bucket != nil {
+		if bucket := clusters.Items[i].Written().DatabaseBackups; bucket != nil {
 			return bucket, nil
 		}
 	}

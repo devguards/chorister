@@ -949,7 +949,7 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				found.about = []string{name}
 				found.advice = "Look for changes to the kinds of chorister (SchemasMissing) at that time"
 				if strings.HasPrefix(name, "ChoCluster ") {
-					found.rank, found.advice = rulesOff, "chorister went by it nevertheless. "+found.advice
+					found.rank, found.advice = rulesOff, "What changed in dns, observability, databaseBackups or withoutAuditLog counted for nothing. chorister went by the rest. "+found.advice
 				} else {
 					found.advice = "No path opened because of it. " + found.advice
 				}

@@ -173,7 +173,8 @@ means:
   chorister holds nothing, but another default for an old field would (`TestDefaultsStayTheSame`). Production in a cluster of its own isn't held:
   nothing there says what was promoted. In a sandbox a component runs with such a value,
   but a promotion of it fails with `ChangedWithoutEdit` and names the fields, until somebody edits them. One that chorister hadn't looked at before
-  goes through: there the approvers see the change. Memberships and sandboxes aren't compared yet, and the ChoCluster only gets the event: its content still counts.
+  goes through: there the approvers see the change. In the ChoCluster `dns`, `observability`, `databaseBackups` and `withoutAuditLog` go on as somebody wrote them last (`status.audited.written`), and
+  its other fields count as they are now. Memberships and sandboxes aren't compared yet.
 - **Switching the rules or the webhooks off leaves a trace**, also if it was for a second or while chorister
   wasn't running. chorister has the UID and the generation of each policy, binding and webhook configuration on
   record. The audit log gets `WebhooksMissing` and `WebhooksRestored` (or `AdmissionRulesMissing` and

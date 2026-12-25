@@ -287,7 +287,7 @@ func uneditedEvents(obj client.Object, next *choristerv1alpha1.AuditedState) ([]
 	case !maps.Equal(found, audited.Unedited) && len(found) > 0:
 		consequence := "Nothing opens or starts because of it"
 		if _, ok := obj.(*choristerv1alpha1.ChoCluster); ok {
-			consequence = "chorister goes by it nevertheless, as this is the ChoCluster"
+			consequence = "dns, observability, databaseBackups and withoutAuditLog go on as somebody wrote them last. For the rest, chorister goes by what is there now"
 		}
 		return event(actionUnedited, auditResultFailure, "the content of this object is not the one after its last edit, although it is still generation "+
 			details["generation"]+". A default in its kind does that, for instance. "+consequence), nil

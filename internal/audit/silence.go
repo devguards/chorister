@@ -89,7 +89,7 @@ func (l *ChainLogger) earlier(ctx context.Context) (earlierLog, error) {
 		}
 		// Whoever wrote there may have taken it out.
 		log.was = log.was || !IsClusterRecord(cluster)
-		if cluster.Spec.WithoutAuditLog {
+		if cluster.Written().WithoutAuditLog {
 			log.allowed = clusterKind + cluster.Name
 		}
 	}
