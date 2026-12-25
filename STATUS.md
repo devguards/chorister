@@ -387,7 +387,21 @@ means:
     primary's pod was deleted, the program could write again after 21 seconds, and when its processes were killed, after 29. No row was lost that
     the database had confirmed. That isn't promised: the second instance gets the changes a moment later (`async`), so when a node is lost with its
     volume, the last moment can be missing. A new password, the isolation of the domain and the backup before a deletion work with two. Not tried:
-    the loss of a node, a new size, a restore, and adding the second instance later.
+    a new size, a restore, and adding the second instance later.
+  - **A lost machine:** tried on 2026-12-25 on a cluster with two worker machines, one of them stopped without warning (`docker stop -t 0`),
+    with a few writes a second. Few runs on a busy computer, so the times are no limits:
+
+    | What was on the lost machine | What happened |
+    |---|---|
+    | The primary of two instances (2 runs) | programs wrote again after 53 and 51 seconds, no confirmed row was lost. In the first run the login of another domain got in again too, and the old primary was the second instance 48 seconds after its machine came back |
+    | The second instance (1 run) | no interruption |
+    | The only instance (1 run) | away until the machine is back, and 45 seconds more. No confirmed row was lost. Nothing starts it elsewhere: its volume was on that machine |
+    | Loki with the audit log (1 run) | taking a way to a database away and `admin isolate` worked within two and seven seconds. A new way, a sandbox and a membership waited, and came by themselves within two minutes after the machine was back. The log was complete, without a gap |
+
+    For the first 50 seconds or so `Ready` still says that the database runs: Kubernetes takes that long to notice. Then `Ready` or `Applied`
+    names the machine, and `AccessAsDeclared`, `admin access` and the report say that they can't check the rules there. The audit log says
+    that as well, but not that a database was away. `DataLinks` is only about the login, and stays `True`. Not tried: the machine with the controller,
+    and a machine or a volume that never comes back.
   - **Another `size`** starts the database again, in a sandbox at once and in production when it is promoted. It is away for 15 to 40 seconds,
     and approvers read that beforehand in `warnings`. While a backup runs, and for up to a minute after that, StackGres takes no change: the
     promotion waits, says so, and its time limit begins when that is over. The webhook and the promotion refuse a size whose volume is smaller than
@@ -894,7 +908,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | its status | `domainNamespaces`, `audited`, `rules`, `access`, conditions `Ready`, `Valid`, `LinksReady`, `DataLinks` (ways to data of other domains, and what they still need), `TrafficEncrypted`, `NetworkIsolated`, `PodsFromComponents`, `LimitsFromChorister`, `AccessAsDeclared`, `AuditReady`, `VulnerabilityScanningReady`, `NoCriticalVulnerabilities`, `SpecEnforced` | `phase`: always `Active`. `DomainHealthy-*`: whether the pods are ready, at any time, and False if a Deployment or StatefulSet has fewer than it should, with the reason if Kubernetes says one, such as a quota (not for jobs); Unknown if none should run. A pod that failed counts until it is deleted, also if its job went well at the second try | `egressHealth`: always Unknown. `sandboxSummary`: always empty |
 | **ChoCluster** | `gatewayClassName`, `dns`, `databaseBackups`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `cloudProvider`: says where the buckets for logs and metrics are; chorister doesn't make them. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
 | its status | `audited`, `observabilityReady`, `requirements`, conditions `AuditReady`, `RequirementsMet`, `AdmissionRulesInstalled`, `WebhooksInstalled`, `SchemasInstalled`, `MonitoringClosed`, `MonitoringRunning`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied and what it requires is there; the message says which part of the monitoring stack doesn't run, and why, such as a node without room for Loki. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
-| **ChoDatabase** | `application`, `domain` | `engine` (only postgres), `size` small, medium or large, `ha`: a second instance on another node (tried on one node only) | `resources`*, any other `size`* |
+| **ChoDatabase** | `application`, `domain` | `engine` (only postgres), `size` small, medium or large, `ha`: a second instance on another node | `resources`*, any other `size`* |
 | its status | `Ready`, `credentialsSecretRef`, `lastBackup`, `lifecycle`, `archivedAt`, `deletableAfter`, conditions `DiskEncrypted`, `BackedUp` | `instances`: how many were asked for | |
 | **ChoCompute** | `image`, `variant`, `replicas`, `port`, `schedule`, `resources`, `env`, `command`, `args`, `runAsUser`, `metrics` (`port`, `path`), `gpu` (`count`, `type`). Status `ready`, `readyReplicas` | `port`, `replicas`: not for jobs. `autoscaling`: an autoscaler that decides how many pods run; it needs the metrics server and `resources`, which nobody checks, and wasn't tried on a real cluster | `size`*, `gpu.memory`*, `gpu` for jobs* |
 | **ChoCache** | `size` small, medium or large, `resources`, `persistence`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `replicas`: more than one* start, each with its own data | `ha`* (the same), any other `size`* |
@@ -985,7 +999,8 @@ ChoPromotionRequest only.
     job can be made blocking again.
 15. **IPv6 was never tried.** Every test on a real cluster ran with IPv4. The network rules and the
     admission rules name pods, namespaces and hosts, and no IPv4 addresses, so they should hold for both, but nobody
-    has seen it. Alloy of the monitoring stack listens on IPv4 only. `chorister setup` says so if
+    has seen it. That was read again on 2026-12-25, in the code and in the 28 rules of a cluster; the computer for
+    the tests has a kernel without IPv6. Alloy of the monitoring stack listens on IPv4 only. `chorister setup` says so if
     pods have IPv6 addresses, or if no pod has an address yet, and goes on.
 16. **What the network isolation doesn't cover** (all seen on a real cluster):
     - **Pods on the network of their node.** Cilium always lets a node reach the

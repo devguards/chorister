@@ -62,14 +62,17 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## Never tried on a cluster
 
-- [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only.
+- [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a
+      computer whose kernel has IPv6; the one used so far starts with `ipv6.disable=1`.
+- [ ] **The machine that the controller runs on is lost.** There is one controller. Kubernetes should start it elsewhere after about
+      six minutes (read), and until then most of the webhooks should refuse changes. Measure it, and decide whether two should run.
 - [ ] **chorister when somebody works against it:** the Service of its webhooks points at another server; its rights are taken away in part (no
       events, no network rules, no Secrets); its CRDs are deleted while the binding `chorister-schemas` is gone; the key that seals its
       records is replaced; a second chorister runs beside the first; chorister is off for a day. For each: is it noticed, does the
       evidence say it, and is all well again afterwards?
 - [ ] **Attacks on an SGCluster, its Secrets and claims while StackGres runs.** They were tried with its definitions only. What StackGres itself
       does met no refusal.
-- [ ] **A database with two instances on two nodes** (`ha`): lose a node, a new size, a restore, and `ha` for one that runs already.
+- [ ] **A database with two instances** (`ha`): a new size, a restore, and `ha` for one that runs already.
 - [ ] **A database that somebody deleted past the rules** comes back by a promotion without `restoreFrom`, with the data on its claim.
 - [ ] **A bucket outside the cluster**, over https, and one that is away for long: PostgreSQL then keeps its changes on its own volume until that is full.
 - [ ] **The list of links in the evidence**, from the log of a real cluster.

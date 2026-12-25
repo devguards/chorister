@@ -23,7 +23,7 @@ off; it notices, and the evidence says from when to when.
 - A link between applications that asks for `auth` stays closed. Rate limits do nothing.
 - Production in a second cluster doesn't work together with the rules that protect it. There is no way to roll a promotion back.
 - The result of the CIS benchmark (kube-bench) isn't read. People who leave a group of your identity provider keep their access until it expires or somebody takes it away.
-- It was tried on Kind with Cilium 1.18 and IPv4. With IPv6 it never was, so try over IPv6 what should be closed before you rely on it. A second instance of a database was never tried on a second machine.
+- It was tried on Kind with Cilium 1.18 and IPv4. With IPv6 it never was, so try over IPv6 what should be closed before you rely on it. When a machine is lost, a database with two instances was away for just under a minute, and one with a single instance until the machine was back.
 
 [STATUS.md](STATUS.md) says exactly what works, and [CHECKLIST.md](CHECKLIST.md) what is missing before the first production cluster.
 
