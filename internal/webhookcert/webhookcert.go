@@ -35,9 +35,13 @@ import (
 	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	admissionregistrationv1beta1 "k8s.io/api/admissionregistration/v1beta1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -283,9 +287,13 @@ func (k *Keeper) trust(ctx context.Context, bundle []byte) (changed bool, err er
 	return changed, nil
 }
 
-// OfOthers names the MutatingWebhookConfigurations of others that the API server asks about
-// such a resource.
-func OfOthers(ctx context.Context, c client.Reader, resource schema.GroupResource) ([]string, error) {
+// OfOthers names what others have in the cluster that can change such a resource when somebody
+// writes it: MutatingWebhookConfigurations and MutatingAdmissionPolicies.
+func OfOthers(ctx context.Context, c client.Client, resource schema.GroupResource) ([]string, error) {
+	about := func(r admissionregistrationv1.RuleWithOperations) bool {
+		return (slices.Contains(r.APIGroups, "*") || slices.Contains(r.APIGroups, resource.Group)) &&
+			slices.ContainsFunc(r.Resources, func(name string) bool { return name == "*" || name == "*/*" || name == resource.Resource })
+	}
 	list := &admissionregistrationv1.MutatingWebhookConfigurationList{}
 	if err := c.List(ctx, list); err != nil {
 		return nil, err
@@ -296,14 +304,46 @@ func OfOthers(ctx context.Context, c client.Reader, resource schema.GroupResourc
 			continue
 		}
 		if slices.ContainsFunc(configuration.Webhooks, func(w admissionregistrationv1.MutatingWebhook) bool {
-			return slices.ContainsFunc(w.Rules, func(r admissionregistrationv1.RuleWithOperations) bool {
-				return (slices.Contains(r.APIGroups, "*") || slices.Contains(r.APIGroups, resource.Group)) &&
-					slices.ContainsFunc(r.Resources, func(name string) bool { return name == "*" || name == "*/*" || name == resource.Resource })
-			})
+			return slices.ContainsFunc(w.Rules, about)
 		}) {
 			names = append(names, configuration.Name)
 		}
 	}
+	var policies admissionregistrationv1beta1.MutatingAdmissionPolicyList
+	if err := listIfKnown(ctx, c, "MutatingAdmissionPolicy", &policies); err != nil || len(policies.Items) == 0 {
+		slices.Sort(names)
+		return names, err
+	}
+	var bindings admissionregistrationv1beta1.MutatingAdmissionPolicyBindingList
+	if err := listIfKnown(ctx, c, "MutatingAdmissionPolicyBinding", &bindings); err != nil {
+		return nil, err
+	}
+	for _, policy := range policies.Items {
+		bound := slices.ContainsFunc(bindings.Items, func(b admissionregistrationv1beta1.MutatingAdmissionPolicyBinding) bool {
+			return b.Spec.PolicyName == policy.Name
+		})
+		if match := policy.Spec.MatchConstraints; bound && match != nil && slices.ContainsFunc(match.ResourceRules,
+			func(r admissionregistrationv1beta1.NamedRuleWithOperations) bool { return about(r.RuleWithOperations) }) {
+			names = append(names, "MutatingAdmissionPolicy "+policy.Name)
+		}
+	}
 	slices.Sort(names)
 	return names, nil
+}
+
+// listIfKnown reads all objects of a kind of admissionregistration.k8s.io in the version that the
+// cluster has, and none if it doesn't have the kind. The versions have the same fields.
+func listIfKnown(ctx context.Context, c client.Client, kind string, into any) error {
+	mapping, err := c.RESTMapper().RESTMapping(schema.GroupKind{Group: admissionregistrationv1.GroupName, Kind: kind})
+	if meta.IsNoMatchError(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(mapping.GroupVersionKind)
+	if err := c.List(ctx, list); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	return runtime.DefaultUnstructuredConverter.FromUnstructured(list.UnstructuredContent(), into)
 }

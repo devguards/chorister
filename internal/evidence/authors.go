@@ -249,7 +249,7 @@ func (s *summary) sayWebhooks(events []uint64) {
 		return
 	}
 	slices.Sort(names)
-	s.line("Other programs could change what these people wrote before it was stored: the mutating webhooks %s (%s). "+
+	s.line("Other programs could change what these people wrote before it was stored, with these mutating webhooks or policies: %s (%s). "+
 		"chorister can't tell whether they did, so what they changed has the name of the person here.\n", text(some(slices.Compact(names), 10)), eventNumbers(with))
 }
 

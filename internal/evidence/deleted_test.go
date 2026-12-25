@@ -213,7 +213,7 @@ func TestDeletedApplicationWithThingsWrong(t *testing.T) {
 	given.Details[edits.WebhooksDetail] = "mesh"
 	all = slices.Insert(all, 1, given)
 	b := mustCollectDeleted(t, chainOf(t, 120, founded(all)...), 0)
-	expectText(t, string(b.Files[SummaryFile]), []string{ownAccountLine, "the mutating webhooks mesh (event ", "**Production was changed, and the audit log has no approval**: request first for domain web",
+	expectText(t, string(b.Files[SummaryFile]), []string{ownAccountLine, "with these mutating webhooks or policies: mesh (event ", "**Production was changed, and the audit log has no approval**: request first for domain web",
 		"**no approval before it was carried out**", "**When access ended**: dana@example.com as developer in domain web, and no event says that it ended", "**no event says**"}, nil)
 }
 
@@ -513,7 +513,7 @@ func TestWhoMadeWhatWasPromoted(t *testing.T) {
 		`the application asks for 2 approvals. Request second for domain web has 1 approval by somebody who changed nothing of it in the sandbox. olga@example.com changed it and approved it`,
 		`second: late@example.com changed ChoCompute/api (event 7); system:chorister-controller changed ChoCompute/api (args) (event 12)`,
 		`"system:chorister-controller" is somebody who used chorister's own account`,
-		`the mutating webhooks mesh and sizes (event 13). chorister can't tell whether they did`,
+		`with these mutating webhooks or policies: mesh and sizes (event 13). chorister can't tell whether they did`,
 		`Somebody used chorister's own account**: changed ChoCompute/api in shop-web-sandbox-try`,
 	}, []string{erin, "second: bob", "Request first for", "Request third for", "Request fourth for"})
 }

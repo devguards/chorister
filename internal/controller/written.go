@@ -682,7 +682,7 @@ func lastWriter(object client.Object) string {
 }
 
 func onTheWay(webhooks []string) string {
-	text := "something that changes what chorister writes on its way into the cluster, such as a mutating webhook"
+	text := "something that changes what chorister writes on its way into the cluster, such as a mutating webhook or a MutatingAdmissionPolicy"
 	if len(webhooks) > 0 {
 		text += ". Those that are asked: " + strings.Join(webhooks, ", ")
 	}

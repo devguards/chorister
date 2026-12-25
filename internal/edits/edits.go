@@ -87,7 +87,8 @@ type Edit struct {
 	Count      int       `json:"count"`
 	// Fields are the names of what the changes of a component in a sandbox touched.
 	Fields []string `json:"fields,omitempty"`
-	// Webhooks are the mutating webhooks of others that the API server asks about such an object.
+	// Webhooks are the mutating webhooks of others that the API server asks about such an object, and
+	// the MutatingAdmissionPolicies that it applies.
 	// They can have made something else of what the person sent. Nothing tells chorister whether
 	// they did: some are asked before it, and it doesn't know what the object was before them.
 	Webhooks []string `json:"webhooks,omitempty"`

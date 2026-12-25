@@ -118,7 +118,7 @@ func byController(self string, user authenticationv1.UserInfo) bool {
 // tell about, such as labels.
 type editRecorder struct {
 	controllerUser string
-	client         client.Reader
+	client         client.Client
 }
 
 // Handle implements admission.Handler.

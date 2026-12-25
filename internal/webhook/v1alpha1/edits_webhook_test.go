@@ -32,6 +32,7 @@ import (
 	. "github.com/onsi/gomega"
 	admissionv1 "k8s.io/api/admission/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	admissionregistrationv1beta1 "k8s.io/api/admissionregistration/v1beta1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -167,6 +168,41 @@ var _ = Describe("The notes about who changed an object", func() {
 		Expect(alice.Create(ctx, app)).To(Succeed())
 		Expect(notes(app)).To(Equal([]string{"alice spec x1"}))
 		Expect(edits.Of(app)[0].Webhooks).NotTo(ContainElement("zz-roles"), "it isn't asked about applications")
+	})
+
+	It("should name the MutatingAdmissionPolicies that can have changed what somebody wrote", func() {
+		policy := func(name, resource string) {
+			always := admissionregistrationv1beta1.MutatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: name},
+				Spec: admissionregistrationv1beta1.MutatingAdmissionPolicySpec{ReinvocationPolicy: "Never",
+					// The API server goes by a policy for a moment after its deletion, when other tests run.
+					MatchConstraints: &admissionregistrationv1beta1.MatchResources{ObjectSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"policies": "yes"}}, ResourceRules: []admissionregistrationv1beta1.NamedRuleWithOperations{{
+						RuleWithOperations: admissionregistrationv1.RuleWithOperations{Operations: []admissionregistrationv1.OperationType{"CREATE"},
+							Rule: admissionregistrationv1.Rule{APIGroups: []string{"chorister.dev"}, APIVersions: []string{"*"}, Resources: []string{resource}}}}}},
+					Mutations: []admissionregistrationv1beta1.Mutation{{PatchType: admissionregistrationv1beta1.PatchTypeApplyConfiguration,
+						ApplyConfiguration: &admissionregistrationv1beta1.ApplyConfiguration{Expression: `Object{spec: Object.spec{role: "org-admin"}}`}}}}}
+			ExpectWithOffset(1, controller.Create(ctx, &always)).To(Succeed())
+			DeferCleanup(func() { Expect(controller.Delete(ctx, &always)).To(Succeed()) })
+		}
+		policy("zz-roles", "chodomainmemberships")
+		policy("zz-idle", "chodomainmemberships")
+		policy("zz-other", "chosandboxes")
+		for _, name := range []string{"zz-roles", "zz-other"} {
+			binding := &admissionregistrationv1beta1.MutatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: name},
+				Spec: admissionregistrationv1beta1.MutatingAdmissionPolicyBindingSpec{PolicyName: name}}
+			Expect(controller.Create(ctx, binding)).To(Succeed())
+			DeferCleanup(func() { Expect(controller.Delete(ctx, binding)).To(Succeed()) })
+		}
+		Eventually(func(g Gomega) {
+			member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{GenerateName: "edits-", Namespace: "default", Labels: map[string]string{"policies": "yes"}},
+				Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "a", Domain: "d", Identity: "erin@x", Role: "viewer"}}
+			g.Expect(alice.Create(ctx, member)).To(Succeed())
+			DeferCleanup(func() { Expect(controller.Delete(ctx, member)).To(Succeed()) })
+			g.Expect(member.Spec.Role).To(Equal("org-admin"))
+			g.Expect(edits.Of(member)).To(HaveLen(1))
+			g.Expect(edits.Of(member)[0].User).To(Equal("alice"))
+			g.Expect(edits.Of(member)[0].Webhooks).To(ConsistOf("MutatingAdmissionPolicy zz-roles", "mutating-webhook-configuration"),
+				"the one without a binding does nothing, and the second is chorister's own, which has another name in tests")
+		}).WithTimeout(20 * time.Second).Should(Succeed())
 	})
 
 	It("should keep the names when the controller writes, until they are on record", func() {

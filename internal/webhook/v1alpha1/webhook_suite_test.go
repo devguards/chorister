@@ -83,6 +83,11 @@ var _ = BeforeSuite(func() {
 		},
 	}
 
+	// Kubernetes 1.36 has MutatingAdmissionPolicies without being asked, and those before it only like this.
+	testEnv.ControlPlane.GetAPIServer().Configure().
+		Append("feature-gates", "MutatingAdmissionPolicy=true").
+		Append("runtime-config", "admissionregistration.k8s.io/v1beta1=true")
+
 	// Retrieve the first found binary directory to allow running tests from IDEs
 	if getFirstFoundEnvTestBinaryDir() != "" {
 		testEnv.BinaryAssetsDirectory = getFirstFoundEnvTestBinaryDir()

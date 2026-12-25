@@ -55,6 +55,13 @@ rules:
   - watch
 - apiGroups:
   - admissionregistration.k8s.io
+  resources:
+  - mutatingadmissionpolicies
+  - mutatingadmissionpolicybindings
+  verbs:
+  - list
+- apiGroups:
+  - admissionregistration.k8s.io
   resourceNames:
   - chorister-mutating-webhook-configuration
   resources:
