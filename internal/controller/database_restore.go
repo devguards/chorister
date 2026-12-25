@@ -305,6 +305,8 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 type givenUp struct {
 	uids []string // of its volume claims and its SGCluster
 	says string
+	// until says how much of it is in the bucket. The approval isn't about that, because it can still get more.
+	until string
 }
 
 // givesUp returns by name the databases in content that begin again with their backup, because what they have in production can't come back.
@@ -330,6 +332,9 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 		}
 		one := givenUp{says: fmt.Sprintf("ChoDatabase %s begins again with its backup of %s, and with the changes after that which reached the bucket. "+
 			"All others are given up. If the machine comes back, its disk still has them, but the database doesn't: %s", db.Name, there.Status.LastBackup.StartedAt.UTC().Format(time.RFC3339), what)}
+		if changes := there.Status.Changes; changes != nil {
+			one.until = fmt.Sprintf("Of ChoDatabase %s, chorister knows that all changes up to %s are in the bucket", db.Name, changes.Until.UTC().Format(time.RFC3339))
+		}
 		for i := range claims {
 			one.uids = append(one.uids, string(claims[i].UID))
 		}

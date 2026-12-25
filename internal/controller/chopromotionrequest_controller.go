@@ -534,6 +534,9 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	}
 	for _, name := range slices.Sorted(maps.Keys(gives)) {
 		summary.Warnings = append(summary.Warnings, gives[name].says)
+		if until := gives[name].until; until != "" {
+			summary.Warnings = append(summary.Warnings, until)
+		}
 	}
 	ways, err := r.ways(ctx, pr)
 	if err != nil {

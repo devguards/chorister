@@ -187,6 +187,10 @@ func TestFindingsOverThePeriod(t *testing.T) {
 			found: event("DatabaseNotBackedUp", "database", "web/main", "state", "It has no backups"),
 			gone:  event("DatabaseBackedUpAgain", "database", "web/main", "state", "It has no backups"),
 			holds: func(c *content) { c.compliance.Checks[1].Status = report.CheckFail }},
+		{name: "changes", title: "Changes of a database in production didn't get into the bucket in time, so a restored one could have lacked them**: web/main. Only the changes up to noon",
+			found: event("DatabaseChangesNotSaved", "database", "web/main", "state", "Only the changes up to noon"),
+			gone:  event("DatabaseChangesSavedAgain", "database", "web/main", "state", "Only the changes up to noon"),
+			holds: func(c *content) { c.compliance.Checks[1].Status = report.CheckFail }},
 		{name: "away", title: "the database web/main in production**: no instance takes writes",
 			found: event("DatabaseAway", "database", "web/main", "state", "no instance takes writes"),
 			gone:  event("DatabaseAwayOver", "database", "web/main", "state", "no instance takes writes"),
@@ -279,7 +283,7 @@ func TestFindingsOverThePeriod(t *testing.T) {
 					}
 					return
 				}
-				if (k.name == "admission rules" || k.name == "webhooks" || k.name == "backups") && c.holds && c.began == forgot {
+				if (k.name == "admission rules" || k.name == "webhooks" || k.name == "backups" || k.name == "changes") && c.holds && c.began == forgot {
 					if !slices.ContainsFunc(s.f.holds, func(f finding) bool { return strings.HasPrefix(f.title, "Check failed") }) {
 						t.Error("the check that failed isn't there")
 					}

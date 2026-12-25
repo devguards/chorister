@@ -128,7 +128,7 @@ chorister makes the password itself, so nobody has to know it, and only after th
 
 StackGres keeps the password of its own superuser in the Secret `<domain>-<name>` next to it. No compute may name it, in production or a sandbox. In production no member reads Secrets. In a sandbox whoever may read Secrets there can be superuser of the database in that sandbox.
 
-**Backups of databases.** If the ChoCluster names a bucket (`spec.databaseBackups`), each database in production is backed up there once a day, and says so in its condition `BackedUp`. Restoring one (`spec.restoreFrom`) was tried with a bucket in the test cluster only, not with one of a cloud provider ([CHECKLIST.md](CHECKLIST.md)). Three things keep the bucket apart:
+**Backups of databases.** If the ChoCluster names a bucket (`spec.databaseBackups`), each database in production is backed up there once a day, and says so in its condition `BackedUp`. Its changes follow at least once a minute, and `ChangesSaved` says up to when they are there. Restoring one (`spec.restoreFrom`) was tried with a bucket in the test cluster only, not with one of a cloud provider ([CHECKLIST.md](CHECKLIST.md)). Three things keep the bucket apart:
 - Its key opens the backups of all applications. chorister copies it only into the namespaces of domains, never into a sandbox. StackGres makes a second copy next to it. A ChoCompute that names one of the two is refused. Both go when `databaseBackups` is taken out of the ChoCluster.
 - Of all pods in the domains, only those of databases in production may connect to it, by their label and the service account of StackGres (policy `database-backups`). Outside the cluster it has to be https.
 - StackGres' Job for a backup doesn't say that it gives up the rights which domains let no pod keep, so it couldn't run. chorister's webhook adds that to the Job, if an operator made it for an SGBackup. It only takes rights away; the Pod Security level stays "restricted". If the webhook doesn't answer, there is no backup, and the status says so once the last one is two days old.
@@ -206,7 +206,7 @@ This section follows the code (`internal/report/controls.go`); a test fails when
 | `admission-rules-installed` | Rules and webhooks installed that let only chorister change network policies, people's access and production components | all profiles | CC6.1, CC6.3, CC8.1 | A.5.18, A.8.9, A.8.32 | — |
 | `only-admins-bypass-rules` | Only cluster administrators have rights that lead past the admission rules, no other people | all profiles | CC6.1, CC6.3 | A.5.18, A.8.3 | — |
 | `volumes-encrypted` | Encryption at rest for persistent storage | all profiles | CC6.1 | A.8.24 | — |
-| `databases-backed-up` | Backups of each database in production work, with a complete one of the last two days | all profiles | A1.2 | A.8.13 | — |
+| `databases-backed-up` | Backups of each database in production work, with a complete one of the last two days, and later changes get into the bucket within minutes | all profiles | A1.2 | A.8.13 | — |
 | `kube-bench-result` | CIS Kubernetes Benchmark (kube-bench) | all profiles | CC7.1 | A.8.9 | — |
 | `traffic-encrypted` | Encryption between nodes for confidential and restricted domains | all profiles | CC6.7 | A.8.20, A.8.24 | — |
 | `spec-enforced` | No setting in use that chorister doesn't act on | all profiles | — | — | — |

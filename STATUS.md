@@ -451,7 +451,8 @@ means:
     replaced, and so is what somebody writes into its other keys. Queues and caches have no password.
   - **Backups, in production only:** `spec.databaseBackups` of the ChoCluster names a bucket that speaks the protocol of S3, and a Secret in the
     namespace of chorister with the keys `accessKeyId` and `secretAccessKey` (tried with s3mock in the cluster). chorister starts a backup of each
-    database once a day, the first as soon as it runs, and the changes in between go to the bucket all the time. After one failed, the next one starts an
+    database once a day, the first as soon as it runs, and the changes in between go to the bucket at least once a minute while there are any (`archive_timeout`, in an
+    SGPostgresConfig of chorister's own; a database that runs already gets it without a restart). After one failed, the next one starts an
     hour later (five minutes, if there is none at all). A backup may take 15 minutes and one more for each GiB of the volume; if that wasn't
     enough, twice that from then on, but at most a day. One whose pod never runs or is lost ends five minutes later. StackGres keeps as many as the
     archive time has days, and then deletes the oldest, in the bucket too. The changes between a deleted one and the next go one backup later.
@@ -462,6 +463,10 @@ means:
     somebody deletes it. The audit log has `DatabaseNotBackedUp` with the reason, and `DatabaseBackedUpAgain` when that is over; part 1 of the
     evidence says from when to when. The check `databases-backed-up` fails without a recent backup or when a later one failed. Whoever asks for a promotion
     or approves it reads which database gets no backups, or has a problem with them.
+    `ChangesSaved` and `status.changes.until` say up to when all changes are in the bucket. chorister lists the files there once a minute, with the key of
+    the backups, and compares them with how far the database is. So the bucket has to be open for chorister too. When what was written five minutes
+    ago isn't there, or a file is missing in between, or chorister can't look, the condition is `False` and says why, the audit log has
+    `DatabaseChangesNotSaved` (`DatabaseChangesSavedAgain` when it's over), part 1 of the evidence has the time, and `databases-backed-up` fails.
   - **Restoring:** `spec.restoreFrom` takes the path that `status.lastBackup` names. A promotion brings it, and production begins with all changes that
     reached the bucket, also with everything else gone, the application too. Only a backup of the same application, domain and
     database is taken, and never over data that is there (for data that can't come back, see "A machine that never comes back"): then the promotion fails and says how to go on, also if only the volume claim is left. With a path that isn't in the bucket the database doesn't
@@ -940,7 +945,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | **ChoCluster** | `gatewayClassName`, `dns`, `databaseBackups`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `cloudProvider`: says where the buckets for logs and metrics are; chorister doesn't make them. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
 | its status | `audited`, `observabilityReady`, `requirements`, conditions `AuditReady`, `RequirementsMet`, `AdmissionRulesInstalled`, `WebhooksInstalled`, `SchemasInstalled`, `MonitoringClosed`, `MonitoringRunning`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied and what it requires is there; the message says which part of the monitoring stack doesn't run, and why, such as a node without room for Loki. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
 | **ChoDatabase** | `application`, `domain` | `engine` (only postgres), `size` small, medium or large, `ha`: a second instance on another node | `resources`*, any other `size`* |
-| its status | `Ready`, `credentialsSecretRef`, `lastBackup`, `lifecycle`, `archivedAt`, `deletableAfter`, conditions `DiskEncrypted`, `BackedUp` | `instances`: how many were asked for | |
+| its status | `Ready`, `credentialsSecretRef`, `lastBackup`, `changes`, `lifecycle`, `archivedAt`, `deletableAfter`, conditions `DiskEncrypted`, `BackedUp`, `ChangesSaved` | `instances`: how many were asked for | |
 | **ChoCompute** | `image`, `variant`, `replicas`, `port`, `schedule`, `resources`, `env`, `command`, `args`, `runAsUser`, `metrics` (`port`, `path`), `gpu` (`count`, `type`). Status `ready`, `readyReplicas` | `port`, `replicas`: not for jobs. `autoscaling`: an autoscaler that decides how many pods run; it needs the metrics server and `resources`, which nobody checks, and wasn't tried on a real cluster | `size`*, `gpu.memory`*, `gpu` for jobs* |
 | **ChoCache** | `size` small, medium or large, `resources`, `persistence`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `replicas`: more than one* start, each with its own data | `ha`* (the same), any other `size`* |
 | **ChoQueue** | `type` nats, `size` small, medium or large, `resources`, `storageSize`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `jetStream.maxBytes`*: limits only streams in memory | `type` streaming* (`Ready` is False), `jetStream.retention`* other than limits, `jetStream.maxAge`*, any other `size`* |

@@ -21,7 +21,13 @@ kubectl get chodatabase main -n shop-pay -o jsonpath='{.status.restored}'
 
 It comes back as it was at the last change that reached the bucket, not at a time of your choice, and with a new password. chorister puts a backup only where that database has no data, and takes only one of the same application, domain and database. The one exception is data that can't come back, see below.
 
-PostgreSQL sends its changes to the bucket in pieces of 16 MB, and nothing sends a piece that isn't full. So of a database that changes little, all since its last backup can be missing, which is up to a day (tried: one with two changes a second lacked all of the last two and four minutes, and in 15 minutes nothing had left).
+PostgreSQL sends its changes to the bucket once a minute while there are any, so the last minute or so can be missing (tried: with three changes a second, 38 seconds of confirmed ones were gone after the machine was lost. Before chorister set that minute, it was all since the last backup). Up to when they are there for certain, chorister says, and so does the evidence:
+
+```bash
+kubectl get chodatabase main -n shop-pay -o jsonpath='{.status.changes.until}'
+```
+
+If they don't arrive for more than five minutes, the condition `ChangesSaved` is `False` and says why. Look at that before you restore: what came later isn't in the bucket.
 
 ## When a machine is lost for good
 

@@ -1170,6 +1170,7 @@ var _ = Describe("A database with StackGres", func() {
 			DescribeTable("which the approvers see", func(warns, why string, last string, more []client.Object) {
 				namespace, db := databaseAtWork()
 				there := inProduction(last)
+				there.Status.Changes = &choristerv1alpha1.SavedChanges{Until: metav1.Date(2026, 12, 25, 22, 10, 0, 0, time.UTC)}
 				db.Spec.RestoreFrom = of
 				content, production, writes := promotionContent{{"ChoDatabase", db}}, promotionContent{{"ChoDatabase", there}}, 0
 				c := withStackGres(&writes, append(more, namespace, there, bucket.DeepCopy())...)
@@ -1185,6 +1186,7 @@ var _ = Describe("A database with StackGres", func() {
 					Expect(gives).To(BeEmpty())
 				} else {
 					Expect(gives["main"].says).To(And(ContainSubstring("its backup of 2026-12-25T21:40:00Z"), ContainSubstring(warns)))
+					Expect(gives["main"].until).To(ContainSubstring("all changes up to 2026-12-25T22:10:00Z are in the bucket"))
 				}
 
 				By("and only what they saw is given up")

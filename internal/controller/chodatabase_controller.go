@@ -99,7 +99,8 @@ type ChoDatabaseReconciler struct {
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgbackups,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgobjectstorages,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=stackgres.io,resources=sgpoolconfigs;sgpgconfigs;sgdbops;sgstreams;sgdistributedlogs;sgshardedclusters;sgshardedbackups;sgshardeddbops,verbs=get;list;watch
+// +kubebuilder:rbac:groups=stackgres.io,resources=sgpgconfigs,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=stackgres.io,resources=sgpoolconfigs;sgdbops;sgstreams;sgdistributedlogs;sgshardedclusters;sgshardedbackups;sgshardeddbops,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=endpoints,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=list
@@ -470,8 +471,10 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		return ctrl.Result{}, err
 	}
 	if plan.app != nil && plan.app.DeletionTimestamp.IsZero() {
-		if err := r.recordBackedUp(ctx, plan.app, db, metav1.ConditionUnknown, reasonDatabaseDeleted, "The database was deleted"); err != nil {
-			return ctrl.Result{}, err
+		for _, one := range [][3]string{{conditionBackedUp, actionNotBackedUp, actionBackedUpAgain}, {conditionChangesSaved, actionChangesNotSaved, actionChangesSavedAgain}} {
+			if err := r.recordBucket(ctx, plan.app, db, one[0], one[1], one[2], metav1.ConditionUnknown, reasonDatabaseDeleted, "The database was deleted"); err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 	}
 	return ctrl.Result{}, patchFinalizer(ctx, r.Client, db, dbFinalizerName, controllerutil.RemoveFinalizer)
@@ -555,6 +558,14 @@ func (r *ChoDatabaseReconciler) ensureSGCluster(ctx context.Context, db *chorist
 		keep := int64((archiveRetention(plan.app) + backupEvery - 1) / backupEvery)
 		if err := unstructured.SetNestedSlice(own.Object, []any{map[string]any{"sgObjectStorage": plan.storage, "retention": keep}},
 			"spec", "configurations", "backups"); err != nil {
+			return err
+		}
+	}
+	if plan.storage != "" || db.Status.StackGres[sgPostgresConfigGVK.Kind+"/"+name] != "" { // It keeps that without a bucket.
+		if err := r.ensurePostgresConfig(ctx, db); err != nil {
+			return fmt.Errorf("say how often PostgreSQL sends its changes: %w", err)
+		}
+		if err := unstructured.SetNestedField(own.Object, name, "spec", "configurations", "sgPostgresConfig"); err != nil {
 			return err
 		}
 	}
@@ -743,7 +754,7 @@ func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	return watchRules(mgr, c, r.databaseOf, append([]schema.GroupVersionKind{sgPoolingConfigGVK, sgPostgresConfigGVK}, madeForDatabases...)...)
+	return watchRules(mgr, c, r.databaseOf, append([]schema.GroupVersionKind{sgPoolingConfigGVK}, madeForDatabases...)...)
 }
 
 // databaseOf maps an SGCluster, which is made again if it is gone, its configurations, and the

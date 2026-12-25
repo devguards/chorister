@@ -163,8 +163,8 @@ type DatabaseBackupsSpec struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`
 	Bucket string `json:"bucket"`
 
-	// endpoint is the address of the storage, such as https://s3.eu-central-1.amazonaws.com. Only the
-	// databases in production may connect to it. For a Service in this cluster it is
+	// endpoint is the address of the storage, such as https://s3.eu-central-1.amazonaws.com. Of the
+	// applications, only the databases in production may connect to it. chorister looks which files are there. For a Service in this cluster it is
 	// http://<service>.<namespace>.svc:<port>. Outside, the backups travel only over https.
 	// +kubebuilder:validation:Pattern=`^https?://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`
 	// +kubebuilder:validation:MaxLength=300

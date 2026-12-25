@@ -335,6 +335,45 @@ spec:
                 required:
                 - revision
                 type: object
+              changes:
+                description: |-
+                  changes says up to when the changes since the last backup are in the bucket too. What came later is
+                  lost with the volume. The condition ChangesSaved says whether that is as it should be.
+                properties:
+                  checkedAt:
+                    description: checkedAt is when chorister last looked, or tried
+                      to.
+                    format: date-time
+                    type: string
+                  file:
+                    description: file is the last one up to which none is missing,
+                      without the end that says how it is compressed.
+                    type: string
+                  until:
+                    description: until says that all changes up to then are there.
+                    format: date-time
+                    type: string
+                  waits:
+                    description: waits is what has to arrive before until gets later.
+                    properties:
+                      segment:
+                        description: segment is the number of the file that it wrote
+                          into.
+                        format: int64
+                        type: integer
+                      since:
+                        description: since is when that was.
+                        format: date-time
+                        type: string
+                    required:
+                    - segment
+                    - since
+                    type: object
+                required:
+                - checkedAt
+                - file
+                - until
+                type: object
               compiledWithRevision:
                 description: compiledWithRevision is the controller revision that
                   compiled this resource.

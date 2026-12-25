@@ -53,9 +53,9 @@ var (
 	sgPostgresConfigGVK = schema.GroupVersionKind{Group: sgClusterGVK.Group, Version: "v1", Kind: "SGPostgresConfig"}
 
 	// madeForDatabases are the kinds that chorister makes, one of each for a database.
-	madeForDatabases = []schema.GroupVersionKind{sgClusterGVK, sgInstanceProfileGVK, sgScriptGVK, sgObjectStorageGVK}
+	madeForDatabases = []schema.GroupVersionKind{sgClusterGVK, sgInstanceProfileGVK, sgScriptGVK, sgObjectStorageGVK, sgPostgresConfigGVK}
 	// stackGresKinds are all kinds of StackGres that can be in a domain.
-	stackGresKinds = append([]schema.GroupVersionKind{sgPoolingConfigGVK, sgPostgresConfigGVK, sgBackupGVK,
+	stackGresKinds = append([]schema.GroupVersionKind{sgPoolingConfigGVK, sgBackupGVK,
 		{Group: sgClusterGVK.Group, Version: "v1", Kind: "SGDbOps"},
 		{Group: sgClusterGVK.Group, Version: "v1", Kind: "SGDistributedLogs"},
 		{Group: sgClusterGVK.Group, Version: "v1alpha1", Kind: "SGStream"},
@@ -85,7 +85,7 @@ func stackGresDefault(o *unstructured.Unstructured) *metav1.OwnerReference {
 	want := owner.Name + "-default"
 	switch o.GetKind() {
 	case sgPostgresConfigGVK.Kind:
-		want = owner.Name + "-" + compiler.PostgresVersion + "-default"
+		want = defaultPostgresConfig(owner.Name)
 	case sgPoolingConfigGVK.Kind, sgScriptGVK.Kind:
 	default:
 		return nil
@@ -177,7 +177,7 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 	}
 	settleAltered(db, kind, own.GetName())
 	setStackGres(db, key, hash)
-	if kind == sgClusterGVK.Kind && there != nil {
+	if (kind == sgClusterGVK.Kind || kind == sgPostgresConfigGVK.Kind) && there != nil {
 		r.compareMade(db, there, there.GetName()+" (what StackGres filled in)", filledIn(there, declared))
 	}
 	return nil
@@ -215,13 +215,26 @@ func settleAltered(db *choristerv1alpha1.ChoDatabase, kind, name string) {
 	}
 }
 
-// filledIn is what an SGCluster says besides what chorister declares. Which scripts it runs is part
+// defaultPostgresConfig is the name of the SGPostgresConfig that StackGres makes for an SGCluster without one.
+func defaultPostgresConfig(cluster string) string {
+	return cluster + "-" + compiler.PostgresVersion + "-default"
+}
+
+// filledIn is what an SGCluster or SGPostgresConfig says besides what chorister declares. Which scripts it runs is part
 // of that, because StackGres adds one.
 func filledIn(cluster *unstructured.Unstructured, declared map[string]any) map[string]any {
 	rest := runtime.DeepCopyJSON(map[string]any{"spec": cluster.Object["spec"]})
+	if cluster.GetKind() != sgClusterGVK.Kind {
+		removeFields(rest, declared)
+		return rest
+	}
 	scripts, _, _ := unstructured.NestedSlice(rest, "spec", "managedSql", "scripts")
 	removeFields(rest, declared)
 	unstructured.RemoveNestedField(rest, "spec", "configurations", "backups")
+	if config, _, _ := unstructured.NestedString(cluster.Object, "spec", "configurations", "sgPostgresConfig"); config == cluster.GetName() {
+		// chorister's own, which a database gets with its bucket, instead of the one that StackGres filled in before.
+		_ = unstructured.SetNestedField(rest, defaultPostgresConfig(cluster.GetName()), "spec", "configurations", "sgPostgresConfig")
+	}
 	unstructured.RemoveNestedField(rest, "spec", "initialData") // It counts only while the volume is empty.
 	_ = unstructured.SetNestedSlice(rest, scripts, "spec", "managedSql", "scripts")
 	return rest
@@ -248,7 +261,7 @@ func (r *ChoDatabaseReconciler) compareDefaults(ctx context.Context, db *chorist
 		one.SetGroupVersionKind(kind)
 		key := client.ObjectKey{Namespace: db.Namespace, Name: name + "-default"}
 		if kind == sgPostgresConfigGVK {
-			key.Name = name + "-" + compiler.PostgresVersion + "-default"
+			key.Name = defaultPostgresConfig(name)
 		}
 		if err := r.Get(ctx, key, one); errors.IsNotFound(err) || isNoMatchError(err) {
 			continue

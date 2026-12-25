@@ -74,6 +74,32 @@ type DatabaseBackup struct {
 	Path string `json:"path"`
 }
 
+// SavedChanges says which changes of a database are in the bucket, besides its last backup. PostgreSQL
+// writes them into numbered files, and a restored database ends with the first that is missing.
+type SavedChanges struct {
+	// until says that all changes up to then are there.
+	Until metav1.Time `json:"until"`
+
+	// checkedAt is when chorister last looked, or tried to.
+	CheckedAt metav1.Time `json:"checkedAt"`
+
+	// file is the last one up to which none is missing, without the end that says how it is compressed.
+	File string `json:"file"`
+
+	// waits is what has to arrive before until gets later.
+	// +optional
+	Waits *AwaitedChanges `json:"waits,omitempty"`
+}
+
+// AwaitedChanges is how far a database was at some time.
+type AwaitedChanges struct {
+	// segment is the number of the file that it wrote into.
+	Segment int64 `json:"segment"`
+
+	// since is when that was.
+	Since metav1.Time `json:"since"`
+}
+
 // RestoredBackup is the backup that a database began with.
 type RestoredBackup struct {
 	// path is where it lies, as in spec.restoreFrom.
@@ -154,6 +180,11 @@ type ChoDatabaseStatus struct {
 	// it is recent enough.
 	// +optional
 	LastBackup *DatabaseBackup `json:"lastBackup,omitempty"`
+
+	// changes says up to when the changes since the last backup are in the bucket too. What came later is
+	// lost with the volume. The condition ChangesSaved says whether that is as it should be.
+	// +optional
+	Changes *SavedChanges `json:"changes,omitempty"`
 
 	// restored is set once the database runs with what was in the backup of spec.restoreFrom.
 	// That isn't done a second time.

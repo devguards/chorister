@@ -596,6 +596,8 @@ const (
 	ofCluster = "sgCluster"
 	// ofDatabase is the detail that names a database in production.
 	ofDatabase = "database"
+	// ofChanges stands for the same detail in the events about its changes since the last backup.
+	ofChanges = "changes"
 	// ofPods is the detail that names pods in production that no component explains.
 	ofPods = "pods"
 	// ofAltered is the detail that names what chorister made in production and somebody changed.
@@ -632,6 +634,7 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"ProductionVolumeLost", "ProductionVolumeSettled", ofClaim},
 	{"ProductionDatabaseLost", "ProductionDatabaseSettled", ofCluster},
 	{"DatabaseNotBackedUp", "DatabaseBackedUpAgain", ofDatabase},
+	{"DatabaseChangesNotSaved", "DatabaseChangesSavedAgain", ofChanges},
 	{"DatabaseAway", "DatabaseAwayOver", ofAway},
 }
 
@@ -701,7 +704,7 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 		name := e.Details[detail]
 		if detail == ofMissing {
 			name = e.Details["component"]
-		} else if detail == ofAway {
+		} else if detail == ofAway || detail == ofChanges {
 			name = e.Details[ofDatabase]
 		}
 		key := e.Resource + "\x00" + name
@@ -912,7 +915,7 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 		switch detail {
 		case "":
 			return s.passed(report.AdmissionRulesControl)
-		case ofDatabase:
+		case ofDatabase, ofChanges:
 			return s.passed(report.BackupsControl)
 		case ofPolicy:
 			return s.policyGone(name)
@@ -1037,12 +1040,16 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 					found.advice = ""
 				}
 				f.add(found)
-			case ofDatabase:
+			case ofDatabase, ofChanges:
+				title := "A database in production had no backups, or they had a problem"
+				if kind.detail == ofChanges {
+					title = "Changes of a database in production didn't get into the bucket in time, so a restored one could have lacked them"
+				}
 				text := name
 				if state := e.detail("state"); state != "" {
 					text += ". " + state
 				}
-				found := e.finding(changeFailed, "A database in production had no backups, or they had a problem", text)
+				found := e.finding(changeFailed, title, text)
 				found.about = []string{name}
 				f.add(found)
 			case ofObject:

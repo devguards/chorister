@@ -782,7 +782,7 @@ const backupTooOld = 48 * time.Hour
 // checkBackups reads what chorister noted on each database in production about its last backup. It goes
 // by the time of that too: a controller that stopped would leave a condition from better days.
 func checkBackups(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
-	check := ComplianceCheck{ControlID: BackupsControl, Description: "Backups of each database in production work, with a complete one of the last two days"}
+	check := ComplianceCheck{ControlID: BackupsControl, Description: "Backups of each database in production work, with a complete one of the last two days, and later changes get into the bucket within minutes"}
 	var f findings
 	for _, d := range app.Spec.Domains {
 		ns := domainNamespace(app, d.Name)
@@ -811,13 +811,37 @@ func checkBackups(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 			case time.Since(last.StartedAt.Time) >= backupTooOld:
 				f.failed = append(f.failed, fmt.Sprintf("%s (its last backup is of %s, in %s)", name, last.StartedAt.UTC().Format(time.RFC3339), last.Path))
 			default:
-				f.passed = append(f.passed, fmt.Sprintf("%s (of %s, in %s)", name, last.StartedAt.UTC().Format(time.RFC3339), last.Path))
+				changes, problem := changesSaved(db)
+				text := fmt.Sprintf("%s (of %s, in %s. %s)", name, last.StartedAt.UTC().Format(time.RFC3339), last.Path, changes)
+				if problem {
+					f.failed = append(f.failed, text)
+				} else {
+					f.passed = append(f.passed, text)
+				}
 			}
 		}
 	}
-	f.apply(&check, "Read what chorister noted in the status of each database in the domain namespaces when StackGres reported a backup as complete. "+
-		"The bucket wasn't looked at, and no backup was restored for this")
+	f.apply(&check, "Read what chorister noted in the status of each database in the domain namespaces when StackGres reported a backup as complete, and "+
+		"when it looked which files with changes are in the bucket. No backup was restored for this")
 	return check
+}
+
+// changesOld is when chorister, which looks once a minute, stopped looking which changes are in the bucket.
+const changesOld = 15 * time.Minute
+
+// changesSaved says up to when the changes of a database since its last backup are in the bucket.
+func changesSaved(db *choristerv1alpha1.ChoDatabase) (says string, problem bool) {
+	said, changes := meta.FindStatusCondition(db.Status.Conditions, "ChangesSaved"), db.Status.Changes
+	switch {
+	case said == nil || changes == nil:
+		return "chorister hasn't looked yet which changes after that are in the bucket", false
+	case said.Status == metav1.ConditionFalse:
+		return said.Message, true
+	case time.Since(changes.CheckedAt.Time) >= changesOld:
+		return fmt.Sprintf("All changes up to %s were in the bucket at %s, and chorister hasn't looked since",
+			changes.Until.UTC().Format(time.RFC3339), changes.CheckedAt.UTC().Format(time.RFC3339)), true
+	}
+	return said.Message, false
 }
 
 // addVolume judges the volume a claim is bound to. A StorageClass only speaks

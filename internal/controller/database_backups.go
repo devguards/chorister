@@ -95,6 +95,8 @@ type backupPlan struct {
 	bucket *choristerv1alpha1.DatabaseBackupsSpec
 	// storage is the name of the SGObjectStorage for the SGCluster, or empty.
 	storage string
+	// key opens the bucket, unless there is a problem.
+	key map[string][]byte
 	// problem says why the storage can't be used.
 	problem string
 	// restarts says that the database is about to start again, which would end a backup.
@@ -161,6 +163,7 @@ func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1
 		}
 		return plan, nil
 	}
+	plan.key = credentials
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: compiler.BackupSecretName(db)}}
 	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
 		if secret.Labels == nil {
@@ -280,6 +283,7 @@ func (b *backups) timeout(atLeast time.Duration) time.Duration {
 // backups is what there is of the backups of a database.
 type backups struct {
 	last       *choristerv1alpha1.DatabaseBackup
+	lastStart  string        // The first file with changes that the last one needs.
 	lastGiven  time.Duration // How long the last one could have taken.
 	unfinished *sgBackup
 	failed     *sgBackup // after the last complete one
@@ -298,8 +302,11 @@ type sgBackup struct {
 		Timeout   int64  `json:"timeout"` // How many seconds it was given. See startBackup.
 	} `json:"spec"`
 	Status struct {
-		BackupPath string `json:"backupPath"`
-		Config     struct {
+		BackupPath  string `json:"backupPath"`
+		Information struct {
+			Start string `json:"startWalFile"`
+		} `json:"backupInformation"`
+		Config struct {
 			Storage struct {
 				S3 struct {
 					Bucket string `json:"bucket"`
@@ -349,7 +356,7 @@ func readBackups(ctx context.Context, c client.Reader, namespace, cluster, bucke
 			if found.last == nil || found.last.StartedAt.Before(process.Timing.Start) {
 				found.last = &choristerv1alpha1.DatabaseBackup{Name: one.Name, StartedAt: *process.Timing.Start, FinishedAt: *process.Timing.Stored,
 					Path: "s3://" + in + "/" + strings.Trim(one.Status.BackupPath, "/")}
-				found.lastGiven = one.given(0)
+				found.lastGiven, found.lastStart = one.given(0), one.Status.Information.Start
 			}
 		}
 	}
@@ -454,19 +461,19 @@ func (r *ChoDatabaseReconciler) giveUp(ctx context.Context, have *backups, after
 	return nil
 }
 
-// recordBackedUp writes to the audit log when BackedUp of db is about to become False, for another reason
-// too, and when it is about to stop being that. The condition is saved after that, so a try that fails is made again.
-func (r *ChoDatabaseReconciler) recordBackedUp(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase,
-	status metav1.ConditionStatus, reason, message string) error {
+// recordBucket writes to the audit log when a condition of db about its bucket is about to become False, for another
+// reason too, and when it is about to stop being that. The condition is saved after that, so a try that fails is made again.
+func (r *ChoDatabaseReconciler) recordBucket(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase,
+	condition, action, over string, status metav1.ConditionStatus, reason, message string) error {
 	was := metav1.Condition{}
-	if there := meta.FindStatusCondition(db.Status.Conditions, conditionBackedUp); there != nil {
+	if there := meta.FindStatusCondition(db.Status.Conditions, condition); there != nil {
 		was = *there
 	}
-	action, result := actionNotBackedUp, auditResultFailure
+	result := auditResultFailure
 	switch {
 	case status == metav1.ConditionFalse && (was.Status != status || was.Reason != reason):
 	case status != metav1.ConditionFalse && was.Status == metav1.ConditionFalse:
-		action, result = actionBackedUpAgain, auditResultSuccess
+		action, result = over, auditResultSuccess
 	default:
 		return nil
 	}
@@ -545,7 +552,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		if was := meta.FindStatusCondition(db.Status.Conditions, conditionBackedUp); was != nil && was.Status == metav1.ConditionFalse && status == metav1.ConditionUnknown {
 			status = was.Status // It had no backups, and until the first is complete that stays so.
 		}
-		if err := r.recordBackedUp(ctx, plan.app, db, status, reason, message); err != nil {
+		if err := r.recordBucket(ctx, plan.app, db, conditionBackedUp, actionNotBackedUp, actionBackedUpAgain, status, reason, message); err != nil {
 			return "", err
 		}
 		setCondition(&db.Status.Conditions, metav1.Condition{Type: conditionBackedUp, Status: status, Reason: reason,
@@ -554,6 +561,9 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	}
 	if plan.bucket == nil {
 		db.Status.LastBackup = nil
+		if err := r.saveChanges(ctx, db, plan, ""); err != nil {
+			return "", err
+		}
 		return say(metav1.ConditionFalse, reasonNoBackups, "It has no backups: "+noBucket)
 	}
 	have, err := readBackups(ctx, r.Client, db.Namespace, sgClusterName(db), plan.bucket.Bucket, db.UID)
@@ -561,6 +571,9 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		return "", err
 	}
 	db.Status.LastBackup = have.last
+	if err := r.saveChanges(ctx, db, plan, have.lastStart); err != nil {
+		return "", err
+	}
 	timeout := backupTimeout(db)
 	if one := have.unfinished; one != nil && time.Since(one.CreationTimestamp.Time) >= one.given(timeout)+backupPatience {
 		if err := r.giveUp(ctx, have, one.given(timeout)+backupPatience); err != nil {

@@ -321,6 +321,13 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		}
 		return db
 	}
+	// sent is one with a backup of today, whose later changes are in the bucket up to noon, as chorister saw so long ago.
+	sent := func(status metav1.ConditionStatus, ago time.Duration) client.Object {
+		db := backedUp(metav1.ConditionTrue, time.Hour, false).(*choristerv1alpha1.ChoDatabase)
+		db.Status.Conditions = append(db.Status.Conditions, metav1.Condition{Type: "ChangesSaved", Status: status, Message: "changes up to noon"})
+		db.Status.Changes = &choristerv1alpha1.SavedChanges{CheckedAt: metav1.NewTime(time.Now().Add(-ago))}
+		return db
+	}
 	claimed := func(name string, more ...client.Object) []client.Object {
 		c := claim.DeepCopy()
 		c.Name = name
@@ -461,6 +468,9 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		{"backup of today", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionTrue, time.Hour, false)}, CheckPass, "ok: myproduct-payments/main (of 20"},
 		{"backup that failed", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionFalse, time.Hour, false)}, CheckFail, "myproduct-payments/main (chorister says how it is)"},
 		{"old backup of a controller that stopped", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionTrue, 49*time.Hour, false)}, CheckFail, "its last backup is of"},
+		{"changes in the bucket", "databases-backed-up", []client.Object{ns, sent(metav1.ConditionTrue, time.Minute)}, CheckPass, "in s3://safe/x. changes up to noon)"},
+		{"changes that didn't arrive", "databases-backed-up", []client.Object{ns, sent(metav1.ConditionFalse, time.Minute)}, CheckFail, "in s3://safe/x. changes up to noon)"},
+		{"changes that nobody looked for since", "databases-backed-up", []client.Object{ns, sent(metav1.ConditionTrue, time.Hour)}, CheckFail, "chorister hasn't looked since"},
 		{"no backup yet", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionUnknown, 0, false)}, CheckUnknown, "chorister says how it is"},
 		{"nobody looked at the backups", "databases-backed-up", []client.Object{ns, backedUp("", 0, false)}, CheckUnknown, "hasn't said anything"},
 		{"archived database", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionFalse, 0, true)}, CheckPass, "archived"},

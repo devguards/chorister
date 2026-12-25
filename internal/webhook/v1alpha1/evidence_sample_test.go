@@ -112,8 +112,8 @@ var _ = Describe("The evidence of changes to production", func() {
 			ExpectWithOffset(1, err).NotTo(HaveOccurred())
 			return c
 		}
-		stackGres := make([]*apiextensionsv1.CustomResourceDefinition, 0, 5) // It takes everything and does nothing.
-		for kind, version := range map[string]string{"SGCluster": "v1", "SGInstanceProfile": "v1", "SGScript": "v1", "SGBackup": "v1", "SGObjectStorage": "v1beta1"} {
+		stackGres := make([]*apiextensionsv1.CustomResourceDefinition, 0, 6) // It takes everything and does nothing.
+		for kind, version := range map[string]string{"SGCluster": "v1", "SGInstanceProfile": "v1", "SGScript": "v1", "SGBackup": "v1", "SGObjectStorage": "v1beta1", "SGPostgresConfig": "v1"} {
 			plural := strings.ToLower(kind) + "s"
 			stackGres = append(stackGres, &apiextensionsv1.CustomResourceDefinition{ObjectMeta: metav1.ObjectMeta{Name: plural + ".stackgres.io"},
 				Spec: apiextensionsv1.CustomResourceDefinitionSpec{Group: "stackgres.io", Scope: apiextensionsv1.NamespaceScoped,
