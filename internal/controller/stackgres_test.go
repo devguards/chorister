@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -604,6 +605,56 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(meta.FindStatusCondition(w.db.Status.Conditions, conditionBackedUp).Reason).To(Equal("FirstBackup"), "the next round tries again")
 			round(w)
 			Expect(said()).To(Equal([]string{"DatabaseNotBackedUp NoBackups", "DatabaseNotBackedUp FirstBackup", "DatabaseBackedUpAgain Recent"}))
+		})
+
+		It("says how the one that ran ended when the database was archived meanwhile", func() {
+			w := start(same, bucket, key, backup("h", time.Minute, running()))
+			_, condition := round(w)
+			Expect(condition.Reason).To(Equal("FirstBackup"))
+			condition = condition.DeepCopy()
+			controllerutil.AddFinalizer(w.db, dbFinalizerName)
+			Expect(w.client.Update(ctx, w.db)).To(Succeed())
+			setCondition(&w.db.Status.Conditions, *condition)
+			w.db.Status.Lifecycle = lifecycleArchived
+			w.db.Status.DeletableAfter = &metav1.Time{Time: time.Now().Add(24 * time.Hour)}
+			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+			r := &ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme, AuditLogger: log}
+			look := func() (time.Duration, *metav1.Condition) {
+				GinkgoHelper()
+				result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(w.db)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(w.client.Get(ctx, client.ObjectKeyFromObject(w.db), w.db)).To(Succeed())
+				return result.RequeueAfter, meta.FindStatusCondition(w.db.Status.Conditions, conditionBackedUp)
+			}
+			const next = ". It is archived, so chorister makes the next one when somebody deletes it"
+			again, condition := look()
+			Expect(again).To(Equal(lastBackupCheck), "nothing else tells it when the backup is complete")
+			Expect(condition.Status).To(Equal(metav1.ConditionUnknown))
+			Expect(condition.Message).To(And(HavePrefix("It has no backup yet. StackGres has been making one since 20"), HaveSuffix(next)))
+
+			Expect(w.client.Delete(ctx, backup("h", 0, running()))).To(Succeed())
+			Expect(w.client.Create(ctx, backup("h", time.Minute, done()))).To(Succeed())
+			again, condition = look()
+			Expect(again).To(BeNumerically(">", time.Hour))
+			Expect([]any{condition.Status, condition.Reason}).To(Equal([]any{metav1.ConditionTrue, "Archived"}))
+			Expect(condition.Message).To(And(HavePrefix("Its last backup is of 20"), HaveSuffix("in s3://safe/folder/h"+next)))
+			Expect(w.db.Status.LastBackup.Path).To(Equal("s3://safe/folder/h"))
+			Expect(list(w, sgBackupGVK)).To(HaveLen(1), "no other one starts")
+
+			By("not calling a problem over because the database was archived")
+			w.db.Status.Conditions = []metav1.Condition{{Type: conditionBackedUp, Status: metav1.ConditionFalse, Reason: "BackupTooOld", LastTransitionTime: metav1.Now(),
+				Message: "Its last backup is old, although chorister makes one every day while the database runs"}}
+			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+			_, condition = look()
+			Expect([]any{condition.Status, condition.Reason}).To(Equal([]any{metav1.ConditionFalse, "BackupTooOld"}))
+			Expect(condition.Message).To(HaveSuffix(next))
+			Expect(log.GetEvents()).To(BeEmpty())
+
+			By("saying it of one that may be deleted, too")
+			w.db.Status.Lifecycle, w.db.Status.Conditions = lifecycleDeletable, nil
+			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+			_, condition = look()
+			Expect(condition).To(HaveField("Reason", "Archived"))
 		})
 
 		It("is what approvers see of a database that gets none, or has a problem with them", func() {

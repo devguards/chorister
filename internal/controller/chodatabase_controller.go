@@ -154,16 +154,24 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		} else if !done {
 			return ctrl.Result{RequeueAfter: appliedCheck}, nil
 		}
-		leaves, err := r.backUpLast(ctx, db)
+		leaves, running, err := r.backUpLast(ctx, db)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		if leaves {
 			return ctrl.Result{RequeueAfter: lastBackupCheck}, r.Status().Update(ctx, db)
 		}
+		if db.Status.Lifecycle == lifecycleDeletable { // reconcileArchived saves nothing then.
+			if err := r.Status().Update(ctx, db); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		result, err := reconcileArchived(ctx, r.Client, db)
 		if err == nil && len(db.Status.Consumers) > 0 {
 			result.RequeueAfter = appliedCheck
+		}
+		if err == nil && running {
+			result.RequeueAfter = lastBackupCheck // Nothing wakes chorister when it is complete.
 		}
 		return result, err
 	}
@@ -417,7 +425,7 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		wait := deletionCheckInterval
 		if len(unsaved.Waiting) > 0 {
 			wait = lastBackupCheck
-			if _, err := r.backUpLast(ctx, db); err != nil {
+			if _, _, err := r.backUpLast(ctx, db); err != nil {
 				return ctrl.Result{}, err
 			}
 		}

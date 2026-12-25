@@ -98,6 +98,8 @@ type backupPlan struct {
 	problem string
 	// restarts says that the database is about to start again, which would end a backup.
 	restarts bool
+	// running says that backUp found a backup that isn't complete.
+	running bool
 }
 
 // planOf returns a plan that says so far whether db is in production.
@@ -505,17 +507,22 @@ func (p *backupPlan) leaves(db *choristerv1alpha1.ChoDatabase) time.Time {
 
 // backUpLast sees to the last backup of a database that is archived or being deleted, if somebody
 // wants it or its domain gone, and says in its status how that is. It returns whether there is one to see to.
-func (r *ChoDatabaseReconciler) backUpLast(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (bool, error) {
+// Without that an archived one gets no backup, but one can still run from before: then running is true.
+func (r *ChoDatabaseReconciler) backUpLast(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (leaves, running bool, err error) {
 	plan, err := r.planBackups(ctx, db)
-	if err != nil || plan.leaves(db).IsZero() {
-		return false, err
+	if err != nil {
+		return false, false, err
+	}
+	if plan.leaves(db).IsZero() {
+		_, err = r.backUp(ctx, db, plan, false)
+		return false, plan.running, err
 	}
 	problem, _, _, err := databaseProblem(ctx, r.Client, db)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	_, err = r.backUp(ctx, db, plan, problem == "")
-	return true, err
+	return true, plan.running, err
 }
 
 // backUp starts the next backup when it is time and the database runs, and says in the status of db
@@ -550,6 +557,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 			return "", err
 		}
 	}
+	plan.running = have.unfinished != nil
 	since, retry := time.Now().Add(-backupEvery), backupRetry
 	if have.failed != nil && have.failed.ranOut() {
 		retry += have.failed.given(timeout) // It counts from when the time was over.
@@ -578,14 +586,32 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 				have.unfinished.CreationTimestamp.UTC().Format(time.RFC3339), db.Namespace, have.unfinished.Name)
 		}
 	}
+	const next = ". It is archived, so chorister makes the next one when somebody deletes it"
+	rests := lifecycleOf(db).archived() && asked.IsZero()
+	if rests && have.failed == nil {
+		if have.unfinished != nil {
+			last += ". StackGres has been making one since " + have.unfinished.CreationTimestamp.UTC().Format(time.RFC3339)
+		}
+		was := meta.FindStatusCondition(db.Status.Conditions, conditionBackedUp)
+		switch {
+		case was != nil && was.Status == metav1.ConditionFalse && (have.last == nil || have.last.StartedAt.Before(&was.LastTransitionTime)):
+			return say(was.Status, was.Reason, last+next) // Being archived solves no problem.
+		case have.last == nil:
+			return say(metav1.ConditionUnknown, "FirstBackup", last+next)
+		}
+		return say(metav1.ConditionTrue, lifecycleArchived, last+next)
+	}
 	switch {
 	case plan.problem != "":
 		return say(metav1.ConditionFalse, "NoAccess", last+", and gets no new one: "+plan.problem)
 	case have.failed != nil:
 		why := redact.Text(strings.TrimSpace(have.failed.Status.Process.Failure))
 		if have.failed.ranOut() {
-			why = "it wasn't complete in the time that chorister gives it, so StackGres stopped it. Look at the database's way to the bucket. " +
-				"chorister tries again with twice the time, but at most a day, and SGBackup " + have.failed.Name + " has what was logged"
+			why = "it wasn't complete in the time that chorister gives it, so StackGres stopped it. Look at the database's way to the bucket. "
+			if !rests {
+				why += "chorister tries again with twice the time, but at most a day. "
+			}
+			why += "SGBackup " + have.failed.Name + " has what was logged"
 		}
 		if why == "" {
 			why = "StackGres doesn't say why. That happens when its pod is lost, for example with its node"
@@ -593,6 +619,9 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		// The rest is the log of wal-g, and stays in the SGBackup.
 		if at := strings.LastIndex(why, "\nERROR: "); at >= 0 {
 			why, _, _ = strings.Cut(why[at+1:], "\n")
+		}
+		if rests {
+			why += next
 		}
 		return say(metav1.ConditionFalse, "BackupFailed", fmt.Sprintf("%s. The one of %s failed: %s", last,
 			have.failed.CreationTimestamp.UTC().Format(time.RFC3339), why))

@@ -383,7 +383,8 @@ means:
     Without a bucket there are no backups. When `databaseBackups` is taken out again, the database goes on without a restart, the key of the bucket goes from
     its namespace, and what is in the bucket stays there, for good.
   - **What says so:** `BackedUp` and `Ready` have the last complete backup and where it lies, that one failed and why, that it is older than two days,
-    or that there are none. The audit log has `DatabaseNotBackedUp` with the reason, and `DatabaseBackedUpAgain` when that is over; part 1 of the
+    or that there are none. For an archived database, `BackedUp` says how a backup that was running ended, and that the next one comes when
+    somebody deletes it. The audit log has `DatabaseNotBackedUp` with the reason, and `DatabaseBackedUpAgain` when that is over; part 1 of the
     evidence says from when to when. The check `databases-backed-up` fails without a recent backup or when a later one failed. Whoever asks for a promotion
     or approves it reads which database gets no backups, or has a problem with them.
   - **Restoring:** `spec.restoreFrom` takes the path that `status.lastBackup` names. A promotion brings it, and production begins with all changes that
