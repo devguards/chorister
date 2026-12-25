@@ -1046,8 +1046,11 @@ ChoPromotionRequest only.
     In all runs what was closed stayed closed, and what was open stayed open. For about 50 seconds the API server can still ask the lost
     machine: then a change is refused after 10 seconds with `failed calling webhook`, and has to be made again. `admin isolate` does that by
     itself for a minute. Without any controller, the way under "Break-glass" in SECURITY_COMPLIANCE.md closed a way in 5 seconds.
-    Limits: with a single worker machine both are on it. After a lost machine is back both can be on the same one, and nothing moves
-    them (read, not tried). `chorister admin cluster requirements` says so (`two-controllers`) and which pod to delete, and the ChoCluster stays `Ready`.
+    When an administrator empties a machine (`kubectl drain`), nobody waits: of 216 and 197 changes, two a second, none was refused, once with
+    one controller on that machine and once with both. The next one led after 7 and 8 seconds. Only a database with one instance and the audit log are away
+    until the machine is open again, because their volumes are on it.
+    Limits: with a single worker machine both are on it. After a lost or emptied machine is back both are on the same one, and nothing moves
+    them (tried). `chorister admin cluster requirements` says so (`two-controllers`) and which pod to delete, and the ChoCluster stays `Ready`.
 18. **chorister being away is on record** as `ControllerAway`, with from when to when, if no controller was the leader for more than a minute: also if all were
     switched off on purpose, or if each one ended before it looked at the cluster. The end is when the one that puts it on record became the leader. The beginning
     is when the last one renewed its Lease (`cho-system/103673db.chorister.dev`), or gave it back. A new leader keeps that in the annotation
