@@ -484,6 +484,9 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 			case err == nil:
 				written[key] = declared + "/" + ruleState(object)
 				errs = append(errs, k.checkAltered(want[key], object))
+				if _, again := k.altered[key]; again {
+					change.Then = "chorister wrote it as declared, but something changed it again on its way into the cluster"
+				}
 			case namespaceGoes(err):
 				continue
 			default:

@@ -462,6 +462,27 @@ var _ = Describe("Changes by others", func() {
 		Expect(said()).To(HaveLen(1))
 	})
 
+	It("aren't called put back when something changes them again on their way in", func() {
+		app := newApp()
+		settle(app)
+		Expect(said()).To(BeEmpty())
+		const name = "allow-ingress-from-pay-8080"
+		webhook = func(policy *unstructured.Unstructured) {
+			if policy.GetName() == name {
+				Expect(unstructured.SetNestedSlice(policy.Object, []any{map[string]any{}}, "spec", "ingress")).To(Succeed())
+			}
+		}
+		policy := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, keyOf(app.Name+"-auth", name), policy)).To(Succeed())
+		policy.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{}}
+		Expect(k8sClient.Update(ctx, policy)).To(Succeed())
+		settle(app)
+		what := " NetworkPolicy " + app.Name + "-auth/" + name
+		Expect(said()).To(Equal([]string{
+			"auth:" + what + " was changed. chorister wrote it as declared, but something changed it again on its way into the cluster",
+			"auth: ForeignNetworkPolicyFound" + what}))
+	})
+
 	It("don't go round in circles when something changes them on their way in", func() {
 		app := newApp()
 		const name = "allow-ingress-from-pay-8080"
