@@ -1074,6 +1074,19 @@ ChoPromotionRequest only.
     `chorister.dev/unwatched-since` with the same write that makes it the leader, so nothing is written more often than before. If somebody deletes the
     Lease meanwhile, the event says that nobody knows since when; who changes the annotation or the time in the Lease isn't noticed. A controller that is the leader and can't do its
     work doesn't count as away. Part 1 of the evidence says that what others changed in that time was found only afterwards.
+19. **Two ways to work against chorister are not in the evidence** (both seen on a real cluster). First, the Service
+    `chorister-webhook-service` and its EndpointSlices, which carry the API server's questions to chorister, are not watched: whoever may
+    change them in `cho-system` (a cluster administrator, or anybody once the rule `chorister-own-namespace` is off) can point them at another
+    server, and no condition, audit event or evidence names it. It opens nothing on its own, because the API server trusts only a certificate
+    signed by chorister's own, which the webhook guard keeps in the `caBundle` within a second; a server without chorister's key (Secret
+    `chorister-webhook-cert`) can't answer, so questions with `failurePolicy: Fail` are refused and nothing is let through. The cost is that
+    changes to applications, memberships and requests stop until it is put back, and the evidence is silent about the attempt. Second, when an
+    administrator takes a right from chorister's own account (write NetworkPolicies or CiliumNetworkPolicies, read Secrets, write the audit head
+    ConfigMap), chorister fails safe and says so loudly in its log — it never reports a check it couldn't make, and the webhook guard refuses to
+    write a wrong `caBundle` when it can't read the certificate — but no condition, audit event or evidence names the loss, so an auditor reading
+    a quiet log would not learn that chorister could not enforce or repair for that time. `AuditReady` in particular stays True while the
+    chain-head ConfigMap can't be written, because it tests only that Loki answers. To close either, chorister would watch its webhook Service as
+    it watches the configurations, and check its own rights on a timer and record a gap as it does for `ControllerAway`.
 
 ## Open product decisions (not engineering tasks)
 

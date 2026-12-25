@@ -305,5 +305,12 @@ Earlier versions of this document claimed these. They don't exist, or do nothing
 
 - **The cluster itself.** API server, etcd, nodes and their settings (sections 1 to 4 of the CIS Kubernetes Benchmark), and namespaces
   that aren't chorister's.
+- **Its own webhook Service and EndpointSlices.** The admission rules keep others out of the Services in `cho-system`, but chorister itself
+  doesn't watch `chorister-webhook-service`: a cluster administrator can point it at another server. Nothing is let through, because the API
+  server trusts only a certificate signed by chorister's own, which the webhook guard keeps in the `caBundle`, so a server without the Secret
+  `chorister-webhook-cert` can't answer and the questions are refused until it is put back; but the change is in no condition, audit event or
+  evidence. See gap 19 in [STATUS.md](STATUS.md).
+- **Its own rights.** When an administrator takes a right from chorister's account, it fails safe and logs the refusal, but no condition or
+  evidence names the loss, and `AuditReady` stays True while it can't write the audit head. See gap 19 in [STATUS.md](STATUS.md).
 - **The audit log of the API server.** chorister writes its own. Turn that one on too: only it says who did what outside of chorister.
 - **The organization.** Training, suppliers, buildings, incident handling, penetration tests, risk assessment, and who may hold which role.
