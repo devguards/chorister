@@ -129,7 +129,7 @@ build_and_load_apps() {
   for app_dir in "${apps_dir}"/*/; do
     local app_name
     app_name="$(basename "$app_dir")"
-    local image="chorister-scenario/${app_name}:latest"
+    local image="chorister-scenario/${app_name}:dev" # with "latest" Kubernetes would ask the registry for it
     log "Building stub app: ${app_name} → ${image}"
     run docker build \
       --platform linux/arm64,linux/amd64 \

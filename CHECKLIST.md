@@ -80,10 +80,10 @@ Nothing left here.
       Needs a workflow for releases. Then `chorister setup` can run the image of its own version without `--image`.
 - [ ] **The real-cluster tests don't run in CI.** Neither the e2e nor the scenario suite can pass as set up.
       All workflows are manual for now; turn on push and pull request triggers again before the first user.
-      On an existing cluster with Cilium (`run.sh --context`) 01, 02, 03, 04, 05, 06, 09, 10, 11, 12, 14, 15, 16 and 17 pass. What's in the way of the rest:
-      `run-all.sh` makes a cluster with Cilium and its Gateway API now, but nobody has run it yet, only with `--dry-run`. 07 and 08 as they are
-      here can't pass: their fixtures have fields the API doesn't know, 07 runs images tagged `latest`, which Kubernetes asks the
-      registry for although they are on the node, and 08 needs a kernel with kprobes (`CONFIG_KPROBES`), without which Tetragon doesn't start.
+      On an existing cluster with Cilium (`run.sh --context`) 01, 02, 03, 04, 05, 06, 07, 09, 10, 11, 12, 14, 15, 16 and 17 pass. What's in the way of the rest:
+      `run-all.sh` makes a cluster with Cilium and its Gateway API now, but nobody has run it yet, only with `--dry-run`. 08 as it is
+      here can't pass: its fixtures have fields the API doesn't know, and it needs a kernel with kprobes (`CONFIG_KPROBES`), without
+      which Tetragon doesn't start.
       A missing requirement prints `[SKIP]` and counts as passed. `run.sh` of the others leaves the cluster behind when a check fails.
 - [ ] **Nobody has tried chorister with IPv6.** `chorister setup` says so where pods have IPv6 addresses. Still to do:
       a Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6, too. Alloy listens on IPv4 only.

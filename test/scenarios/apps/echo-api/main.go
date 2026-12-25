@@ -36,77 +36,64 @@ var (
 	lastMsg  string
 )
 
+// connect tries each backend until it answers: a database takes minutes to start, and the pod
+// starts as soon as the Secret is there.
 func connect() {
-	// Database
-	if dsn := os.Getenv("DATABASE_URL"); dsn != "" {
-		db, err := sql.Open("postgres", dsn)
-		if err != nil || db.PingContext(context.Background()) != nil {
-			log.Printf("Database connection failed: %v", err)
-			mu.Lock()
-			status.DB = "error"
-			mu.Unlock()
-		} else {
-			log.Println("Connected to database successfully")
-			dbConn = db
-			mu.Lock()
-			status.DB = "ok"
-			mu.Unlock()
-		}
-	} else {
-		mu.Lock()
-		status.DB = "not-configured"
-		mu.Unlock()
-	}
-
-	// Redis/Cache
-	if redisURL := os.Getenv("REDIS_URL"); redisURL != "" {
-		opt, err := redis.ParseURL(redisURL)
+	go keepTrying("database", os.Getenv("DATABASE_URL"), func(state string) { status.DB = state }, func(url string) error {
+		db, err := sql.Open("postgres", url)
 		if err != nil {
-			log.Printf("Redis URL parse failed: %v", err)
-			mu.Lock()
-			status.Cache = "error"
-			mu.Unlock()
-		} else {
-			rdb := redis.NewClient(opt)
-			if err := rdb.Ping(context.Background()).Err(); err != nil {
-				log.Printf("Cache connection failed: %v", err)
-				mu.Lock()
-				status.Cache = "error"
-				mu.Unlock()
-			} else {
-				log.Println("Connected to cache successfully")
-				rdClient = rdb
-				mu.Lock()
-				status.Cache = "ok"
-				mu.Unlock()
-			}
+			return err
 		}
-	} else {
-		mu.Lock()
-		status.Cache = "not-configured"
-		mu.Unlock()
-	}
-
-	// NATS
-	if natsURL := os.Getenv("NATS_URL"); natsURL != "" {
-		nc, err := nats.Connect(natsURL)
+		if err := db.Ping(); err != nil {
+			db.Close()
+			return err
+		}
+		dbConn = db
+		return nil
+	})
+	go keepTrying("cache", os.Getenv("REDIS_URL"), func(state string) { status.Cache = state }, func(url string) error {
+		opt, err := redis.ParseURL(url)
 		if err != nil {
-			log.Printf("NATS connection failed: %v", err)
-			mu.Lock()
-			status.Queue = "error"
-			mu.Unlock()
-		} else {
-			log.Println("Connected to NATS successfully")
-			natsConn = nc
-			mu.Lock()
-			status.Queue = "ok"
-			mu.Unlock()
+			return err
 		}
-	} else {
+		client := redis.NewClient(opt)
+		if err := client.Ping(context.Background()).Err(); err != nil {
+			client.Close()
+			return err
+		}
+		rdClient = client
+		return nil
+	})
+	go keepTrying("queue", os.Getenv("NATS_URL"), func(state string) { status.Queue = state }, func(url string) error {
+		conn, err := nats.Connect(url)
+		if err == nil {
+			natsConn = conn
+		}
+		return err
+	})
+}
+
+func keepTrying(what, url string, set func(state string), try func(url string) error) {
+	report := func(state string) {
 		mu.Lock()
-		status.Queue = "not-configured"
-		mu.Unlock()
+		defer mu.Unlock()
+		set(state)
 	}
+	if url == "" {
+		report("not-configured")
+		return
+	}
+	for {
+		err := try(url)
+		if err == nil {
+			break
+		}
+		log.Printf("No connection to the %s: %v", what, err)
+		report("error")
+		time.Sleep(3 * time.Second)
+	}
+	log.Printf("Connected to the %s", what)
+	report("ok")
 }
 
 func healthz(w http.ResponseWriter, r *http.Request) {
@@ -243,7 +230,7 @@ func cacheSet(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	go connect()
+	connect()
 
 	http.HandleFunc("/healthz", healthz)
 	http.HandleFunc("/status", statusHandler)

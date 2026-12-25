@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # Scenario 07: Full Stack Stub App Health Check — assert.sh
+# A program with a database, a queue and a cache, in a sandbox: it finds each by the Secret that
+# chorister made, logs in with it, and what it writes comes back.
+# Requires: StackGres, room for one database (it asks for 1 CPU), and the image of apps/echo-api on
+# the nodes (SCENARIO_ECHO_IMAGE).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,143 +12,100 @@ source "${LIB_DIR}/assert.sh"
 source "${LIB_DIR}/kubectl.sh"
 source "${LIB_DIR}/chorister.sh"
 
-APP_NAME="scen07-myapp"
+APP="scen07-myapp"
 DOMAIN="payments"
-SANDBOX_NAME="dev"
-SANDBOX_NS="${APP_NAME}-${DOMAIN}-sandbox-${SANDBOX_NAME}"
-DB_SECRET="${DOMAIN}--database--main-credentials"
-QUEUE_SECRET="${DOMAIN}--queue--events-credentials"
-CACHE_SECRET="${DOMAIN}--cache--session-credentials"
+SANDBOX="${APP}-${DOMAIN}-sandbox-dev"
+IMAGE="${SCENARIO_ECHO_IMAGE:-chorister-scenario/echo-api:dev}"
+FILE="$(mktemp)"
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
-
-setup() {
-  cho admin app create "${APP_NAME}" \
-    --owners platform-admin@example.com \
-    --compliance essential \
-    --domains "${DOMAIN}"
-
-  # Create sandbox for testing
-  cho sandbox create --domain "$DOMAIN" --name "$SANDBOX_NAME" --app "$APP_NAME"
-  wait_for_namespace "$SANDBOX_NS" 60
-
-  cho apply --file "${SCRIPT_DIR}/fixtures/cho-compute.yaml" \
-    --domain "$DOMAIN" --sandbox "$SANDBOX_NAME" --app "$APP_NAME"
-  cho apply --file "${SCRIPT_DIR}/fixtures/cho-database.yaml" \
-    --domain "$DOMAIN" --sandbox "$SANDBOX_NAME" --app "$APP_NAME"
-  cho apply --file "${SCRIPT_DIR}/fixtures/cho-queue.yaml" \
-    --domain "$DOMAIN" --sandbox "$SANDBOX_NAME" --app "$APP_NAME"
-  cho apply --file "${SCRIPT_DIR}/fixtures/cho-cache.yaml" \
-    --domain "$DOMAIN" --sandbox "$SANDBOX_NAME" --app "$APP_NAME"
-}
-
-# ── 07-assert-compute-running ─────────────────────────────────────────────────
-
-assert_compute_running() {
-  wait_for_deployment_ready "$SANDBOX_NS" "echo-api" 120 \
-    && _assert_pass "echo-api Deployment is Running (≥1 pod Ready)" \
-    || _assert_fail "echo-api Deployment Ready" "timed out"
-}
-
-# ── 07-assert-db-credentials ──────────────────────────────────────────────────
-
-assert_db_credentials() {
-  local elapsed=0
-  while [[ "$elapsed" -lt 60 ]]; do
-    if resource_exists "$SANDBOX_NS" "secret" "$DB_SECRET"; then
-      _assert_pass "Database credentials secret created (${DB_SECRET})"
-      return
-    fi
-    sleep 3; elapsed=$((elapsed + 3))
-  done
-  _assert_fail "Database credentials secret" "secret ${DB_SECRET} not found in ${SANDBOX_NS}"
-}
-
-# ── 07-assert-queue-credentials ───────────────────────────────────────────────
-
-assert_queue_credentials() {
-  local elapsed=0
-  while [[ "$elapsed" -lt 60 ]]; do
-    if resource_exists "$SANDBOX_NS" "secret" "$QUEUE_SECRET"; then
-      _assert_pass "Queue credentials secret created (${QUEUE_SECRET})"
-      return
-    fi
-    sleep 3; elapsed=$((elapsed + 3))
-  done
-  _assert_fail "Queue credentials secret" "secret ${QUEUE_SECRET} not found in ${SANDBOX_NS}"
-}
-
-# ── 07-assert-cache-credentials ───────────────────────────────────────────────
-
-assert_cache_credentials() {
-  local elapsed=0
-  while [[ "$elapsed" -lt 60 ]]; do
-    if resource_exists "$SANDBOX_NS" "secret" "$CACHE_SECRET"; then
-      _assert_pass "Cache credentials secret created (${CACHE_SECRET})"
-      return
-    fi
-    sleep 3; elapsed=$((elapsed + 3))
-  done
-  _assert_fail "Cache credentials secret" "secret ${CACHE_SECRET} not found in ${SANDBOX_NS}"
-}
-
-# ── 07-assert-status-cmd ──────────────────────────────────────────────────────
-
-assert_status_cmd() {
-  local output rc=0
-  output="$(cho status "$DOMAIN" --app "$APP_NAME" 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "chorister status ${DOMAIN} exits 0"
-  assert_not_empty "$output" "chorister status output is not empty"
-  _assert_pass "chorister status --app ${APP_NAME} shows domain status"
-}
-
-# ── 07-assert-logs-cmd ────────────────────────────────────────────────────────
-
-assert_logs_cmd() {
-  # Make sure the pod is running before querying logs
-  local pod
-  pod="$(kctl get pods -n "$SANDBOX_NS" -l app=echo-api --no-headers 2>/dev/null | awk '{print $1}' | head -1)"
-  if [[ -z "$pod" ]]; then
-    _assert_fail "chorister logs: at least one echo-api pod running" "no pods found"
-    return
-  fi
-
-  local output rc=0
-  output="$(timeout 5 bash -c "cho logs '$DOMAIN' --sandbox '$SANDBOX_NAME' --app '$APP_NAME' 2>&1" || true)"
-  # logs streams output — just verify the command doesn't crash
-  assert_not_empty "$output" "chorister logs produces output"
-  _assert_pass "chorister logs ${DOMAIN} --sandbox ${SANDBOX_NAME} produces output"
-}
-
-# ── 07-assert-sandbox-status-cmd ─────────────────────────────────────────────
-
-assert_sandbox_status_cmd() {
-  local output rc=0
-  output="$(cho sandbox list --domain "$DOMAIN" --app "$APP_NAME" 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "chorister sandbox list exits 0"
-  assert_contains "$output" "$SANDBOX_NAME" "sandbox list shows dev sandbox"
-}
-
-# ── Cleanup ───────────────────────────────────────────────────────────────────
+echo "--- Scenario 07: Full Stack Stub App Health Check ---"
+if ! kctl get crd sgclusters.stackgres.io >/dev/null 2>&1; then
+  echo "[FAIL] Cannot run: this cluster has no StackGres, so there are no databases" >&2
+  exit 1
+fi
 
 cleanup() {
-  cho sandbox destroy --domain "$DOMAIN" --name "$SANDBOX_NAME" --app "$APP_NAME" 2>/dev/null || true
-  kctl delete choapplication "${APP_NAME}" --ignore-not-found=true 2>/dev/null || true
+  rm -f "$FILE"
+  cho admin app delete "$APP" --confirm >/dev/null 2>&1 || true
+  wait_for_namespace_gone "${APP}-${DOMAIN}" 180 >/dev/null || true
+  wait_for_namespace_gone "$SANDBOX" 180 >/dev/null || true # goes last, with its pods
 }
+trap cleanup EXIT
 
-# ── Main ──────────────────────────────────────────────────────────────────────
+cat > "$FILE" <<Y
+apiVersion: chorister.dev/v1alpha1
+kind: ChoDatabase
+metadata: {name: main}
+spec: {application: ${APP}, domain: ${DOMAIN}, engine: postgres, size: small}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoQueue
+metadata: {name: events}
+spec: {application: ${APP}, domain: ${DOMAIN}, type: nats, size: small}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoCache
+metadata: {name: session}
+spec: {application: ${APP}, domain: ${DOMAIN}, size: small}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoCompute
+metadata: {name: echo-api}
+spec:
+  application: ${APP}
+  domain: ${DOMAIN}
+  image: ${IMAGE}
+  port: 8080
+  runAsUser: 65532
+  env:
+  - {name: DATABASE_URL, valueFrom: {secretKeyRef: {name: ${DOMAIN}--database--main-credentials, key: uri}}}
+  - {name: NATS_URL, valueFrom: {secretKeyRef: {name: ${DOMAIN}--queue--events-credentials, key: uri}}}
+  - {name: REDIS_URL, valueFrom: {secretKeyRef: {name: ${DOMAIN}--cache--session-credentials, key: uri}}}
+Y
+# ask <path>: the answer of the program. The image has no shell, so the API server asks for us
+ask() { kctl get --raw "/api/v1/namespaces/${SANDBOX}/services/echo-api:8080/proxy/$1" 2>&1 || true; }
 
-main() {
-  echo "--- Scenario 07: Full Stack Stub App Health Check ---"
-  setup
-  assert_compute_running
-  assert_db_credentials
-  assert_queue_credentials
-  assert_cache_credentials
-  assert_status_cmd
-  assert_logs_cmd
-  assert_sandbox_status_cmd
-  cleanup
-  print_summary
-}
-main
+cho admin app create "$APP" --owners platform-admin@example.com --compliance essential --domains "$DOMAIN" >/dev/null
+wait_for_namespace "${APP}-${DOMAIN}" 60
+cho sandbox create --app "$APP" --domain "$DOMAIN" --name dev --owner platform-admin@example.com >/dev/null
+wait_for_namespace "$SANDBOX" 60
+rc=0
+output="$(cho apply --file "$FILE" --domain "$DOMAIN" --sandbox dev --app "$APP" 2>&1)" || rc=$?
+assert_eq "0 1" "$rc $(grep -c 'created: 4' <<<"$output")" "chorister apply takes the program and its three stores"
+for what in queue/events cache/session database/main compute/echo-api; do
+  rc=0
+  cho wait --for Ready --type "${what%/*}" --name "${what#*/}" --namespace "$SANDBOX" --timeout 10m >/dev/null 2>&1 || rc=$?
+  assert_exit_ok "$rc" "the ${what%/*} is ready"
+done
+
+# ── The program with its stores ──────────────────────────────────────────────
+
+for _ in $(seq 60); do
+  answer="$(ask status)"
+  if [[ "$answer" == '{"db":"ok","cache":"ok","queue":"ok"}' ]]; then break; fi
+  sleep 2
+done
+assert_eq '{"db":"ok","cache":"ok","queue":"ok"}' "$answer" "the program is logged in to all three"
+assert_eq ok "$(ask write-db)" "it writes to the database"
+assert_eq "rows: 1" "$(ask read-db)" "and reads it back"
+assert_eq ok "$(ask cache-set)" "it writes to the cache"
+ask subscribe > "${FILE}.received" &
+sleep 1
+for _ in $(seq 3); do ask publish >/dev/null; done
+wait
+assert_contains "$(cat "${FILE}.received")" "received: hello from echo-api" "a message through the queue arrives"
+rm -f "${FILE}.received"
+
+# ── What the CLI says about it ───────────────────────────────────────────────
+
+rc=0
+output="$(cho status "$DOMAIN" --app "$APP" 2>&1)" || rc=$?
+assert_exit_ok "$rc" "chorister status"
+assert_contains "$output" dev "shows the sandbox"
+rc=0
+output="$(cho logs echo-api --domain "$DOMAIN" --sandbox dev --app "$APP" 2>&1)" || rc=$?
+assert_exit_ok "$rc" "chorister logs"
+assert_contains "$output" "Connected to the database" "shows what the program wrote"
+assert_contains "$(cho sandbox list --domain "$DOMAIN" --app "$APP" 2>&1)" dev "chorister sandbox list shows the sandbox"
+
+print_summary

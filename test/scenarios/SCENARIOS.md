@@ -63,9 +63,7 @@ administrators only.
 |---|---|
 | Kind cluster with Cilium | All |
 | Cilium's Gateway API | 05, 12, 14 |
-| NATS operator | 02, 03, 07, 08 |
-| Dragonfly operator (or plain Deployment) | 02, 03, 07 |
-| StackGres (or stub DB) | 03, 06, 07, 08 |
+| StackGres | 06, 07 |
 | Tetragon | 08 (security events) |
 
 Scenarios can share a single cluster if run sequentially, or use **separate named Kind clusters** for full parallelism.
@@ -80,7 +78,7 @@ All scenarios share stub applications from `test/scenarios/apps/`.
 ### `echo-api` (Go HTTP server)
 A minimal HTTP server that:
 - Reads `DATABASE_URL`, `REDIS_URL`, `NATS_URL` from environment
-- On startup: tries to connect to each, logs success/failure
+- From the start: tries each until it answers, and logs that
 - `GET /healthz` → 200 if all configured backends are reachable
 - `GET /status` → JSON with connection state per backend
 - `GET /env` → JSON dump of non-secret env vars (for debugging)
@@ -324,32 +322,15 @@ Not tried here: that it can be deleted after its time, with a last backup.
 
 **Location:** `test/scenarios/07-full-stack/`
 
+**Requires:** StackGres, 1 CPU that no other pod asked for, and the image of `apps/echo-api` on the nodes. `setup-scenario-cluster.sh`
+builds and loads it. On an existing cluster: `run.sh --context NAME [--image chorister-scenario/echo-api:dev]`.
+
 **This is the integration smoke test: does everything actually work together?**
 
-- [x] **07-run** — `run.sh`
-
-- [x] **07-setup** — Create `ChoApplication` with a `payments` domain. Apply:
-  - `ChoCompute`: `echo-api` with env vars wired to secrets
-  - `ChoDatabase`: postgres (non-HA for speed)
-  - `ChoQueue`: nats
-  - `ChoCache`: small
-
-- [x] **07-assert-compute-running** — Deployment is Running (≥1 pod Ready).
-
-- [x] **07-assert-db-connectivity** — `POST /write-db` from inside the pod → HTTP 200
-  - Logs show: `Connected to database successfully`
-
-- [x] **07-assert-queue-connectivity** — `POST /publish` + `GET /subscribe` → round-trip message
-  - Logs show: `Published to NATS`, `Received from NATS`
-
-- [x] **07-assert-cache-connectivity** — `POST /cache-set` + verify read-back via `GET /status`
-  - Logs show: `Connected to cache successfully`
-
-- [x] **07-assert-healthz** — `GET /healthz` returns HTTP 200 with all backends `"ok"`.
-
-- [x] **07-assert-logs-cmd** — `chorister logs payments --sandbox dev` tails pod logs; output contains backend status.
-
-- [x] **07-assert-status-cmd** — `chorister status payments --app myapp` shows `Ready` phase for all resources.
+- [x] **07-apply** — One file with a database, a queue, a cache and a program that finds them by their Secrets. All four get ready.
+- [x] **07-connected** — `GET /status` of the program: it is logged in to all three.
+- [x] **07-stores** — What it writes to the database comes back, a message through the queue arrives, and the cache takes what it writes.
+- [x] **07-cli** — `chorister status`, `logs` and `sandbox list` show the sandbox and what the program wrote.
 
 ---
 
@@ -640,7 +621,7 @@ chorister approve <promotion-id> [--confirm]
 chorister reject <promotion-id>
 chorister requests [--domain <d>] [--app <a>] [--status pending|approved|rejected|all] [--output ...]
 
-chorister logs <domain> [--sandbox <s>] [--app <a>]
+chorister logs [component] --domain <d> --sandbox <s> [--app <a>]
 chorister events [--domain <d>] [--app <a>]
 chorister get <resource-type> [name] [--domain <d>] [--app <a>] [--output ...]
 chorister wait --domain <d> [--sandbox <s>] [--app <a>] [--timeout <duration>]
