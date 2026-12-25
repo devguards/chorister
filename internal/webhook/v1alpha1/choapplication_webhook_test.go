@@ -274,6 +274,36 @@ var _ = Describe("ChoApplication Webhook", func() {
 			Expect(err).To(MatchError(ContainSubstring("make a link for each consumer")))
 		})
 
+		It("Should let an application come with names while the domain has no compute", func() {
+			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "early"}, Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{
+				{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 80, Computes: []string{"cart"}}}},
+				{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 80}}},
+				Links: []choristerv1alpha1.LinkSpec{{Name: "l", Target: "bank", TargetDomain: "pay", Port: 80, Consumers: []string{"web"}, Computes: []string{"mail"}}}}}
+			compute := func(namespace, name string) {
+				Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
+				Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+					Spec: choristerv1alpha1.ChoComputeSpec{Application: "early", Domain: "web", Image: "good:1"}})).To(Succeed())
+			}
+			compute("early-web-two", "beside") // Domain "web-two", which says nothing about this one.
+			waits := ConsistOf(
+				And(ContainSubstring(`domain "web" has no ChoCompute yet`), ContainSubstring(`the way of "cart" stays closed`)),
+				ContainSubstring(`the way of "mail" stays closed`))
+			warnings, err := validator.ValidateCreate(ctx, app)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).To(waits)
+			before := app.DeepCopy()
+			before.Spec.Links, before.Spec.Domains[0].Consumes = nil, nil
+			warnings, err = validator.ValidateUpdate(ctx, before, app)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).To(waits)
+
+			By("refusing a name that isn't there once a sandbox has a compute")
+			compute("early-web-sandbox-dana", "cart")
+			warnings, err = validator.ValidateCreate(ctx, app)
+			Expect(err).To(MatchError(And(ContainSubstring(`domain "web" has no ChoCompute "mail"`), Not(ContainSubstring(`"cart"`)))))
+			Expect(warnings).To(BeEmpty())
+		})
+
 		It("Should refuse only the problems that an update adds", func() {
 			type application = choristerv1alpha1.ChoApplication
 			consumes := func(domain string, services ...string) []choristerv1alpha1.ConsumeRef {

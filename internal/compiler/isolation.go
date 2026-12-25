@@ -72,7 +72,7 @@ func (d Databases) users(application, domain string, names []string) (users, pro
 		case !validService(name):
 			problems = append(problems, fmt.Sprintf("names ChoCompute %q, which is not a valid name", name))
 		case !d.notRead && !slices.ContainsFunc(d.Computes, func(c choristerv1alpha1.ChoCompute) bool { return c.Namespace == namespace && c.Name == name }):
-			problems = append(problems, fmt.Sprintf("names ChoCompute %q, which isn't in production of domain %q", name, domain))
+			problems = append(problems, fmt.Sprintf("names ChoCompute %q, which isn't in production of domain %q, so its way waits until a promotion brings it", name, domain))
 		default:
 			users = append(users, name)
 		}
@@ -116,7 +116,7 @@ func ResolvePaths(app *choristerv1alpha1.ChoApplication, databases Databases) (p
 
 			users, unknown := databases.users(app.Name, domain.Name, consume.Computes)
 			for _, problem := range unknown {
-				problems = append(problems, prefix+" and "+problem)
+				problems = append(problems, fmt.Sprintf("%s on port %d and %s", prefix, consume.Port, problem))
 			}
 			for _, service := range consume.Services {
 				switch kind, problem, _ := databases.offer(app.Name, supplier, service, consume.Port); {

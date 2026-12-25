@@ -77,8 +77,8 @@ means:
   ```
 
   An application can only name what is there: a ChoCompute in production of that domain, or in one of its sandboxes. Anything else is refused.
-  So a new application can't come with names: first promote the compute, then name it. Until it is in production, `Valid` or
-  `LinksReady` says so and its way is closed. A promotion that would remove a compute that is named fails (`ArchivedDependency`).
+  A domain that has no ChoCompute at all, in neither of them, is new: there any name is accepted, with a warning, so a whole application can
+  come from Git with its names. Until the ChoCompute is in production its way is closed, and `Valid` or `LinksReady` lists every name that waits. A promotion that would remove a compute that is named fails (`ArchivedDependency`).
   Who approves a promotion sees every way of the domain and for whom it is (`status.content.ways`), and has to be asked again if one
   opens after the request (`WaysChanged`). Taking a name out closes at once, also while the audit log is down. Adding one waits for the log.
   Taking out the last one with `computes` itself opens the way to the whole domain, so an empty list is refused.

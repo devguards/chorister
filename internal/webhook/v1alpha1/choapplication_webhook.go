@@ -69,7 +69,7 @@ func (v *ChoApplicationCustomValidator) ValidateCreate(ctx context.Context, obj 
 	if err := v.newPasswords(ctx, nil, obj); err != nil {
 		return nil, err
 	}
-	return nil, v.validate(ctx, nil, obj)
+	return v.validate(ctx, nil, obj)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ChoApplication.
@@ -92,7 +92,7 @@ func (v *ChoApplicationCustomValidator) ValidateUpdate(ctx context.Context, oldO
 	if _, err := lastbackup.Of(ctx, v.Reader, newObj, removed...); lastbackup.Refusal(err) != nil {
 		return nil, err
 	}
-	return nil, v.validate(ctx, oldObj, newObj)
+	return v.validate(ctx, oldObj, newObj)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ChoApplication.
@@ -144,7 +144,7 @@ func (v *ChoApplicationCustomValidator) newPasswords(ctx context.Context, before
 // validate refuses a spec with problems. On an update, before is the object as it
 // was, and only problems that the edit adds count. An application can have old
 // ones, from before a rule existed; closing a path must not wait for those.
-func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before, app *choristerv1alpha1.ChoApplication) error {
+func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before, app *choristerv1alpha1.ChoApplication) (admission.Warnings, error) {
 	var allErrs field.ErrorList
 
 	for i, domain := range app.Spec.Domains {
@@ -155,13 +155,13 @@ func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before, ap
 		if ownership.IsRefused(err) {
 			allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "domains").Index(i).Child("name"), domain.Name, err.Error()))
 		} else if err != nil {
-			return err
+			return nil, err
 		}
 	}
 
-	unknown, err := v.unknownComputes(ctx, before, app)
+	waiting, unknown, err := v.unknownComputes(ctx, before, app)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	allErrs = append(allErrs, unknown...)
 
@@ -184,15 +184,17 @@ func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before, ap
 	}
 
 	if len(allErrs) == 0 {
-		return nil
+		return waiting, nil
 	}
-	return apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: "ChoApplication"}, app.Name, allErrs)
+	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: "ChoApplication"}, app.Name, allErrs)
 }
 
 // unknownComputes refuses to name a compute for a way into another domain that is neither in
 // production of its domain nor in a sandbox of it. A name that is wrong would only show when the
-// program that needs the way doesn't get in. Only names that the edit adds count.
-func (v *ChoApplicationCustomValidator) unknownComputes(ctx context.Context, before, app *choristerv1alpha1.ChoApplication) (field.ErrorList, error) {
+// program that needs the way doesn't get in. A domain without any compute is new, and its
+// application may come from Git with everything in it: there it only warns, and the way stays
+// closed until production has the compute. Only names that the edit adds count.
+func (v *ChoApplicationCustomValidator) unknownComputes(ctx context.Context, before, app *choristerv1alpha1.ChoApplication) (admission.Warnings, field.ErrorList, error) {
 	type compute struct{ domain, name string }
 	named := func(app *choristerv1alpha1.ChoApplication, found func(at *field.Path, c compute)) {
 		for i, domain := range app.Spec.Domains {
@@ -221,23 +223,33 @@ func (v *ChoApplicationCustomValidator) unknownComputes(ctx context.Context, bef
 		}
 	})
 	if len(added) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	list := &choristerv1alpha1.ChoComputeList{}
 	if err := v.Reader.List(ctx, list); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	var warnings admission.Warnings
 	var problems field.ErrorList
 	for c, at := range added {
 		namespace := app.Name + "-" + c.domain
-		if !slices.ContainsFunc(list.Items, func(there choristerv1alpha1.ChoCompute) bool {
-			return there.Name == c.name && (there.Namespace == namespace || strings.HasPrefix(there.Namespace, namespace+"-sandbox-"))
-		}) {
+		empty, found := true, false
+		for _, there := range list.Items {
+			if there.Namespace == namespace || strings.HasPrefix(there.Namespace, namespace+"-sandbox-") {
+				empty, found = false, found || there.Name == c.name
+			}
+		}
+		switch {
+		case found:
+		case empty:
+			warnings = append(warnings, fmt.Sprintf("domain %q has no ChoCompute yet: the way of %q stays closed until production has a ChoCompute of that name", c.domain, c.name))
+		default:
 			problems = append(problems, field.Invalid(at, c.name, fmt.Sprintf("domain %q has no ChoCompute %q, in production or in a sandbox: put it into a sandbox first, then name it here", c.domain, c.name)))
 		}
 	}
 	slices.SortFunc(problems, func(a, b *field.Error) int { return strings.Compare(a.Field, b.Field) })
-	return problems, nil
+	slices.Sort(warnings)
+	return warnings, problems, nil
 }
 
 // withdraw returns the object before the edit, without the supplies that the edit
