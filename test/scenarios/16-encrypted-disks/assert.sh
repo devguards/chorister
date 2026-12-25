@@ -29,7 +29,9 @@ if [[ -n "$(kctl get storageclass -o json | grep -E "\"(${MARK}|encrypted)\": \"
   exit 1
 fi
 cleanup() {
-  kctl delete choapplication --all -n scen16 --timeout=60s >/dev/null || true # with its sandboxes
+  # Nothing in them is worth a last backup, and chorister would wait for one
+  kctl annotate choapplication scen16-app -n scen16 "chorister.dev/delete-without-backup=open/db,secret/db" >/dev/null 2>&1 || true
+  kctl delete choapplication --all -n scen16 --timeout=180s >/dev/null || true # with its sandboxes
   chorister_kctl delete namespace scen16 "$OPEN" "$SECRET" "$SANDBOX" --ignore-not-found --wait=false >/dev/null || true
   kctl delete storageclass scen16-plain scen16-safe --ignore-not-found >/dev/null || true
 }
@@ -86,20 +88,27 @@ conditions() {
   # shellcheck disable=SC2086 # one argument per object
   kctl get -n "$1" $KINDS -o jsonpath="{range .items[*]}{.status.conditions[?(@.type==\"$2\")].$3}{\" \"}{end}"
 }
-# expect <want> <what> <command...>: waits until the command prints it
+# expect <want> <what> <command...>: waits until the command prints it. On a busy machine the provisioner of Kind
+# can fail to start the pod that makes a volume, and tries again only after two minutes.
 expect() {
   local want="$1" what="$2" got start=$SECONDS
   shift 2
-  until got="$("$@")"; [[ "$got" == "$want" || $((SECONDS - start)) -ge 60 ]]; do sleep 1; done
+  until got="$("$@")"; [[ "$got" == "$want" || $((SECONDS - start)) -ge 180 ]]; do sleep 1; done
   assert_eq "$want" "$got" "$what"
 }
 four() { echo "$1 $1 $1 $1 "; }
 bound() { kctl get pvc -n "$1" "$2" --ignore-not-found -o jsonpath='{.status.phase} {.spec.storageClassName}'; }
 
-# Into production by promotion. That isn't completed while something in it is refused.
+# Into production by promotion. That isn't completed while something in it is refused. With StackGres the
+# databases run too, and on a node with 4 CPUs what is in the sandboxes would take the room that the cache needs later.
 export PROMOTED=copied
-components open scen16-plain | into_production scen16 scen16-app open
-components secret scen16-plain | into_production scen16 scen16-app secret
+promote() { # <domain> <class of the cache>
+  components "$1" "$2" | into_production scen16 scen16-app "$1"
+  # shellcheck disable=SC2086 # one argument per object
+  kctl delete $KINDS -n "scen16-app-$1-sandbox-promoter" --timeout=120s >/dev/null
+}
+promote open scen16-plain
+promote secret scen16-plain
 wait_for_namespace "$SANDBOX" 60
 components secret scen16-plain | kctl apply -n "$SANDBOX" -f - >/dev/null
 
@@ -117,7 +126,7 @@ kctl annotate storageclass scen16-safe "$MARK=true" >/dev/null
 expect "Bound scen16-safe" "the queue, which asks for none, gets a volume of the encrypted class" bound "$SECRET" data-queue-0
 expect "DiskNotEncrypted" "an encrypted class doesn't help a cache that asks for another one" \
   kctl get chocache cache -n "$SECRET" -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'
-components secret scen16-safe | into_production scen16 scen16-app secret
+promote secret scen16-safe
 expect "Bound scen16-safe" "so does the cache once it asks for that" bound "$SECRET" data-cache-0
 expect "$(four True)" "all four say that their disk is encrypted" conditions "$SECRET" DiskEncrypted status
 

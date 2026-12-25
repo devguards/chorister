@@ -46,6 +46,13 @@ chorister were installed with the commands of the README and of `chorister setup
 Later on the same day, on another cluster that also had StackGres 1.19.8, one at a time: 06 with 16 of 16, 07 with 15 of 15, 08 with 9 of 11
 and two that couldn't be checked there, and 02, 03, 12 and 17 once more with the numbers above.
 
+In the evening of that day on the same cluster, through `run-all.sh` with one `--scenario` after another: 01, 04, 05, 06, 09, 10, 14
+and 16 with the numbers above, 11 with 18 of 18, and 15 with 10 of 10. 16 failed there first. With StackGres its databases run, and what was left
+in its sandboxes took the room that its cache needed. Now it empties the sandboxes. On a busy machine Kind also failed to
+start the pod that makes a volume, which it tries again only after two minutes, so 16 waits for up to three.
+
+On a cluster that you want to keep, `run-all.sh` needs `--skip-setup --skip-teardown`. Without the second it deletes the cluster at the end.
+
 With other work on the same machine, one round of probes can take longer than the 20 seconds a path has to
 open or close. The checks then wait for one more round. Answers get slow too, through Envoy and past it alike: the
 slowest of 28 took 1.1 s at a load of 20 to 50 on 4 cores, 2.6 s at 75 to 115 and 21 s at 200. If one that has to

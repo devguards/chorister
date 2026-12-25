@@ -76,7 +76,8 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **Metrics that end:** isolate a domain with metrics, and take `metrics` away by a promotion. The way in, the Service and the line in the
       access report have to go. An application "cho" with a domain "monitoring" that is there before the ChoCluster. The dashboard in a browser.
 - [ ] **The scenarios 08 and 13, and all in one go.** 08 lacks what Tetragon writes down: that needs a kernel with kprobes
-      (`CONFIG_KPROBES`). 13 needs a second cluster that is fit for use. `run-all.sh` ran only with `--dry-run`.
+      (`CONFIG_KPROBES`). 13 needs a second cluster that is fit for use. `run-all.sh` ran
+      ten of them one by one (`--scenario`), but never all in one go, and never with `--parallel`.
 
 ## Waiting for a user to ask
 
