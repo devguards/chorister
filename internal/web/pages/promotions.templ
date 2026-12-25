@@ -2,6 +2,7 @@ package pages
 
 import (
 	"fmt"
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/query"
 )
 
@@ -103,8 +104,13 @@ templ promotionRow(pr query.PromotionInfo) {
 				for _, r := range pr.Content.Leaves {
 					<div class="text-xs text-red-600">Doesn't use any more { r.String() }</div>
 				}
-				for _, r := range pr.Content.Resources {
-					<div class="text-xs text-gray-500">{ r.String() }</div>
+				for i := range pr.Content.Changes {
+					@componentChange(&pr.Content.Changes[i])
+				}
+				if len(pr.Content.Resources) == 0 {
+					<div class="text-xs text-gray-500">Nothing: the sandbox is empty</div>
+				} else if same := pr.Content.Unchanged(); same > 0 {
+					<div class="text-xs text-gray-400">Components that stay as they are in production: { fmt.Sprint(same) }</div>
 				}
 				for _, r := range pr.Content.Removes {
 					<div class="text-xs text-red-600">Removes { r.String() }</div>
@@ -156,6 +162,29 @@ templ promotionRow(pr query.PromotionInfo) {
 			}
 		</td>
 	</tr>
+}
+
+// shownFields is how many changes of a component stand in the list at once. The others are one click away.
+const shownFields = 12
+
+// componentChange renders what a promotion changes about one component.
+templ componentChange(change *choristerv1alpha1.ComponentChange) {
+	{{ lines := change.Lines() }}
+	<div class="mt-1 text-xs font-medium text-gray-900">{ change.What() }</div>
+	for _, line := range lines[:min(len(lines), shownFields)] {
+		<div class="pl-3 text-xs font-mono text-gray-700 break-all">{ line }</div>
+	}
+	if len(lines) > shownFields {
+		<details class="pl-3 text-xs">
+			<summary class="cursor-pointer text-red-600">and { fmt.Sprint(len(lines) - shownFields) } more</summary>
+			for _, line := range lines[shownFields:] {
+				<div class="font-mono text-gray-700 break-all">{ line }</div>
+			}
+		</details>
+	}
+	if change.NotShown > 0 {
+		<div class="pl-3 text-xs text-red-600">and { fmt.Sprint(change.NotShown) } more fields, for which the request has no room: compare the sandbox with production</div>
+	}
 }
 
 // shortName truncates a string to max characters with ellipsis.

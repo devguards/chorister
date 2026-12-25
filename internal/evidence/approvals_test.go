@@ -57,6 +57,9 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 		"another time": {func(_ *Manifest, _ *content, p *request) { p.Status.Approvals[0].ApprovedAt.Time = time.Unix(0, 0) },
 			`the time of the approval "1970-01-01T00:00:00Z"`, nothing},
 		"another checksum": {func(_ *Manifest, _ *content, p *request) { p.Status.Content.Hash = "x" }, `the checksum "x", and event 16 has`, nothing},
+		"other changes": {func(_ *Manifest, _ *content, p *request) {
+			p.Status.Content.Changes = []choristerv1alpha1.ComponentChange{{Kind: "ChoCompute", Name: "web"}}
+		}, `as what it changes "adds ChoCompute/web"`, nothing},
 		"another image": {func(_ *Manifest, _ *content, p *request) { p.Status.Content.Resources[0].Image = "evil:1" },
 			`the images and components "ChoCompute/api evil:1", and event 16 has`, nothing},
 		"something archived that nobody saw": {func(_ *Manifest, _ *content, p *request) {

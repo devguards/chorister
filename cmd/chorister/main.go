@@ -1074,14 +1074,40 @@ The controller handles approval gating (if configured) and security scan require
 				return fmt.Errorf("create ChoPromotionRequest: %w", err)
 			}
 
-			fmt.Fprintf(cmd.OutOrStdout(), "ChoPromotionRequest created: domain=%s sandbox=%s\n", domain, sandbox)
-			return nil
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ChoPromotionRequest created: domain=%s sandbox=%s\n", domain, sandbox)
+			return showRequested(cmd, c, pr)
 		},
 	}
 	cmd.Flags().StringP("domain", "d", "", "Target domain")
 	cmd.Flags().StringP("sandbox", "s", "", "Source sandbox name")
 	cmd.Flags().String("app", "", "Application name")
 	return cmd
+}
+
+// contentWait is how long promote waits to show what the promotion changes. The controller has
+// to look into the sandbox first.
+var contentWait = 15 * time.Second
+
+// showRequested shows requesters what the approvers will see. The request is made whether that
+// works or not.
+func showRequested(cmd *cobra.Command, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest) error {
+	seen := func(ctx context.Context) (bool, error) {
+		err := c.Get(ctx, client.ObjectKeyFromObject(pr), pr)
+		return pr.Status.Content != nil || pr.Status.Phase == choristerv1alpha1.PromotionFailed, err
+	}
+	err := wait.PollUntilContextTimeout(cmd.Context(), time.Second/2, contentWait, true, seen)
+	if pr.Status.Content != nil {
+		return printPromotionContent(cmd.OutOrStdout(), pr)
+	}
+	why := "chorister hasn't looked into the sandbox yet"
+	if pr.Status.Phase == choristerv1alpha1.PromotionFailed {
+		why = "the promotion failed, see its conditions"
+	} else if err != nil && !wait.Interrupted(err) {
+		why = err.Error()
+	}
+	_, err = fmt.Fprintf(cmd.OutOrStdout(),
+		"What it changes can't be shown now: %s. See it later with: chorister approve %s\n", why, pr.Name)
+	return err
 }
 
 // --- approve ---
@@ -1159,11 +1185,21 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 	for _, r := range pr.Status.Content.Leaves {
 		fmt.Fprintf(&b, "  doesn't use any more in production: %s\n", r)
 	}
-	for _, r := range pr.Status.Content.Resources {
-		fmt.Fprintf(&b, "  %s\n", r)
+	for i := range pr.Status.Content.Changes {
+		change := &pr.Status.Content.Changes[i]
+		fmt.Fprintf(&b, "  %s\n", change.What())
+		for _, line := range change.Lines() {
+			fmt.Fprintf(&b, "    %s\n", line)
+		}
+		if change.NotShown > 0 {
+			fmt.Fprintf(&b, "    and %d more fields, for which the request has no room: compare the sandbox with production\n",
+				change.NotShown)
+		}
 	}
 	if len(pr.Status.Content.Resources) == 0 {
 		b.WriteString("  nothing: the sandbox is empty\n")
+	} else if same := pr.Status.Content.Unchanged(); same > 0 {
+		fmt.Fprintf(&b, "  components that stay as they are in production: %d\n", same)
 	}
 	for _, r := range pr.Status.Content.Removes {
 		fmt.Fprintf(&b, "  removes from production: %s\n", r)

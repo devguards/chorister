@@ -50,6 +50,10 @@ func Fields(value any) any {
 				if v["name"] != nil && field != "" {
 					fields[key] = Hidden
 				}
+			case "from", "to": // in what a promotion changes
+				if v["private"] == true && field != "" {
+					fields[key] = Hidden
+				}
 			case "headers": // "X-Token: ..." in a Cilium policy
 				fields[key] = headers(fields[key])
 			case "l7": // for protocols that Cilium knows nothing about
@@ -61,6 +65,37 @@ func Fields(value any) any {
 					domain, _, _ := strings.Cut(name, "/")
 					return domain != "chorister.dev" && !strings.HasSuffix("."+domain, ".kubernetes.io")
 				})
+			}
+		}
+		return fields
+	}
+	return value
+}
+
+// Secrets returns a copy of a decoded JSON value without what looks like a secret. Unlike
+// Fields it keeps the rest of commands and variables: it is for people who have to judge them.
+func Secrets(value any) any {
+	switch v := value.(type) {
+	case string:
+		return Text(v)
+	case []any:
+		all := make([]any, len(v))
+		for i := range v {
+			all[i] = Secrets(v[i])
+			if text, ok := v[i].(string); ok && i > 0 && !strings.HasPrefix(text, "-") {
+				if before, ok := v[i-1].(string); ok && secretOption.MatchString(before) {
+					all[i] = Hidden
+				}
+			}
+		}
+		return all
+	case map[string]any:
+		fields := make(map[string]any, len(v))
+		for key, field := range v {
+			fields[key] = Secrets(field)
+			// A switch such as SKIP_AUTH=true is no secret, and matters.
+			if name, _ := v["name"].(string); key == "value" && secretName.MatchString(name) && field != "" && field != "true" && field != "false" {
+				fields[key] = Hidden
 			}
 		}
 		return fields
@@ -108,6 +143,10 @@ var (
 
 	// The address of an image has no scheme: user:password@registry.example.com/app.
 	imageLogin = regexp.MustCompile(`(^|[\s"'=(,])[^\s"'\\/@:=(,]+:[^\s"'\\/][^\s"'\\]*(@[\w.-]+(?::\d+)?/)`)
+
+	// The name of a variable whose value is a secret, and an option whose value comes next.
+	secretName   = regexp.MustCompile(`(?i)` + secretWord + `|pass$|pass[_.-]|pwd|private|salt|cookie|signature|(?:^|[_.-])(?:auth|key)(?:$|[_.-])|authorization`)
+	secretOption = regexp.MustCompile(`(?i)^--?[\w.-]*(?:` + secretWord + `|pass|pwd|private[-_]?key)$`)
 
 	// What looks like a secret in a text. This finds the usual ways to write one, not all.
 	secrets = []*regexp.Regexp{

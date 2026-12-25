@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strings"
@@ -134,6 +135,12 @@ type PromotionContent struct {
 	// +optional
 	Resources []PromotedResource `json:"resources,omitempty"`
 
+	// changes says for each of the resources what the promotion changes in production, field by
+	// field. A resource that is the same there already isn't in it.
+	// +listType=atomic
+	// +optional
+	Changes []ComponentChange `json:"changes,omitempty"`
+
 	// removes lists the computes and networks in production that the sandbox doesn't have.
 	// The promotion deletes them. What holds data is under archives.
 	// +listType=atomic
@@ -176,11 +183,15 @@ func (c *PromotionContent) WillRemove(kind, name string) bool {
 	return slices.ContainsFunc(c.Removes, func(r PromotedResource) bool { return r.Kind == kind && r.Name == name })
 }
 
+// Unchanged returns how many of the resources are in production already as they are.
+func (c *PromotionContent) Unchanged() int { return len(c.Resources) - len(c.Changes) }
+
 // Details returns the content as the events about the request have it. What is empty is left out,
 // but for the resources.
 func (c *PromotionContent) Details() map[string]string {
 	details := map[string]string{"contentHash": c.Hash, "resources": texts(c.Resources, ", ")}
 	for name, text := range map[string]string{
+		"changes":    c.changesText(),
 		"archives":   texts(c.Archives, "; "),
 		"removes":    texts(c.Removes, ", "),
 		"leaves":     texts(c.Leaves, "; "),
@@ -191,6 +202,138 @@ func (c *PromotionContent) Details() map[string]string {
 		}
 	}
 	return details
+}
+
+// maxChangesText is how much of the changes an event shows. The audit log cuts a longer text.
+const maxChangesText = 6 << 10
+
+// changesText returns the changes as an event has them. It ends with the number of those that
+// have no room, and the checksum of all, so that nobody can change them in the request unseen.
+func (c *PromotionContent) changesText() string {
+	var b strings.Builder
+	left, all := 0, sha256.New()
+	for i := range c.Changes {
+		change := &c.Changes[i]
+		left += int(change.NotShown)
+		for j, line := range append([]string{change.What()}, change.Logged()...) {
+			_, _ = fmt.Fprintf(all, "%q", line)
+			switch {
+			case b.Len()+len(line) > maxChangesText:
+				if j > 0 || len(change.Fields) == 0 {
+					left++
+				}
+			case b.Len() == 0:
+				b.WriteString(line)
+			case j == 0:
+				b.WriteString("; " + line)
+			case j == 1:
+				b.WriteString(": " + line)
+			default:
+				b.WriteString(", " + line)
+			}
+		}
+	}
+	if left > 0 {
+		fmt.Fprintf(&b, "; and %d more changes, which the request shows as far as it has room (checksum of its list: %x)", left, all.Sum(nil))
+	}
+	return b.String()
+}
+
+// ComponentChange is what a promotion changes about one component in production.
+type ComponentChange struct {
+	// kind is the kind of the component.
+	Kind string `json:"kind"`
+
+	// name is the name of the component.
+	Name string `json:"name"`
+
+	// replaces is the hash of the one in production, made like that of a resource. It is
+	// empty if there is none.
+	// +optional
+	Replaces string `json:"replaces,omitempty"`
+
+	// archived is true if the one in production is archived, and the promotion brings it back.
+	// +optional
+	Archived bool `json:"archived,omitempty"`
+
+	// fields are the fields that change, or all fields of a new component.
+	// +listType=atomic
+	// +optional
+	Fields []FieldChange `json:"fields,omitempty"`
+
+	// notShown is how many more fields change. There was no room for them in fields.
+	// +optional
+	NotShown int32 `json:"notShown,omitempty"`
+}
+
+// What says what happens to the component, as "changes ChoCompute/web".
+func (c *ComponentChange) What() string {
+	switch {
+	case c.Replaces == "":
+		return "adds " + c.Kind + "/" + c.Name
+	case c.Archived:
+		return "brings back from the archive " + c.Kind + "/" + c.Name
+	}
+	return "changes " + c.Kind + "/" + c.Name
+}
+
+// Lines returns the fields for approvers, each as one line of text.
+func (c *ComponentChange) Lines() []string { return c.lines(false) }
+
+// Logged returns the fields for the audit log and the evidence, where nobody can take a
+// secret out again: without the values of variables, commands and labels.
+func (c *ComponentChange) Logged() []string { return c.lines(true) }
+
+func (c *ComponentChange) lines(logged bool) []string {
+	lines := make([]string, 0, len(c.Fields))
+	for _, f := range c.Fields {
+		if logged && f.Private {
+			what := "another value"
+			if f.From == "" {
+				what = "set"
+			} else if f.To == "" {
+				what = "not set any more"
+			}
+			lines = append(lines, f.Path+": "+what)
+		} else if c.Replaces == "" {
+			lines = append(lines, f.Path+": "+f.To)
+		} else {
+			lines = append(lines, f.String())
+		}
+	}
+	return lines
+}
+
+// FieldChange is one field that a promotion changes. The values are JSON. What looks like a
+// secret is hidden, and a long value is cut and says how much is missing.
+type FieldChange struct {
+	// path names the field, such as resources.limits.cpu or env[LOG_LEVEL].
+	Path string `json:"path"`
+
+	// from is the value in production. It is empty if the field isn't set there.
+	// +optional
+	From string `json:"from,omitempty"`
+
+	// to is the value after the promotion. It is empty if the field isn't set any more.
+	// +optional
+	To string `json:"to,omitempty"`
+
+	// private is true for the values of variables, commands and labels. The audit log and the
+	// evidence say only that they change.
+	// +optional
+	Private bool `json:"private,omitempty"`
+}
+
+// String returns the change as `env[LOG_LEVEL]: "info" -> "debug"`.
+func (f FieldChange) String() string {
+	from, to := f.From, f.To
+	if from == "" {
+		from = "not set"
+	}
+	if to == "" {
+		to = "not set"
+	}
+	return f.Path + ": " + from + " -> " + to
 }
 
 func texts[T fmt.Stringer](all []T, separator string) string {

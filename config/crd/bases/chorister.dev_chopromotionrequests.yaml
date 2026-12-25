@@ -318,6 +318,70 @@ spec:
                       type: object
                     type: array
                     x-kubernetes-list-type: atomic
+                  changes:
+                    description: |-
+                      changes says for each of the resources what the promotion changes in production, field by
+                      field. A resource that is the same there already isn't in it.
+                    items:
+                      description: ComponentChange is what a promotion changes about
+                        one component in production.
+                      properties:
+                        archived:
+                          description: archived is true if the one in production is
+                            archived, and the promotion brings it back.
+                          type: boolean
+                        fields:
+                          description: fields are the fields that change, or all fields
+                            of a new component.
+                          items:
+                            description: |-
+                              FieldChange is one field that a promotion changes. The values are JSON. What looks like a
+                              secret is hidden, and a long value is cut and says how much is missing.
+                            properties:
+                              from:
+                                description: from is the value in production. It is
+                                  empty if the field isn't set there.
+                                type: string
+                              path:
+                                description: path names the field, such as resources.limits.cpu
+                                  or env[LOG_LEVEL].
+                                type: string
+                              private:
+                                description: |-
+                                  private is true for the values of variables, commands and labels. The audit log and the
+                                  evidence say only that they change.
+                                type: boolean
+                              to:
+                                description: to is the value after the promotion.
+                                  It is empty if the field isn't set any more.
+                                type: string
+                            required:
+                            - path
+                            type: object
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        kind:
+                          description: kind is the kind of the component.
+                          type: string
+                        name:
+                          description: name is the name of the component.
+                          type: string
+                        notShown:
+                          description: notShown is how many more fields change. There
+                            was no room for them in fields.
+                          format: int32
+                          type: integer
+                        replaces:
+                          description: |-
+                            replaces is the hash of the one in production, made like that of a resource. It is
+                            empty if there is none.
+                          type: string
+                      required:
+                      - kind
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
                   hash:
                     description: hash is the SHA-256 over kind, name, labels and spec
                       of all resources.

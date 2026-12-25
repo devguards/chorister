@@ -94,8 +94,7 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **What changed without an edit still counts in some objects (seen).** Applications and ChoNetworks are safe. A component
       whose kind got a default runs with it in production within 10 seconds, and a promotion takes it there from a sandbox.
       The ChoCluster gets an event, but its DNS setting still opens paths. A membership that lost its expiry date this way
-      never ends, and the log says that chorister changed it. Approvers see only the image of a component, not that its env,
-      command, args, resources or ports changed.
+      never ends, and the log says that chorister changed it.
 - [ ] **Monitoring can't reach domain pods.** Default-deny also blocks metrics scraping. Allow it by name so it shows up in the
       access matrix.
 - [ ] **The monitoring stack runs, but nothing is connected (seen).** Tempo takes traces only from inside its

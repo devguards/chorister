@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -26,6 +27,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -41,6 +43,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/registry"
 )
 
@@ -89,18 +92,12 @@ func readPromotionContent(ctx context.Context, c client.Reader, namespace string
 // summary is what approvers and the audit log get to see. The hash covers
 // everything copyTo writes.
 func (content promotionContent) summary() (*choristerv1alpha1.PromotionContent, error) {
-	type hashed struct {
-		Kind   string            `json:"kind"`
-		Name   string            `json:"name"`
-		Labels map[string]string `json:"labels,omitempty"`
-		Spec   any               `json:"spec"`
-	}
 	s := &choristerv1alpha1.PromotionContent{}
-	byKey := map[string]hashed{} // Marshal sorts the keys, and a list from the cache has no order
+	byKey := map[string]hashedResource{} // Marshal sorts the keys, and a list from the cache has no order
 	for _, r := range content {
-		spec, image := promotedSpec(r.object)
+		_, image := promotedSpec(r.object)
 		name := r.object.GetName()
-		one := hashed{r.kind, name, r.object.GetLabels(), spec}
+		one := r.hashed()
 		byKey[r.kind+"/"+name] = one
 		hash, err := contentHash(one)
 		if err != nil {
@@ -111,6 +108,107 @@ func (content promotionContent) summary() (*choristerv1alpha1.PromotionContent, 
 	var err error
 	s.Hash, err = contentHash(byKey)
 	return s, err
+}
+
+// hashedResource is what the hash of a resource covers.
+type hashedResource struct {
+	Kind   string            `json:"kind"`
+	Name   string            `json:"name"`
+	Labels map[string]string `json:"labels,omitempty"`
+	Spec   any               `json:"spec"`
+}
+
+func (r promotedResource) hashed() hashedResource {
+	spec, _ := promotedSpec(r.object)
+	return hashedResource{r.kind, r.object.GetName(), r.object.GetLabels(), spec}
+}
+
+// maxChangesLen limits the texts of all changes in a request, which the API server has to store.
+const maxChangesLen = 256 << 10
+
+// changes says what copyTo changes in production, for the approvers. It compares all that the
+// hash covers, so that a new field shows up without anybody thinking of it here.
+func (content promotionContent) changes(production promotionContent, pr *choristerv1alpha1.ChoPromotionRequest) ([]choristerv1alpha1.ComponentChange, error) {
+	var changes []choristerv1alpha1.ComponentChange
+	room := maxChangesLen
+	for _, r := range content {
+		change := choristerv1alpha1.ComponentChange{Kind: r.kind, Name: r.object.GetName()}
+		after := r.hashed()
+		var before any
+		if there := production.get(r.kind, change.Name); there != nil {
+			old := promotedResource{r.kind, there}.hashed()
+			hash, err := contentHash(old)
+			if err != nil {
+				return nil, err
+			}
+			l := lifecycleOf(there)
+			change.Replaces, change.Archived = hash, l != nil && l.archived()
+			if wanted, err := contentHash(after); err != nil {
+				return nil, err
+			} else if wanted == hash && !change.Archived {
+				continue
+			}
+			before = old
+		}
+		fields, err := diff.Fields(before, after)
+		if err != nil {
+			return nil, err
+		}
+		// Anybody can make up any number of labels, so they come after what runs.
+		label := func(f choristerv1alpha1.FieldChange) int {
+			if strings.HasPrefix(f.Path, "labels") {
+				return 1
+			}
+			return 0
+		}
+		slices.SortStableFunc(fields, func(a, b choristerv1alpha1.FieldChange) int { return label(a) - label(b) })
+		for _, field := range fields {
+			field.Path = strings.TrimPrefix(field.Path, "spec.")
+			if before == nil && (field.Path == "kind" || field.Path == "name" ||
+				field.Path == "application" && field.To == strconv.Quote(pr.Spec.Application) ||
+				field.Path == "domain" && field.To == strconv.Quote(pr.Spec.Domain)) {
+				continue // The request says that already.
+			}
+			if room -= len(field.Path) + len(field.From) + len(field.To); room < 0 {
+				change.NotShown++
+				continue
+			}
+			change.Fields = append(change.Fields, field)
+		}
+		changes = append(changes, change)
+	}
+	slices.SortFunc(changes, func(a, b choristerv1alpha1.ComponentChange) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
+	})
+	return changes, nil
+}
+
+// unseen returns what copyTo would replace now although the approvers saw changes to something
+// else: another promotion or an administrator changed it after the request.
+func (content promotionContent) unseen(production promotionContent, shown *choristerv1alpha1.PromotionContent) ([]string, error) {
+	var unseen []string
+	for _, r := range content {
+		there := production.get(r.kind, r.object.GetName())
+		if there == nil {
+			continue // Nothing is replaced: it gets what was there before, with the changes they saw.
+		}
+		now, err := contentHash(promotedResource{r.kind, there}.hashed())
+		if err != nil {
+			return nil, err
+		}
+		wanted, err := contentHash(r.hashed())
+		if err != nil {
+			return nil, err
+		}
+		i := slices.IndexFunc(shown.Changes, func(c choristerv1alpha1.ComponentChange) bool {
+			return c.Kind == r.kind && c.Name == r.object.GetName()
+		})
+		if now != wanted && (i < 0 || shown.Changes[i].Replaces != now) {
+			unseen = append(unseen, r.kind+"/"+r.object.GetName())
+		}
+	}
+	slices.Sort(unseen)
+	return unseen, nil
 }
 
 func contentHash(content any) (string, error) {

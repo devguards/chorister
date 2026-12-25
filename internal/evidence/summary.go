@@ -319,6 +319,42 @@ func (s *summary) promotionSection() {
 			strings.Join(decided, "; "), text(p.Status.Phase), texts(what), text(p.Name)})
 	}
 	s.table([]string{"Asked at", "Domain", "Asked by", "Decided", "State", "What", "Request"}, rows)
+	s.changes()
+}
+
+// maxShownChanges is how many fields of one request the summary has room for.
+const maxShownChanges = 20
+
+// changes lists what the approvers saw that each request changes in production.
+func (s *summary) changes() {
+	var items []string
+	for i := range s.c.promotions {
+		content := s.c.promotions[i].Status.Content
+		if content == nil {
+			continue
+		}
+		room := maxShownChanges
+		left := 0
+		for j := range content.Changes {
+			change := &content.Changes[j]
+			lines := change.Logged()
+			shown := lines[:min(len(lines), room)]
+			room -= len(shown)
+			left += len(lines) - len(shown) + int(change.NotShown)
+			item := s.c.promotions[i].Name + " " + change.What()
+			if len(shown) > 0 {
+				item += ": " + short(strings.Join(shown, "; "))
+			}
+			items = append(items, text(item))
+		}
+		if left > 0 {
+			items = append(items, text(fmt.Sprintf("%s: and %s, see %s", s.c.promotions[i].Name, number(left, "more field", "more fields"), promotionsFile)))
+		}
+	}
+	if len(items) > 0 {
+		s.line("What these requests change in production, as the approvers saw it. They also saw the values of variables, commands and labels, which are left out here.\n")
+		s.list(items)
+	}
 }
 
 func (s *summary) membershipSection() {
@@ -491,7 +527,7 @@ func (s *summary) logSection() {
 
 // notShown are details that say again what stands in another column, or that nobody can
 // read: those are in the file.
-var notShown = regexp.MustCompile("^(spec|spec\\..*|specHash|contentHash|found|found\\..*|previous\\..*|generation|source|state|" +
+var notShown = regexp.MustCompile("^(spec|spec\\..*|specHash|contentHash|changes|found|found\\..*|previous\\..*|generation|source|state|" +
 	"editedAt|since|requestedAt|requestedBy|approvedAt|rejectedAt|application|domain|namespace|appliesTo|" + actorUnknown + ")$")
 
 // details says the most important details of an event in a few words.

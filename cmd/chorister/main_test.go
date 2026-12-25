@@ -497,8 +497,13 @@ func TestPrintPromotionContent_ShowsArchives(t *testing.T) {
 	until := metav1.Date(2027, 1, 23, 12, 0, 0, 0, time.UTC)
 	pr := &choristerv1alpha1.ChoPromotionRequest{}
 	pr.Status.Content = &choristerv1alpha1.PromotionContent{
-		Archives:  []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "orders", DeletableAfter: &until}},
-		Resources: []choristerv1alpha1.PromotedResource{{Kind: "ChoCompute", Name: "web"}},
+		Archives: []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "orders", DeletableAfter: &until}},
+		Resources: []choristerv1alpha1.PromotedResource{
+			{Kind: "ChoCompute", Name: "web"}, {Kind: "ChoCompute", Name: "new"}, {Kind: "ChoCache", Name: "hot"}},
+		Changes: []choristerv1alpha1.ComponentChange{
+			{Kind: "ChoCompute", Name: "new", Fields: []choristerv1alpha1.FieldChange{{Path: "image", To: `"new:1"`}}},
+			{Kind: "ChoCompute", Name: "web", Replaces: "abc", NotShown: 3, Fields: []choristerv1alpha1.FieldChange{
+				{Path: "args", To: `["-v"]`}, {Path: "replicas", From: "1", To: "2"}}}},
 		StartsWith: []choristerv1alpha1.FoundClaim{
 			{Component: "ChoCache/hot", Claim: "data-hot-1", DataOf: "ChoCache/hot", CreatedAt: until}},
 		Leaves:   []choristerv1alpha1.LeftClaim{{Component: "ChoCache/warm", Claim: "data-warm-1", DeletableAfter: until}},
@@ -510,7 +515,10 @@ func TestPrintPromotionContent_ShowsArchives(t *testing.T) {
 	want := ":\n  archives in production: ChoDatabase/orders, kept at least until 2027-01-23\n" +
 		"  old data: ChoCache/hot starts with the data of ChoCache/hot on volume claim data-hot-1 of 2027-01-23\n" +
 		"  doesn't use any more in production: ChoCache/warm: volume claim data-warm-1, kept at least until 2027-01-23\n" +
-		"  ChoCompute/web\n" +
+		"  adds ChoCompute/new\n    image: \"new:1\"\n" +
+		"  changes ChoCompute/web\n    args: not set -> [\"-v\"]\n    replicas: 1 -> 2\n" +
+		"    and 3 more fields, for which the request has no room: compare the sandbox with production\n" +
+		"  components that stay as they are in production: 1\n" +
 		"  archived in production before: ChoDatabase/ledger, kept at least until 2027-01-23\n"
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("expected %q in:\n%s", want, out.String())
@@ -1364,9 +1372,14 @@ func TestCLI_Promote_StampsAuthenticatedRequester(t *testing.T) {
 	app := testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments"}}, "Ready", "essential")
 	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app).Build()
 
-	_, err := executeCmdWithClient(fc, "promote", "--domain", "payments", "--sandbox", "alice", "--app", "myproduct")
+	defer func(before time.Duration) { contentWait = before }(contentWait)
+	contentWait = 0 // Nobody looks into the sandbox here.
+	out, err := executeCmdWithClient(fc, "promote", "--domain", "payments", "--sandbox", "alice", "--app", "myproduct")
 	if err != nil {
 		t.Fatalf("promote error: %v", err)
+	}
+	if !strings.Contains(out, "chorister hasn't looked into the sandbox yet. See it later with: chorister approve") {
+		t.Errorf("should say how to see the changes later:\n%s", out)
 	}
 
 	prs := &choristerv1alpha1.ChoPromotionRequestList{}
@@ -1398,6 +1411,11 @@ func testPendingPR(name, requestedBy string) *choristerv1alpha1.ChoPromotionRequ
 			Hash: "abc123",
 			Resources: []choristerv1alpha1.PromotedResource{
 				{Kind: "ChoCompute", Name: "api", Image: "good:1"}, {Kind: "ChoDatabase", Name: "main"},
+			},
+			Changes: []choristerv1alpha1.ComponentChange{
+				{Kind: "ChoCompute", Name: "api", Replaces: "abc", Fields: []choristerv1alpha1.FieldChange{
+					{Path: "image", From: `"good:0"`, To: `"good:1"`}}},
+				{Kind: "ChoDatabase", Name: "main"},
 			},
 		}},
 	}
@@ -1501,7 +1519,8 @@ func TestCLI_Approve_ShowsWhatIsApprovedFirst(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "--confirm") {
 		t.Fatalf("want a refusal that names --confirm, got %v", err)
 	}
-	for _, want := range []string{"ChoCompute/api good:1", "ChoDatabase/main", "abc123", "someone-else@chorister.dev"} {
+	for _, want := range []string{
+		`image: "good:0" -> "good:1"`, "ChoDatabase/main", "abc123", "someone-else@chorister.dev"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

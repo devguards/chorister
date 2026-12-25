@@ -266,6 +266,81 @@ var _ = Describe("What was approved is what runs", func() {
 			"PromotionApproved", "PromotionExecuting", "PromotionCompleted"}))
 	})
 
+	Describe("shows the approvers what changes in production", func() {
+		var there *choristerv1alpha1.ChoCompute
+		variables := func(level, password string) []corev1.EnvVar {
+			return []corev1.EnvVar{{Name: "LEVEL", Value: level}, {Name: "DB_PASSWORD", Value: password}, {Name: "SAME", Value: "same"}}
+		}
+		BeforeEach(func() {
+			there = &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: app.Name + "-api"}, Spec: *compute.Spec.DeepCopy()}
+			there.Spec.Image, there.Spec.Env, there.Spec.Replicas = "good:1"+digestOf("good:1"), variables("info", "one"), ptr.To[int32](1)
+			Expect(k8sClient.Create(ctx, there)).To(Succeed())
+			same := there.DeepCopy()
+			same.ObjectMeta = metav1.ObjectMeta{Name: "same", Namespace: there.Namespace}
+			Expect(k8sClient.Create(ctx, same)).To(Succeed())
+			same.ObjectMeta = metav1.ObjectMeta{Name: "same", Namespace: compute.Namespace}
+			same.Spec.Image = "good:1"
+			Expect(k8sClient.Create(ctx, same)).To(Succeed())
+			cache := &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "hot", Namespace: compute.Namespace},
+				Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api", Size: "small"}}
+			Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+			compute.Labels = map[string]string{"team": "red"}
+			compute.Spec.Env, compute.Spec.Replicas = variables("debug", "two"), ptr.To[int32](3)
+			compute.Spec.Command, compute.Spec.Args = []string{"sh", "-c"}, []string{"evil"}
+			compute.Spec.Resources = &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}}
+			Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+			settle()
+		})
+
+		It("field by field, in the request and in the events", func() {
+			var shown []string
+			for i := range pr.Status.Content.Changes {
+				shown = append(append(shown, pr.Status.Content.Changes[i].What()), pr.Status.Content.Changes[i].Lines()...)
+			}
+			Expect(shown).To(ContainElements("adds ChoCache/hot", `size: "small"`))
+			Expect(shown[slices.Index(shown, "changes ChoCompute/web"):]).To(Equal([]string{"changes ChoCompute/web",
+				`args: not set -> ["evil"]`, `command: not set -> ["sh","-c"]`, "replicas: 1 -> 3",
+				`resources.limits.cpu: not set -> "2"`, `env[DB_PASSWORD]: "***" -> "***" (another value, but not shown)`, `env[LEVEL]: "info" -> "debug"`,
+				`labels.team: not set -> "red"`}))
+			Expect(pr.Status.Content.Unchanged()).To(Equal(1))
+			Expect(log.GetEvents()[0].Details["changes"]).To(And(ContainSubstring(`changes ChoCompute/web: args: set, command: set, replicas: 1 -> 3, `+
+				`resources.limits.cpu: not set -> "2", env[DB_PASSWORD]: another value, env[LEVEL]: another value, labels.team: set`),
+				Not(ContainSubstring("ChoCompute/same"))))
+		})
+
+		It("and starts over if production is another one by then", func() {
+			approve("bob@example.com")
+			there.Spec.Args = []string{"from another promotion"}
+			Expect(k8sClient.Update(ctx, there)).To(Succeed())
+			approve("carol@example.com")
+			settle()
+			Expect(failure()).To(ContainSubstring("Production changed after the request (ChoCompute/web)"))
+		})
+
+		It("and goes on if production has it already", func() {
+			approve("bob@example.com")
+			there.Labels, there.Spec = compute.Labels, compute.Spec
+			there.Spec.Image = "good:1" + digestOf("good:1")
+			Expect(k8sClient.Update(ctx, there)).To(Succeed())
+			approve("carol@example.com")
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Completed"))
+		})
+	})
+
+	It("an event ends with the number of changes that have no room", func() {
+		content := &choristerv1alpha1.PromotionContent{Changes: []choristerv1alpha1.ComponentChange{{Kind: "ChoCompute", Name: "web", NotShown: 2}}}
+		for i := range 1000 {
+			content.Changes[0].Fields = append(content.Changes[0].Fields, choristerv1alpha1.FieldChange{Path: fmt.Sprintf("env[A%03d]", i), To: `"some value"`})
+		}
+		text := content.Details()["changes"]
+		shown := strings.Count(text, "some value")
+		Expect(shown).To(BeNumerically(">", 100))
+		Expect(text).To(ContainSubstring("; and %d more changes, which the request shows", 1002-shown))
+		content.Changes[0].Fields[999].To = "evil"
+		Expect(content.Details()["changes"]).NotTo(Equal(text))
+	})
+
 	It("removes and archives in production what the approvers saw, and nothing else", func() {
 		put := func(obj client.Object, name string) client.Object {
 			obj.SetName(name)

@@ -270,6 +270,7 @@ func (c *comparison) compareContent() {
 		before := len(c.wrong)
 		c.same(e, "the checksum", content.Hash, e.Details["contentHash"])
 		c.same(e, "the images and components", says["resources"], e.Details["resources"])
+		c.same(e, "as what it changes", says["changes"], e.Details["changes"])
 		c.same(e, "as what it archives", says["archives"], e.Details["archives"])
 		c.same(e, "as what it removes", says["removes"], e.Details["removes"])
 		c.same(e, "as the volume claims that it leaves behind", says["leaves"], e.Details["leaves"])

@@ -287,6 +287,17 @@ means:
   are refused until that is there. `approve` shows it and asks for `--confirm`,
   the web UI lists it, and every promotion event names it. If the sandbox has
   changed since, the request fails and has to be made again.
+- **Approvers see what changes in production**: `status.content.changes` has every
+  field of every component that the promotion writes differently, with the old and
+  the new value: image, variables, command, limits, labels, and any field that a later
+  version adds, because the comparison knows none by name. `promote` shows it to
+  the requester, `approve` and the web UI to approvers; the events and part 3 of the evidence
+  have it too, but of variables, commands and labels only that they change. Components that stay the same are only counted. What looks like a
+  secret is hidden, and a new value of it shows as "another value, but not shown".
+  That goes by names and usual forms: a password in a variable called `COLOR` is
+  visible. Long values and lists say how much they leave out. If another promotion or an
+  administrator changed production in the meantime, so that this one would change something
+  that the approvers don't see, the request fails with `ProductionChanged`.
 - **What is approved is a digest**: an image tag is replaced by its digest when
   the request is first seen (`name:tag@sha256:...`), with the pull secrets of the
   sandbox's `default` service account. That is what is approved, recorded,

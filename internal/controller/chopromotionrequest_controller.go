@@ -164,6 +164,12 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		if unseen, err := content.unseen(there, pr.Status.Content); err != nil {
+			return ctrl.Result{}, err
+		} else if len(unseen) > 0 {
+			return ctrl.Result{}, r.askAgain(ctx, pr, "ProductionChanged",
+				fmt.Sprintf("Production changed after the request (%s), so this promotion would change more than the approvers see", strings.Join(unseen, ", ")))
+		}
 		others, err := r.consumers(ctx, pr, production)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -438,6 +444,9 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	}
 	production, err := r.productionContent(ctx, pr, target)
 	if err != nil {
+		return nil, err
+	}
+	if summary.Changes, err = content.changes(production, pr); err != nil {
 		return nil, err
 	}
 	removes, err := content.leftovers(production).summary()
