@@ -315,7 +315,13 @@ kubectl wait --for=delete namespace/shop-pay namespace/shop-pay-sandbox-dana --t
 chorister uninstall --confirm
 ```
 
-**Get a database back.** A database in production that is gone, with its volume, namespace and application, can begin again with what is in the bucket (`spec.databaseBackups` of the ChoCluster). You need the path of its backup. After a deletion the audit log has it (`lastBackup` in the event `DomainNamespaceDeleted`), and so does part 1 of the evidence. While the database is there, its status has it, so write it down:
+chorister needs Kubernetes 1.33 or later. When a namespace is deleted there, its pods go first and its network policies last. Older versions have no such order, so a pod that takes long to stop could be open to everybody. `chorister setup` and the controller refuse to start on an older cluster. Leave the feature gate `OrderedNamespaceDeletion` on: chorister can't see whether somebody turned it off.
+
+---
+
+## Getting a database back
+
+A database in production that is gone, with its volume, namespace and application, can begin again with what is in the bucket (`spec.databaseBackups` of the ChoCluster). You need the path of its backup. After a deletion the audit log has it (`lastBackup` in the event `DomainNamespaceDeleted`), and so does part 1 of the evidence. While the database is there, its status has it, so write it down:
 
 ```bash
 path=$(kubectl get chodatabase main -n shop-pay -o jsonpath='{.status.lastBackup.path}')
@@ -335,8 +341,6 @@ kubectl get chodatabase main -n shop-pay -o jsonpath='{.status.restored}'
 ```
 
 It comes back as it was at the last change that reached the bucket, not at a time of your choice, and with a new password. chorister puts a backup only where that database has no data, and takes only one of the same application, domain and database.
-
-chorister needs Kubernetes 1.33 or later. When a namespace is deleted there, its pods go first and its network policies last. Older versions have no such order, so a pod that takes long to stop could be open to everybody. `chorister setup` and the controller refuse to start on an older cluster. Leave the feature gate `OrderedNamespaceDeletion` on: chorister can't see whether somebody turned it off.
 
 ---
 

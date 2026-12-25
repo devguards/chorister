@@ -6,6 +6,7 @@
 #   test/quick-start.sh IMAGE
 # IMAGE, such as chorister:dev, and hashicorp/http-echo:1.0 must be there for the nodes, and
 # bin/chorister must be built. --keep before IMAGE leaves out the last block, "Take it away again".
+# --check instead of IMAGE only looks whether this script still finds its commands (part of make test).
 
 set -euo pipefail
 
@@ -31,6 +32,8 @@ if keep == "1":
     blocks.pop()
 print("\n".join(blocks).replace("chorister:dev", image))
 P
+
+if [[ "$image" == --check ]]; then bash -n "$work/commands.sh"; exit; fi
 
 cd "$work/empty"
 PATH="$work/bin:$PATH" bash -euxo pipefail "$work/commands.sh"
