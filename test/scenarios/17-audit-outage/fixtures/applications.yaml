@@ -50,7 +50,7 @@ spec:
   - name: office
     supplies: {services: [api], port: 8080, consumers: [{application: scen17-shop, domain: pay}]}
   - name: vault
-    supplies: {services: [api], port: 8080, consumers: [{application: scen17-shop, domain: pay}]}
+    supplies: {services: [api], port: 8080, consumers: [{application: scen17-shop, domain: web}]}
     consumes: [{domain: office, services: [api], port: 8080}]
 ---
 apiVersion: chorister.dev/v1alpha1

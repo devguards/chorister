@@ -33,8 +33,8 @@ The existing make targets need new names to distinguish the two Go-based test la
 ## Which Ones Pass
 
 On a Kind cluster with Cilium 1.18, chorister running in it under its own account with the webhooks and all admission
-rules on, 01, 02, 03, 04, 05, 09, 10, 12, 14, 15, 16 and 17 pass, all but 01, 02, 10 and 17 also several at the same time. The others don't yet: section 5 of
-`CHECKLIST.md` says why. A tick below means that the check is written, for those twelve also that it passes.
+rules on, all but 08 and 13 pass, and 03, 04, 05, 09, 12, 14, 15 and 16 also at the same time. Section 5 of `CHECKLIST.md` says what is
+missing. A tick below means that the check is written, and but for 13 also that it passes.
 
 Last run on 2026-12-25 on a new cluster, one scenario at a time. Cilium 1.18.4 with its defaults, the Gateway API and
 chorister were installed with the commands of the README and of `chorister setup`:
@@ -42,6 +42,9 @@ chorister were installed with the commands of the README and of `chorister setup
 | 01 | 02 | 03 | 04 | 05 | 09 | 10 | 12 | 14 | 15 | 16 | 17 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 26 of 26 | 18 of 18 | 16 of 16 | 8 of 8 | 8 of 8 | 7 of 7 | 20 of 20 | 17 of 17 | 19 of 19 | 9 of 9 | 12 of 12 | 15 of 15 |
+
+Later on the same day, on another cluster that also had StackGres 1.19.8, one at a time: 06 with 16 of 16, 07 with 15 of 15, 08 with 9 of 11
+and two that couldn't be checked there, and 02, 03, 12 and 17 once more with the numbers above.
 
 With other work on the same machine, one round of probes can take longer than the 20 seconds a path has to
 open or close. The checks then wait for one more round. Answers get slow too, through Envoy and past it alike: the
@@ -111,6 +114,7 @@ It is built for `linux/amd64` and `linux/arm64` and loaded into Kind by the setu
 | [14](#14-the-ways-in-and-out-of-the-cluster) | The Ways In and Out of the Cluster | ✅ | **Yes** | Developer + Platform admin |
 | [15](#15-who-reaches-the-audit-log) | Who Reaches the Audit Log | ✅ | **Yes** | Auditor |
 | [16](#16-sensitive-data-only-on-encrypted-disks) | Sensitive Data Only on Encrypted Disks | ✅ | **Yes** | Platform admin |
+| [17](#17-the-audit-log-is-down) | The Audit Log Is Down | ❌ alone: the outage is for the whole cluster | **Yes** | Platform admin |
 
 ---
 

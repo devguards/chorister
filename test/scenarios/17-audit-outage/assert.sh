@@ -169,8 +169,8 @@ from() { # <short name> <namespace> <name=address...>
 }
 from iso "${SHOP}-iso" "iso-host=$(partner 18455)"
 from held "${SHOP}-held" "held-host=$(partner 18455)"
-from web "${SHOP}-web" "web-iso=$(traffic_ip "${SHOP}-iso/api"):8080/" "web-held=$(traffic_ip "${SHOP}-held/api"):8080/" "web-host2=$(partner 18456 2)"
-from pay "${SHOP}-pay" "pay-office=$(traffic_ip "${BANK}-office/api"):8080/" "pay-vault=$(traffic_ip "${BANK}-vault/api"):8080/" "pay-host=$(partner 18455)"
+from web "${SHOP}-web" "web-iso=$(traffic_ip "${SHOP}-iso/api"):8080/" "web-held=$(traffic_ip "${SHOP}-held/api"):8080/" "web-vault=$(traffic_ip "${BANK}-vault/api"):8080/" "web-host2=$(partner 18456 2)"
+from pay "${SHOP}-pay" "pay-office=$(traffic_ip "${BANK}-office/api"):8080/" "pay-host=$(partner 18455)"
 from al "$AL" "al-host=$(partner 18455)"
 from office "${BANK}-office" "office-out=$(traffic_ip "${OUT}/api"):8080/"
 from vault "${BANK}-vault" "vault-office=$(traffic_ip "${BANK}-office/api"):8080/"
@@ -276,7 +276,8 @@ echo "       closed after: $(for p in iso-host web-iso pay-office may-removed; d
 operator_kctl delete pod -n cho-system -l control-plane=controller-manager --grace-period=0 --force >/dev/null 2>&1
 
 T2="$(now)"
-patch_app newlink "$SHOP" '[{"op": "add", "path": "/spec/links/-", "value": {"name": "new", "target": "scen17-bank", "targetDomain": "vault", "port": 8080, "consumers": ["pay"]}}]'
+# Not for pay: a promotion whose domain got another way out since somebody asked for it has to be asked for again
+patch_app newlink "$SHOP" '[{"op": "add", "path": "/spec/links/-", "value": {"name": "new", "target": "scen17-bank", "targetDomain": "vault", "port": 8080, "consumers": ["web"]}}]'
 # As in do_as: just after the kill nobody answers the webhooks. Any other refusal is one.
 for _ in $(seq 30); do
   rc=0
@@ -307,7 +308,7 @@ assert_ne 0 "$old" "the log can be read, and has what happened before"
 assert_eq "" "$(events)" "the log has nothing of all that yet"
 assert_eq "Active Active" "$(kctl get namespace "${GONE}-shop" "$AL" -o jsonpath='{.items[*].status.phase}')" "no data is deleted before the log knows"
 UP="$(now)"
-early="$(awk -v from="$DOWN" -v to="$UP" '$1 > from && $2 < to' "${TRAFFIC_DIR}/rounds" | grep -oE '(held-host|web-held|web-host2|pay-vault|pay-host|may-new)( |$)' | sort | uniq -c || true)"
+early="$(awk -v from="$DOWN" -v to="$UP" '$1 > from && $2 < to' "${TRAFFIC_DIR}/rounds" | grep -oE '(held-host|web-held|web-host2|web-vault|pay-host|may-new)( |$)' | sort | uniq -c || true)"
 assert_eq "" "$early" "nothing opened for a moment either, in $(awk -v from="$DOWN" -v to="$UP" '$1 > from && $2 < to' "${TRAFFIC_DIR}/rounds" | wc -l) rounds"
 
 # ── The log comes back ───────────────────────────────────────────────────────
@@ -315,7 +316,7 @@ assert_eq "" "$early" "nothing opened for a moment either, in $(awk -v from="$DO
 kctl delete ciliumnetworkpolicy "$OUTAGE" -n "$MON" >/dev/null
 OWN="own-held own-iso own-office own-out own-pay own-vault own-web"
 expect "the log is back: everything that waited is open, and what was closed stays closed" "$UP" 150 $OWN \
-  held-host web-held web-host2 pay-vault pay-host vault-office may-kept may-new
+  held-host web-held web-host2 web-vault pay-host vault-office may-kept may-new
 wait_for_namespace_gone "${GONE}-shop" 60 && wait_for_namespace_gone "$AL" 60 && _assert_pass "the application and the sandbox are gone" ||
   _assert_fail "the application and the sandbox are gone"
 assert_eq Completed "$(kctl get chopromotionrequest "$REQUEST" -n cho-system -o jsonpath='{.status.phase}')" "the promotion is done"
