@@ -310,89 +310,73 @@ means:
   gives and no database needs (audit log: `ForeignRoleBindingFound`). Until somebody deletes them, they
   give their rights to whoever has a token. Only the bindings of StackGres are known: those
   of other operators are named too. A sandbox in another cluster is looked at once an hour.
-- **ChoDatabase** runs, and a compute reads and writes in it (tried with StackGres 1.19.8 on 2026-12-25).
-  chorister picks an encrypted StorageClass and makes an `SGCluster`, an instance profile
-  and an `SGScript`; StackGres does the rest.
-  **Backups, in production only:** `spec.databaseBackups` of the ChoCluster names a bucket that speaks the protocol of S3, and a
-  Secret in the namespace of chorister with the keys `accessKeyId` and `secretAccessKey`. chorister then starts a backup of each
-  database once a day, the first as soon as it runs, and again an hour after one failed (five minutes, if there is none at all). A backup may
-  take 15 minutes and one more for each GiB of the volume. Then StackGres stops it, and it counts as failed.
-  The next one starts an hour later with twice the time, but at most a day, and the ones after it keep that. While nothing listens at the
-  address of the bucket, it fails by itself after about ten minutes (seen). If its pod never runs or is lost, chorister ends it five minutes later. Until then no other starts. The changes in between go to the
-  bucket all the time. The condition `BackedUp` and `Ready` say of when the last complete one is and where it lies, that one failed and
-  why, or that it is older than two days. Without that field they say that there are no backups. A sandbox never has any. Tried
-  with a bucket in the cluster (s3mock). **Restoring:** `spec.restoreFrom` of a ChoDatabase takes the path that `status.lastBackup` names. A
-  promotion brings it, and production begins with all changes that reached the bucket. Seen on 2026-12-25 with everything
-  else gone, the application too: the same rows, and a compute logs in and writes. Only a backup of the same application, domain
-  and database is taken, and never over data that is there: then the promotion fails and says so. With a path that isn't in the
-  bucket the database doesn't start, and never begins empty. The events of the promotion name the path, who asked and who
-  approved; `status.restored` says when it was done. A sandbox begins empty. StackGres keeps as many
-  as the archive time has days, and after each new one deletes the oldest, in the bucket and as SGBackup (seen on 2026-12-25 with two to keep and one every
-  four minutes). The changes between a deleted one and the next go one backup later. **Without a bucket again:** when `databaseBackups`
-  is taken out of the ChoCluster, the database goes on without a restart, and the key of the bucket goes from its namespace, StackGres' copy too (seen, half a minute
-  after a backup). What is in the bucket stays there, and nobody deletes the oldest any more. **On record:** the audit log has `DatabaseNotBackedUp` with the reason when a database in production has no backups, when one failed, or when the last
-  one is older than two days, and `DatabaseBackedUpAgain` when that is over. Part 1 of the evidence says from when to when. The check
-  `databases-backed-up` names the last complete backup of each database, and fails without a recent one or when a later one failed. Who asks for a promotion or approves it reads
-  which database gets no backups, or has a problem with them.
-  **Before a deletion** of an application, a domain or an archived database, chorister makes a last backup of each database in production that
-  goes with it. Only one that began after somebody asked for the deletion counts, and only once it is complete in the bucket. Until then no
-  namespace goes, and `Ready` is `False` with the reason `NoLastBackup`, the names, how the backup is, and what to do. While it can't be
-  made (the bucket is away, the database doesn't run), it waits like that for as long as it takes, and starts again five minutes after one failed.
-  A database that can get none, for example without a bucket, isn't deleted: the webhooks refuse it, and if they were off, chorister waits.
-  An administrator gives a database up by name, in the annotation
-  `chorister.dev/delete-without-backup` of the application (`<domain>/<database>`). The event of the deletion
-  (`DomainNamespaceDeleted`, `ArchivedComponentDeleted`) names the last backup and its path in `lastBackup`, and says who gave one up and
-  when in `withoutBackup`, and so does part 1 of the evidence. Seen on 2026-12-25 for all three, and with the bucket away. When the database is gone, chorister takes the name off again.
-  The Secret `<domain>--database--<name>-credentials` opens it, with the keys `uri`, `host`, `port`, `database`, `username`
-  and `password`. A compute names it in `env` (`valueFrom.secretKeyRef`).
-  Other Secrets it may name are those of its queue and cache, and what somebody made for the application. Refused are names that start
-  with `<domain>-` (StackGres' own, such as the superuser's), what a label or owner of `chorister.dev` or `stackgres.io` marks, and tokens
-  of service accounts: by the webhook as far as the name says it, and by the controller (`SecretRefused`), which then starts nothing. Database and user are called `<domain>-<name>`,
-  at most 44 characters. The user may do everything in that database, but isn't its owner and no superuser: extensions
-  have to be installed with StackGres first, and `ALTER DATABASE` is refused.
-  **Two instances:** with `ha: true` StackGres runs a second one, which has to be on another node. The database can be used as soon as
-  the first runs. While one is missing, `Ready` stays `True` and says so with the reason, `Applied` is `False` (`InstanceMissing`), and a promotion waits
-  for both: with a single node it fails after ten minutes (read, not tried). Tried on 2026-12-25 with both on the one node of the test
-  cluster (chorister itself never allows that), half the CPU of `small`, and a very busy machine. A program wrote a row about once a second. When the primary's pod
-  was deleted, the other instance took over within 3 seconds, and the program could write again after 21. When all processes of the primary were
-  killed, its pod was back before its time as primary (45 seconds) was over, so the other one did not take over; the program could write again after 29 seconds. In neither
-  case was a row lost that the database had confirmed. That isn't promised: the second instance gets the changes a moment
-  later (`async`), so when a node is lost with its volume, the last moment can be missing. The loss of a node wasn't tried.
-  A new password and the isolation of the domain work with two instances (seen), and so does the backup before a deletion.
-  Not tried with them: a new size, a restore, and adding the second instance to a database that runs with one.
-  **Another `size`** starts the database again, in a sandbox at once and in production when it is promoted. It is away for about half a
-  minute (seen: 15 to 40 seconds), and approvers read that beforehand in `warnings`. The condition `Applied` says whether it
-  runs with what its spec says, and the promotion is `Completed` only then. While a backup runs, and for up to a minute after that, StackGres takes no
-  change: the promotion waits, says so, and its time limit begins when that is over. A size is refused at once, by the webhook and by the promotion, if its volume is smaller than
-  the one that is there, or bigger while the StorageClass doesn't let volumes grow (`allowVolumeExpansion`). If a volume
-  doesn't grow for another reason, the database runs with the new CPU and memory and the old volume, `Ready` quotes StackGres,
-  and the promotion fails after ten minutes. The way back to the old size is open then. Seen on 2026-12-25, but the volume in that cluster can't really
-  grow: there somebody wrote the new capacity by hand. With `ha: true` it wasn't tried. chorister sets `updateStrategy` to
-  `Always` only while a pod has the old size, so a new version of StackGres doesn't start all databases again.
-  **A new password** in production: write `<domain>/<database>` into the annotation `chorister.dev/new-password` of the application.
-  chorister makes one once the audit log has who asked (`DatabasePasswordRequested`) and the database runs, and takes the name off again.
-  Until then `Ready` says what it waits for. A second request while the first one waits is the same one. When the database takes the
-  password, `DatabasePasswordWorks` says so in the audit log, with who asked. If the database is archived or deleted before that,
-  `DatabasePasswordRequestEnded` says so, and the request is over: ask again if the database comes back. A name that production in this cluster doesn't have is refused.
-  In a sandbox, delete the Secret, or write another `password` into it: visible ASCII, up to 128 characters,
-  anything else is replaced. chorister corrects the other keys.
-  The database takes the new password within about a minute, and until then the old one goes on working: `Ready` stays `True` and says so,
-  `Applied` is `False` (`NewPassword`), and a promotion or another request waits. Then chorister starts the
-  computes of the domain that name the Secret again, a quarter of their pods at a time (at least one) and never fewer than
-  `replicas`. That needs room for these pods beside the others. What a program notices: connections that are open go on until its pod stops. New ones with the old
-  password are refused from the moment the database has the new one until the pod is replaced: seen on 2026-12-25 with
-  three pods that open a connection every 0.3 seconds, all of them for 5 seconds and the last pod for 17, and on a very busy machine for 12 and 24.
-  However many pods there are, it takes about four such rounds (not measured with more than three pods). There is no time in which
-  both passwords work, because PostgreSQL keeps one for each user. A program should try again when it can't connect, and end open work when it is told
-  to stop. A pod that starts for another reason in the minute before gets the new password too early and is refused until the database has it.
-  A `job` that runs isn't started again, and a `cronjob` has the new password at its next run. Queues and caches have no password.
-  The annotation is refused for a database in a sandbox, or where production is in a cluster of its own.
-  In a namespace with a ChoDatabase, the network policy
-  `databases` lets the pods of that database, and of nothing else, reach the Kubernetes API server on its own port:
-  Patroni keeps its state there. The way is in the access matrix. While a domain is isolated it is closed too,
-  so its database stops within about 30 seconds, also for its own domain, and says so in `Ready`. Names can't be looked up there
-  either. When the isolation ended after two minutes, the database worked again within seconds, with its data (tried with one instance).
-  A new `size` takes effect only when the database's pods start again, which nobody does by itself; `Ready` says that it waits.
+- **ChoDatabase** runs, and a compute reads and writes in it. chorister picks an encrypted StorageClass and makes an `SGCluster`, an
+  instance profile and an `SGScript`; StackGres does the rest. All of this was seen with StackGres 1.19.8 on 2026-12-25, unless it says otherwise.
+  - **`Ready`** means that a compute can use it: an instance takes writes, and PostgreSQL knows the login in the Secret. That comes about a
+    minute after the start. If it isn't so, the message says what is missing, with the latest warning of StackGres. The condition `Applied` says
+    whether it runs the way its spec says, and a promotion is `Completed` only then. chorister looks every minute, and at once when a pod stops.
+  - **The login** is in the Secret `<domain>--database--<name>-credentials`, with the keys `uri`, `host`, `port`, `database`, `username` and
+    `password`. A compute names it in `env` (`valueFrom.secretKeyRef`). Other Secrets it may name are those of its queue and cache, and what
+    somebody made for the application. Refused are names that start with `<domain>-` (StackGres' own, such as the superuser's), what a label or
+    owner of `chorister.dev` or `stackgres.io` marks, and tokens of service accounts: by the webhook as far as the name says it, and by the
+    controller (`SecretRefused`), which then starts nothing. Database and user are called `<domain>-<name>`, at most 44 characters. The user may
+    do everything in that database, but isn't its owner and no superuser: extensions have to be installed with StackGres first, and `ALTER DATABASE` is refused.
+  - **Two instances:** with `ha: true` StackGres runs a second one, which has to be on another node. While one of the two is missing, the database is
+    `Ready` and says so, `Applied` is `False` (`InstanceMissing`), and a promotion waits for both. With a single node it fails after ten minutes (read,
+    not tried). Tried with both on the one node of the test cluster, which chorister itself never allows, and one write a second: when the
+    primary's pod was deleted, the program could write again after 21 seconds, and when its processes were killed, after 29. No row was lost that
+    the database had confirmed. That isn't promised: the second instance gets the changes a moment later (`async`), so when a node is lost with its
+    volume, the last moment can be missing. A new password, the isolation of the domain and the backup before a deletion work with two. Not tried:
+    the loss of a node, a new size, a restore, and adding the second instance later.
+  - **Another `size`** starts the database again, in a sandbox at once and in production when it is promoted. It is away for 15 to 40 seconds,
+    and approvers read that beforehand in `warnings`. While a backup runs, and for up to a minute after that, StackGres takes no change: the
+    promotion waits, says so, and its time limit begins when that is over. The webhook and the promotion refuse a size whose volume is smaller than
+    the one that is there, or bigger while the StorageClass doesn't let volumes grow (`allowVolumeExpansion`). If the volume doesn't grow for another
+    reason, the database runs with the new CPU and memory and the old volume, `Ready` quotes StackGres, the promotion fails after ten minutes, and
+    the way back to the old size is open. The volume in that cluster can't really grow: somebody wrote the new capacity by hand. Only a new
+    size makes chorister start the pods again. If StackGres says that something else waits for a restart, such as a new version of itself, `Ready` says so too.
+  - **A new password** in production: write `<domain>/<database>` into the annotation `chorister.dev/new-password` of the application. A name that
+    production in this cluster doesn't have is refused. chorister makes the password once the audit log has who asked
+    (`DatabasePasswordRequested`) and the database runs, and takes the name off again. Until then `Ready` says what it waits for. The database takes it
+    within about a minute. In that time the old one works and `Ready` stays `True`, but `Applied` is `False` (`NewPassword`), and a promotion or
+    another request waits. When the new one works, the audit log says so, with who asked (`DatabasePasswordWorks`), and chorister starts the computes
+    of the domain that name the Secret again, a quarter of their pods at a time (at least one) and never fewer than `replicas`, so there has to be
+    room for these pods beside the others. If the database is archived or deleted before that, `DatabasePasswordRequestEnded` says so, and the request
+    is over: ask again if the database comes back.
+    What a program notices: open connections go on until its pod stops. New ones with the old password are refused until the pod is replaced, because
+    PostgreSQL keeps one password for each user: with three pods, all of them for 5 seconds and the last one for 17, on a very busy machine 12 and
+    24. More pods take about four such rounds (not measured). A pod that starts for another reason just before gets the new password too early and is
+    refused until the database has it. So a program should try again when it can't connect, and end open work when it is told to stop. A `job` that
+    runs isn't started again, and a `cronjob` has the new password at its next run.
+    In a sandbox, delete the Secret, or write another `password` into it: visible ASCII, up to 128 characters, anything else is
+    replaced, and so is what somebody writes into its other keys. Queues and caches have no password.
+  - **Backups, in production only:** `spec.databaseBackups` of the ChoCluster names a bucket that speaks the protocol of S3, and a Secret in the
+    namespace of chorister with the keys `accessKeyId` and `secretAccessKey` (tried with s3mock in the cluster). chorister starts a backup of each
+    database once a day, the first as soon as it runs, and the changes in between go to the bucket all the time. After one failed, the next one starts an
+    hour later (five minutes, if there is none at all). A backup may take 15 minutes and one more for each GiB of the volume; if that wasn't
+    enough, twice that from then on, but at most a day. One whose pod never runs or is lost ends five minutes later. StackGres keeps as many as the
+    archive time has days, and then deletes the oldest, in the bucket too. The changes between a deleted one and the next go one backup later.
+    Without a bucket there are no backups. When `databaseBackups` is taken out again, the database goes on without a restart, the key of the bucket goes from
+    its namespace, and what is in the bucket stays there, for good.
+  - **What says so:** `BackedUp` and `Ready` have the last complete backup and where it lies, that one failed and why, that it is older than two days,
+    or that there are none. The audit log has `DatabaseNotBackedUp` with the reason, and `DatabaseBackedUpAgain` when that is over; part 1 of the
+    evidence says from when to when. The check `databases-backed-up` fails without a recent backup or when a later one failed. Whoever asks for a promotion
+    or approves it reads which database gets no backups, or has a problem with them.
+  - **Restoring:** `spec.restoreFrom` takes the path that `status.lastBackup` names. A promotion brings it, and production begins with all changes that
+    reached the bucket, also with everything else gone, the application too. Only a backup of the same application, domain and
+    database is taken, and never over data that is there: then the promotion fails and says so. With a path that isn't in the bucket the database doesn't
+    start, and never begins empty. Approvers see the path first, the events of the promotion and part 3 of the evidence name it, and `status.restored`
+    says when it was done. A sandbox begins empty.
+  - **Before a deletion** of an application, a domain or an archived database, chorister makes a last backup of each database in production that goes
+    with it. Only one that began after somebody asked for the deletion counts, and only once it is complete in the bucket. Until then no namespace
+    goes, and `Ready` is `False` (`NoLastBackup`) with the names, how the backup is, and what to do. While it can't be made, because the bucket is away or the
+    database doesn't run, it waits for as long as it takes, and starts again five minutes after one failed. A database that can get none, for example without a
+    bucket, isn't deleted: the webhooks refuse it, and if they were off, chorister waits. An administrator gives a database up by name, in the
+    annotation `chorister.dev/delete-without-backup` of the application (`<domain>/<database>`), and chorister takes the name off when it is gone. The event
+    of the deletion (`DomainNamespaceDeleted`, `ArchivedComponentDeleted`) and part 1 of the evidence name the last backup, or who gave one up and when.
+  - **Its way to the API server:** the network policy `databases` lets the pods of a database, and of nothing else, reach the Kubernetes API server on
+    its own port, because Patroni keeps its state there. The way is in the access matrix. While a domain is isolated it is closed too, so its database
+    stops within about 30 seconds, also for its own domain, and says so in `Ready`. Afterwards it works again within seconds, with its data.
 - **ChoCompute / ChoQueue / ChoCache / ChoStorage** → Deployments/Services/
   PDB, NATS and Dragonfly StatefulSets, PVCs. No buckets.
   NATS, Dragonfly, kube-bench and the monitoring stack run in a fixed version, held by its digest
@@ -403,10 +387,7 @@ means:
   image that starts as root, or names its user instead of giving a number, needs
   `runAsUser` in the ChoCompute. `Ready` of a ChoCompute, ChoQueue or ChoCache
   means that its pods run, and otherwise says why not. For a cron job it only
-  means that it is scheduled. `Ready` of a
-  ChoDatabase means that all its instances run, one of them takes writes, and the database knows the login in the Secret.
-  That comes about a minute after the start. chorister looks again every minute, and at once when a pod stops.
-  If it isn't so, the message says what is missing, with the latest warning of StackGres if the pods don't run.
+  means that it is scheduled.
   A job runs again when its image, command, arguments, environment, resources or user
   are edited, also by a promotion. The version before is stopped first if it still runs,
   so an edit can interrupt a migration.
