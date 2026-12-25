@@ -330,6 +330,15 @@ spec:
       request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
   - name: kubelet # It says how the pods on its node are.
     expression: request.?subResource.orValue("") == "status" && "system:nodes" in request.userInfo.groups
+  # It says why a pod has no node. The same request could change labels and addresses, which access follows.
+  - name: scheduler
+    expression: >-
+      request.?subResource.orValue("") == "status" && request.userInfo.username == "system:kube-scheduler" &&
+      object.metadata.?labels == oldObject.metadata.?labels &&
+      object.metadata.?annotations == oldObject.metadata.?annotations &&
+      object.metadata.?finalizers == oldObject.metadata.?finalizers &&
+      object.?status.?podIPs == oldObject.?status.?podIPs && object.?status.?podIP == oldObject.?status.?podIP &&
+      object.?status.?hostIPs == oldObject.?status.?hostIPs && object.?status.?hostIP == oldObject.?status.?hostIP
   - name: kubernetes # makes pods from Deployments and the like, which were checked themselves
     expression: >-
       "system:serviceaccounts:kube-system" in request.userInfo.groups ||
@@ -351,7 +360,9 @@ spec:
     expression: >-
       [variables.oldPod, variables.pod].map(p, p.?metadata.?labels[?"app"].orValue(""))
   validations:
-  - expression: variables.chorister || variables.kubernetes || variables.serviceAccount || variables.kubelet
+  - expression: >-
+      variables.chorister || variables.kubernetes || variables.serviceAccount || variables.kubelet ||
+      variables.scheduler
     reason: Forbidden
     message: >-
       nobody runs or changes pods in production by hand. Declare a ChoCompute in a sandbox and
@@ -794,6 +805,15 @@ spec:
       request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
   - name: kubelet # It says how the pods on its node are.
     expression: request.?subResource.orValue("") == "status" && "system:nodes" in request.userInfo.groups
+  # It says why a pod has no node. The same request could change labels and addresses, which access follows.
+  - name: scheduler
+    expression: >-
+      request.?subResource.orValue("") == "status" && request.userInfo.username == "system:kube-scheduler" &&
+      object.metadata.?labels == oldObject.metadata.?labels &&
+      object.metadata.?annotations == oldObject.metadata.?annotations &&
+      object.metadata.?finalizers == oldObject.metadata.?finalizers &&
+      object.?status.?podIPs == oldObject.?status.?podIPs && object.?status.?podIP == oldObject.?status.?podIP &&
+      object.?status.?hostIPs == oldObject.?status.?hostIPs && object.?status.?hostIP == oldObject.?status.?hostIP
   - name: kubernetes # makes pods from Deployments and the like, which were checked themselves
     expression: >-
       "system:serviceaccounts:kube-system" in request.userInfo.groups ||
@@ -806,7 +826,7 @@ spec:
       o.spec.template).?metadata.?labels[?"app"].orValue(""))
   validations:
   - expression: >-
-      variables.chorister || variables.kubernetes || variables.kubelet ||
+      variables.chorister || variables.kubernetes || variables.kubelet || variables.scheduler ||
       !variables.apps.exists(a, a in ["alloy", "grafana", "loki", "mimir", "tempo"])
     reason: Forbidden
     message: >-

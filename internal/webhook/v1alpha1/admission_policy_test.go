@@ -570,6 +570,40 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(kubelet.Create(ctx, pod(production, "of-kubelet", "x"))).To(refusedByHand)
 	})
 
+	It("let the scheduler say why a pod has no node, and nothing else", func() {
+		scheduler := as("system:kube-scheduler")
+		merge := func(text string) client.Patch { return client.RawPatch("application/merge-patch+json", []byte(text)) }
+		reason := func(status string) client.Patch {
+			return client.RawPatch("application/strategic-merge-patch+json", []byte(`{"status":{`+status+`"conditions":[{"type":"PodScheduled","status":"False",
+				"reason":"Unschedulable","message":"0/1 nodes are available: 1 Insufficient cpu."}]}}`))
+		}
+		for _, one := range []struct {
+			namespace, app string
+			refused        OmegaMatcher
+		}{{production, "web", refusedByHand}, {monitoring, "loki", beRefused("only chorister runs or changes pods here")}} {
+			waits := pod(one.namespace, "waits", one.app)
+			waits.Finalizers = []string{"test/keep"}
+			Expect(controller.Create(ctx, waits)).To(Succeed())
+			copyOf := func() client.Object { return waits.DeepCopy() }
+			for _, change := range []string{`"labels":{"app":"other"}`, `"labels":{"chorister.dev/x":"y"}`, `"annotations":{"a":"b"}`, `"finalizers":null`} {
+				Expect(scheduler.Patch(ctx, copyOf(), merge(`{"metadata":{`+change+`}}`))).To(one.refused, change)
+				Expect(scheduler.Status().Patch(ctx, copyOf(), merge(`{"metadata":{`+change+`}}`))).To(one.refused, change)
+			}
+			// Traffic goes by the addresses, and a pod can have an address of another.
+			for _, change := range []string{`"podIP":"192.0.2.1","podIPs":[{"ip":"192.0.2.1"}]`, `"hostIP":"192.0.2.1","hostIPs":[{"ip":"192.0.2.1"}]`} {
+				Expect(scheduler.Status().Patch(ctx, copyOf(), merge(`{"status":{`+change+`}}`))).To(one.refused, change)
+			}
+			Expect(scheduler.Patch(ctx, copyOf(), merge(`{"spec":{"containers":[{"name":"c","image":"other"}]}}`))).To(one.refused)
+			Expect(scheduler.Create(ctx, pod(one.namespace, "own", one.app))).To(one.refused)
+			Expect(person.Status().Patch(ctx, copyOf(), reason(""))).To(one.refused)
+
+			Expect(scheduler.Status().Patch(ctx, copyOf(), reason(`"nominatedNodeName":"one",`))).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(waits), waits)).To(Succeed())
+			Expect(waits.Status.Conditions[0].Message).To(ContainSubstring("Insufficient cpu"))
+			Expect(controller.Patch(ctx, waits, merge(`{"metadata":{"finalizers":null}}`))).To(Succeed())
+		}
+	})
+
 	It("let nobody change where a name leads in production", func() {
 		cilium := as("system:serviceaccount:kube-system:cilium-operator", "system:serviceaccounts", "system:serviceaccounts:kube-system")
 		meta := func(name string) metav1.ObjectMeta {
