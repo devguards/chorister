@@ -218,7 +218,7 @@ means:
   one behind it, is `ProductionVolumeLost`, and `ProductionVolumeSettled` once a promotion has put the component there again.
   Who deleted a claim is noted in the same way, by a webhook that the API server asks only about claims in production. If chorister
   doesn't answer, the claim goes all the same, and the event says "unknown". Who took away the volume behind a claim, an SGCluster or a whole
-  namespace is never known. This was only tried in tests with a real API server, not on a cluster.
+  namespace is never known. Tried on a cluster, with queues and caches.
   The same for the SGCluster of a database is `ProductionDatabaseLost` and `ProductionDatabaseSettled`.
   Until a promotion has put the component there again, its own `Ready` is False too (`DataLost`) and names the claim or the SGCluster.
   Not so for a database that lost only its SGCluster: chorister makes the next one on the volume that is still there, with the rows and
@@ -820,8 +820,8 @@ ChoPromotionRequest only.
     operator, and never builds the `chorister` binary the tests shell out to;
     CI does not install helm/cilium CLIs. The scenario suite
     (`test/scenarios/`) is the real integration suite — it is not in CI yet.
-    On an existing Kind cluster with Cilium, scenarios 03, 04, 05, 09, 12, 14, 15, 16 and 17
-    pass. 04 and 09 try every path between their pods. The other scenarios don't pass
+    On an existing Kind cluster with Cilium, scenarios 02, 03, 04, 05, 09, 10, 12, 14, 15, 16 and
+    17 pass. 04 and 09 try every path between their pods. The other scenarios don't pass
     yet, see section 5 of `CHECKLIST.md`.
     Note: e2e approve steps also need a second identity now (see
     `cho_as`/`cho_grant_approver` in `test/scenarios/lib/chorister.sh`).

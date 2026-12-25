@@ -1,181 +1,122 @@
 #!/usr/bin/env bash
-# Scenario 02: Developer Sandbox Workflow
-# Validates: sandbox create/destroy, applying compute/database resources.
-
+# Scenario 02: Developer Sandbox Workflow — assert.sh
+# Requires: chorister CRDs + the controller running in the cluster, and the chorister CLI
+#
+# A developer applies a program with a cache and a queue to a sandbox, changes it, and the sandbox goes.
+# alice does what a developer may do as alice, with no rights but those of the membership.
+# Databases are in scenario 06, because they need StackGres.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="${SCRIPT_DIR}/../lib"
-
 source "${LIB_DIR}/assert.sh"
 source "${LIB_DIR}/kubectl.sh"
 source "${LIB_DIR}/chorister.sh"
 
-APP_NAME="scen02-myapp"
+APP="scen02-myapp"
 DOMAIN="payments"
-SANDBOX_NAME="alice"
-SANDBOX_NS="${APP_NAME}-${DOMAIN}-sandbox-${SANDBOX_NAME}"
-
-# ── 02-setup ─────────────────────────────────────────────────────────────────
-
-setup() {
-  cho admin app create "${APP_NAME}" \
-    --owners platform-admin@example.com \
-    --compliance essential \
-    --domains "${DOMAIN}"
-  wait_for_namespace "${APP_NAME}-${DOMAIN}" 60
-}
-
-# ── 02-assert-sandbox-create ─────────────────────────────────────────────────
-
-assert_sandbox_create() {
-  local output rc=0
-  output="$(cho sandbox create --domain "$DOMAIN" --name "$SANDBOX_NAME" --app "$APP_NAME" 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "chorister sandbox create exits 0"
-  assert_contains "$output" "${SANDBOX_NAME}" "sandbox create output mentions sandbox name"
-
-  # Wait for controller to create namespace
-  wait_for_namespace "$SANDBOX_NS" 60 \
-    || { _assert_fail "Sandbox namespace ${SANDBOX_NS} created" "timeout"; return; }
-  _assert_pass "Sandbox namespace ${SANDBOX_NS} created"
-
-  # Assert default-deny NetworkPolicy
-  if resource_exists "$SANDBOX_NS" "networkpolicy" "default-deny"; then
-    _assert_pass "default-deny NetworkPolicy in sandbox namespace"
-  else
-    _assert_fail "default-deny NetworkPolicy in sandbox namespace" "not found"
-  fi
-}
-
-# ── 02-assert-sandbox-list ────────────────────────────────────────────────────
-
-assert_sandbox_list() {
-  local output rc=0
-  output="$(cho sandbox list --domain "$DOMAIN" --app "$APP_NAME" 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "chorister sandbox list exits 0"
-  assert_contains "$output" "$SANDBOX_NAME" "sandbox list shows alice"
-}
-
-# ── 02-assert-apply-compute ──────────────────────────────────────────────────
-
-assert_apply_compute() {
-  cho apply --file "${SCRIPT_DIR}/fixtures/cho-compute-echo-api.yaml" \
-    --domain "$DOMAIN" --sandbox "$SANDBOX_NAME" --app "$APP_NAME"
-
-  # Wait for Deployment to be created by controller
-  local elapsed=0
-  local found=0
-  while [[ "$elapsed" -lt 60 ]]; do
-    if resource_exists "$SANDBOX_NS" "deployment" "echo-api"; then
-      found=1
-      break
-    fi
-    sleep 3
-    elapsed=$((elapsed + 3))
-  done
-
-  if [[ "$found" -eq 1 ]]; then
-    _assert_pass "Deployment echo-api created in sandbox namespace"
-  else
-    _assert_fail "Deployment echo-api created in sandbox namespace" "timeout after 60s"
-  fi
-
-  # Check Service is created when port is declared
-  elapsed=0
-  found=0
-  while [[ "$elapsed" -lt 30 ]]; do
-    if resource_exists "$SANDBOX_NS" "service" "echo-api"; then
-      found=1
-      break
-    fi
-    sleep 3
-    elapsed=$((elapsed + 3))
-  done
-  if [[ "$found" -eq 1 ]]; then
-    _assert_pass "Service echo-api created (port declared)"
-  else
-    _assert_fail "Service echo-api created (port declared)" "timeout after 30s"
-  fi
-}
-
-# ── 02-assert-apply-database ─────────────────────────────────────────────────
-
-assert_apply_database() {
-  cho apply --file "${SCRIPT_DIR}/fixtures/cho-database.yaml" \
-    --domain "$DOMAIN" --sandbox "$SANDBOX_NAME" --app "$APP_NAME"
-
-  # Wait for credentials Secret to be created by controller
-  local secret_name="${DOMAIN}--database--db-credentials"
-  local elapsed=0
-  local found=0
-  while [[ "$elapsed" -lt 60 ]]; do
-    if resource_exists "$SANDBOX_NS" "secret" "$secret_name"; then
-      found=1
-      break
-    fi
-    sleep 3
-    elapsed=$((elapsed + 3))
-  done
-
-  if [[ "$found" -eq 1 ]]; then
-    _assert_pass "Database credentials secret created"
-  else
-    _assert_fail "Database credentials secret created" "expected secret ${secret_name} in ${SANDBOX_NS}"
-  fi
-}
-
-# ── 02-assert-sandbox-status ─────────────────────────────────────────────────
-
-assert_sandbox_status() {
-  local output rc=0
-  output="$(cho status "$DOMAIN" --app "$APP_NAME" 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "chorister status ${DOMAIN} exits 0"
-}
-
-# ── 02-assert-sandbox-destroy ────────────────────────────────────────────────
-
-assert_sandbox_destroy() {
-  local output rc=0
-  output="$(cho sandbox destroy --domain "$DOMAIN" --name "$SANDBOX_NAME" --app "$APP_NAME" 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "chorister sandbox destroy exits 0"
-
-  # Wait for namespace to be deleted by controller
-  wait_for_namespace_gone "$SANDBOX_NS" 90 \
-    || { _assert_fail "Sandbox namespace ${SANDBOX_NS} deleted" "timeout"; return; }
-  _assert_pass "Sandbox namespace ${SANDBOX_NS} deleted"
-
-  # Verify sandbox is no longer listed
-  local list_output list_rc=0
-  list_output="$(cho sandbox list --domain "$DOMAIN" --app "$APP_NAME" 2>&1)" || list_rc=$?
-  assert_exit_ok "$list_rc" "sandbox list after destroy exits 0"
-  assert_not_contains "$list_output" "$SANDBOX_NAME" "sandbox list no longer shows alice after destroy"
-}
-
-# ── Cleanup ───────────────────────────────────────────────────────────────────
+ALICE="alice@scenario.test"
+SANDBOX="${APP}-${DOMAIN}-sandbox-alice"
+IMAGE="${SCENARIO_PROBE_IMAGE:-busybox:1.36}"
+FILE="$(mktemp)"
 
 cleanup() {
-  kctl delete chosandbox -n default \
-    -l "chorister.dev/application=${APP_NAME}" \
-    --ignore-not-found=true 2>/dev/null || true
-  kctl delete choapplication "${APP_NAME}" \
-    --ignore-not-found=true 2>/dev/null || true
+  rm -f "$FILE"
+  cho admin app delete "$APP" --confirm >/dev/null 2>&1 || true
+  wait_for_namespace_gone "${APP}-${DOMAIN}" 120 >/dev/null || true
 }
+trap cleanup EXIT
 
-# ── Main ──────────────────────────────────────────────────────────────────────
-
-main() {
-  echo "--- Scenario 02: Developer Sandbox Workflow ---"
-
-  setup
-  assert_sandbox_create
-  assert_sandbox_list
-  assert_apply_compute
-  assert_apply_database
-  assert_sandbox_status
-  assert_sandbox_destroy
-  cleanup
-
-  print_summary
+# file <answer of the program> <host it may call>: what alice has on disk
+file() {
+  cat > "$FILE" <<Y
+apiVersion: chorister.dev/v1alpha1
+kind: ChoCompute
+metadata: {name: web}
+spec:
+  application: ${APP}
+  domain: ${DOMAIN}
+  image: ${IMAGE}
+  port: 8080
+  runAsUser: 1000
+  command: [sh, -c, "mkdir -p /tmp/www; echo $1 > /tmp/www/index.html; exec httpd -f -p 8080 -h /tmp/www"]
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoCache
+metadata: {name: sessions}
+spec: {application: ${APP}, domain: ${DOMAIN}, size: small}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoQueue
+metadata: {name: jobs}
+spec: {application: ${APP}, domain: ${DOMAIN}, type: nats, size: small}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoNetwork
+metadata: {name: partner}
+spec: {application: ${APP}, domain: ${DOMAIN}, egress: {allowlist: [$2]}}
+Y
 }
+apply() { cho_as "$ALICE" apply --app "$APP" --domain "$DOMAIN" --sandbox alice --file "$FILE" 2>&1; }
+answer() { kctl exec -n "$SANDBOX" deploy/web -- wget -q -T 2 -O- http://web:8080/ 2>/dev/null || true; }
 
-main
+echo "--- Scenario 02: Developer Sandbox Workflow ---"
+
+cho admin app create "$APP" --owners platform-admin@example.com --compliance essential --domains "$DOMAIN" >/dev/null
+cho admin member add --app "$APP" --domain "$DOMAIN" --identity "$ALICE" --role developer >/dev/null
+wait_for_namespace "${APP}-${DOMAIN}" 60
+
+# ── The sandbox ──────────────────────────────────────────────────────────────
+
+rc=0
+cho sandbox create --app "$APP" --domain "$DOMAIN" --name alice --owner "$ALICE" >/dev/null || rc=$?
+assert_exit_ok "$rc" "chorister sandbox create"
+wait_for_namespace "$SANDBOX" 60
+wait_for_condition cho-system chosandbox "$(kctl get chosandbox -n cho-system \
+  -o jsonpath="{.items[?(@.spec.application==\"$APP\")].metadata.name}")" '{.status.conditions[?(@.type=="Ready")].status}' True 60
+assert_not_empty "$(kctl get networkpolicy default-deny -n "$SANDBOX" -o name 2>/dev/null || true)" "everything is closed there first"
+assert_contains "$(cho sandbox list --app "$APP" --domain "$DOMAIN" 2>/dev/null)" "alice" "the list of sandboxes has it"
+
+# ── What runs in it ──────────────────────────────────────────────────────────
+
+file first partner.example.com
+for _ in $(seq 30); do # Until the membership gives its rights
+  rc=0
+  output="$(apply)" || rc=$?
+  if [[ "$rc" == 0 || "$output" != *forbidden* ]]; then break; fi
+  sleep 1
+done
+assert_exit_ok "$rc" "alice applies a program, a cache, a queue and a way out"
+assert_contains "$output" "created: 4" "all four are new"
+for what in compute/web cache/sessions queue/jobs; do
+  rc=0
+  cho_as "$ALICE" wait --for Ready --type "${what%/*}" --name "${what#*/}" --namespace "$SANDBOX" --timeout 2m >/dev/null 2>&1 || rc=$?
+  assert_exit_ok "$rc" "alice waits until the ${what%/*} is ready"
+done
+assert_eq first "$(answer)" "the program answers behind its Service"
+for name in cache--sessions queue--jobs; do
+  assert_not_empty "$(kctl get secret "${DOMAIN}--${name}-credentials" -n "$SANDBOX" -o jsonpath='{.data.uri}' 2>/dev/null || true)" \
+    "a Secret says where the program finds the ${name%%--*}"
+done
+assert_contains "$(cho status "$DOMAIN" --app "$APP" 2>/dev/null)" alice "chorister status shows the sandbox of the domain"
+
+file second other.example.com
+rc=0
+output="$(apply)" || rc=$?
+assert_exit_ok "$rc" "alice changes the file and applies it again"
+assert_contains "$output" "updated: 4" "nothing is made a second time"
+start=$SECONDS
+until [[ "$(answer)" == second || $((SECONDS - start)) -ge 60 ]]; do sleep 1; done
+assert_eq second "$(answer)" "the new version of the program answers"
+
+# ── The end ──────────────────────────────────────────────────────────────────
+
+rc=0
+cho sandbox destroy --app "$APP" --domain "$DOMAIN" --name alice >/dev/null || rc=$?
+assert_exit_ok "$rc" "chorister sandbox destroy"
+rc=0
+wait_for_namespace_gone "$SANDBOX" 120 || rc=$?
+assert_exit_ok "$rc" "its namespace goes with everything in it"
+assert_not_contains "$(cho sandbox list --app "$APP" --domain "$DOMAIN" 2>/dev/null)" "alice" "the list of sandboxes doesn't have it any more"
+
+print_summary

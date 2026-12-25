@@ -80,8 +80,8 @@ Nothing left here.
       Needs a workflow for releases. Then `chorister setup` can run the image of its own version without `--image`.
 - [ ] **The real-cluster tests don't run in CI.** Neither the e2e nor the scenario suite can pass as set up.
       All workflows are manual for now; turn on push and pull request triggers again before the first user.
-      On an existing cluster with Cilium (`run.sh --context`) 03, 04, 05, 09, 12, 14, 15, 16 and 17 pass. What's in the way of the rest:
-      `run-all.sh` makes a cluster without Cilium. In 07, 08, 10 and 11 fixtures have fields the API doesn't know,
+      On an existing cluster with Cilium (`run.sh --context`) 02, 03, 04, 05, 09, 10, 12, 14, 15, 16 and 17 pass. What's in the way of the rest:
+      `run-all.sh` makes a cluster without Cilium. In 07, 08 and 11 fixtures have fields the API doesn't know,
       in 06 the application has.
       A missing requirement prints `[SKIP]` and counts as passed. `run.sh` of the others leaves the cluster behind when a check fails.
 - [ ] **Nobody has tried chorister with IPv6.** `chorister setup` says so where pods have IPv6 addresses. Still to do:

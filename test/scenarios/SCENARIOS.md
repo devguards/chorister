@@ -33,15 +33,15 @@ The existing make targets need new names to distinguish the two Go-based test la
 ## Which Ones Pass
 
 On a Kind cluster with Cilium 1.18, chorister running in it under its own account with the webhooks and all admission
-rules on, 03, 04, 05, 09, 12, 14, 15, 16 and 17 pass, all but 17 also several at the same time. The others don't yet: section 5 of
-`CHECKLIST.md` says why. A tick below means that the check is written, for those nine also that it passes.
+rules on, 02, 03, 04, 05, 09, 10, 12, 14, 15, 16 and 17 pass, all but 02, 10 and 17 also several at the same time. The others don't yet: section 5 of
+`CHECKLIST.md` says why. A tick below means that the check is written, for those eleven also that it passes.
 
 Last run on 2026-12-25 on a new cluster, one scenario at a time. Cilium 1.18.4 with its defaults, the Gateway API and
 chorister were installed with the commands of the README and of `chorister setup`:
 
-| 03 | 04 | 05 | 09 | 12 | 14 | 15 | 16 | 17 |
-|---|---|---|---|---|---|---|---|---|
-| 16 of 16 | 8 of 8 | 8 of 8 | 7 of 7 | 15 of 15 | 19 of 19 | 9 of 9 | 12 of 12 | 15 of 15 |
+| 02 | 03 | 04 | 05 | 09 | 10 | 12 | 14 | 15 | 16 | 17 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 18 of 18 | 16 of 16 | 8 of 8 | 8 of 8 | 7 of 7 | 20 of 20 | 15 of 15 | 19 of 19 | 9 of 9 | 12 of 12 | 15 of 15 |
 
 With other work on the same machine, one round of probes can take longer than the 20 seconds a path has to
 open or close. The checks then wait for one more round. Answers get slow too, through Envoy and past it alike: the
@@ -65,7 +65,7 @@ administrators only.
 | Cilium's Gateway API | 05, 12, 14 |
 | NATS operator | 02, 03, 07, 08 |
 | Dragonfly operator (or plain Deployment) | 02, 03, 07 |
-| StackGres (or stub DB) | 02, 03, 06, 07, 08 |
+| StackGres (or stub DB) | 03, 06, 07, 08 |
 | Tetragon | 08 (security events) |
 
 Scenarios can share a single cluster if run sequentially, or use **separate named Kind clusters** for full parallelism.
@@ -206,33 +206,21 @@ Each task is self-contained. Work one task at a time. Mark `[x]` when done.
 
 - [x] **02-run** — `run.sh` setup + all assertions
 
-- [x] **02-setup** — Pre-create a `ChoApplication` with one domain (`payments`).
+- [x] **02-setup** — An application with one domain (`payments`), in which alice is a developer. What a developer does is done as alice, with
+  no other rights.
 
-- [x] **02-assert-sandbox-create** — `chorister sandbox create --domain payments --name alice`
-  - Assert sandbox namespace `myapp-payments-sandbox-alice` exists
-  - Assert default-deny NetworkPolicy in sandbox namespace
-  - `chorister sandbox list --domain payments` shows `alice`
+- [x] **02-assert-sandbox-create** — `chorister sandbox create`: the namespace is there, closed, and `chorister sandbox list` shows it.
 
-- [x] **02-assert-apply-compute** — Apply a `ChoCompute` CR (echo-api image) to the sandbox.
-  - Assert Deployment is created in sandbox namespace
-  - Assert Service is created if port is declared
-  - `chorister status payments --app myapp` shows compute resource
+- [x] **02-assert-apply** — `chorister apply` of a file with a `ChoCompute`, a `ChoCache`, a `ChoQueue` and a `ChoNetwork`.
+  - `chorister wait` as alice until each of the first three is ready
+  - The program answers behind its Service, and a Secret has the address of the cache and of the queue
+  - `chorister status payments` shows the sandbox
 
-- [x] **02-assert-apply-database** — Apply a `ChoDatabase` CR (postgres) to the sandbox.
-  - Assert credentials Secret is created
-  - Assert `lifecycle: Active` in status
+- [x] **02-assert-apply-again** — The changed file is applied over the first one (4 updated), and the new version of the program answers.
 
-- [x] **02-assert-apply-queue** — Apply a `ChoQueue` CR (nats) to the sandbox.
-  - Assert credentials Secret is created
+- [x] **02-assert-sandbox-destroy** — `chorister sandbox destroy`: the namespace goes, and the list doesn't have it any more.
 
-- [x] **02-assert-apply-cache** — Apply a `ChoCache` CR (small) to the sandbox.
-  - Assert credentials Secret is created
-
-- [x] **02-assert-sandbox-status** — `chorister sandbox list` shows `alice` with resource counts.
-
-- [x] **02-assert-sandbox-destroy** — `chorister sandbox destroy --domain payments --name alice`
-  - Assert sandbox namespace is deleted
-  - Assert `chorister sandbox list` no longer shows `alice`
+Databases are in scenario 06, because they need StackGres.
 
 ---
 
