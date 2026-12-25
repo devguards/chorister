@@ -240,28 +240,31 @@ func declaredHash(o *unstructured.Unstructured) string {
 }
 
 // stateFormat has to go up when ruleState looks at other fields than before.
-const stateFormat = "2"
+const stateFormat = "3"
 
 // ruleState changes when anybody changes the rule, or deletes and creates it again. A
 // RoleBinding has no generation, but nothing except its subjects can change. Pods without a
 // component are here only with what they run.
 func ruleState(o *unstructured.Unstructured) string {
-	parts := []any{o.GetLabels(), o.GetOwnerReferences(), o.Object["subjects"]}
+	parts, content := []any{o.GetLabels(), o.GetOwnerReferences(), o.Object["subjects"]}, any(o.GetGeneration())
 	if programs := o.Object[programsField]; programs != nil {
 		parts = append(parts, programs)
 	}
 	if isLimit(o.GetKind()) { // Most of them have no generation.
 		parts = append(parts, o.Object["spec"])
 	}
+	if o.GroupVersionKind().Group == sgClusterGVK.Group { // Here a new status is a new generation too.
+		content = o.Object["spec"]
+	}
 	if note := o.GetAnnotations()[putBackAnnotation]; note != "" {
 		parts = append(parts, note) // Or a rule whose labels were put back would be as before.
 	}
-	return strings.Join([]string{stateFormat, shortHash(o.GetUID(), o.GetGeneration()), shortHash(parts...)}, ".")
+	return strings.Join([]string{stateFormat, shortHash(o.GetUID(), content), shortHash(parts...)}, ".")
 }
 
 // sameState compares a state on record with the one now. Another version of chorister may
 // have looked at other fields, and that is no change by anybody. The UID and the
-// generation mean the same to every version, and one of them changes with every spec.
+// generation (the spec for StackGres) mean the same to every version, and one of them changes with every spec.
 func sameState(recorded, now string) bool {
 	then, is := strings.Split(recorded, "."), strings.Split(now, ".")
 	return recorded == now || len(then) == len(is) && then[0] != is[0] && then[1] == is[1]

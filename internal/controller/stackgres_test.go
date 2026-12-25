@@ -309,6 +309,15 @@ var _ = Describe("A database with StackGres", func() {
 		}
 		Expect(names).To(ConsistOf("SGCluster other", "SGInstanceProfile mine", "SGScript mine", "SGObjectStorage mine", "SGPoolingConfig mine",
 			"SGPoolingConfig other-default", "SGStream pay-main", "SGDbOps restart", "SGBackup mine"))
+
+		By("one event for a restart, however often StackGres writes how far it is")
+		restart := found[slices.Index(names, "SGDbOps restart")]
+		state := ruleState(restart)
+		restart.SetGeneration(5)
+		restart.Object["status"] = map[string]any{"opRetries": int64(0)}
+		Expect(ruleState(restart)).To(Equal(state))
+		restart.Object["spec"] = map[string]any{"x": "z"}
+		Expect(ruleState(restart)).NotTo(Equal(state))
 	})
 
 	It("opens with the Secret, in which nobody else writes SQL or an address", func() {
