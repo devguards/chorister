@@ -1246,6 +1246,36 @@ func TestCLI_Logs_NoComponent(t *testing.T) {
 	}
 }
 
+func TestCLI_Logs(t *testing.T) {
+	namespace := "myproduct-payments-sandbox-alice"
+	c := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(
+		testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments"}}, "Ready", "essential"),
+		&choristerv1alpha1.ChoSandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: "myproduct-payments-alice", Namespace: "cho-system"},
+			Spec:       choristerv1alpha1.ChoSandboxSpec{Application: "myproduct", Domain: "payments", Name: "alice"},
+			Status:     choristerv1alpha1.ChoSandboxStatus{Namespace: namespace, Phase: "Active"},
+		}).Build()
+	// The labels that the controller gives the pods of a component, and a pod of somebody else
+	kube := kubernetesfake.NewClientset(
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "api-1", Namespace: namespace, Labels: map[string]string{
+			"app": "api", ownership.LabelApplication: "myproduct", ownership.LabelDomain: "payments"}}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "stray", Namespace: namespace,
+			Labels: map[string]string{"app": "stray"}}})
+
+	logs := []string{"logs", "--domain", "payments", "--sandbox", "alice", "--app", "myproduct"}
+	out, err := executeCmdWithClientAndKube(c, kube, logs...)
+	if err != nil || !strings.Contains(out, "  api\n") || strings.Contains(out, "stray") {
+		t.Errorf("want api alone in the list, got %v\n%s", err, out)
+	}
+	out, err = executeCmdWithClientAndKube(c, kube, append(logs, "api")...)
+	if err != nil || out != "fake logs" {
+		t.Errorf("want the log of the pod, got %v\n%s", err, out)
+	}
+	if _, err = executeCmdWithClientAndKube(c, kube, append(logs, "stray")...); err == nil {
+		t.Error("a pod that isn't a component has no log here")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // CLI-3.3 — sandbox status
 // ---------------------------------------------------------------------------

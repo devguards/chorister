@@ -191,7 +191,7 @@ These are the most-used commands for day-to-day development.
     - `StreamLogs(ctx, clientset kubernetes.Interface, namespace, podName, container string, follow bool, tail int64, writer io.Writer) error`
   - CLI: `logs [component] --domain <domain> --sandbox <sandbox> [--app <app>] [--follow] [--tail N] [--previous] [--container <name>]`
   - Resolves chorister namespace from `--app` + `--domain` + `--sandbox`
-  - Resolves pods from component name (matches `chorister.dev/component` label on Deployment/Job)
+  - Resolves pods from component name (matches the label `app` of pods with `chorister.dev/application`)
   - If multiple pods, selects first ready pod (or shows picker)
   - Without component arg: lists available components in the namespace
   - **Test (query):** `ResolvePodsByComponent` with fake client + labeled pods → returns matching pods

@@ -3227,8 +3227,9 @@ func newLogsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "logs [component]",
 		Short: "Stream logs from a sandbox component",
-		Long: `Resolves the sandbox namespace from --domain and --sandbox, then streams logs from the matching pod.
-Components are matched by the chorister.dev/component label.
+		Long: `Resolves the sandbox namespace from --domain and --sandbox, then streams logs from the pod of the
+component: a ChoCompute, ChoQueue or ChoCache. The pods of a database belong to StackGres, so ask
+kubectl for their logs.
 
 Omit the component argument to list available components in the sandbox.
 Always targets a sandbox — use kubectl for production log access.`,
@@ -3291,9 +3292,9 @@ Always targets a sandbox — use kubectl for production log access.`,
 			container, _ := cmd.Flags().GetString("container")
 
 			// Build label selector: narrow to component if arg provided.
-			labelSelector := "chorister.dev/component"
+			labelSelector := ownership.LabelApplication + ",app"
 			if len(args) > 0 {
-				labelSelector = "chorister.dev/component=" + args[0]
+				labelSelector = ownership.LabelApplication + ",app=" + args[0]
 			}
 
 			podList, err := cs.CoreV1().Pods(ns).List(cmd.Context(), metav1.ListOptions{
@@ -3312,7 +3313,7 @@ Always targets a sandbox — use kubectl for production log access.`,
 				fmt.Fprintf(cmd.OutOrStdout(), "Available components in sandbox %q:\n", sandbox)
 				seen := make(map[string]bool)
 				for _, pod := range podList.Items {
-					comp := pod.Labels["chorister.dev/component"]
+					comp := pod.Labels["app"]
 					if comp != "" && !seen[comp] {
 						fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", comp)
 						seen[comp] = true
