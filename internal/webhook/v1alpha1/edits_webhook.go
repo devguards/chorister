@@ -72,8 +72,9 @@ func SetupEditsWebhookWithManager(mgr ctrl.Manager) error {
 	server.Register(validateDeletionPath, &webhook.Admission{Handler: &deletionRecorder{
 		controllerUser: self, reader: mgr.GetAPIReader(), writer: mgr.GetClient()}})
 	server.Register(mutateBackupJobPath, &webhook.Admission{Handler: backupJobs{}})
-	server.Register(validateActivityPath, &webhook.Admission{Handler: &activityRecorder{
-		controllerUser: self, client: mgr.GetClient(), reader: mgr.GetAPIReader()}})
+	recorder := &activityRecorder{controllerUser: self, client: mgr.GetClient(), reader: mgr.GetAPIReader()}
+	server.Register(validateActivityPath, &webhook.Admission{Handler: recorder})
+	server.Register(validateClaimPath, &webhook.Admission{Handler: claimRecorder{recorder}})
 	return nil
 }
 

@@ -40,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	rules "github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
@@ -321,6 +322,58 @@ var _ = Describe("The notes about who changed an object", func() {
 			idle(sandbox)
 		}
 		Expect(last(other)).To(BeNumerically(">", 47*time.Hour), "nobody touched this one")
+	})
+
+	It("should note who deletes a component or a volume claim in production", func() {
+		Expect(alice.Create(ctx, app)).To(Succeed())
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-api", Annotations: map[string]string{
+			ownership.Annotation: "ChoApplication/" + app.Namespace + "/" + app.Name}}}
+		Expect(controller.Create(ctx, ns)).To(Succeed())
+		Expect(controller.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-other"}})).To(Succeed())
+		time.Sleep(200 * time.Millisecond) // The webhook reads namespaces from a cache.
+		claim := func(namespace string) client.Object {
+			return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-jobs-0", Namespace: namespace}, Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
+		}
+		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "jobs", Namespace: ns.Name},
+			Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats", Size: "small"}}
+		var want []choristerv1alpha1.ProductionDeletion
+		for _, obj := range []client.Object{queue, claim(ns.Name), claim(app.Name + "-other")} {
+			obj.SetFinalizers([]string{"chorister.dev/test"})
+			Expect(controller.Create(ctx, obj)).To(Succeed())
+			Expect(alice.Delete(ctx, obj, client.DryRunAll)).To(Succeed())
+			Expect(bob.Delete(ctx, obj)).To(Succeed())
+			Expect(alice.Delete(ctx, obj)).To(Succeed(), "it goes already")
+			if obj.GetNamespace() == ns.Name {
+				kind := strings.TrimPrefix(strings.TrimPrefix(fmt.Sprintf("%T", obj), "*v1alpha1."), "*v1.")
+				want = append(want, choristerv1alpha1.ProductionDeletion{UID: obj.GetUID(), Object: kind + "/" + ns.Name + "/" + obj.GetName(), User: "bob"})
+			}
+			Expect(controller.Patch(ctx, obj, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+		}
+		Expect(controller.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		got := app.Status.Deletions
+		for i := range got {
+			Expect(time.Since(got[i].At.Time)).To(BeNumerically("<", time.Minute))
+			got[i].At = metav1.Time{}
+		}
+		Expect(got).To(Equal(want))
+	})
+
+	It("lets a claim go when nobody answers, and is asked about production only", func() {
+		configurations, err := rules.Webhooks("cho-system")
+		Expect(err).NotTo(HaveOccurred())
+		var how []any
+		for _, configuration := range configurations {
+			for _, hook := range configuration.Object["webhooks"].([]any) {
+				if hook := hook.(map[string]any); hook["name"] == "vclaimdeletion-v1.kb.io" {
+					how = []any{hook["namespaceSelector"], hook["failurePolicy"]}
+				}
+			}
+		}
+		Expect(how).To(Equal([]any{map[string]any{"matchExpressions": []any{
+			map[string]any{"key": "chorister.dev/application", "operator": "Exists"},
+			map[string]any{"key": "chorister.dev/sandbox", "operator": "DoesNotExist"}}}, "Ignore"}))
 	})
 
 	It("should refuse the change of one more person when no event could be written for a hundred", func() {

@@ -361,6 +361,26 @@ webhooks:
     service:
       name: webhook-service
       namespace: system
+      path: /validate-core-v1-claim-deletion
+  failurePolicy: Ignore
+  name: vclaimdeletion-v1.kb.io
+  rules:
+  - apiGroups:
+    - ""
+    apiVersions:
+    - v1
+    operations:
+    - DELETE
+    resources:
+    - persistentvolumeclaims
+  sideEffects: NoneOnDryRun
+  timeoutSeconds: 5
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
       path: /validate-chorister-dev-v1alpha1-deletion
   failurePolicy: Fail
   name: vdeletion-v1alpha1.kb.io

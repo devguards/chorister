@@ -2,7 +2,7 @@ resources:
 - manifests.yaml
 - service.yaml
 # controller-gen has no marker for the selectors. Without them, the API server would ask chorister
-# about every Job in the cluster.
+# about every Job and every volume claim in the cluster.
 patches:
 - patch: |
     apiVersion: admissionregistration.k8s.io/v1
@@ -16,3 +16,15 @@ patches:
       namespaceSelector:
         matchExpressions:
         - {key: chorister.dev/application, operator: Exists}
+# These are the namespaces of the policy "volumes": production, no sandbox.
+- patch: |
+    apiVersion: admissionregistration.k8s.io/v1
+    kind: ValidatingWebhookConfiguration
+    metadata:
+      name: validating-webhook-configuration
+    webhooks:
+    - name: vclaimdeletion-v1.kb.io
+      namespaceSelector:
+        matchExpressions:
+        - {key: chorister.dev/application, operator: Exists}
+        - {key: chorister.dev/sandbox, operator: DoesNotExist}

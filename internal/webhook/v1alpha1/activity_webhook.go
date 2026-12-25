@@ -25,6 +25,7 @@ import (
 	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -35,7 +36,10 @@ import (
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
-const validateActivityPath = "/validate-chorister-dev-v1alpha1-activity"
+const (
+	validateActivityPath = "/validate-chorister-dev-v1alpha1-activity"
+	validateClaimPath    = "/validate-core-v1-claim-deletion"
+)
 
 // +kubebuilder:webhook:path=/validate-chorister-dev-v1alpha1-activity,mutating=false,failurePolicy=fail,sideEffects=NoneOnDryRun,groups=chorister.dev,resources=chocomputes;chodatabases;choqueues;chocaches;chostorages;chonetworks,verbs=create;update;delete,versions=v1alpha1,name=vactivity-v1alpha1.kb.io,admissionReviewVersions=v1
 
@@ -71,6 +75,12 @@ func (r *activityRecorder) Handle(ctx context.Context, req admission.Request) ad
 	sandboxes, err := sandboxesOf(ctx, r.client, req.Namespace)
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
+	}
+	if deletes && len(sandboxes) == 0 {
+		if err := r.noteInProduction(ctx, req, own); err != nil {
+			editslog.Error(err, "Could not note who deletes a component in production", "namespace", req.Namespace)
+			return admission.Errored(http.StatusInternalServerError, fmt.Errorf("note for the audit log who deletes this: %w", err))
+		}
 	}
 	for i := range sandboxes {
 		sandbox := &sandboxes[i]
@@ -136,6 +146,71 @@ func (r *activityRecorder) noteDeletion(ctx context.Context, sandbox *choristerv
 		before := fresh.DeepCopy()
 		fresh.Status.Deletions = addDeletion(fresh.Status.Deletions, note)
 		return client.IgnoreNotFound(r.client.Status().Patch(ctx, fresh, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
+	})
+}
+
+// The API server asks only about the namespaces of domains, see config/webhook/kustomization.yaml. If
+// nobody answers, the claim goes, and nobody knows who deleted it: a volume claim is no kind of
+// chorister's, and cleaning up has to work while chorister is down.
+// +kubebuilder:webhook:path=/validate-core-v1-claim-deletion,mutating=false,failurePolicy=ignore,sideEffects=NoneOnDryRun,timeoutSeconds=5,groups="",resources=persistentvolumeclaims,verbs=delete,versions=v1,name=vclaimdeletion-v1.kb.io,admissionReviewVersions=v1
+
+// claimRecorder notes who deletes a volume claim in production, with the data on it. It never
+// refuses: the admission policy "volumes" says who may, and has said so before this is asked.
+type claimRecorder struct{ *activityRecorder }
+
+// Handle implements admission.Handler.
+func (r claimRecorder) Handle(ctx context.Context, req admission.Request) admission.Response {
+	if req.DryRun != nil && *req.DryRun {
+		return admission.Allowed("")
+	}
+	if err := r.noteInProduction(ctx, req, byController(r.controllerUser, req.UserInfo)); err != nil {
+		editslog.Error(err, "Could not note who deletes a volume claim in production", "namespace", req.Namespace)
+	}
+	return admission.Allowed("")
+}
+
+// noteInProduction notes in the status of an application who deletes something in the namespace
+// of one of its domains. It does nothing in other namespaces.
+func (r *activityRecorder) noteInProduction(ctx context.Context, req admission.Request, own bool) error {
+	ns := &corev1.Namespace{}
+	if err := r.client.Get(ctx, client.ObjectKey{Name: req.Namespace}, ns); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	owner := strings.Split(ns.Annotations[ownership.Annotation], "/")
+	if len(owner) != 3 || owner[0] != "ChoApplication" {
+		return nil
+	}
+	if !ns.DeletionTimestamp.IsZero() && strings.HasPrefix(req.UserInfo.Username, "system:serviceaccount:kube-system:") {
+		return nil // Kubernetes deletes what is in there, for whoever deleted the namespace.
+	}
+	// The name isn't in the request when many objects are deleted at once.
+	var old auditedObject
+	if err := old.parse(req.OldObject.Raw); err != nil {
+		return err
+	}
+	if !old.Metadata.DeletionTimestamp.IsZero() {
+		return nil // It goes already, and not because of this request.
+	}
+	note := choristerv1alpha1.ProductionDeletion{
+		UID:    old.Metadata.UID,
+		Object: req.Kind.Kind + "/" + ns.Name + "/" + old.Metadata.Name,
+		User:   req.UserInfo.Username,
+		At:     metav1.Now(),
+	}
+	if own {
+		note.User = edits.Controller
+	}
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		app := &choristerv1alpha1.ChoApplication{}
+		if err := r.reader.Get(ctx, client.ObjectKey{Namespace: owner[1], Name: owner[2]}, app); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		before := app.DeepCopy()
+		// The API server can ask twice about one deletion.
+		app.Status.Deletions = append(slices.DeleteFunc(app.Status.Deletions, func(d choristerv1alpha1.ProductionDeletion) bool {
+			return d.UID == note.UID && d.User == note.User
+		}), note)
+		return client.IgnoreNotFound(r.client.Status().Patch(ctx, app, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
 	})
 }
 

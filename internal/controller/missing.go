@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -295,6 +296,7 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 	if len(lost.volumes) == 0 {
 		app.Status.Volumes = nil
 	}
+	lost.forgetDeletions(app)
 
 	if len(events) == 0 { // Or they would say so if they have to be made again.
 		r.complete.Store(app.UID, seen)
@@ -382,9 +384,75 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 		name := one.domain + "/" + one.component.Name
 		lastbackup.Note(details, app, lastbackup.Database{Name: name, Backup: one.backup, Saved: one.backup != nil && !slices.Contains(app.WithoutBackup(), name)})
 	}
-	event := newAuditEvent(app, action, auditActorUnknown, auditResultSuccess, details, key, details["uid"], one.state)
+	actor := auditActorUnknown
+	if one.state == missingGone || one.state == missingReplaced || one.state == volumeDeleted {
+		if app.Status.Missing[key] != "" {
+			after = nil // It was missing already then.
+		}
+		actor = destroyer(app, types.UID(details["uid"]), one.deleted, after, details)
+	}
+	event := newAuditEvent(app, action, actor, auditResultSuccess, details, key, details["uid"], one.state)
 	event.Domain = one.domain
 	return event
+}
+
+const actorNotAskedReason = "the webhook that notes who deletes something in production did not see this, because it was not running or not asked. " +
+	"The audit log of the Kubernetes API server says who it was, if it is turned on"
+
+// destroyer returns who deleted what had uid in production, and adds when to the details. deleted
+// is when that began, if the object is still there to say so, and after is when chorister last saw it.
+func destroyer(app *choristerv1alpha1.ChoApplication, uid types.UID, deleted, after *metav1.Time, details map[string]string) string {
+	var notes []choristerv1alpha1.ProductionDeletion
+	for _, d := range app.Status.Deletions {
+		// An older note is about a deletion that something else refused.
+		if d.UID == "" || d.UID != uid || deleted != nil && deleted.Sub(d.At.Time).Abs() > maxDeletionTime ||
+			deleted == nil && after != nil && d.At.Before(after) {
+			continue
+		}
+		notes = append(notes, d)
+	}
+	if len(notes) == 0 {
+		if details["sgCluster"] == "" { // chorister is never asked about those.
+			details[actorUnknownDetail] = actorNotAskedReason
+		}
+		return auditActorUnknown
+	}
+	last := notes[len(notes)-1]
+	for _, name := range []string{actorUnknownDetail, "goneBefore", "goneAfter"} {
+		delete(details, name)
+	}
+	details["deletedAt"] = last.At.UTC().Format(time.RFC3339)
+	var others []string
+	for _, d := range notes[:len(notes)-1] {
+		others = append(others, d.User)
+	}
+	if len(others) > 0 {
+		details["alsoAskedToDelete"] = strings.Join(others, ", ")
+	}
+	byOwnAccount(app, last.User, details) // chorister deletes only what a promotion or its end on record took away.
+	return last.User
+}
+
+// forgetDeletions drops the notes about deletions that didn't happen or are on record. Those about
+// what counts as missing stay: there can be another event about that, when another one has its name.
+func (l *componentsLost) forgetDeletions(app *choristerv1alpha1.ChoApplication) {
+	if len(l.changing) > 0 {
+		return // What a promotion works on is looked at later.
+	}
+	needed := map[string]bool{}
+	for _, one := range l.losses {
+		if one.volume != nil {
+			needed[one.volume.UID] = !one.expired
+		} else {
+			needed[one.component.UID] = !one.expired
+		}
+	}
+	app.Status.Deletions = slices.DeleteFunc(app.Status.Deletions, func(d choristerv1alpha1.ProductionDeletion) bool {
+		return !needed[string(d.UID)] && time.Since(d.At.Time) > maxDeletionTime
+	})
+	if len(app.Status.Deletions) == 0 {
+		app.Status.Deletions = nil
+	}
 }
 
 // settledEvent says why a component doesn't count as missing any more.

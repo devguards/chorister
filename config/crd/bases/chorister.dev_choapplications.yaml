@@ -629,6 +629,36 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              deletions:
+                description: |-
+                  deletions are notes of a webhook about who deletes a component or a volume claim in
+                  production, until the event about that has the name.
+                items:
+                  description: ProductionDeletion is a note about somebody who deletes
+                    something in production.
+                  properties:
+                    at:
+                      description: at is when.
+                      format: date-time
+                      type: string
+                    object:
+                      description: object is its kind, namespace and name, such as
+                        ChoQueue/shop-web/jobs.
+                      type: string
+                    uid:
+                      description: uid is that of what was deleted.
+                      type: string
+                    user:
+                      description: user is who deletes it.
+                      type: string
+                  required:
+                  - at
+                  - object
+                  - uid
+                  - user
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               domainNamespaces:
                 additionalProperties:
                   type: string

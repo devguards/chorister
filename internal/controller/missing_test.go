@@ -46,6 +46,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -219,6 +220,64 @@ var _ = Describe("What promotions put into production", func() {
 		reconcileApp()
 		Expect(said()).To(Equal([]string{"PromotedComponentSettled ChoQueue " + production + "/jobs: promotion " + third + " left it out"}))
 		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("goes with the name of whoever deletes it or its volume, if the webhook was asked", func() {
+		promote()
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		bound("data-jobs-0", corev1.ClaimBound)
+		bound("data-mail-0", corev1.ClaimBound)
+		log.Events = nil
+		// note is what the webhook does before the deletion.
+		note := func(user string, obj client.Object, ago time.Duration) {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			app.Status.Deletions = append(app.Status.Deletions, choristerv1alpha1.ProductionDeletion{UID: obj.GetUID(),
+				Object: "x", User: user, At: metav1.NewTime(time.Now().Add(-ago))})
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		}
+		who := func() (out []string) {
+			for _, e := range log.GetEvents() {
+				if e.Actor == auditActorUnknown {
+					Expect(e.Details).To(HaveKey(actorUnknownDetail))
+				} else {
+					Expect(e.Details).To(And(HaveKey("deletedAt"), Not(HaveKey(actorUnknownDetail))))
+				}
+				out = append(out, e.Action+" by "+e.Actor+", also "+e.Details["alsoAskedToDelete"])
+			}
+			log.Events = nil
+			return out
+		}
+
+		By("deleting a claim")
+		note("dana@example.com", claimOf("data-jobs-0"), 0)
+		letGo(claimOf("data-jobs-0"))
+		reconcileApp()
+		Expect(who()).To(Equal([]string{"ProductionVolumeLost by dana@example.com, also "}))
+		bound("data-jobs-0", corev1.ClaimBound)
+		Expect(who()).To(Equal([]string{"ProductionVolumeLost by dana@example.com, also "}), "another one has its name")
+
+		By("deleting a component, as the second one who asked, and with chorister's own account")
+		note("erin@example.com", inProduction("jobs"), 0)
+		note(edits.Controller, inProduction("jobs"), 0)
+		Expect(k8sClient.Delete(ctx, inProduction("jobs"))).To(Succeed())
+		_, err := apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(log.GetEvents()[0].Details).To(HaveKeyWithValue("account", edits.OwnAccount))
+		Expect(who()).To(Equal([]string{"PromotedComponentMissing by system:chorister-controller, also erin@example.com"}))
+
+		By("not blaming somebody whose deletion was refused, and forgetting it")
+		note("dana@example.com", inProduction("mail"), time.Hour)
+		reconcileApp()
+		for _, d := range app.Status.Deletions {
+			Expect(d.UID).NotTo(Equal(inProduction("mail").UID))
+		}
+		note("dana@example.com", inProduction("mail"), time.Hour)
+		Expect(k8sClient.Delete(ctx, inProduction("mail"))).To(Succeed())
+		reconcileApp()
+		Expect(who()).To(Equal([]string{"PromotedComponentMissing by unknown, also "}))
 	})
 
 	It("is what runs there, whatever others make of the objects of chorister", func() {

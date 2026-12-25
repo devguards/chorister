@@ -201,8 +201,9 @@ means:
   The condition `AsPromoted` of the application compares production with what promotions left there, in both directions.
   It names components that somebody made or changed while the rules were off (audit log: `UnpromotedComponentFound`), which start
   nothing new, and those that are gone although no promotion took them away (`PromotedComponentMissing`, later
-  `PromotedComponentSettled`). An event about a missing one has the promotion that brought it and says between which times it went (never before the promotion that brought it), but not who
-  took it: only the audit log of the Kubernetes API server says that. One that was deleted and made again counts as missing,
+  `PromotedComponentSettled`). An event about a missing one has the promotion that brought it and names who deleted it and when. chorister's webhook
+  notes that before the deletion (`status.deletions` of the application). If the webhook wasn't asked, the event says "unknown" and between which times it went
+  (never before the promotion that brought it), and only the audit log of the Kubernetes API server says who it was. One that was deleted and made again counts as missing,
   because its UID differs and its data is gone. An archived component counts until its time is over; after that its deletion
   is `ArchivedComponentDeleted`. With a queue, cache or storage chorister then deletes its volume claims too, and the event names
   them (`claimsDeleted`); the component goes only when the audit log has that. The claims of a database are left to StackGres. If
@@ -212,6 +213,9 @@ means:
   `status.promoted` of the application, so a request can be deleted. Whoever may write there while the webhooks are off can hide a loss. If production is in a cluster of its own, `AsPromoted` is Unknown, because nobody looks there.
   The volumes of these components count too: a claim that was deleted, that is another one now, or that has no volume or another
   one behind it, is `ProductionVolumeLost`, and `ProductionVolumeSettled` once a promotion has put the component there again.
+  Who deleted a claim is noted in the same way, by a webhook that the API server asks only about claims in production. If chorister
+  doesn't answer, the claim goes all the same, and the event says "unknown". Who took away the volume behind a claim, an SGCluster or a whole
+  namespace is never known. This was only tried in tests with a real API server, not on a cluster.
   The same for the SGCluster of a database is `ProductionDatabaseLost` and `ProductionDatabaseSettled`.
   Until a promotion has put the component there again, its own `Ready` is False too (`DataLost`) and names the claim or the SGCluster.
   Not so for a database that lost only its SGCluster: chorister makes the next one on the volume that is still there, with the rows and

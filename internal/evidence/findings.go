@@ -529,6 +529,14 @@ func (e *episode) detail(name string) string {
 	return ""
 }
 
+// who returns who caused what the last event about the beginning says, or nothing if nobody knows.
+func (e *episode) who() string {
+	if e.last == nil || e.last.Details[actorUnknown] != "" {
+		return ""
+	}
+	return e.last.Actor
+}
+
 // notThere ends an episode that has no event about its end, because the cluster shows that
 // what it is about is gone. What began while this was collected may still be there.
 func (s *summary) notThere(e *episode) {
@@ -929,7 +937,7 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				if component := e.detail("component"); component != "" {
 					where = ", with the data of " + component
 				}
-				text := name + where + lost(e.detail)
+				text := name + where + lost(e.who(), e.detail)
 				if state := e.detail("state"); state != "" {
 					text += ". It " + state
 				}
@@ -939,6 +947,9 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				}
 				found := e.finding(notPromoted, what+" in production was deleted, or is another one", text)
 				found.about, found.advice = []string{name}, whoDidIt
+				if e.who() != "" {
+					found.advice = ""
+				}
 				f.add(found)
 			case ofDatabase:
 				text := name
@@ -963,8 +974,11 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				}
 				f.add(found)
 			case ofMissing:
-				found := e.finding(notPromoted, "Something is missing in production that no promotion took away", name+where+lost(e.detail))
+				found := e.finding(notPromoted, "Something is missing in production that no promotion took away", name+where+lost(e.who(), e.detail))
 				found.about, found.advice = []string{name}, whoDidIt
+				if e.who() != "" {
+					found.advice = ""
+				}
 				f.add(found)
 			}
 		}
@@ -978,14 +992,14 @@ const ownAccountLine = "\"" + edits.Controller + "\" is somebody who used choris
 
 const whoDidIt = "chorister can't tell who did it, only the log of the Kubernetes API server can"
 
-// lost says which promotion brought what is missing, and when it can have gone.
-func lost(detail func(string) string) string {
+// lost says which promotion brought what is missing, who deleted it if that is known, and when it can have gone.
+func lost(who string, detail func(string) string) string {
 	text := ""
 	if promotion := detail("promotion"); promotion != "" {
 		text = ", which promotion " + promotion + " had put there"
 	}
 	if deleted := timeIn(detail("deletedAt")); deleted != "" {
-		return text + ". Somebody deleted it at " + deleted
+		return text + ". " + cmp.Or(who, "Somebody") + " deleted it at " + deleted
 	}
 	if when := whenGone(detail); when != "" {
 		text += ". It went " + when
@@ -1041,7 +1055,7 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 		case "DomainNamespaceGone":
 			found.rank = notPromoted
 			found.title = "The namespace of a domain was deleted, and not by chorister"
-			found.detail = e.Details["namespace"] + ", with everything in it" + lost(func(name string) string { return e.Details[name] })
+			found.detail = e.Details["namespace"] + ", with everything in it" + lost("", func(name string) string { return e.Details[name] })
 			found.about, found.advice = []string{e.Details["namespace"]}, whoDidIt
 		case actionApplicationGone:
 			if !about(e, e.Application) {
@@ -1049,7 +1063,7 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			}
 			found.rank = notPromoted
 			found.title = "An application with this name was deleted, and not by chorister"
-			found.detail = e.Resource + lost(func(name string) string { return e.Details[name] }) +
+			found.detail = e.Resource + lost("", func(name string) string { return e.Details[name] }) +
 				". What it had in the cluster, such as its namespaces, may still be there, and chorister didn't look after it any more"
 			found.about, found.advice = []string{e.Resource}, whoDidIt
 		case "ApplicationRecordRefused":
@@ -1064,6 +1078,9 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			}
 			found.rank = changeFailed // Data is lost, but nobody has more access by that.
 			went := ". What went is " + cmp.Or(e.Details["component"], "namespace "+e.Details["namespace"])
+			if e.Actor != "" && e.Details[actorUnknown] == "" {
+				went += ", deleted by " + e.Actor
+			}
 			if databases == "" {
 				found.title = "Production data was deleted, and its last backup is in the bucket"
 				found.detail = "database " + e.Details["lastBackup"] + went
@@ -1081,7 +1098,7 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			if owner := e.Details["owner"]; owner != "" {
 				found.detail = e.Details["namespace"] + " of " + owner + ", with everything in it"
 			}
-			found.detail += lost(func(name string) string { return e.Details[name] })
+			found.detail += lost("", func(name string) string { return e.Details[name] })
 			found.about, found.advice = []string{e.Details["namespace"]}, whoDidIt
 		case "CiliumSettingsRefused":
 			found.rank = pathOpen // Without policies in force everything is open.

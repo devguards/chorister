@@ -23,6 +23,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // ChoApplicationSpec defines the desired state of ChoApplication.
@@ -370,6 +371,12 @@ type ChoApplicationStatus struct {
 	// +optional
 	Volumes map[string]PromotedVolume `json:"volumes,omitempty"`
 
+	// deletions are notes of a webhook about who deletes a component or a volume claim in
+	// production, until the event about that has the name.
+	// +listType=atomic
+	// +optional
+	Deletions []ProductionDeletion `json:"deletions,omitempty"`
+
 	// namespaceUIDs maps domain names to the UID of their namespace. Somebody who deletes a
 	// namespace can make another one with the same name, but not with the same UID.
 	// +optional
@@ -426,6 +433,21 @@ type PromotedComponent struct {
 	// deletableAfter is there if it is archived, and says until when chorister keeps it.
 	// +optional
 	DeletableAfter *metav1.Time `json:"deletableAfter,omitempty"`
+}
+
+// ProductionDeletion is a note about somebody who deletes something in production.
+type ProductionDeletion struct {
+	// uid is that of what was deleted.
+	UID types.UID `json:"uid"`
+
+	// object is its kind, namespace and name, such as ChoQueue/shop-web/jobs.
+	Object string `json:"object"`
+
+	// user is who deletes it.
+	User string `json:"user"`
+
+	// at is when.
+	At metav1.Time `json:"at"`
 }
 
 // PromotedVolume is what has the data of a component in production: a volume, or the SGCluster
