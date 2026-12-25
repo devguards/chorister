@@ -84,6 +84,12 @@ spec:
             port: 8081
           initialDelaySeconds: 5
           periodSeconds: 10
+        # The API server goes on sending requests for the webhooks to a pod that ends for a
+        # moment. If it didn't listen any more, writing any object of chorister would be refused.
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
         env:
         - name: TRIVY_CACHE_DIR
           value: /tmp/trivy
@@ -106,4 +112,4 @@ spec:
         emptyDir:
           sizeLimit: 10Gi
       serviceAccountName: controller-manager
-      terminationGracePeriodSeconds: 10
+      terminationGracePeriodSeconds: 15
