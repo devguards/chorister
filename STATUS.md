@@ -95,7 +95,9 @@ means:
 
   After such a deletion past the rules the volume claim of the database stays with the data, because the rule `chorister-volumes` keeps it. `AsPromoted` and
   the events (`dataStillOn`) name it. A promotion without `restoreFrom` brings the database back with that data. One with `restoreFrom` is refused,
-  and says how to go on without taking a rule away.
+  and says how to go on without taking a rule away. Tried on a cluster on 2026-12-25: the new database waited until the old SGCluster was gone,
+  and had both rows of the old one a minute and a half later. In the meantime the log had `UnexplainedPodsFound` for the pods of the old one, which
+  went on running. One that had then ended the regular way, with its time in the archive over, left the next one of its name empty.
   Tables that somebody other than the owner's login made aren't readable for consumers. A database in a second cluster gives nobody a login.
   Caches and queues ask for no login: every pod that is let in can read and change everything in them, and `DataLinks` says that too.
   Tried on a cluster on 2026-12-25 (Cilium 1.18.4, StackGres 1.19.8) with a database, a cache and a queue: the consumer got to
