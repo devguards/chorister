@@ -218,7 +218,7 @@ means:
   creates, changes or deletes chorister's own kinds, and no person starts a pod, changes or
   scales what makes pods, or adds a container to one. Only chorister makes or changes what does that by itself or
   limits it: HorizontalPodAutoscalers, VerticalPodAutoscalers, ResourceQuotas, LimitRanges and PodDisruptionBudgets
-  (StackGres makes one of those for each database). Nobody gives a running pod other CPU or memory (`pods/resize`). Operators (service accounts) may run
+  (StackGres makes one of those for each database). Only chorister and operators make or change anything of StackGres. Nobody gives a running pod other CPU or memory (`pods/resize`). Operators (service accounts) may run
   pods there, but not with the label `app` of a component, because declared paths lead to
   that label, and they can't take it off one. No person changes a Service, Endpoints, EndpointSlice,
   CiliumEnvoyConfig or CiliumLocalRedirectPolicy there, because these say where a name leads. No person gets into a pod there with `kubectl exec`, `attach`, `port-forward` or the
@@ -365,6 +365,12 @@ means:
   `LimitsFromChorister` names quotas, LimitRanges, autoscalers and PodDisruptionBudgets in production that chorister didn't make, from
   before the rules or while they were off (audit log: `ForeignLimitFound` with the content, `ForeignLimitGone`; part 1 of the evidence).
   Anybody with the rights may delete those. Scaling objects of other operators, such as KEDA's ScaledObject, aren't looked for.
+  `DatabasesFromChorister` does the same for objects of StackGres that are there for no ChoDatabase, such as an SGStream, which copies a
+  database elsewhere, or an SGDbOps (audit log: `ForeignDatabaseObjectFound`, `ForeignDatabaseObjectGone`). An SGBackup counts as chorister's
+  by its label. If somebody changes or deletes an SGCluster, SGInstanceProfile, SGScript or SGObjectStorage that chorister made, it puts that
+  right and `AlteredObjectFound` names the fields. The same event tells of a change in what StackGres filled into the SGCluster or made itself
+  (SGPoolingConfig, SGPostgresConfig, its own SGScript). chorister can't put that right, so `AsPromoted=False` names it until it
+  says again what it did when chorister first saw it. If StackGres has a new version, chorister takes the new content for right after one report.
   A pod on the network of its node reaches every pod there, whatever the policies say. chorister doesn't refuse those,
   because every cluster has some: `chorister admin access` and the evidence list them (part 1 has how many, and which are new in the period), and the ChoCluster puts each new one on record
   (`NodeNetworkPodsFound`), once for each DaemonSet, Deployment or static pod with the same programs, not for each pod or node.

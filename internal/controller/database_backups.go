@@ -183,7 +183,7 @@ func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1
 	if plan.bucket.Region != "" {
 		s3["region"] = plan.bucket.Region
 	}
-	if err := r.ensureOwnFields(ctx, ofStackGres(db, sgObjectStorageGVK, map[string]any{"type": "s3Compatible", "s3Compatible": s3}), nil); err != nil {
+	if err := r.ensureMade(ctx, db, ofStackGres(db, sgObjectStorageGVK, map[string]any{"type": "s3Compatible", "s3Compatible": s3}), nil); err != nil {
 		return nil, fmt.Errorf("say where the bucket is: %w", err)
 	}
 	plan.storage = name
@@ -204,6 +204,7 @@ func (r *ChoDatabaseReconciler) forgetBucket(ctx context.Context, db *choristerv
 		}
 	}
 	if len(there) == 0 {
+		delete(db.Status.StackGres, storage.GetKind()+"/"+storage.GetName())
 		return nil
 	}
 	// First the database, or StackGres couldn't archive its changes and would keep them all.

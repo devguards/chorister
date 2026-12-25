@@ -20,7 +20,10 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -151,6 +154,160 @@ var _ = Describe("A database with StackGres", func() {
 		Expect(config(cluster, "managedSql", "scripts")).To(Equal([]any{
 			map[string]any{"id": int64(0), "sgScript": "pay-main-default"}, map[string]any{"id": int64(1), "sgScript": "pay-main"}}))
 		Expect(writes).To(Equal(2)) // The SGCluster and its SGInstanceProfile.
+	})
+
+	It("says when somebody else changed what it runs from, and puts right what chorister made", func() {
+		namespace, db := databaseAtWork()
+		writes := 0
+		c := withStackGres(&writes, namespace, db)
+		get := func(kind schema.GroupVersionKind, name string) *unstructured.Unstructured {
+			GinkgoHelper()
+			one := &unstructured.Unstructured{}
+			one.SetGroupVersionKind(kind)
+			Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: name}, one)).To(Succeed())
+			return one
+		}
+		// altered reconciles twice and returns what the status says the first time.
+		altered := func() []string {
+			GinkgoHelper()
+			out := []string{}
+			for i := range 2 {
+				_, err := (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+				for j := range db.Status.Altered {
+					one := &db.Status.Altered[j]
+					if i == 0 {
+						out = append(out, fmt.Sprintf("%s %s: %s, right again: %t", one.Kind, one.Name, strings.Join(one.Fields, " "), one.PutBack))
+					}
+					one.Written = metav1.NewTime(time.Now().Add(-uneditedInterval))
+				}
+				if i == 0 {
+					Expect(c.Status().Update(ctx, db)).To(Succeed())
+				}
+			}
+			return out
+		}
+		change := func(one *unstructured.Unstructured, value any, field ...string) {
+			GinkgoHelper()
+			Expect(unstructured.SetNestedField(one.Object, value, field...)).To(Succeed())
+			Expect(c.Update(ctx, one)).To(Succeed())
+		}
+
+		Expect(altered()).To(BeEmpty())
+		pooler := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"mode": "session"}}}
+		pooler.SetGroupVersionKind(sgPoolingConfigGVK)
+		pooler.SetNamespace("bank-pay")
+		pooler.SetName("pay-main-default")
+		pooler.SetAnnotations(map[string]string{"stackgres.io/operatorVersion": "1.19.8"})
+		Expect(c.Create(ctx, pooler)).To(Succeed())
+		Expect(altered()).To(BeEmpty(), "that is how StackGres made it")
+
+		By("what chorister made")
+		change(get(sgInstanceProfileGVK, "pay-main"), "7", "spec", "cpu")
+		Expect(altered()).To(Equal([]string{"SGInstanceProfile pay-main: spec.cpu, right again: true"}))
+		Expect(get(sgInstanceProfileGVK, "pay-main").Object["spec"]).To(HaveKeyWithValue("cpu", "1"))
+		Expect(altered()).To(BeEmpty())
+		Expect(c.Delete(ctx, get(sgInstanceProfileGVK, "pay-main"))).To(Succeed())
+		Expect(altered()).To(Equal([]string{"SGInstanceProfile pay-main: all of it, it was deleted, right again: true"}))
+		db.Spec.Size = "medium"
+		Expect(c.Update(ctx, db)).To(Succeed())
+		Expect(altered()).To(BeEmpty(), "chorister changed it itself")
+
+		By("what StackGres filled in or made")
+		cluster := get(sgClusterGVK, "pay-main")
+		change(cluster, "x", "spec", "replicateFrom", "users")
+		const filled = "SGCluster pay-main (what StackGres filled in): "
+		Expect(altered()).To(Equal([]string{filled + "spec, right again: false"}))
+		Expect(meta.FindStatusCondition(db.Status.Conditions, conditionAsWritten).Message).To(ContainSubstring("chorister can't put it right"))
+		cluster = get(sgClusterGVK, "pay-main")
+		unstructured.RemoveNestedField(cluster.Object, "spec", "replicateFrom")
+		Expect(c.Update(ctx, cluster)).To(Succeed())
+		altered()
+		Expect(altered()).To(BeEmpty())
+
+		change(get(sgPoolingConfigGVK, "pay-main-default"), "transaction", "spec", "mode")
+		Expect(altered()).To(Equal([]string{"SGPoolingConfig pay-main-default: spec, right again: false"}))
+		Expect(altered()).To(HaveLen(1), "it still is")
+		change(get(sgPoolingConfigGVK, "pay-main-default"), "session", "spec", "mode")
+		altered()
+		Expect(altered()).To(BeEmpty())
+
+		By("a new version of StackGres, which may change it")
+		pooler = get(sgPoolingConfigGVK, "pay-main-default")
+		pooler.SetAnnotations(map[string]string{"stackgres.io/operatorVersion": "1.20.0"})
+		change(pooler, "statement", "spec", "mode")
+		Expect(altered()).To(HaveLen(1), "it is on record all the same")
+		altered()
+		Expect(altered()).To(BeEmpty())
+	})
+
+	It("names the last who changed the content of an object, and what", func() {
+		entry := func(manager string, after time.Duration, fields string) metav1.ManagedFieldsEntry {
+			return metav1.ManagedFieldsEntry{Manager: manager, Time: ptr.To(metav1.NewTime(time.Unix(0, 0).Add(after))), FieldsType: "FieldsV1", FieldsV1: &metav1.FieldsV1{Raw: []byte(fields)}}
+		}
+		one := &unstructured.Unstructured{Object: map[string]any{}}
+		fields, by := lastEdit(one)
+		Expect(append(fields, by)).To(Equal([]string{"spec", nameless}))
+		one.SetManagedFields([]metav1.ManagedFieldsEntry{
+			entry("SGCluster", 0, `{"f:spec":{"f:x":{}}}`),
+			entry("kubectl-edit", time.Hour, `{"f:spec":{"f:replicateFrom":{".":{},"f:users":{}},"f:list":{"k:{\"id\":0}":{".":{},"f:script":{}}}}}`),
+			entry(filepath.Base(os.Args[0]), 2*time.Hour, `{"f:spec":{"f:y":{}}}`),
+			entry("operator", 3*time.Hour, `{"f:metadata":{}}`)})
+		fields, by = lastEdit(one)
+		Expect(append(fields, by)).To(Equal([]string{`spec.list[k:{"id":0}]`, "spec.replicateFrom.users", `who calls itself "kubectl-edit", at 1970-01-01T01:00:00Z`}))
+	})
+
+	It("is copied, restarted and changed only by chorister and StackGres, and anything else is named", func() {
+		namespace, db := databaseAtWork()
+		mapper := meta.NewDefaultRESTMapper(nil)
+		var objects []client.Object
+		for _, kind := range stackGresKinds {
+			mapper.Add(kind, meta.RESTScopeNamespace)
+		}
+		uids := 0
+		add := func(kind, name string, labels map[string]string, owners ...metav1.OwnerReference) {
+			i := slices.IndexFunc(stackGresKinds, func(k schema.GroupVersionKind) bool { return k.Kind == kind })
+			one := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"x": "y"}}}
+			one.SetGroupVersionKind(stackGresKinds[i])
+			one.SetNamespace("bank-pay")
+			one.SetName(name)
+			one.SetLabels(labels)
+			one.SetOwnerReferences(owners)
+			uids++
+			one.SetUID(types.UID(fmt.Sprint("uid-", uids)))
+			objects = append(objects, one)
+		}
+		of := func(name string, uid types.UID) metav1.OwnerReference {
+			return metav1.OwnerReference{APIVersion: "stackgres.io/v1", Kind: "SGCluster", Name: name, UID: uid, Controller: ptr.To(true)}
+		}
+		add("SGCluster", "pay-main", nil)
+		add("SGCluster", "other", nil)
+		for _, kind := range []string{"SGInstanceProfile", "SGScript", "SGObjectStorage"} {
+			add(kind, "pay-main", nil)
+			add(kind, "mine", map[string]string{labelManagedBy: databaseManager})
+		}
+		add("SGPoolingConfig", "pay-main-default", nil, of("pay-main", "uid-1"))
+		add("SGPostgresConfig", "pay-main-16-default", nil, of("pay-main", "uid-1"))
+		add("SGScript", "pay-main-default", nil, of("pay-main", "uid-1"))
+		add("SGPoolingConfig", "gone-default", nil, of("gone", "old"))
+		add("SGPoolingConfig", "mine", nil, of("pay-main", "uid-1"))
+		add("SGPoolingConfig", "other-default", nil, of("other", "uid-2"))
+		add("SGStream", "pay-main", map[string]string{"stackgres.io/cluster-name": "pay-main"}, of("pay-main", "uid-1"))
+		add("SGDbOps", "restart", nil)
+		add("SGBackup", "pay-main-2612251400", map[string]string{labelManagedBy: databaseManager})
+		add("SGBackup", "mine", nil)
+
+		c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithRESTMapper(mapper).WithObjects(namespace, db).WithObjects(objects...).Build()
+		found, err := (&ruleKeeper{target: c}).foreignDatabaseParts(ctx, []string{"bank-pay"})
+		Expect(err).NotTo(HaveOccurred())
+		names := make([]string, 0, len(found))
+		for _, o := range found {
+			Expect(foreignOf(ruleKey(o))).To(Equal(onlyOurDatabases))
+			names = append(names, o.GetKind()+" "+o.GetName())
+		}
+		Expect(names).To(ConsistOf("SGCluster other", "SGInstanceProfile mine", "SGScript mine", "SGObjectStorage mine", "SGPoolingConfig mine",
+			"SGPoolingConfig other-default", "SGStream pay-main", "SGDbOps restart", "SGBackup mine"))
 	})
 
 	It("opens with the Secret, in which nobody else writes SQL or an address", func() {

@@ -96,6 +96,7 @@ type ChoDatabaseReconciler struct {
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgbackups,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgobjectstorages,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=stackgres.io,resources=sgpoolconfigs;sgpgconfigs;sgdbops;sgstreams;sgdistributedlogs;sgshardedclusters;sgshardedbackups;sgshardeddbops,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=endpoints,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=list
@@ -269,11 +270,11 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	// Update status
-	consumers := db.Status.Consumers // The cache can still have those from before.
+	consumers, altered, stackGres := db.Status.Consumers, db.Status.Altered, db.Status.StackGres // The cache can still have those from before.
 	if err := r.Get(ctx, req.NamespacedName, db); err != nil {
 		return ctrl.Result{}, err
 	}
-	db.Status.Consumers = consumers
+	db.Status.Consumers, db.Status.Altered, db.Status.StackGres = consumers, altered, stackGres
 	db.Status.Instances = instances
 	db.Status.CredentialsSecretRef = secretName
 	if db.Status.Lifecycle == "" {
@@ -382,6 +383,12 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		result.RequeueAfter = lastBackupCheck // The deletion of its domain waits.
 	}
 	reportNotEnforced(db, &db.Status.Conditions)
+	if clusterErr == nil {
+		if err := r.compareDefaults(ctx, db); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	result = (&maker{found: db.Status.Altered}).finish(db, &db.Status.Conditions, result)
 
 	if err := r.Status().Update(ctx, db); err != nil {
 		return ctrl.Result{}, err
@@ -473,7 +480,7 @@ func sgClusterName(db *choristerv1alpha1.ChoDatabase) string {
 // Kubernetes would delete what has one for whoever acts under the name of its garbage
 // collector, so nobody else does it.
 func (r *ChoDatabaseReconciler) deleteCluster(ctx context.Context, db *choristerv1alpha1.ChoDatabase) error {
-	for _, gvk := range []schema.GroupVersionKind{sgClusterGVK, sgInstanceProfileGVK, sgScriptGVK, sgObjectStorageGVK} {
+	for _, gvk := range madeForDatabases {
 		object := &unstructured.Unstructured{}
 		object.SetGroupVersionKind(gvk)
 		object.SetNamespace(db.Namespace)
@@ -550,7 +557,7 @@ func (r *ChoDatabaseReconciler) ensureSGCluster(ctx context.Context, db *chorist
 	if err := r.beginWithBackup(ctx, db, own, plan); err != nil {
 		return err
 	}
-	return r.ensureOwnFields(ctx, own, func(there, own *unstructured.Unstructured) {
+	return r.ensureMade(ctx, db, own, func(there, own *unstructured.Unstructured) {
 		keepOtherScripts(there, own)
 		keepBackupSettings(there, own)
 	})
@@ -561,13 +568,24 @@ func (r *ChoDatabaseReconciler) ensureSGCluster(ctx context.Context, db *chorist
 // and refuses one from which they are gone. A list is one field: keep puts into own what has to
 // stay of the one that is there.
 func (r *ChoDatabaseReconciler) ensureOwnFields(ctx context.Context, own *unstructured.Unstructured, keep func(there, own *unstructured.Unstructured)) error {
+	_, err := r.writeOwnFields(ctx, own, keep, func(_, _ *unstructured.Unstructured) error { return nil })
+	return err
+}
+
+// writeOwnFields does the work for ensureOwnFields, and returns what is there afterwards, or
+// nothing if it made it just now. It calls first before it writes, with the object as it is and as
+// it will be, or with nothing if there is none.
+func (r *ChoDatabaseReconciler) writeOwnFields(ctx context.Context, own *unstructured.Unstructured, keep func(there, own *unstructured.Unstructured), first func(before, after *unstructured.Unstructured) error) (*unstructured.Unstructured, error) {
 	there := &unstructured.Unstructured{}
 	there.SetGroupVersionKind(own.GroupVersionKind())
 	if err := r.Get(ctx, client.ObjectKeyFromObject(own), there); err != nil {
 		if !errors.IsNotFound(err) {
-			return err
+			return nil, err
 		}
-		return r.Create(ctx, own)
+		if err := first(nil, own); err != nil {
+			return nil, err
+		}
+		return nil, r.Create(ctx, own)
 	}
 	before := there.DeepCopy()
 	if keep != nil {
@@ -575,9 +593,12 @@ func (r *ChoDatabaseReconciler) ensureOwnFields(ctx context.Context, own *unstru
 	}
 	setFields(there.Object, own.Object)
 	if equality.Semantic.DeepEqual(before, there) {
-		return nil
+		return there, nil
 	}
-	return r.Update(ctx, there)
+	if err := first(before, there); err != nil {
+		return nil, err
+	}
+	return there, r.Update(ctx, there)
 }
 
 // setFields writes the fields of own into object, and leaves the others.
@@ -650,7 +671,7 @@ func (r *ChoDatabaseReconciler) ensureSGInstanceProfile(ctx context.Context, db 
 	// The pod that starts a backup only waits for the one of the database. StackGres would ask for
 	// a whole CPU for it, and the backup waits while no node has that.
 	starter := map[string]any{"backup.create-backup": map[string]any{"cpu": "50m", "memory": "128Mi"}}
-	return r.ensureOwnFields(ctx, ofStackGres(db, sgInstanceProfileGVK, map[string]any{
+	return r.ensureMade(ctx, db, ofStackGres(db, sgInstanceProfileGVK, map[string]any{
 		"cpu": cpu, "memory": memory, "containers": starter, "requests": map[string]any{"containers": starter},
 	}), nil)
 }
@@ -715,19 +736,23 @@ func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	return watchRules(mgr, c, r.databaseOf, sgClusterGVK)
+	return watchRules(mgr, c, r.databaseOf, append([]schema.GroupVersionKind{sgPoolingConfigGVK, sgPostgresConfigGVK}, madeForDatabases...)...)
 }
 
-// databaseOf maps an SGCluster, which is made again if it is gone, and the StatefulSet that
-// StackGres makes from it to their ChoDatabase.
+// databaseOf maps an SGCluster, which is made again if it is gone, its configurations, and the
+// StatefulSet that StackGres makes from it to their ChoDatabase.
 func (r *ChoDatabaseReconciler) databaseOf(ctx context.Context, cluster client.Object) []reconcile.Request {
 	list := &choristerv1alpha1.ChoDatabaseList{}
 	if err := r.List(ctx, list, client.InNamespace(cluster.GetNamespace())); err != nil {
 		logf.FromContext(ctx).Error(err, "Failed to list databases for an object of StackGres")
 		return nil
 	}
+	name := cluster.GetName()
+	if owner := metav1.GetControllerOf(cluster); owner != nil && owner.Kind == sgClusterGVK.Kind {
+		name = owner.Name
+	}
 	for i := range list.Items {
-		if sgClusterName(&list.Items[i]) == cluster.GetName() {
+		if sgClusterName(&list.Items[i]) == name {
 			return []reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])}}
 		}
 	}

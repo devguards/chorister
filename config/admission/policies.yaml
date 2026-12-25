@@ -455,9 +455,11 @@ spec:
 ---
 # What a component is made of besides its pods and volumes: the Secret with its password, its
 # settings, and the database cluster itself, which StackGres makes from the SGCluster. Whoever changes
-# one changes production without a promotion. Only what chorister or an operator made is meant
-# here. What people put into the namespace themselves stays theirs, except what scales or limits
-# everything there: an autoscaler, a quota, a budget. A quota of no pods stops a whole domain.
+# one changes production without a promotion. Of Secrets and ConfigMaps, only what chorister or an
+# operator made is meant here: what people put into the namespace themselves stays theirs. Nobody
+# else makes what scales or limits everything there: an autoscaler, a quota, a budget. A quota of no
+# pods stops a whole domain. And nobody else makes anything of StackGres: an SGStream copies a
+# database elsewhere, an SGDbOps restarts it, an SGScript runs in it as superuser.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -511,6 +513,8 @@ spec:
       o.metadata.?ownerReferences.orValue([]).exists(r, r.apiVersion.startsWith("chorister.dev/") || r.apiVersion.startsWith("stackgres.io/"))))
   - name: cluster
     expression: request.resource.resource == "sgclusters"
+  - name: stackgres
+    expression: request.resource.group == "stackgres.io"
   - name: limit
     expression: >-
       request.resource.resource in ["resourcequotas", "limitranges", "horizontalpodautoscalers",
@@ -546,6 +550,15 @@ spec:
       only chorister and operators change or delete what they made for a component in production, such as
       its password, its settings or its SGCluster. Change the component in a sandbox and promote it. In an
       emergency, see "Break-glass" in SECURITY_COMPLIANCE.md
+  # What got there while this rule was off, anybody with the rights may take away.
+  - expression: >-
+      !variables.stackgres || variables.chorister || variables.operator || variables.cleanup || variables.unhook ||
+      request.operation == "DELETE" && !variables.made.exists(m, m)
+    reason: Forbidden
+    message: >-
+      only chorister and StackGres itself make or change objects of StackGres in production, because those can
+      copy a database elsewhere, restart it or change it. Change the ChoDatabase in a sandbox and promote it.
+      In an emergency, see "Break-glass" in SECURITY_COMPLIANCE.md
   # StackGres makes a PodDisruptionBudget for each database. What got there while this rule was
   # off, anybody with the rights may take away.
   - expression: >-

@@ -1063,6 +1063,20 @@ func (in *ChoDatabaseStatus) DeepCopyInto(out *ChoDatabaseStatus) {
 		*out = new(RestoredBackup)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.Altered != nil {
+		in, out := &in.Altered, &out.Altered
+		*out = make([]AlteredObject, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
+	if in.StackGres != nil {
+		in, out := &in.StackGres, &out.StackGres
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	if in.ArchivedAt != nil {
 		in, out := &in.ArchivedAt, &out.ArchivedAt
 		*out = (*in).DeepCopy()

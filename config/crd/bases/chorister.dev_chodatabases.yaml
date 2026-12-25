@@ -157,6 +157,59 @@ spec:
           status:
             description: ChoDatabaseStatus defines the observed state of ChoDatabase.
             properties:
+              altered:
+                description: altered are the objects of StackGres for this database
+                  that somebody else changed.
+                items:
+                  description: |-
+                    AlteredObject is something that chorister made for a component, like a Deployment, and
+                    that came out differently or was changed by somebody else.
+                  properties:
+                    by:
+                      description: by says who changed it, as far as chorister can
+                        tell.
+                      type: string
+                    fields:
+                      description: fields are the names of what differs, without the
+                        values.
+                      items:
+                        type: string
+                      type: array
+                    kept:
+                      description: kept says that chorister can't put it right, because
+                        StackGres made it and not chorister.
+                      type: boolean
+                    kind:
+                      type: string
+                    left:
+                      description: left are the pods that still run what it said before
+                        it was right again.
+                      type: string
+                    name:
+                      type: string
+                    putBack:
+                      description: putBack says that it is right again. It stays here
+                        for a while, in case it comes back.
+                      type: boolean
+                    since:
+                      description: since is when chorister first saw it.
+                      format: date-time
+                      type: string
+                    written:
+                      description: written is when chorister last tried to put it
+                        right.
+                      format: date-time
+                      type: string
+                  required:
+                  - by
+                  - fields
+                  - kind
+                  - name
+                  - since
+                  - written
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               archivedAt:
                 description: archivedAt is when the resource was archived.
                 format: date-time
@@ -471,6 +524,13 @@ spec:
                 required:
                 - at
                 - path
+                type: object
+              stackGres:
+                additionalProperties:
+                  type: string
+                description: |-
+                  stackGres has, for each object of StackGres that the database runs from, a hash of what
+                  chorister wrote, or of what StackGres made at first and its version then.
                 type: object
             type: object
         type: object

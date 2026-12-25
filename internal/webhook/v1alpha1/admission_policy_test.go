@@ -893,6 +893,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 			u.SetLabels(labels)
 			return u
 		}
+		refusedStackGres := beRefused("only chorister and StackGres itself make or change objects of StackGres in production")
 		build := map[string]func(ns, name string, labels map[string]string) client.Object{"Secret": secret, "ConfigMap": settings, "SGCluster": cluster}
 		operator := withPod("system:serviceaccount:stackgres:stackgres-operator", "system:serviceaccounts", "system:serviceaccounts:stackgres")
 		patroni := withPod("system:serviceaccount:"+production+":pay-main-patroni", "system:serviceaccounts", "system:serviceaccounts:"+production)
@@ -944,8 +945,15 @@ var _ = Describe("Admission policies", Ordered, func() {
 			Expect(cleanup.Patch(ctx, object(production, "owned", nil), merge(`{"metadata":{"finalizers":null}}`))).To(Succeed())
 
 			By("what a person put there: a " + kind)
-			Expect(person.Create(ctx, object(production, "mine", nil))).To(Succeed())
-			Expect(person.Patch(ctx, object(production, "mine", nil), change)).To(Succeed())
+			if isCluster { // Only while the rule was off.
+				Expect(person.Create(ctx, object(production, "mine", nil))).To(refusedStackGres)
+				Expect(stackGres.Create(ctx, object(production, "mine", nil))).To(refusedStackGres, "under the name of an operator")
+				Expect(operator.Create(ctx, object(production, "mine", nil))).To(Succeed())
+				Expect(person.Patch(ctx, object(production, "mine", nil), change)).To(refusedStackGres)
+			} else {
+				Expect(person.Create(ctx, object(production, "mine", nil))).To(Succeed())
+				Expect(person.Patch(ctx, object(production, "mine", nil), change)).To(Succeed())
+			}
 			Expect(person.Patch(ctx, object(production, "mine", nil), merge(`{"metadata":{"labels":{"chorister.dev/domain":"pay"}}}`))).To(refused)
 			if !isCluster {
 				Expect(cleanup.Patch(ctx, object(production, "mine", nil), merge(`{"metadata":{"labels":{"a":"b"}}}`))).To(Succeed())

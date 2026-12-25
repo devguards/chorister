@@ -836,7 +836,7 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}, databasesGo))).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.applicationOfPod), builder.WithPredicates(podChanges)).
-		Watches(&choristerv1alpha1.ChoDatabase{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specOrState()).
+		Watches(&choristerv1alpha1.ChoDatabase{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specOrState(alteredChanges)).
 		Watches(&choristerv1alpha1.ChoCache{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specOrState(alteredChanges)).
 		Watches(&choristerv1alpha1.ChoQueue{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specOrState(alteredChanges)).
 		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specOrAltered).
@@ -859,5 +859,5 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	return watchRules(mgr, c, r.applicationsOfRule, append([]schema.GroupVersionKind{clusterPolicyKind, roleBindingKind, sgClusterGVK, vpaKind}, pathKinds...)...)
+	return watchRules(mgr, c, r.applicationsOfRule, slices.Concat([]schema.GroupVersionKind{clusterPolicyKind, roleBindingKind, vpaKind}, stackGresKinds, pathKinds)...)
 }

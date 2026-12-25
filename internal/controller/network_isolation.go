@@ -518,6 +518,9 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 			}},
 			foreignCheck{onlyLimits, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
 				return keeper.foreignLimits(ctx, app.Name, staying(ctx))
+			}},
+			foreignCheck{onlyOurDatabases, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+				return keeper.foreignDatabaseParts(ctx, staying(ctx))
 			}})
 	}
 	return keeper.inspect(ctx, rules, namespaces)

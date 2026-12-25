@@ -40,6 +40,10 @@ type AlteredObject struct {
 	// +optional
 	PutBack bool `json:"putBack,omitempty"`
 
+	// kept says that chorister can't put it right, because StackGres made it and not chorister.
+	// +optional
+	Kept bool `json:"kept,omitempty"`
+
 	// left are the pods that still run what it said before it was right again.
 	// +optional
 	Left string `json:"left,omitempty"`

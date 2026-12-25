@@ -602,6 +602,8 @@ const (
 	ofAltered = "altered"
 	// ofLimit is the detail that names a quota, an autoscaler or the like that isn't from chorister.
 	ofLimit = "limit"
+	// ofStackGres is the detail that names an object of StackGres that is neither from chorister nor StackGres.
+	ofStackGres = "databaseObject"
 	// ofGuest is the detail that names what others put next to the audit log.
 	ofGuest = "guest"
 	// ofObject is the detail that names an object of chorister.
@@ -624,6 +626,7 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"UnexplainedPodsFound", "UnexplainedPodsGone", ofPods},
 	{"AlteredObjectFound", "AlteredObjectGone", ofAltered},
 	{"ForeignLimitFound", "ForeignLimitGone", ofLimit},
+	{"ForeignDatabaseObjectFound", "ForeignDatabaseObjectGone", ofStackGres},
 	{"PromotedComponentMissing", "PromotedComponentSettled", ofMissing},
 	{"SpecChangedWithoutEdit", "SpecChangedWithoutEditOver", ofObject},
 	{"ProductionVolumeLost", "ProductionVolumeSettled", ofClaim},
@@ -868,6 +871,8 @@ func (s *summary) foreignNow() map[string][]string {
 				detail = "binding"
 			} else if slices.Contains(limitKinds, kind) {
 				detail = ofLimit
+			} else if strings.HasPrefix(kind, "SG") {
+				detail = ofStackGres
 			} else if strings.HasPrefix(kind, "Altered ") {
 				detail = ofAltered
 			} else if strings.HasPrefix(kind, "Pod") {
@@ -995,11 +1000,19 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				if seen.Spec.Fields != "" {
 					text += " differed from what was promoted in " + seen.Spec.Fields + ", changed by " + seen.Spec.By
 				}
-				found := e.finding(notPromoted, "Somebody changed what chorister made for a component in production", text)
+				found := e.finding(notPromoted, "Somebody changed what chorister or StackGres made for a component in production", text)
 				found.about = []string{name}
 				f.add(found)
 			case ofLimit:
 				found := e.finding(notPromoted, "Something that is not from chorister scales or limits production", name+where)
+				found.about = []string{name}
+				f.add(found)
+			case ofStackGres:
+				text := name + where
+				if spec := e.detail("found"); spec != "" {
+					text += ". It says " + spec
+				}
+				found := e.finding(notPromoted, "Somebody used StackGres directly on a database in production", text)
 				found.about = []string{name}
 				f.add(found)
 			case ofClaim, ofCluster:

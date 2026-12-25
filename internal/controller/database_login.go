@@ -150,7 +150,7 @@ func (r *ChoDatabaseReconciler) ensureSGScript(ctx context.Context, db *choriste
 	})
 	changed = time.Now().UTC().Format(time.RFC3339)
 	script.SetAnnotations(map[string]string{passwordChangedAnnotation: changed})
-	return changed, r.ensureOwnFields(ctx, script, func(there, own *unstructured.Unstructured) {
+	return changed, r.ensureMade(ctx, db, script, func(there, own *unstructured.Unstructured) {
 		keepIDs(there, own)
 		before, _, _ := unstructured.NestedSlice(there.Object, "spec", "scripts")
 		since := there.GetAnnotations()[passwordChangedAnnotation]

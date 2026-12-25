@@ -379,6 +379,21 @@ rules:
   - update
   - watch
 - apiGroups:
+  - stackgres.io
+  resources:
+  - sgdbops
+  - sgdistributedlogs
+  - sgpgconfigs
+  - sgpoolconfigs
+  - sgshardedbackups
+  - sgshardedclusters
+  - sgshardeddbops
+  - sgstreams
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
   - storage.k8s.io
   resources:
   - storageclasses

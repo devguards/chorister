@@ -1,0 +1,330 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
+)
+
+// What a database is and does follows from objects of StackGres. The admission rules let only
+// chorister and operators write them, but whoever takes the rules away can: a stream copies every
+// change elsewhere, and another bucket gets the backups. So it goes on record:
+//   - An object that neither chorister nor StackGres makes: foreignDatabaseParts.
+//   - A change of one that chorister makes. It puts that right at once, see ensureMade.
+//   - A change of what StackGres filled in or made. chorister compares that with what it was at
+//     first, in status.stackGres of the database, and can't put it right: it has only a hash.
+
+var (
+	sgPoolingConfigGVK  = schema.GroupVersionKind{Group: sgClusterGVK.Group, Version: "v1", Kind: "SGPoolingConfig"}
+	sgPostgresConfigGVK = schema.GroupVersionKind{Group: sgClusterGVK.Group, Version: "v1", Kind: "SGPostgresConfig"}
+
+	// madeForDatabases are the kinds that chorister makes, one of each for a database.
+	madeForDatabases = []schema.GroupVersionKind{sgClusterGVK, sgInstanceProfileGVK, sgScriptGVK, sgObjectStorageGVK}
+	// stackGresKinds are all kinds of StackGres that can be in a domain.
+	stackGresKinds = append([]schema.GroupVersionKind{sgPoolingConfigGVK, sgPostgresConfigGVK, sgBackupGVK,
+		{Group: sgClusterGVK.Group, Version: "v1", Kind: "SGDbOps"},
+		{Group: sgClusterGVK.Group, Version: "v1", Kind: "SGDistributedLogs"},
+		{Group: sgClusterGVK.Group, Version: "v1alpha1", Kind: "SGStream"},
+		{Group: sgClusterGVK.Group, Version: "v1alpha1", Kind: "SGShardedCluster"},
+		{Group: sgClusterGVK.Group, Version: "v1", Kind: "SGShardedBackup"},
+		{Group: sgClusterGVK.Group, Version: "v1", Kind: "SGShardedDbOps"},
+	}, madeForDatabases...)
+)
+
+// onlyOurDatabases is about objects of StackGres that nobody promoted.
+var onlyOurDatabases = foreignKind{
+	detail: "databaseObject", found: "ForeignDatabaseObjectFound", gone: "ForeignDatabaseObjectGone",
+	condition: "DatabasesFromChorister", reason: "OtherDatabaseObjects",
+	ok: "Every object of StackGres in production is there for a database that chorister runs",
+	wrong: "Neither chorister nor StackGres made these. They can copy a database elsewhere, restart it or change it. Look at what " +
+		"they did, and delete them: ",
+	elsewhere: "chorister doesn't look for objects of StackGres in another cluster: ",
+}
+
+// stackGresDefault returns the SGCluster that an object is the default configuration of, by its name
+// and owner, or nothing.
+func stackGresDefault(o *unstructured.Unstructured) *metav1.OwnerReference {
+	owner := metav1.GetControllerOf(o)
+	if owner == nil || len(o.GetOwnerReferences()) > 1 || owner.Kind != sgClusterGVK.Kind || owner.APIVersion != sgClusterGVK.GroupVersion().String() {
+		return nil
+	}
+	want := owner.Name + "-default"
+	switch o.GetKind() {
+	case sgPostgresConfigGVK.Kind:
+		want = owner.Name + "-" + compiler.PostgresVersion + "-default"
+	case sgPoolingConfigGVK.Kind, sgScriptGVK.Kind:
+	default:
+		return nil
+	}
+	if o.GetName() != want {
+		return nil
+	}
+	return owner
+}
+
+// foreignDatabaseParts returns the objects of StackGres in the namespaces that aren't there for a
+// ChoDatabase. That a ChoDatabase itself comes from a promotion is for onlyPromoted.
+func (k *ruleKeeper) foreignDatabaseParts(ctx context.Context, namespaces []string) ([]*unstructured.Unstructured, error) {
+	if _, err := k.target.RESTMapper().RESTMapping(sgClusterGVK.GroupKind(), sgClusterGVK.Version); meta.IsNoMatchError(err) {
+		return nil, nil // Each kind would be another question to the API server.
+	}
+	var found []*unstructured.Unstructured
+	for _, namespace := range namespaces {
+		databases := &choristerv1alpha1.ChoDatabaseList{}
+		if err := k.target.List(ctx, databases, client.InNamespace(namespace)); err != nil {
+			return nil, err
+		}
+		names, clusters := map[string]bool{}, map[string]bool{}
+		for i := range databases.Items {
+			names[sgClusterName(&databases.Items[i])] = true
+		}
+		var all []unstructured.Unstructured
+		for _, kind := range stackGresKinds { // The SGClusters come after their configurations: one that goes meanwhile takes them along.
+			items, err := k.list(ctx, kind, namespace)
+			if err != nil {
+				return nil, fmt.Errorf("list %ss: %w", kind.Kind, err)
+			}
+			all = append(all, items...)
+		}
+		for i := range all {
+			if all[i].GetKind() == sgClusterGVK.Kind {
+				clusters[string(all[i].GetUID())] = true
+			}
+		}
+		for i := range all {
+			o := &all[i]
+			owner := stackGresDefault(o)
+			switch {
+			case names[o.GetName()] && slices.ContainsFunc(madeForDatabases, func(kind schema.GroupVersionKind) bool { return kind.Kind == o.GetKind() }):
+			case owner != nil && (names[owner.Name] || !clusters[string(owner.UID)]): // Without its owner, Kubernetes deletes it.
+			case o.GetKind() == sgBackupGVK.Kind && o.GetLabels()[labelManagedBy] == databaseManager:
+			case o.GetDeletionTimestamp() != nil && o.GetLabels()[labelManagedBy] == databaseManager: // The ChoDatabase is gone already.
+			default:
+				found = append(found, o)
+			}
+		}
+	}
+	return found, nil
+}
+
+// ensureMade makes or corrects one of madeForDatabases like ensureOwnFields does. If it says something
+// else than chorister wrote last, or is gone, somebody else did that. This is saved before it is put
+// right: afterwards nothing shows it.
+func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1alpha1.ChoDatabase, own *unstructured.Unstructured, keep func(there, own *unstructured.Unstructured)) error {
+	kind, key := own.GetKind(), own.GetKind()+"/"+own.GetName()
+	declared := runtime.DeepCopyJSON(map[string]any{"spec": own.Object["spec"]})
+	hash, wrote := shortHash(declared), db.Status.StackGres[key]
+	there, err := r.writeOwnFields(ctx, own, keep, func(before, after *unstructured.Unstructured) error {
+		one := choristerv1alpha1.AlteredObject{Kind: kind, Name: own.GetName(), Written: metav1.Now()}
+		switch {
+		case before == nil && wrote != "" && kind != sgClusterGVK.Kind: // An SGCluster that is gone has an event of its own.
+			one.Fields, one.By = []string{"all of it, it was deleted"}, nameless
+		case before != nil && wrote == hash:
+			compareValues("spec", after.Object["spec"], before.Object["spec"], func(field string) { one.Fields = append(one.Fields, field) })
+			slices.Sort(one.Fields)
+			if len(one.Fields) == 0 && !equality.Semantic.DeepEqual(after.Object["spec"], before.Object["spec"]) {
+				one.Fields = []string{"spec"}
+			}
+			if !maps.Equal(before.GetLabels(), after.GetLabels()) {
+				one.Fields = append(one.Fields, "metadata.labels")
+			}
+			_, one.By = lastEdit(before)
+		}
+		if len(one.Fields) == 0 {
+			return nil
+		}
+		noteAltered(db, one)
+		return r.Status().Update(ctx, db)
+	})
+	if err != nil {
+		return err
+	}
+	settleAltered(db, kind, own.GetName())
+	setStackGres(db, key, hash)
+	if kind == sgClusterGVK.Kind && there != nil {
+		r.compareMade(db, there, there.GetName()+" (what StackGres filled in)", filledIn(there, declared))
+	}
+	return nil
+}
+
+// noteAltered keeps in the status of db that somebody else changed something of StackGres.
+func noteAltered(db *choristerv1alpha1.ChoDatabase, one choristerv1alpha1.AlteredObject) {
+	one.Since, one.Fields = metav1.Now(), shorten(slices.Compact(one.Fields))
+	for i, last := range db.Status.Altered {
+		if last.Kind != one.Kind || last.Name != one.Name {
+			continue
+		}
+		one.Since = last.Since
+		if one.Kept && !last.PutBack && last.By == one.By && slices.Equal(last.Fields, one.Fields) {
+			return // Nothing new.
+		}
+		db.Status.Altered[i] = one
+		return
+	}
+	db.Status.Altered = append(db.Status.Altered, one)
+}
+
+// settleAltered says that something is right again. It stays in the status for a while, in case it comes back.
+func settleAltered(db *choristerv1alpha1.ChoDatabase, kind, name string) {
+	for i := range db.Status.Altered {
+		switch last := &db.Status.Altered[i]; {
+		case last.Kind != kind || last.Name != name:
+			continue
+		case !last.PutBack:
+			last.PutBack, last.Written = true, metav1.Now()
+		case time.Since(last.Written.Time) >= uneditedInterval:
+			db.Status.Altered = slices.Delete(db.Status.Altered, i, i+1)
+		}
+		return
+	}
+}
+
+// filledIn is what an SGCluster says besides what chorister declares. Which scripts it runs is part
+// of that, because StackGres adds one.
+func filledIn(cluster *unstructured.Unstructured, declared map[string]any) map[string]any {
+	rest := runtime.DeepCopyJSON(map[string]any{"spec": cluster.Object["spec"]})
+	scripts, _, _ := unstructured.NestedSlice(rest, "spec", "managedSql", "scripts")
+	removeFields(rest, declared)
+	unstructured.RemoveNestedField(rest, "spec", "configurations", "backups")
+	unstructured.RemoveNestedField(rest, "spec", "initialData") // It counts only while the volume is empty.
+	_ = unstructured.SetNestedSlice(rest, scripts, "spec", "managedSql", "scripts")
+	return rest
+}
+
+// removeFields removes from object the fields that own has.
+func removeFields(object, own map[string]any) {
+	for key, value := range own {
+		inner, isMap := value.(map[string]any)
+		if there, ok := object[key].(map[string]any); ok && isMap {
+			removeFields(there, inner)
+			continue
+		}
+		delete(object, key)
+	}
+}
+
+// compareDefaults compares the configurations that StackGres made for a database with what they
+// were at first.
+func (r *ChoDatabaseReconciler) compareDefaults(ctx context.Context, db *choristerv1alpha1.ChoDatabase) error {
+	name := sgClusterName(db)
+	for _, kind := range []schema.GroupVersionKind{sgPoolingConfigGVK, sgPostgresConfigGVK, sgScriptGVK} {
+		one := &unstructured.Unstructured{}
+		one.SetGroupVersionKind(kind)
+		key := client.ObjectKey{Namespace: db.Namespace, Name: name + "-default"}
+		if kind == sgPostgresConfigGVK {
+			key.Name = name + "-" + compiler.PostgresVersion + "-default"
+		}
+		if err := r.Get(ctx, key, one); errors.IsNotFound(err) || isNoMatchError(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		r.compareMade(db, one, one.GetName(), map[string]any{"spec": one.Object["spec"]})
+	}
+	return nil
+}
+
+// compareMade notes that something isn't as StackGres made it. A new version of StackGres may change
+// that: this goes on record too, and from then on the new content counts.
+func (r *ChoDatabaseReconciler) compareMade(db *choristerv1alpha1.ChoDatabase, one *unstructured.Unstructured, name string, content map[string]any) {
+	key := one.GetKind() + "/" + name
+	hash, version := shortHash(content), one.GetAnnotations()["stackgres.io/operatorVersion"]
+	was, wasVersion, known := strings.Cut(db.Status.StackGres[key], " ")
+	if !known || was == hash {
+		setStackGres(db, key, hash+" "+version)
+		settleAltered(db, one.GetKind(), name)
+		return
+	}
+	altered := choristerv1alpha1.AlteredObject{Kind: one.GetKind(), Name: name, Kept: true, Written: metav1.Now()}
+	altered.Fields, altered.By = lastEdit(one)
+	if version != wasVersion {
+		altered.By += ". It may have been StackGres, which has version " + version + " since and had " + wasVersion
+		setStackGres(db, key, hash+" "+version)
+	}
+	noteAltered(db, altered)
+}
+
+func setStackGres(db *choristerv1alpha1.ChoDatabase, key, value string) {
+	if db.Status.StackGres == nil {
+		db.Status.StackGres = map[string]string{}
+	}
+	db.Status.StackGres[key] = value
+}
+
+const nameless = "somebody who left no name"
+
+// lastEdit names the fields that somebody else than chorister wrote last into the spec of an object,
+// and who that says it was. A field that was taken away has no writer.
+func lastEdit(one *unstructured.Unstructured) (fields []string, by string) {
+	var last metav1.ManagedFieldsEntry
+	for _, entry := range one.GetManagedFields() {
+		if entry.Subresource != "" || entry.Time == nil || entry.FieldsV1 == nil || entry.Manager == filepath.Base(os.Args[0]) ||
+			last.Time != nil && !last.Time.Before(entry.Time) {
+			continue
+		}
+		var content map[string]any
+		if json.Unmarshal(entry.FieldsV1.Raw, &content) != nil {
+			continue
+		}
+		if spec, ok := content["f:spec"].(map[string]any); ok {
+			last, fields = entry, writtenFields("spec", spec)
+		}
+	}
+	if last.Time == nil {
+		return []string{"spec"}, nameless
+	}
+	slices.Sort(fields)
+	return fields, fmt.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
+}
+
+// writtenFields lists the ends of a set of fields as Kubernetes keeps it.
+func writtenFields(path string, set map[string]any) (fields []string) {
+	for name, value := range set {
+		inner, _ := value.(map[string]any)
+		child, isField := strings.CutPrefix(name, "f:")
+		switch {
+		case name == ".":
+		case !isField: // an entry of a list
+			fields = append(fields, path+"["+name+"]")
+		case len(inner) == 0 || len(inner) == 1 && inner["."] != nil:
+			fields = append(fields, path+"."+child)
+		default:
+			fields = append(fields, writtenFields(path+"."+child, inner)...)
+		}
+	}
+	return fields
+}

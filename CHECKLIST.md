@@ -32,9 +32,8 @@ Here is only what somebody would notice, the most important first. Finished line
       ChoNetwork with one is never Ready. Cilium's Gateway API can't check them. Its Envoy has the filter (`jwt_authn`), but that
       takes a listener of our own (CiliumEnvoyConfig), or another gateway. The rest is published on port 80 as
       `<application>-<domain>.chorister.internal`, a name that nobody can look up. HTTPS has to come before any path with a login.
-- [ ] **An administrator can change a database with StackGres' own kinds, without a record** (by reading). An SGStream copies its
-      changes elsewhere, an SGDbOps restarts or upgrades it, and people make the SGObjectStorage and SGPoolingConfig that every
-      SGCluster names. Those should come from chorister, or from a promotion.
+- [ ] **What StackGres filled in can't be accepted when it changed** (seen). Whoever changes an SGPoolingConfig with `chorister-parts` off, and
+      means it, has `AsPromoted=False` until it says what it said before. A promotion of the database could take the new content for right.
 - [ ] **The weekly run of kube-bench measures nothing** (seen, with the program alone), and the evidence says Unknown. Its pod sees neither
       the processes nor the files of its node, so it calls 47 of 60 checks of the control plane failed and still ends with success.
       If the owner agrees: a namespace of its own that nobody else may use, no token, no network, files read-only, one Job for each node. Pass only

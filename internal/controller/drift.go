@@ -347,7 +347,7 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 				altered, alteredErr = objects, checkErr
 			case onlyPromoted:
 				k.setForeignCondition(check.what, objects, altered, missing, elsewhere, goerrors.Join(checkErr, completeErr, alteredErr))
-			case onlyComponents, onlyLimits:
+			case onlyComponents, onlyLimits, onlyOurDatabases:
 				k.setForeignCondition(check.what, objects, nil, nil, elsewhere, checkErr)
 			default:
 				k.setForeignCondition(check.what, objects, nil, nil, nil, checkErr)
@@ -754,6 +754,8 @@ func foreignOf(key string) foreignKind {
 		return onlyWritten
 	case isLimit(kind):
 		return onlyLimits
+	case strings.HasPrefix(kind, "SG"):
+		return onlyOurDatabases
 	case strings.HasPrefix(key, "Cho"):
 		return onlyPromoted
 	case strings.HasPrefix(key, roleBindingKind.Kind+"/"):
@@ -913,8 +915,8 @@ func watchRules(mgr ctrl.Manager, c controller.Controller, wake handler.MapFunc,
 				object := &metav1.PartialObjectMetadata{}
 				object.SetGroupVersionKind(kind)
 				var when []predicate.Predicate
-				if kind == sgClusterGVK {
-					when = append(when, comesOrGoes) // StackGres writes into its status all the time.
+				if kind.Group == sgClusterGVK.Group { // StackGres writes into the status all the time.
+					when = append(when, predicate.Or(comesOrGoes, predicate.GenerationChangedPredicate{}))
 				}
 				if kind == admission.SchemaKind {
 					when = append(when, predicate.NewPredicateFuncs(func(o client.Object) bool {

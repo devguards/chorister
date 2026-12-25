@@ -637,7 +637,7 @@ func (m *maker) finish(component client.Object, conditions *[]metav1.Condition, 
 
 const (
 	reasonAltered  = "Altered"
-	alteredMessage = "Somebody else changed what chorister made. chorister puts it right each minute until it stays that way. " +
+	alteredMessage = "Somebody else changed what chorister made, or StackGres for it. What chorister made it puts right each minute until it stays that way. " +
 		"Look at what these say, and take away what changes them: "
 )
 
@@ -652,6 +652,10 @@ func describeAltered(all []choristerv1alpha1.AlteredObject) string {
 func describeOne(one choristerv1alpha1.AlteredObject) string {
 	state := ""
 	switch {
+	case one.Kept && one.PutBack:
+		state = ", and it is what counts for chorister again"
+	case one.Kept:
+		state = ", and chorister can't put it right, because StackGres made it. Make it say again what it said before"
 	case one.Left != "":
 		state = ", put right, but " + one.Left + " still runs what it said before"
 	case one.PutBack:

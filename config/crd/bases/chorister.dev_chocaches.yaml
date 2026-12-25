@@ -173,6 +173,10 @@ spec:
                       items:
                         type: string
                       type: array
+                    kept:
+                      description: kept says that chorister can't put it right, because
+                        StackGres made it and not chorister.
+                      type: boolean
                     kind:
                       type: string
                     left:

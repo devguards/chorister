@@ -159,6 +159,16 @@ type ChoDatabaseStatus struct {
 	// +optional
 	Restored *RestoredBackup `json:"restored,omitempty"`
 
+	// altered are the objects of StackGres for this database that somebody else changed.
+	// +listType=atomic
+	// +optional
+	Altered []AlteredObject `json:"altered,omitempty"`
+
+	// stackGres has, for each object of StackGres that the database runs from, a hash of what
+	// chorister wrote, or of what StackGres made at first and its version then.
+	// +optional
+	StackGres map[string]string `json:"stackGres,omitempty"`
+
 	// instances is the number of instances StackGres was asked for.
 	// +optional
 	Instances int32 `json:"instances,omitempty"`
