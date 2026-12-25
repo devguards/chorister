@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,6 +43,9 @@ import (
 // edits on the component, together with the edit, and who deletes in the status of the
 // ChoSandbox. This compares the components with the record, so it also sees what the webhook
 // didn't. A ChoNetwork isn't here, it has a record of its own.
+//
+// Several edits by one person within a moment are one event. A request for a promotion ends
+// that, see recordedContent: what it copies is in other events than what came later.
 //
 // Nothing in the sandbox waits for this. While the log can't be written, the notes stay
 // where they are until the events that were made before are in it.
@@ -84,7 +88,18 @@ func (r *ChoSandboxReconciler) auditComponents(ctx context.Context, sandbox *cho
 	if err != nil {
 		return again, err
 	}
-	content = slices.DeleteFunc(content, func(c promotedResource) bool { return c.kind == "ChoNetwork" })
+	return r.auditContent(ctx, sandbox, namespace, target, content, false)
+}
+
+// auditContent is auditComponents for what was read from the sandbox. With atOnce it doesn't
+// collect the edits of a moment.
+func (r *ChoSandboxReconciler) auditContent(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, namespace string, target client.Client,
+	content promotionContent, atOnce bool) (time.Duration, error) {
+	again := sandboxRequeueInterval
+	content = slices.DeleteFunc(slices.Clone(content), func(c promotedResource) bool {
+		_, network := c.object.(*choristerv1alpha1.ChoNetwork)
+		return network
+	})
 
 	there := map[types.UID]client.Object{}
 	for _, c := range content {
@@ -105,7 +120,7 @@ func (r *ChoSandboxReconciler) auditComponents(ctx context.Context, sandbox *cho
 		if ok && known.Generation == editedGeneration(c.object) {
 			continue
 		}
-		if left := time.Until(known.At.Add(componentInterval)); ok && left > 0 && sandbox.DeletionTimestamp.IsZero() {
+		if left := time.Until(known.At.Add(componentInterval)); ok && left > 0 && !atOnce && sandbox.DeletionTimestamp.IsZero() {
 			again = min(again, left)
 			continue
 		}
@@ -339,10 +354,7 @@ func componentEvent(sandbox *choristerv1alpha1.ChoSandbox, namespace, component 
 	if e.User == auditActorUnknown {
 		details[actorUnknownDetail] = actorUnknownReason
 	} else {
-		details["editedAt"] = e.At.UTC().Format(time.RFC3339)
-	}
-	if e.Count > 1 {
-		details["edits"] = strconv.Itoa(e.Count)
+		maps.Copy(details, editDetails(e))
 	}
 	if len(e.Fields) > 0 {
 		details["changedFields"] = strings.Join(e.Fields, ", ")

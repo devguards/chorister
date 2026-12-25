@@ -76,13 +76,14 @@ var _ = Describe("A promotion by members", func() {
 		sandbox := ownership.SandboxNamespace("members", "api", "dev")
 		web := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: sandbox},
 			Spec: choristerv1alpha1.ChoComputeSpec{Application: "members", Domain: "api", Image: image}}
-		for _, obj := range []client.Object{app, sb, namespaceOf(ownership.ForDomain(app, "api")), namespaceOf(ownership.ForSandbox(sb)), web} {
+		for _, obj := range []client.Object{app, sb, namespaceOf(ownership.ForDomain(app, "api")), namespaceOf(ownership.ForSandbox(sb))} {
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 		}
 		app.Status.Audited = &choristerv1alpha1.AuditedState{Generation: app.Generation}
 		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 		sb.Status.Audited = &choristerv1alpha1.AuditedState{Generation: sb.Generation}
 		Expect(k8sClient.Status().Update(ctx, sb)).To(Succeed())
+		Expect(as("dev@x", "system:masters").Create(ctx, web)).To(Succeed()) // k8sClient has chorister's own name
 		DeferCleanup(func() {
 			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
 			Expect(k8sClient.Delete(ctx, sb)).To(Succeed())
@@ -168,6 +169,7 @@ var _ = Describe("A promotion by members", func() {
 		}
 		Expect(got).To(Equal([]string{
 			"MembershipGranted by admin@x", "MembershipGranted by admin@x",
+			"SandboxComponentCreated by dev@x", // before the request, so that no approver can hide that
 			"PromotionRequested by dev@x", "PromotionApprovalGiven by boss@x",
 			"PromotionApproved by system:chorister-controller", "PromotionExecuting by system:chorister-controller",
 			"PromotionCompleted by system:chorister-controller",

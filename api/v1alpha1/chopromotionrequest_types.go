@@ -123,6 +123,11 @@ type PromotionContent struct {
 	// hash is the SHA-256 over kind, name, labels and spec of all resources.
 	Hash string `json:"hash"`
 
+	// readAt is when chorister read the sandbox for this request. The audit log had all events
+	// about what is in the sandbox by then: a later one is about something that isn't in here.
+	// +optional
+	ReadAt *metav1.MicroTime `json:"readAt,omitempty"`
+
 	// archives lists the databases, queues, caches and storage in production that the sandbox
 	// doesn't have. The promotion archives them: they keep their data, at least until the
 	// time given here. Nothing else gets archived.
@@ -200,6 +205,9 @@ func (c *PromotionContent) Details() map[string]string {
 		if text != "" {
 			details[name] = text
 		}
+	}
+	if c.ReadAt != nil {
+		details["readAt"] = c.ReadAt.UTC().Format(metav1.RFC3339Micro)
 	}
 	return details
 }

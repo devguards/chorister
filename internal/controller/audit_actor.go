@@ -61,6 +61,7 @@ func editDetails(e edits.Edit) map[string]string {
 	details := map[string]string{"editedAt": e.At.UTC().Format(time.RFC3339)}
 	if e.Count > 1 {
 		details["edits"] = strconv.Itoa(e.Count)
+		details["firstEditedAt"] = e.First.UTC().Format(time.RFC3339)
 	}
 	return details
 }

@@ -433,19 +433,17 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 		return nil, nil
 	}
 	sandboxNs := SandboxNamespace(pr.Spec.Application, pr.Spec.Domain, pr.Spec.Sandbox)
-	if err := r.checkSandbox(ctx, pr, sandboxNs); err != nil {
-		return nil, err
-	}
-	content, err := readPromotionContent(ctx, r.Client, sandboxNs)
-	if err == nil {
-		err = content.checkEdited() // Before the images get their digests.
-	}
-	if err != nil {
-		return nil, err
-	}
 	if pr.Status.Content != nil {
+		_, content, err := r.readSandbox(ctx, pr, sandboxNs)
+		if err != nil {
+			return nil, err
+		}
 		content.useDigests(pr.Status.Content)
 		return content, nil
+	}
+	content, readAt, err := r.recordedContent(ctx, pr, sandboxNs)
+	if err != nil {
+		return nil, err
 	}
 	if err := r.resolveImages(ctx, pr, sandboxNs, content); err != nil {
 		return nil, err
@@ -454,6 +452,7 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	if err != nil {
 		return nil, err
 	}
+	summary.ReadAt = &readAt
 	production, err := r.productionContent(ctx, pr, target)
 	if err != nil {
 		return nil, err
@@ -481,6 +480,67 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	}
 	pr.Status.Content, pr.Status.TargetCluster = summary, cluster
 	return content, r.Status().Update(ctx, pr)
+}
+
+// readSandbox reads what a request copies. The sandbox comes first, so that its record isn't
+// newer than what is in it.
+func (r *ChoPromotionRequestReconciler) readSandbox(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, sandboxNs string) (*choristerv1alpha1.ChoSandbox, promotionContent, error) {
+	sandbox, err := r.checkSandbox(ctx, pr, sandboxNs)
+	if err != nil {
+		return nil, nil, err
+	}
+	content, err := readPromotionContent(ctx, r.Client, sandboxNs)
+	if err == nil {
+		err = content.checkEdited() // Before the images get their digests.
+	}
+	return sandbox, content, err
+}
+
+// recordedContent reads the sandbox for a new request, once the audit log says who made it
+// what it is, and returns when that was. An event can tell of several edits of a person. If
+// one of them was before the request and one after it, nobody could say from the log whether
+// that person changed what the request copies. So what is there gets its events now, and an
+// event from after this time is about something that the request doesn't have.
+func (r *ChoPromotionRequestReconciler) recordedContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, sandboxNs string) (promotionContent, metav1.MicroTime, error) {
+	sandboxes := &ChoSandboxReconciler{Client: r.Client, APIReader: r.APIReader, AuditLogger: r.AuditLogger}
+	for range 3 {
+		sandbox, content, err := r.readSandbox(ctx, pr, sandboxNs)
+		readAt := metav1.NowMicro()
+		if err != nil {
+			return nil, readAt, err
+		}
+		objects := []client.Object{sandbox}
+		for _, c := range content {
+			if network, ok := c.object.(*choristerv1alpha1.ChoNetwork); ok {
+				objects = append(objects, network)
+			}
+		}
+		wrote := false
+		for i, object := range objects {
+			before := object.GetResourceVersion()
+			switch network, _ := object.(*choristerv1alpha1.ChoNetwork); {
+			case i == 0:
+				if err = deliverAudit(ctx, r.Client, r.AuditLogger, sandbox); err == nil {
+					_, err = sandboxes.auditContent(ctx, sandbox, sandboxNs, r.Client, content, true)
+				}
+			case !network.DeletionTimestamp.IsZero():
+				err = auditLastEdits(ctx, r.Client, r.AuditLogger, network)
+			default: // Which paths that opens is up to its own controller.
+				err = auditSpec(ctx, r.Client, r.AuditLogger, network, network.Spec)
+			}
+			if failed := (*auditWriteError)(nil); goerrors.As(err, &failed) {
+				reportAuditFailure(ctx, r.Client, pr, failed.cause)
+			}
+			if err != nil {
+				return nil, readAt, err
+			}
+			wrote = wrote || object.GetResourceVersion() != before
+		}
+		if !wrote {
+			return content, readAt, nil
+		}
+	}
+	return nil, metav1.MicroTime{}, fmt.Errorf("sandbox %q changes all the time, so the audit log can't have all of it", pr.Spec.Sandbox)
 }
 
 // productionContent reads what production has now. It returns nothing for the namespace
@@ -582,8 +642,8 @@ func isTerminalPromotion(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 
 // checkSandbox makes sure that a sandbox namespace belongs to the sandbox the request
 // names. It is found by name, and another sandbox can have the same one: that of
-// another team, or that of domain "b-c" of application "a" for "c" of "a-b".
-func (r *ChoPromotionRequestReconciler) checkSandbox(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, sandboxNs string) error {
+// another team, or that of domain "b-c" of application "a" for "c" of "a-b". It returns the sandbox.
+func (r *ChoPromotionRequestReconciler) checkSandbox(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, sandboxNs string) (*choristerv1alpha1.ChoSandbox, error) {
 	// What isn't there would read like an empty sandbox, and that takes everything out of production.
 	missing := func(state string) error {
 		return &ownership.RefusedError{Namespace: sandboxNs, Missing: true, Reason: fmt.Sprintf(
@@ -591,30 +651,30 @@ func (r *ChoPromotionRequestReconciler) checkSandbox(ctx context.Context, pr *ch
 	}
 	ns := &corev1.Namespace{}
 	if err := r.Get(ctx, types.NamespacedName{Name: sandboxNs}, ns); errors.IsNotFound(err) {
-		return missing("doesn't exist")
+		return nil, missing("doesn't exist")
 	} else if err != nil {
-		return err
+		return nil, err
 	}
 	if !ns.DeletionTimestamp.IsZero() {
-		return missing("is being deleted")
+		return nil, missing("is being deleted")
 	}
 	owner := ns.Annotations[ownership.Annotation]
 	name, sameTeam := strings.CutPrefix(owner, "ChoSandbox/"+pr.Namespace+"/")
 	if !sameTeam {
-		return &ownership.RefusedError{Namespace: sandboxNs, Reason: fmt.Sprintf("it belongs to %q, not to a sandbox in namespace %s", owner, pr.Namespace)}
+		return nil, &ownership.RefusedError{Namespace: sandboxNs, Reason: fmt.Sprintf("it belongs to %q, not to a sandbox in namespace %s", owner, pr.Namespace)}
 	}
 	sandbox := &choristerv1alpha1.ChoSandbox{}
 	if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: pr.Namespace}, sandbox); client.IgnoreNotFound(err) != nil {
-		return err
+		return nil, err
 	}
 	if spec := sandbox.Spec; spec.Application != pr.Spec.Application || spec.Domain != pr.Spec.Domain || spec.Name != pr.Spec.Sandbox {
-		return &ownership.RefusedError{Namespace: sandboxNs, Reason: fmt.Sprintf("it belongs to %q, which is not sandbox %q of domain %q of application %q",
+		return nil, &ownership.RefusedError{Namespace: sandboxNs, Reason: fmt.Sprintf("it belongs to %q, which is not sandbox %q of domain %q of application %q",
 			owner, pr.Spec.Sandbox, pr.Spec.Domain, pr.Spec.Application)}
 	}
 	if !sandbox.DeletionTimestamp.IsZero() {
-		return missing("is being deleted")
+		return nil, missing("is being deleted")
 	}
-	return nil
+	return sandbox, nil
 }
 
 func isRoleAllowed(role string, allowed []string) bool {

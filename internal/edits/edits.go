@@ -71,8 +71,9 @@ type Edit struct {
 	Seq  int64  `json:"seq"`
 	User string `json:"user"`
 	What string `json:"what"`
-	// At and Generation are those of the last of the changes.
+	// At and Generation are those of the last of the changes, First is the time of the first.
 	At         time.Time `json:"at"`
+	First      time.Time `json:"first"`
 	Generation int64     `json:"generation,omitempty"`
 	Count      int       `json:"count"`
 	// Fields are the names of what the changes of a component in a sandbox touched.
@@ -113,11 +114,12 @@ func Last(list []Edit) int64 {
 func Add(list []Edit, recorded int64, edit Edit) ([]Edit, error) {
 	edit.Seq = max(Last(list), recorded) + 1
 	edit.At = edit.At.UTC().Truncate(time.Second)
-	edit.Count = 1
+	edit.First, edit.Count = edit.At, 1
 	list = slices.Clone(list)
 	if i := slices.IndexFunc(list, func(e Edit) bool {
 		return e.Seq > recorded && e.User == edit.User && e.What == edit.What
 	}); i >= 0 {
+		edit.First = list[i].First
 		edit.Count += list[i].Count
 		edit.Fields = append(slices.Clone(list[i].Fields), edit.Fields...)
 		list = slices.Delete(list, i, i+1)
@@ -147,6 +149,7 @@ func Merge(list []Edit) []Edit {
 	var merged []Edit
 	for _, e := range list {
 		if i := slices.IndexFunc(merged, func(m Edit) bool { return m.User == e.User && m.What == e.What }); i >= 0 {
+			e.First = merged[i].First
 			e.Count += merged[i].Count
 			e.Fields = shortNames(append(slices.Clone(merged[i].Fields), e.Fields...))
 			merged = slices.Delete(merged, i, i+1)

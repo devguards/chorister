@@ -531,7 +531,10 @@ means:
   ChoCache or ChoStorage there is `SandboxComponentCreated`, `...Changed` or `...Deleted`, with who, when, the
   names of the fields that changed and the content, without values of variables, commands and labels. Several edits
   of one component within 10 seconds become one event for each person with their number, and only the last content
-  is in it. Labels and annotations of the component aren't content. Nothing in the sandbox waits for this: while the log is
+  is in it. A request for a promotion ends that: chorister first writes out what is in the sandbox by then, with who made
+  it, and only then takes the checksum that people approve (`readAt` in the request and its event). So an edit before a request
+  and one after it are never the same event, and a request waits while the log is down.
+  Labels and annotations of the component aren't content. Nothing in the sandbox waits for this: while the log is
   down, the names wait on the objects and in the status of the ChoSandbox. Only the namespace
   of a sandbox that somebody deletes stays until the log has everything. In production a promotion makes
   these changes, and its event has them. What happened while the webhooks were off has the actor `unknown`, and so
@@ -547,7 +550,7 @@ means:
   notes what the log has, which network rules it wrote and who holds a role: an
   administrator could otherwise change a network policy and then the note about it.
   The exceptions are approvals and rejections. A `ChoVulnerabilityReport` is the controller's altogether. The controller makes the notes the
-  actors of its events, with the time of the edit (`editedAt`, `deletedAt`). When
+  actors of its events, with the time of the edit (`editedAt`, `deletedAt`; `firstEditedAt` if one event has several). When
   several people edit before it looks, the last one is the actor of the change
   and each of the others gets an event of their own, such as `ApplicationEdited`.
   After 100 people and kinds of change without a chance to write an event, the

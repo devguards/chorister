@@ -87,7 +87,7 @@ var _ = Describe("What was approved is what runs", func() {
 	BeforeEach(func() {
 		run++
 		name := fmt.Sprintf("content-%d", run)
-		log = &switchLogger{}
+		log = &switchLogger{without: "SandboxComponent"} // Who made the sandbox comes before each request, see audit_components_test.go.
 		r = &ChoPromotionRequestReconciler{Client: everythingRuns{k8sClient}, Scheme: k8sClient.Scheme(), AuditLogger: log}
 		app = &choristerv1alpha1.ChoApplication{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},

@@ -25,6 +25,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -226,6 +227,76 @@ var _ = Describe("Who changes what in a sandbox", func() {
 		Expect(log.GetEvents()[len(log.GetEvents())-3].Details).To(HaveKeyWithValue("edits", "30"))
 	})
 
+	// An approver could hide that they wrote a change: with another edit right after the request
+	// it got into one event with that, which had only the time of the last.
+	It("is in the audit log before a request copies it, apart from what comes after", func() {
+		create("alice")
+		see()
+		edit("bob", "x:evil") // within componentInterval of the event about alice
+		net := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "in", Namespace: web.Namespace},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: sandbox.Spec.Application, Domain: "d"}}
+		note(net, edits.Edit{User: "carol", What: edits.Spec})
+		Expect(k8sClient.Create(ctx, net)).To(Succeed())
+		gone := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: web.Namespace},
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: "a", Domain: "d", Image: "x:1"}}
+		note(gone, edits.Edit{User: "dave", What: edits.Creation})
+		Expect(k8sClient.Create(ctx, gone)).To(Succeed())
+		status(func(s *choristerv1alpha1.ChoSandboxStatus) {
+			s.Deletions = append(s.Deletions, choristerv1alpha1.ComponentDeletion{Component: "ChoCompute/gone", UID: gone.UID, User: "erin",
+				At: metav1.Now(), Generation: 1, Notes: gone.Annotations[edits.Annotation]})
+		})
+		Expect(k8sClient.Delete(ctx, gone)).To(Succeed())
+
+		request := func(name string) (names []string, asked audit.Event) {
+			pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: sandbox.Name + name, Namespace: "default"},
+				Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: sandbox.Spec.Application, Domain: "d", Sandbox: "s", RequestedBy: "alice"}}
+			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+			before := len(log.GetEvents())
+			pr = seeRequest(ctx, log, pr)
+			for _, e := range log.GetEvents()[before:] {
+				if e.Action == "PromotionRequested" {
+					return names, e
+				}
+				names = append(names, fmt.Sprintf("%s %s by %s", e.Action, e.Resource, e.Actor))
+				Expect(e.Timestamp).To(BeTemporally("<", pr.Status.Content.ReadAt.Time))
+			}
+			Fail("no request in the log")
+			return
+		}
+		names, asked := request("-1")
+		Expect(names).To(ConsistOf("SandboxComponentChanged ChoCompute/web by bob", "NetworkCreated ChoNetwork/in by carol",
+			"SandboxComponentCreated ChoCompute/gone by dave", "SandboxComponentDeleted ChoCompute/gone by erin"))
+		Expect(asked.Details).To(HaveKey("readAt"))
+
+		By("changing it back and forth after the request")
+		edit("bob", "x:3")
+		edit("bob", "x:evil")
+		names, _ = request("-2")
+		Expect(names).To(Equal([]string{"SandboxComponentChanged ChoCompute/web by bob"}))
+		all := log.GetEvents()
+		later := all[slices.IndexFunc(all, func(e audit.Event) bool { return e.ID == asked.ID })+1:]
+		at := slices.IndexFunc(later, func(e audit.Event) bool { return e.Action == actionComponentChanged })
+		Expect(later[at].Details).To(And(HaveKeyWithValue("edits", "2"), HaveKey("firstEditedAt"), HaveKeyWithValue("previous.generation", "2")))
+		readAt, err := time.Parse(time.RFC3339, asked.Details["readAt"])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(later[at].Timestamp).To(BeTemporally(">", readAt))
+	})
+
+	It("holds a request back while the audit log can't have who made it", func() {
+		create("alice")
+		pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: sandbox.Name, Namespace: "default"},
+			Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: sandbox.Spec.Application, Domain: "d", Sandbox: "s", RequestedBy: "alice"}}
+		Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+		r := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewFailingLogger(errors.New("the log is down"))}
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+		Expect(err).To(HaveOccurred())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+		Expect(pr.Status.Content).To(BeNil())
+		Expect(meta.IsStatusConditionFalse(pr.Status.Conditions, conditionAuditReady)).To(BeTrue(), "it says what it waits for")
+		Expect(seeRequest(ctx, log, pr).Status.Content).NotTo(BeNil())
+		Expect(events()).To(Equal([]string{"SandboxComponentCreated by alice"}))
+	})
+
 	It("is in the audit log before the sandbox goes", func() {
 		create("alice")
 		Expect(k8sClient.Delete(ctx, sandbox)).To(Succeed())
@@ -260,3 +331,12 @@ var _ = Describe("Who changes what in a sandbox", func() {
 		}))).To(Equal([]string{"SandboxComponentCreated by alice", "SandboxComponentChanged by bob", "SandboxComponentDeleted by carol"}))
 	})
 })
+
+// seeRequest is the first look of the controller at a request.
+func seeRequest(ctx context.Context, log audit.Logger, pr *choristerv1alpha1.ChoPromotionRequest) *choristerv1alpha1.ChoPromotionRequest {
+	r := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+	_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+	ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+	return pr
+}

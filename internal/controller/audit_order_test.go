@@ -396,6 +396,8 @@ var _ = Describe("No change is missing from the audit log", func() {
 			for _, e := range events {
 				said = append(said, e.Action)
 			}
+			Expect(said[0]).To(Equal(actionComponentCreated), "before the request: who made what it copies")
+			said = said[1:]
 			switch {
 			case reached == "Pending":
 				Expect(pr.Status.Phase).To(Equal("Pending"), when)

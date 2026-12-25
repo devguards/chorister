@@ -454,7 +454,7 @@ func TestVerifyRefusesFalseDeletions(t *testing.T) {
 // Who changed the content of a promotion in the sandbox stands with the request, and an
 // approver among them is a finding only if the application asks for two approvals.
 func TestWhoMadeWhatWasPromoted(t *testing.T) {
-	const ns, bob, erin = "shop-web-sandbox-try", "bob@example.com", "erin@example.com"
+	const ns, bob, erin, late = "shop-web-sandbox-try", "bob@example.com", "erin@example.com", "late@example.com"
 	const api, cache, net = "ChoCompute/api", "ChoCache/hot", "ChoNetwork/in"
 	policy := func(approvers string) string {
 		return `{"policy":{"promotion":{"requiredApprovers":` + approvers + `}}}`
@@ -473,14 +473,16 @@ func TestWhoMadeWhatWasPromoted(t *testing.T) {
 		}
 		return append(all, logged("chorister", "PromotionExecuting", resource, "domain", web), logged("chorister", "PromotionCompleted", resource, "domain", web))
 	}
+	first := request("first", bob)
+	first[0].Details["readAt"] = firstDay.AddDate(0, 0, 5).Add(time.Hour).Format(metav1.RFC3339Micro)
 	events := founded([]audit.Event{
 		logged(ada, actionApplicationCreated, appShop, "spec", policy("1")),
 		in(erin, "SandboxComponentCreated", api), // in an older sandbox with this name
 		logged(dana, "SandboxCreated", "ChoSandbox/try", "domain", web, "name", "try"),
 		in(bob, "SandboxComponentCreated", api),
-	}, request("first", bob), []audit.Event{
-		// chorister heard of this one after the request, but it was made before.
-		in(bob, "SandboxComponentChanged", api, "changedFields", `image, env["MODE"]`, "editedAt", firstDay.AddDate(0, 0, 4).Add(time.Hour).Format(time.RFC3339)),
+		in(bob, "SandboxComponentChanged", api, "changedFields", `image, env["MODE"]`),
+		in(late, "SandboxComponentChanged", api), // after the first request, but the log had it before that
+	}, first, []audit.Event{
 		in("system:chorister-controller", "NetworkChanged", net),
 		in(olga, "NetworkCreated", net),
 		in("unknown", "SandboxComponentDeleted", cache),
@@ -493,7 +495,7 @@ func TestWhoMadeWhatWasPromoted(t *testing.T) {
 	expectText(t, summary, []string{
 		`first: bob@example.com made ChoCompute/api, changed ChoCompute/api (image, env`,
 		`the audit log of the period doesn't say who made ChoCache/hot; approved by bob@example.com, who changed it too, and by nobody else`,
-		`second: olga@example.com made ChoNetwork/in`,
+		`second: late@example.com changed ChoCompute/api (event 7); olga@example.com made ChoNetwork/in`,
 		`unknown deleted ChoCache/hot`,
 		`third: nobody changed anything`,
 		`fourth: olga@example.com changed ChoCompute/api`,

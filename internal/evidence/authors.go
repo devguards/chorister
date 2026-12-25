@@ -65,43 +65,42 @@ func (s *summary) authorships() (all []*authorship) {
 	return all
 }
 
-// madeAt is when somebody did what the event says. chorister can hear of it later.
-func madeAt(e *audit.Record) time.Time {
-	for _, key := range []string{"editedAt", "deletedAt"} {
-		if t, err := time.Parse(time.RFC3339, e.Details[key]); err == nil {
-			return t
-		}
-	}
-	return e.Timestamp
+// has tells whether what the event says was done by the time chorister read the sandbox for
+// the request. The log had everything that the request copies before the request itself. What
+// came later can be before the request in the log too, if chorister couldn't write that at once.
+func (r *loggedRequest) has(e *audit.Record) bool {
+	readAt, err := time.Parse(time.RFC3339, r.asked.Details["readAt"])
+	return e.Seq < r.asked.Seq && (err != nil || !e.Timestamp.After(readAt))
 }
 
 func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest) *authorship {
-	sandbox, domain, until := r.asked.Details["sandbox"], r.asked.Domain, r.asked.Timestamp
+	sandbox, domain := r.asked.Details["sandbox"], r.asked.Domain
 	a := &authorship{request: r, before: true}
 
 	// It begins with the last request from this sandbox that was carried out, or with the sandbox.
-	var from time.Time
-	first := true
+	var last *loggedRequest
+	var start *audit.Record
 	for _, other := range requests {
-		if other == r || other.asked == nil || other.asked.Domain != domain || other.asked.Details["sandbox"] != sandbox || !other.asked.Timestamp.Before(until) {
+		if other.asked == nil || other.asked.Domain != domain || other.asked.Details["sandbox"] != sandbox || other.asked.Seq >= r.asked.Seq {
 			continue
 		}
-		if slices.ContainsFunc(other.events, func(e audit.Record) bool { return e.Action == completed }) && other.asked.Timestamp.After(from) {
-			from, a.before, first = other.asked.Timestamp, false, false
+		if slices.ContainsFunc(other.events, func(e audit.Record) bool { return e.Action == completed }) {
+			last = other
 		}
 	}
 	for _, e := range s.history() {
-		isStart := e.Action == "SandboxCreated" && e.Domain == domain && e.Details["name"] == sandbox
-		if isStart && e.Timestamp.Before(until) && e.Timestamp.After(from) {
-			from, a.before, first = e.Timestamp, false, true
+		if e.Action == "SandboxCreated" && e.Domain == domain && e.Details["name"] == sandbox && r.has(&e) && (last == nil || !last.has(&e)) {
+			start = &e
 		}
 	}
+	a.before = last == nil && start == nil
 
 	namespace := ownership.SandboxNamespace(s.m.Application, domain, sandbox)
 	made := map[string]bool{}
 	for _, e := range s.history() {
 		verb := componentVerbs[e.Action]
-		if at := madeAt(&e); verb == "" || e.Namespace != namespace || e.Actor == edits.Controller || at.After(until) || at.Before(from.Truncate(time.Second)) {
+		if verb == "" || e.Namespace != namespace || e.Actor == edits.Controller || !r.has(&e) ||
+			last != nil && last.has(&e) || start != nil && e.Seq < start.Seq {
 			continue
 		}
 		made[e.Resource] = made[e.Resource] || verb == "made"
@@ -119,7 +118,7 @@ func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest) *author
 		}
 		w.events = append(w.events, e.Seq)
 	}
-	if first {
+	if last == nil || start != nil {
 		for resource := range strings.SplitSeq(r.asked.Details["resources"], ", ") {
 			name, _, _ := strings.Cut(resource, " ")
 			if strings.HasPrefix(name, "Cho") && !made[name] {

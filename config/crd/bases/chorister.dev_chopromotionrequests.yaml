@@ -413,6 +413,12 @@ spec:
                       type: object
                     type: array
                     x-kubernetes-list-type: atomic
+                  readAt:
+                    description: |-
+                      readAt is when chorister read the sandbox for this request. The audit log had all events
+                      about what is in the sandbox by then: a later one is about something that isn't in here.
+                    format: date-time
+                    type: string
                   removes:
                     description: |-
                       removes lists the computes and networks in production that the sandbox doesn't have.

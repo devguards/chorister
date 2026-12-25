@@ -531,7 +531,7 @@ func (s *summary) logSection() {
 // notShown are details that say again what stands in another column, or that nobody can
 // read: those are in the file.
 var notShown = regexp.MustCompile("^(spec|spec\\..*|specHash|contentHash|changes|found|found\\..*|previous\\..*|generation|source|state|" +
-	"editedAt|since|requestedAt|requestedBy|approvedAt|rejectedAt|application|domain|namespace|appliesTo|" + actorUnknown + ")$")
+	"editedAt|firstEditedAt|readAt|since|requestedAt|requestedBy|approvedAt|rejectedAt|application|domain|namespace|appliesTo|" + actorUnknown + ")$")
 
 // details says the most important details of an event in a few words.
 func details(e *audit.Event) string {
