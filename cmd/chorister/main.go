@@ -34,6 +34,7 @@ import (
 	"github.com/spf13/cobra/doc"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -2649,9 +2650,12 @@ func newAdminAuditCmd() *cobra.Command {
 		Short: "Query the audit log for platform events",
 		Long: `Queries the Loki audit log for chorister platform events: promotions, approvals, member changes, isolation events, and resource deletions.
 
-The Loki URL is read from the CHORISTER_LOKI_URL environment variable.
-Without it, the Loki that the ChoCluster runs is used, by default
-http://loki.cho-monitoring.svc:3100, which only resolves inside the cluster.`,
+Loki is where --loki-url says, or the environment variable CHORISTER_LOKI_URL. Without either, the Loki
+that the ChoCluster runs is used, by default http://loki.cho-monitoring.svc:3100, which only resolves inside
+the cluster. When chorister was uninstalled, there is no ChoCluster that says this. Then --loki-namespace
+gives the namespace, or from outside the cluster:
+  kubectl port-forward -n cho-monitoring svc/loki 3100:3100
+  chorister admin audit --loki-url http://localhost:3100`,
 		Example: `  chorister admin audit --since 24h
   chorister admin audit --domain payments --actor alice@corp.com
   chorister admin audit --action promote --since 7d
@@ -2674,7 +2678,7 @@ http://loki.cho-monitoring.svc:3100, which only resolves inside the cluster.`,
 			if err != nil {
 				return err
 			}
-			lokiURL, err := auditLokiURL(cmd.Context(), q)
+			lokiURL, err := auditLokiURL(cmd, q)
 			if err != nil {
 				return err
 			}
@@ -2704,6 +2708,7 @@ http://loki.cho-monitoring.svc:3100, which only resolves inside the cluster.`,
 	cmd.Flags().String("since", "24h", "Show events since (e.g. 24h, 7d)")
 	cmd.Flags().Int("limit", 100, "Maximum number of audit entries to return, newest first")
 	addOutputFlag(cmd)
+	addLokiFlags(cmd)
 	cmd.AddCommand(newAdminAuditVerifyCmd())
 	return cmd
 }
@@ -2741,7 +2746,7 @@ event's number and hash, which this command prints, in a place they can't reach,
 					return err
 				}
 			}
-			lokiURL, err := auditLokiURL(cmd.Context(), q)
+			lokiURL, err := auditLokiURL(cmd, q)
 			if err != nil {
 				return err
 			}
@@ -2771,6 +2776,7 @@ event's number and hash, which this command prints, in a place they can't reach,
 	cmd.Flags().Bool("accept-expired", false,
 		"Accept that the oldest events are missing, because Loki's retention removed them")
 	addOutputFlag(cmd)
+	addLokiFlags(cmd)
 	return cmd
 }
 
@@ -2787,19 +2793,44 @@ func auditSince(cmd *cobra.Command) (time.Duration, error) {
 	return since, nil
 }
 
+func addLokiFlags(cmd *cobra.Command) {
+	cmd.Flags().String("loki-url", "", "Address of the Loki with the audit log, e.g. http://localhost:3100 "+
+		"(default: CHORISTER_LOKI_URL, or where the ChoCluster runs it)")
+	cmd.Flags().String("loki-namespace", "", "Namespace of that Loki, for a command that runs in the cluster "+
+		"after chorister was uninstalled")
+	cmd.MarkFlagsMutuallyExclusive("loki-url", "loki-namespace")
+}
+
+// notKnown says that an object isn't there, or that the cluster has no such kind, as after
+// "chorister uninstall".
+func notKnown(err error) bool { return apierrors.IsNotFound(err) || meta.IsNoMatchError(err) }
+
 // auditLokiURL returns the Loki that holds the audit log.
-func auditLokiURL(ctx context.Context, q *query.Querier) (string, error) {
+func auditLokiURL(cmd *cobra.Command, q *query.Querier) (string, error) {
+	if lokiURL, _ := cmd.Flags().GetString("loki-url"); lokiURL != "" {
+		return lokiURL, nil
+	}
+	if namespace, _ := cmd.Flags().GetString("loki-namespace"); namespace != "" {
+		return audit.LokiURLIn(namespace), nil
+	}
 	if lokiURL := os.Getenv("CHORISTER_LOKI_URL"); lokiURL != "" {
 		return lokiURL, nil
 	}
-	cluster, err := q.GetCluster(ctx)
+	cluster, err := q.GetCluster(cmd.Context())
+	if notKnown(err) {
+		return "", fmt.Errorf("the cluster has no ChoCluster that says where Loki runs. "+
+			"If chorister was uninstalled, the audit log is still there. "+
+			"Give its address with --loki-url, or its namespace with --loki-namespace "+
+			"(%s, unless the ChoCluster said something else): %w",
+			audit.MonitoringNamespace(&choristerv1alpha1.ChoCluster{}), err)
+	}
 	if err != nil {
-		return "", fmt.Errorf("can't tell where Loki runs, set CHORISTER_LOKI_URL: %w", err)
+		return "", fmt.Errorf("can't tell where Loki runs, give --loki-url: %w", err)
 	}
 	lokiURL := audit.ClusterLokiURL(cluster)
 	if lokiURL == "" {
 		return "", fmt.Errorf("observability is switched off in ChoCluster %s, so it runs no Loki: "+
-			"set CHORISTER_LOKI_URL if the audit log is kept elsewhere", cluster.Name)
+			"give --loki-url if the audit log is kept elsewhere", cluster.Name)
 	}
 	return lokiURL, nil
 }

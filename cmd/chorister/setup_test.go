@@ -20,6 +20,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/audit/lokitest"
 )
 
 // The steps follow each other on one real API server. Nothing else runs there: no
@@ -275,6 +277,7 @@ func TestSetup(t *testing.T) {
 	app.CreationTimestamp = metav1.Time{}
 	must(c.Create(ctx, app))
 	refused(c, "ChoApplication cho-system/shop", "uninstall", "--confirm")
+	refused(c, "first: chorister admin evidence collect --app shop", "uninstall", "--confirm")
 	must(c.Delete(ctx, app))
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay",
 		Labels: map[string]string{"chorister.dev/application": "shop"}}}
@@ -287,6 +290,16 @@ func TestSetup(t *testing.T) {
 	delete(namespace.Labels, "chorister.dev/application") // Nobody finishes that here.
 	must(connect(itself).Update(ctx, namespace))
 	refused(c, "run it again with --confirm", "uninstall")
+	refused(c, "chorister admin evidence collect --app <app> --loki-url http://localhost:3100", "uninstall")
+	loki := lokitest.New(t)
+	logger := audit.NewChainLogger(connect(itself), audit.NewLokiLogger(loki.URL))
+	for _, action := range []string{audit.ActionApplicationDeleted, "ClusterDeleted"} {
+		event := audit.Event{ID: action, Action: action, Actor: "ada@example.com", Resource: "ChoCluster/default"}
+		if action == audit.ActionApplicationDeleted {
+			event.Resource, event.Namespace, event.Application = "ChoApplication/shop", controlPlaneNamespace, "shop"
+		}
+		must(logger.Log(ctx, event))
+	}
 	controller()
 
 	change(cluster, func() { cluster.Finalizers = []string{"chorister.dev/cluster-audit"} })
@@ -301,6 +314,17 @@ func TestSetup(t *testing.T) {
 		"kubectl delete namespace cho-system cho-monitoring")
 	must(c.Get(ctx, client.ObjectKey{Name: controlPlaneNamespace}, &corev1.Namespace{}))
 	nothingLeft(t, c)
+
+	// Evidence without chorister. A new client doesn't know the kinds any more.
+	t.Setenv("CHORISTER_LOKI_URL", "")
+	c = connect(cfg)
+	bundle := filepath.Join(t.TempDir(), "bundle")
+	collect := []string{"admin", "evidence", "collect", "--app", "shop", "--output", bundle}
+	refused(c, "or its namespace with --loki-namespace (cho-monitoring", collect...)
+	refused(c, "kubectl port-forward -n mon svc/loki", append(collect, "--loki-namespace", "mon")...)
+	says(run(append(collect, "--loki-url", loki.URL)...), "The application was deleted at", "by ada@example.com (event 1)")
+	says(run("admin", "evidence", "verify", bundle, "--allow-unknown-origin"), "the bundle of a deleted application")
+	says(run("admin", "audit", "verify", "--loki-url", loki.URL), "2")
 }
 
 func nothingLeft(t *testing.T, c client.Client) {

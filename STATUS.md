@@ -435,7 +435,8 @@ means:
   Objects that only an older version had are named and stay.
 - **`chorister uninstall`** deletes what setup installed, after `--confirm`. It refuses while anything
   is declared or a namespace of an application exists, lists what, and says so if all of that is on its way out. The namespaces of chorister
-  and of the monitoring stay with the audit log, and it prints how to delete them.
+  and of the monitoring stay with the audit log, and it prints how to collect evidence from there and how to delete them.
+  `admin evidence collect` and `admin audit` then take the log from `--loki-url` or `--loki-namespace`.
 - **Certificate of the webhooks**: chorister makes it itself, keeps it in Secret
   `cho-system/chorister-webhook-cert`, tells the API server to trust it and renews it 30 days
   before it ends. cert-manager isn't needed. To renew it at once, delete the Secret. The metrics

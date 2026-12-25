@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/evidence"
@@ -71,6 +70,9 @@ new one has that number.
 --sign-key signs the manifest with an Ed25519 key, so that an auditor who has the public key can tell who made
 it.
 
+This also works after "chorister uninstall", as long as nobody deletes the namespaces with the audit log and its
+end. Nothing in the cluster says then where Loki is, so give --loki-url or --loki-namespace.
+
 The audit log is read from Loki. See "chorister admin audit" for how to say where that is.`,
 		Example: `  chorister admin evidence collect --app myproduct
   chorister admin evidence collect --app myproduct --since 1y --output audit-2026.tar.gz`,
@@ -97,8 +99,8 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 			q := query.NewQuerier(c)
 			deletion, _ := cmd.Flags().GetUint64("deletion")
 			app, err := q.GetApplication(cmd.Context(), name)
-			deleted := deletion > 0 || apierrors.IsNotFound(err)
-			if err != nil && !apierrors.IsNotFound(err) {
+			deleted := deletion > 0 || notKnown(err)
+			if err != nil && !notKnown(err) {
 				return err
 			}
 			collector, err := currentUsername(cmd)
@@ -118,7 +120,7 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 			request := evidence.Request{
 				App: app, Collector: collector, Tool: version, Now: now, Since: since, AgentLogs: agentLogs(clientset),
 				AuditLog: func(ctx context.Context) (*audit.Excerpt, error) {
-					lokiURL, err := auditLokiURL(ctx, q)
+					lokiURL, err := auditLokiURL(cmd, q)
 					if err != nil {
 						return nil, err
 					}
@@ -169,6 +171,7 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 	cmd.Flags().StringP("output", "o", "", "New file (.tar.gz) or directory (default evidence-APP-TIME.tar.gz)")
 	cmd.Flags().String("sign-key", "", "File with an Ed25519 private key (PEM) to sign the bundle with")
 	cmd.Flags().Bool("allow-partial", false, "Don't fail if something could not be collected")
+	addLokiFlags(cmd)
 	return cmd
 }
 

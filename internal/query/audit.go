@@ -238,14 +238,14 @@ type lokiClient struct {
 
 func newLokiClient(lokiURL string) (*lokiClient, error) {
 	if lokiURL == "" {
-		return nil, fmt.Errorf("no Loki URL configured: set CHORISTER_LOKI_URL")
+		return nil, fmt.Errorf("no Loki URL configured: give --loki-url")
 	}
 	base, err := url.Parse(lokiURL)
 	// An @ after the host means that a password with a / in it was cut in two, and
 	// what looks like the host is a part of it. The error of Parse quotes the URL.
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" ||
 		strings.Contains(base.Path+base.RawQuery+base.Fragment, "@") {
-		return nil, fmt.Errorf("the Loki URL is not valid: CHORISTER_LOKI_URL must look like http://localhost:3100, " +
+		return nil, fmt.Errorf("the Loki URL is not valid: it must look like http://localhost:3100, " +
 			"with special characters in a password percent-encoded")
 	}
 	return &lokiClient{base: base, http: http.Client{Timeout: lokiTimeout}}, nil
@@ -295,7 +295,13 @@ func (l *lokiClient) String() string {
 }
 
 func (l *lokiClient) connectionError(err error) error {
-	const tip = "Tip: kubectl port-forward -n cho-monitoring svc/loki 3100:3100, then set CHORISTER_LOKI_URL=http://localhost:3100"
+	namespace := "cho-monitoring"
+	if name, ok := strings.CutSuffix(l.base.Hostname(), ".svc"); ok {
+		if _, name, ok = strings.Cut(name, "."); ok {
+			namespace = name
+		}
+	}
+	tip := fmt.Sprintf("Tip: kubectl port-forward -n %s svc/loki 3100:3100, then --loki-url http://localhost:3100", namespace)
 	// The outer error quotes the URL.
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {

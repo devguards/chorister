@@ -49,7 +49,8 @@ It refuses while there is an application, a sandbox or anything else declared, b
 with the kinds of chorister. It lists what is there; delete it first.
 
 The namespaces of chorister and of its monitoring stay, because the audit log is there and somebody
-may have to show it later. It prints how to delete them.`,
+may have to show it later. "chorister admin evidence collect" works without chorister, but then has only what the
+audit log says. This command prints how to use it, and how to delete the namespaces.`,
 		Example: `  chorister uninstall
   chorister uninstall --confirm`,
 		Args: cobra.NoArgs,
@@ -79,6 +80,13 @@ func (i *installer) uninstall(ctx context.Context, confirm bool) error {
 			return errors.New("the above is being deleted already, and chorister sees to it that it goes in the right order. " +
 				"Nothing was changed. Wait until it is gone, then try again. That takes as long as its pods take to stop:\n" +
 				"kubectl get namespaces -l chorister.dev/application")
+		}
+		for _, object := range inUse {
+			if object.GetObjectKind().GroupVersionKind().Kind == "ChoApplication" {
+				i.say("Evidence about %[1]s has only the audit log once it is deleted. "+
+					"If somebody may need to know who could reach what, or the results "+
+					"of the checks and scans, first: chorister admin evidence collect --app %[1]s", object.GetName())
+			}
 		}
 		return errors.New("chorister is in use: deleting it would delete the above too, and what runs for it. " +
 			"Nothing was changed. What deletes them:\n" +
@@ -118,6 +126,7 @@ func (i *installer) uninstall(ctx context.Context, confirm bool) error {
 		for _, object := range installed {
 			i.say("  %s", describe(object))
 		}
+		i.sayEvidence(cluster)
 		return errors.New("nothing was changed. To delete the above, run it again with --confirm")
 	}
 
@@ -150,14 +159,31 @@ func (i *installer) uninstall(ctx context.Context, confirm bool) error {
 		return fmt.Errorf("chorister isn't gone completely, %w", err)
 	}
 
+	i.say("chorister is gone.")
+	i.say("If nobody needs the audit log any more: kubectl delete namespace %s", strings.Join(i.sayEvidence(cluster), " "))
+	return nil
+}
+
+// sayEvidence says how to collect evidence when chorister is gone, and returns the namespaces
+// that this needs.
+func (i *installer) sayEvidence(cluster *choristerv1alpha1.ChoCluster) []string {
 	if cluster == nil {
 		cluster = &choristerv1alpha1.ChoCluster{}
 	}
-	kept := []string{controlPlaneNamespace, audit.MonitoringNamespace(cluster)}
-	i.say("chorister is gone. The namespaces %s stay, with the audit log and the Loki that has it.",
-		strings.Join(kept, " and "))
-	i.say("If nobody needs the audit log any more: kubectl delete namespace %s", strings.Join(kept, " "))
-	return nil
+	const collect = "  chorister admin evidence collect --app <app> --loki-url "
+	namespace := audit.MonitoringNamespace(cluster)
+	if namespace == "" {
+		i.say("Namespace %s stays, with the end of the audit log. The log itself is in a Loki that chorister doesn't run. "+
+			"While both are there, evidence about applications that were deleted can still be collected:", controlPlaneNamespace)
+		i.say(collect + "<address>")
+		return []string{controlPlaneNamespace}
+	}
+	i.say("The namespaces %s and %s stay, with the audit log and the Loki that has it. "+
+		"While both are there, evidence about applications that were deleted can still be collected:",
+		controlPlaneNamespace, namespace)
+	i.say("  kubectl port-forward -n %s svc/loki 3100:3100", namespace)
+	i.say(collect + "http://localhost:3100")
+	return []string{controlPlaneNamespace, namespace}
 }
 
 // allGoing says whether all of this is being deleted, itself or with its namespace.

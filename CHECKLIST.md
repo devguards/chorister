@@ -67,8 +67,7 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 
 ## 4. Evidence that is easy to hand over
 
-- [ ] **After `chorister uninstall` nobody can collect evidence**, though the audit log is still there: the command looks for the
-      application first, and the cluster doesn't know that kind any more.
+Nothing left here.
 
 ## 5. Before the first production cluster
 

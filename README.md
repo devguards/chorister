@@ -306,7 +306,7 @@ kill $!
 chorister admin compliance report --app shop
 ```
 
-**Take it away again.** Deleting an application takes its sandboxes, memberships and promotion requests along, also with `kubectl delete`. `--dry-run` lists them first. If it has a database in production, chorister first makes a last backup of that, which takes about half a minute for a small one. Without a bucket for backups an administrator has to give up the data first: the refusal says how. `uninstall` refuses while anything is left, and keeps the audit log:
+**Take it away again.** Deleting an application takes its sandboxes, memberships and promotion requests along, also with `kubectl delete`. `--dry-run` lists them first. If it has a database in production, chorister first makes a last backup of that, which takes about half a minute for a small one. Without a bucket for backups an administrator has to give up the data first: the refusal says how. `uninstall` refuses while anything is left, and keeps the audit log. Evidence about the application can still be collected from it, see [An application that was deleted](#an-application-that-was-deleted):
 
 ```bash
 chorister admin app delete shop --confirm
@@ -478,6 +478,7 @@ The same command makes a bundle about an application that is gone, from the audi
 - Only the event `ApplicationDeleted` or `ApplicationGone` in a log without a gap shows a deletion. A name that nobody had is an error and gives no bundle.
 - `ApplicationGone` means that somebody took the application away past chorister, for example by removing its finalizer while the webhooks were off. chorister notices that within a minute, or when it runs again. The summary says between which times it went and that nobody knows who did it. What was wrong then isn't called over, because the namespaces may still be there.
 - `--since` has to reach back to before the deletion. The error says how many days that takes. The summary says so if the application is older than the period.
+- It also works after `chorister uninstall`, while nobody deletes the namespaces `cho-system` and `cho-monitoring`. Nothing in the cluster says then where the log is, so say it: `--loki-url http://localhost:3100` with the port-forward above, or `--loki-namespace cho-monitoring` for a command that runs in the cluster. `uninstall` prints the commands, also without `--confirm`. `admin audit` and `admin audit verify` have the same flags.
 - `verify` looks for the deletion in the log of the bundle: the application, the person, the time and the number of the event. Exactly the files that need the live application may be missing.
 - If a new application has the name, you get the bundle of the new one, and its summary names the old one with the number of the event. `--deletion NUMBER` collects the old one. `verify` fails on that bundle without `--allow-partial`, so that nobody takes it for evidence about the application that is there now.
 
