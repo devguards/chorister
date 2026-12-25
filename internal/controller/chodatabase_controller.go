@@ -385,7 +385,13 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 	log := logf.FromContext(ctx)
 
 	if !controllerutil.ContainsFinalizer(db, dbFinalizerName) {
-		return ctrl.Result{}, nil
+		if len(db.Finalizers) == 0 {
+			return ctrl.Result{}, nil
+		}
+		db.Status.Ready = false
+		setCondition(&db.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "BeingDeleted", ObservedGeneration: db.Generation,
+			Message: "It is being deleted. chorister has deleted what StackGres ran for it, but these finalizers keep it: " + strings.Join(db.Finalizers, ", ") + ". Whoever put them there has to take them off"})
+		return ctrl.Result{}, client.IgnoreNotFound(r.Status().Update(ctx, db))
 	}
 
 	// Check if in sandbox namespace — immediate deletion

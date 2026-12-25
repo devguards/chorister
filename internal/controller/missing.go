@@ -249,8 +249,12 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 			}
 			if with, err := r.wentWithDatabase(ctx, app, lost, key, &one); err != nil {
 				return nil, nil, nil, err
-			} else if with {
+			} else if with && !r.staysWithout(lost, &one) {
 				continue // The event about the database has it, or will.
+			} else if with {
+				events = append(events, r.clusterEvent(app, lost, key, &one))
+				delete(lost.volumes, key)
+				continue
 			}
 			event := r.lossEvent(app, actionArchiveDeleted, key, &one)
 			if one.volume == nil && one.component.Kind == kindDatabase {

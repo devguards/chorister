@@ -338,7 +338,7 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(e.Details).To(And(HaveKey("deletedAt"), Not(HaveKey(actorUnknownDetail)), Not(HaveKey("goneAfter")), Not(HaveKey("alsoAskedToDelete"))))
 	})
 
-	It("raises no alarm about what StackGres leaves of a database whose deletion is on record, but about all else", func() {
+	DescribeTable("raises no alarm about what StackGres leaves of a database whose deletion is on record, but about all else", func(hangs bool) {
 		// There is no StackGres here, so this says which of its objects there are.
 		there := map[string]*unstructured.Unstructured{}
 		made := func(kind schema.GroupVersionKind, name, uid string, more map[string]any) *unstructured.Unstructured {
@@ -433,6 +433,28 @@ var _ = Describe("What promotions put into production", func() {
 		delete(there, "SGCluster/api-main")
 		reconcileApp()
 		Expect(events()).To(BeEmpty(), "the event about the database will say it")
+		if hangs {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(database), database)).To(Succeed())
+			apps.clusterGone.Store(database.UID, time.Now().Add(-leftOverTime))
+			reconcileApp()
+			e := log.GetEvents()[len(log.GetEvents())-1]
+			Expect(events()).To(Equal([]string{"ArchivedComponentDeleted ChoDatabase main SGCluster api-main"}))
+			Expect(e.Details["state"]).To(Equal("went with its database, of which there is a last backup. The database is being deleted and still there after 10 minutes: its Ready says why"))
+			reconcileApp()
+			Expect(events()).To(BeEmpty(), "once")
+
+			databases := &ChoDatabaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			_, err := databases.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(database)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(database), database)).To(Succeed())
+			Expect(meta.FindStatusCondition(database.Status.Conditions, "Ready").Message).To(Equal(
+				"It is being deleted. chorister has deleted what StackGres ran for it, but these finalizers keep it: test/last-backup. Whoever put them there has to take them off"))
+
+			Expect(k8sClient.Patch(ctx, database, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+			reconcileApp()
+			Expect(events()).To(Equal([]string{"ArchivedComponentDeleted ChoDatabase main"}))
+			return
+		}
 		Expect(k8sClient.Patch(ctx, database, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
 		reconcileApp()
 		Expect(events()).To(Equal([]string{"ArchivedComponentDeleted ChoDatabase main SGCluster api-main"}))
@@ -466,7 +488,10 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(explained("last", corev1.PodSucceeded, at.Add(-time.Hour), corev1.ContainerStatus{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}})).To(Equal("false true"), "it only says that it ended")
 		Expect(explained("last", corev1.PodSucceeded, at.Add(time.Minute))).To(Equal("false true"), "it was made later")
 		Expect(explained("other", corev1.PodSucceeded, at.Add(-time.Hour))).To(Equal("false false"), "chorister didn't ask for that backup")
-	})
+	},
+		Entry("when the database goes", false),
+		Entry("and says it if only the database itself stays", true),
+	)
 
 	It("still reports an SGCluster that went before the last backup of its database began", func() {
 		one := &loss{component: choristerv1alpha1.PromotedComponent{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "main"},

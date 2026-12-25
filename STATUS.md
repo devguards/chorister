@@ -374,6 +374,8 @@ means:
     bucket, isn't deleted: the webhooks refuse it, and if they were off, chorister waits. An administrator gives a database up by name, in the
     annotation `chorister.dev/delete-without-backup` of the application (`<domain>/<database>`), and chorister takes the name off when it is gone. The event
     of the deletion (`DomainNamespaceDeleted`, `ArchivedComponentDeleted`) and part 1 of the evidence name the last backup, or who gave one up and when.
+    If somebody else's finalizer keeps the database after that, its `Ready` names it, and after ten minutes `ArchivedComponentDeleted` says that the
+    SGCluster is gone and the database is still there (not tried in a cluster).
   - **Its way to the API server:** the network policy `databases` lets the pods of a database, and of nothing else, reach the Kubernetes API server on
     its own port, because Patroni keeps its state there. The way is in the access matrix. While a domain is isolated it is closed too, so its database
     stops within about 30 seconds, also for its own domain, and says so in `Ready`. Afterwards it works again within seconds, with its data.

@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 )
 
 // When a database goes, what StackGres made for it goes a moment later, or stays: its last pods,
@@ -60,6 +61,25 @@ func (r *ChoApplicationReconciler) wentWithDatabase(ctx context.Context, app *ch
 	return last != nil && !last.StartedAt.Before(since), err
 }
 
+// staysWithout tells whether a database that is being deleted is still there a good while after its SGCluster
+// went. Then somebody else's finalizer keeps it, and nothing would say that its data is gone.
+func (r *ChoApplicationReconciler) staysWithout(lost *componentsLost, one *loss) bool {
+	if lost.going[one.component.UID] == nil {
+		return false
+	}
+	since, _ := r.clusterGone.LoadOrStore(types.UID(one.component.UID), time.Now())
+	return time.Since(since.(time.Time)) >= leftOverTime
+}
+
+// clusterEvent says that the SGCluster of a database went with it, before the database itself did. Whoever
+// deleted the database is who did that.
+func (r *ChoApplicationReconciler) clusterEvent(app *choristerv1alpha1.ChoApplication, lost *componentsLost, key string, one *loss) audit.Event {
+	event := r.lossEvent(app, actionArchiveDeleted, key, one)
+	event.Actor = destroyer(app, types.UID(one.component.UID), lost.going[one.component.UID], nil, event.Details)
+	event.Details["state"] = fmt.Sprintf("went with its database, of which there is a last backup. The database is being deleted and still there after %.0f minutes: its Ready says why", leftOverTime.Minutes())
+	return event
+}
+
 // noteGone puts the database at key on record as gone, with what is left of it, and says in the
 // details of its event if its SGCluster went with it.
 func (r *ChoApplicationReconciler) noteGone(ctx context.Context, app *choristerv1alpha1.ChoApplication, lost *componentsLost, key string, one *loss, details map[string]string) error {
@@ -81,6 +101,7 @@ func (r *ChoApplicationReconciler) noteGone(ctx context.Context, app *choristerv
 	if err != nil {
 		return err
 	}
+	r.clusterGone.Delete(types.UID(one.component.UID))
 	gone := choristerv1alpha1.GoneDatabase{Database: key, At: metav1.Now()}
 	for uid, cluster := range there {
 		if cluster == one.domain+"-"+one.component.Name {

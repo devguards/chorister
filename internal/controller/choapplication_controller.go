@@ -80,6 +80,9 @@ type ChoApplicationReconciler struct {
 	// origins says where the pods in production came from when this process last looked, by the
 	// UID of the application. A pod outlives its owner for a moment.
 	origins sync.Map
+	// clusterGone is when this process first saw a database that is being deleted without its SGCluster, by the
+	// UID of the database.
+	clusterGone sync.Map
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=choapplications,verbs=get;list;watch;create;update;patch;delete
