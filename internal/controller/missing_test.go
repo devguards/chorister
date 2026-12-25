@@ -338,7 +338,7 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(e.Details).To(And(HaveKey("deletedAt"), Not(HaveKey(actorUnknownDetail)), Not(HaveKey("goneAfter")), Not(HaveKey("alsoAskedToDelete"))))
 	})
 
-	DescribeTable("raises no alarm about what StackGres leaves of a database whose deletion is on record, but about all else", func(hangs bool) {
+	DescribeTable("raises no alarm about what StackGres leaves of a database whose deletion is on record, but about all else", func(hangs, byHand bool) {
 		// There is no StackGres here, so this says which of its objects there are.
 		there := map[string]*unstructured.Unstructured{}
 		made := func(kind schema.GroupVersionKind, name, uid string, more map[string]any) *unstructured.Unstructured {
@@ -396,7 +396,7 @@ var _ = Describe("What promotions put into production", func() {
 				if e.Details["component"]+e.Details["pods"]+e.Details["binding"] == "" {
 					continue // about the promotion
 				}
-				all = append(all, strings.ReplaceAll(strings.TrimSpace(e.Action+" "+e.Details["component"]+e.Details["pods"]+e.Details["binding"]+" "+e.Details["clusterDeleted"]+e.Details["sgCluster"]), production+"/", ""))
+				all = append(all, strings.ReplaceAll(strings.TrimSpace(e.Action+" "+e.Details["component"]+e.Details["pods"]+e.Details["binding"]+" "+e.Details["clusterDeleted"]+e.Details["sgCluster"]+e.Details["claim"]), production+"/", ""))
 			}
 			log.Events = nil
 			return all
@@ -411,6 +411,13 @@ var _ = Describe("What promotions put into production", func() {
 		database.Finalizers = []string{"test/last-backup"}
 		Expect(k8sClient.Update(ctx, database)).To(Succeed())
 		runs := pod("api-main-0", cluster, corev1.PodRunning)
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		claim := claimOf("api-main-data-api-main-0")
+		claim.Labels = map[string]string{"stackgres.io/cluster-name": "api-main"}
+		Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+		claim.Status.Phase = corev1.ClaimBound
+		Expect(k8sClient.Status().Update(ctx, claim)).To(Succeed())
 		pod("before", backup("before", "before", time.Now().Add(-time.Hour)), corev1.PodSucceeded)
 		role := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "api-main-patroni", Namespace: production, OwnerReferences: runs.OwnerReferences},
 			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "api-main-patroni"},
@@ -430,7 +437,27 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(k8sClient.Delete(ctx, database)).To(Succeed())
 		reconcileApp()
 		pod("last", backup("last", "last", time.Now().Add(time.Second)), corev1.PodSucceeded)
+		databases := &ChoDatabaseReconciler{Client: apps.Client, Scheme: k8sClient.Scheme()}
+		if byHand {
+			delete(there, "SGCluster/api-main")
+		}
+		Expect(databases.noteClusterDeletion(ctx, app, database)).To(Succeed())
 		delete(there, "SGCluster/api-main")
+		// The webhook notes who asks for the deletion of a claim: here the garbage collector of Kubernetes.
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		app.Status.Deletions = append(app.Status.Deletions, choristerv1alpha1.ProductionDeletion{UID: claim.UID, Object: "x", User: garbageCollector, At: metav1.Now()})
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		letGo(claim)
+		if byHand {
+			reconcileApp()
+			Expect(events()).To(Equal([]string{"ArchivedComponentDeleted ChoDatabase main PersistentVolumeClaim api-main-data-api-main-0", "ArchivedComponentDeleted ChoDatabase main SGCluster api-main"}))
+			return
+		}
+		if !hangs { // All of it is gone when chorister looks again, as after a restart.
+			Expect(k8sClient.Patch(ctx, database, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+			reconcileApp()
+			Expect(events()).To(Equal([]string{"ArchivedComponentDeleted ChoDatabase main SGCluster api-main"}))
+		}
 		reconcileApp()
 		Expect(events()).To(BeEmpty(), "the event about the database will say it")
 		if hangs {
@@ -439,11 +466,10 @@ var _ = Describe("What promotions put into production", func() {
 			reconcileApp()
 			e := log.GetEvents()[len(log.GetEvents())-1]
 			Expect(events()).To(Equal([]string{"ArchivedComponentDeleted ChoDatabase main SGCluster api-main"}))
-			Expect(e.Details["state"]).To(Equal("went with its database, of which there is a last backup. The database is being deleted and still there after 10 minutes: its Ready says why"))
+			Expect(e.Details["state"]).To(Equal("chorister deleted it, because somebody had deleted its database. The database is being deleted and still there after 10 minutes: its Ready says why"))
 			reconcileApp()
 			Expect(events()).To(BeEmpty(), "once")
 
-			databases := &ChoDatabaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
 			_, err := databases.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(database)})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(database), database)).To(Succeed())
@@ -455,9 +481,6 @@ var _ = Describe("What promotions put into production", func() {
 			Expect(events()).To(Equal([]string{"ArchivedComponentDeleted ChoDatabase main"}))
 			return
 		}
-		Expect(k8sClient.Patch(ctx, database, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
-		reconcileApp()
-		Expect(events()).To(Equal([]string{"ArchivedComponentDeleted ChoDatabase main SGCluster api-main"}))
 		settled()
 
 		By("a pod that another process of chorister finds, and one made later")
@@ -491,33 +514,52 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(note).To(ContainSubstring("which was gone at " + at.UTC().Format(time.RFC3339) + ". The pod was made after that"))
 		Expect(explained("other", corev1.PodSucceeded, at.Add(-time.Hour))).To(Equal("false false"), "chorister didn't ask for that backup")
 	},
-		Entry("when the database goes", false),
-		Entry("and says it if only the database itself stays", true),
+		Entry("when the database goes", false, false),
+		Entry("and says it if only the database itself stays", true, false),
+		Entry("such as when somebody deleted the SGCluster by hand before chorister did", false, true),
 	)
 
-	It("still reports an SGCluster that went before the last backup of its database began", func() {
-		one := &loss{component: choristerv1alpha1.PromotedComponent{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "main"},
-			DeletedAt: ptr.To(metav1.Now())}, domain: "api", volume: &choristerv1alpha1.PromotedVolume{}}
-		began := time.Now().Add(-time.Hour)
+	It("goes by its own note about the SGCluster of a database, and by who deleted a claim", func() {
+		database := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: production}, Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api"}}
+		key, owner := "SGCluster/"+production+"/api-main", "ChoDatabase/"+production+"/main"
 		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(err).NotTo(HaveOccurred())
-		apps.Client = interceptor.NewClient(direct, interceptor.Funcs{List: func(_ context.Context, _ client.WithWatch, list client.ObjectList, _ ...client.ListOption) error {
-			at := began.UTC().Format(time.RFC3339)
-			list.(*unstructured.UnstructuredList).Items = []unstructured.Unstructured{{Object: map[string]any{"spec": map[string]any{"sgCluster": "api-main"}, "status": map[string]any{
-				"process": map[string]any{"status": "Completed", "timing": map[string]any{"start": at, "stored": at}}}}}}
+		var there *metav1.ObjectMeta
+		databases := &ChoDatabaseReconciler{Client: interceptor.NewClient(direct, interceptor.Funcs{Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, o client.Object, _ ...client.GetOption) error {
+			if there == nil {
+				return apierrors.NewNotFound(schema.GroupResource{Resource: "sgclusters"}, key.Name)
+			}
+			o.SetUID(there.UID)
+			o.SetDeletionTimestamp(there.DeletionTimestamp)
 			return nil
-		}})
-		went := func() bool {
+		}})}
+		app.Status.Volumes = map[string]choristerv1alpha1.PromotedVolume{key: {Component: owner, UID: "cluster"}}
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		noted := func(cluster *metav1.ObjectMeta) bool {
 			GinkgoHelper()
-			with, err := apps.wentWithDatabase(ctx, app, &componentsLost{}, "SGCluster/"+production+"/api-main", one)
-			Expect(err).NotTo(HaveOccurred())
-			return with
+			there = cluster
+			Expect(databases.noteClusterDeletion(ctx, app, database)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			volume := app.Status.Volumes[key]
+			return wentWithDatabase(key, &loss{volume: &volume})
 		}
-		Expect(went()).To(BeFalse(), "an old backup")
-		began = time.Now().Add(time.Second)
-		Expect(went()).To(BeTrue())
-		one.component.DeletedAt = nil
-		Expect(went()).To(BeFalse(), "nobody deleted the database")
+		Expect(noted(nil)).To(BeFalse(), "somebody had deleted it before")
+		Expect(noted(&metav1.ObjectMeta{UID: "cluster", DeletionTimestamp: ptr.To(metav1.Now())})).To(BeFalse(), "somebody was deleting it already")
+		Expect(noted(&metav1.ObjectMeta{UID: "another"})).To(BeFalse(), "it isn't the one on record")
+		claim := &loss{component: choristerv1alpha1.PromotedComponent{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "main"}},
+			state: volumeDeleted, volume: &choristerv1alpha1.PromotedVolume{Component: owner, UID: "claim"}}
+		by := func(user string, at time.Time) bool {
+			app.Status.Deletions = append(app.Status.Deletions, choristerv1alpha1.ProductionDeletion{UID: "claim", User: user, At: metav1.NewTime(at)})
+			defer func() { app.Status.Deletions = nil }()
+			return collected(app, claim)
+		}
+		Expect(by(garbageCollector, time.Now())).To(BeFalse(), "chorister didn't delete the SGCluster")
+		Expect(noted(&metav1.ObjectMeta{UID: "cluster"})).To(BeTrue())
+		Expect(noted(nil)).To(BeTrue(), "it stays on record when it is gone")
+		Expect(by(garbageCollector, time.Now().Add(time.Second))).To(BeTrue())
+		Expect(by(garbageCollector, time.Now().Add(-time.Minute))).To(BeFalse(), "before chorister deleted the SGCluster")
+		Expect(by("mallory@example.com", time.Now().Add(time.Second))).To(BeFalse())
+		Expect(collected(app, claim)).To(BeFalse(), "nobody knows who it was")
 	})
 
 	It("is what runs there, whatever others make of the objects of chorister", func() {

@@ -1021,6 +1021,12 @@ spec:
                         before somebody deletes it, this is gone.
                       format: date-time
                       type: string
+                    deletedAt:
+                      description: |-
+                        deletedAt is there for an SGCluster that chorister itself deletes, because somebody deleted its
+                        database: when that began. One that anybody else had deleted before doesn't get it.
+                      format: date-time
+                      type: string
                     request:
                       description: |-
                         request is the promotion request that had last copied the component when this was

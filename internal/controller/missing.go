@@ -247,13 +247,14 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 					return nil, nil, nil, err
 				}
 			}
-			if with, err := r.wentWithDatabase(ctx, app, lost, key, &one); err != nil {
-				return nil, nil, nil, err
-			} else if with && !r.staysWithout(lost, &one) {
+			if with := wentWithDatabase(key, &one); collected(app, &one) || with && !r.staysWithout(lost, &one) {
 				continue // The event about the database has it, or will.
 			} else if with {
 				events = append(events, r.clusterEvent(app, lost, key, &one))
-				delete(lost.volumes, key)
+				maps.DeleteFunc(lost.volumes, func(volume string, _ choristerv1alpha1.PromotedVolume) bool {
+					other, gone := lost.losses[volume]
+					return volume == key || gone && other.component.UID == one.component.UID && collected(app, &other)
+				})
 				continue
 			}
 			event := r.lossEvent(app, actionArchiveDeleted, key, &one)

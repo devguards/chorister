@@ -398,6 +398,8 @@ means:
     bucket, isn't deleted: the webhooks refuse it, and if they were off, chorister waits. An administrator gives a database up by name, in the
     annotation `chorister.dev/delete-without-backup` of the application (`<domain>/<database>`), and chorister takes the name off when it is gone. The event
     of the deletion (`DomainNamespaceDeleted`, `ArchivedComponentDeleted`) and part 1 of the evidence name the last backup, or who gave one up and when.
+    That is one event with the person: the SGCluster that chorister deletes with the database and the claims that Kubernetes collects after that have none
+    of their own (tested, not tried in a cluster yet). Those that somebody deletes by hand do.
     If somebody else's finalizer keeps the database after that, its `Ready` names it, and after ten minutes `ArchivedComponentDeleted` says that the
     SGCluster is gone and the database is still there (not tried in a cluster).
   - **Its way to the API server:** the network policy `databases` lets the pods of a database, and of nothing else, reach the Kubernetes API server on

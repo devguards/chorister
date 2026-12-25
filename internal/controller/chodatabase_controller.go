@@ -433,6 +433,9 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 	} else if !done {
 		return ctrl.Result{RequeueAfter: appliedCheck}, nil
 	}
+	if err := r.noteClusterDeletion(ctx, plan.app, db); err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.deleteCluster(ctx, db); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -467,6 +470,29 @@ func (r *ChoDatabaseReconciler) deleteCluster(ctx context.Context, db *chorister
 		}
 	}
 	return nil
+}
+
+// noteClusterDeletion puts on record in app that chorister is about to delete the SGCluster of db
+// itself. So that it goes with its database is no news, see wentWithDatabase.
+func (r *ChoDatabaseReconciler) noteClusterDeletion(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase) error {
+	if app == nil {
+		return nil
+	}
+	name := client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}
+	key := sgClusterGVK.Kind + "/" + name.String()
+	volume, ok := app.Status.Volumes[key]
+	if !ok || volume.DeletedAt != nil {
+		return nil
+	}
+	cluster, err := clusterNow(ctx, r.Client, name)
+	if err != nil || cluster == nil || cluster.GetDeletionTimestamp() != nil || string(cluster.GetUID()) != volume.UID {
+		return err
+	}
+	now := metav1.Now()
+	volume.DeletedAt = &now
+	app = app.DeepCopy()
+	app.Status.Volumes[key] = volume
+	return r.Status().Update(ctx, app)
 }
 
 // isNoMatchError returns true if the error indicates no matching CRD was found.

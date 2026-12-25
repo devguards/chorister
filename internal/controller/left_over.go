@@ -43,22 +43,39 @@ import (
 // leftOverTime is how long what belonged to a database may outlive it.
 const leftOverTime = 10 * time.Minute
 
-// wentWithDatabase tells whether one is only that the SGCluster of a database goes with it: somebody
-// deleted the database after its time, and there is a complete backup that began after that. So the
-// SGCluster was there until all of its data was in the bucket, and whoever deleted it took nothing.
-func (r *ChoApplicationReconciler) wentWithDatabase(ctx context.Context, app *choristerv1alpha1.ChoApplication, lost *componentsLost, key string, one *loss) (bool, error) {
-	if one.volume == nil || one.component.Kind != kindDatabase || !strings.HasPrefix(key, sgClusterGVK.Kind+"/") {
-		return false, nil
+// wentWithDatabase tells whether one is only that chorister deleted the SGCluster of a database itself,
+// because somebody had deleted the database after its time. chorister does that when there is a last
+// backup or somebody gave that up, and has noted the UID of the SGCluster before.
+func wentWithDatabase(key string, one *loss) bool {
+	return one.volume != nil && one.volume.DeletedAt != nil && strings.HasPrefix(key, sgClusterGVK.Kind+"/")
+}
+
+// garbageCollector is the name under which Kubernetes deletes what belonged to something that is gone.
+const garbageCollector = "system:serviceaccount:kube-system:generic-garbage-collector"
+
+// collected tells whether one is only that Kubernetes deleted a volume claim of a database after
+// chorister had deleted the SGCluster that it belonged to. The webhook has noted, with the UID of the
+// claim, who asked for its deletion and when: anybody else, or a time before that, is news.
+func collected(app *choristerv1alpha1.ChoApplication, one *loss) bool {
+	if one.volume == nil || one.component.Kind != kindDatabase || one.state != volumeDeleted {
+		return false
 	}
-	since := one.component.DeletedAt
-	if since == nil {
-		since = lost.going[one.component.UID]
+	var since *metav1.Time
+	for key, volume := range app.Status.Volumes {
+		if volume.Component == one.volume.Component && strings.HasPrefix(key, sgClusterGVK.Kind+"/") {
+			since = volume.DeletedAt
+		}
 	}
-	if since == nil {
-		return false, nil
+	noted := false
+	for _, d := range app.Status.Deletions {
+		if d.UID != types.UID(one.volume.UID) {
+			continue
+		}
+		if noted = since != nil && d.User == garbageCollector && !d.At.Before(since); !noted {
+			return false
+		}
 	}
-	last, err := lastBackupOf(ctx, r.Client, app, one.domain, one.component.Name)
-	return last != nil && !last.StartedAt.Before(since), err
+	return noted
 }
 
 // staysWithout tells whether a database that is being deleted is still there a good while after its SGCluster
@@ -76,7 +93,7 @@ func (r *ChoApplicationReconciler) staysWithout(lost *componentsLost, one *loss)
 func (r *ChoApplicationReconciler) clusterEvent(app *choristerv1alpha1.ChoApplication, lost *componentsLost, key string, one *loss) audit.Event {
 	event := r.lossEvent(app, actionArchiveDeleted, key, one)
 	event.Actor = destroyer(app, types.UID(one.component.UID), lost.going[one.component.UID], nil, event.Details)
-	event.Details["state"] = fmt.Sprintf("went with its database, of which there is a last backup. The database is being deleted and still there after %.0f minutes: its Ready says why", leftOverTime.Minutes())
+	event.Details["state"] = fmt.Sprintf("chorister deleted it, because somebody had deleted its database. The database is being deleted and still there after %.0f minutes: its Ready says why", leftOverTime.Minutes())
 	return event
 }
 
@@ -114,9 +131,7 @@ func (r *ChoApplicationReconciler) noteGone(ctx context.Context, app *choristerv
 		}
 		gone.UIDs = append(gone.UIDs, types.UID(was.UID))
 		if cluster, ok := lost.losses[volume]; ok {
-			if with, err := r.wentWithDatabase(ctx, app, lost, volume, &cluster); err != nil {
-				return err
-			} else if with {
+			if wentWithDatabase(volume, &cluster) {
 				details["clusterDeleted"] = ruleName(volume)
 			}
 		}

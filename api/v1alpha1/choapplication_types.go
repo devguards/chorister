@@ -550,6 +550,11 @@ type PromotedVolume struct {
 	// before somebody deletes it, this is gone.
 	// +optional
 	DeletableAfter *metav1.Time `json:"deletableAfter,omitempty"`
+
+	// deletedAt is there for an SGCluster that chorister itself deletes, because somebody deleted its
+	// database: when that began. One that anybody else had deleted before doesn't get it.
+	// +optional
+	DeletedAt *metav1.Time `json:"deletedAt,omitempty"`
 }
 
 // Same tells whether other is the same object.
