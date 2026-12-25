@@ -2603,6 +2603,7 @@ func TestCLI_Apply_UpdateExisting(t *testing.T) {
 kind: ChoCompute
 metadata:
   name: api
+  labels: {team: new}
 spec:
   application: myapp
   domain: payments
@@ -2624,6 +2625,10 @@ spec:
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "api",
 			Namespace: "myapp-payments-sandbox-alice",
+			// The webhook refuses an update that takes away a finalizer of chorister.
+			Finalizers:  []string{"chorister.dev/test"},
+			Labels:      map[string]string{"team": "old", "other": "stays"},
+			Annotations: map[string]string{"chorister.dev/edits": "[]"},
 		},
 		Spec: choristerv1alpha1.ChoComputeSpec{
 			Application: "myapp",
@@ -2655,6 +2660,10 @@ spec:
 	}
 	if compute.Spec.Image != "myregistry/api:v2" {
 		t.Fatalf("expected image v2, got %s", compute.Spec.Image)
+	}
+	if len(compute.Finalizers) != 1 || compute.Annotations["chorister.dev/edits"] == "" ||
+		compute.Labels["team"] != "new" || compute.Labels["other"] != "stays" {
+		t.Errorf("apply took something away that isn't in the file: %+v", compute.ObjectMeta)
 	}
 }
 

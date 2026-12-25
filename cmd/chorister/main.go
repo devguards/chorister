@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -540,12 +541,25 @@ func applyResource(cmd *cobra.Command, c client.Client, obj client.Object, name,
 		}
 		return 1, 0, nil
 	}
-	// Resource exists — update it, preserving the resource version.
+	// Resource exists — update it. What isn't in the file stays, above all the finalizers: the webhook
+	// refuses to remove those of chorister.
 	obj.SetResourceVersion(existing.GetResourceVersion())
+	obj.SetFinalizers(existing.GetFinalizers())
+	obj.SetOwnerReferences(existing.GetOwnerReferences())
+	obj.SetLabels(merged(existing.GetLabels(), obj.GetLabels()))
+	obj.SetAnnotations(merged(existing.GetAnnotations(), obj.GetAnnotations()))
 	if updateErr := c.Update(cmd.Context(), obj); updateErr != nil {
 		return 0, 0, fmt.Errorf("updating %s/%s: %w", ns, name, updateErr)
 	}
 	return 0, 1, nil
+}
+
+// merged returns what is in base or in over, which wins.
+func merged(base, over map[string]string) map[string]string {
+	all := map[string]string{}
+	maps.Copy(all, base)
+	maps.Copy(all, over)
+	return all
 }
 
 // --- sandbox ---
