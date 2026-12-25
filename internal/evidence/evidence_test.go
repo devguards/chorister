@@ -439,6 +439,14 @@ func TestFindingsFromEvents(t *testing.T) {
 			cluster("WebhooksMissing", "ValidatingWebhookConfiguration chorister-validating-webhook-configuration was deleted and made again", "from", "2026-01-01T01:59:58Z"),
 			cluster("WebhooksRestored", "", "until", "2026-01-01T02:00:00Z")}, ended: []string{
 			"From 2026-01-01 01:59:58 to 02:00:00: **The webhooks that check every change of applications, memberships and requests were not all in force**: chorister-validating-webhook-configuration" + meanwhile + ofShop + compare + " (see events 2 and 3)"}},
+		"kinds that were changed for a moment": {events: []audit.Event{event("ApplicationCreated"),
+			cluster("SchemasMissing", "CustomResourceDefinition choapplications.chorister.dev was changed 2 times, and is as it should be again", "from", "2026-01-01T01:59:58Z",
+				"client", `kubectl-edit at 2026-01-01T01:59:58Z in choapplications.chorister.dev: consumes.default is new: "c"`),
+			cluster("SchemasRestored", "", "until", "2026-01-01T02:00:00Z")}, ended: []string{
+			"From 2026-01-01 01:59:58 to 02:00:00: **The kinds of chorister, which say what its objects can say, were not all as chorister ships them**: choapplications.chorister.dev" +
+				`. Changed with kubectl-edit at 2026-01-01T01:59:58Z in choapplications.chorister.dev: consumes.default is new: "c"` +
+				". In that time, chorister may have read objects with values that nobody wrote, or without some that somebody wrote. What was saved meanwhile keeps them. Look at " + ofShop +
+				", and at the components in production and in the sandboxes, such as ChoCompute, for values that nobody knows" + compare + " (see events 2 and 3)"}},
 		"rules that were off while chorister was": {events: []audit.Event{event("ApplicationCreated"), cluster("AdmissionRulesMissing", missing, "notBefore", "2026-01-01T00:30:00Z"),
 			cluster("AdmissionRulesRestored", "", "until", "2026-01-01T01:10:00Z")}, ended: []string{
 			"At 2026-01-01 01:10:00: **The rules that let only chorister change the network, access and production were not all in force**: chorister-rights. " +

@@ -25,6 +25,7 @@ import (
 
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -32,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/webhookcert"
 )
@@ -123,7 +125,15 @@ func (i *installer) uninstall(ctx context.Context, confirm bool) error {
 		return err
 	}
 	for _, object := range installed {
-		if err := i.Delete(ctx, object); client.IgnoreNotFound(err) != nil {
+		err := until(ctx, waitForUninstall, func(ctx context.Context) (string, error) {
+			err := i.Delete(ctx, object)
+			// The rule that protects the kinds is gone, but holds for a moment longer.
+			if apierrors.IsForbidden(err) && object.GetObjectKind().GroupVersionKind() == admission.SchemaKind {
+				return err.Error(), nil
+			}
+			return "", client.IgnoreNotFound(err)
+		})
+		if err != nil {
 			return fmt.Errorf("delete %s: %w", describe(object), err)
 		}
 		i.say("deleted %s", describe(object))

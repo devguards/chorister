@@ -81,6 +81,8 @@ type ChoClusterReconciler struct {
 	// controller doesn't answer them. Without either nobody looks at them.
 	Webhooks    *WebhookGuard
 	WebhooksOff bool
+	// Schemas puts back the kinds of chorister. Without it nobody looks at them.
+	Schemas *SchemaGuard
 
 	// woken is when something first happened to the rules since the last look, in Unix
 	// nanoseconds. seen is what this process saw of them, by cluster and condition.
@@ -125,6 +127,13 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if !deleting && controllerutil.AddFinalizer(cluster, clusterFinalizerName) {
 		if err := r.Update(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
+		}
+	}
+	if r.Schemas != nil {
+		// Before the first write: with the kinds of an older version, the API server would drop
+		// fields of the record, and then its seal would be wrong.
+		if err := r.Schemas.putBack(ctx); err != nil {
+			log.Error(err, "Failed to put right the kinds of chorister")
 		}
 	}
 	if err := r.checkRecord(ctx, cluster); err != nil {
@@ -891,5 +900,5 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		r.woken.CompareAndSwap(0, time.Now().UnixNano())
 		return r.allClusters(ctx, obj)
 	}
-	return watchRules(mgr, c, wake, append(slices.Clone(admission.Kinds), admission.WebhookKinds...)...)
+	return watchRules(mgr, c, wake, append(slices.Concat(admission.Kinds, admission.WebhookKinds), admission.SchemaKind)...)
 }

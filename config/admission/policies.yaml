@@ -678,3 +678,47 @@ metadata:
 spec:
   policyName: own-namespace
   validationActions: [Deny]
+---
+# The kinds of chorister say more than which fields there are. With a default in one, the API
+# server puts a value into every object that says nothing about that field, whenever anybody reads
+# it: no edit, and no rule or webhook sees it. That can be a path that nobody declared. Without a
+# field, it drops what people wrote there. And when a kind goes, all its objects go, unasked.
+# So only chorister changes them, also for "chorister setup": the new version does it when it
+# starts. Whoever finds one missing may create it, and chorister corrects it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: schemas
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [apiextensions.k8s.io]
+      apiVersions: ["*"]
+      operations: [UPDATE, DELETE]
+      resources: [customresourcedefinitions]
+  matchConditions: # Not the name in the request: there is none when somebody deletes all of them.
+  - name: of-chorister
+    expression: oldObject.metadata.name.endsWith(".chorister.dev")
+  variables:
+  - name: chorister
+    expression: >-
+      "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
+      request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
+  validations:
+  # The generation changes with the content, not with labels and annotations.
+  - expression: >-
+      variables.chorister || request.operation == "UPDATE" && object.metadata.generation == oldObject.metadata.generation
+    reason: Forbidden
+    message: >-
+      only chorister changes its own kinds, because that changes what every object of them says. A new
+      version of chorister does it when it starts. In an emergency, see "Break-glass" in
+      SECURITY_COMPLIANCE.md
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: schemas
+spec:
+  policyName: schemas
+  validationActions: [Deny]

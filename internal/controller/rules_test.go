@@ -438,3 +438,123 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 		Expect(events()).To(Equal([]string{"WebhooksRestored: "}))
 	})
 })
+
+var _ = Describe("The kinds of chorister", func() {
+	const name = "choapplications.chorister.dev"
+	var (
+		log     *audit.MemoryLogger
+		cluster *choristerv1alpha1.ChoCluster
+		r       *ChoClusterReconciler
+		direct  client.Client
+	)
+	look := func() {
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cluster)})
+		ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+	}
+	state := func() metav1.Condition {
+		return *meta.FindStatusCondition(cluster.Status.Conditions, conditionSchemas)
+	}
+	events := func() (found []audit.Event) {
+		for _, e := range log.GetEvents() {
+			if strings.HasPrefix(e.Action, "Schemas") {
+				found = append(found, e)
+			}
+		}
+		log.Events = nil
+		return found
+	}
+	get := func() *unstructured.Unstructured {
+		kind := &unstructured.Unstructured{}
+		kind.SetGroupVersionKind(admission.SchemaKind)
+		ExpectWithOffset(1, direct.Get(ctx, client.ObjectKey{Name: name}, kind)).To(Succeed())
+		return kind
+	}
+	tamper := func() {
+		kind := get()
+		version := kind.Object["spec"].(map[string]any)["versions"].([]any)[0].(map[string]any)
+		Expect(unstructured.SetNestedField(version, "nobody wrote this", "schema", "openAPIV3Schema", "properties", "spec", "properties", "policy", "properties", "nobody", "default")).To(Succeed())
+		Expect(unstructured.SetNestedField(version, "string", "schema", "openAPIV3Schema", "properties", "spec", "properties", "policy", "properties", "nobody", "type")).To(Succeed())
+		Expect(direct.Update(ctx, kind, client.FieldOwner("kubectl-edit"))).To(Succeed())
+	}
+
+	BeforeEach(func() {
+		var err error
+		direct, err = client.New(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		log = &audit.MemoryLogger{}
+		cluster = &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("schemas%d", time.Now().UnixNano()), Namespace: "default"}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		guard := &SchemaGuard{Client: direct}
+		DeferCleanup(func() {
+			Expect(guard.putBack(ctx)).To(Succeed())
+			deleteCluster(cluster)
+		})
+		r = &ChoClusterReconciler{Client: direct, Scheme: direct.Scheme(), AuditLogger: log, Schemas: guard}
+		for range 3 {
+			look()
+		}
+		Expect(state().Status).To(Equal(metav1.ConditionTrue), state().Message)
+		Expect(events()).To(ConsistOf(HaveField("Action", "SchemasRecorded")))
+	})
+
+	It("are put right when somebody changes one, and it is on record which and what", func() {
+		tamper()
+		look()
+		Expect(fmt.Sprint(get().Object)).NotTo(ContainSubstring("nobody wrote this"))
+		Expect(state().Status).To(Equal(metav1.ConditionUnknown), "it could be another version of chorister")
+		seen := r.seen[cluster.Name+"/"+conditionSchemas]
+		seen.wrong = seen.wrong.Add(-settlingTime)
+		r.seen[cluster.Name+"/"+conditionSchemas] = seen
+		look()
+		found := events()
+		Expect(found).To(HaveLen(2))
+		Expect(found[0].Action).To(Equal("SchemasMissing"))
+		Expect(found[0].Details["problems"]).To(Equal("CustomResourceDefinition " + name + " was changed 2 times, and is as it should be again"))
+		Expect(found[0].Details["client"]).To(MatchRegexp(`^kubectl-edit at \S+ in ` + name + `: versions\[0\]\.schema\S+policy\.properties\.nobody is new: \{"default":"nobody wrote this","type":"string"\}$`))
+		Expect(found[1].Action).To(Equal("SchemasRestored"))
+		Expect(state().Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("show a change that somebody undid while chorister was away", func() {
+		before := get()
+		tamper()
+		undone := get()
+		undone.Object["spec"] = before.Object["spec"]
+		Expect(direct.Update(ctx, undone)).To(Succeed())
+		r = &ChoClusterReconciler{Client: direct, Scheme: direct.Scheme(), AuditLogger: log, Schemas: &SchemaGuard{Client: direct}}
+		look()
+		found := events()
+		Expect(found).To(HaveLen(2))
+		Expect(found[0].Details["problems"]).To(ContainSubstring(name + " was changed 2 times"))
+		Expect(found[0].Details["notBefore"]).NotTo(BeEmpty())
+	})
+
+	It("are brought up to date by a new version, which is no part of a later gap", func() {
+		tamper()
+		for i, fact := range cluster.Status.Audited.Facts {
+			if ruleName, record, ok := readRuleFact(fact); ok && strings.HasSuffix(ruleName, name) {
+				record.version, record.generation = "older", record.generation+1
+				cluster.Status.Audited.Facts[i] = record.fact(ruleName)
+			}
+		}
+		sealRecord(cluster)
+		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+		look()
+		found := events()
+		Expect(found).To(ConsistOf(HaveField("Action", "SchemasUpdated")))
+		Expect(found[0].Details["rules"]).To(Equal("CustomResourceDefinition " + name + " (once)"))
+		Expect(r.Schemas.changes.take()).To(BeEmpty())
+	})
+
+	It("don't count what the API server itself writes about them", func() {
+		kind := get()
+		conditions, _, _ := unstructured.NestedSlice(kind.Object, "status", "conditions")
+		conditions[0].(map[string]any)["message"] = "somebody else says so"
+		Expect(unstructured.SetNestedSlice(kind.Object, conditions, "status", "conditions")).To(Succeed())
+		Expect(direct.Status().Update(ctx, kind)).To(Succeed())
+		look()
+		Expect(events()).To(BeEmpty())
+		Expect(state().Status).To(Equal(metav1.ConditionTrue))
+	})
+})

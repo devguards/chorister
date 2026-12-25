@@ -483,6 +483,9 @@ func (s *summary) logSection() {
 	if slices.ContainsFunc(shown, func(r audit.Record) bool { return strings.HasPrefix(r.Action, "Webhooks") }) {
 		s.line("The webhooks check and note who changes applications, memberships and requests.\n")
 	}
+	if slices.ContainsFunc(shown, func(r audit.Record) bool { return strings.HasPrefix(r.Action, "Schemas") }) {
+		s.line("The schemas are the kinds of chorister: which fields its objects have, and what the API server puts into them by itself.\n")
+	}
 	s.table([]string{"Nr", "Time", "What", "Who", "Domain", "Object", "Details"}, rows)
 }
 

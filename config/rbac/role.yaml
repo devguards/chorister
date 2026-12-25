@@ -82,6 +82,34 @@ rules:
   - get
   - update
 - apiGroups:
+  - apiextensions.k8s.io
+  resources:
+  - customresourcedefinitions
+  verbs:
+  - create
+  - list
+  - watch
+- apiGroups:
+  - apiextensions.k8s.io
+  resourceNames:
+  - choapplications.chorister.dev
+  - chocaches.chorister.dev
+  - choclusters.chorister.dev
+  - chocomputes.chorister.dev
+  - chodatabases.chorister.dev
+  - chodomainmemberships.chorister.dev
+  - chonetworks.chorister.dev
+  - chopromotionrequests.chorister.dev
+  - choqueues.chorister.dev
+  - chosandboxes.chorister.dev
+  - chostorages.chorister.dev
+  - chovulnerabilityreports.chorister.dev
+  resources:
+  - customresourcedefinitions
+  verbs:
+  - get
+  - update
+- apiGroups:
   - apps
   resources:
   - controllerrevisions

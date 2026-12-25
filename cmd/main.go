@@ -356,11 +356,17 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	schemaGuard := &controller.SchemaGuard{Client: directClient, Cache: mgr.GetCache()}
+	if err := mgr.Add(schemaGuard); err != nil {
+		setupLog.Error(err, "Failed to set up the watch on the kinds of chorister")
+		os.Exit(1)
+	}
 	if err := (&controller.ChoClusterReconciler{
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
 		Webhooks:       webhookGuard,
 		WebhooksOff:    webhooksOff,
+		Schemas:        schemaGuard,
 		Scheme:         mgr.GetScheme(),
 		AuditLogger:    auditLogger,
 		ClusterClients: clusterClients,

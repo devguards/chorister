@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -54,14 +55,19 @@ type WebhookGuard struct {
 
 	mu sync.Mutex
 	// bundles are the certificates that a configuration had when it was last right, for
-	// those that chorister didn't make. writers are the programs that changed one.
+	// those that chorister didn't make.
 	bundles map[string]string
-	writers []string
+	changes changesSeen
 }
 
 // Start looks whenever something happens to the configurations, and every minute.
 func (g *WebhookGuard) Start(ctx context.Context) error {
-	log := logf.FromContext(ctx).WithName("webhook-guard")
+	return keepRight(ctx, g.Cache, "configurations of the webhooks", g.putBack, admission.WebhookKinds...)
+}
+
+// keepRight calls putBack whenever something happens to an object of these kinds, and every minute.
+func keepRight(ctx context.Context, from cache.Cache, what string, putBack func(context.Context) error, kinds ...schema.GroupVersionKind) error {
+	log := logf.FromContext(ctx).WithName("guard")
 	wake := make(chan struct{}, 1)
 	poke := func() {
 		select {
@@ -69,25 +75,25 @@ func (g *WebhookGuard) Start(ctx context.Context) error {
 		default:
 		}
 	}
-	for _, kind := range admission.WebhookKinds {
+	for _, kind := range kinds {
 		object := &metav1.PartialObjectMetadata{}
 		object.SetGroupVersionKind(kind)
-		informer, err := g.Cache.GetInformer(ctx, object)
+		informer, err := from.GetInformer(ctx, object)
 		if err != nil {
-			return fmt.Errorf("watch the configurations of the webhooks: %w", err)
+			return fmt.Errorf("watch the %s: %w", what, err)
 		}
 		if _, err := informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
 			AddFunc:    func(any) { poke() },
 			UpdateFunc: func(any, any) { poke() },
 			DeleteFunc: func(any) { poke() },
 		}); err != nil {
-			return fmt.Errorf("watch the configurations of the webhooks: %w", err)
+			return fmt.Errorf("watch the %s: %w", what, err)
 		}
 	}
 	for {
 		again := time.Minute
-		if err := g.putBack(ctx); err != nil {
-			log.Error(err, "Failed to put back the configurations of the webhooks")
+		if err := putBack(ctx); err != nil {
+			log.Error(err, "Failed to put back the "+what)
 			again = 2 * time.Second
 		}
 		select {
@@ -133,7 +139,7 @@ func (g *WebhookGuard) putBack(ctx context.Context) error {
 			log.Info("Put back a configuration of the webhooks that was missing", "rule", rule.Name)
 			continue
 		}
-		g.note(rule.Object)
+		g.changes.note(shipped[i], rule.Object)
 		fixed := rule.Object.DeepCopy()
 		fixed.Object["webhooks"] = want.Object["webhooks"]
 		if err := g.Client.Update(ctx, fixed); err != nil {
@@ -172,33 +178,97 @@ func (g *WebhookGuard) remembered(name string) string {
 	return g.bundles[name]
 }
 
-// note keeps which program changed an object last, before chorister writes over that. It
-// says what somebody used, not who it was.
-func (g *WebhookGuard) note(object *unstructured.Unstructured) {
+// SchemaGuard does the same for the kinds of chorister (CustomResourceDefinitions). A default
+// that somebody adds to one is in every object that chorister reads from then on, although
+// nobody edited it. It also brings them up to date for a new version of chorister, because the
+// admission rule "schemas" lets nobody else.
+type SchemaGuard struct {
+	// Client must not read from a cache.
+	Client client.Client
+	Cache  cache.Cache
+
+	changes changesSeen
+}
+
+// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=list;watch;create
+// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,resourceNames=choapplications.chorister.dev;chocaches.chorister.dev;choclusters.chorister.dev;chocomputes.chorister.dev;chodatabases.chorister.dev;chodomainmemberships.chorister.dev;chonetworks.chorister.dev;chopromotionrequests.chorister.dev;choqueues.chorister.dev;chosandboxes.chorister.dev;chostorages.chorister.dev;chovulnerabilityreports.chorister.dev,verbs=get;update
+
+// Start looks whenever something happens to a kind, and every minute.
+func (g *SchemaGuard) Start(ctx context.Context) error {
+	return keepRight(ctx, g.Cache, "kinds of chorister", g.putBack, admission.SchemaKind)
+}
+
+// putBack makes the kinds what chorister ships. An object that somebody wrote in the meantime
+// keeps what the API server put in; see unedited.go.
+func (g *SchemaGuard) putBack(ctx context.Context) error {
+	shipped, err := admission.Schemas()
+	if err != nil {
+		return err
+	}
+	kinds, err := admission.Look(ctx, g.Client, shipped)
+	if err != nil {
+		return err
+	}
+	log := logf.FromContext(ctx).WithName("schema-guard")
+	for i, kind := range kinds {
+		switch {
+		case kind.Problem == "":
+		case kind.Object == nil:
+			if err := g.Client.Create(ctx, shipped[i].DeepCopy()); err != nil && !errors.IsAlreadyExists(err) {
+				return err
+			}
+			log.Info("Put back a kind that was missing", "rule", kind.Name)
+		default:
+			fixed := kind.Object.DeepCopy()
+			fixed.Object["spec"] = shipped[i].DeepCopy().Object["spec"]
+			if err := g.Client.Update(ctx, fixed); err != nil {
+				return err
+			}
+			g.changes.note(shipped[i], kind.Object)
+			log.Info("Put right a kind that was changed", "rule", kind.Name)
+		}
+	}
+	return nil
+}
+
+// changesSeen are the changes that a guard put right and that aren't on record yet: which
+// program made them, and what they were.
+type changesSeen struct {
+	mu   sync.Mutex
+	list []string
+}
+
+// note keeps who changed an object last, before chorister writes over that. It says what
+// somebody used, not who it was.
+func (c *changesSeen) note(shipped, object *unstructured.Unstructured) {
 	var last metav1.ManagedFieldsEntry
 	for _, field := range object.GetManagedFields() {
-		if field.Time != nil && (last.Time == nil || field.Time.After(last.Time.Time)) {
+		if field.Time != nil && field.Subresource == "" && (last.Time == nil || field.Time.After(last.Time.Time)) {
 			last = field
 		}
 	}
 	if last.Time == nil {
 		return
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if len(g.writers) < 10 {
-		g.writers = append(g.writers, fmt.Sprintf("%s at %s", last.Manager, last.Time.UTC().Format(time.RFC3339)))
+	text := fmt.Sprintf("%s at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
+	if shipped.GroupVersionKind() == admission.SchemaKind {
+		text += fmt.Sprintf(" in %s: %s", shipped.GetName(), admission.Differences(shipped, object))
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.list) < 10 {
+		c.list = append(c.list, text)
 	}
 }
 
-// clients returns which programs changed the configurations since the last time, if known.
-func (g *WebhookGuard) clients() string {
-	if g == nil {
+// take returns the changes since the last time, if known.
+func (c *changesSeen) take() string {
+	if c == nil {
 		return ""
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	clients := strings.Join(g.writers, "; ")
-	g.writers = nil
-	return clients
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	changes := strings.Join(c.list, "; ")
+	c.list = nil
+	return changes
 }

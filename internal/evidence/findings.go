@@ -389,7 +389,7 @@ func (s *summary) timesSection() {
 	s.line("Part 1 has one line for what happened several times. Here is each time. The events are in part 7 and in `%s`.\n", auditLogFile)
 	var gaps *gap
 	for _, f := range many {
-		if f.gap != nil && !f.gap.webhooks {
+		if f.gap != nil && f.gap.what == ofRules {
 			gaps = gaps.and(f.gap)
 		}
 	}
@@ -548,6 +548,7 @@ const (
 var remarkable = []struct{ found, gone, detail string }{
 	{"AdmissionRulesMissing", "AdmissionRulesRestored", ""},
 	{"WebhooksMissing", "WebhooksRestored", ""},
+	{"SchemasMissing", "SchemasRestored", ""},
 	{"ForeignNetworkPolicyFound", "ForeignNetworkPolicyGone", ofPolicy},
 	{"ForeignRoleBindingFound", "ForeignRoleBindingGone", "binding"},
 	{"UnpromotedComponentFound", "UnpromotedComponentGone", "component"},
@@ -830,7 +831,7 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 			}
 			switch kind.detail {
 			case "":
-				s.findRulesOff(f, e, strings.HasPrefix(kind.found, "Webhooks"))
+				s.findRulesOff(f, e, strings.TrimSuffix(kind.found, "Missing"))
 			case ofPolicy:
 				for _, d := range s.differences {
 					if d.opened(name) && d.beganBefore(e.end) && e.beganBefore(d.end) {
@@ -950,10 +951,10 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			if isSetup(s.c.log.Records(), e) {
 				continue // There was nothing yet that somebody could have changed.
 			}
-			told["AdmissionRulesRecorded"], told[webhooksRecorded] = true, true
+			told["AdmissionRulesRecorded"], told["WebhooksRecorded"], told["SchemasRecorded"] = true, true, true
 			found.rank = rulesOff
 			found.title = "What chorister had on record about its rules and webhooks can't be relied on"
-			found.detail, found.noStart, found.gap = neverKnown(e), true, s.gap(false, nil)
+			found.detail, found.noStart, found.gap = neverKnown(e), true, s.gap(ofRules, nil)
 			if end := s.clusterDeletedBefore(e); end != nil {
 				found.title = "The ChoCluster was deleted, and with it what chorister had on record about its rules and webhooks"
 				found.from, found.noStart = end.Timestamp, false
@@ -964,18 +965,22 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 				found.detail = fmt.Sprintf("%s by %s. chorister had none until there was a new one, %s. So nobody can tell whether the rules and webhooks were off in that time",
 					end.Resource, end.Actor, e.Resource)
 			}
-		case "AdmissionRulesRecorded", webhooksRecorded:
+		case "AdmissionRulesRecorded", "WebhooksRecorded", "SchemasRecorded":
 			// A new record always comes with these.
 			if again := told[e.Action]; again || isSetup(s.c.log.Records(), e) {
 				told[e.Action] = false
 				continue
 			}
 			found.rank = rulesOff
+			what := strings.TrimSuffix(e.Action, "Recorded")
 			found.title = "chorister had its rules on record only from then on"
-			if e.Action == webhooksRecorded {
+			switch what {
+			case ofWebhooks:
 				found.title = "chorister had its webhooks on record only from then on"
+			case ofSchemas:
+				found.title = "chorister had its own kinds on record only from then on"
 			}
-			found.detail, found.noStart, found.gap = neverKnown(e), true, s.gap(e.Action == webhooksRecorded, nil)
+			found.detail, found.noStart, found.gap = neverKnown(e), true, s.gap(what, nil)
 		default:
 			continue
 		}
@@ -1060,29 +1065,35 @@ var protected = []struct{ rule, objects string }{
 	{"chorister-parts", "Secrets, ConfigMaps and SGClusters, and whether an SGCluster was deleted and made again"},
 	{"chorister-services", "Services and their endpoints"},
 	{"chorister-connections", "pods, though a shell in one leaves no trace there"},
+	{"chorister-schemas", "what every declaration of chorister says, because its kinds could be changed"},
 	{ownNamespaceRule, ""}, // not in the namespaces of an application
 }
 
-const webhooksRecorded = "WebhooksRecorded"
+// What a gap can be about, as the events about it begin.
+const (
+	ofRules    = "AdmissionRules"
+	ofWebhooks = "Webhooks"
+	ofSchemas  = "Schemas"
+)
 
 const ownNamespaceRule = "chorister-own-namespace"
 
 // gap is a time in which chorister's own protection was off, or may have been.
 type gap struct {
 	application string
-	gone        bool // the application, so that nobody can look at it any more
-	webhooks    bool
+	gone        bool   // the application, so that nobody can look at it any more
+	what        string // of..., as above
 	// rules are the names of those that were off, none for all of them and the webhooks.
 	rules []string
 }
 
-func (s *summary) gap(webhooks bool, rules []string) *gap {
+func (s *summary) gap(what string, rules []string) *gap {
 	if slices.ContainsFunc(rules, func(rule string) bool {
 		return !slices.ContainsFunc(protected, func(p struct{ rule, objects string }) bool { return p.rule == rule })
 	}) {
 		rules = nil // One that nobody can place may have protected anything.
 	}
-	return &gap{application: s.m.Application, gone: s.m.Deleted != nil, webhooks: webhooks, rules: rules}
+	return &gap{application: s.m.Application, gone: s.m.Deleted != nil, what: what, rules: rules}
 }
 
 // and is what both gaps together left open. g may be nil.
@@ -1090,7 +1101,7 @@ func (g *gap) and(other *gap) *gap {
 	if g == nil {
 		return other
 	}
-	both := &gap{application: g.application, gone: g.gone, webhooks: g.webhooks}
+	both := &gap{application: g.application, gone: g.gone, what: g.what}
 	if len(g.rules) > 0 && len(other.rules) > 0 {
 		both.rules = slices.Concat(g.rules, other.rules)
 	}
@@ -1118,8 +1129,15 @@ func (g *gap) advice(over bool) string {
 	}
 	own := fmt.Sprintf("the application %s, its memberships, sandboxes, ChoNetworks and promotion requests, with their status", g.application)
 	const compare = ". Also compare production with the promotions in the audit log: the status of the application says what has to be there, so whoever changed that could hide that something is missing"
-	if g.webhooks {
+	switch g.what {
+	case ofWebhooks:
 		return text + ". Look at " + own + compare
+	case ofSchemas:
+		text = "In that time, chorister may have read objects with values that nobody wrote, or without some that somebody wrote"
+		if !over {
+			text = "Until they are, chorister may read objects with values that nobody wrote, or without some that somebody wrote"
+		}
+		return text + ". What was saved meanwhile keeps them. Look at " + own + ", and at the components in production and in the sandboxes, such as ChoCompute, for values that nobody knows" + compare
 	}
 	var places, objects []string
 	for _, p := range protected {
@@ -1146,10 +1164,15 @@ func (g *gap) advice(over bool) string {
 }
 
 // findRulesOff tells the rules that somebody took away from those that weren't there yet.
-func (s *summary) findRulesOff(f *findings, e *episode, webhooks bool) {
+func (s *summary) findRulesOff(f *findings, e *episode, what string) {
 	rules := "The rules that let only chorister change the network, access and production"
-	if webhooks {
+	still, before := " are not all in force", " were not all in force"
+	switch what {
+	case ofWebhooks:
 		rules = "The webhooks that check every change of applications, memberships and requests"
+	case ofSchemas:
+		rules = "The kinds of chorister, which say what its objects can say,"
+		still, before = " are not all as chorister ships them", " were not all as chorister ships them"
 	}
 	if e.end != nil && isSetup(s.c.log.Records(), e.end) {
 		f.setup = append(f.setup, fmt.Sprintf("%s were installed at %s, before there was any application (see %s). Until then everybody with rights in the cluster could change these",
@@ -1165,12 +1188,15 @@ func (s *summary) findRulesOff(f *findings, e *episode, webhooks bool) {
 			names = append(names, words[1])
 		}
 	}
-	title := rules + " are not all in force"
+	title := rules + still
 	if e.ended() || s.m.Deleted != nil {
-		title = rules + " were not all in force"
+		title = rules + before
 	}
 	found := e.finding(rulesOff, title, some(names, len(names)))
-	found.about, found.gap = names, s.gap(webhooks, names)
+	if client := e.detail("client"); what == ofSchemas && client != "" {
+		found.detail += ". Changed with " + client
+	}
+	found.about, found.gap = names, s.gap(what, names)
 	// chorister can notice later, for instance because it wasn't running.
 	told := func(event *audit.Record, key string) time.Time {
 		if event == nil {

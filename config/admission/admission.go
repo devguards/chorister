@@ -24,14 +24,17 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -50,6 +53,10 @@ var WebhookKinds = []schema.GroupVersionKind{
 	{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "MutatingWebhookConfiguration"},
 	{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "ValidatingWebhookConfiguration"},
 }
+
+// SchemaKind is the kind of what says which fields chorister's own objects have, and which
+// values the API server puts into those that say nothing about a field.
+var SchemaKind = schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"}
 
 //go:embed policies.yaml
 var policies string
@@ -115,6 +122,93 @@ func Webhooks(namespace string) ([]*unstructured.Unstructured, error) {
 	return objects, nil
 }
 
+// Schemas returns the CustomResourceDefinitions of chorister, as the API server stores them.
+func Schemas() ([]*unstructured.Unstructured, error) {
+	all, err := shipped()
+	if err != nil {
+		return nil, fmt.Errorf("read the kinds of chorister: %w", err)
+	}
+	var objects []*unstructured.Unstructured
+	for _, object := range all {
+		if object.GroupVersionKind() != SchemaKind {
+			continue
+		}
+		// The API server knows it in this type, so it leaves out the same as this does.
+		definition := &apiextensionsv1.CustomResourceDefinition{}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, definition); err != nil {
+			return nil, fmt.Errorf("read %s: %w", object.GetName(), err)
+		}
+		apiextensionsv1.SetDefaults_CustomResourceDefinitionSpec(&definition.Spec)
+		text, err := json.Marshal(definition)
+		if err != nil {
+			return nil, err
+		}
+		stored := &unstructured.Unstructured{}
+		if err := stored.UnmarshalJSON(text); err != nil {
+			return nil, err
+		}
+		unstructured.RemoveNestedField(stored.Object, "status")
+		objects = append(objects, stored)
+	}
+	if len(objects) == 0 {
+		return nil, errors.New("found no kinds of chorister in this program")
+	}
+	return objects, nil
+}
+
+// Differences says where a rule in the cluster differs from what chorister ships: the first
+// few places, and how many more there are.
+func Differences(shipped, have *unstructured.Unstructured) string {
+	var places []string
+	differ("", content(withDefaults(shipped)), content(have), &places)
+	slices.Sort(places)
+	const most = 5
+	if more := len(places) - most; more > 0 {
+		places = append(places[:most], fmt.Sprintf("and %d more", more))
+	}
+	return strings.Join(places, ", ")
+}
+
+func differ(path string, want, have any, places *[]string) {
+	if equality.Semantic.DeepEqual(want, have) {
+		return
+	}
+	a, isMap := want.(map[string]any)
+	b, both := have.(map[string]any)
+	if isMap && both {
+		for key := range a {
+			if _, there := b[key]; !there {
+				*places = append(*places, strings.TrimPrefix(path+"."+key, ".")+" is gone")
+			}
+		}
+		for key, value := range b {
+			if old, there := a[key]; there {
+				differ(path+"."+key, old, value, places)
+			} else {
+				*places = append(*places, strings.TrimPrefix(path+"."+key, ".")+" is new: "+short(value))
+			}
+		}
+		return
+	}
+	before, isList := want.([]any)
+	after, both := have.([]any)
+	if isList && both && len(before) == len(after) {
+		for i := range before {
+			differ(fmt.Sprintf("%s[%d]", path, i), before[i], after[i], places)
+		}
+		return
+	}
+	*places = append(*places, strings.TrimPrefix(path, ".")+" is now "+short(have))
+}
+
+func short(value any) string {
+	text, _ := json.Marshal(value) // it came from JSON
+	if len(text) > 200 {
+		return strings.ToValidUTF8(string(text[:200]), "") + "..."
+	}
+	return string(text)
+}
+
 // hooksOf returns the webhooks in a configuration, to change them in place.
 func hooksOf(object *unstructured.Unstructured) []map[string]any {
 	list, _ := object.Object["webhooks"].([]any)
@@ -169,7 +263,17 @@ func Look(ctx context.Context, reader client.Reader, shipped []*unstructured.Uns
 	rules := make([]Rule, 0, len(shipped))
 	for _, object := range shipped {
 		kind := object.GroupVersionKind()
-		if !listed[kind] { // One request for all of a kind.
+		if kind == SchemaKind { // Those of others are large, and there can be hundreds.
+			one := &unstructured.Unstructured{}
+			one.SetGroupVersionKind(kind)
+			err := reader.Get(ctx, client.ObjectKeyFromObject(object), one)
+			if client.IgnoreNotFound(err) != nil {
+				return nil, err
+			}
+			if err == nil {
+				have[kind.Kind+" "+one.GetName()] = one
+			}
+		} else if !listed[kind] { // One request for all of a kind.
 			listed[kind] = true
 			list := &unstructured.UnstructuredList{}
 			list.SetGroupVersionKind(kind)
@@ -213,8 +317,8 @@ func content(object *unstructured.Unstructured) any {
 	return object.Object["webhooks"]
 }
 
-// Problems says which rules are missing in the cluster, or differ from what Objects and
-// Webhooks return. An empty answer means that they are installed, not that nobody got round
+// Problems says which rules are missing in the cluster, or differ from what Objects, Webhooks
+// and Schemas return. An empty answer means that they are installed, not that nobody got round
 // them before.
 func Problems(ctx context.Context, reader client.Reader, namespace string) ([]string, error) {
 	policies, err := Objects(namespace)
@@ -225,7 +329,11 @@ func Problems(ctx context.Context, reader client.Reader, namespace string) ([]st
 	if err != nil {
 		return nil, err
 	}
-	rules, err := Look(ctx, reader, append(policies, webhooks...))
+	schemas, err := Schemas()
+	if err != nil {
+		return nil, err
+	}
+	rules, err := Look(ctx, reader, slices.Concat(policies, webhooks, schemas))
 	if err != nil {
 		return nil, err
 	}

@@ -50,6 +50,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/report"
@@ -758,6 +759,11 @@ func watchRules(mgr ctrl.Manager, c controller.Controller, wake handler.MapFunc,
 				var when []predicate.Predicate
 				if kind == sgClusterGVK {
 					when = append(when, comesOrGoes) // StackGres writes into its status all the time.
+				}
+				if kind == admission.SchemaKind {
+					when = append(when, predicate.NewPredicateFuncs(func(o client.Object) bool {
+						return strings.HasSuffix(o.GetName(), "."+choristerv1alpha1.GroupVersion.Group)
+					}))
 				}
 				err := c.Watch(source.Kind[client.Object](mgr.GetCache(), object, handler.EnqueueRequestsFromMapFunc(wake), when...))
 				if err != nil {

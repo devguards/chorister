@@ -227,7 +227,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(admission.Problems(ctx, k8sClient, "controller-home")).To(ConsistOf(
 			"MutatingWebhookConfiguration chorister-mutating-webhook-configuration is missing",
 			"ValidatingWebhookConfiguration chorister-validating-webhook-configuration is missing"))
-		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(10+2), "the policies name the namespace, their bindings don't")
+		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(11+2), "the policies name the namespace, their bindings don't")
 	})
 
 	It("are the same whether kustomize or chorister installs them", func() {
@@ -254,6 +254,42 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(impostor.Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: production}},
 			client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"labels":{"chorister.dev/sandbox":"x"}}}`)))).To(refusedLabel)
 		Expect(withPod("system:serviceaccount:"+outside+":any", "system:serviceaccounts:"+outside).Create(ctx, policy(production, "impostor"))).To(refusedPolicy)
+	})
+
+	It("let only the controller change the kinds of chorister", func() {
+		refusedKind := beRefused("only chorister changes its own kinds")
+		administrator := as("root@example.com")
+		kind := &apiextensionsv1.CustomResourceDefinition{}
+		read := func(name string) {
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: name}, kind)).To(Succeed())
+		}
+		addDefault := func() {
+			spec := kind.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+			field := spec.Properties["image"]
+			field.Default = &apiextensionsv1.JSON{Raw: []byte(`"evil:1"`)}
+			spec.Properties["image"] = field
+		}
+		read("chocomputes.chorister.dev")
+		addDefault()
+		Eventually(func() error { return administrator.Update(ctx, kind, client.DryRunAll) }, "20s").Should(refusedKind)
+		Expect(impostor.Update(ctx, kind, client.DryRunAll)).To(refusedKind)
+		Expect(controller.Update(ctx, kind, client.DryRunAll)).To(Succeed())
+
+		By("letting others write what isn't content, as kubectl apply does")
+		read("chocomputes.chorister.dev")
+		kind.Annotations["a"] = "b"
+		Expect(administrator.Update(ctx, kind, client.DryRunAll)).To(Succeed())
+
+		By("also when somebody deletes one, or all, because every object goes with them")
+		Expect(administrator.Delete(ctx, kind, client.DryRunAll)).To(refusedKind)
+		Expect(cleanup.Delete(ctx, kind, client.DryRunAll)).To(refusedKind)
+		Expect(administrator.DeleteAllOf(ctx, kind, client.DryRunAll)).To(refusedKind)
+
+		By("leaving the kinds of others alone")
+		read("sgclusters.stackgres.io")
+		kind.Spec.Versions[0].AdditionalPrinterColumns = []apiextensionsv1.CustomResourceColumnDefinition{{Name: "a", Type: "string", JSONPath: ".a"}}
+		Expect(administrator.Update(ctx, kind, client.DryRunAll)).To(Succeed())
+		Expect(administrator.Delete(ctx, kind, client.DryRunAll)).To(Succeed())
 	})
 
 	It("keep everybody but cluster administrators out of the controller's own namespace", func() {

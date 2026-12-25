@@ -40,8 +40,9 @@ import (
 )
 
 // The API server checks others by rules that chorister ships: admission policies, and the
-// configurations that make it ask chorister's webhooks. An administrator can take them away
-// for two seconds, do what they forbid, and put them back. So status.audited has the UID and
+// configurations that make it ask chorister's webhooks. It also goes by the kinds of chorister:
+// they say which fields its objects have, and which values the API server puts in. An
+// administrator can take or change them for two seconds, do what they forbid, and put them back. So status.audited has the UID and
 // the generation of each. A new object has another UID, which nobody can choose, and every
 // change of the content raises the generation by one, so a gap shows whenever chorister
 // looks, also if it wasn't running.
@@ -49,6 +50,7 @@ import (
 const (
 	conditionAdmissionRules = "AdmissionRulesInstalled"
 	conditionWebhooks       = "WebhooksInstalled"
+	conditionSchemas        = "SchemasInstalled"
 	// ruleFact marks which rules chorister saw, in status.audited.
 	ruleFact = "rule="
 
@@ -78,6 +80,12 @@ var (
 		good:  "The API server asks chorister before anybody changes an application, a membership, a request or a component",
 		bad:   "Others may be able to change applications, memberships and requests unchecked now, and the audit log can't say who did. chorister puts the configurations back: ",
 		kinds: []string{"MutatingWebhookConfiguration", "ValidatingWebhookConfiguration"},
+	}
+	schemaRules = ruleGroup{
+		condition: conditionSchemas, fact: "schemas=", events: "Schemas",
+		good:  "The kinds of chorister are those that this version ships",
+		bad:   "Every object of these kinds may say something now that nobody wrote, or lack what somebody wrote. chorister puts them right: ",
+		kinds: []string{"CustomResourceDefinition"},
 	}
 )
 
@@ -112,7 +120,8 @@ func readRuleFact(fact string) (name string, r ruleRecord, ok bool) {
 // again soon.
 //
 // The policies stay as they are: an administrator may have taken them away on purpose, see
-// "Break-glass" in SECURITY_COMPLIANCE.md. WebhookGuard puts the webhooks back.
+// "Break-glass" in SECURITY_COMPLIANCE.md. WebhookGuard puts the webhooks back, and
+// SchemaGuard the kinds.
 func (r *ChoClusterReconciler) checkRules(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) (settling bool, err error) {
 	var woken time.Time
 	if at := r.woken.Swap(0); at != 0 {
@@ -124,6 +133,17 @@ func (r *ChoClusterReconciler) checkRules(ctx context.Context, cluster *choriste
 	}
 	if settling, err = r.checkRuleGroup(ctx, cluster, &policyRules, policies, "", woken); err != nil {
 		return false, err
+	}
+	if r.Schemas != nil {
+		schemas, err := admission.Schemas()
+		if err != nil {
+			return false, err
+		}
+		more, err := r.checkRuleGroup(ctx, cluster, &schemaRules, schemas, "", woken)
+		if err != nil {
+			return false, err
+		}
+		settling = settling || more
 	}
 	if r.Webhooks == nil && !r.WebhooksOff {
 		return settling, nil
@@ -226,7 +246,14 @@ func (r *ChoClusterReconciler) checkRuleGroup(ctx context.Context, cluster *chor
 		facts = append(facts, group.fact+problem)
 	}
 	slices.Sort(facts) // or the two groups would take turns to put theirs last, for ever
-	events := ruleEvents(cluster, group, &found, recorded, seen, r.Webhooks)
+	var changes *changesSeen
+	switch {
+	case group == &webhookRules && r.Webhooks != nil:
+		changes = &r.Webhooks.changes
+	case group == &schemaRules:
+		changes = &r.Schemas.changes
+	}
+	events := ruleEvents(cluster, group, &found, recorded, seen, changes)
 	if len(events) == 0 && slices.Equal(facts, auditedFacts(cluster.Status.Audited)) {
 		return false, save()
 	}
@@ -351,7 +378,7 @@ func times(n int64) string {
 
 // ruleEvents returns what the audit log should say. A gap that is over gets two events, as
 // if chorister had seen both ends, with the times as far as anybody knows them.
-func ruleEvents(cluster *choristerv1alpha1.ChoCluster, group *ruleGroup, found *rulesFound, recorded []string, seen rulesSeen, guard *WebhookGuard) []audit.Event {
+func ruleEvents(cluster *choristerv1alpha1.ChoCluster, group *ruleGroup, found *rulesFound, recorded []string, seen rulesSeen, changes *changesSeen) []audit.Event {
 	var events []audit.Event
 	if len(found.first) > 0 {
 		first := map[string]string{
@@ -364,6 +391,7 @@ func ruleEvents(cluster *choristerv1alpha1.ChoCluster, group *ruleGroup, found *
 		events = append(events, newAuditEvent(cluster, group.events+"Recorded", auditActorController, auditResultSuccess, first))
 	}
 	if len(found.updated) > 0 {
+		changes.take() // The guard put them right for the update, so they are no part of a later gap.
 		events = append(events, newAuditEvent(cluster, group.events+"Updated", auditActorUnknown, auditResultSuccess, map[string]string{
 			"rules":            strings.Join(found.updated, "; "),
 			"reason":           "this is another version of chorister, with other rules. If somebody changed a rule by hand before that, it isn't told apart from the update",
@@ -387,7 +415,7 @@ func ruleEvents(cluster *choristerv1alpha1.ChoCluster, group *ruleGroup, found *
 				missing["from"] = seen.wrong.UTC().Format(time.RFC3339)
 			}
 		}
-		if clients := guard.clients(); group == &webhookRules && clients != "" {
+		if clients := changes.take(); clients != "" {
 			missing["client"] = clients
 		}
 		events = append(events, newAuditEvent(cluster, group.events+"Missing", auditActorUnknown, auditResultSuccess, missing))
@@ -433,6 +461,7 @@ func webhooksRightSince(cluster *choristerv1alpha1.ChoCluster) time.Time {
 
 // rulesUnknown tells whether it is worth to look at the rules again soon.
 func rulesUnknown(cluster *choristerv1alpha1.ChoCluster) bool {
-	return meta.IsStatusConditionPresentAndEqual(cluster.Status.Conditions, conditionAdmissionRules, metav1.ConditionUnknown) ||
-		meta.IsStatusConditionPresentAndEqual(cluster.Status.Conditions, conditionWebhooks, metav1.ConditionUnknown)
+	return slices.ContainsFunc([]string{conditionAdmissionRules, conditionWebhooks, conditionSchemas}, func(kind string) bool {
+		return meta.IsStatusConditionPresentAndEqual(cluster.Status.Conditions, kind, metav1.ConditionUnknown)
+	})
 }

@@ -684,10 +684,10 @@ func checkAdmissionRules(ctx context.Context, c client.Client) ComplianceCheck {
 	case len(problems) > 0:
 		f.failed = problems
 	default:
-		f.passed = append(f.passed, "all policies, bindings and webhook configurations are there, unchanged")
+		f.passed = append(f.passed, "all policies, bindings, webhook configurations and kinds of chorister are there, unchanged")
 	}
-	f.apply(&check, "Compared the admission policies, their bindings and the webhook configurations in this cluster with those chorister ships. "+
-		"Whether they were missing before is in the audit log: AdmissionRulesMissing, WebhooksMissing")
+	f.apply(&check, "Compared the admission policies, their bindings, the webhook configurations and the kinds of chorister in this cluster with those chorister ships. "+
+		"Whether they were missing or others before is in the audit log: AdmissionRulesMissing, WebhooksMissing, SchemasMissing")
 	return check
 }
 

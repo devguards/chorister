@@ -249,6 +249,27 @@ func TestSetup(t *testing.T) {
 		t.Errorf("--force left the Deployment as it was: %+v", d.Spec)
 	}
 
+	itself := rest.CopyConfig(cfg) // Nobody else may do the next things.
+	itself.Impersonate = rest.ImpersonationConfig{UserName: "controller",
+		Groups: []string{"system:masters", "system:serviceaccounts:cho-system"},
+		Extra:  map[string][]string{"authentication.kubernetes.io/pod-name": {"a"}}}
+
+	// The kinds of another version. Only the controller may change them, so setup waits for that.
+	kind := &apiextensionsv1.CustomResourceDefinition{}
+	must(c.Get(ctx, client.ObjectKey{Name: "choapplications.chorister.dev"}, kind))
+	right := kind.Spec.DeepCopy()
+	kind.Spec.Versions[0].AdditionalPrinterColumns = nil
+	must(connect(itself).Update(ctx, kind))
+	says(run("setup", "--dry-run"), " 1 updated",
+		"left to the controller: CustomResourceDefinition choapplications.chorister.dev")
+	waitForRollout = time.Second
+	refused(c, "the controller didn't update its kinds: not after 1s: "+
+		"CustomResourceDefinition choapplications.chorister.dev is not the one", "setup")
+	waitForRollout = 20 * time.Second
+	kind.Spec = *right
+	must(connect(itself).Update(ctx, kind))
+	says(run("setup"), " 0 updated")
+
 	// Uninstall.
 	app := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay"}}, "", "essential")
 	app.CreationTimestamp = metav1.Time{}
@@ -257,10 +278,6 @@ func TestSetup(t *testing.T) {
 	must(c.Delete(ctx, app))
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay",
 		Labels: map[string]string{"chorister.dev/application": "shop"}}}
-	itself := rest.CopyConfig(cfg) // Nobody else may make such a namespace.
-	itself.Impersonate = rest.ImpersonationConfig{UserName: "controller",
-		Groups: []string{"system:masters", "system:serviceaccounts:cho-system"},
-		Extra:  map[string][]string{"authentication.kubernetes.io/pod-name": {"a"}}}
 	must(connect(itself).Create(ctx, namespace))
 	refused(c, "Namespace shop-pay", "uninstall", "--confirm")
 	refused(c, "chorister is in use", "uninstall", "--confirm")

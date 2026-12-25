@@ -43,6 +43,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/config"
+	"github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/kubeversion"
@@ -193,6 +194,8 @@ func (i *installer) setup(ctx context.Context) error {
 		count[done]++
 		switch {
 		case done == unchanged:
+		case done == left:
+			i.say("  %s: %s", left, describe(object))
 		case i.dryRun:
 			i.say("  %s %s", strings.TrimSuffix(done, "d"), describe(object))
 		default:
@@ -212,7 +215,7 @@ func (i *installer) setup(ctx context.Context) error {
 	for _, object := range old {
 		i.say("Left over from another version, this one doesn't use it: %s", describe(object))
 	}
-	i.say("Objects: %d created, %d updated, %d unchanged", count[created], count[updated], count[unchanged])
+	i.say("Objects: %d created, %d updated, %d unchanged", count[created], count[updated]+count[left], count[unchanged])
 	if i.dryRun {
 		cluster, err := i.cluster(ctx)
 		if err == nil && cluster == nil {
@@ -223,6 +226,11 @@ func (i *installer) setup(ctx context.Context) error {
 	}
 	if err := i.waitForController(ctx); err != nil {
 		return err
+	}
+	if count[left] > 0 {
+		if err := i.waitForSchemas(ctx); err != nil {
+			return err
+		}
 	}
 	if err := i.ensureCluster(ctx); err != nil {
 		return err
@@ -376,6 +384,9 @@ const (
 	created   = "created"
 	updated   = "updated"
 	unchanged = "unchanged"
+	// left is for kinds that differ from those of this version. The API server lets only the
+	// controller change them (admission policy "schemas"), and a new one does when it starts.
+	left = "left to the controller"
 )
 
 // apply has the API server put together what is there and what setup wants. Fields that setup
@@ -397,6 +408,9 @@ func (i *installer) apply(ctx context.Context, object *unstructured.Unstructured
 		options = append(options, client.DryRunAll)
 	}
 	if err := i.Apply(ctx, client.ApplyConfigurationFromUnstructured(object), options...); err != nil {
+		if exists && object.GroupVersionKind() == admission.SchemaKind && apierrors.IsForbidden(err) {
+			return left, nil
+		}
 		return "", err
 	}
 	if !exists {
@@ -487,6 +501,32 @@ func (i *installer) waitForKinds(ctx context.Context) error {
 	})
 	if err != nil {
 		return fmt.Errorf("wait for the kinds of chorister: %w", err)
+	}
+	return nil
+}
+
+// waitForSchemas waits until the controller has made its kinds those of this version.
+func (i *installer) waitForSchemas(ctx context.Context) error {
+	i.say("Waiting until the controller has updated its kinds")
+	shipped, err := admission.Schemas()
+	if err != nil {
+		return err
+	}
+	err = until(ctx, waitForRollout, func(ctx context.Context) (string, error) {
+		kinds, err := admission.Look(ctx, i.Client, shipped)
+		if err != nil {
+			return "", err
+		}
+		for _, kind := range kinds {
+			if kind.Problem != "" {
+				return kind.Problem, nil
+			}
+		}
+		return "", nil
+	})
+	if err != nil {
+		return fmt.Errorf("the controller didn't update its kinds: %w. "+
+			"The image and this program have to be of the same version", err)
 	}
 	return nil
 }
