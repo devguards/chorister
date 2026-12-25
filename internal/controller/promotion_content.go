@@ -523,6 +523,14 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 			return err
 		}
 	}
+	production, err := readPromotionContent(ctx, target, namespace)
+	if err != nil {
+		return err
+	}
+	gives, err := content.givesUp(ctx, target, namespace, production)
+	if err != nil {
+		return err
+	}
 	for _, r := range content {
 		if err := goOn(); err != nil {
 			return err
@@ -543,6 +551,10 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 			notePromotion(obj, pr)
 		}
 		obj.SetLabels(r.object.GetLabels())
+		// Only what the approvers saw. The rest stays, also if the machine went just now.
+		if one, ok := gives[r.object.GetName()]; ok && r.kind == kindDatabase && pr.Status.Content != nil && slices.Contains(pr.Status.Content.Warnings, one.says) {
+			obj.SetAnnotations(map[string]string{givesUpAnnotation: pr.Name + " " + strings.Join(one.uids, " ")})
+		}
 		if apierrors.IsNotFound(err) {
 			obj.SetNamespace(namespace)
 			obj.SetName(r.object.GetName())

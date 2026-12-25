@@ -22,7 +22,9 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -111,12 +113,17 @@ func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *chorist
 	if db.Spec.RestoreFrom == "" || plan.app == nil || db.Status.Restored != nil && db.Status.Restored.Path == db.Spec.RestoreFrom {
 		return nil
 	}
-	if there, err := lastbackup.WithData(ctx, liveReader{r.Client}, db.Namespace); err != nil || slices.Contains(there, own.GetName()) {
-		return err
-	}
 	problem := restoreProblem(db, plan.bucket)
 	if problem == "" {
 		problem = plan.problem
+	}
+	if there, err := lastbackup.WithData(ctx, liveReader{r.Client}, db.Namespace); err != nil {
+		return err
+	} else if slices.Contains(there, own.GetName()) {
+		if problem != "" {
+			return nil
+		}
+		return r.makeRoom(ctx, db, plan)
 	}
 	if problem != "" {
 		return restoreError("It isn't made, because it would begin empty and not with its backup: " + problem)
@@ -184,9 +191,159 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 	return nil
 }
 
+// givesUpAnnotation is on a ChoDatabase in production that begins again with its backup, because its data can't come back. It
+// has the name of the promotion request, and the UIDs of the volume claims and the SGCluster that its approvers gave up. A
+// promotion copies no annotations, so nobody can write it in a sandbox.
+const givesUpAnnotation = "chorister.dev/gives-up"
+
+// gaveUp tells whether the approvers gave up the object with this UID for the backup of obj.
+func gaveUp(obj client.Object, uid string) bool {
+	return obj != nil && uid != "" && slices.Contains(strings.Fields(obj.GetAnnotations()[givesUpAnnotation]), uid)
+}
+
+// lostForGood returns the volume claims of an SGCluster and what became of their volumes, if not one of them can have data any
+// more: the machine with it isn't in the cluster, or the volume is gone. If there is any doubt it returns none.
+func lostForGood(ctx context.Context, c client.Client, namespace, cluster string) ([]corev1.PersistentVolumeClaim, string, error) {
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := (liveReader{c}).List(ctx, claims, client.InNamespace(namespace), client.MatchingLabels{"stackgres.io/cluster-name": cluster}); err != nil {
+		return nil, "", fmt.Errorf("look for volumes of %s: %w", cluster, err)
+	}
+	var what []string
+	for i := range claims.Items {
+		claim, volume := &claims.Items[i], &corev1.PersistentVolume{}
+		if claim.Spec.VolumeName == "" {
+			return nil, "", nil
+		}
+		err := liveGet(ctx, c, client.ObjectKey{Name: claim.Spec.VolumeName}, volume)
+		if errors.IsNotFound(err) && claim.Status.Phase == corev1.ClaimLost {
+			what = append(what, "the volume of claim "+claim.Name+" is gone")
+			continue
+		} else if err != nil {
+			return nil, "", client.IgnoreNotFound(err)
+		}
+		machine, err := goneMachine(ctx, c, volume)
+		if err != nil || machine == "" {
+			return nil, "", err
+		}
+		what = append(what, "claim "+claim.Name+" is on the disk of the machine "+machine+", which isn't in the cluster any more")
+	}
+	return claims.Items, strings.Join(what, ", and "), nil
+}
+
+// makeRoom deletes what is left of db, so that it can begin again with its backup. It does so only with the volume claims that
+// the approvers gave up, and only as long as their data can't come back. It returns a restoreError until all of it is gone, and
+// nothing if there is data that stays. Then nothing is given up any more: a later loss needs another approval.
+func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan) error {
+	name := client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}
+	cluster, err := clusterNow(ctx, r.Client, name)
+	if err != nil || db.Annotations[givesUpAnnotation] == "" || cluster != nil && !gaveUp(db, string(cluster.GetUID())) {
+		return err
+	}
+	claims, what, err := lostForGood(ctx, r.Client, name.Namespace, name.Name)
+	if err != nil {
+		return err
+	}
+	if len(claims) == 0 || slices.ContainsFunc(claims, func(c corev1.PersistentVolumeClaim) bool { return !gaveUp(db, string(c.UID)) }) {
+		if cluster != nil && cluster.GetDeletionTimestamp() != nil {
+			return nil
+		}
+		before := db.DeepCopy()
+		delete(db.Annotations, givesUpAnnotation)
+		return r.Patch(ctx, db.DeepCopy(), client.MergeFrom(before)) // db keeps what isn't saved yet.
+	}
+	if cluster != nil && cluster.GetDeletionTimestamp() == nil {
+		details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "backup": db.Spec.RestoreFrom, "givenUp": what,
+			"request": strings.Fields(db.Annotations[givesUpAnnotation])[0]}
+		if last := db.Status.LastBackup; last != nil && last.Path == db.Spec.RestoreFrom {
+			details["backupOf"] = last.StartedAt.UTC().Format(time.RFC3339)
+		}
+		event := newAuditEvent(plan.app, "DatabaseBeginsAgain", auditActorController, auditResultStarted, details, string(db.UID), db.Annotations[givesUpAnnotation])
+		event.Domain = db.Spec.Domain
+		if err := writeAudit(ctx, r.Client, r.AuditLogger, plan.app, event); err != nil {
+			return err
+		}
+		uid := cluster.GetUID()
+		if err := r.Delete(ctx, cluster, client.Preconditions{UID: &uid}); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("delete SGCluster %s: %w", name.Name, err)
+		}
+	}
+	// While its StatefulSet is there, that would make new claims in place of the old ones.
+	err = liveGet(ctx, r.Client, name, &appsv1.StatefulSet{})
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	gone := cluster == nil && err != nil
+	if gone {
+		// The next SGCluster gets one of its own right away: nothing that changes from then on is in the folder of this one.
+		backups := &unstructured.UnstructuredList{}
+		backups.SetGroupVersionKind(sgBackupGVK)
+		if err := r.List(ctx, backups, client.InNamespace(db.Namespace), client.MatchingLabels{labelDatabaseUID: string(db.UID)}); err != nil {
+			return fmt.Errorf("list the backups of %s: %w", name.Name, err)
+		}
+		for i := range backups.Items {
+			labels := backups.Items[i].GetLabels()
+			delete(labels, labelDatabaseUID)
+			backups.Items[i].SetLabels(labels)
+			if err := r.Update(ctx, &backups.Items[i]); err != nil {
+				return fmt.Errorf("note that backup %s is of the database before: %w", backups.Items[i].GetName(), err)
+			}
+		}
+	}
+	for i := 0; gone && i < len(claims); i++ {
+		if err := r.Delete(ctx, &claims[i], client.Preconditions{UID: &claims[i].UID}); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("delete volume claim %s: %w", claims[i].Name, err)
+		}
+	}
+	return restoreError("It begins again with its backup as soon as what is left of it is deleted: " + what)
+}
+
+// givenUp is what a promotion gives up of a database whose data can't come back.
+type givenUp struct {
+	uids []string // of its volume claims and its SGCluster
+	says string
+}
+
+// givesUp returns by name the databases in content that begin again with their backup, because what they have in production can't come back.
+func (content promotionContent) givesUp(ctx context.Context, target client.Client, namespace string, production promotionContent) (map[string]givenUp, error) {
+	all := map[string]givenUp{}
+	for _, r := range content {
+		db, ok := r.object.(*choristerv1alpha1.ChoDatabase)
+		there, isThere := production.get(r.kind, r.object.GetName()).(*choristerv1alpha1.ChoDatabase)
+		if !ok || !isThere || db.Spec.RestoreFrom == "" || db.Spec.RestoreFrom == there.Spec.RestoreFrom ||
+			there.Status.LastBackup == nil || there.Status.LastBackup.Path != db.Spec.RestoreFrom {
+			continue
+		}
+		claims, what, err := lostForGood(ctx, target, namespace, sgClusterName(db))
+		if err != nil {
+			return nil, err
+		}
+		if len(claims) == 0 {
+			continue
+		}
+		cluster, err := clusterNow(ctx, target, client.ObjectKey{Namespace: namespace, Name: sgClusterName(db)})
+		if err != nil {
+			return nil, err
+		}
+		one := givenUp{says: fmt.Sprintf("ChoDatabase %s begins again with its backup of %s, and with the changes after that which reached the bucket. "+
+			"All others are given up for good, also if the machine comes back: %s", db.Name, there.Status.LastBackup.StartedAt.UTC().Format(time.RFC3339), what)}
+		for i := range claims {
+			one.uids = append(one.uids, string(claims[i].UID))
+		}
+		if cluster != nil {
+			one.uids = append(one.uids, string(cluster.GetUID()))
+		}
+		all[db.Name] = one
+	}
+	return all, nil
+}
+
 // cantRestore says why production wouldn't get the backup that a database in content names, or
 // nothing. production is what there is now in namespace.
 func (content promotionContent) cantRestore(ctx context.Context, target client.Client, namespace string, production promotionContent) (string, error) {
+	gives, err := content.givesUp(ctx, target, namespace, production)
+	if err != nil {
+		return "", err
+	}
 	for _, r := range content {
 		db, ok := r.object.(*choristerv1alpha1.ChoDatabase)
 		if !ok || db.Spec.RestoreFrom == "" {
@@ -207,7 +364,16 @@ func (content promotionContent) cantRestore(ctx context.Context, target client.C
 			return "", err
 		}
 		if slices.Contains(withData, sgClusterName(db)) {
-			if production.get(r.kind, db.Name) != nil {
+			if _, ok := gives[db.Name]; ok {
+				continue
+			}
+			if there, ok := production.get(r.kind, db.Name).(*choristerv1alpha1.ChoDatabase); ok {
+				if claims, what, err := lostForGood(ctx, target, namespace, sgClusterName(db)); err != nil {
+					return "", err
+				} else if len(claims) > 0 && there.Status.LastBackup != nil {
+					return fmt.Sprintf("the data of ChoDatabase/%s can't come back (%s), but its last backup is another one than in spec.restoreFrom: %s of %s. Name that one",
+						db.Name, what, there.Status.LastBackup.Path, there.Status.LastBackup.StartedAt.UTC().Format(time.RFC3339)), nil
+				}
 				return fmt.Sprintf("ChoDatabase/%s has data in production, and a backup is never put over that. Take spec.restoreFrom out, "+
 					"or have the one in production archived and deleted first", db.Name), nil
 			}

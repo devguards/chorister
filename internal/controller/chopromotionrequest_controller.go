@@ -20,6 +20,7 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -189,6 +190,15 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, err
 		} else if problem != "" {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "CantRestore", "Promotion blocked: "+problem)
+		}
+		gives, err := content.givesUp(ctx, production, pr.Spec.Application+"-"+pr.Spec.Domain, there)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		for _, one := range gives {
+			if !slices.Contains(pr.Status.Content.Warnings, one.says) {
+				return ctrl.Result{}, r.askAgain(ctx, pr, "DataLost", "What production has of a database changed after the request, and the approvers don't see it: "+one.says)
+			}
 		}
 		if problem, err := content.cantResize(ctx, production, pr.Spec.Application+"-"+pr.Spec.Domain); err != nil {
 			return ctrl.Result{}, err
@@ -518,6 +528,13 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 		return nil, err
 	}
 	summary.Warnings = append(summary.Warnings, content.resizes(production)...)
+	gives, err := content.givesUp(ctx, target, pr.Spec.Application+"-"+pr.Spec.Domain, production)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(gives)) {
+		summary.Warnings = append(summary.Warnings, gives[name].says)
+	}
 	ways, err := r.ways(ctx, pr)
 	if err != nil {
 		return nil, err

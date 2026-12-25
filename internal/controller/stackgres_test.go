@@ -50,6 +50,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/ownership"
@@ -1060,6 +1061,149 @@ var _ = Describe("A database with StackGres", func() {
 				"A backup is never put over that. Take spec.restoreFrom out and ask again: the database then starts with the data on that claim", nil, bucket.DeepCopy(), claim.DeepCopy()),
 			Entry("but not without a bucket", "names no bucket", nil),
 		)
+
+		Describe("again, in place of data that can't come back", func() {
+			made := metav1.NewTime(time.Date(2026, 12, 25, 21, 40, 0, 0, time.UTC))
+			node := func(name string) client.Object {
+				return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{corev1.LabelHostname: name}}}
+			}
+			on := func(name, uid string, machines ...string) []client.Object {
+				one := claim.DeepCopy()
+				one.Name, one.UID, one.Spec.VolumeName, one.Status.Phase = name, types.UID(uid), "pv-"+name, corev1.ClaimBound
+				volume := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "pv-" + name}}
+				if len(machines) > 0 {
+					volume.Spec.NodeAffinity = &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+						MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: machines}}}}}}
+				}
+				return []client.Object{one, volume}
+			}
+			lost := func() client.Object {
+				one := on("data", "u1")[0].(*corev1.PersistentVolumeClaim)
+				one.Status.Phase = corev1.ClaimLost
+				return one
+			}
+			nameless := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "x"}}
+			inProduction := func(path string) *choristerv1alpha1.ChoDatabase {
+				_, db := databaseAtWork()
+				db.Status.LastBackup = &choristerv1alpha1.DatabaseBackup{Path: path, StartedAt: made}
+				return db
+			}
+
+			DescribeTable("which the approvers see", func(warns, why string, last string, more []client.Object) {
+				namespace, db := databaseAtWork()
+				there := inProduction(last)
+				db.Spec.RestoreFrom = of
+				content, production, writes := promotionContent{{"ChoDatabase", db}}, promotionContent{{"ChoDatabase", there}}, 0
+				c := withStackGres(&writes, append(more, namespace, there, bucket.DeepCopy())...)
+				gives, err := content.givesUp(ctx, c, "bank-pay", production)
+				Expect(err).NotTo(HaveOccurred())
+				problem, err := content.cantRestore(ctx, c, "bank-pay", production)
+				Expect(err).NotTo(HaveOccurred())
+				if why == "" {
+					Expect(problem).To(BeEmpty())
+				}
+				Expect(problem).To(ContainSubstring(why))
+				if warns == "" {
+					Expect(gives).To(BeEmpty())
+				} else {
+					Expect(gives["main"].says).To(And(ContainSubstring("its backup of 2026-12-25T21:40:00Z"), ContainSubstring(warns)))
+				}
+
+				By("and only what they saw is given up")
+				for _, saw := range []bool{false, true} {
+					Expect(c.Get(ctx, client.ObjectKeyFromObject(there), there)).To(Succeed())
+					there.Spec.RestoreFrom = ""
+					Expect(c.Update(ctx, there)).To(Succeed())
+					pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "pay-1"}}
+					pr.Status.Content = &choristerv1alpha1.PromotionContent{}
+					if saw {
+						pr.Status.Content.Warnings = []string{gives["main"].says}
+					}
+					Expect(content.copyTo(ctx, c, "bank-pay", pr, func() error { return nil })).To(Succeed())
+					Expect(c.Get(ctx, client.ObjectKeyFromObject(there), there)).To(Succeed())
+					if saw && warns != "" {
+						Expect(there.Annotations).To(HaveKeyWithValue(givesUpAnnotation, HavePrefix("pay-1 u1")))
+					} else {
+						Expect(there.Annotations).To(BeEmpty())
+					}
+				}
+			},
+				Entry("when its machine is gone", "machine m2, which isn't in the cluster", "", of, append(on("data", "u1", "m2"), node("m1"))),
+				Entry("when its volume is gone", "the volume of claim data is gone", "", of, []client.Object{lost(), node("m1")}),
+				Entry("when both machines are gone", "machine m3", "", of, append(append(on("data", "u1", "m2"), on("more", "u2", "m3")...), node("m1"))),
+				Entry("but not with another backup than the last", "", "its last backup is another one", "s3://safe/later", append(on("data", "u1", "m2"), node("m1"))),
+				Entry("but not while its machine is there", "", "has data in production", of, append(on("data", "u1", "m2"), node("m1"), node("m2"))),
+				Entry("but not while one of its machines is there", "", "has data in production", of, append(append(on("data", "u1", "m2"), on("more", "u2", "m1")...), node("m1"))),
+				Entry("but not while another machine has the volume too", "", "has data in production", of, append(on("data", "u1", "m2", "m1"), node("m1"))),
+				Entry("but not if a machine doesn't say its name", "", "has data in production", of, append(on("data", "u1", "m2"), nameless)),
+				Entry("but not with a volume in the network", "", "has data in production", of, append(on("data", "u1"), node("m1"))),
+				Entry("but not with a claim without a volume", "", "has data in production", of, []client.Object{claim.DeepCopy(), node("m1")}),
+			)
+
+			DescribeTable("and deletes only what they gave up", func(gone bool, more []client.Object) {
+				namespace, db := databaseAtWork()
+				db.UID, db.Spec.RestoreFrom, db.Status.LastBackup = "d", of, inProduction(of).Status.LastBackup
+				db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1"}
+				writes, log, work := 0, audit.NewMemoryLogger(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main"}}
+				app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank", UID: "a"}}
+				had := ofStackGres(db, sgBackupGVK, map[string]any{"sgCluster": "pay-main"})
+				had.SetName("before")
+				had.SetLabels(map[string]string{labelManagedBy: databaseManager, labelDatabaseUID: "d"})
+				had.Object["status"] = map[string]any{"process": map[string]any{"status": "Completed", "timing": map[string]any{
+					"start": made.UTC().Format(time.RFC3339), "stored": made.UTC().Format(time.RFC3339)}}}
+				c := withStackGres(&writes, append(more, namespace, db, app, work, had,
+					ofStackGres(db, sgObjectStorageGVK, map[string]any{"type": "s3Compatible"}))...)
+				cluster := buildSGCluster(db, "pay-main", "pay-main", 1, "")
+				cluster.SetUID("c1")
+				Expect(c.Create(ctx, cluster)).To(Succeed())
+				r := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: log}
+				atWork := &backupPlan{app: app, bucket: plan.bucket, storage: plan.storage}
+				round := func() error { return r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", atWork) }
+				claims := func() []corev1.PersistentVolumeClaim {
+					list := &corev1.PersistentVolumeClaimList{}
+					Expect(c.List(ctx, list)).To(Succeed())
+					return list.Items
+				}
+				last := func() any {
+					have, err := readBackups(ctx, c, "bank-pay", "pay-main", "", "d")
+					Expect(err).NotTo(HaveOccurred())
+					return have.last
+				}
+				before := len(claims())
+				if !gone {
+					Expect(round()).To(Succeed())
+					Expect(claims()).To(HaveLen(before))
+					Expect(beginsWith(c)).To(BeEmpty())
+					Expect(log.GetEvents()).To(BeEmpty())
+					Expect(last()).NotTo(BeNil())
+					Expect(db.Annotations).To(BeEmpty(), "if that machine goes later, somebody has to approve it again")
+					return
+				}
+				Expect(round()).To(MatchError(ContainSubstring("as soon as what is left of it is deleted")))
+				Expect(round()).To(BeAssignableToTypeOf(restoreError("")))
+				Expect(claims()).To(HaveLen(before), "its StatefulSet would make a new one")
+				Expect(c.Delete(ctx, work)).To(Succeed())
+				Expect(round()).To(BeAssignableToTypeOf(restoreError("")))
+				Expect(claims()).To(BeEmpty())
+				Expect(round()).To(Succeed())
+				Expect(beginsWith(c)).To(Equal("pay-main-from-2026-12-25-04-24-21"))
+				Expect(last()).To(BeNil(), "it needs one of its own at once")
+				Expect(log.GetEvents()).To(ConsistOf(And(HaveField("Action", "DatabaseBeginsAgain"), HaveField("Domain", "pay"), HaveField("Details", And(
+					HaveKeyWithValue("request", "pay-1"), HaveKeyWithValue("backup", of), HaveKeyWithValue("backupOf", "2026-12-25T21:40:00Z"), HaveKeyWithValue("givenUp", ContainSubstring("m2")))))))
+
+				By("but not what it has then, when that machine goes too")
+				for _, o := range on("next", "u9", "m4") {
+					Expect(c.Create(ctx, o)).To(Succeed())
+				}
+				Expect(round()).To(Succeed())
+				Expect(claims()).To(HaveLen(1))
+			},
+				Entry("when its machine is gone", true, append(on("data", "u1", "m2"), node("m1"))),
+				Entry("not when its machine is there again", false, append(on("data", "u1", "m2"), node("m1"), node("m2"))),
+				Entry("not another claim", false, append(on("data", "u2", "m2"), node("m1"))),
+				Entry("not with one more that nobody gave up", false, append(append(on("data", "u1", "m2"), on("more", "u2", "m2")...), node("m1"))),
+			)
+		})
 	})
 
 	It("can still be backed up when its domain was taken out, and nothing else gets a way out", func() {

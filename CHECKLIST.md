@@ -39,9 +39,17 @@ Here is only what somebody would notice, the most important first. Finished line
       If the owner agrees: a namespace of its own that nobody else may use, no token, no network, files read-only, one Job for each node. Pass only
       if every node has a complete result of the last two weeks and nothing failed; Fail only for a check that saw something (`actual_value`).
       Name what it leaves to a person (WARN), and that a managed control plane can't be looked at.
+- [ ] **The bucket can lack up to a day of changes** (seen). PostgreSQL sends them in pieces of 16 MB, and no `archive_timeout` sends one that isn't
+      full. A database with two rows a second sent nothing in 15 minutes, and after its machine was lost it lacked all since its last backup.
+      `archive_timeout` of a minute would do. It needs an SGPostgresConfig of our own, or a script of its own in the SGScript (`ALTER SYSTEM`).
+- [ ] **A machine taken out of the cluster by mistake counts as gone for good.** If it still runs, or its disk is fine, only the approvers of the promotion
+      keep the backup from replacing its data. And if a database loses its machine before the first backup since it was restored, it can't begin with
+      the earlier one again.
+- [ ] **Events of a sandbox say "con/use" like those of production.** They should name the sandbox. And that a way was opened while the
+      sandbox is being deleted isn't said. How does the evidence word it?
 - [ ] **A backup is restored only as a whole, and only into an empty place.** Whoever deleted rows by mistake needs the database as it was at
       a certain time (StackGres can: `pointInTimeRecovery`), or beside the one that runs. After a wrong path in `spec.restoreFrom`, or when
-      only the volume was lost, the database has to be archived and deleted before the next try. The same goes for one that somebody
+      the volume was lost and another one has its name, the database has to be archived and deleted before the next try. The same goes for one that somebody
       deleted past the rules: its volume claim is still there, so it comes back with that data, and going back to the backup takes
       the whole time in the archive.
 - [ ] **Files of a deleted database stay in the bucket for good.** Nobody deletes them, and they are encrypted only if the bucket does that.

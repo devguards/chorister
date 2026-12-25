@@ -414,8 +414,11 @@ means:
     complete, says so and doesn't pass. An outage of a database in that time gets on record later, once and with the right times.
   - **A machine that never comes back** (`kubectl delete node`, tried once): Kubernetes gives its pods up after about 45 seconds. The only instance of a
     database has no node then, and `Ready` names the machine that has its data. With `ha` the other instance goes on, and `Applied` says it.
-    How to give the lost instance a new volume is in docs/restore-a-database.md, "When a machine is lost for good" (tried). Not tried: getting the
-    backup of a single instance into the database that is still there.
+    How to give the lost instance a new volume is in docs/restore-a-database.md, "When a machine is lost for good" (tried).
+    A single instance gets its backup back by a promotion with `spec.restoreFrom` (tried three times), because its data can't come back: its machine isn't in the
+    cluster any more, or its volume is gone. The approvers see the time of the backup and what is given up, `DatabaseBeginsAgain` in the audit log has it, and
+    chorister deletes only the claims that they gave up. With a machine that was only off, and with one that came back before the approval, the promotion failed
+    and the data stayed (tried). A machine that somebody took out of the cluster while it runs counts as gone.
   - **A database that was away** is in the audit log, for production: `DatabaseAway` with since when and why, and `DatabaseAwayOver` with until when and
     which instance takes writes now. Since when is when the primary instance last said that it is one (it does so every ten seconds). `DatabasePrimaryChanged`
     is there when another instance took over, or the same one began anew, without chorister seeing the database away: it doesn't know for how long that was. If
@@ -459,7 +462,7 @@ means:
     or approves it reads which database gets no backups, or has a problem with them.
   - **Restoring:** `spec.restoreFrom` takes the path that `status.lastBackup` names. A promotion brings it, and production begins with all changes that
     reached the bucket, also with everything else gone, the application too. Only a backup of the same application, domain and
-    database is taken, and never over data that is there: then the promotion fails and says how to go on, also if only the volume claim is left. With a path that isn't in the bucket the database doesn't
+    database is taken, and never over data that is there (for data that can't come back, see "A machine that never comes back"): then the promotion fails and says how to go on, also if only the volume claim is left. With a path that isn't in the bucket the database doesn't
     start, and never begins empty. Approvers see the path first, the events of the promotion and part 3 of the evidence name it, and `status.restored`
     says when it was done. A sandbox begins empty.
   - **Before a deletion** of an application, a domain or an archived database, chorister makes a last backup of each database in production that goes

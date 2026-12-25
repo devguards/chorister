@@ -51,7 +51,8 @@ type ChoDatabaseSpec struct {
 
 	// restoreFrom is a backup of this database, as status.lastBackup.path names it. Production begins with
 	// what is in it, up to the last change that reached the bucket. It counts only for a database that has
-	// no data there yet: a promotion doesn't put it over data. In a sandbox the database begins empty.
+	// no data there yet, or none that can come back because its machine or volume is gone for good: a
+	// promotion doesn't put it over other data. In a sandbox the database begins empty.
 	// +kubebuilder:validation:Pattern=`^s3://[a-z0-9.-]+/sgbackups\.stackgres\.io/[a-z0-9-]+/[a-z0-9-]+/[0-9-]+/[0-9]+$`
 	// +kubebuilder:validation:MaxLength=300
 	// +optional

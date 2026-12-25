@@ -19,7 +19,9 @@ After the approval, this says from which backup, and since when it runs:
 kubectl get chodatabase main -n shop-pay -o jsonpath='{.status.restored}'
 ```
 
-It comes back as it was at the last change that reached the bucket, not at a time of your choice, and with a new password. chorister puts a backup only where that database has no data, and takes only one of the same application, domain and database.
+It comes back as it was at the last change that reached the bucket, not at a time of your choice, and with a new password. chorister puts a backup only where that database has no data, and takes only one of the same application, domain and database. The one exception is data that can't come back, see below.
+
+PostgreSQL sends its changes to the bucket in pieces of 16 MB, and nothing sends a piece that isn't full. So of a database that changes little, all since its last backup can be missing, which is up to a day (tried: one with two changes a second lacked all of the last two and four minutes, and in 15 minutes nothing had left).
 
 ## When a machine is lost for good
 
@@ -38,4 +40,17 @@ kubectl create -f binding.yaml   # remove resourceVersion and uid from the file 
 
 The new instance copies the data from the other one. The audit log has that the rule was gone and which claim was deleted. `AsPromoted` stays `False` until the next promotion of the domain.
 
-If it was the only instance, what it had is gone, but for what is in the bucket. Don't delete its claim before you have decided that: the database would begin empty. Nobody has tried yet how to get the backup into a database that is still there.
+If it was the only instance, what it had is gone, but for what is in the bucket (tried). Don't delete its claim by hand: the database would begin empty.
+
+1. Try to get the machine back first. If there is any hope for its disk, keep the volume. Else the data on it is deleted when the machine comes back later (seen):
+
+   ```bash
+   volume=$(kubectl get pvc a-main-data-a-main-0 -n nx-a -o jsonpath='{.spec.volumeName}')
+   kubectl patch pv $volume -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
+   ```
+
+2. If the machine is still listed, take it out: `kubectl delete node <name>`. That is how you say that it never comes back. **Do this only if it is off for good.** chorister can't see whether a machine that isn't listed still runs.
+3. Put the path of the last backup into `spec.restoreFrom` in a sandbox, and promote it as above. Another path is refused. The approvers read of when the backup is, which machine is gone, and that all other changes are given up.
+4. After the approval chorister deletes what is left of the database, with those volume claims and no others, and makes it again with the backup. It took about a minute, on another machine with enough room. The audit log has it as `DatabaseBeginsAgain`, with the request, the backup and what was given up.
+
+If the machine is listed again before chorister begins, also after the approval, the promotion fails and the data stays. The same goes for a machine that is only off, for a volume that isn't on the disk of one machine, for a claim without a volume, and if any other instance may still have the data.

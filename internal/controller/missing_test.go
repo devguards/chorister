@@ -1061,6 +1061,21 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(about()).To(Equal([]string{"ProductionDatabaseSettled promotion " + again + " put the component there since, with the SGCluster that is there now. chorister can't tell what is on it"}))
 		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
 
+		By("but not when the approvers gave that one up for the backup, and only that one")
+		inProduction := &choristerv1alpha1.ChoDatabase{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: "main"}, inProduction)).To(Succeed())
+		inProduction.Annotations = map[string]string{givesUpAnnotation: "pr two"}
+		Expect(k8sClient.Update(ctx, inProduction)).To(Succeed())
+		for _, uid := range []types.UID{"", "three"} {
+			clusters[key] = uid
+			reconcileApp()
+			Expect(about()).To(BeEmpty())
+			Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+		}
+		clusters[key] = "two again"
+		reconcileApp()
+		Expect(about()).To(Equal([]string{"ProductionDatabaseLost was deleted, and another one has its name"}))
+
 		By("the database too, past the rules, and its claim is still there")
 		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
 		DeferCleanup(func() { letGo(disk()) })

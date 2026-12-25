@@ -121,6 +121,9 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 		}
 		for _, key := range slices.Sorted(maps.Keys(mine)) {
 			was := mine[key]
+			if gaveUp(obj, was.UID) {
+				was = choristerv1alpha1.PromotedVolume{Component: owner} // chorister deletes it itself. The next one counts.
+			}
 			claim, _ := claims[key].(*corev1.PersistentVolumeClaim)
 			if claim != nil && obj != nil && !usesClaim(obj, key) && content.uses(claim) {
 				continue // It belongs to another component with the same name now.

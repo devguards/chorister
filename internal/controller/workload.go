@@ -19,6 +19,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -142,20 +144,44 @@ func lostMachine(ctx context.Context, c client.Client, pod *corev1.Pod) string {
 		claim, volume := &corev1.PersistentVolumeClaim{}, &corev1.PersistentVolume{}
 		if v.PersistentVolumeClaim == nil ||
 			c.Get(ctx, client.ObjectKey{Namespace: pod.Namespace, Name: v.PersistentVolumeClaim.ClaimName}, claim) != nil || claim.Spec.VolumeName == "" ||
-			liveGet(ctx, c, client.ObjectKey{Name: claim.Spec.VolumeName}, volume) != nil || volume.Spec.NodeAffinity == nil || volume.Spec.NodeAffinity.Required == nil {
+			liveGet(ctx, c, client.ObjectKey{Name: claim.Spec.VolumeName}, volume) != nil {
 			continue
 		}
-		for _, term := range volume.Spec.NodeAffinity.Required.NodeSelectorTerms {
-			for _, on := range term.MatchExpressions {
-				nodes := &corev1.NodeList{}
-				if on.Key == corev1.LabelHostname && on.Operator == corev1.NodeSelectorOpIn && len(on.Values) == 1 &&
-					c.List(ctx, nodes, client.MatchingLabels{on.Key: on.Values[0]}) == nil && len(nodes.Items) == 0 {
-					return on.Values[0]
-				}
-			}
+		if machine, err := goneMachine(ctx, c, volume); err == nil && machine != "" {
+			return machine
 		}
 	}
 	return ""
+}
+
+// goneMachine names the machine that has volume on its own disk, if no machine that can use it is in the cluster any more.
+func goneMachine(ctx context.Context, c client.Client, volume *corev1.PersistentVolume) (string, error) {
+	if volume.Spec.NodeAffinity == nil || volume.Spec.NodeAffinity.Required == nil {
+		return "", nil
+	}
+	nodes, there := &corev1.NodeList{}, map[string]bool{}
+	if err := (liveReader{c}).List(ctx, nodes); err != nil {
+		return "", fmt.Errorf("list nodes: %w", err)
+	}
+	for i := range nodes.Items {
+		host := nodes.Items[i].Labels[corev1.LabelHostname]
+		if host == "" {
+			return "", nil // It could be that one.
+		}
+		there[host], there[nodes.Items[i].Name] = true, true
+	}
+	machine := ""
+	for _, term := range volume.Spec.NodeAffinity.Required.NodeSelectorTerms {
+		// Any term is enough for the volume, and a term needs all of its expressions.
+		at := slices.IndexFunc(term.MatchExpressions, func(on corev1.NodeSelectorRequirement) bool {
+			return on.Key == corev1.LabelHostname && on.Operator == corev1.NodeSelectorOpIn && !slices.ContainsFunc(on.Values, func(v string) bool { return there[v] })
+		})
+		if at < 0 {
+			return "", nil
+		}
+		machine = strings.Join(term.MatchExpressions[at].Values, ", ")
+	}
+	return machine, nil
 }
 
 const reasonNotRunning = "NotRunning"
