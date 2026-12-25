@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -39,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 // withStackGres returns a client that does with an SGCluster what StackGres 1.19.8 did on a
@@ -213,6 +215,61 @@ var _ = Describe("A database with StackGres", func() {
 		own := list(mine)
 		keepOtherScripts(list(first), own)
 		Expect(own).To(Equal(list(first, mine)))
+	})
+
+	It("takes only owners that are gone off the volume of a database whose SGCluster was lost", func() {
+		namespace, db := databaseAtWork()
+		owner := func(api, kind, name, uid string, controls bool) metav1.OwnerReference {
+			return metav1.OwnerReference{APIVersion: api, Kind: kind, Name: name, UID: types.UID(uid), Controller: ptr.To(controls)}
+		}
+		claim := func(name, cluster string) *corev1.PersistentVolumeClaim {
+			return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: name,
+				Labels: map[string]string{"stackgres.io/cluster-name": cluster}, OwnerReferences: []metav1.OwnerReference{
+					owner("apps/v1", "StatefulSet", cluster, "old", true), owner("stackgres.io/v1", "SGCluster", cluster, "old", false),
+					owner("v1", "Secret", "of-somebody", "other", false)}}}
+		}
+		mine, others := claim("pay-main-data-pay-main-0", "pay-main"), claim("pay-other-data-pay-other-0", "pay-other")
+		set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: "pay-main", UID: "old"}}
+		writes := 0
+		c := withStackGres(&writes, namespace, db, mine, others, set)
+		owners := func(claim *corev1.PersistentVolumeClaim) (left []string) {
+			GinkgoHelper()
+			_, err := (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+			for _, owner := range claim.OwnerReferences {
+				left = append(left, owner.Kind+" "+string(owner.UID))
+			}
+			return left
+		}
+		Expect(owners(mine)).To(Equal([]string{"StatefulSet old", "Secret other"}), "the StatefulSet is still there")
+
+		By("there being another StatefulSet with the name")
+		Expect(c.Delete(ctx, set)).To(Succeed())
+		Expect(c.Create(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: "pay-main", UID: "new"}})).To(Succeed())
+		mine.OwnerReferences = append(mine.OwnerReferences, owner("apps/v1", "StatefulSet", "pay-main", "new", false))
+		Expect(c.Update(ctx, mine)).To(Succeed())
+		Expect(owners(mine)).To(Equal([]string{"Secret other", "StatefulSet new"}))
+		Expect(owners(others)).To(HaveLen(3), "it belongs to another database")
+	})
+
+	It("doesn't call its data lost when only the SGCluster was, and the volume is still there", func() {
+		namespace, db := databaseAtWork()
+		namespace.Annotations = map[string]string{ownership.Annotation: "ChoApplication/cho-system/bank"}
+		const cluster, claim = "SGCluster/bank-pay/pay-main", "PersistentVolumeClaim/bank-pay/pay-main-data-pay-main-0"
+		volume := choristerv1alpha1.PromotedVolume{Component: "ChoDatabase/bank-pay/main", UID: "u", Request: "first"}
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank"}, Status: choristerv1alpha1.ChoApplicationStatus{
+			Promoted: map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{
+				{PromotedResource: choristerv1alpha1.PromotedResource{Kind: "ChoDatabase", Name: "main"}, Request: "first"}}}},
+			Volumes: map[string]choristerv1alpha1.PromotedVolume{cluster: volume, claim: volume},
+			Missing: map[string]string{cluster: volumeDeleted},
+		}}
+		writes := 0
+		c := withStackGres(&writes, namespace, db, app)
+		Expect(lostData(ctx, c, db)).To(BeEmpty())
+		app.Status.Missing[claim] = volumeDeleted
+		Expect(c.Update(ctx, app)).To(Succeed())
+		Expect(lostData(ctx, c, db)).To(And(ContainSubstring("SGCluster bank-pay/pay-main was deleted"), ContainSubstring("PersistentVolumeClaim")))
 	})
 
 	It("puts no name into SQL that would end there", func() {

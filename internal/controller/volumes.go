@@ -38,6 +38,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 const (
@@ -379,12 +380,22 @@ func lostData(ctx context.Context, c client.Reader, obj client.Object) (string, 
 	if err != nil || component == nil {
 		return "", err
 	}
-	kind := lifecycleOf(obj).kind
+	uses := func(volume choristerv1alpha1.PromotedVolume) bool {
+		// What the component doesn't use any more doesn't keep it from running.
+		return volume.DeletableAfter == nil && volume.Component == lifecycleOf(obj).kind+"/"+obj.GetNamespace()+"/"+obj.GetName()
+	}
+	// The data of a database is on its claims. The next SGCluster takes those that are still there.
+	claimsThere := false
+	for key, volume := range app.Status.Volumes {
+		_, missing := app.Status.Missing[key]
+		claimsThere = claimsThere || uses(volume) && !missing && volume.UID != "" && strings.HasPrefix(key, kindClaim+"/")
+	}
 	var lost []string
 	for _, key := range slices.Sorted(maps.Keys(app.Status.Missing)) {
-		volume, ok := app.Status.Volumes[key]
-		// What the component doesn't use any more doesn't keep it from running.
-		if ok && volume.DeletableAfter == nil && volume.Component == kind+"/"+obj.GetNamespace()+"/"+obj.GetName() && volume.Request == component.Request {
+		if strings.HasPrefix(key, sgClusterGVK.Kind+"/") && claimsThere {
+			continue
+		}
+		if volume, ok := app.Status.Volumes[key]; ok && uses(volume) && volume.Request == component.Request {
 			lost = append(lost, ruleName(key)+" "+app.Status.Missing[key])
 		}
 	}
@@ -469,6 +480,52 @@ func markVolumes(ctx context.Context, c client.Client, obj client.Object) error 
 		}
 		if err := switchMark(ctx, c, claim); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// dropDeadOwners takes the owners that aren't there any more off the volume claims of a database.
+// If its SGCluster was lost, the claims keep the StatefulSet of that one as their controller.
+// The next one can't own them then, and StackGres' work on the database fails at each round.
+func dropDeadOwners(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase) error {
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := c.List(ctx, claims, client.InNamespace(db.Namespace)); err != nil {
+		return fmt.Errorf("list volume claims: %w", err)
+	}
+	ofDatabase := validation.ClaimOfDatabase(db)
+	dead := func(owner metav1.OwnerReference) (bool, error) {
+		if owner.Kind != "StatefulSet" && owner.Kind != sgClusterGVK.Kind {
+			return false, nil
+		}
+		there := &unstructured.Unstructured{} // Past the cache, which may not know a new one yet.
+		there.SetAPIVersion(owner.APIVersion)
+		there.SetKind(owner.Kind)
+		err := c.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: owner.Name}, there)
+		return apierrors.IsNotFound(err) || err == nil && there.GetUID() != owner.UID, client.IgnoreNotFound(err)
+	}
+	for i := range claims.Items {
+		claim := &claims.Items[i]
+		if !ofDatabase(claim) {
+			continue
+		}
+		var alive []metav1.OwnerReference
+		for _, owner := range claim.OwnerReferences {
+			if gone, err := dead(owner); err != nil {
+				return fmt.Errorf("read the owner of volume claim %s: %w", claim.Name, err)
+			} else if !gone {
+				alive = append(alive, owner)
+			}
+		}
+		if len(alive) == len(claim.OwnerReferences) {
+			continue
+		}
+		before := claim.DeepCopy()
+		claim.OwnerReferences = alive
+		// Only if nobody changed it since: StackGres may just have added the new owner.
+		patch := client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})
+		if err := c.Patch(ctx, claim, patch); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("take the lost owner off volume claim %s: %w", claim.Name, err)
 		}
 	}
 	return nil

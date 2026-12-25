@@ -135,6 +135,10 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	// ---- Normal Active reconciliation ----
 
+	if err := dropDeadOwners(ctx, r.Client, db); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Determine instance count based on HA setting
 	instances := int32(1)
 	if db.Spec.HA {

@@ -37,11 +37,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       SGStream copies its changes elsewhere, an SGDbOps restarts or upgrades it, and the SGObjectStorage and SGPoolingConfig
       that every SGCluster names are made by people. Decide how those get into production: by chorister, or by a promotion.
 
-- [ ] **A database whose SGCluster was lost comes back with its data, but StackGres' work on it then fails at each round
-      (seen).** The volume claim keeps the old StatefulSet as its owner next to the new one ("Only one reference can have
-      Controller set to true"). Take the dead owner off. Only the rule `chorister-volumes` saves the data: StackGres' claims go
-      with their SGCluster, so in a sandbox they do.
-
 - [ ] **Try the attacks on SGCluster, its Secrets and claims again with StackGres running.** Starting a database, a restart of
       its pod and a backup met no refusal by the admission rules.
 

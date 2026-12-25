@@ -199,6 +199,8 @@ means:
   one behind it, is `ProductionVolumeLost`, and `ProductionVolumeSettled` once a promotion has put the component there again.
   The same for the SGCluster of a database is `ProductionDatabaseLost` and `ProductionDatabaseSettled`.
   Until a promotion has put the component there again, its own `Ready` is False too (`DataLost`) and names the claim or the SGCluster.
+  Not so for a database that lost only its SGCluster: chorister makes the next one on the volume that is still there, with the rows and
+  the login of before (tried with StackGres 1.19.8).
   `PodsFromComponents` names pods in production that no component explains, with image, account, how long they are there
   and why nothing explains them (audit log: `UnexplainedPodsFound`, `UnexplainedPodsGone`; those of one Deployment or the like together).
   chorister follows the owners of each pod to its ChoCompute, ChoQueue, ChoCache or ChoDatabase, and compares name, image, command,
