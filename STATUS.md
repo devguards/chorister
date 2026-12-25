@@ -60,6 +60,9 @@ means:
   isn't ready; the access matrix has the user; `status.consumers` of the ChoDatabase lists them. The audit log has `DatabaseLoginMade`,
   `DatabaseLoginChanged` and `DatabaseLoginGone`, with the promotion that put the database there and who asked for it.
   A new password works as for the owner's login: write `<domain>/<database>/<user>` into the annotation of the supplier's application.
+  A program can change the password of its own user in SQL (`ALTER ROLE ... PASSWORD`). PostgreSQL lets every user do that, and has no right for it
+  that chorister could take away. Then the Secret doesn't open the database any more, for no program of that domain, and chorister doesn't
+  notice: `works` stays true. Ask for a new password as above, that puts it right. When the way closes, such a user goes like any other.
   When the supplier's domain or whole application goes, the Secret goes too. `DatabaseLoginGone` then doesn't name the promotion, and an application ends
   in the log (`ApplicationDeleted`) only after the last of them.
   Tried on a cluster on 2026-12-25: reading, no writing, no tables, writing after `access: write`, a new password, the end of the link, deleting the

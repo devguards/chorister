@@ -170,6 +170,20 @@ CREATE ROLE "shop.old" LOGIN PASSWORD 'old'; COMMENT ON ROLE "shop.old" IS '`+co
 	}
 	own("SELECT lo_creat(-1), lo_create(0), lo_from_bytea(0, 'x'); CREATE TEMPORARY TABLE mine (i int)")
 
+	// PostgreSQL lets every user change its own password. That shuts out only those who have the Secret, until the
+	// script runs again. The mark by which chorister finds the user stays.
+	try("shop.web", reader.password, name, `ALTER ROLE "shop.web" PASSWORD 'mine'`, "")
+	try("shop.web", reader.password, name, "SELECT 1", badLogin)
+	try("shop.web", "mine", name, `COMMENT ON ROLE "shop.web" IS NULL`, denied)
+	try("shop.web", "mine", name, `ALTER ROLE "shop.web" RENAME TO free`, "cannot be renamed")
+	try("shop.web", "mine", name, `ALTER ROLE "shop.ops" PASSWORD 'mine'`, denied)
+	super("postgres", consumers(reader, writer))
+	try("shop.web", "mine", name, "SELECT 1", badLogin)
+	try("shop.web", reader.password, name, "SELECT 1", "")
+	// It works for the end of the login too, below.
+	try("shop.web", reader.password, name, `ALTER ROLE "shop.web" PASSWORD 'mine'`, "")
+	reader.password = "mine"
+
 	// The way of the reader goes while it is connected. The end of the script waits here for a
 	// transaction, and meanwhile the reader comes back.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
