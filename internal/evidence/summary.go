@@ -82,6 +82,7 @@ func render(m *Manifest, files map[string][]byte) ([]byte, error) {
 	s.logSection()
 	s.timesSection()
 	s.about()
+	s.howToCheck()
 	return []byte(s.String()), nil
 }
 
@@ -752,10 +753,25 @@ func (s *summary) about() {
 	}
 	rows = append(rows, []string{"`" + ManifestFile + "`", "The checksums of all other files, where the bundle is from, and what is missing"})
 	s.table([]string{"File", "What is in it"}, rows)
-	s.line("This summary is made from those files and adds nothing.\n")
+	s.line("This summary is made from those files and adds nothing. It is there twice: `%s` is for a browser, and `%s` is the same as plain text.\n", PageFile, SummaryFile)
 	s.line("What may be secret is not in here, and `%s` stands in its place: the values of environment variables, of HTTP headers and of annotations and labels "+
 		"that people made up, commands with their arguments, logins and parameters in addresses, and the description that somebody wrote for a change. "+
 		"Secrets were not read. From all other texts chorister takes out what looks like a password or a token. It can't recognise every one: "+
 		"a password that somebody used as a name or in a path is in here. In the audit log this happened before each event was written. "+
 		"Lines that somebody else put there are as they wrote them, and the check of the log reports them.\n", redact.Hidden)
+}
+
+// howToCheck stands at the end of the page, because the page alone proves nothing. It can't have the digest: that
+// comes from the checksum of this page, too.
+func (s *summary) howToCheck() {
+	s.line("## 10. How to check that this bundle is genuine\n")
+	s.line("This page alone proves nothing: whoever passes it on can change it. Checking takes the whole bundle, and one thing that you got in another way than the bundle, " +
+		"such as by phone, from whoever collected it: its digest, which is a checksum of everything in it, or the public key that belongs to its signature. Then one of these says whether it is genuine:\n")
+	s.list([]string{
+		"With the digest: `chorister admin evidence verify BUNDLE --digest DIGEST`",
+		"With the public key, if the bundle is signed: `chorister admin evidence verify BUNDLE --public-key FILE`",
+	})
+	s.line("BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, "+
+		"or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format %d of bundles, as the version named at the top does.\n", format)
+	s.line("Without chorister: the SHA-256 checksum of `%s` has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.", ManifestFile)
 }

@@ -157,7 +157,7 @@ func collect(t *testing.T, fail func(client.ObjectList) error) *Bundle {
 
 func TestCollect(t *testing.T) {
 	b := collect(t, nil)
-	if len(b.Manifest.Missing) != 0 || len(b.Files) != len(sources)+2 || len(b.Manifest.Files) != len(sources)+1 {
+	if len(b.Manifest.Missing) != 0 || len(b.Files) != len(sources)+3 || len(b.Manifest.Files) != len(sources)+2 {
 		t.Errorf("not complete: missing %v, files %v", b.Manifest.Missing, slices.Sorted(maps.Keys(b.Files)))
 	}
 	if b.Manifest.Cluster != "cluster-1" || b.Manifest.CollectedBy != "ada@example.com" {

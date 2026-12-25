@@ -46,7 +46,8 @@ func newAdminEvidenceCollectCmd() *cobra.Command {
 		Short: "Collect the evidence about an application in one dated bundle",
 		Long: `Writes a bundle for somebody who has no access to the cluster: who can reach what, the network
 policies, promotions with who approved them, memberships, image scans, compliance checks and the audit log of the
-period. SUMMARY.md says in words what is in there. It starts with what is wrong and what could not be checked.
+period. SUMMARY.html says in words what is in there. It starts with what is wrong and what could not be checked, and opens in
+any browser, without a network. SUMMARY.md is the same as plain text.
 manifest.json has a checksum of every file. The command prints the checksum of the manifest: give it to the auditor in
 another way than the bundle.
 
@@ -273,5 +274,5 @@ func printVerified(w io.Writer, r *evidence.Result, unknownOriginAllowed bool) {
 		section("UNVERIFIED: nobody knows who made this bundle. The files fit together, which shows:", r.Shown)
 	}
 	section("It does not show:", r.NotShown)
-	_, _ = fmt.Fprintln(w, "\nWhat is wrong in the cluster is at the top of SUMMARY.md: this only checks the bundle.")
+	_, _ = fmt.Fprintln(w, "\nWhat is wrong in the cluster is at the top of SUMMARY.html: this only checks the bundle.")
 }

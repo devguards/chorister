@@ -1,0 +1,208 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package evidence
+
+import (
+	"bytes"
+	"fmt"
+	"html"
+	"regexp"
+	"strings"
+)
+
+// The page is the summary for a browser: one file without scripts and without anything from elsewhere, so
+// it opens without a network and can be printed. It is made from the Markdown and has nothing of its own, so the
+// two can't differ. This reads only what summary writes, not all of Markdown: there are no links and no HTML in it, and whatever
+// it doesn't know stays text.
+
+const pageStyle = `
+body { font: 16px/1.5 system-ui, "Segoe UI", Helvetica, Arial, sans-serif; color: #1c2127; background: #fff; max-width: 72rem; margin: 2rem auto; padding: 0 1.5rem; }
+h1 { font-size: 1.8rem; line-height: 1.25; margin: 0 0 1rem; }
+h2 { font-size: 1.35rem; margin: 2.75rem 0 .75rem; padding-top: .75rem; border-top: 2px solid #1c2127; }
+h3 { font-size: 1.05rem; margin: 1.75rem 0 .5rem; }
+p, ul { margin: 0 0 .9rem; max-width: 52rem; }
+ul { padding-left: 1.3rem; }
+li { margin-bottom: .35rem; }
+p, li, .long { overflow-wrap: anywhere; }
+h1 + p { font-size: 1.1rem; padding: .7rem 1rem; background: #f1f3f5; border-left: 4px solid #1c2127; }
+code { font: .9em ui-monospace, Consolas, Menlo, monospace; background: #f1f3f5; padding: .1em .3em; }
+nav { margin: 0 0 1.5rem; font-size: .92rem; }
+nav ul { columns: 2; }
+nav a { color: #0b57a4; }
+.table { overflow-x: auto; margin: 0 0 1.1rem; }
+table { border-collapse: collapse; font-size: .875rem; line-height: 1.4; }
+th, td { border: 1px solid #c9ced4; padding: .35rem .55rem; text-align: left; vertical-align: top; min-width: 3.5rem; }
+th { background: #f1f3f5; }
+td strong { color: #a4161a; }
+.time { white-space: nowrap; }
+@page { size: A4 landscape; margin: 14mm 12mm; }
+@media print {
+  body { font-size: 10pt; max-width: none; margin: 0; padding: 0; }
+  p, ul { max-width: none; }
+  nav { display: none; }
+  .table { overflow: visible; padding-right: 1px; }
+  table { font-size: 8.5pt; }
+  thead { display: table-header-group; }
+  tr, li { break-inside: avoid; }
+  h1, h2, h3, h2 + p, h3 + p { break-after: avoid; }
+  h1 + p, th, code { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}
+`
+
+var (
+	onlyTime = regexp.MustCompile(`^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$`)
+	// longWord may be broken to fit into its column. Shorter ones stay whole.
+	longWord = regexp.MustCompile(`[^\s<>]{20,}`)
+	partOf   = regexp.MustCompile(`^(\d+)\. `)
+)
+
+// page turns the summary into HTML.
+func page(summary []byte) []byte {
+	var body, parts bytes.Buffer
+	title, rows := "", 0
+	items := false
+	blocks := strings.Split(string(summary), "\n")
+	for i, line := range blocks {
+		if item, is := strings.CutPrefix(line, "- "); is {
+			if !items {
+				body.WriteString("<ul>\n")
+			}
+			items = true
+			_, _ = fmt.Fprintf(&body, "<li>%s</li>\n", inline(item))
+			continue
+		} else if items {
+			body.WriteString("</ul>\n")
+			items = false
+		}
+		if strings.HasPrefix(line, "|") {
+			switch rows++; rows {
+			case 1:
+				body.WriteString("<div class=\"table\"><table>\n<thead>" + row(line, "th") + "</thead>\n<tbody>\n")
+			case 2: // The line between them.
+			default:
+				body.WriteString(row(line, "td") + "\n")
+			}
+			if i+1 == len(blocks) || !strings.HasPrefix(blocks[i+1], "|") {
+				body.WriteString("</tbody></table></div>\n")
+				rows = 0
+			}
+			continue
+		}
+		mark, heading, _ := strings.Cut(line, " ")
+		switch mark {
+		case "":
+		case "#":
+			title = heading
+			_, _ = fmt.Fprintf(&body, "<h1>%s</h1>\n", inline(heading))
+		case "##":
+			id := ""
+			if n := partOf.FindStringSubmatch(heading); n != nil {
+				id = ` id="part-` + n[1] + `"`
+				_, _ = fmt.Fprintf(&parts, "<li><a href=\"#part-%s\">%s</a></li>\n", n[1], inline(heading))
+			}
+			_, _ = fmt.Fprintf(&body, "<h2%s>%s</h2>\n", id, inline(heading))
+		case "###":
+			_, _ = fmt.Fprintf(&body, "<h3>%s</h3>\n", inline(heading))
+		default:
+			_, _ = fmt.Fprintf(&body, "<p>%s</p>\n", inline(line))
+		}
+	}
+	return fmt.Appendf(nil, `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>%s</title>
+<style>%s</style>
+</head>
+<body>
+<nav><ul>
+%s</ul></nav>
+%s</body>
+</html>
+`, tags.ReplaceAllString(inline(title), ""), pageStyle, parts.Bytes(), body.Bytes())
+}
+
+var tags = regexp.MustCompile("<[^>]*>")
+
+// row writes a line of a table. A "|" with a backslash in front is part of a name.
+func row(line, cell string) string {
+	var out strings.Builder
+	out.WriteString("<tr>")
+	line = strings.TrimSuffix(strings.TrimPrefix(line, "| "), " |")
+	add := func(value string) {
+		value = strings.TrimSpace(value)
+		class := ""
+		if onlyTime.MatchString(value) {
+			class = ` class="time"`
+		}
+		_, _ = fmt.Fprintf(&out, "<%s%s>%s</%s>", cell, class, longWord.ReplaceAllString(inline(value), `<span class="long">$0</span>`), cell)
+	}
+	start := 0
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++
+		case '|':
+			add(line[start:i])
+			start = i + 1
+		}
+	}
+	add(line[start:])
+	out.WriteString("</tr>")
+	return out.String()
+}
+
+// inline writes what is within a line. It takes back what text did to a name, and makes it safe for HTML.
+func inline(line string) string {
+	var out strings.Builder
+	bold, code := false, false
+	toggle := func(on *bool, tag string) {
+		if *on = !*on; *on {
+			out.WriteString("<" + tag + ">")
+		} else {
+			out.WriteString("</" + tag + ">")
+		}
+	}
+	for len(line) > 0 {
+		size := 1
+		switch {
+		case line[0] == '\\' && len(line) > 1:
+			size = 2
+			out.WriteString(html.EscapeString(line[1:2]))
+		case line[0] == '`':
+			toggle(&code, "code")
+		case !code && strings.HasPrefix(line, "**"):
+			size = 2
+			toggle(&bold, "strong")
+		case strings.HasPrefix(line, "&lt;"), strings.HasPrefix(line, "&gt;"), strings.HasPrefix(line, "&amp;"):
+			size = strings.IndexByte(line, ';') + 1
+			out.WriteString(line[:size]) // HTML says it the same way.
+		default:
+			out.WriteString(html.EscapeString(line[:1]))
+		}
+		line = line[size:]
+	}
+	if code {
+		toggle(&code, "code")
+	}
+	if bold {
+		toggle(&bold, "strong")
+	}
+	return out.String()
+}

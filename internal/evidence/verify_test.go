@@ -68,7 +68,7 @@ func TestVerifyAcceptsWhatWasCollected(t *testing.T) {
 
 func TestVerifyRefusesEveryChange(t *testing.T) {
 	names := sortedNames(sample(t).Files)
-	if len(names) != len(sources)+2 {
+	if len(names) != len(sources)+3 {
 		t.Fatalf("the sample should have every file, got %v", names)
 	}
 	for _, name := range names {
@@ -148,7 +148,7 @@ func TestVerifyRefusesForgeries(t *testing.T) {
 		b := sample(t)
 		honest := b.Files[SummaryFile]
 		b.Files[SummaryFile] = bytes.Replace(honest, []byte("NOT DECLARED"), []byte("as declared"), 1)
-		b.Manifest.Files[0] = b.entry(SummaryFile, b.Manifest.Files[0].About)
+		b.Manifest.Files[1] = b.entry(SummaryFile, b.Manifest.Files[1].About)
 		var err error
 		if b.Files[ManifestFile], err = encode(b.Manifest); err != nil || bytes.Equal(honest, b.Files[SummaryFile]) {
 			t.Fatalf("nothing was forged: %v", err)

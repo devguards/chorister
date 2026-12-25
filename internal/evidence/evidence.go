@@ -42,7 +42,9 @@ import (
 
 // The files of a bundle. Each holds what one source said.
 const (
-	SummaryFile  = "SUMMARY.md"
+	SummaryFile = "SUMMARY.md"
+	// PageFile is the summary for a browser.
+	PageFile     = "SUMMARY.html"
 	ManifestFile = "manifest.json"
 	// signatureFile is the Ed25519 signature of the manifest, 64 bytes as openssl writes them.
 	signatureFile = "manifest.json.sig"
@@ -71,7 +73,7 @@ var sources = []struct{ name, about string }{
 
 // format is the version of the files and of how the summary is made of them. Raise it
 // when the same files would give another summary: an older bundle can't be compared then.
-const format = 15
+const format = 16
 
 // Manifest says what is in a bundle, where it is from, and what is missing.
 type Manifest struct {
@@ -124,7 +126,7 @@ func (b *Bundle) Digest() string { return "sha256:" + checksum(b.Files[ManifestF
 
 // names returns the files in the order in which people should see them.
 func (b *Bundle) names() []string {
-	names := append(make([]string, 0, len(sources)+3), SummaryFile, ManifestFile, signatureFile)
+	names := append(make([]string, 0, len(sources)+4), PageFile, SummaryFile, ManifestFile, signatureFile)
 	for _, s := range sources {
 		names = append(names, s.name)
 	}

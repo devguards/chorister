@@ -154,9 +154,11 @@ func (r *Result) checkFiles(files map[string][]byte, m *Manifest) {
 			r.problem("%s is not in the manifest: it was added", name)
 		}
 	}
-	known := map[string]bool{ManifestFile: true, signatureFile: true, SummaryFile: true}
-	if !listed[SummaryFile] {
-		r.problem("the manifest doesn't list %s", SummaryFile)
+	known := map[string]bool{ManifestFile: true, signatureFile: true, SummaryFile: true, PageFile: true}
+	for _, name := range []string{SummaryFile, PageFile} {
+		if !listed[name] {
+			r.problem("the manifest doesn't list %s", name)
+		}
 	}
 	for _, s := range sources {
 		known[s.name] = true
@@ -190,9 +192,14 @@ func (r *Result) checkContent(files map[string][]byte, m *Manifest, c *content) 
 		r.problem("the summary can't be made again: %v", err)
 		return
 	}
-	if !bytes.Equal(again.Files[SummaryFile], files[SummaryFile]) {
-		r.problem("%s doesn't say what the other files say: one or the other was changed", SummaryFile)
-	} else if !bytes.Equal(again.Files[ManifestFile], files[ManifestFile]) {
+	same := true
+	for _, name := range []string{SummaryFile, PageFile} {
+		if !bytes.Equal(again.Files[name], files[name]) {
+			r.problem("%s doesn't say what the other files say: one or the other was changed", name)
+			same = false
+		}
+	}
+	if same && !bytes.Equal(again.Files[ManifestFile], files[ManifestFile]) {
 		r.problem("%s is not written the way chorister does: it was changed", ManifestFile)
 	}
 	about := map[string]string{}
@@ -212,7 +219,7 @@ func (r *Result) checkContent(files map[string][]byte, m *Manifest, c *content) 
 	}
 	r.Shown = append(r.Shown,
 		"The files are those in the manifest. None was changed, added or removed since that was written.",
-		"The summary says what the other files say. It was made again from them and compared.")
+		"The summary says what the other files say, as text and as a page. Both were made again from them and compared.")
 }
 
 // checkLog checks the chain of the audit log again.

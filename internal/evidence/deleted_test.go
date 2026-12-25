@@ -450,7 +450,7 @@ func TestVerifyRefusesFalseDeletions(t *testing.T) {
 	t.Run("a summary that doesn't name the newer one", func(t *testing.T) {
 		b := mustCollectDeleted(t, chainOf(t, 120, again...), 15)
 		b.Files[SummaryFile] = []byte(strings.Replace(string(b.Files[SummaryFile]), "This bundle says nothing about it.", "", 1))
-		b.Manifest.Files[0] = b.entry(SummaryFile, b.Manifest.Files[0].About)
+		b.Manifest.Files[1] = b.entry(SummaryFile, b.Manifest.Files[1].About)
 		b.Files[ManifestFile], _ = encode(b.Manifest)
 		expectRefused(t, b.Files, lenient, "doesn't say what the other files say")
 	})

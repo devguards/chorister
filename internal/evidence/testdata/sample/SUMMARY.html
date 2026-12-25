@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Evidence for the application store</title>
+<style>
+body { font: 16px/1.5 system-ui, "Segoe UI", Helvetica, Arial, sans-serif; color: #1c2127; background: #fff; max-width: 72rem; margin: 2rem auto; padding: 0 1.5rem; }
+h1 { font-size: 1.8rem; line-height: 1.25; margin: 0 0 1rem; }
+h2 { font-size: 1.35rem; margin: 2.75rem 0 .75rem; padding-top: .75rem; border-top: 2px solid #1c2127; }
+h3 { font-size: 1.05rem; margin: 1.75rem 0 .5rem; }
+p, ul { margin: 0 0 .9rem; max-width: 52rem; }
+ul { padding-left: 1.3rem; }
+li { margin-bottom: .35rem; }
+p, li, .long { overflow-wrap: anywhere; }
+h1 + p { font-size: 1.1rem; padding: .7rem 1rem; background: #f1f3f5; border-left: 4px solid #1c2127; }
+code { font: .9em ui-monospace, Consolas, Menlo, monospace; background: #f1f3f5; padding: .1em .3em; }
+nav { margin: 0 0 1.5rem; font-size: .92rem; }
+nav ul { columns: 2; }
+nav a { color: #0b57a4; }
+.table { overflow-x: auto; margin: 0 0 1.1rem; }
+table { border-collapse: collapse; font-size: .875rem; line-height: 1.4; }
+th, td { border: 1px solid #c9ced4; padding: .35rem .55rem; text-align: left; vertical-align: top; min-width: 3.5rem; }
+th { background: #f1f3f5; }
+td strong { color: #a4161a; }
+.time { white-space: nowrap; }
+@page { size: A4 landscape; margin: 14mm 12mm; }
+@media print {
+  body { font-size: 10pt; max-width: none; margin: 0; padding: 0; }
+  p, ul { max-width: none; }
+  nav { display: none; }
+  .table { overflow: visible; padding-right: 1px; }
+  table { font-size: 8.5pt; }
+  thead { display: table-header-group; }
+  tr, li { break-inside: avoid; }
+  h1, h2, h3, h2 + p, h3 + p { break-after: avoid; }
+  h1 + p, th, code { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}
+</style>
+</head>
+<body>
+<nav><ul>
+<li><a href="#part-1">1. What is wrong, and what could not be checked</a></li>
+<li><a href="#part-2">2. Who can reach what</a></li>
+<li><a href="#part-3">3. Who approved changes to production</a></li>
+<li><a href="#part-4">4. Who has access</a></li>
+<li><a href="#part-5">5. Scans for vulnerabilities</a></li>
+<li><a href="#part-6">6. Checks</a></li>
+<li><a href="#part-7">7. What happened</a></li>
+<li><a href="#part-8">8. Every single time</a></li>
+<li><a href="#part-9">9. About this bundle</a></li>
+<li><a href="#part-10">10. How to check that this bundle is genuine</a></li>
+</ul></nav>
+<h1>Evidence for the application store</h1>
+<p><strong>3 things are wrong now, and 3 more were for a while in the period.</strong> 4 things could not be checked. Part 1 has the list.</p>
+<p>Were only declared links open?</p>
+<ul>
+<li>When this was collected: <strong>no</strong>. Part 2 has 1 path that is open and that nobody declared.</li>
+<li>In the period: <strong>not all the time</strong>. Part 1 names what was or could be open, and when. Beyond that nobody can say it for the time when the rules that let only chorister change the network were not all in force.</li>
+</ul>
+<p>How often chorister looks: while it runs, it compares what is open with what is declared about once a minute, in a very large cluster less often, and records a difference that it finds twice in a row, so one that was over within two minutes can be missing here, unless it came from a network policy that somebody else made or changed: those it records at once.</p>
+<p>What this bundle can&#39;t show: who used a path, whether the cluster told the truth, what administrators did past chorister unless an event says so, and anything from before the period.</p>
+<p>Links between domains that were declared or taken back in the period: 1 link. The table of links in part 2 says by whom and when.</p>
+<p>Collected at 2026-12-24 13:53:22 by kubernetes-admin. All times are UTC.</p>
+<ul>
+<li>What happened: from 2026-09-25 13:53:22 to 2026-12-24 13:53:22.</li>
+<li>The application was made at 2026-12-24 13:52:25, so there is nothing about it from before.</li>
+<li>Everything else: as it was at the time of collection, not over the whole period.</li>
+<li>Cluster: <code>2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1</code>. Made by chorister dev.</li>
+<li><strong>This bundle holds personal data</strong>: names and addresses of people who asked, approved or have access. Pass it on with care.</li>
+</ul>
+<p>An application is divided into domains, and nothing gets from one to another unless it is declared. A sandbox is a copy of a domain for trying things out. A pod is a running program. A network policy is a rule that opens or closes paths between pods, and a RoleBinding gives somebody rights.</p>
+<p>Part 1 is the result. The other parts are for looking things up, and each says which file it is from.</p>
+<p>In names of places, <code>store-x</code> is the domain x of this application, <code>store-x-sandbox-y</code> is its sandbox y, and what follows a slash is one program there. Other names are other parts of the cluster or outside it.</p>
+<h2 id="part-1">1. What is wrong, and what could not be checked</h2>
+<p>Wrong now, the worst first:</p>
+<ul>
+<li><strong>Open, but nobody declared it</strong>: outside (all pods) can reach store-auth (all pods), any port. The reason: NetworkPolicy store-auth/emergency, which lets in namespace outside, any port. Since 2026-12-24 13:52:52 (see part 2, event 22)</li>
+<li><strong>Rights that no membership gives</strong>: RoleBinding store-payments/helper in domain payments gives eve@example.com the role edit. Since 2026-12-24 13:52:59 (see event 26)</li>
+<li><strong>Check failed: Audit events stored in Loki, with a retention set</strong>: auditRetention is not set in the application policy (see part 6, audit-log-stored)</li>
+</ul>
+<p>Wrong for a while in the period, and over, the worst first:</p>
+<ul>
+<li>From 2026-12-24 13:52:52 to 13:53:04: <strong>A network policy that is not from chorister</strong>: NetworkPolicy store-auth/tryout lets in namespace outside, any port (see events 23 and 27)</li>
+<li>From 2026-12-24 13:52:55 to 13:52:58: <strong>The network rules of chorister were changed</strong>: NetworkPolicy store-auth/default-deny and NetworkPolicy store-payments/default-deny in the domains auth and payments. chorister put this right at once (see events 24 and 25)</li>
+<li>From 2026-12-24 13:52:46 to 13:53:09: <strong>The rules that let only chorister change the network, access and production were not all in force</strong>: chorister-network-policies and chorister-rights. An administrator could change things in that time without a record. Look at these in the namespaces of store: network policies, Ingresses and routes; Roles, RoleBindings, Secrets and pods with a service account. By itself, chorister only reports network policies, RoleBindings, components, their volumes and database clusters that differ there now, and namespaces that were deleted, not the rest, and not what was undone before it looked (see events 21 and 28)</li>
+</ul>
+<p>Not checked, so it may be right or wrong:</p>
+<ul>
+<li><strong>Whether somebody approved their own change to production</strong>: the audit log of the period doesn&#39;t say who made ChoCompute/api in request store-payments-hccbq, which olga@example.com approved. Whoever approved may have made it. Ask them, and those who could change the sandbox then. The log of the Kubernetes API server can say it too, if it is turned on (see part 3)</li>
+<li><strong>Check without a result: NetworkPolicy default-deny on all domain namespaces</strong>: store-auth (policy emergency allows some ingress that chorister didn&#39;t declare) (see part 6, network-default-deny)</li>
+<li><strong>Check without a result: CIS Kubernetes Benchmark (kube-bench)</strong>: Read ChoCluster status.cisBenchmark: &#34;kube-bench scheduled weekly, results not collected&#34;; no benchmark result was collected (see part 6, kube-bench-result)</li>
+<li><strong>There is no audit log before 2026-12-24 13:50:53</strong>: the period begins at 2026-09-25 13:53:22, but chorister began the log then. Either it was new in this cluster, or the old log was removed (see part 7)</li>
+</ul>
+<p>Declared, but closed. This gives nobody more access than declared, but something may not work:</p>
+<ul>
+<li>store-web (all pods) to kube-system/kube-dns, TCP 53, UDP 53. The reason: domain web of application store is isolated (see part 2)</li>
+</ul>
+<p>Good to know:</p>
+<ul>
+<li>Programs on the network of a machine get past the network rules: each reaches every pod on its machine, also one of this application. There are now 7 in kube-system (see part 2)</li>
+</ul>
+<h2 id="part-2">2. Who can reach what</h2>
+<p>From <code>access.json</code>.</p>
+<p>Every path that is open or declared, into, out of and inside the application. What is not in these tables is closed. This is what the network policies allow. It says nothing about who used a path.</p>
+<h3>Not as declared</h3>
+<div class="table"><table>
+<thead><tr><th>From</th><th>To</th><th>Port</th><th>Open</th><th>Declared by</th></tr></thead>
+<tbody>
+<tr><td>outside (all pods)</td><td>store-auth (all pods)</td><td>any port</td><td><strong>YES, NOT DECLARED</strong></td><td>-</td></tr>
+<tr><td>store-web (all pods)</td><td><span class="long">kube-system/kube-dns</span></td><td>TCP 53, UDP 53</td><td><strong>no, though declared</strong></td><td>dns</td></tr>
+</tbody></table></div>
+<h3>From one domain to another</h3>
+<p>Also to and from the domains of other applications.</p>
+<div class="table"><table>
+<thead><tr><th>From</th><th>To</th><th>Port</th><th>Declared by</th></tr></thead>
+<tbody>
+<tr><td>store-payments (all pods)</td><td>store-auth/api</td><td>TCP 8080</td><td>consumes of domain payments, supplies of domain auth</td></tr>
+</tbody></table></div>
+<h3>To and from the world outside</h3>
+<p>No such way is open as declared.</p>
+<h3>What programs need from the cluster</h3>
+<p>chorister opens these by itself where programs need them.</p>
+<div class="table"><table>
+<thead><tr><th>From</th><th>To</th><th>Port</th><th>Declared by</th></tr></thead>
+<tbody>
+<tr><td>store-auth (all pods); store-payments (all pods); <span class="long">store-payments-sandbox-dana</span> (all pods)</td><td><span class="long">kube-system/kube-dns</span></td><td>TCP 53, UDP 53 (only lookups of names in cluster.local)</td><td>dns</td></tr>
+</tbody></table></div>
+<h3>Inside one domain or sandbox</h3>
+<p>Programs in the same domain, or in the same sandbox, may reach each other.</p>
+<div class="table"><table>
+<thead><tr><th>From</th><th>To</th><th>Port</th><th>Declared by</th></tr></thead>
+<tbody>
+<tr><td>store-auth (all pods); store-payments (all pods); store-web (all pods)</td><td>the same place</td><td>any port</td><td>same domain</td></tr>
+<tr><td><span class="long">store-payments-sandbox-dana</span> (all pods)</td><td>the same place</td><td>any port</td><td>same sandbox</td></tr>
+</tbody></table></div>
+<p>What the last column means:</p>
+<ul>
+<li><strong>consumes</strong> and <strong>supplies</strong>: a domain asks for something, and another one offers it. The way is open only if both do.</li>
+<li><strong>dns</strong>: looking up the address that belongs to a name. kube-dns is the program of the cluster that answers.</li>
+</ul>
+<p>These programs use the network of the machine they run on. No network policy applies to them, and each reaches every pod on that machine. Those in kube-system usually belong to the cluster itself. There are 7 in kube-system, and the file has their names.</p>
+<p>To know when reading this:</p>
+<ul>
+<li>The node a pod runs on always gets in, because Kubernetes checks the health of pods from there. So does whoever has access to that node.</li>
+<li>A host outside the cluster is recognised by its address. Other hosts on the same address can be reached too.</li>
+<li>Ingress from the internet also needs a route at the gateway. This compares what the network lets through.</li>
+</ul>
+<p>Domain web is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the tables say. The audit log says who did it.</p>
+<h3>Links declared or taken back in the period</h3>
+<p><strong>Nobody has to approve a link.</strong> Whoever has the right to change an application can declare one or take it back alone, and chorister follows within seconds. Both sides of a link between two domains of this application are in the same object, so one person can ask and offer. A link between two applications needs a change in both, which can be the same person too. Whoever has this right can also change how many approvals a promotion needs. chorister gives it to nobody: an administrator of the cluster does, and this bundle doesn&#39;t show to whom. A way to the world outside the cluster also needs a ChoNetwork in production, and that takes a promotion.</p>
+<p>From <code>audit-log.json</code> alone, so links that are gone today are here too. A link is there while both sides declare it: one domain asks for something, and the other one offers it.</p>
+<div class="table"><table>
+<thead><tr><th>From</th><th>To</th><th>Declared</th><th>Taken back</th><th>Open at most</th></tr></thead>
+<tbody>
+<tr><td>store-payments (all programs)</td><td>store-auth: api, port 8080</td><td>by kubernetes-admin at 2026-12-24 13:52:25 (event 12)</td><td>no</td><td>since 2026-12-24 13:52:25</td></tr>
+</tbody></table></div>
+<p>What the log can&#39;t tell:</p>
+<ul>
+<li>The moment when a link opened or closed. chorister opens one only after the event is written, and only when what it leads to is there, so &#34;Open at most&#34; is the longest it can have been. It closes one before it writes the event, usually seconds after somebody took it back. It compares every minute. If twice in a row a link isn&#39;t as declared, there is an event, and the line names it.</li>
+<li>What was declared for a moment only. If somebody changes an application twice before chorister looks, the log has what it said in the end, and names of the others in events of their own. chorister opened nothing for what was in between.</li>
+<li>Anything before 2026-12-24 13:50:53, when the log begins.</li>
+</ul>
+<h2 id="part-3">3. Who approved changes to production</h2>
+<p>From <code>promotions.json</code>.</p>
+<p>What runs in production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. Links between domains need no approval, see part 2. These are all requests that still exist, also older ones. Requests that were deleted are only in the audit log.</p>
+<p>The application now asks for 1 approval, by somebody with one of these roles: org-admin. Nobody can approve their own request.</p>
+<p>Each request is compared with the audit log: who asked, who approved in which role, the checksum of the change and its images. The number of the event stands behind each decision. Where there is none, the top says why. Images are named with the beginning of their checksum.</p>
+<div class="table"><table>
+<thead><tr><th>Asked at</th><th>Domain</th><th>Asked by</th><th>Decided</th><th>State</th><th>What</th><th>Request</th></tr></thead>
+<tbody>
+<tr><td class="time">2026-12-24 13:52:35</td><td>payments</td><td>dana@example.com (event 16)</td><td>approved by olga@example.com (org-admin) at 2026-12-24 13:52:37 (event 17)</td><td>Completed</td><td>ChoCompute/api <span class="long">busybox:1.36@sha256:73aaf090f3d8</span></td><td><span class="long">store-payments-hccbq</span></td></tr>
+</tbody></table></div>
+<p>Who changed what these requests copy, in the sandbox, since it was made or since the last promotion from it that was complete when they were asked for. A change counts even if it was undone again, so a request can name somebody whose change it no longer has. &#34;unknown&#34; is somebody whom chorister didn&#39;t see, because its webhooks were off.</p>
+<ul>
+<li>store-payments-hccbq: the audit log of the period doesn&#39;t say who made ChoCompute/api</li>
+</ul>
+<h2 id="part-4">4. Who has access</h2>
+<p>From <code>memberships.json</code>.</p>
+<p>Access that was given through chorister. Administrators of the cluster can do everything and are not in this list.</p>
+<div class="table"><table>
+<thead><tr><th>Who</th><th>Domain</th><th>Role</th><th>State</th><th>Since</th><th>Until</th><th>Last event</th></tr></thead>
+<tbody>
+<tr><td>dana@example.com</td><td>payments</td><td>developer</td><td>Active</td><td class="time">2026-12-24 13:52:25</td><td>-</td><td>Granted, kubernetes-admin (event 14)</td></tr>
+<tr><td>olga@example.com</td><td>payments</td><td>org-admin</td><td>Active</td><td class="time">2026-12-24 13:52:25</td><td>-</td><td>Granted, kubernetes-admin (event 15)</td></tr>
+</tbody></table></div>
+<h2 id="part-5">5. Scans for vulnerabilities</h2>
+<p>From <code>scans.json</code>.</p>
+<p>The application was made at 2026-12-24 13:52:25. What was scanned before that belonged to an earlier application with this name.</p>
+<div class="table"><table>
+<thead><tr><th>Scanned at</th><th>Domain</th><th>Reason</th><th>Images</th><th>Scanner</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td class="time">2026-12-24 12:30:46</td><td>payments</td><td>promotion</td><td><span class="long">busybox:1.36@sha256:73aaf090f3d8</span></td><td>trivy</td><td>no critical ones (of an earlier application with this name)</td></tr>
+<tr><td class="time">2026-12-24 13:48:48</td><td>payments</td><td>promotion</td><td><span class="long">busybox:1.36@sha256:73aaf090f3d8</span></td><td>trivy</td><td>no critical ones (of an earlier application with this name)</td></tr>
+<tr><td class="time">2026-12-24 13:52:38</td><td>payments</td><td>promotion</td><td><span class="long">busybox:1.36@sha256:73aaf090f3d8</span></td><td>trivy</td><td>no critical ones</td></tr>
+<tr><td class="time">2026-12-24 13:52:49</td><td>payments</td><td>periodic</td><td><span class="long">busybox:1.36@sha256:73aaf090f3d8</span></td><td>trivy</td><td>no critical ones</td></tr>
+</tbody></table></div>
+<h2 id="part-6">6. Checks</h2>
+<p>From <code>compliance.json</code>.</p>
+<p>The application has the compliance level &#34;standard&#34;, which decides which checks there are.</p>
+<p>A check supports the controls named with it; it doesn&#39;t satisfy them. It looks at the parts of this cluster that its evidence names, at one moment. Which controls a check supports is chorister&#39;s own judgement. Whether a control is met is for an auditor to decide, who also needs evidence about people and processes. Frameworks: SOC 2 (2017 Trust Services Criteria); ISO/IEC 27001:2022, Annex A; CIS Kubernetes Benchmark v2.0.1.</p>
+<div class="table"><table>
+<thead><tr><th>Check</th><th>What it is about</th><th>Result</th><th>Supports</th><th>What was looked at</th></tr></thead>
+<tbody>
+<tr><td><span class="long">pod-security-restricted</span></td><td>Pod Security level <span class="long">&#34;restricted&#34;</span> enforced on all domain namespaces</td><td>Pass</td><td>SOC 2 CC7.1; ISO 27001 A.8.9; CIS K8s 5.2.1, 5.2.2, 5.2.3, 5.2.4, 5.2.5, 5.2.6, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12, 5.6.2</td><td>Read the enforced Pod Security level of each domain namespace; pods created before it was set were not looked at. ok: store-payments; store-auth; store-web</td></tr>
+<tr><td><span class="long">network-default-deny</span></td><td>NetworkPolicy default-deny on all domain namespaces</td><td><strong>Unknown</strong></td><td>SOC 2 CC6.1, CC6.6; ISO 27001 A.8.20, A.8.22; CIS K8s 5.3.2</td><td>Read the NetworkPolicies and Cilium policies that apply to each domain namespace in this cluster. No traffic was sent. could not check: store-auth (policy emergency allows some ingress that chorister didn&#39;t declare). ok: store-payments; store-web</td></tr>
+<tr><td><span class="long">admission-rules-installed</span></td><td>Rules installed that let only chorister change network policies, people&#39;s access and production components</td><td>Pass</td><td>SOC 2 CC6.1, CC6.3, CC8.1; ISO 27001 A.5.18, A.8.9, A.8.32</td><td>Compared the admission policies and bindings in this cluster with those chorister ships. Whether they were missing before is in the audit log: <span class="long">AdmissionRulesMissing.</span> ok: all policies and bindings are there, unchanged</td></tr>
+<tr><td>volumes-encrypted</td><td>Encryption at rest for persistent storage</td><td>NotApplicable</td><td>SOC 2 CC6.1; ISO 27001 A.8.24</td><td>Read the volume claims in each domain namespace, the volume bound to each and the StorageClass it was made from; object storage and the disks themselves were not looked at</td></tr>
+<tr><td>kube-bench-result</td><td>CIS Kubernetes Benchmark (kube-bench)</td><td><strong>Unknown</strong></td><td>SOC 2 CC7.1; ISO 27001 A.8.9</td><td>Read ChoCluster <span class="long">status.cisBenchmark:</span> &#34;kube-bench scheduled weekly, results not collected&#34;; no benchmark result was collected</td></tr>
+<tr><td>traffic-encrypted</td><td>Encryption between nodes for confidential and restricted domains</td><td>NotApplicable</td><td>SOC 2 CC6.7; ISO 27001 A.8.20, A.8.24</td><td>Read the sensitivity of each domain: none is confidential or restricted</td></tr>
+<tr><td>spec-enforced</td><td>No setting in use that chorister doesn&#39;t act on</td><td>NotApplicable</td><td>none</td><td>Compared what the application, its memberships and the resources in its domain namespaces set with the list of settings that chorister knows it doesn&#39;t act on; whether the others have an effect was not looked at here</td></tr>
+<tr><td>images-scanned</td><td>Images in production scanned every day, without critical vulnerabilities</td><td>Pass</td><td>SOC 2 CC7.1; ISO 27001 A.8.8</td><td>Read from the conditions <span class="long">VulnerabilityScanningReady</span> and <span class="long">NoCriticalVulnerabilities</span> and the time of the last scans. Compliance standard also asks for a scan before every promotion. ok: Scanned 1 images with trivy, and again every day; nothing to scan, because there is no ChoCompute: store-auth, store-web</td></tr>
+<tr><td>audit-log-stored</td><td>Audit events stored in Loki, with a retention set</td><td><strong>Fail</strong></td><td>SOC 2 CC7.2; ISO 27001 A.8.15</td><td>Read the application&#39;s condition AuditReady, the time of the controller&#39;s last check and the application&#39;s policy; how long the log store really keeps events was not checked. failed: auditRetention is not set in the application policy. ok: Loki took a line at <span class="long">2026-12-24T13:53:09Z</span></td></tr>
+<tr><td>audit-log-access</td><td>Only the controller and Grafana reach the audit log</td><td>Pass</td><td>SOC 2 CC6.1; ISO 27001 A.8.3, A.8.15</td><td>Read the network policies of the Loki that the ChoCluster runs. No traffic was sent. Whoever may create pods or policies in its namespace, or pods on the network of its node, can still write to it: &#34;chorister admin audit verify&#34; finds events added that way, and wasn&#39;t run here. ok: cho-monitoring (policy loki)</td></tr>
+</tbody></table></div>
+<h2 id="part-7">7. What happened</h2>
+<p>From <code>audit-log.json</code>.</p>
+<p>chorister numbers its events and puts into each a checksum of the one before, so that a change or a gap shows. 29 events have an intact checksum.</p>
+<p>No event of the period is missing or was changed, up to the last one the cluster knows of.</p>
+<p>Only events about this application and about the whole cluster are shown. The file has those of other applications too, because the check needs all of them. It also has all details of each event, such as what was declared or found; the table only has the most important ones.</p>
+<p>Where it says &#34;unknown&#34;, chorister sees that something changed, but not who did it. Only the audit log of the Kubernetes API server says that, if it is turned on.</p>
+<p>Admission rules let only chorister change the network, access and production.</p>
+<div class="table"><table>
+<thead><tr><th>Nr</th><th>Time</th><th>What</th><th>Who</th><th>Domain</th><th>Object</th><th>Details</th></tr></thead>
+<tbody>
+<tr><td>1</td><td class="time">2026-12-24 13:50:53</td><td>Cluster created</td><td>kubernetes-admin</td><td>-</td><td>ChoCluster/cluster</td><td>-</td></tr>
+<tr><td>2</td><td class="time">2026-12-24 13:50:53</td><td>Cluster changed</td><td><span class="long">system:chorister-controller</span></td><td>-</td><td>ChoCluster/cluster</td><td>changed: sizingTemplates</td></tr>
+<tr><td>12</td><td class="time">2026-12-24 13:52:25</td><td>Application created</td><td>kubernetes-admin</td><td>-</td><td><span class="long">ChoApplication/store</span></td><td>-</td></tr>
+<tr><td>13</td><td class="time">2026-12-24 13:52:25</td><td>Sandbox created</td><td>kubernetes-admin</td><td>payments</td><td><span class="long">ChoSandbox/store-payments-h78b2</span></td><td>name: dana. owner: dana@example.com</td></tr>
+<tr><td>14</td><td class="time">2026-12-24 13:52:25</td><td>Membership granted</td><td>kubernetes-admin</td><td>payments</td><td><span class="long">ChoDomainMembership/store-payments-hqmhb</span></td><td>identity: dana@example.com. role: developer</td></tr>
+<tr><td>15</td><td class="time">2026-12-24 13:52:25</td><td>Membership granted</td><td>kubernetes-admin</td><td>payments</td><td><span class="long">ChoDomainMembership/store-payments-p4bds</span></td><td>identity: olga@example.com. role: org-admin</td></tr>
+<tr><td>16</td><td class="time">2026-12-24 13:52:35</td><td>Promotion requested</td><td>dana@example.com</td><td>payments</td><td><span class="long">ChoPromotionRequest/store-payments-hccbq</span></td><td>resources: ChoCompute/api <span class="long">busybox:1.36@sha256:73aaf090f3d8.</span> sandbox: dana</td></tr>
+<tr><td>17</td><td class="time">2026-12-24 13:52:37</td><td>Promotion approval given</td><td>olga@example.com</td><td>payments</td><td><span class="long">ChoPromotionRequest/store-payments-hccbq</span></td><td>resources: ChoCompute/api <span class="long">busybox:1.36@sha256:73aaf090f3d8.</span> role: org-admin</td></tr>
+<tr><td>18</td><td class="time">2026-12-24 13:52:38</td><td>Promotion approved</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/store-payments-hccbq</span></td><td>message: 1 of 1 required approvals received. resources: ChoCompute/api <span class="long">busybox:1.36@sha256:73aaf090f3d8.</span> sandbox: dana</td></tr>
+<tr><td>19</td><td class="time">2026-12-24 13:52:39</td><td>Promotion executing</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/store-payments-hccbq</span></td><td>message: Copying sandbox resources to production namespace. resources: ChoCompute/api <span class="long">busybox:1.36@sha256:73aaf090f3d8.</span> sandbox: dana</td></tr>
+<tr><td>20</td><td class="time">2026-12-24 13:52:44</td><td>Promotion completed</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/store-payments-hccbq</span></td><td>message: The promoted resources run in production. resources: ChoCompute/api <span class="long">busybox:1.36@sha256:73aaf090f3d8.</span> sandbox: dana</td></tr>
+<tr><td>21</td><td class="time">2026-12-24 13:52:46</td><td>Admission rules missing</td><td>unknown</td><td>-</td><td>ChoCluster/cluster</td><td>problems: <span class="long">ValidatingAdmissionPolicyBinding</span> <span class="long">chorister-network-policies</span> is missing; <span class="long">ValidatingAdmissionPolicyBinding</span> chorister-right...</td></tr>
+<tr><td>22</td><td class="time">2026-12-24 13:52:52</td><td>Foreign network policy found</td><td>unknown</td><td>auth</td><td><span class="long">ChoApplication/store</span></td><td>policy: NetworkPolicy <span class="long">store-auth/emergency</span></td></tr>
+<tr><td>23</td><td class="time">2026-12-24 13:52:52</td><td>Foreign network policy found</td><td>unknown</td><td>auth</td><td><span class="long">ChoApplication/store</span></td><td>policy: NetworkPolicy store-auth/tryout</td></tr>
+<tr><td>24</td><td class="time">2026-12-24 13:52:55</td><td>Network rules changed</td><td>unknown</td><td>auth</td><td><span class="long">ChoApplication/store</span></td><td>changed: NetworkPolicy <span class="long">store-auth/default-deny</span> was changed. chorister put it back</td></tr>
+<tr><td>25</td><td class="time">2026-12-24 13:52:58</td><td>Network rules changed</td><td>unknown</td><td>payments</td><td><span class="long">ChoApplication/store</span></td><td>changed: NetworkPolicy <span class="long">store-payments/default-deny</span> was deleted. chorister put it back</td></tr>
+<tr><td>26</td><td class="time">2026-12-24 13:52:59</td><td>Foreign role binding found</td><td>unknown</td><td>payments</td><td><span class="long">ChoApplication/store</span></td><td>binding: RoleBinding <span class="long">store-payments/helper</span></td></tr>
+<tr><td>27</td><td class="time">2026-12-24 13:53:04</td><td>Foreign network policy gone</td><td>unknown</td><td>auth</td><td><span class="long">ChoApplication/store</span></td><td>policy: NetworkPolicy store-auth/tryout</td></tr>
+<tr><td>28</td><td class="time">2026-12-24 13:53:09</td><td>Admission rules restored</td><td>unknown</td><td>-</td><td>ChoCluster/cluster</td><td>-</td></tr>
+<tr><td>29</td><td class="time">2026-12-24 13:53:09</td><td>Domain isolated</td><td>kubernetes-admin</td><td>web</td><td><span class="long">ChoApplication/store</span></td><td>-</td></tr>
+</tbody></table></div>
+<h2 id="part-8">8. Every single time</h2>
+<p>Part 1 already has them all.</p>
+<h2 id="part-9">9. About this bundle</h2>
+<div class="table"><table>
+<thead><tr><th>File</th><th>What is in it</th></tr></thead>
+<tbody>
+<tr><td><code>application.json</code></td><td>What the application declares, with its sandboxes and its openings to the internet</td></tr>
+<tr><td><code>access.json</code></td><td>Who can reach what, compared with what is declared</td></tr>
+<tr><td><code>policies.json</code></td><td>The network policies behind that: those of the application and for the whole cluster, and those of others that open a path to it</td></tr>
+<tr><td><code>promotions.json</code></td><td>All requests to change production that still exist, with who asked and who approved</td></tr>
+<tr><td><code>memberships.json</code></td><td>Who was given access to the application, with which role and until when</td></tr>
+<tr><td><code>scans.json</code></td><td>Results of the scans of container images for known vulnerabilities</td></tr>
+<tr><td><code>compliance.json</code></td><td>The checks of the application and the cluster, each with what was looked at</td></tr>
+<tr><td><code>audit-log.json</code></td><td>The audit log of the period as it is stored, with the numbers and hashes that show gaps and changes. It covers every application in the cluster</td></tr>
+<tr><td><code>manifest.json</code></td><td>The checksums of all other files, where the bundle is from, and what is missing</td></tr>
+</tbody></table></div>
+<p>This summary is made from those files and adds nothing. It is there twice: <code>SUMMARY.html</code> is for a browser, and <code>SUMMARY.md</code> is the same as plain text.</p>
+<p>What may be secret is not in here, and <code>***</code> stands in its place: the values of environment variables, of HTTP headers and of annotations and labels that people made up, commands with their arguments, logins and parameters in addresses, and the description that somebody wrote for a change. Secrets were not read. From all other texts chorister takes out what looks like a password or a token. It can&#39;t recognise every one: a password that somebody used as a name or in a path is in here. In the audit log this happened before each event was written. Lines that somebody else put there are as they wrote them, and the check of the log reports them.</p>
+<h2 id="part-10">10. How to check that this bundle is genuine</h2>
+<p>This page alone proves nothing: whoever passes it on can change it. Checking takes the whole bundle, and one thing that you got in another way than the bundle, such as by phone, from whoever collected it: its digest, which is a checksum of everything in it, or the public key that belongs to its signature. Then one of these says whether it is genuine:</p>
+<ul>
+<li>With the digest: <code>chorister admin evidence verify BUNDLE --digest DIGEST</code></li>
+<li>With the public key, if the bundle is signed: <code>chorister admin evidence verify BUNDLE --public-key FILE</code></li>
+</ul>
+<p>BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 16 of bundles, as the version named at the top does.</p>
+<p>Without chorister: the SHA-256 checksum of <code>manifest.json</code> has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.</p>
+</body>
+</html>

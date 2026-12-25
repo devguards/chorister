@@ -172,14 +172,15 @@ func encodeShown(v any) ([]byte, error) {
 	return encode(shown.Interface())
 }
 
-// close writes the summary and the manifest.
+// close writes the summary, the page and the manifest.
 func (b *Bundle) close() error {
 	summary, err := render(b.Manifest, b.Files)
 	if err != nil {
 		return err
 	}
-	b.Files[SummaryFile] = summary
-	b.Manifest.Files = append(b.Manifest.Files, b.entry(SummaryFile, "What the other files say, in words. Start here"))
+	b.Files[SummaryFile], b.Files[PageFile] = summary, page(summary)
+	b.Manifest.Files = append(b.Manifest.Files, b.entry(PageFile, "What the other files say, in words, as a page for a browser. Start here"),
+		b.entry(SummaryFile, "The same as plain text (Markdown)"))
 	for _, s := range sources {
 		if b.Files[s.name] != nil {
 			b.Manifest.Files = append(b.Manifest.Files, b.entry(s.name, s.about))
