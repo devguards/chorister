@@ -1512,6 +1512,72 @@ func TestCLI_Approve_UsesAuthenticatedIdentityAndMembershipRole(t *testing.T) {
 	}
 }
 
+// Somebody else, or the controller, writes to the request between the reading and the writing.
+func TestCLI_DecidesAgainAfterAConflict(t *testing.T) {
+	bobApproves := func(pr *choristerv1alpha1.ChoPromotionRequest) {
+		pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{
+			{Approver: "bob", Role: "org-admin", ApprovedAt: metav1.Now()}}
+	}
+	for name, tc := range map[string]struct {
+		command   []string
+		meanwhile func(*choristerv1alpha1.ChoPromotionRequest)
+		wantErr   string
+	}{
+		"another approval": {[]string{"approve", "pr-1", "--confirm"}, bobApproves, ""},
+		"other content": {[]string{"approve", "pr-1", "--confirm"}, func(pr *choristerv1alpha1.ChoPromotionRequest) {
+			pr.Status.Content.Hash = "def456"
+		}, "isn't what you were shown"},
+		"it is over": {[]string{"approve", "pr-1", "--confirm"}, func(pr *choristerv1alpha1.ChoPromotionRequest) {
+			pr.Status.Phase = choristerv1alpha1.PromotionRejected
+		}, "Rejected"},
+		"rejection": {[]string{"reject", "pr-1"}, bobApproves, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pr := testPendingPR("pr-1", "someone-else@chorister.dev")
+			writes := 0
+			member := testApproverMembership(testUsername, "domain-admin")
+			server := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(pr).
+				WithObjects(pr, member, testApprovalApp("domain-admin")).Build()
+			fc := interceptor.NewClient(server, interceptor.Funcs{
+				SubResourceUpdate: func(
+					ctx context.Context, c client.Client, _ string, obj client.Object, opts ...client.SubResourceUpdateOption,
+				) error {
+					if writes++; writes == 1 {
+						other := &choristerv1alpha1.ChoPromotionRequest{}
+						if err := c.Get(ctx, client.ObjectKeyFromObject(obj), other); err != nil {
+							return err
+						}
+						tc.meanwhile(other)
+						if err := c.Status().Update(ctx, other); err != nil {
+							return err
+						}
+					}
+					return c.Status().Update(ctx, obj, opts...)
+				}})
+			out, err := executeCmdWithClient(fc, tc.command...)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || writes != 1 {
+					t.Errorf("want %q after one attempt, got %v after %d", tc.wantErr, err, writes)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("%v:\n%s", err, out)
+			}
+			got := &choristerv1alpha1.ChoPromotionRequest{}
+			if err := fc.Get(context.Background(), client.ObjectKeyFromObject(pr), got); err != nil {
+				t.Fatal(err)
+			}
+			approvals := got.Status.Approvals
+			decided := got.Status.Rejection != nil && len(approvals) == 1 ||
+				len(approvals) == 2 && approvals[1].Approver == testUsername
+			if !decided || approvals[0].Approver != "bob" {
+				t.Errorf("want bob's approval and this decision, got %+v, %+v", approvals, got.Status.Rejection)
+			}
+		})
+	}
+}
+
 func TestCLI_Approve_ShowsWhatIsApprovedFirst(t *testing.T) {
 	pr := testPendingPR("pr-1", "someone-else@chorister.dev")
 	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(pr).

@@ -1149,8 +1149,12 @@ You need an active membership in the domain with one of the roles that the appli
 				return fmt.Errorf("get ChoPromotionRequest %q: %w", name, err)
 			}
 
-			role, err := approval.Approve(cmd.Context(), c, pr, approver, time.Now())
-			if err != nil {
+			var role string
+			approve := func() (err error) {
+				role, err = approval.Approve(cmd.Context(), c, pr, approver, time.Now())
+				return err
+			}
+			if err := approve(); err != nil {
 				return err
 			}
 			if err := printPromotionContent(cmd.OutOrStdout(), pr); err != nil {
@@ -1159,7 +1163,7 @@ You need an active membership in the domain with one of the roles that the appli
 			if confirm, _ := cmd.Flags().GetBool("confirm"); !confirm {
 				return fmt.Errorf("approval requires --confirm flag. Review the resources above and re-run with --confirm")
 			}
-			if err := c.Status().Update(cmd.Context(), pr); err != nil {
+			if err := approval.Save(cmd.Context(), c, pr, approve); err != nil {
 				return fmt.Errorf("update ChoPromotionRequest status: %w", err)
 			}
 
@@ -1252,11 +1256,12 @@ promotion request must be created to try again.`,
 			if err != nil {
 				return fmt.Errorf("resolving caller identity: %w", err)
 			}
-			if err := approval.Reject(cmd.Context(), c, pr, user, "CLI", time.Now()); err != nil {
+			reject := func() error { return approval.Reject(cmd.Context(), c, pr, user, "CLI", time.Now()) }
+			if err := reject(); err != nil {
 				return err
 			}
 
-			if err := c.Status().Update(cmd.Context(), pr); err != nil {
+			if err := approval.Save(cmd.Context(), c, pr, reject); err != nil {
 				return fmt.Errorf("update ChoPromotionRequest status: %w", err)
 			}
 

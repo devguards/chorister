@@ -30,9 +30,11 @@ import (
 	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -272,6 +274,30 @@ func Approve(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoProm
 		Approver: identity, Role: role, ApprovedAt: metav1.NewTime(now),
 	})
 	return role, nil
+}
+
+// Save writes the decision that decide has put into pr. If somebody else wrote to the request after
+// it was read, such as another approver or the controller, it decides again on what is there now.
+// But only on the content that whoever decides was shown.
+func Save(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, decide func() error) error {
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		err := c.Status().Update(ctx, pr)
+		if !apierrors.IsConflict(err) {
+			return err
+		}
+		now := &choristerv1alpha1.ChoPromotionRequest{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(pr), now); err != nil {
+			return err
+		}
+		if !equality.Semantic.DeepEqual(pr.Status.Content, now.Status.Content) || pr.UID != now.UID {
+			return fmt.Errorf("what promotion request %q changes isn't what you were shown: look at it again", pr.Name)
+		}
+		*pr = *now
+		if refused := decide(); refused != nil {
+			return refused
+		}
+		return err // the conflict: write it once more
+	})
 }
 
 // countedRole returns the most privileged of roles that counts for pr, as far as the

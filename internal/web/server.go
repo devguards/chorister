@@ -155,11 +155,15 @@ func (s *Server) handlePromotionApprove(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, fmt.Sprintf("promotion request not found: %v", err), http.StatusNotFound)
 		return
 	}
-	if _, err := approval.Approve(r.Context(), s.client, pr, approver, time.Now()); err != nil {
+	approve := func() error {
+		_, err := approval.Approve(r.Context(), s.client, pr, approver, time.Now())
+		return err
+	}
+	if err := approve(); err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	if err := s.client.Status().Update(r.Context(), pr); err != nil {
+	if err := approval.Save(r.Context(), s.client, pr, approve); err != nil {
 		code := http.StatusInternalServerError
 		if apierrors.IsForbidden(err) { // the webhook refused the approval
 			code = http.StatusForbidden
@@ -180,11 +184,14 @@ func (s *Server) handlePromotionReject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Like an approver, a rejecter is the user the server was started as.
-	if err := approval.Reject(r.Context(), s.client, pr, s.defaultUser, "web UI", time.Now()); err != nil {
+	reject := func() error {
+		return approval.Reject(r.Context(), s.client, pr, s.defaultUser, "web UI", time.Now())
+	}
+	if err := reject(); err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	if err := s.client.Status().Update(r.Context(), pr); err != nil {
+	if err := approval.Save(r.Context(), s.client, pr, reject); err != nil {
 		http.Error(w, fmt.Sprintf("update promotion request: %v", err), http.StatusInternalServerError)
 		return
 	}

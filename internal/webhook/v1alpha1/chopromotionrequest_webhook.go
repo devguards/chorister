@@ -298,6 +298,11 @@ func (s *decisionSealer) Handle(ctx context.Context, req admission.Request) admi
 	if err := errors.Join(s.decoder.DecodeRaw(req.OldObject, before), s.decoder.DecodeRaw(req.Object, after)); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
+	if after.ResourceVersion != "" && after.ResourceVersion != before.ResourceVersion {
+		// Somebody wrote to the request after this person read it. The API server refuses that as a
+		// conflict, but only after this webhook. What differs isn't this person's doing.
+		return admission.Allowed("")
+	}
 	ctx = admission.NewContextWithRequest(ctx, req)
 
 	var patches []jsonpatch.JsonPatchOperation

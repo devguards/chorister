@@ -122,7 +122,18 @@ var _ = Describe("ChoPromotionRequest Webhook", func() {
 			By("refusing a self-made approval, but accepting it from the controller")
 			pr.Status.Phase = "Approved"
 			Expect(apierrors.IsForbidden(dev.Status().Update(ctx, pr.DeepCopy()))).To(BeTrue())
+			stale := pr.DeepCopy()
 			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+
+			By("telling an approver who read the request before that, and accusing nobody")
+			bob := as("bob@example.com")
+			stale.Status = choristerv1alpha1.ChoPromotionRequestStatus{Approvals: []choristerv1alpha1.PromotionApproval{
+				{Approver: "bob@example.com", Role: "org-admin", ApprovedAt: metav1.Now()}}}
+			err := bob.Status().Update(ctx, stale)
+			Expect(apierrors.IsConflict(err)).To(BeTrue(), "%v", err)
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+			Expect(pr.Status.Approvals).To(BeEmpty())
+			Expect(pr.Status.Phase).To(Equal("Approved"))
 		})
 	})
 })
