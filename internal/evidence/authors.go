@@ -77,15 +77,20 @@ func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest) *author
 	sandbox, domain := r.asked.Details["sandbox"], r.asked.Domain
 	a := &authorship{request: r, before: true}
 
-	// It begins with the last request from this sandbox that was carried out, or with the sandbox.
+	// It begins with the last request from this sandbox that was carried out before somebody asked
+	// for this one, or with the sandbox. One that was still open then doesn't count: this request
+	// was for the same changes.
 	var last *loggedRequest
+	var ended uint64
 	var start *audit.Record
 	for _, other := range requests {
-		if other.asked == nil || other.asked.Domain != domain || other.asked.Details["sandbox"] != sandbox || other.asked.Seq >= r.asked.Seq {
+		if other.asked == nil || other.asked.Domain != domain || other.asked.Details["sandbox"] != sandbox {
 			continue
 		}
-		if slices.ContainsFunc(other.events, func(e audit.Record) bool { return e.Action == completed }) {
-			last = other
+		for _, e := range other.events {
+			if e.Action == completed && e.Seq < r.asked.Seq && e.Seq > ended {
+				last, ended = other, e.Seq
+			}
 		}
 	}
 	for _, e := range s.history() {
@@ -211,7 +216,7 @@ func (s *summary) authorSection() {
 		items = append(items, text(nameIn(a.request.asked)+": "+strings.Join(parts, "; ")))
 	}
 	if len(items) > 0 {
-		s.line("Who changed what these requests copy, in the sandbox, since the last promotion from it or since it was made. " +
+		s.line("Who changed what these requests copy, in the sandbox, since it was made or since the last promotion from it that was complete when they were asked for. " +
 			"\"unknown\" is somebody whom chorister didn't see, because its webhooks were off.\n")
 		s.list(items)
 	}

@@ -475,6 +475,7 @@ func TestWhoMadeWhatWasPromoted(t *testing.T) {
 	}
 	first := request("first", bob)
 	first[0].Details["readAt"] = firstDay.AddDate(0, 0, 5).Add(time.Hour).Format(metav1.RFC3339Micro)
+	fifth, sixth := request("fifth", olga, ada), request("sixth", olga, ada) // asked for one after the other, then carried out
 	events := founded([]audit.Event{
 		logged(ada, actionApplicationCreated, appShop, "spec", policy("1")),
 		in(erin, "SandboxComponentCreated", api), // in an older sandbox with this name
@@ -489,7 +490,9 @@ func TestWhoMadeWhatWasPromoted(t *testing.T) {
 		logged(ada, "ApplicationChanged", appShop, "spec", policy("2")),
 	}, request("second", olga, bob), request("third", ada, bob), []audit.Event{
 		in(olga, "SandboxComponentChanged", api),
-	}, request("fourth", olga, ada, bob), []audit.Event{logged(ada, actionApplicationDeleted, appShop)})
+	}, request("fourth", olga, ada, bob), []audit.Event{
+		in(bob, "SandboxComponentChanged", api),
+	}, fifth[:1], sixth[:1], fifth[1:], sixth[1:], []audit.Event{logged(ada, actionApplicationDeleted, appShop)})
 	b := mustCollectDeleted(t, chainOf(t, 100, events...), 0)
 	summary, _, _ := strings.Cut(string(b.Files[SummaryFile]), "## 4")
 	expectText(t, summary, []string{
@@ -500,6 +503,8 @@ func TestWhoMadeWhatWasPromoted(t *testing.T) {
 		`third: nobody changed anything`,
 		`fourth: olga@example.com changed ChoCompute/api`,
 		`and by 2 others`,
+		`fifth: bob@example.com changed ChoCompute/api`,
+		`sixth: bob@example.com changed ChoCompute/api`,
 		`the application asks for 2 approvals. Request second for domain web has 1 approval by somebody who changed nothing of it in the sandbox. olga@example.com changed it and approved it`,
 	}, []string{erin, "system:chorister-controller made", "second: bob", "Request first for", "Request third for", "Request fourth for"})
 }

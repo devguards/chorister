@@ -82,7 +82,7 @@ Each request is compared with the audit log: who asked, who approved in which ro
 |---|---|---|---|---|---|---|
 | 2026-12-24 13:52:35 | payments | dana@example.com (event 16) | approved by olga@example.com (org-admin) at 2026-12-24 13:52:37 (event 17) | Completed | ChoCompute/api busybox:1.36@sha256:73aaf090f3d8 | store-payments-hccbq |
 
-Who changed what these requests copy, in the sandbox, since the last promotion from it or since it was made. "unknown" is somebody whom chorister didn't see, because its webhooks were off.
+Who changed what these requests copy, in the sandbox, since it was made or since the last promotion from it that was complete when they were asked for. "unknown" is somebody whom chorister didn't see, because its webhooks were off.
 
 - store-payments-hccbq: the audit log of the period doesn't say who made ChoCompute/api
 
