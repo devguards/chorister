@@ -788,6 +788,10 @@ func (s *summary) foreignNow() map[string][]string {
 		network := &s.c.declared.Networks[i]
 		unedited("ChoNetwork", network.Namespace, network.Name, network.Status.Audited)
 	}
+	for i := range s.c.memberships {
+		m := &s.c.memberships[i]
+		unedited("ChoDomainMembership", m.Namespace, m.Name, m.Status.Audited)
+	}
 	for _, key := range slices.Sorted(maps.Keys(s.c.declared.Application.Status.Missing)) {
 		kind, name, _ := strings.Cut(key, "/")
 		detail := ofMissing
@@ -969,6 +973,8 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				found.advice = "Look for changes to the kinds of chorister (SchemasMissing) at that time"
 				if strings.HasPrefix(name, "ChoCluster ") {
 					found.rank, found.advice = rulesOff, "What changed in dns, observability, databaseBackups or withoutAuditLog counted for nothing. chorister went by the rest. "+found.advice
+				} else if strings.HasPrefix(name, "ChoDomainMembership ") {
+					found.advice = "The access went on, and ended, as somebody wrote it last. " + found.advice
 				} else {
 					found.advice = "No path opened because of it. " + found.advice
 				}

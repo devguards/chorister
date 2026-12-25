@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -88,6 +89,37 @@ func addDefault(kind string, value any, path ...string) func() {
 	return func() { GinkgoHelper(); set(nil) }
 }
 
+// dropField takes a field out of the spec of a kind: the API server leaves it out of every object
+// from then on, without an edit. The returned function puts it back.
+func dropField(kind, field string) func() {
+	GinkgoHelper()
+	path := []string{"schema", "openAPIV3Schema", "properties", "spec", "properties"}
+	set := func(change func(fields map[string]any)) {
+		GinkgoHelper()
+		crd := &unstructured.Unstructured{}
+		crd.SetGroupVersionKind(admission.SchemaKind)
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: kind + ".chorister.dev"}, crd)).To(Succeed())
+		versions, _, err := unstructured.NestedSlice(crd.Object, "spec", "versions")
+		Expect(err).NotTo(HaveOccurred())
+		version := versions[0].(map[string]any)
+		fields, _, err := unstructured.NestedMap(version, path...)
+		Expect(err).NotTo(HaveOccurred())
+		change(fields)
+		Expect(unstructured.SetNestedMap(version, fields, path...)).To(Succeed())
+		Expect(unstructured.SetNestedSlice(crd.Object, versions, "spec", "versions")).To(Succeed())
+		Expect(k8sClient.Update(ctx, crd)).To(Succeed())
+	}
+	var was any
+	set(func(fields map[string]any) {
+		was = fields[field]
+		Expect(was).NotTo(BeNil(), "no field %s", field)
+		delete(fields, field)
+	})
+	back := func() { GinkgoHelper(); set(func(fields map[string]any) { fields[field] = was }) }
+	DeferCleanup(back)
+	return back
+}
+
 var _ = Describe("Content that changed without an edit", func() {
 	var (
 		log  *switchLogger
@@ -138,6 +170,90 @@ var _ = Describe("Content that changed without an edit", func() {
 		return app
 	}
 	injected := []choristerv1alpha1.ConsumeRef{{Domain: "b", Services: []string{"web"}, Port: 8080}}
+
+	It("keeps the end of a membership that lost it, and doesn't take one that nobody wrote", func() {
+		app := newApp()
+		apps := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(apps, app)
+		end := metav1.NewTime(time.Now().Add(20 * time.Second).Truncate(time.Second))
+		member := func(name string, end *metav1.Time) *choristerv1alpha1.ChoDomainMembership {
+			m := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: app.Name + name, Namespace: "default"},
+				Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name, Domain: "a", Identity: "dana@example.com", Role: "viewer", ExpiresAt: end}}
+			Expect(k8sClient.Create(ctx, m)).To(Succeed())
+			return m
+		}
+		m, forever := member("-dana", &end), member("-olga", nil)
+		r := &ChoDomainMembershipReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, m)
+		settle(r, forever)
+		Expect(ready(m)).To(HavePrefix("True"))
+		access := func(m *choristerv1alpha1.ChoDomainMembership) bool {
+			GinkgoHelper()
+			rb := &rbacv1.RoleBinding{}
+			err := k8sClient.Get(ctx, types.NamespacedName{Namespace: app.Name + "-a", Name: "membership-" + m.Name + "-prod"}, rb)
+			Expect(client.IgnoreNotFound(err)).To(Succeed())
+			return err == nil
+		}
+		endNow := func(m *choristerv1alpha1.ChoDomainMembership) func() *metav1.Time {
+			return func() *metav1.Time {
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
+				return m.Spec.ExpiresAt
+			}
+		}
+		events()
+
+		By("taking the field out of the kind")
+		cure := dropField("chodomainmemberships", "expiresAt")
+		Eventually(endNow(m)).Should(BeNil())
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(m)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", 20*time.Second)))
+		settle(r, m)
+		names, all := events()
+		Expect(names).To(Equal([]string{"SpecChangedWithoutEdit by unknown"}))
+		Expect(all[0].Details).To(HaveKeyWithValue("changed", "expiresAt"))
+		Expect(ready(m)).To(Equal("False ChangedWithoutEdit"))
+		Expect(access(m)).To(BeTrue(), "its end is still to come")
+
+		By("which it still ends by")
+		time.Sleep(time.Until(end.Time) + 100*time.Millisecond)
+		settle(r, m)
+		Expect(access(m)).To(BeFalse())
+		Expect(m.Status.Phase).To(Equal("Expired"))
+		names, all = events()
+		Expect(names).To(Equal([]string{"MembershipExpired by " + auditActorController}))
+		Expect(all[0].Details).To(HaveKeyWithValue("expiresAt", end.UTC().Format(time.RFC3339)))
+
+		By("also when the kind is right again: writing the status took the end out of the store")
+		cure()
+		Eventually(func() *metav1.Time { // The API server needs a moment for the kind.
+			probe := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-probe", Namespace: "default"}, Spec: *forever.Spec.DeepCopy()}
+			probe.Spec.ExpiresAt = &end
+			Expect(k8sClient.Create(ctx, probe, client.DryRunAll)).To(Succeed())
+			return probe.Spec.ExpiresAt
+		}, "10s").ShouldNot(BeNil())
+		settle(r, m)
+		Expect(m.Spec.ExpiresAt).To(BeNil())
+		Expect(access(m)).To(BeFalse())
+		names, _ = events()
+		Expect(names).To(BeEmpty())
+
+		By("not ending all others when somebody puts an end into the kind")
+		addDefault("chodomainmemberships", "2020-01-01T00:00:00Z", "expiresAt")
+		Eventually(endNow(forever)).ShouldNot(BeNil())
+		settle(r, forever)
+		Expect(access(forever)).To(BeTrue())
+		Expect(ready(forever)).To(Equal("False ChangedWithoutEdit"))
+
+		By("until somebody writes one")
+		forever.Spec.ExpiresAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+		Expect(k8sClient.Update(ctx, forever)).To(Succeed())
+		events()
+		settle(r, forever)
+		Expect(access(forever)).To(BeFalse())
+		names, _ = events()
+		Expect(names).To(ContainElements(HavePrefix("SpecChangedWithoutEditOver"), HavePrefix("MembershipExpired")))
+	})
 
 	It("opens nothing in an application until somebody edits that part", func() {
 		app := newApp()

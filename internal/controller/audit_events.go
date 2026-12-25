@@ -468,11 +468,7 @@ func specEvents(obj client.Object, spec any, next *choristerv1alpha1.AuditedStat
 	}
 	actor, others := editor(obj, details)
 	events := append(others, newAuditEvent(obj, action, actor, auditResultSuccess, details))
-	if !isNew && len(audited.Unedited) > 0 && len(next.Unedited) == 0 {
-		events = append(events, newAuditEvent(obj, actionUneditedOver, actor, auditResultSuccess,
-			map[string]string{"object": objectName(obj), "reason": "what changed without an edit was edited since"}))
-	}
-	return events, nil
+	return append(events, editedSince(obj, next, actor)...), nil
 }
 
 // refusedFact marks the domains in status.audited whose namespace was refused. The
@@ -619,11 +615,25 @@ func auditMembership(ctx context.Context, c client.Client, logger audit.Logger, 
 	facts := append(membershipFacts(m), "state="+state)
 	// An edit that was undone before this looks is not in the facts.
 	same := audited != nil && slices.Equal(withoutAsker(m), facts)
-	if same && audited.Generation == m.Generation {
-		return nil
-	}
-
+	next := choristerv1alpha1.AuditedState{Generation: m.Generation, Edits: edits.Last(edits.Of(m))}
 	details := factDetails(withoutAsker(m), facts)
+	var changed []audit.Event // without an edit
+	if audited != nil && audited.Generation == m.Generation {
+		var err error
+		if changed, err = uneditedEvents(m, &next); err != nil {
+			return err
+		}
+	} else {
+		next.SpecKind, next.SpecParts = kindOf(m).version, specHashes(m)
+		keepUnedited(m, &next, details)
+	}
+	if same && audited.Generation == m.Generation {
+		if next.SpecParts == nil {
+			return nil
+		}
+		next.Facts = audited.Facts
+		return recordChange(ctx, c, logger, m, next, changed...)
+	}
 	if same {
 		details[undoneDetail] = undoneReason
 	}
@@ -646,26 +656,30 @@ func auditMembership(ctx context.Context, c client.Client, logger audit.Logger, 
 	if state == membershipActive {
 		result = auditResultStarted
 	}
-	facts = append(facts, askedFact+asker(m))
-	return recordChange(ctx, c, logger, m, choristerv1alpha1.AuditedState{Generation: m.Generation, Facts: facts, Edits: edits.Last(edits.Of(m))},
-		append(others, newAuditEvent(m, action, actor, result, details))...)
+	next.Facts = append(facts, askedFact+asker(m))
+	events := append(append(changed, others...), newAuditEvent(m, action, actor, result, details))
+	if len(changed) == 0 {
+		events = append(events, editedSince(m, &next, actor)...)
+	}
+	return recordChange(ctx, c, logger, m, next, events...)
 }
 
 func membershipFacts(m *choristerv1alpha1.ChoDomainMembership) []string {
+	spec := writtenSpec(m)
 	facts := []string{
-		"application=" + m.Spec.Application,
-		"domain=" + m.Spec.Domain,
-		"identity=" + m.Spec.Identity,
-		"role=" + m.Spec.Role,
+		"application=" + spec.Application,
+		"domain=" + spec.Domain,
+		"identity=" + spec.Identity,
+		"role=" + spec.Role,
 	}
-	if m.Spec.Source != "" {
-		facts = append(facts, "source="+m.Spec.Source)
+	if spec.Source != "" {
+		facts = append(facts, "source="+spec.Source)
 	}
-	if m.Spec.OIDCGroup != "" {
-		facts = append(facts, "oidcGroup="+m.Spec.OIDCGroup)
+	if spec.OIDCGroup != "" {
+		facts = append(facts, "oidcGroup="+spec.OIDCGroup)
 	}
-	if m.Spec.ExpiresAt != nil {
-		facts = append(facts, "expiresAt="+m.Spec.ExpiresAt.UTC().Format(time.RFC3339))
+	if spec.ExpiresAt != nil {
+		facts = append(facts, "expiresAt="+spec.ExpiresAt.UTC().Format(time.RFC3339))
 	}
 	return facts
 }

@@ -49,6 +49,9 @@ import (
 )
 
 const (
+	// sensitivityRestricted is the sensitivity of a domain whose access always has an end.
+	sensitivityRestricted = "restricted"
+
 	labelMembership = "chorister.dev/membership"
 	// labelMembershipNamespace tells apart memberships of the same name in
 	// different namespaces, so that one never deletes the bindings of the other.
@@ -116,13 +119,14 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{}, err
 	}
 
-	// Check membership expiry
+	// Check membership expiry. spec stays what it is when a write of the status reads the object again.
+	spec := writtenSpec(membership)
 	now := time.Now()
-	if end := membership.Spec.ExpiresAt; end != nil && !end.IsZero() && now.After(end.Time) {
+	if end := spec.ExpiresAt; end != nil && !end.IsZero() && now.After(end.Time) {
 		return ctrl.Result{}, r.revokeMembership(ctx, membership, "Expired", "Expired",
 			"Membership has expired, RoleBindings removed")
 	}
-	end, err := r.keepRecordedEnd(ctx, membership, now)
+	end, err := r.keepRecordedEnd(ctx, membership, spec.ExpiresAt, now)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -132,25 +136,25 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	// OIDC group sync: verify identity still belongs to the group
-	if membership.Spec.Source == "oidc-group" && membership.Spec.OIDCGroup != "" && r.OIDCGroupChecker != nil {
-		isMember, err := r.OIDCGroupChecker.IsMember(ctx, membership.Spec.OIDCGroup, membership.Spec.Identity)
+	if spec.Source == "oidc-group" && spec.OIDCGroup != "" && r.OIDCGroupChecker != nil {
+		isMember, err := r.OIDCGroupChecker.IsMember(ctx, spec.OIDCGroup, spec.Identity)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("checking OIDC group membership: %w", err)
 		}
 		if !isMember {
 			return ctrl.Result{RequeueAfter: oidcSyncRequeueInterval}, r.revokeMembership(ctx, membership,
 				"Deprovisioned", "OIDCGroupRemoved",
-				fmt.Sprintf("Identity %q is no longer a member of OIDC group %q", membership.Spec.Identity, membership.Spec.OIDCGroup))
+				fmt.Sprintf("Identity %q is no longer a member of OIDC group %q", spec.Identity, spec.OIDCGroup))
 		}
 	}
 
 	// Look up the ChoApplication to find domain sensitivity and validate restricted domains
 	app := &choristerv1alpha1.ChoApplication{}
-	appKey := types.NamespacedName{Name: membership.Spec.Application, Namespace: membership.Namespace}
+	appKey := types.NamespacedName{Name: spec.Application, Namespace: membership.Namespace}
 	if err := r.Get(ctx, appKey, app); err != nil {
 		if errors.IsNotFound(err) {
 			return ctrl.Result{}, r.revokeMembership(ctx, membership, "", "ApplicationNotFound",
-				fmt.Sprintf("Application %q not found", membership.Spec.Application))
+				fmt.Sprintf("Application %q not found", spec.Application))
 		}
 		return ctrl.Result{}, err
 	}
@@ -160,19 +164,19 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{}, r.revokeMembership(ctx, membership, "", "ApplicationNotFound",
 			fmt.Sprintf("Application %q is being deleted", app.Name))
 	}
-	domain := slices.IndexFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == membership.Spec.Domain })
+	domain := slices.IndexFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == spec.Domain })
 	if domain < 0 {
 		return ctrl.Result{}, r.revokeMembership(ctx, membership, "", "DomainNotFound",
-			fmt.Sprintf("Application %q has no domain %q", app.Name, membership.Spec.Domain))
+			fmt.Sprintf("Application %q has no domain %q", app.Name, spec.Domain))
 	}
 
 	// Restricted domains require expiresAt
-	if app.Spec.Domains[domain].Sensitivity == "restricted" && membership.Spec.ExpiresAt == nil {
+	if app.Spec.Domains[domain].Sensitivity == sensitivityRestricted && spec.ExpiresAt == nil {
 		return ctrl.Result{}, r.revokeMembership(ctx, membership, "", "ExpiryRequired",
 			"Restricted domain membership requires expiresAt to be set")
 	}
 
-	domainNs := fmt.Sprintf("%s-%s", membership.Spec.Application, membership.Spec.Domain)
+	domainNs := fmt.Sprintf("%s-%s", spec.Application, spec.Domain)
 
 	// Another application of the same name may have this namespace.
 	err = ownership.RequireOwner(ctx, r.Client, domainNs, ownership.ApplicationOwner(app))
@@ -190,7 +194,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 			Type:               "Ready",
 			Status:             metav1.ConditionFalse,
 			Reason:             "WaitingForNamespace",
-			Message:            fmt.Sprintf("The access waits until domain %s has its namespace %s", membership.Spec.Domain, domainNs),
+			Message:            fmt.Sprintf("The access waits until domain %s has its namespace %s", spec.Domain, domainNs),
 			ObservedGeneration: membership.Generation,
 		})
 		return ctrl.Result{RequeueAfter: time.Minute}, r.Status().Update(ctx, membership)
@@ -210,7 +214,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 			Message:            fmt.Sprintf("New access waits until the audit log has the latest change of application %s", app.Name),
 			ObservedGeneration: membership.Generation,
 		})
-		return ctrl.Result{RequeueAfter: nextCheck(membership, end)}, r.Status().Update(ctx, membership)
+		return ctrl.Result{RequeueAfter: nextCheck(spec.Source, end)}, r.Status().Update(ctx, membership)
 	}
 
 	// Update status
@@ -219,7 +223,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	if r.OIDCGroupChecker == nil {
 		reportNotEnforced(membership, &membership.Status.Conditions)
 	}
-	message := fmt.Sprintf("View-only RoleBinding created in production namespace %s; role %q bound in owned sandbox namespaces", domainNs, membership.Spec.Role)
+	message := fmt.Sprintf("View-only RoleBinding created in production namespace %s; role %q bound in owned sandbox namespaces", domainNs, spec.Role)
 	if len(bindings.sandboxes) > 0 {
 		message += ", but not yet in those whose latest change the audit log doesn't have: " + strings.Join(bindings.sandboxes, ", ")
 	}
@@ -231,13 +235,27 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 		ObservedGeneration: membership.Generation,
 	})
 
+	check := nextCheck(spec.Source, end)
+	if len(unedited(membership)) > 0 {
+		setCondition(&membership.Status.Conditions, metav1.Condition{
+			Type:   "Ready",
+			Status: metav1.ConditionFalse,
+			Reason: choristerv1alpha1.ReasonChangedWithoutEdit,
+			Message: joinMessages(append([]string{fmt.Sprintf("The access goes on, and ends, as somebody wrote it last, because the content changed although nobody edited it. "+
+				"No approval counts by this membership until it is right again. The audit log has it under %s. What changed", actionUnedited)}, uneditedParts(membership)...)),
+			ObservedGeneration: membership.Generation,
+		})
+		if check == 0 || check > uneditedInterval {
+			check = uneditedInterval
+		}
+	}
 	if err := r.Status().Update(ctx, membership); err != nil {
 		return ctrl.Result{}, err
 	}
 
-	log.Info("Reconciled ChoDomainMembership", "identity", membership.Spec.Identity, "role", membership.Spec.Role, "namespace", domainNs)
+	log.Info("Reconciled ChoDomainMembership", "identity", spec.Identity, "role", spec.Role, "namespace", domainNs)
 
-	return ctrl.Result{RequeueAfter: nextCheck(membership, end)}, nil
+	return ctrl.Result{RequeueAfter: check}, nil
 }
 
 // retryAtMost is how long a controller that takes something away waits before it tries again.
@@ -264,8 +282,8 @@ func beforeEnd(ctx context.Context, end time.Time, result ctrl.Result, err error
 // keepRecordedEnd takes the access away at the end that the audit log has, if the one in the
 // spec is later and the log doesn't know it. If the log takes the change after that, the access
 // comes back. It returns which end is the next.
-func (r *ChoDomainMembershipReconciler) keepRecordedEnd(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, now time.Time) (*metav1.Time, error) {
-	end, recorded := membership.Spec.ExpiresAt, recordedEnd(membership)
+func (r *ChoDomainMembershipReconciler) keepRecordedEnd(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, end *metav1.Time, now time.Time) (*metav1.Time, error) {
+	recorded := recordedEnd(membership)
 	switch {
 	case recorded.IsZero():
 		return end, nil
@@ -303,11 +321,36 @@ func recordedEnd(membership *choristerv1alpha1.ChoDomainMembership) time.Time {
 	return at
 }
 
+// writtenSpec returns the spec of a membership as somebody wrote it last. What changed without
+// an edit since, because somebody took the field out of the kind for instance, comes from the
+// record. That has every field, and keeps the old value of such a part.
+func writtenSpec(membership *choristerv1alpha1.ChoDomainMembership) choristerv1alpha1.ChoDomainMembershipSpec {
+	spec := *membership.Spec.DeepCopy()
+	held := unedited(membership)
+	if len(held) == 0 {
+		return spec
+	}
+	recorded := factDetails(nil, auditedFacts(membership.Status.Audited))
+	for name, field := range map[string]*string{"application": &spec.Application, "domain": &spec.Domain, "identity": &spec.Identity,
+		"role": &spec.Role, "source": &spec.Source, "oidcGroup": &spec.OIDCGroup} {
+		if _, changed := held[name]; changed {
+			*field = recorded[name]
+		}
+	}
+	if _, changed := held["expiresAt"]; changed {
+		spec.ExpiresAt = nil
+		if end, err := time.Parse(time.RFC3339, recorded["expiresAt"]); err == nil {
+			spec.ExpiresAt = &metav1.Time{Time: end}
+		}
+	}
+	return spec
+}
+
 // nextCheck returns after what time a membership has to be looked at again, when it ends or
 // when its group is asked again, or 0 for never.
-func nextCheck(membership *choristerv1alpha1.ChoDomainMembership, end *metav1.Time) time.Duration {
+func nextCheck(source string, end *metav1.Time) time.Duration {
 	var after time.Duration
-	if membership.Spec.Source == "oidc-group" {
+	if source == "oidc-group" {
 		after = oidcSyncRequeueInterval
 	}
 	if end != nil {
@@ -329,6 +372,9 @@ func nextCheck(membership *choristerv1alpha1.ChoDomainMembership, end *metav1.Ti
 // waits until the audit log has that change. Access that is there stays, if it is still due.
 func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.Context, membership *choristerv1alpha1.ChoDomainMembership, domainNs string, app *choristerv1alpha1.ChoApplication) (membershipBindings, error) {
 	var none membershipBindings
+	object := membership
+	membership = object.DeepCopy() // The one that is saved reads as it is now.
+	membership.Spec = writtenSpec(object)
 	clusterRole := roleToClusterRole(membership.Spec.Role)
 	rbName := fmt.Sprintf("membership-%s", membership.Name)
 
@@ -401,10 +447,10 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 	}
 	if bindings.application {
 		// Not recorded as granted before the log has the reason.
-		return bindings, deliverAudit(ctx, r.Client, r.AuditLogger, membership)
+		return bindings, deliverAudit(ctx, r.Client, r.AuditLogger, object)
 	}
 	// New access only once it is on record.
-	if err := auditMembership(ctx, r.Client, r.AuditLogger, membership, membershipActive, ""); err != nil {
+	if err := auditMembership(ctx, r.Client, r.AuditLogger, object, membershipActive, ""); err != nil {
 		return none, err
 	}
 	if promotions != nil {

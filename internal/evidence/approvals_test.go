@@ -203,3 +203,14 @@ func TestWhatARequestTakesAway(t *testing.T) {
 	expectText(t, string(mustCollectDeleted(t, chainOf(t, 120, founded(life)...), 0).Files[SummaryFile]),
 		append([]string{"What these requests took out of production or left there, as the approvers saw it."}, want...), nil)
 }
+
+// What changed in a membership without an edit goes on as long as its record says so.
+func TestMembershipChangedWithoutEdit(t *testing.T) {
+	m := choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: "dana", Namespace: "cho-system"}}
+	m.Status.Audited = &choristerv1alpha1.AuditedState{Unedited: map[string]string{"expiresAt": ""}}
+	c := &content{declared: &declared{}, memberships: []choristerv1alpha1.ChoDomainMembership{m}}
+	c.declared.Application.Status.Rules = &choristerv1alpha1.NetworkRules{}
+	if got := newSummary(&Manifest{}, c).foreignNow()[ofObject]; !slices.Equal(got, []string{"ChoDomainMembership cho-system/dana"}) {
+		t.Errorf("got %q", got)
+	}
+}

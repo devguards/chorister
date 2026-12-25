@@ -286,7 +286,10 @@ func uneditedEvents(obj client.Object, next *choristerv1alpha1.AuditedState) ([]
 	switch {
 	case !maps.Equal(found, audited.Unedited) && len(found) > 0:
 		consequence := "Nothing opens or starts because of it"
-		if _, ok := obj.(*choristerv1alpha1.ChoCluster); ok {
+		switch obj.(type) {
+		case *choristerv1alpha1.ChoDomainMembership:
+			consequence = "The access goes on, and ends, as somebody wrote it last"
+		case *choristerv1alpha1.ChoCluster:
 			consequence = "dns, observability, databaseBackups and withoutAuditLog go on as somebody wrote them last. For the rest, chorister goes by what is there now"
 		}
 		return event(actionUnedited, auditResultFailure, "the content of this object is not the one after its last edit, although it is still generation "+
@@ -300,6 +303,17 @@ func uneditedEvents(obj client.Object, next *choristerv1alpha1.AuditedState) ([]
 				"something changed the object without an edit at the same time"), nil
 	}
 	return nil, nil
+}
+
+// editedSince returns the event that somebody edited all that had changed without an edit, if
+// that is what next, the record of a later generation, says.
+func editedSince(obj client.Object, next *choristerv1alpha1.AuditedState, actor string) []audit.Event {
+	audited := auditedOf(obj)
+	if audited == nil || audited.Generation == obj.GetGeneration() || len(audited.Unedited) == 0 || len(next.Unedited) > 0 {
+		return nil
+	}
+	return []audit.Event{newAuditEvent(obj, actionUneditedOver, actor, auditResultSuccess,
+		map[string]string{"object": objectName(obj), "reason": "what changed without an edit was edited since"})}
 }
 
 // objectName names obj in events about its content. The evidence goes by it.
