@@ -69,6 +69,9 @@ func getClient(cmd *cobra.Command) (client.Client, error) {
 		return nil, err
 	}
 
+	// What the server says about something that it takes. Without this, nobody sees it.
+	restConfig.WarningHandler = rest.NewWarningWriter(cmd.ErrOrStderr(), rest.WarningWriterOptions{Deduplicate: true})
+
 	c, err := client.New(restConfig, client.Options{Scheme: scheme})
 	if err != nil {
 		return nil, fmt.Errorf("create Kubernetes client: %w", err)

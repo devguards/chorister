@@ -63,19 +63,35 @@ type ChoNetworkCustomValidator struct {
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ChoNetwork.
 func (v *ChoNetworkCustomValidator) ValidateCreate(ctx context.Context, obj *choristerv1alpha1.ChoNetwork) (admission.Warnings, error) {
 	chonetworklog.Info("Validation for ChoNetwork upon creation", "name", obj.GetName())
-	return nil, v.validate(ctx, nil, obj)
+	return v.notAllowedYet(ctx, obj), v.validate(ctx, nil, obj)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ChoNetwork.
 func (v *ChoNetworkCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *choristerv1alpha1.ChoNetwork) (admission.Warnings, error) {
 	chonetworklog.Info("Validation for ChoNetwork upon update", "name", newObj.GetName())
-	return nil, v.validate(ctx, oldObj, newObj)
+	return v.notAllowedYet(ctx, newObj), v.validate(ctx, oldObj, newObj)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ChoNetwork.
 func (v *ChoNetworkCustomValidator) ValidateDelete(_ context.Context, obj *choristerv1alpha1.ChoNetwork) (admission.Warnings, error) {
 	chonetworklog.Info("Validation for ChoNetwork upon deletion", "name", obj.GetName())
 	return nil, nil
+}
+
+// notAllowedYet says which hosts the application doesn't allow. That refuses nothing: people can try
+// everything else in their sandbox while an administrator decides about the host.
+func (v *ChoNetworkCustomValidator) notAllowedYet(ctx context.Context, network *choristerv1alpha1.ChoNetwork) (warnings admission.Warnings) {
+	if network.Spec.Egress == nil {
+		return nil
+	}
+	app, err := ownership.ApplicationOf(ctx, v.Reader, network)
+	if err != nil || app == nil {
+		return nil // Its Ready says what is wrong there.
+	}
+	for _, problem := range validation.ValidateEgressAllowedDestinations(network, app.Spec.Policy) {
+		warnings = append(warnings, problem+". Until an administrator allows it in the application, it stays closed and can't be promoted")
+	}
+	return warnings
 }
 
 // validate refuses a spec with problems. On an update, before is the object as it was, and

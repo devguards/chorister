@@ -193,6 +193,12 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		} else if problem != "" {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "CantResize", "Promotion blocked: "+problem)
 		}
+		if problems, err := r.notAllowed(ctx, pr, content); err != nil {
+			return ctrl.Result{}, err
+		} else if len(problems) > 0 {
+			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "NetworkNotAllowed",
+				fmt.Sprintf("Promotion blocked: %s. Have an administrator allow it in the application, or take it out of the sandbox, and ask again", strings.Join(problems, "; ")))
+		}
 		_, starts, err := content.claimChanges(ctx, production, nil, pr.Spec.Application+"-"+pr.Spec.Domain, there)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -409,6 +415,22 @@ func (r *ChoPromotionRequestReconciler) checkPolicy(ctx context.Context, pr *cho
 		return r.gatePromotionOnSecurityScan(ctx, pr, content)
 	}
 	return true, ctrl.Result{}, nil
+}
+
+// notAllowed says what the ChoNetworks ask for and the application doesn't allow. In production that stays
+// closed, so the promotion would wait for it until somebody gives up.
+func (r *ChoPromotionRequestReconciler) notAllowed(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, content promotionContent) (problems []string, err error) {
+	app := &choristerv1alpha1.ChoApplication{}
+	if err := r.Get(ctx, types.NamespacedName{Name: pr.Spec.Application, Namespace: pr.Namespace}, app); err != nil {
+		return nil, client.IgnoreNotFound(err) // Without one, the promotion fails later on.
+	}
+	for _, one := range content {
+		if network, ok := one.object.(*choristerv1alpha1.ChoNetwork); ok {
+			ingress, egress := validation.ValidateNetwork(network, app)
+			problems = slices.Concat(problems, ingress, egress)
+		}
+	}
+	return problems, nil
 }
 
 // rulesOf says for an event which rules let a promotion through. The event about the

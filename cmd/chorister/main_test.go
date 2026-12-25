@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -3035,7 +3036,7 @@ spec: {egress: {allowlist: ["*"]}}
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hook := &webhookv1alpha1.ChoNetworkCustomValidator{}
+	hook := &webhookv1alpha1.ChoNetworkCustomValidator{Reader: fake.NewClientBuilder().WithScheme(testScheme()).Build()}
 	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if network, ok := obj.(*choristerv1alpha1.ChoNetwork); ok {
@@ -3052,5 +3053,38 @@ spec: {egress: {allowlist: ["*"]}}
 	computes := &choristerv1alpha1.ChoComputeList{}
 	if err := fc.List(t.Context(), computes); err != nil || len(computes.Items) != 0 {
 		t.Errorf("want nothing written, got %d objects, %v", len(computes.Items), err)
+	}
+}
+
+// What the server says about an object that it takes, such as a host that isn't allowed yet.
+func TestApply_ShowsWarnings(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost:
+			w.Header().Set("Warning", `299 - "this host isn't allowed"`)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.Copy(w, r.Body)
+		case r.URL.Path == "/api":
+			_, _ = io.WriteString(w, `{"kind": "APIVersions"}`)
+		case r.URL.Path == "/apis":
+			_, _ = io.WriteString(w, `{"kind": "APIGroupList", "apiVersion": "v1", "groups": [{"name": "chorister.dev",
+				"versions": [{"groupVersion": "chorister.dev/v1alpha1", "version": "v1alpha1"}]}]}`)
+		case r.URL.Path == "/apis/chorister.dev/v1alpha1":
+			_, _ = io.WriteString(w, `{"kind": "APIResourceList", "apiVersion": "v1", "groupVersion": "chorister.dev/v1alpha1",
+				"resources": [{"name": "chonetworks", "kind": "ChoNetwork", "namespaced": true}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404}`)
+		}
+	}))
+	defer server.Close()
+	file := filepath.Join(t.TempDir(), "infra.yaml")
+	if err := os.WriteFile(file, []byte("apiVersion: chorister.dev/v1alpha1\nkind: ChoNetwork\nmetadata: {name: out}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := executeCmd("apply", "--server", server.URL, "--app", "shop", "-d", "pay", "-s", "alice", "-f", file)
+	if err != nil || strings.Count(out, "Warning: this host isn't allowed\n") != 1 {
+		t.Errorf("want the warning once, although the server is asked twice, got %v:\n%s", err, out)
 	}
 }

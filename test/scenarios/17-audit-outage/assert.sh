@@ -136,10 +136,13 @@ metadata: {name: out}
 spec: {application: ${SHOP}, domain: $1, egress: {allowlist: [$2.${OUT}.svc.cluster.local]}}
 Y
 }
-export PROMOTED=copied # One that nobody approved, or that asks for a login, is never ready.
+export PROMOTED=copied # One that asks for a login is never ready.
 out iso partner
 out held partner
-out web partner2 # Nobody has approved this host yet
+# A host that isn't approved can't be promoted. So it is approved for as long as that takes.
+patch_app setup "$SHOP" '[{"op": "add", "path": "/spec/policy/network/egress/allowlist/-", "value": {"host": "partner2.scen17-outside.svc.cluster.local", "port": 18456}}]'
+out web partner2
+patch_app setup "$SHOP" '[{"op": "remove", "path": "/spec/policy/network/egress/allowlist/1"}]'
 into_production cho-system "$GONE" shop < "${SCRIPT_DIR}/fixtures/network-gone.yaml"
 for who in removed short kept; do member setup "$who" viewer; done
 member setup approver org-admin

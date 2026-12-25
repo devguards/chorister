@@ -333,6 +333,20 @@ var _ = Describe("What was approved is what runs", func() {
 		})
 	})
 
+	It("fails before anybody approves if a ChoNetwork asks for a host that the application doesn't allow", func() {
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
+			Allowlist: []choristerv1alpha1.EgressTarget{{Host: "good.example", Port: 443}}}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoNetwork{
+			ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: compute.Namespace},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api",
+				Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"good.example", "other.example"}}},
+		})).To(Succeed())
+		settle()
+		Expect(failure()).To(And(HavePrefix("Promotion blocked: "), ContainSubstring(`"other.example"`), Not(ContainSubstring(`"good.example"`))))
+	})
+
 	It("an event ends with the number of changes that have no room", func() {
 		content := &choristerv1alpha1.PromotionContent{Changes: []choristerv1alpha1.ComponentChange{{Kind: "ChoCompute", Name: "web", NotShown: 2}}}
 		for i := range 1000 {

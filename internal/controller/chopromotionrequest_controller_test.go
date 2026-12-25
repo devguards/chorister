@@ -793,6 +793,8 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 					Policy: choristerv1alpha1.ApplicationPolicy{
 						Compliance: "essential",
 						Promotion:  choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}},
+						Network: &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{
+							AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}},
 					},
 					Domains: []choristerv1alpha1.DomainSpec{{Name: "api"}},
 				},
@@ -814,6 +816,8 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 					Ingress: &choristerv1alpha1.NetworkIngressSpec{
 						From: "internet",
 						Port: 443,
+						Auth: &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{
+							Issuer: "https://idp.example", JWKSUri: "https://idp.example/keys"}},
 					},
 				},
 			}

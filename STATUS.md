@@ -96,6 +96,8 @@ means:
   Egress opens the approved hosts on the ports the application's allowlist gives them, TCP
   only, for pods with the labels of the domain, as every ChoCompute has. A host nobody
   approved stays closed and sets `Ready` to False; the approved ones next to it stay open.
+  `chorister apply` warns about it, and a promotion with it fails with `NetworkNotAllowed` before anybody
+  approves. With production in another cluster, the application in the home cluster decides that.
   Cilium opens the addresses it saw in the DNS answer, so another site at the same address
   and port is reachable too. A name that leads to a pod in the cluster opens nothing.
 - **ChoCompute with `metrics`** (port, and path, `/metrics` by default) → one CiliumNetworkPolicy

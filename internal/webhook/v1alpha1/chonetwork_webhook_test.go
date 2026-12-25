@@ -174,6 +174,10 @@ var _ = Describe("ChoNetwork Webhook", func() {
 			app.Spec.Policy.Network.Ingress.AllowAnonymousRoutes = true
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
 			Expect(k8sClient.Create(ctx, network)).To(Succeed())
+			// Only said, not refused: the administrator can allow the host afterwards.
+			warnings, err := validator.ValidateUpdate(ctx, network, network)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(warnings).To(ConsistOf(And(ContainSubstring(`"api.stripe.com" is not in the application's approved allowlist`), ContainSubstring("can't be promoted"))))
 
 			// Forbidden again, the ChoNetwork can still close something, but not open more.
 			app.Spec.Policy.Network.Ingress.AllowAnonymousRoutes = false
