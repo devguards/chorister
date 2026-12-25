@@ -217,6 +217,9 @@ type podOrigins struct {
 	before map[types.UID]podOrigin
 	// gone are the databases whose deletion is on record.
 	gone []choristerv1alpha1.GoneDatabase
+	// ending are the SGClusters of the databases whose time in the archive is over. A database can go
+	// between checkComplete, which would write that down in gone, and this look. The next round does it.
+	ending []string
 }
 
 // podOrigin is what was found out about a pod, see unexplained.
@@ -333,7 +336,7 @@ func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why stri
 			if slices.ContainsFunc(o.content, func(r promotedResource) bool {
 				db, ok := r.object.(*choristerv1alpha1.ChoDatabase)
 				return ok && sgClusterName(db) == name
-			}) {
+			}) || slices.Contains(o.ending, name) {
 				return "", nil, nil
 			}
 			explained, note := o.leftOver(pod, owner.UID)
@@ -427,6 +430,13 @@ func (r *ChoApplicationReconciler) findStrangers(ctx context.Context, c client.R
 		var err error
 		if origins.content, err = readPromotionContent(ctx, c, namespace); err != nil {
 			return nil, err
+		}
+		for domain, last := range app.Status.Promoted {
+			for _, c := range last.Resources {
+				if app.Name+"-"+domain == namespace && c.Kind == kindDatabase && over(c.DeletableAfter) {
+					origins.ending = append(origins.ending, domain+"-"+c.Name)
+				}
+			}
 		}
 		groups := map[string]*strangerPods{}
 		for i := range pods.Items {

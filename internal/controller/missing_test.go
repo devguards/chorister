@@ -460,6 +460,7 @@ var _ = Describe("What promotions put into production", func() {
 		}
 		if !hangs { // All of it is gone when chorister looks again, as after a restart.
 			Expect(k8sClient.Patch(ctx, database, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+			Expect(apps.strangers(ctx, app, []string{production})).To(BeEmpty(), "it went after the look for what is missing, in the same round")
 			reconcileApp()
 			Expect(events()).To(Equal([]string{"ArchivedComponentDeleted ChoDatabase main SGCluster api-main"}))
 		}
