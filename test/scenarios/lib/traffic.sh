@@ -8,7 +8,8 @@
 #   and only from a pod that did reach something. A dead pod looks closed too.
 # - On a machine that is too busy an open path can time out and look closed. All the
 #   paths that must be open are tried at the same moment, twice, and one miss is enough
-#   to fail. So a run that passes was on a machine that doesn't miss them.
+#   to fail. So a run that passes was on a machine that doesn't miss them. That holds only
+#   while every path gets the same time to answer: after a miss all of them get more.
 #
 # Expected-result file, one line per set of open paths; what no line names must be closed:
 #   FROM_NAMESPACE/POD  TO_NAMESPACE/POD  PROTOCOL/PORT      (* matches anything)
@@ -20,6 +21,8 @@
 
 TRAFFIC_IMAGE="${SCENARIO_PROBE_IMAGE:-busybox:1.36}"
 TRAFFIC_TIMEOUT="${SCENARIO_PROBE_TIMEOUT:-20}"
+TRAFFIC_WAIT=2       # Seconds that every path gets to answer, and after a round that missed
+TRAFFIC_WAIT_LONG=10 # an open one. On 4 cores the slowest took 2.6 s at a load of 100, 21 s at 200.
 TRAFFIC_DIR="$(mktemp -d)"
 TRAFFIC_HELD_PIDS=()
 
@@ -90,27 +93,27 @@ Y
   done
 }
 
-# Runs inside a pod: <own name> <name=address...>. One line per path tried.
+# Runs inside a pod: <own name> <seconds to wait> <name=address...>. One line per path tried.
 # shellcheck disable=SC2016
 TRAFFIC_PROBE='
-me=$1; shift
+me=$1 wait=$2; shift 2
 say() { echo $me "$@"; }
 for target; do
   name=${target%%=*} ip=${target#*=}
   [ "$name" = "$me" ] && continue
   for port in 8080 9090; do
-    ( out=$(wget -q -T 2 -O- "http://$ip:$port/" 2>&1)
+    ( out=$(wget -q -T $wait -O- "http://$ip:$port/" 2>&1)
       case $out in
         ok) say $name tcp/$port open ;;
         *"timed out"*) say $name tcp/$port closed ;;
         *) say $name tcp/$port "answered:" $out ;;
       esac ) &
     ( r=closed # One lost datagram must not look like a closed path
-      for try in 1 2 3; do [ "$(echo ok | nc -u -w 1 $ip $port 2>/dev/null)" = ok ] && r=open && break; done
+      for try in 1 2 3; do [ "$(echo ok | nc -u -w $(((wait + 1) / 3)) $ip $port 2>/dev/null)" = ok ] && r=open && break; done
       say $name udp/$port $r ) &
   done
 done
-( nc -z -w 2 $KUBERNETES_SERVICE_HOST 443 2>/dev/null && say cluster/apiserver tcp/443 open || say cluster/apiserver tcp/443 closed ) &
+( nc -z -w $wait $KUBERNETES_SERVICE_HOST 443 2>/dev/null && say cluster/apiserver tcp/443 open || say cluster/apiserver tcp/443 closed ) &
 wait'
 
 traffic_ip() {
@@ -126,7 +129,7 @@ traffic_probe() {
   for ns in "$@"; do
     for pod in api db; do
       # shellcheck disable=SC2086 # one argument per target
-      operator_kctl exec -n "$ns" "$pod" -- sh -c "$TRAFFIC_PROBE" probe "${ns}/${pod}" $targets 2>>"${TRAFFIC_DIR}/errors" &
+      operator_kctl exec -n "$ns" "$pod" -- sh -c "$TRAFFIC_PROBE" probe "${ns}/${pod}" "$TRAFFIC_WAIT" $targets 2>>"${TRAFFIC_DIR}/errors" &
       pids+=($!)
     done
   done
@@ -190,7 +193,7 @@ traffic_judge() {
 traffic_expect() {
   local change="$1" desc="$2" expected="$3"
   shift 3
-  local start=$SECONDS good=0 rounds=0 began rc out
+  local start=$SECONDS good=0 rounds=0 began rc out undeclared missed TRAFFIC_WAIT="$TRAFFIC_WAIT"
   : > "${TRAFFIC_DIR}/errors"
   while true; do
     began=$SECONDS # A round can take longer than the timeout. One that began before says nothing yet.
@@ -204,13 +207,23 @@ traffic_expect() {
       continue
     fi
     good=0
-    if [[ "$change" == opening ]] && grep -qE ': (open|answered.*), expected closed$' <<<"$out"; then break; fi
+    undeclared=no missed=no
+    if grep -qE ': (open|answered.*), expected closed$' <<<"$out"; then undeclared=yes; fi
+    if grep -qE ': closed, expected open$' <<<"$out"; then missed=yes; fi
+    if [[ "$change" == opening && "$undeclared" == yes ]]; then break; fi
+    # A miss counts only when the long wait didn't help either
+    if [[ "$missed" == yes && "$undeclared" == no && "$TRAFFIC_WAIT" != "$TRAFFIC_WAIT_LONG" ]]; then began=$start; fi
     if [[ $((began - start)) -ge "$TRAFFIC_TIMEOUT" ]]; then break; fi
+    if [[ "$missed" == yes && "$TRAFFIC_WAIT" != "$TRAFFIC_WAIT_LONG" ]]; then
+      TRAFFIC_WAIT="$TRAFFIC_WAIT_LONG"
+      echo "  round ${rounds}, load $(cut -d' ' -f1 /proc/loadavg 2>/dev/null): no answer in time, so every path gets ${TRAFFIC_WAIT} s from now on"
+      grep -E ': closed, expected open$' <<<"$out" | sed 's/WRONG/MISSED/' | head -n 5 || true
+    fi
   done
   # Undeclared paths that are open come first, the rest often follows from one cause
   { grep 'open, expected closed$' <<<"$out"; grep WRONG <<<"$out" | grep -v 'open, expected closed$'; } | head -n 20 || true
   grep -v WRONG <<<"$out"
-  desc="${desc} (${rounds} rounds, $((SECONDS - start)) s)"
+  desc="${desc} (${rounds} rounds, $((SECONDS - start)) s, ${TRAFFIC_WAIT} s for each path to answer)"
   case "$rc" in
     0) _assert_pass "$desc" ;;
     3) _assert_known "$desc" ;;

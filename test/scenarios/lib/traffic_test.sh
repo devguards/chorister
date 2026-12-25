@@ -67,4 +67,33 @@ judge 1 "nobody reached b/db tcp/8080, so closed proves nothing" "closed paths t
 echo 'c/* a/* *' >> "$expected"
 judge 1 "line 5 of the expected results matches no path" "a line that matches nothing fails"
 
+# traffic_expect on machines where an answer takes a while. The probe is replaced: whoever
+# answers later than the probe waits looks closed.
+printf '%s\n' 'a/* a/* *' 'b/* b/* *' 'a/* b/api tcp/8080' 'b/* cluster/apiserver tcp/443' > "$expected"
+rounds_file="${TRAFFIC_DIR}/rounds"
+traffic_probe() {
+  local late=no hole="$undeclared_path" round
+  echo x >> "$rounds_file"
+  round=$(wc -l < "$rounds_file")
+  sleep 1
+  if [[ "$TRAFFIC_WAIT" -lt "$answer_takes" && "$round" -ge "$slow_from" ]]; then late=yes; fi
+  if [[ "$hole" == open && "$late" == yes || "$hole" == "two rounds" && "$round" -gt 2 ]]; then hole=closed; fi
+  sed "s|^\\(b/db a/db tcp/9090\\) closed|\\1 ${hole/two rounds/open}|" "${TRAFFIC_DIR}/good" |
+    if [[ "$late" == yes ]]; then sed 's|^\(a/.* b/api tcp/8080\) open|\1 closed|'; else cat; fi
+}
+# expects <PASS|FAIL> <opening|closing> <seconds to answer> <slow from which round> <closed|open|two rounds: how long an undeclared path is open> <description>
+expects() {
+  answer_takes=$3 slow_from=$4 undeclared_path=$5
+  : > "$rounds_file"
+  assert_contains "$(traffic_expect "$2" probe "$expected" a b)" "[$1] probe" "$6"
+}
+TRAFFIC_TIMEOUT=1
+expects PASS opening 1 1 closed "a machine that answers at once"
+expects PASS opening 5 1 closed "a busy machine gets more time"
+expects PASS closing 5 2 closed "a machine that gets busy"
+expects FAIL opening 60 1 closed "a declared path that never opens fails"
+expects FAIL opening 5 1 open "an undeclared path that answers as late as the declared ones is found"
+expects FAIL closing 1 1 open "a path that doesn't close in time fails"
+expects FAIL closing 5 2 "two rounds" "also when the machine gets busy just then"
+
 print_summary

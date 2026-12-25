@@ -43,8 +43,13 @@ Last run on 2026-12-24 with the code of `7de0948`, installed with `chorister set
 | 16 of 16 | 8 of 8 | 8 of 8 | 7 of 7 | 15 of 15 | 10 of 10 | 9 of 9 | 12 of 12 | 15 of 15 |
 
 With other work on the same machine, one round of probes can take longer than the 20 seconds a path has to
-open or close. The checks then wait for one more round. Don't run 03 beside other applications in which
-`approver@scenario.test` is a member: it then asks for approval before its own membership counts.
+open or close. The checks then wait for one more round. Answers get slow too, through Envoy and past it alike: the
+slowest of 28 took 1.1 s at a load of 20 to 50 on 4 cores, 2.6 s at 75 to 115 and 21 s at 200. If one that has to
+come takes longer than 2 s, every path gets 10 s from the next round on. Also those that have to be closed, because
+an open path that is as slow would look closed. Scenario 04 then takes up to 5 minutes instead of 2.
+
+Don't run 03 beside other applications in which `approver@scenario.test` is a member: it then asks for approval
+before its own membership counts.
 
 What only chorister may do in production, such as writing a ChoCompute there without a promotion, the scenarios do with
 `chorister_kctl` (`lib/kubectl.sh`). That works for cluster administrators only.
