@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"strings"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -94,6 +96,19 @@ var _ = Describe("ChoDatabase Webhook", func() {
 			_, err := validator.ValidateCreate(ctx, obj)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("size or resources"))
+		})
+
+		It("Should deny a name that StackGres wouldn't take", func() {
+			obj := &choristerv1alpha1.ChoDatabase{Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "myapp", Domain: "payments", Size: "small"}}
+			for name, fits := range map[string]bool{"main": true, strings.Repeat("a", 35): true, strings.Repeat("a", 36): false, "a.b": false} {
+				obj.Name = name
+				_, err := validator.ValidateCreate(ctx, obj)
+				if fits {
+					Expect(err).NotTo(HaveOccurred(), name)
+				} else {
+					Expect(err).To(MatchError(ContainSubstring("StackGres takes at most 44 characters")), name)
+				}
+			}
 		})
 
 		It("Should collect multiple errors", func() {

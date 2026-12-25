@@ -26,7 +26,7 @@ type ChoDatabaseSpec struct {
 	// application is the parent application name.
 	Application string `json:"application"`
 
-	// domain is the domain this database belongs to. It becomes part of the user name and the address.
+	// domain is the domain this database belongs to. It becomes part of the name of the database, of its user and of the address.
 	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9-]*$`
 	Domain string `json:"domain"`
 
@@ -61,8 +61,9 @@ type ChoDatabaseStatus struct {
 	// +optional
 	Ready bool `json:"ready,omitempty"`
 
-	// credentialsSecretRef is the name of the Secret containing connection credentials.
-	// Nobody gives StackGres this password yet, so it opens nothing.
+	// credentialsSecretRef is the name of the Secret that opens the database, with the keys uri, host, port,
+	// database, username and password. A ChoCompute names it in env. Whoever may change the password in it
+	// changes the one of the database.
 	// +optional
 	CredentialsSecretRef string `json:"credentialsSecretRef,omitempty"`
 

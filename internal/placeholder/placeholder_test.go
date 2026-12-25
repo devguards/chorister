@@ -74,7 +74,7 @@ func TestNotEnforced(t *testing.T) {
 			"spec.finops.rates.postgresSmall", "spec.finops.rates.postgresMedium", "spec.finops.rates.postgresLarge",
 		}},
 		"database": {&v1alpha1.ChoDatabase{Spec: v1alpha1.ChoDatabaseSpec{Size: "huge", Resources: &corev1.ResourceRequirements{}}},
-			[]string{"spec.size", "spec.resources", "status.credentialsSecretRef"}},
+			[]string{"spec.size", "spec.resources"}},
 		"compute": {&v1alpha1.ChoCompute{Spec: v1alpha1.ChoComputeSpec{Size: "small", Variant: "job",
 			GPU: &v1alpha1.GPUSpec{Memory: &quantity}}},
 			[]string{"spec.size", "spec.gpu", "spec.gpu.memory"}},

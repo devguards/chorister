@@ -20,6 +20,7 @@ package validation
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +38,17 @@ import (
 func ValidateConsumesSupplies(app *choristerv1alpha1.ChoApplication) []string {
 	_, problems := compiler.ResolvePaths(app)
 	return problems
+}
+
+// databaseName is a name that StackGres takes for a cluster, and that needs no escaping in SQL.
+var databaseName = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,42}[a-z0-9])?$`)
+
+// ValidateDatabaseName checks the name that a database has in StackGres and in PostgreSQL.
+func ValidateDatabaseName(name string) error {
+	if databaseName.MatchString(name) {
+		return nil
+	}
+	return fmt.Errorf("the database would be called %q, after the domain and the ChoDatabase. StackGres takes at most 44 characters: a-z, 0-9 and \"-\"", name)
 }
 
 // ValidateLinks checks the part of a link that this application decides alone.

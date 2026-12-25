@@ -61,7 +61,6 @@ func NotEnforced(obj client.Object) []string {
 	case *choristerv1alpha1.ChoDatabase:
 		size(o.Spec.Size, false)
 		add(o.Spec.Resources != nil, "spec.resources", "the size decides, and \"small\" without one")
-		add(true, "status.credentialsSecretRef", "nobody gives StackGres this password, so it opens nothing")
 
 	case *choristerv1alpha1.ChoCompute:
 		add(o.Spec.Size != "", "spec.size", "only spec.resources counts")

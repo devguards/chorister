@@ -288,6 +288,7 @@ rules:
   resources:
   - sgclusters
   - sginstanceprofiles
+  - sgscripts
   verbs:
   - create
   - delete

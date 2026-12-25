@@ -108,9 +108,9 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       port 80 for `<application>-<domain>.chorister.internal`. HTTPS needs a decision: which public host names, and who
       issues the certificates. Before that, a path with a login may not be published.
 - [ ] **`Ready` of a database doesn't mean that it runs**, only that StackGres took the request. Read the state of its cluster.
-- [ ] **The password of a database opens nothing (seen).** chorister writes a Secret with a user, a database and an address
-      (`<name>.<namespace>.svc`) that don't exist. StackGres is never told about them. Its own address is
-      `<domain>-<name>`, and only its superuser can log in.
+- [ ] **A compute goes on with an old password (seen).** When the password of a database changes, the pods that run keep the one
+      they started with, and their new connections are refused until somebody starts them again. The same is to be expected
+      of a queue or cache. chorister could start them again when a Secret that they name changes.
 - [ ] **People removed from an OIDC group keep access.** The group check is never configured.
 
 ## Needs a decision

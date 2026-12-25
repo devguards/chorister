@@ -199,10 +199,19 @@ means:
   gives and no database needs (audit log: `ForeignRoleBindingFound`). Until somebody deletes them, they
   give their rights to whoever has a token. Only the bindings of StackGres are known: those
   of other operators are named too. A sandbox in another cluster is looked at once an hour.
-- **ChoDatabase** starts (tried with StackGres 1.19.8 on 2026-12-25), but isn't ready for use: the Secret with the
-  password opens nothing, and **no backup is made**. chorister picks an encrypted StorageClass and makes an
-  `SGCluster` and an instance profile; StackGres does the rest. Deleting an application with a database in
-  production never ends. `CHECKLIST.md` lists what is missing. In a namespace with a ChoDatabase, the network policy
+- **ChoDatabase** runs, and a compute reads and writes in it (tried with StackGres 1.19.8 on 2026-12-25), but
+  **no backup is made**. chorister picks an encrypted StorageClass and makes an `SGCluster`, an instance profile
+  and an `SGScript`; StackGres does the rest. Deleting an application with a database in
+  production never ends. `CHECKLIST.md` lists what is missing.
+  The Secret `<domain>--database--<name>-credentials` opens it, with the keys `uri`, `host`, `port`, `database`, `username`
+  and `password`. A compute names it in `env` (`valueFrom.secretKeyRef`). Database and user are called `<domain>-<name>`,
+  at most 44 characters. The user may do everything in that database, but isn't its owner and no superuser: extensions
+  have to be installed with StackGres first, and `ALTER DATABASE` is refused.
+  To change the password, delete the Secret, or write another `password` into it: visible ASCII, up to 128 characters,
+  anything else is replaced. chorister corrects the other keys, and the database takes the new password within
+  about a minute. A compute that runs keeps the old one, so its new connections are refused until its pods start again.
+  In production only chorister changes the Secret (see "Break-glass" in `SECURITY_COMPLIANCE.md`).
+  In a namespace with a ChoDatabase, the network policy
   `databases` lets the pods of that database, and of nothing else, reach the Kubernetes API server on its own port:
   Patroni keeps its state there. The way is in the access matrix. While a domain is isolated it is closed too.
 - **ChoCompute / ChoQueue / ChoCache / ChoStorage** → Deployments/Services/
@@ -568,7 +577,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | **ChoCluster** | `gatewayClassName`, `dns`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `cloudProvider`: says where the buckets for logs, metrics and traces are; chorister doesn't make them. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
 | its status | `audited`, `observabilityReady`, `requirements`, conditions `AuditReady`, `RequirementsMet`, `AdmissionRulesInstalled`, `WebhooksInstalled`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied and what it requires is there; the message says if the monitoring stack doesn't run. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
 | **ChoDatabase** | `application`, `domain` | `engine` (only postgres), `size` small, medium or large, `ha`: StackGres is asked for it (only one instance was tried) | Backups. `resources`*, any other `size`* |
-| its status | `lifecycle`, `archivedAt`, `deletableAfter`, condition `DiskEncrypted` | `Ready`: StackGres took the request. `instances`: how many were asked for. `finalSnapshotRef`: see backups | `credentialsSecretRef`*: nobody gives StackGres this password |
+| its status | `credentialsSecretRef`, `lifecycle`, `archivedAt`, `deletableAfter`, condition `DiskEncrypted` | `Ready`: StackGres took the request. `instances`: how many were asked for. `finalSnapshotRef`: see backups | |
 | **ChoCompute** | `image`, `variant`, `replicas`, `port`, `schedule`, `resources`, `env`, `command`, `args`, `runAsUser`, `gpu` (`count`, `type`). Status `ready`, `readyReplicas` | `port`, `replicas`: not for jobs. `autoscaling`: an autoscaler that decides how many pods run; it needs the metrics server and `resources`, which nobody checks, and wasn't tried on a real cluster | `size`*, `gpu.memory`*, `gpu` for jobs* |
 | **ChoCache** | `size` small, medium or large, `resources`, `persistence`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `replicas`: more than one* start, each with its own data | `ha`* (the same), any other `size`* |
 | **ChoQueue** | `type` nats, `size` small, medium or large, `resources`, `storageSize`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `jetStream.maxBytes`*: limits only streams in memory | `type` streaming* (`Ready` is False), `jetStream.retention`* other than limits, `jetStream.maxAge`*, any other `size`* |

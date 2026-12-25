@@ -27,6 +27,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 // nolint:unused
@@ -45,7 +47,14 @@ type ChoDatabaseCustomValidator struct{}
 
 func (v *ChoDatabaseCustomValidator) ValidateCreate(_ context.Context, obj *choristerv1alpha1.ChoDatabase) (admission.Warnings, error) {
 	chodatabaselog.Info("Validation for ChoDatabase upon creation", "name", obj.GetName())
-	return nil, validateChoDatabase(obj)
+	if err := validateChoDatabase(obj); err != nil || obj.Name == "" { // Not yet made from generateName.
+		return nil, err
+	}
+	if err := validation.ValidateDatabaseName(compiler.StackGresName(obj)); err != nil {
+		return nil, apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: "ChoDatabase"}, obj.Name,
+			field.ErrorList{field.Invalid(field.NewPath("metadata", "name"), obj.Name, err.Error())})
+	}
+	return nil, nil
 }
 
 func (v *ChoDatabaseCustomValidator) ValidateUpdate(_ context.Context, _, newObj *choristerv1alpha1.ChoDatabase) (admission.Warnings, error) {

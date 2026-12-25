@@ -129,7 +129,7 @@ var _ = Describe("ChoDatabase Controller", func() {
 			secretName := "payments--database--main-db-credentials"
 			secret := &corev1.Secret{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: secretName, Namespace: "default"}, secret)).To(Succeed())
-			for _, key := range []string{"host", "port", "username", "password", "uri"} {
+			for _, key := range []string{"host", "port", "database", "username", "password", "uri"} {
 				Expect(secret.Data).To(HaveKey(key))
 			}
 		})
@@ -566,7 +566,7 @@ var _ = Describe("ChoDatabase Controller", func() {
 			_, err = reconciler.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(deleted).To(Equal([]string{"SGCluster payments-final-snap-db", "SGInstanceProfile payments-final-snap-db"}))
+			Expect(deleted).To(Equal([]string{"SGCluster payments-final-snap-db", "SGInstanceProfile payments-final-snap-db", "SGScript payments-final-snap-db"}))
 
 			// Object should now be gone (finalizer removed, K8s completes deletion)
 			err = k8sClient.Get(ctx, req.NamespacedName, db)
@@ -612,7 +612,7 @@ var _ = Describe("ChoDatabase Controller", func() {
 			_, err = reconciler.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(deleted).To(Equal([]string{"SGCluster dev-sandbox-snap-db", "SGInstanceProfile dev-sandbox-snap-db"}))
+			Expect(deleted).To(Equal([]string{"SGCluster dev-sandbox-snap-db", "SGInstanceProfile dev-sandbox-snap-db", "SGScript dev-sandbox-snap-db"}))
 
 			// Object should be gone — no FinalSnapshotRef, no requeue
 			err = k8sClient.Get(ctx, req.NamespacedName, db)

@@ -54,6 +54,9 @@ var (
 	sgInstanceProfileGVK = schema.GroupVersionKind{
 		Group: "stackgres.io", Version: "v1", Kind: "SGInstanceProfile",
 	}
+	sgScriptGVK = schema.GroupVersionKind{
+		Group: "stackgres.io", Version: "v1", Kind: "SGScript",
+	}
 	sgBackupGVK = schema.GroupVersionKind{
 		Group: "stackgres.io", Version: "v1", Kind: "SGBackup",
 	}
@@ -74,6 +77,7 @@ type ChoDatabaseReconciler struct {
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgclusters,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=stackgres.io,resources=sginstanceprofiles,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=stackgres.io,resources=sgscripts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgbackups,verbs=get;list;watch;create
 
@@ -139,22 +143,25 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{RequeueAfter: diskCheckInterval}, r.Status().Update(ctx, db)
 	}
 
+	secretName := fmt.Sprintf("%s--database--%s-credentials", db.Spec.Domain, db.Name)
+	password, err := r.ensureLogin(ctx, db, secretName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Ensure what StackGres runs the database from. The SGCluster comes last, because StackGres
 	// starts nothing while an object that it names is missing.
 	clusterName := sgClusterName(db)
 	clusterErr := r.ensureSGInstanceProfile(ctx, db, clusterName)
+	if clusterErr == nil {
+		clusterErr = r.ensureSGScript(ctx, db, password)
+	}
 	if clusterErr == nil {
 		clusterErr = r.ensureSGCluster(ctx, db, clusterName, clusterName, instances, where.class)
 	}
 	if clusterErr != nil {
 		log.Error(clusterErr, "Failed to ensure the database in StackGres", "name", clusterName)
 		// Non-fatal: continue even if StackGres CRDs are not installed
-	}
-
-	// Ensure credential secret
-	secretName := fmt.Sprintf("%s--database--%s-credentials", db.Spec.Domain, db.Name)
-	if err := r.ensureCredentialSecret(ctx, db, secretName); err != nil {
-		return ctrl.Result{}, err
 	}
 
 	// Update status
@@ -268,16 +275,17 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 	return ctrl.Result{}, r.Update(ctx, db)
 }
 
-// sgClusterName is the name of the SGCluster of db, and of its SGInstanceProfile.
+// sgClusterName is the name of the SGCluster of db, of its SGInstanceProfile and SGScript, and
+// of the user and the database in it.
 func sgClusterName(db *choristerv1alpha1.ChoDatabase) string {
 	return compiler.StackGresName(db)
 }
 
-// deleteCluster deletes what StackGres runs the database from. Neither has an owner, because
+// deleteCluster deletes what StackGres runs the database from. None of it has an owner, because
 // Kubernetes would delete what has one for whoever acts under the name of its garbage
 // collector, so nobody else does it.
 func (r *ChoDatabaseReconciler) deleteCluster(ctx context.Context, db *choristerv1alpha1.ChoDatabase) error {
-	for _, gvk := range []schema.GroupVersionKind{sgClusterGVK, sgInstanceProfileGVK} {
+	for _, gvk := range []schema.GroupVersionKind{sgClusterGVK, sgInstanceProfileGVK, sgScriptGVK} {
 		object := &unstructured.Unstructured{}
 		object.SetGroupVersionKind(gvk)
 		object.SetNamespace(db.Namespace)
@@ -308,68 +316,16 @@ func (r *ChoDatabaseReconciler) isInSandbox(ctx context.Context, namespace strin
 	return ok
 }
 
-// ensureCredentialSecret creates the database credential secret if it doesn't exist.
-func (r *ChoDatabaseReconciler) ensureCredentialSecret(ctx context.Context, db *choristerv1alpha1.ChoDatabase, secretName string) error {
-	existing := &corev1.Secret{}
-	err := r.Get(ctx, types.NamespacedName{Name: secretName, Namespace: db.Namespace}, existing)
-	if err == nil {
-		// Secret already exists, ensure owner reference
-		if !hasOwnerRef(existing, db) {
-			if err := controllerutil.SetControllerReference(db, existing, r.Scheme); err != nil {
-				return err
-			}
-			return r.Update(ctx, existing)
-		}
-		return nil
-	}
-	if !errors.IsNotFound(err) {
-		return err
-	}
-
-	// Generate random credentials
-	password, err := generatePassword(24)
-	if err != nil {
-		return fmt.Errorf("generating password: %w", err)
-	}
-
-	username := db.Spec.Domain + "_" + db.Name
-	host := fmt.Sprintf("%s.%s.svc", db.Name, db.Namespace)
-	port := "5432"
-	uri := fmt.Sprintf("postgresql://%s:%s@%s:%s/%s", username, password, host, port, db.Name)
-
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: db.Namespace,
-			Labels: map[string]string{
-				labelApplication: db.Spec.Application,
-				labelDomain:      db.Spec.Domain,
-			},
-		},
-		Data: map[string][]byte{
-			"host":     []byte(host),
-			"port":     []byte(port),
-			"username": []byte(username),
-			"password": []byte(password),
-			"uri":      []byte(uri),
-		},
-	}
-	if err := controllerutil.SetControllerReference(db, secret, r.Scheme); err != nil {
-		return err
-	}
-
-	return r.Create(ctx, secret)
-}
-
 // ensureSGCluster creates or updates a StackGres SGCluster for the database.
 func (r *ChoDatabaseReconciler) ensureSGCluster(ctx context.Context, db *choristerv1alpha1.ChoDatabase, name string, profileName string, instances int32, storageClassName string) error {
-	return r.ensureOwnFields(ctx, buildSGCluster(db, name, profileName, instances, storageClassName))
+	return r.ensureOwnFields(ctx, buildSGCluster(db, name, profileName, instances, storageClassName), keepOtherScripts)
 }
 
 // ensureOwnFields creates the object, or writes the fields that it has into the one that is
 // there. All others are left as they are: StackGres fills in many when an object is created,
-// and refuses one from which they are gone.
-func (r *ChoDatabaseReconciler) ensureOwnFields(ctx context.Context, own *unstructured.Unstructured) error {
+// and refuses one from which they are gone. A list is one field: keep puts into own what has to
+// stay of the one that is there.
+func (r *ChoDatabaseReconciler) ensureOwnFields(ctx context.Context, own *unstructured.Unstructured, keep func(there, own *unstructured.Unstructured)) error {
 	there := &unstructured.Unstructured{}
 	there.SetGroupVersionKind(own.GroupVersionKind())
 	if err := r.Get(ctx, client.ObjectKeyFromObject(own), there); err != nil {
@@ -379,6 +335,9 @@ func (r *ChoDatabaseReconciler) ensureOwnFields(ctx context.Context, own *unstru
 		return r.Create(ctx, own)
 	}
 	before := there.DeepCopy()
+	if keep != nil {
+		keep(there, own)
+	}
 	setFields(there.Object, own.Object)
 	if equality.Semantic.DeepEqual(before, there) {
 		return nil
@@ -411,63 +370,44 @@ func buildSGCluster(db *choristerv1alpha1.ChoDatabase, name, profileName string,
 		persistentVolume["storageClass"] = storageClassName
 	}
 
-	sgCluster := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "stackgres.io/v1",
-			"kind":       "SGCluster",
-			"metadata": map[string]any{
-				"name":      name,
-				"namespace": db.Namespace,
-				"labels": map[string]any{
-					labelApplication:           db.Spec.Application,
-					labelDomain:                db.Spec.Domain,
-					"chorister.dev/managed-by": "chodatabase-controller",
-				},
-			},
-			"spec": map[string]any{
-				"instances": int64(instances),
-				"postgres": map[string]any{
-					"version": "16",
-					"flavor":  "vanilla",
-				},
-				"sgInstanceProfile": profileName,
-				"pods": map[string]any{
-					"persistentVolume": persistentVolume,
-				},
-				"nonProductionOptions": map[string]any{
-					"disableClusterPodAntiAffinity": !db.Spec.HA,
-				},
-			},
+	return ofStackGres(db, sgClusterGVK, map[string]any{
+		"instances": int64(instances),
+		"postgres": map[string]any{
+			"version": "16",
+			"flavor":  "vanilla",
 		},
-	}
-	return sgCluster
+		"sgInstanceProfile": profileName,
+		"managedSql": map[string]any{
+			"scripts": []any{map[string]any{"sgScript": name}},
+		},
+		"pods": map[string]any{
+			"persistentVolume": persistentVolume,
+		},
+		"nonProductionOptions": map[string]any{
+			"disableClusterPodAntiAffinity": !db.Spec.HA,
+		},
+	})
+}
+
+// ofStackGres returns an object of StackGres for db.
+func ofStackGres(db *choristerv1alpha1.ChoDatabase, kind schema.GroupVersionKind, spec map[string]any) *unstructured.Unstructured {
+	object := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
+	object.SetGroupVersionKind(kind)
+	object.SetNamespace(db.Namespace)
+	object.SetName(sgClusterName(db))
+	object.SetLabels(map[string]string{
+		labelApplication: db.Spec.Application,
+		labelDomain:      db.Spec.Domain,
+		labelManagedBy:   "chodatabase-controller",
+	})
+	return object
 }
 
 // ensureSGInstanceProfile creates or updates a StackGres SGInstanceProfile.
 func (r *ChoDatabaseReconciler) ensureSGInstanceProfile(ctx context.Context, db *choristerv1alpha1.ChoDatabase, name string) error {
 	cpu, memory := dbProfileResources(db.Spec.Size)
 
-	desired := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "stackgres.io/v1",
-			"kind":       "SGInstanceProfile",
-			"metadata": map[string]any{
-				"name":      name,
-				"namespace": db.Namespace,
-				"labels": map[string]any{
-					labelApplication:           db.Spec.Application,
-					labelDomain:                db.Spec.Domain,
-					"chorister.dev/managed-by": "chodatabase-controller",
-				},
-			},
-			"spec": map[string]any{
-				"cpu":    cpu,
-				"memory": memory,
-			},
-		},
-	}
-
-	return r.ensureOwnFields(ctx, desired)
+	return r.ensureOwnFields(ctx, ofStackGres(db, sgInstanceProfileGVK, map[string]any{"cpu": cpu, "memory": memory}), nil)
 }
 
 // dbVolumeSize returns the PVC size for the given database sizing tier.

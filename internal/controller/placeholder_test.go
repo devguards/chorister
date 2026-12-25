@@ -21,6 +21,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -72,7 +73,7 @@ var _ = Describe("Settings that nothing acts on", func() {
 
 	It("are named in each component", func() {
 		where := metav1.ObjectMeta{Name: "honest", Namespace: "default"}
-		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: where, Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "a", Domain: "d", Engine: "postgres"}}
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: where, Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "a", Domain: "d", Engine: "postgres", Resources: &corev1.ResourceRequirements{}}}
 		cache := &choristerv1alpha1.ChoCache{ObjectMeta: *where.DeepCopy(), Spec: choristerv1alpha1.ChoCacheSpec{Application: "a", Domain: "d", HA: true}}
 		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: *where.DeepCopy(), Spec: choristerv1alpha1.ChoQueueSpec{Application: "a", Domain: "d", Type: "nats", Size: "huge"}}
 		queue.Name = "honest-queue"
@@ -84,11 +85,11 @@ var _ = Describe("Settings that nothing acts on", func() {
 			obj client.Object
 			of  func() []metav1.Condition
 		}{
-			"status.credentialsSecretRef": {&ChoDatabaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, db, func() []metav1.Condition { return db.Status.Conditions }},
-			"spec.ha":                     {&ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, cache, func() []metav1.Condition { return cache.Status.Conditions }},
-			"spec.size":                   {&ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, queue, func() []metav1.Condition { return queue.Status.Conditions }},
-			"spec.resources counts":       {&ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, compute, func() []metav1.Condition { return compute.Status.Conditions }},
-			"spec.variant":                {&ChoStorageReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, bucket, func() []metav1.Condition { return bucket.Status.Conditions }},
+			"spec.resources (":      {&ChoDatabaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, db, func() []metav1.Condition { return db.Status.Conditions }},
+			"spec.ha":               {&ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, cache, func() []metav1.Condition { return cache.Status.Conditions }},
+			"spec.size":             {&ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, queue, func() []metav1.Condition { return queue.Status.Conditions }},
+			"spec.resources counts": {&ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, compute, func() []metav1.Condition { return compute.Status.Conditions }},
+			"spec.variant":          {&ChoStorageReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, bucket, func() []metav1.Condition { return bucket.Status.Conditions }},
 		}
 		for field, tt := range reconcilers {
 			Expect(k8sClient.Create(ctx, tt.obj)).To(Succeed())
