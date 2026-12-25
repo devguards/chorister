@@ -1,5 +1,5 @@
 {
-  "format": 13,
+  "format": 14,
   "application": "bank",
   "collectedAt": "2026-12-25T14:54:22.01997227Z",
   "collectedBy": "ada@example.com",
@@ -13,8 +13,8 @@
   "files": [
     {
       "name": "SUMMARY.md",
-      "sha256": "3a069cd2ff78c1d197ee388976dae4baa040c78aedd8b383b33201148066f218",
-      "size": 37175,
+      "sha256": "8d6247d9d0a722f33d2f6a42e950aee253f3b77c25d11792b464e6c6e2c5aeb9",
+      "size": 34869,
       "about": "What the other files say, in words. Start here"
     },
     {

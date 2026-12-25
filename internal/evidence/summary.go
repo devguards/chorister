@@ -342,16 +342,9 @@ func (s *summary) accessNow() {
 		return
 	}
 	m := s.c.access
-	verdicts := map[access.Verdict]string{access.Open: "yes, as declared", access.NotDeclared: "**YES, NOT DECLARED**",
-		access.Closed: "**no, though declared**", access.Unknown: "**unknown**"}
-	s.line("Every path that is open or declared, into, out of and inside the application. What is not in this table is closed. " +
+	s.line("Every path that is open or declared, into, out of and inside the application. What is not in these tables is closed. " +
 		"This is what the network policies allow. It says nothing about who used a path.\n")
-	rows := [][]string{}
-	for i := range m.Rows {
-		r := &m.Rows[i]
-		rows = append(rows, []string{text(r.From), text(r.To), portsText(r), verdicts[r.Verdict], texts(r.DeclaredBy)})
-	}
-	s.table([]string{"From", "To", "Port", "Open", "Declared by"}, rows)
+	s.pathTables(m)
 	if len(m.NotAgreed) > 0 {
 		s.line("Asked for by one side only, or not valid, so not open:\n")
 		s.list(safe(m.NotAgreed))
@@ -367,7 +360,7 @@ func (s *summary) accessNow() {
 	if d := s.c.declared; d != nil {
 		for _, domain := range d.Application.Spec.Domains {
 			if d.Application.IsIsolated(domain.Name) {
-				s.line("Domain %s is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the table says. The audit log says who did it.\n", text(domain.Name))
+				s.line("Domain %s is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the tables say. The audit log says who did it.\n", text(domain.Name))
 			}
 		}
 	}

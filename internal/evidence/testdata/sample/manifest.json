@@ -1,5 +1,5 @@
 {
-  "format": 13,
+  "format": 14,
   "application": "store",
   "collectedAt": "2026-12-24T13:53:22.065408198Z",
   "collectedBy": "kubernetes-admin",
@@ -13,8 +13,8 @@
   "files": [
     {
       "name": "SUMMARY.md",
-      "sha256": "fae23cb3bef619a09e368192ed6e4a42b172089331d8dbbe6a4bf12a9947a9cb",
-      "size": 22340,
+      "sha256": "4d2b9864cf93451caaf93a2d3c7d22ea9c933e985b388c884f98674ddfb0ada7",
+      "size": 22682,
       "about": "What the other files say, in words. Start here"
     },
     {

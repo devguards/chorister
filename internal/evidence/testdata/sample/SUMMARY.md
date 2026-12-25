@@ -56,20 +56,48 @@ Good to know:
 
 From `access.json`.
 
-Every path that is open or declared, into, out of and inside the application. What is not in this table is closed. This is what the network policies allow. It says nothing about who used a path.
+Every path that is open or declared, into, out of and inside the application. What is not in these tables is closed. This is what the network policies allow. It says nothing about who used a path.
+
+### Not as declared
 
 | From | To | Port | Open | Declared by |
 |---|---|---|---|---|
 | outside (all pods) | store-auth (all pods) | any port | **YES, NOT DECLARED** | - |
 | store-web (all pods) | kube-system/kube-dns | TCP 53, UDP 53 | **no, though declared** | dns |
-| store-auth (all pods) | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local) | yes, as declared | dns |
-| store-auth (all pods) | store-auth (all pods) | any port | yes, as declared | same domain |
-| store-payments (all pods) | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local) | yes, as declared | dns |
-| store-payments (all pods) | store-auth/api | TCP 8080 | yes, as declared | consumes of domain payments, supplies of domain auth |
-| store-payments (all pods) | store-payments (all pods) | any port | yes, as declared | same domain |
-| store-payments-sandbox-dana (all pods) | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local) | yes, as declared | dns |
-| store-payments-sandbox-dana (all pods) | store-payments-sandbox-dana (all pods) | any port | yes, as declared | same sandbox |
-| store-web (all pods) | store-web (all pods) | any port | yes, as declared | same domain |
+
+### From one domain to another
+
+Also to and from the domains of other applications.
+
+| From | To | Port | Declared by |
+|---|---|---|---|
+| store-payments (all pods) | store-auth/api | TCP 8080 | consumes of domain payments, supplies of domain auth |
+
+### To and from the world outside
+
+No such way is open as declared.
+
+### What programs need from the cluster
+
+chorister opens these by itself where programs need them.
+
+| From | To | Port | Declared by |
+|---|---|---|---|
+| store-auth (all pods); store-payments (all pods); store-payments-sandbox-dana (all pods) | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local) | dns |
+
+### Inside one domain or sandbox
+
+Programs in the same domain, or in the same sandbox, may reach each other.
+
+| From | To | Port | Declared by |
+|---|---|---|---|
+| store-auth (all pods); store-payments (all pods); store-web (all pods) | the same place | any port | same domain |
+| store-payments-sandbox-dana (all pods) | the same place | any port | same sandbox |
+
+What the last column means:
+
+- **consumes** and **supplies**: a domain asks for something, and another one offers it. The way is open only if both do.
+- **dns**: looking up the address that belongs to a name. kube-dns is the program of the cluster that answers.
 
 These programs use the network of the machine they run on. No network policy applies to them, and each reaches every pod on that machine. Those in kube-system usually belong to the cluster itself. There are 7 in kube-system, and the file has their names.
 
@@ -79,7 +107,7 @@ To know when reading this:
 - A host outside the cluster is recognised by its address. Other hosts on the same address can be reached too.
 - Ingress from the internet also needs a route at the gateway. This compares what the network lets through.
 
-Domain web is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the table says. The audit log says who did it.
+Domain web is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the tables say. The audit log says who did it.
 
 ### Links declared or taken back in the period
 

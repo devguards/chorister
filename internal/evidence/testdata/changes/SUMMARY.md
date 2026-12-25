@@ -50,34 +50,49 @@ Not checked, so it may be right or wrong:
 
 From `access.json`.
 
-Every path that is open or declared, into, out of and inside the application. What is not in this table is closed. This is what the network policies allow. It says nothing about who used a path.
+Every path that is open or declared, into, out of and inside the application. What is not in these tables is closed. This is what the network policies allow. It says nothing about who used a path.
 
-| From | To | Port | Open | Declared by |
-|---|---|---|---|---|
-| bank-payments (all pods) | bank-payments (all pods) | any port | yes, as declared | same domain |
-| bank-payments (other pods) | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local) | yes, as declared | dns |
-| bank-payments-sandbox-dana (all pods) | bank-payments-sandbox-dana (all pods) | any port | yes, as declared | same sandbox |
-| bank-payments-sandbox-dana (all pods) | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local) | yes, as declared | dns |
-| bank-payments-sandbox-dana/StackGresBackup (none runs now) (pods labelled app=StackGresBackup, io.cilium.k8s.policy.serviceaccount=payments-ledger-backup) | the Kubernetes API server | TCP 39323 | yes, as declared | ChoDatabase, which needs the API server to run |
-| bank-payments-sandbox-dana/StackGresBackup (none runs now) (pods labelled app=StackGresBackup, io.cilium.k8s.policy.serviceaccount=payments-ledger-patroni) | the Kubernetes API server | TCP 39323 | yes, as declared | ChoDatabase, which needs the API server to run |
-| bank-payments-sandbox-dana/StackGresCluster (none runs now) (pods labelled app=StackGresCluster, io.cilium.k8s.policy.serviceaccount=payments-ledger-backup) | the Kubernetes API server | TCP 39323 | yes, as declared | ChoDatabase, which needs the API server to run |
-| bank-payments-sandbox-dana/StackGresCluster (none runs now) (pods labelled app=StackGresCluster, io.cilium.k8s.policy.serviceaccount=payments-ledger-patroni) | the Kubernetes API server | TCP 39323 | yes, as declared | ChoDatabase, which needs the API server to run |
-| bank-payments/StackGresBackup (none runs now) (pods labelled app=StackGresBackup, io.cilium.k8s.policy.serviceaccount=payments-ledger-backup) | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local) | yes, as declared | dns |
-| bank-payments/StackGresBackup (none runs now) (pods labelled app=StackGresBackup, io.cilium.k8s.policy.serviceaccount=payments-ledger-backup) | the Kubernetes API server | TCP 39323 | yes, as declared | ChoDatabase, which needs the API server to run |
-| bank-payments/StackGresBackup (none runs now) (pods labelled app=StackGresBackup, io.cilium.k8s.policy.serviceaccount=payments-ledger-patroni) | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local) | yes, as declared | dns |
-| bank-payments/StackGresBackup (none runs now) (pods labelled app=StackGresBackup, io.cilium.k8s.policy.serviceaccount=payments-ledger-patroni) | the Kubernetes API server | TCP 39323 | yes, as declared | ChoDatabase, which needs the API server to run |
-| bank-payments/StackGresCluster (none runs now) (pods labelled app=StackGresCluster, io.cilium.k8s.policy.serviceaccount=payments-ledger-backup) | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local; lookups of s3.example.com) | yes, as declared | dns |
-| bank-payments/StackGresCluster (none runs now) (pods labelled app=StackGresCluster, io.cilium.k8s.policy.serviceaccount=payments-ledger-backup) | s3.example.com | TCP 443 | yes, as declared | databaseBackups of the ChoCluster |
-| bank-payments/StackGresCluster (none runs now) (pods labelled app=StackGresCluster, io.cilium.k8s.policy.serviceaccount=payments-ledger-backup) | the Kubernetes API server | TCP 39323 | yes, as declared | ChoDatabase, which needs the API server to run |
-| bank-payments/StackGresCluster (none runs now) (pods labelled app=StackGresCluster, io.cilium.k8s.policy.serviceaccount=payments-ledger-patroni) | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local; lookups of s3.example.com) | yes, as declared | dns |
-| bank-payments/StackGresCluster (none runs now) (pods labelled app=StackGresCluster, io.cilium.k8s.policy.serviceaccount=payments-ledger-patroni) | s3.example.com | TCP 443 | yes, as declared | databaseBackups of the ChoCluster |
-| bank-payments/StackGresCluster (none runs now) (pods labelled app=StackGresCluster, io.cilium.k8s.policy.serviceaccount=payments-ledger-patroni) | the Kubernetes API server | TCP 39323 | yes, as declared | ChoDatabase, which needs the API server to run |
-| bank-payments/payments-ledger | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local) | yes, as declared | dns |
-| bank-reports (all pods) | bank-payments/payments-ledger | TCP 6432 | yes, as declared | consumes of all programs of domain reports, supplies of domain payments: ChoDatabase ledger, port 5432 of its Service, login bank.reports to ledger (read) |
-| bank-reports (all pods) | bank-reports (all pods) | any port | yes, as declared | same domain |
-| bank-reports (all pods) | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local) | yes, as declared | dns |
-| bank-reports-sandbox-erin (all pods) | bank-reports-sandbox-erin (all pods) | any port | yes, as declared | same sandbox |
-| bank-reports-sandbox-erin (all pods) | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local) | yes, as declared | dns |
+### From one domain to another
+
+Also to and from the domains of other applications.
+
+| From | To | Port | Declared by |
+|---|---|---|---|
+| bank-reports (all pods) | bank-payments/payments-ledger | TCP 6432 | consumes of all programs of domain reports, supplies of domain payments: ChoDatabase ledger, port 5432 of its Service, login bank.reports to ledger (read) |
+
+### To and from the world outside
+
+| From | To | Port | Declared by |
+|---|---|---|---|
+| the databases of bank-payments | s3.example.com | TCP 443 | databaseBackups of the ChoCluster |
+
+### What programs need from the cluster
+
+chorister opens these by itself where programs need them.
+
+| From | To | Port | Declared by |
+|---|---|---|---|
+| bank-payments (other pods); bank-payments-sandbox-dana (all pods); what starts the backups of the databases in bank-payments; bank-payments/payments-ledger; bank-reports (all pods); bank-reports-sandbox-erin (all pods) | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local) | dns |
+| what starts the backups of the databases in bank-payments-sandbox-dana; the databases of bank-payments-sandbox-dana; what starts the backups of the databases in bank-payments; the databases of bank-payments | the Kubernetes API server | TCP 39323 | ChoDatabase, which needs the API server to run |
+| the databases of bank-payments | kube-system/kube-dns | TCP 53, UDP 53 (only lookups of names in cluster.local; lookups of s3.example.com) | dns |
+
+### Inside one domain or sandbox
+
+Programs in the same domain, or in the same sandbox, may reach each other.
+
+| From | To | Port | Declared by |
+|---|---|---|---|
+| bank-payments (all pods); bank-reports (all pods) | the same place | any port | same domain |
+| bank-payments-sandbox-dana (all pods); bank-reports-sandbox-erin (all pods) | the same place | any port | same sandbox |
+
+What the last column means:
+
+- **consumes** and **supplies**: a domain asks for something, and another one offers it. The way is open only if both do.
+- **port 5432 of its Service**: programs call a database on port 5432. In front of the database stands a program that takes these calls on port 6432, and that is the port the network policies see. Both numbers are the same way in.
+- **(read)**: the login that the programs of this domain have to that database. It may read all its tables and change nothing.
+- **dns**: looking up the address that belongs to a name. kube-dns is the program of the cluster that answers.
+- **ChoDatabase, which needs the API server to run**: what keeps a database running and starts its backups writes into the cluster how that goes, such as which copy of the database is the main one.
+- **databaseBackups of the ChoCluster**: the setting for the whole cluster that says where backups of databases go.
 
 To know when reading this:
 

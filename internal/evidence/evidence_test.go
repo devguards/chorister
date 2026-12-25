@@ -788,8 +788,8 @@ func TestScansOfAnEarlierApplication(t *testing.T) {
 func TestAnIsolatedDomainStillReachesItself(t *testing.T) {
 	summary := string(sample(t).Files[SummaryFile])
 	expectText(t, summary, []string{
-		"| store-web (all pods) | store-web (all pods) | any port | yes, as declared | same domain |",
-		"Domain web is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the table says.",
+		"; store-web (all pods) | the same place | any port | same domain |",
+		"Domain web is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the tables say.",
 	}, []string{"cut it off from everything on purpose"})
 }
 
