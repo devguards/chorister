@@ -78,6 +78,7 @@ type lokiSettings struct {
 		RetentionEnabled bool `json:"retention_enabled"`
 	} `json:"compactor"`
 	Limits struct {
+		SplitQueries    string `json:"split_queries_by_interval"`
 		RetentionPeriod string `json:"retention_period"`
 		RetentionStream []struct {
 			Selector string `json:"selector"`
@@ -131,6 +132,9 @@ func TestLokiKeepsAuditEventsAsLongAsAnyApplicationAsks(t *testing.T) {
 	got, hash := reconcileLoki(t, r, cluster)
 	if !got.Compactor.RetentionEnabled || got.Limits.RetentionPeriod != "3d" {
 		t.Errorf("logs: got %+v, want retention switched on and 3d", got)
+	}
+	if got.Limits.SplitQueries != "24h" {
+		t.Errorf("Loki reads periods of %q, want days: by the hour, a quarter of audit log takes ten times as long", got.Limits.SplitQueries)
 	}
 	rule := got.Limits.RetentionStream[0]
 	if rule.Selector != `{job="chorister-audit"}` || rule.Period != "730d" {

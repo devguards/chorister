@@ -139,6 +139,10 @@ func lokiConfig(storage objectStorage, logs, auditEvents time.Duration) (string,
 				"priority": 1,
 				"period":   lokiDays(auditEvents),
 			}},
+			// Loki cuts a question into periods of this length and works them off one by one.
+			// With its default of an hour, 90 days of audit log are 2160 of them, nearly all
+			// for a few lines or none. A day is also what one file of the index holds.
+			"split_queries_by_interval": "24h",
 			// Loki has no login. This closes the API that deletes log lines on
 			// request, and leaves the retention alone.
 			"deletion_mode": "disabled",

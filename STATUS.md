@@ -640,6 +640,9 @@ means:
   start and events the cluster never wrote. It can't tell Loki's retention from
   somebody who removes the oldest events, so that fails until it is accepted. It
   names the oldest event left and when it was filed, to compare with the retention.
+  The log is read day by day, with retries and progress on stderr. 90 days with 50,000 events, read and checked:
+  5 to 6 s with chorister's own Loki, 53 s with Loki's default settings. Tried on 2026-12-25 with Loki 3.5.5 on a busy machine
+  with 4 cores. Before, a log of more than 1000 events could lose some while it was read, and count as tampered with.
   A write that is repeated within the next 256 events is stored once.
   A later repeat, after chorister was stopped, has the same ID: the evidence and `admin audit verify`
   count it once and say so. While the API server saves no status, as in the first seconds after a
