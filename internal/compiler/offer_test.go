@@ -155,6 +155,15 @@ func TestLinkPaths_WhatMayCome(t *testing.T) {
 func TestCompileDomainPolicies_Database(t *testing.T) {
 	app, databases := offering("main", 5432)
 	owners := ownership.Owners{"shop-web": "ChoApplication/ns/shop", "shop-auth": "ChoApplication/ns/shop"}
+	for _, before := range []choristerv1alpha1.DatabaseConsumer{{}, {User: "shop.web", Works: true}, {User: "bank.web", Admitted: true}, {User: "shop.web", Admitted: true, Gone: true}} {
+		databases.List[0].Status.Consumers = []choristerv1alpha1.DatabaseConsumer{before}
+		for _, object := range CompileDomainPolicies(app, "auth", owners, UsualDNS(), databases) {
+			if object.GetName() == "database-allow-ingress-from-web-5432" {
+				t.Errorf("the way is open with %+v", before)
+			}
+		}
+	}
+	databases.List[0].Status.Consumers = []choristerv1alpha1.DatabaseConsumer{{User: "shop.web", Admitted: true}} // Also while a new password isn't there yet.
 	for domain, name := range map[string]string{"web": "database-allow-egress-to-auth-5432", "auth": "database-allow-ingress-from-web-5432"} {
 		found := false
 		for _, object := range CompileDomainPolicies(app, domain, owners, UsualDNS(), databases) {

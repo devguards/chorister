@@ -191,6 +191,9 @@ func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string,
 				labels("consumes-egress"), namespaceOf(path.Supplier), path))
 		}
 		if path.Supplier == domain {
+			if path, _ = databases.Admitted(path, app, Login{Application: app.Name, Domain: path.Consumer}); len(path.Services) == 0 {
+				continue
+			}
 			policies = append(policies, ingressPolicy(IsRestricted(app, domain), namespace, fmt.Sprintf("allow-ingress-from-%s-%d", path.Consumer, path.Port),
 				labels("supplies-ingress"), namespaceOf(path.Consumer), path))
 		}
@@ -317,6 +320,9 @@ func CompileLinkPolicies(app *choristerv1alpha1.ChoApplication, domain string, o
 				source := other.Name + "-" + consumer
 				paths, _ := LinkPaths(other, link, app, databases)
 				for _, path := range paths {
+					if path, _ = databases.Admitted(path, app, Login{Application: other.Name, Domain: consumer}); len(path.Services) == 0 {
+						continue
+					}
 					policies = append(policies, ingressPolicy(IsRestricted(app, domain), namespace, fmt.Sprintf("link-ingress-from-%s-%d", source, link.Port),
 						maps.Clone(labels), source, path))
 				}

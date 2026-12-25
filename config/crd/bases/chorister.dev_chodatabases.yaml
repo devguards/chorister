@@ -357,6 +357,11 @@ spec:
                     access:
                       description: 'access is what it may do: read or write.'
                       type: string
+                    admitted:
+                      description: |-
+                        admitted says that works was true once since the database began, so the way is open. A database that
+                        comes out of a backup knows the logins of that time, until chorister's script has run there.
+                      type: boolean
                     application:
                       description: application and domain are those of the consumer.
                       type: string

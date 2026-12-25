@@ -73,6 +73,7 @@ func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *chorist
 	if problem != "" {
 		return restoreError("It isn't made, because it would begin empty and not with its backup: " + problem)
 	}
+	before := db.DeepCopy()
 	storage := &unstructured.Unstructured{} // with the defaults of StackGres
 	storage.SetGroupVersionKind(sgObjectStorageGVK)
 	if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: plan.storage}, storage); err != nil {
@@ -87,6 +88,13 @@ func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *chorist
 		"process":           map[string]any{"status": "Completed"},
 		"backupInformation": map[string]any{"postgresVersion": compiler.PostgresVersion + "0000"},
 		"sgBackupConfig":    map[string]any{"baseBackups": map[string]any{"compression": "lz4"}, "storage": storage.Object["spec"]},
+	}
+	// It gets the logins of that time back, so nobody's way stays open until the script ran there.
+	for i := range db.Status.Consumers {
+		db.Status.Consumers[i].Admitted = false
+	}
+	if err := r.Status().Patch(ctx, db, client.MergeFrom(before)); err != nil {
+		return err
 	}
 	if err := r.Create(ctx, backup); err != nil && !errors.IsAlreadyExists(err) {
 		return fmt.Errorf("tell StackGres of the backup %s: %w", db.Spec.RestoreFrom, err)

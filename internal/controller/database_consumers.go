@@ -94,7 +94,7 @@ func (r *ChoDatabaseReconciler) closeLogins(ctx context.Context, app *choristerv
 			if err := r.deleteLogin(ctx, db, one); err != nil {
 				return nil, err
 			}
-			one.Gone, one.Works = true, false
+			one.Gone, one.Works, one.Admitted = true, false, false
 		}
 	}
 	for _, l := range open {
@@ -232,6 +232,7 @@ func (r *ChoDatabaseReconciler) settleLogins(ctx context.Context, app *chorister
 			if one.Secret, one.Works = login.secret.Name, done; !done {
 				break
 			}
+			one.Admitted = true
 			if failed := r.notePassword(ctx, login.secret, login.secret.Annotations[passwordChangedAnnotation], "", true); failed != nil {
 				err = stderrors.Join(err, failed)
 			} else if failed := r.recordPassword(ctx, app, db, login.secret, loginName(db, one.User)); failed != nil {

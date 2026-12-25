@@ -103,8 +103,8 @@ Nothing left here.
       there before the ChoCluster. Look at the dashboard in a browser.
 - [ ] **Metrics don't survive a restart.** Mimir has no volume, so without a bucket it loses all metrics when its pod
       starts again. Grafana loses users and dashboards that people added.
-- [ ] **The login of a consumer to another domain's database wasn't tried in every case.** On a cluster still to do: archiving,
-      deleting (the database alone) and restoring it while somebody has one, and whether `lo_from_bytea` is refused like `lo_create`.
+- [ ] **The login of a consumer to another domain's database wasn't tried in every case.** On a cluster still to do:
+      deleting the database alone while somebody has one, and whether `lo_from_bytea` is refused like `lo_create`.
       A database in a second cluster gives nobody a login.
 - [ ] **Internet ingress can't check a login.** Paths that ask for a JWT, a claim or a signature stay unpublished, so a
       ChoNetwork with ingress is never Ready. Cilium's Gateway API can't check them. Its Envoy has the filter

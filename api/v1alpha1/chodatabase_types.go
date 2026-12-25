@@ -106,6 +106,11 @@ type DatabaseConsumer struct {
 	// +optional
 	Works bool `json:"works,omitempty"`
 
+	// admitted says that works was true once since the database began, so the way is open. A database that
+	// comes out of a backup knows the logins of that time, until chorister's script has run there.
+	// +optional
+	Admitted bool `json:"admitted,omitempty"`
+
 	// gone says that the way is closed. The Secret is deleted.
 	// +optional
 	Gone bool `json:"gone,omitempty"`

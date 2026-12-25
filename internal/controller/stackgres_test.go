@@ -720,8 +720,12 @@ var _ = Describe("A database with StackGres", func() {
 		}
 
 		It("of which only the files in the bucket are left", func() {
-			c, db, err := begin(plan, same)
+			c, db, err := begin(plan, func(db *choristerv1alpha1.ChoDatabase) {
+				db.Status.Consumers = []choristerv1alpha1.DatabaseConsumer{{User: "shop.web", Admitted: true}}
+			})
 			Expect(err).NotTo(HaveOccurred())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+			Expect(db.Status.Consumers).To(ConsistOf(HaveField("Admitted", false)), "the logins of the backup come back first")
 			backup := &unstructured.Unstructured{}
 			backup.SetGroupVersionKind(sgBackupGVK)
 			Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: beginsWith(c)}, backup)).To(Succeed())
@@ -1255,10 +1259,10 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(c.Update(ctx, w.cluster)).To(Succeed())
 			Expect(look()).To(Equal(first))
 			Expect(db.Status.Ready).To(BeTrue(), "the owner doesn't wait for the others")
-			Expect(db.Status.Consumers).To(HaveEach(HaveField("Works", false)))
+			Expect(db.Status.Consumers).To(HaveEach(And(HaveField("Works", false), HaveField("Admitted", false))))
 			runs()
 			Expect(look()).To(Equal(first))
-			Expect(db.Status.Consumers).To(HaveEach(And(HaveField("Works", true), HaveField("Secret", "web--from--bank-pay--main-credentials"))))
+			Expect(db.Status.Consumers).To(HaveEach(And(HaveField("Works", true), HaveField("Admitted", true), HaveField("Secret", "web--from--bank-pay--main-credentials"))))
 
 			By("a new password for one of them")
 			edit := func(change func()) {
@@ -1276,6 +1280,7 @@ var _ = Describe("A database with StackGres", func() {
 			second := look()
 			Expect(second["bank-web"]).To(Equal(first["bank-web"]))
 			Expect(second["shop-web"]).NotTo(Equal(first["shop-web"]))
+			Expect(db.Status.Consumers).To(HaveEach(And(HaveField("Works", false), HaveField("Admitted", true))), "nobody loses the way meanwhile")
 			runs()
 			Expect(look()).To(Equal(second))
 			Expect(c.Get(ctx, client.ObjectKeyFromObject(bank), bank)).To(Succeed())

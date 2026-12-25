@@ -574,7 +574,7 @@ func TestWayToTheDataOfAnotherDomain(t *testing.T) {
 	}
 	for i := range in.Databases.List {
 		if in.Databases.List[i].Namespace == "shop-auth" && in.Databases.List[i].Name == "main" {
-			in.Databases.List[i].Status.Consumers = []choristerv1alpha1.DatabaseConsumer{{User: "shop.web", Access: "write", Secret: "s"}, {User: "bank.web", Access: "read", Secret: "s"}}
+			in.Databases.List[i].Status.Consumers = []choristerv1alpha1.DatabaseConsumer{{User: "shop.web", Access: "write", Secret: "s", Admitted: true}, {User: "bank.web", Access: "read", Secret: "s", Admitted: true}}
 		}
 	}
 	ways := []string{"shop-web (all pods) -> shop-auth/auth-main TCP 6432", "shop-web (all pods) -> shop-auth/hot TCP 6379", "shop-web (all pods) -> shop-auth/jobs TCP 4222"}

@@ -805,7 +805,10 @@ func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map
 				host = path.Supplier + "-" + name // The Service of StackGres.
 				login := databases.LoginTo(to, name, compiler.Login{Application: app.Name, Domain: consumer}.User())
 				rights := map[string]string{choristerv1alpha1.AccessRead: "only read", choristerv1alpha1.AccessWrite: "read, and add, change and delete rows"}
-				if login == nil || !login.Works {
+				if login == nil || !login.Admitted {
+					waits = true
+					needs = fmt.Sprintf("The way is closed until its login is ready: ChoDatabase %s in %s says what that waits for", name, to)
+				} else if !login.Works {
 					waits = true
 					needs = fmt.Sprintf("Its login isn't ready yet: ChoDatabase %s in %s says what it waits for", name, to)
 				} else {
@@ -881,6 +884,22 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 		for _, consumer := range link.Consumers {
 			path := linkPath(link, consumer)
 			problem := compiler.LinkProblem(app, link, consumer, neighbours[link.Target], owners, databases)
+			var not []string
+			if problem == "" {
+				var paths []compiler.Path
+				paths, not = compiler.LinkPaths(app, link, neighbours[link.Target], databases)
+				opens := false
+				for _, p := range paths {
+					admitted, waits := databases.Admitted(p, neighbours[link.Target], compiler.Login{Application: app.Name, Domain: consumer})
+					opens = opens || len(admitted.Services) > 0
+					for _, name := range waits {
+						not = append(not, fmt.Sprintf("the way to ChoDatabase %s opens when %s.%s has its login there", name, app.Name, consumer))
+					}
+				}
+				if !opens {
+					problem = strings.Join(not, ", ")
+				}
+			}
 			switch {
 			case problem != "":
 				condition.Status, condition.Reason = metav1.ConditionFalse, "Closed"
@@ -896,7 +915,7 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 			if problem != "" {
 				continue
 			}
-			if _, not := compiler.LinkPaths(app, link, neighbours[link.Target], databases); len(not) > 0 {
+			if len(not) > 0 {
 				condition.Status, condition.Reason = metav1.ConditionFalse, "Closed"
 				closed = append(closed, path+" is not fully open: "+strings.Join(not, ", "))
 			}

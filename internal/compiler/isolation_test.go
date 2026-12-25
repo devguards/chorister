@@ -253,7 +253,8 @@ func TestPathForOneCompute(t *testing.T) {
 		return choristerv1alpha1.ConsumeRef{Domain: "auth", Services: []string{service}, Port: port, Computes: computes}
 	}
 	databases := Databases{Computes: named("shop-web", "cart", "mail"),
-		List: []choristerv1alpha1.ChoDatabase{{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "shop-auth"}, Spec: choristerv1alpha1.ChoDatabaseSpec{Domain: "auth"}}}}
+		List: []choristerv1alpha1.ChoDatabase{{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "shop-auth"}, Spec: choristerv1alpha1.ChoDatabaseSpec{Domain: "auth"},
+			Status: choristerv1alpha1.ChoDatabaseStatus{Consumers: []choristerv1alpha1.DatabaseConsumer{{User: "shop.web", Admitted: true}}}}}}
 	for _, sensitivity := range []string{"internal", "restricted"} {
 		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop"}, Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{
 			{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{consume("api", 80, "cart", "mail"), consume("login", 80, "mail"), consume("main", 5432, "cart", "typo")}},

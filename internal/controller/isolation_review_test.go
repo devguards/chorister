@@ -397,20 +397,25 @@ var _ = Describe("Isolation in unusual states", func() {
 
 		db := newDatabase("dbbank", "auth", "main")
 		round()
-		Expect(policyNames("dbbank-auth")).To(ConsistOf(append(always, "allow-ingress-from-web-8080", "database-allow-ingress-from-web-5432", "database-link-ingress-from-dbshop-web-5432")...))
+		// A database out of a backup knows the logins of that time: nobody gets in until chorister's script ran there.
+		Expect(policyNames("dbbank-auth")).To(ConsistOf(append(always, "allow-ingress-from-web-8080")...))
 		Expect(policyNames("dbbank-web")).To(ConsistOf(append(always, "allow-egress-to-auth-8080", "database-allow-egress-to-auth-5432")...))
 		Expect(policyNames("dbbank-other")).To(ConsistOf(always...))
 		Expect(policyNames("dbshop-web")).To(ConsistOf(append(always, "database-link-egress-to-dbbank-auth-5432")...))
 		Expect(condition(bank, "Valid").Status).To(Equal(metav1.ConditionTrue))
-		Expect(condition(shop, "LinksReady").Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(shop, "LinksReady").Status).To(Equal(metav1.ConditionFalse))
+		Expect(condition(shop, "LinksReady").Message).To(ContainSubstring("is closed: the way to ChoDatabase main opens when dbshop.web has its login there"))
 		for _, app := range []*application{bank, shop} {
 			needs := condition(app, conditionDataLinks)
 			Expect([]any{needs.Status, needs.Reason}).To(Equal([]any{metav1.ConditionFalse, "LoginNotReady"}))
+			Expect(needs.Message).To(ContainSubstring("The way is closed until its login is ready"))
 			db.Status.Consumers = append(db.Status.Consumers, choristerv1alpha1.DatabaseConsumer{Application: app.Name, Domain: "web", User: app.Name + ".web",
-				Access: "read", Since: metav1.Now(), Secret: "web--from--dbbank-auth--main-credentials", Works: true})
+				Access: "read", Since: metav1.Now(), Secret: "web--from--dbbank-auth--main-credentials", Works: true, Admitted: true})
 		}
 		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
 		round()
+		Expect(policyNames("dbbank-auth")).To(ConsistOf(append(always, "allow-ingress-from-web-8080", "database-allow-ingress-from-web-5432", "database-link-ingress-from-dbshop-web-5432")...))
+		Expect(condition(shop, "LinksReady").Status).To(Equal(metav1.ConditionTrue))
 		for _, app := range []*application{bank, shop} {
 			needs := condition(app, conditionDataLinks)
 			Expect([]any{needs.Status, needs.Reason}).To(Equal([]any{metav1.ConditionTrue, "LoginReady"}))

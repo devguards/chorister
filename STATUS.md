@@ -51,6 +51,8 @@ means:
     databases: [{name: main, access: write}]   # rows, not tables; for all consumers of this database
   ```
 
+  The way opens when PostgreSQL has the user, which takes about a minute. Until then `DataLinks` and `LinksReady` say that it is closed. It is
+  so for a restored database too: that knows the logins of the time of its backup, also ended ones, until chorister's script has run there.
   When the way closes on either side, the Secret goes at once, and within about a minute StackGres ends the open
   connections and drops the user. The condition `DataLinks` of the consumer's application names the Secret and what it allows, or says that it
   isn't ready; the access matrix has the user; `status.consumers` of the ChoDatabase lists them. The audit log has `DatabaseLoginMade`,
@@ -62,7 +64,11 @@ means:
   application, and the same password in another domain, which gets no connection. A second run that day
   had a consumer from another application too: both logins worked, making large objects with `lo_create` and temporary tables was refused, and when the
   supplier's application was deleted, the consumer's Secret was gone after 5 seconds and both `DatabaseLoginGone` came before `ApplicationDeleted`.
-  Archiving is only covered by tests with a stand-in for StackGres. Nothing covers a restore, or deleting one database that such a consumer uses.
+  A database that was archived and came back had only the logins of the ways that were open by then. Restored from a backup in which another
+  domain had a login that ended later, PostgreSQL took that old login again for about 5 seconds, until chorister's script took it out. With the way
+  opened at once, a program of a domain that had one got in with the old password. Since it opens after the script (tried again, same backup), it didn't.
+  Inside the domain of the database everything is open, so its own programs could use the old login for those seconds. Deleting one database
+  that such a consumer uses wasn't tried.
   Tables that somebody other than the owner's login made aren't readable for consumers. A database in a second cluster gives nobody a login.
   Caches and queues ask for no login: every pod that is let in can read and change everything in them, and `DataLinks` says that too.
   Tried on a cluster on 2026-12-25 (Cilium 1.18.4, StackGres 1.19.8) with a database, a cache and a queue: the consumer got to

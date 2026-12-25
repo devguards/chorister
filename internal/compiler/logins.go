@@ -100,3 +100,21 @@ func (d Databases) LoginTo(namespace, name, user string) *choristerv1alpha1.Data
 	}
 	return nil
 }
+
+// Admitted takes those databases out of path in which consumer hasn't had its login yet, and returns them
+// as waits. Until chorister's script ran there, a database can know logins that ended: those of its backup.
+func (d Databases) Admitted(path Path, supplier *choristerv1alpha1.ChoApplication, consumer Login) (open Path, waits []string) {
+	if path.Kind != KindDatabase {
+		return path, nil
+	}
+	services := path.Services
+	path.Services = nil
+	for _, name := range services {
+		if login := d.LoginTo(supplier.Name+"-"+path.Supplier, name, consumer.User()); login != nil && login.Admitted {
+			path.Services = append(path.Services, name)
+		} else {
+			waits = append(waits, name)
+		}
+	}
+	return path, waits
+}
