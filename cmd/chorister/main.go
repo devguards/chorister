@@ -2551,6 +2551,9 @@ func newAdminResourceCmd() *cobra.Command {
 	deleteCmd := &cobra.Command{
 		Use:   "delete",
 		Short: "Delete an archived resource",
+		Long: `Deletes what a promotion took out of production, with its data, once its time is over (Deletable).
+This takes the rights of a platform admin, who may delete in that namespace. A role in a domain,
+org-admin included, only lets its holder look at production.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			archived, _ := cmd.Flags().GetString("archived")
 			if archived == "" {
@@ -2574,13 +2577,23 @@ func newAdminResourceCmd() *cobra.Command {
 			}
 			q := query.NewQuerier(c)
 
+			const who = "a platform admin does this: a role in a domain, org-admin included, " +
+				"only lets its holder look at production"
 			obj, err := q.GetResource(cmd.Context(), resourceType, archived, namespace)
+			if apierrors.IsForbidden(err) {
+				return fmt.Errorf("%s: %w", who, err)
+			}
 			if err != nil {
 				return fmt.Errorf("get %s %q in namespace %q: %w", resourceType, archived, namespace, err)
 			}
 
 			fmt.Fprintf(cmd.OutOrStdout(), "Deleting archived %s %q in namespace %q\n", resourceType, archived, namespace)
-			if err := c.Delete(cmd.Context(), obj); err != nil {
+			err = c.Delete(cmd.Context(), obj)
+			// Not if an admission rule refuses.
+			if apierrors.IsForbidden(err) && strings.Contains(err.Error(), "cannot delete resource") {
+				return fmt.Errorf("%s: %w", who, err)
+			}
+			if err != nil {
 				return fmt.Errorf("delete %s %q: %w", resourceType, archived, err)
 			}
 			if err := c.Get(cmd.Context(), client.ObjectKeyFromObject(obj), obj); err == nil {
@@ -3898,7 +3911,9 @@ Exits 1 if the timeout is reached before the condition is met, and says how thin
 if waiting can't help: you may not read the resource, or the promotion ended in another way.
 
 Conditions: Ready, Completed, Approved, Failed
-Resource types: compute, database, queue, cache, storage, network, sandbox, promotion`,
+Resource types: compute, database, queue, cache, storage, network, sandbox, promotion
+
+You may wait for a sandbox if you own it and your membership works, or if you may read all of them.`,
 		Example: `  chorister wait --for Ready --type sandbox --name alice
   chorister wait --for Ready --type database --name ledger --namespace myproduct-payments-sandbox-alice
   chorister wait --for Approved --type promotion --name myproduct-payments-abc123 --timeout 10m
@@ -3947,7 +3962,8 @@ Resource types: compute, database, queue, cache, storage, network, sandbox, prom
 	cmd.Flags().String("for", "", "Condition to wait for (e.g. Ready, Completed, Approved, Failed)")
 	cmd.Flags().String("type", "", "Resource type (compute, database, queue, cache, storage, network, sandbox, promotion)")
 	cmd.Flags().String("name", "", "Resource name")
-	cmd.Flags().String("namespace", "", "Namespace of a component (a sandbox and a promotion are found by name)")
+	cmd.Flags().String("namespace", "", "Namespace of the resource. "+
+		"A sandbox and a promotion are where their application is: cho-system if not given")
 	cmd.Flags().String("timeout", "5m", "Maximum wait duration")
 	return cmd
 }

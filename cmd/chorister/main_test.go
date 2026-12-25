@@ -536,6 +536,26 @@ func TestCLI_AdminResourceDeleteArchived(t *testing.T) {
 	if !strings.Contains(err.Error(), "--archived") {
 		t.Fatalf("error should mention --archived, got: %s", err.Error())
 	}
+
+	// Whoever may not is told who does it. A refusal by an admission rule speaks for itself.
+	queue := &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "jobs", Namespace: "shop-pay"}}
+	for refusal, want := range map[string]bool{
+		`User "olga" cannot delete resource "choqueues"`:                               true,
+		"denied request: production changes only by promotion. Change it in a sandbox": false,
+	} {
+		refuse := interceptor.Funcs{
+			Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "choqueues"}, "jobs", errors.New(refusal))
+			}}
+		fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(queue.DeepCopy()).
+			WithInterceptorFuncs(refuse).Build()
+		_, err := executeCmdWithClient(fc, "admin", "resource", "delete", "--archived", "jobs", "--type", "queue",
+			"--namespace", "shop-pay")
+		if err == nil || !strings.Contains(err.Error(), refusal) ||
+			strings.Contains(err.Error(), "a platform admin does this") != want {
+			t.Errorf("got %v", err)
+		}
+	}
 }
 
 func TestCLI_AdminUpgradeBlueGreen(t *testing.T) {

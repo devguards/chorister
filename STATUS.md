@@ -137,7 +137,8 @@ means:
   that label, and they can't take it off one. No person changes a Service, Endpoints, EndpointSlice,
   CiliumEnvoyConfig or CiliumLocalRedirectPolicy there, because these say where a name leads. No person gets into a pod there with `kubectl exec`, `attach`, `port-forward` or the
   proxy of the API server; service accounts do, for the backups of StackGres. What a promotion
-  archived can be deleted by hand once its time is over, and a promotion that has it again
+  archived can be deleted by hand once its time is over (by a platform admin, with `chorister admin resource delete`:
+  a role in a domain only lets its holder look), and a promotion that has it again
   brings it back with its data. Until then it blocks only promotions with a compute that still
   names its Secret or address. The
   labels and annotations `chorister.dev/...` of a namespace, which decide which rules apply,

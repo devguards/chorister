@@ -17,6 +17,7 @@ limitations under the License.
 package query
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -51,19 +52,21 @@ type SandboxDetail struct {
 	Conditions []metav1.Condition
 }
 
-// listSandboxes lists the sandboxes. A member may only read their own ones, by name.
-func (q *Querier) listSandboxes(ctx context.Context, list *choristerv1alpha1.ChoSandboxList) error {
-	err := q.list(ctx, list)
+// listSandboxes lists the sandboxes in a namespace, or all without one. A member may only read
+// their own ones, by name. Those are where the application is, usually in the namespace of chorister.
+func (q *Querier) listSandboxes(ctx context.Context, list *choristerv1alpha1.ChoSandboxList, namespace string) error {
+	err := q.list(ctx, list, client.InNamespace(namespace))
 	if !apierrors.IsForbidden(err) {
 		return err
 	}
-	names, reviewErr := approval.OwnNames(ctx, q.client, ControlPlaneNamespace, "chosandboxes")
+	namespace = cmp.Or(namespace, ControlPlaneNamespace)
+	names, reviewErr := approval.OwnNames(ctx, q.client, namespace, "chosandboxes")
 	if reviewErr != nil || len(names) == 0 {
 		return errors.Join(err, reviewErr)
 	}
 	for _, name := range names {
 		var sandbox choristerv1alpha1.ChoSandbox
-		if err := q.get(ctx, client.ObjectKey{Namespace: ControlPlaneNamespace, Name: name}, &sandbox); apierrors.IsNotFound(err) {
+		if err := q.get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &sandbox); apierrors.IsNotFound(err) {
 			continue
 		} else if err != nil {
 			return err
@@ -76,7 +79,7 @@ func (q *Querier) listSandboxes(ctx context.Context, list *choristerv1alpha1.Cho
 // ListSandboxesByDomain returns sandboxes for a given app + domain.
 func (q *Querier) ListSandboxesByDomain(ctx context.Context, appName, domainName string) ([]SandboxInfo, error) {
 	var list choristerv1alpha1.ChoSandboxList
-	if err := q.listSandboxes(ctx, &list); err != nil {
+	if err := q.listSandboxes(ctx, &list, ""); err != nil {
 		return nil, wrapError("ChoSandbox", "", "", err)
 	}
 
@@ -93,7 +96,7 @@ func (q *Querier) ListSandboxesByDomain(ctx context.Context, appName, domainName
 // ListAllSandboxes returns all sandboxes, optionally filtered by app.
 func (q *Querier) ListAllSandboxes(ctx context.Context, appFilter string) ([]SandboxInfo, error) {
 	var list choristerv1alpha1.ChoSandboxList
-	if err := q.listSandboxes(ctx, &list); err != nil {
+	if err := q.listSandboxes(ctx, &list, ""); err != nil {
 		return nil, wrapError("ChoSandbox", "", "", err)
 	}
 
@@ -110,7 +113,7 @@ func (q *Querier) ListAllSandboxes(ctx context.Context, appFilter string) ([]San
 // GetSandbox returns detailed sandbox info including resources.
 func (q *Querier) GetSandbox(ctx context.Context, appName, domainName, sandboxName string) (*SandboxDetail, error) {
 	var list choristerv1alpha1.ChoSandboxList
-	if err := q.listSandboxes(ctx, &list); err != nil {
+	if err := q.listSandboxes(ctx, &list, ""); err != nil {
 		return nil, wrapError("ChoSandbox", sandboxName, "", err)
 	}
 

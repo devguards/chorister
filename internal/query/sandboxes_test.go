@@ -18,7 +18,9 @@ package query
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -138,7 +140,10 @@ func TestSandboxesOfAMember(t *testing.T) {
 		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
 			return apierrors.NewForbidden(schema.GroupResource{Resource: "chosandboxes"}, "", nil)
 		},
-		Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+			if _, ok := obj.(*authorizationv1.SelfSubjectRulesReview); !ok {
+				return c.Create(ctx, obj)
+			}
 			obj.(*authorizationv1.SelfSubjectRulesReview).Status.ResourceRules = []authorizationv1.ResourceRule{
 				{Verbs: []string{"get"}, Resources: []string{"chodomainmemberships"}, ResourceNames: []string{"theirs"}},
 				{Verbs: []string{"get"}, Resources: []string{"chosandboxes"}, ResourceNames: may},
@@ -150,7 +155,19 @@ func TestSandboxesOfAMember(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Name != "mine" {
 		t.Errorf("got %v, %v", got, err)
 	}
+	// Also where the application isn't in the namespace of chorister, if they say which one it is.
+	theirs := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "mine", Namespace: "team"}, Status: choristerv1alpha1.ChoSandboxStatus{Phase: "Active"}}
+	if err := c.Create(context.Background(), theirs); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewQuerier(c).WaitForCondition(context.Background(), "sandbox", "mine", "team", "Active", time.Second); err != nil {
+		t.Errorf("waiting for the own sandbox: %v", err)
+	}
 	may = nil
+	if err := NewQuerier(c).WaitForCondition(context.Background(), "sandbox", "mine", "", "Active", time.Minute); err == nil ||
+		!strings.Contains(err.Error(), "name the namespace") {
+		t.Errorf("a refusal says what may help: %v", err)
+	}
 	if _, err := NewQuerier(c).ListAllSandboxes(context.Background(), ""); !apierrors.IsForbidden(err) {
 		t.Errorf("no sandbox to read isn't the same as none: %v", err)
 	}
