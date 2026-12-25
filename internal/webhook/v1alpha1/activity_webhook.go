@@ -26,7 +26,10 @@ import (
 
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -143,6 +146,11 @@ func (r *activityRecorder) noteDeletion(ctx context.Context, sandbox *choristerv
 		if err := r.reader.Get(ctx, client.ObjectKeyFromObject(sandbox), fresh); err != nil {
 			return client.IgnoreNotFound(err)
 		}
+		if slices.ContainsFunc(fresh.Status.Deletions, func(d choristerv1alpha1.ComponentDeletion) bool {
+			return d.UID == note.UID && d.User != note.User
+		}) && r.goesAlready(ctx, req, old.Metadata.Name, note.UID) {
+			return nil
+		}
 		before := fresh.DeepCopy()
 		fresh.Status.Deletions = addDeletion(fresh.Status.Deletions, note)
 		return client.IgnoreNotFound(r.client.Status().Patch(ctx, fresh, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
@@ -205,6 +213,11 @@ func (r *activityRecorder) noteInProduction(ctx context.Context, req admission.R
 		if err := r.reader.Get(ctx, client.ObjectKey{Namespace: owner[1], Name: owner[2]}, app); err != nil {
 			return client.IgnoreNotFound(err)
 		}
+		if slices.ContainsFunc(app.Status.Deletions, func(d choristerv1alpha1.ProductionDeletion) bool {
+			return d.UID == note.UID && d.User != note.User
+		}) && r.goesAlready(ctx, req, old.Metadata.Name, note.UID) {
+			return nil
+		}
 		before := app.DeepCopy()
 		// The API server can ask twice about one deletion.
 		app.Status.Deletions = append(slices.DeleteFunc(app.Status.Deletions, func(d choristerv1alpha1.ProductionDeletion) bool {
@@ -212,6 +225,18 @@ func (r *activityRecorder) noteInProduction(ctx context.Context, req admission.R
 		}), note)
 		return client.IgnoreNotFound(r.client.Status().Patch(ctx, app, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
 	})
+}
+
+// goesAlready tells whether an object is being deleted, or gone, as the API server has it now. The
+// copy in a request can be a moment older: the API server first asks with one from its cache. Without
+// this second look the last of two people who delete the same object at once would be named for it.
+func (r *activityRecorder) goesAlready(ctx context.Context, req admission.Request, name string, uid types.UID) bool {
+	obj := &metav1.PartialObjectMetadata{}
+	obj.SetGroupVersionKind(schema.GroupVersionKind(req.Kind))
+	if err := r.reader.Get(ctx, client.ObjectKey{Namespace: req.Namespace, Name: name}, obj); err != nil {
+		return apierrors.IsNotFound(err) // Otherwise nobody knows, and a name too many is better than none.
+	}
+	return obj.UID != uid || !obj.DeletionTimestamp.IsZero()
 }
 
 // addDeletion adds a note after the others. The API server can ask twice about one deletion.
