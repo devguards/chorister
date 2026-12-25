@@ -246,6 +246,18 @@ func TestFindings(t *testing.T) {
 			unknown, "There is no audit log before 2026-01-01 00:00:00**"},
 		"events only on stdout": {func(c *content) { c.log.From, c.log.Head.StdoutOnly = began.Add(-time.Hour), 3 },
 			unknown, "Events 1 to 3 are not in the audit log"},
+		"a time without a log": {func(c *content) {
+			c.log = events(began, audit.Event{Action: audit.ActionLogOff, Resource: "ConfigMap/x",
+				Details: map[string]string{audit.DetailFrom: "2026-01-01T00:10:00Z", audit.DetailUntil: "2026-01-01T00:11:00Z"}})
+		}, unknown, "Nobody recorded what happened from 2026-01-01T00:10:00Z until 2026-01-01T00:11:00Z"},
+		"still without a log": {func(c *content) { c.log.Head.Without = began.Add(time.Hour) },
+			unknown, "Nobody records what happens since 2026-01-01 01:00:00"},
+		"another Loki before": {func(c *content) {
+			c.log = events(began, audit.Event{Action: audit.ActionLogMoved, Resource: "ConfigMap/x", Details: map[string]string{audit.DetailFrom: "http://old:3100"}})
+		}, unknown, "is in the one at http://old:3100"},
+		"another log before": {func(c *content) {
+			c.log = events(began, audit.Event{Action: audit.ActionLogBegunAgain, Resource: "ConfigMap/x", Details: map[string]string{"since": "2025-01-01T00:00:00Z"}})
+		}, unknown, "The audit log was begun again"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			changed := start()
@@ -276,6 +288,20 @@ func TestNamesCannotForgeTheSummary(t *testing.T) {
 	}
 	if !strings.Contains(s.String(), "eve ") {
 		t.Errorf("the name is gone:\n%s", s)
+	}
+}
+
+// A log can be intact and still not have everything.
+func TestLogSectionSaysThatThereWasNoLog(t *testing.T) {
+	began := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	const nothing, some = "No event of the period is missing", "**It did not record everything**"
+	for want, without := range map[string]time.Time{nothing: {}, some: began} {
+		head := &audit.Head{Chain: "c", Seq: 4, Hash: "h", Time: began, Began: began, Without: without}
+		s := newSummary(&Manifest{}, &content{log: &audit.Excerpt{From: began.Add(time.Hour), Read: began.Add(48 * time.Hour), Head: head, After: head}})
+		s.logSection()
+		if out := s.String(); !strings.Contains(out, want) || strings.Contains(out, nothing) != (want == nothing) {
+			t.Errorf("want %q:\n%s", want, out)
+		}
 	}
 }
 

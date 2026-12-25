@@ -281,15 +281,16 @@ var _ = Describe("ChoCluster Controller", func() {
 			head := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "chorister-audit-head"}}
 			defer func() { _ = k8sClient.Delete(ctx, head) }()
 
-			auditReady := func() string {
-				reconciler := &ChoClusterReconciler{
-					Client:      k8sClient,
-					Scheme:      k8sClient.Scheme(),
-					AuditLogger: audit.NewAutoLogger(k8sClient, fakeLoki.URL, GinkgoWriter),
-				}
-				key := types.NamespacedName{Name: cluster.Name}
-				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			look := func(sink string) error {
+				logger, err := audit.NewLogger(sink, fakeLoki.URL, k8sClient)
 				Expect(err).NotTo(HaveOccurred())
+				reconciler := &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: logger}
+				_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: cluster.Name}})
+				return err
+			}
+			auditReady := func() string {
+				key := types.NamespacedName{Name: cluster.Name}
+				Expect(look("auto")).To(Succeed())
 				Expect(k8sClient.Get(ctx, key, cluster)).To(Succeed())
 				c := meta.FindStatusCondition(cluster.Status.Conditions, "AuditReady")
 				Expect(c).NotTo(BeNil())
@@ -300,6 +301,18 @@ var _ = Describe("ChoCluster Controller", func() {
 			fakeLoki.Refuse(0)
 			Expect(auditReady()).To(Equal("True Loki"))
 			Expect(fakeLoki.Texts()).To(HaveLen(2), "created, without admission rules in this test")
+
+			By("not going on without the log, also when the end of it was deleted")
+			Expect(cluster.Status.AuditLogSince).NotTo(BeNil())
+			Expect(audit.IsClusterRecord(cluster)).To(BeTrue())
+			Expect(k8sClient.Delete(ctx, head)).To(Succeed())
+			cluster.Status.AuditLogSince = nil // by somebody else, so without a seal
+			Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+			Expect(look("none")).To(MatchError(ContainSubstring("--audit-sink=none")))
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cluster.Name}, cluster)).To(Succeed())
+			cluster.Spec.WithoutAuditLog = true
+			Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
+			Expect(look("none")).To(Succeed())
 		})
 
 		It("should create Grafana dashboard ConfigMaps for applications (11.3)", func() {

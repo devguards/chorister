@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -84,5 +85,37 @@ func TestAuditCondition_SameCauseSameMessage(t *testing.T) {
 	cond := meta.FindStatusCondition(app.Status.Conditions, conditionAuditReady)
 	if cond == nil || strings.Contains(cond.Message, "->") {
 		t.Errorf("want a failure without the local port, got %+v", cond)
+	}
+}
+
+// Once a ChoCluster allows it, what waited for the log goes on at the next check. Without
+// that it could take 16 minutes.
+func TestAuditMonitor_WakesWhatWaitsWhenNoLogIsAllowed(t *testing.T) {
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(choristerv1alpha1.AddToScheme(scheme))
+	waits := metav1.Condition{Type: conditionAuditReady, Status: metav1.ConditionFalse, Reason: reasonAuditWriteFailed}
+	sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "dana", Namespace: "cho-system"}}
+	sandbox.Status.Conditions = []metav1.Condition{waits}
+	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+	cluster.Status.AuditLogSince = &metav1.Time{Time: time.Now()}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(sandbox, cluster).WithObjects(sandbox, cluster,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
+	logger, err := audit.NewLogger("none", "", c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, allowed := range []bool{false, true} {
+		cluster.Spec.WithoutAuditLog = allowed
+		if err := c.Update(t.Context(), cluster); err != nil {
+			t.Fatal(err)
+		}
+		(&AuditMonitor{Client: c, AuditLogger: logger}).check(t.Context())
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(sandbox), sandbox); err != nil {
+			t.Fatal(err)
+		}
+		if waiting := len(sandbox.Status.Conditions) > 0; waiting == allowed {
+			t.Errorf("allowed %v: got %+v", allowed, sandbox.Status.Conditions)
+		}
 	}
 }

@@ -348,7 +348,7 @@ The controller writes structured audit events to [Loki](https://grafana.com/oss/
 
 | Flag | Default | Description |
 |---|---|---|
-| `--audit-sink` | `auto` | `auto` (the Loki the ChoCluster runs), `loki` (the one at `--loki-url`), or `none` (discard, development only; `noop` means the same). Anything else is refused at startup |
+| `--audit-sink` | `auto` | `auto` (the Loki the ChoCluster runs), `loki` (the one at `--loki-url`), or `none` (discard, for trying chorister out; `noop` means the same). Anything else is refused at startup |
 | `--loki-url` | `$LOKI_URL` | Loki base URL. Required for `loki`; with `auto` it replaces the detected address |
 
 ### While Loki isn't there yet
@@ -356,6 +356,16 @@ The controller writes structured audit events to [Loki](https://grafana.com/oss/
 chorister deploys Loki, so at first there is none. With `--audit-sink=auto`, the controller looks for it again every minute and as events come in, at `http://loki.<monitoring-namespace>.svc:3100`. Until Loki has taken a first event, events go to the controller's standard output (its logs go to standard error), and the newest 128 KB are kept in the cluster and delivered as soon as Loki is up. After that first delivery, a missing Loki stops reconciliation, also after a restart.
 
 With `--audit-sink=loki`, a missing Loki stops reconciliation from the start.
+
+### Without a log
+
+`--audit-sink=none` throws the events away, but only in a cluster where chorister never wrote into a log. The next start with a log says from when to when there was none (event `AuditLogOff`), and part 1 of the evidence shows that time.
+
+Once there is a log, `none` is the same as a log that is down: what has to be closed is closed, everything else waits, and the events get into the log later. Otherwise whoever may edit chorister's Deployment could switch the log off for a minute, change what they like, and nobody would ever know. The same goes for `--loki-url` with another Loki: it has to have the last event that chorister wrote.
+
+To go on without the log on purpose, set `spec.withoutAuditLog: true` in the ChoCluster. Then `none` throws events away, except those about the ChoCluster, which say who allowed it, and another Loki may be empty. As soon as there is a log, it gets `AuditLogOff` with the times, or `AuditLogMoved` with both addresses. Take the setting out again afterwards.
+
+That there was a log is in ConfigMap `cho-system/chorister-audit-head` and in `status.auditLogSince` of the ChoCluster, both with a seal. If only the ConfigMap is gone, chorister starts to number again, and the log says so (`AuditLogBegunAgain`).
 
 ### Where the events go
 
@@ -365,8 +375,8 @@ The condition `AuditReady` on `ChoApplication` and `ChoCluster` says so. Every m
 |---|---|---|
 | `True` | `Loki` | Loki takes events |
 | `False` | `StdoutOnly` | No Loki has taken an event yet |
-| `False` | `Disabled` | `--audit-sink=none` |
-| `False` | `Unavailable` | Loki took events before and doesn't now. The next change will wait |
+| `False` | `Disabled` | `--audit-sink=none`, and there was no log before or the ChoCluster allows it |
+| `False` | `Unavailable` | Loki took events before and doesn't now, or chorister was started without the log it had. The next change will wait |
 | `False` | `AuditWriteFailed` | An event could not be written, a change is waiting |
 
 If the controller stops, the condition stays as it was. So the controller also keeps the time of the last check that worked, as `checked` in ConfigMap `cho-system/chorister-audit-head`, and the check `audit-log-stored` in `chorister admin compliance report` is Unknown when that is more than 5 minutes ago.
@@ -386,7 +396,7 @@ With a bucket Loki still uses the claim, because events stay on the disk for up 
 
 A Loki that began on its disk stays there when a `cloudProvider` is added later. Loki doesn't move its data, so the audit log would seem empty. To switch anyway, delete ConfigMap `loki-config`, which also forgets the period above.
 
-For the same reason `monitoringNamespace` can't change, nor a `cloudProvider` that is `aws` or `gcp`. To start with an empty log elsewhere, delete the ChoCluster, which is the last event in the old log, and create it anew.
+For the same reason `monitoringNamespace` can't change, nor a `cloudProvider` that is `aws` or `gcp`. To start with an empty log elsewhere, delete the ChoCluster, which is the last event in the old log, and create it anew with `withoutAuditLog: true`.
 
 ### Detecting changes
 

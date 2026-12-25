@@ -97,6 +97,10 @@ type Head struct {
 	// StdoutOnly is the last event that was dropped from Pending because no Loki
 	// came up in time. It and those before it are in the controller's output only.
 	StdoutOnly uint64 `json:"stdoutOnly,omitempty"`
+	// Loki is where the last event was delivered, without a login that the address may have.
+	Loki string `json:"loki,omitempty"`
+	// Without is since when events are discarded, see discard. It is zero while they aren't.
+	Without time.Time `json:"without,omitzero"`
 	// Applications are those that have no end in the log yet, see CheckApplications. Seal
 	// shows that chorister wrote this.
 	Applications []Application `json:"applications,omitempty"`
@@ -118,6 +122,8 @@ type ChainLogger struct {
 	// stdout takes the events while no Loki has taken one yet. Without it, a
 	// missing Loki is an error from the start.
 	stdout io.Writer
+	// none discards the events, where that is allowed.
+	none bool
 
 	mu      sync.Mutex
 	nextTry time.Time
@@ -243,17 +249,34 @@ func (l *ChainLogger) log(ctx context.Context, event *Event) error {
 	if err != nil {
 		return err
 	}
-	mayWait := l.stdout != nil && !head.Delivered
+	if l.none {
+		return l.discard(ctx, cm, head, event)
+	}
+	mayWait := l.stdout != nil && !head.Delivered && !head.forged
+	var events []Event
+	if !mayWait {
+		if events, err = l.moved(ctx, head); err != nil {
+			return err
+		}
+	}
 	if !mayWait && len(head.Pending) > 0 {
 		if err := l.send(ctx, LokiJob, head.Pending); err != nil {
 			return err
 		}
 		head.Pending = nil
 	}
-	if event != nil && (event.ID == "" || !slices.Contains(head.RecentIDs, event.ID)) && head.end(event) {
-		line, err := head.add(*event)
-		if err != nil {
-			return err
+	if event != nil && head.isNew(event) && head.end(event) {
+		events = append(events, *event)
+	}
+	if events, err = l.withGaps(ctx, head, events); err != nil {
+		return err
+	}
+	if len(events) > 0 {
+		lines := make([]string, len(events))
+		for i := range events {
+			if lines[i], err = head.add(events[i]); err != nil {
+				return err
+			}
 		}
 		if mayWait { // else Loki has to take every line, so none may be given up
 			head.trim()
@@ -262,7 +285,7 @@ func (l *ChainLogger) log(ctx context.Context, event *Event) error {
 			return err
 		}
 		if mayWait {
-			if _, err := fmt.Fprintln(l.stdout, line); err != nil {
+			if _, err := fmt.Fprintln(l.stdout, strings.Join(lines, "\n")); err != nil {
 				return fmt.Errorf("write audit event to stdout: %w", err)
 			}
 		}
@@ -294,6 +317,9 @@ func (l *ChainLogger) log(ctx context.Context, event *Event) error {
 		return nil
 	}
 	head.Pending, head.Delivered, head.Checked = nil, true, time.Now().UTC()
+	if url, err := l.locate(ctx); err == nil {
+		head.Loki = withoutLogin(url)
+	}
 	err = l.save(ctx, cm, head)
 	if err != nil && event == nil {
 		return err // the next event could not be saved either
@@ -324,6 +350,18 @@ func (h *Head) trim() {
 			return
 		}
 	}
+}
+
+func (h *Head) pendingSize() (size int) {
+	for _, line := range h.Pending {
+		size += len(line)
+	}
+	return size
+}
+
+// isNew says that the event isn't a retry of a recent one.
+func (h *Head) isNew(event *Event) bool {
+	return event.ID == "" || !slices.Contains(h.RecentIDs, event.ID)
 }
 
 // add seals the event as the next in the chain and returns its line.
@@ -417,7 +455,8 @@ func unseal(line string) (hash string, ok bool) {
 	return hash, sealed == line
 }
 
-// ReadHead returns the end of the audit chain, or nil if there is none.
+// ReadHead returns the end of the audit chain, or nil if there is none. While events are
+// discarded from the start, there is none.
 func ReadHead(ctx context.Context, c client.Reader) (*Head, error) {
 	cm := &corev1.ConfigMap{}
 	err := c.Get(ctx, types.NamespacedName{Namespace: headNamespace, Name: HeadName}, cm)
@@ -431,6 +470,9 @@ func ReadHead(ctx context.Context, c client.Reader) (*Head, error) {
 	if err != nil {
 		return nil, err
 	}
+	if head.Seq == 0 {
+		return nil, nil
+	}
 	head.Applications, head.Seal = nil, "" // Only for CheckApplications. Evidence has the rest.
 	return head, nil
 }
@@ -440,11 +482,14 @@ func parseHead(cm *corev1.ConfigMap) (*Head, error) {
 	if err := json.Unmarshal([]byte(cm.Data[headKey]), head); err != nil {
 		return nil, fmt.Errorf("ConfigMap %s/%s holds the end of the audit chain and is damaged: %w", headNamespace, HeadName, err)
 	}
-	// It is created with event 1. An emptied one must not pass for a new chain.
+	head.forged = !vouch.Good(head.Seal, head.sealParts()...)
+	if head.Chain != "" && head.Seq == 0 && !head.Without.IsZero() && !head.forged {
+		return head, nil // No event yet, because they are discarded.
+	}
+	// Else it is created with event 1. An emptied one must not pass for a new chain.
 	if head.Chain == "" || head.Seq == 0 || head.Hash == "" || head.Began.IsZero() {
 		return nil, fmt.Errorf("ConfigMap %s/%s holds the end of the audit chain and is damaged: it is incomplete", headNamespace, HeadName)
 	}
-	head.forged = !vouch.Good(head.Seal, head.sealParts()...)
 	return head, nil
 }
 

@@ -17,10 +17,10 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -36,22 +36,17 @@ import (
 // errNotOurRecord stops whoever would put the seal on a record that has none.
 var errNotOurRecord = errors.New("status.audited of the ChoCluster doesn't have the seal of chorister")
 
-func clusterRecordParts(cluster *choristerv1alpha1.ChoCluster) []string {
-	audited, _ := json.Marshal(cluster.Status.Audited) // plain values can't fail
-	return []string{"record of the cluster", string(cluster.UID), string(audited)}
-}
-
 // isOurRecord tells whether chorister wrote status.audited, if obj is a ChoCluster. A new
 // one has neither a record nor a seal.
 func isOurRecord(obj client.Object) bool {
 	cluster, ok := obj.(*choristerv1alpha1.ChoCluster)
-	return !ok || cluster.Status.Audited == nil && cluster.Status.Seal == "" || vouch.Good(cluster.Status.Seal, clusterRecordParts(cluster)...)
+	return !ok || audit.IsClusterRecord(cluster)
 }
 
 // sealRecord puts the seal on status.audited, if obj is a ChoCluster.
 func sealRecord(obj client.Object) {
 	if cluster, ok := obj.(*choristerv1alpha1.ChoCluster); ok {
-		cluster.Status.Seal = vouch.Seal(clusterRecordParts(cluster)...)
+		cluster.Status.Seal = vouch.Seal(audit.ClusterRecordParts(cluster)...)
 	}
 }
 
@@ -81,6 +76,10 @@ func (r *ChoClusterReconciler) checkRecord(ctx context.Context, cluster *chorist
 		next.Pending, next.PendingSeals = old.Pending, old.PendingSeals // each has a seal of its own
 	}
 	cluster.Status.Audited = next
+	if generation == recordRefused && cluster.Status.AuditLogSince == nil {
+		// Whoever wrote the record may have taken this out.
+		cluster.Status.AuditLogSince = &metav1.Time{Time: now}
+	}
 	if err := refusePending(cluster); err != nil {
 		return err
 	}
@@ -97,4 +96,24 @@ func (r *ChoClusterReconciler) checkRecord(ctx context.Context, cluster *chorist
 	}
 	sealRecord(cluster)
 	return r.Status().Update(ctx, cluster)
+}
+
+// noteAuditLog puts on the record of the ChoCluster since when there is an audit log. The end of
+// the log is in a ConfigMap, and without this, whoever deletes that could have chorister go on
+// without a log.
+func (r *ChoClusterReconciler) noteAuditLog(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
+	if cluster.Status.AuditLogSince != nil {
+		return nil
+	}
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	head, err := audit.ReadHead(ctx, reader)
+	if err != nil || head == nil || !head.Delivered {
+		return err
+	}
+	cluster.Status.AuditLogSince = &metav1.Time{Time: head.Began}
+	sealRecord(cluster)
+	return nil
 }

@@ -75,6 +75,13 @@ type ChoClusterSpec struct {
 	// +listMapKey=name
 	// +optional
 	Clusters []ClusterRegistryEntry `json:"clusters,omitempty"`
+
+	// withoutAuditLog lets chorister go on without the audit log that it had. Otherwise a
+	// chorister that is started with --audit-sink=none, or with another Loki that doesn't have the
+	// events so far, goes on as if the log were down: it closes what has to be closed, and
+	// everything else waits. The time without a log gets on record as soon as there is one again.
+	// +optional
+	WithoutAuditLog bool `json:"withoutAuditLog,omitempty"`
 }
 
 // DNSSpec says how a cluster looks up names.
@@ -278,7 +285,13 @@ type ChoClusterStatus struct {
 	// +optional
 	Audited *AuditedState `json:"audited,omitempty"`
 
-	// seal shows that chorister itself wrote audited. Without it, chorister doesn't go by it.
+	// auditLogSince is when chorister began to write into an audit log in this cluster. From then
+	// on it doesn't go on without one, unless withoutAuditLog says so.
+	// +optional
+	AuditLogSince *metav1.Time `json:"auditLogSince,omitempty"`
+
+	// seal shows that chorister itself wrote audited and auditLogSince. Without it, chorister
+	// doesn't go by them.
 	// +optional
 	Seal string `json:"seal,omitempty"`
 

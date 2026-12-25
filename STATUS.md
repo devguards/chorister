@@ -497,6 +497,9 @@ means:
   free texts only the usual ways to write a password or token are recognised.
 - **Audit**: events go to Loki synchronously, fail-closed once Loki has taken
   a first one; until then to stdout, delivered later (`--audit-sink=auto`).
+  Started without the log it had (`--audit-sink=none`), or with another Loki that doesn't have the last event, chorister goes on as if
+  the log were down, unless `spec.withoutAuditLog` of the ChoCluster says otherwise. A time without a log, allowed or from
+  before the first one, is on record afterwards (`AuditLogOff`) and in part 1 of the evidence. Tried with tests, not on a real cluster yet.
   Events are chained by hash; `admin audit verify` finds changes, a missing
   start and events the cluster never wrote. It can't tell Loki's retention from
   somebody who removes the oldest events, so that fails until it is accepted. It

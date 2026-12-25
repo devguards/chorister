@@ -466,10 +466,14 @@ func (s *summary) logSection() {
 	chain := s.c.log.Verify()
 	s.line("chorister numbers its events and puts into each a checksum of the one before, so that a change or a gap shows. "+
 		"%s an intact checksum.\n", number(chain.Verified, "event has", "events have"))
-	if len(chain.Problems) == 0 {
-		s.line("No event of the period is missing or was changed, up to the last one the cluster knows of.\n")
-	} else {
+	switch {
+	case len(chain.Problems) > 0:
 		s.line("**The log is not intact**, see the top.\n")
+	case len(s.discarded()) > 0:
+		s.line("No event that chorister recorded in the period is missing or was changed, up to the last one the cluster knows of. " +
+			"**It did not record everything**, see the top.\n")
+	default:
+		s.line("No event of the period is missing or was changed, up to the last one the cluster knows of.\n")
 	}
 	for _, note := range chain.Notes {
 		s.line("- %s", text(note))

@@ -25,20 +25,33 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
 )
+
+func withChorister(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, choristerv1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return scheme
+}
 
 // chorister writes an event just after the check has read the end of the chain.
 func TestVerifyAuditLog_WhileEventsComeIn(t *testing.T) {
 	ctx := context.Background()
 	loki := lokitest.New(t)
 	loki.Add(time.Now().Add(-300*24*time.Hour), `{"action":"old"}`)
-	cluster := fake.NewClientBuilder().WithObjects(
+	cluster := fake.NewClientBuilder().WithScheme(withChorister(t)).WithObjects(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
 	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
 	if err := logger.Log(ctx, audit.Event{Action: "a"}); err != nil {
@@ -77,7 +90,7 @@ func TestVerifyAuditLog_WhileEventsComeIn(t *testing.T) {
 func TestReadAuditLog_Earlier(t *testing.T) {
 	ctx := context.Background()
 	loki := lokitest.New(t)
-	cluster := fake.NewClientBuilder().WithObjects(
+	cluster := fake.NewClientBuilder().WithScheme(withChorister(t)).WithObjects(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
 	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
 	for _, action := range []string{"Found", "Other", "Gone"} {

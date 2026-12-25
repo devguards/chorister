@@ -1023,8 +1023,8 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 				". What it had in the cluster, such as its namespaces, may still be there, and chorister didn't look after it any more"
 			found.about, found.advice = []string{e.Resource}, whoDidIt
 		case "ApplicationRecordRefused":
-			found.title = "The list of applications that chorister keeps was changed, and not by chorister"
-			found.detail = fmt.Sprintf("it named %s. chorister made a new one of those that were there. One that somebody took away before that can be missing in the log. The reason: %s",
+			found.title = "The end of the audit log that chorister keeps, with its list of applications, was changed, and not by chorister"
+			found.detail = fmt.Sprintf("the list named %s. chorister made a new one of those that were there. One that somebody took away before that can be missing in the log. The reason: %s",
 				cmp.Or(e.Details["claimed"], "none"), e.Details["reason"])
 			found.about, found.advice = []string{e.Resource}, whoDidIt
 		case "DomainNamespaceDeleted", "ArchivedComponentDeleted":
@@ -1699,6 +1699,29 @@ func (s *summary) unrecorded() []remark {
 		if first >= 0 || head.Began.After(s.c.log.From) {
 			gaps = append(gaps, remark{fmt.Sprintf("Events 1 to %d are not in the audit log", n), "there was no Loki yet to store them"})
 		}
+	}
+	return append(gaps, s.discarded()...)
+}
+
+// discarded says when chorister ran without the log, or left it behind.
+func (s *summary) discarded() (gaps []remark) {
+	const unseen = "chorister was started with --audit-sink=none then. Changes to production, new rights and deletions of that time are nowhere on record"
+	for _, r := range s.c.log.Records() {
+		see := fmt.Sprintf(". See event %d", r.Seq)
+		gap, _ := r.Gap()
+		switch r.Action {
+		case audit.ActionLogOff:
+			gaps = append(gaps, remark{"Nobody recorded what happened " + gap, unseen + see})
+		case audit.ActionLogBegunAgain:
+			gaps = append(gaps, remark{"The audit log was begun again", fmt.Sprintf("there was one since %s, and chorister lost its end in the cluster. "+
+				"What was in it is not shown here", r.Details["since"]) + see})
+		case audit.ActionLogMoved:
+			gaps = append(gaps, remark{"The audit log goes on in another Loki", fmt.Sprintf("what happened before %s is in the one at %s, and is not shown here",
+				at(r.Timestamp), r.Details[audit.DetailFrom]) + see})
+		}
+	}
+	if head := s.c.log.Head; head != nil && !head.Without.IsZero() {
+		gaps = append(gaps, remark{"Nobody records what happens since " + at(head.Without), unseen})
 	}
 	return gaps
 }

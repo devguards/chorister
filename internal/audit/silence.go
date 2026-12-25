@@ -1,0 +1,259 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package audit
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/vouch"
+)
+
+// Whoever may change chorister's Deployment can switch the audit log off for a minute, change
+// what they like, and switch it on again. So chorister discards events only in a cluster where it
+// never wrote into a log, or where the ChoCluster allows it. And it remembers since when, so
+// that the next log begins with that.
+
+const (
+	// ActionLogOff says from when to when events were discarded.
+	ActionLogOff = "AuditLogOff"
+	// ActionLogBegunAgain says that there was a log before this one, whose end is gone.
+	ActionLogBegunAgain = "AuditLogBegunAgain"
+
+	// ActionLogMoved says that the events before are in another Loki.
+	ActionLogMoved = "AuditLogMoved"
+
+	// DetailFrom and DetailUntil are the time that an ActionLogOff is about.
+	DetailFrom  = "from"
+	DetailUntil = "until"
+
+	clusterKind = "ChoCluster/"
+)
+
+// ClusterRecordParts are what the seal of the ChoCluster is for.
+func ClusterRecordParts(cluster *choristerv1alpha1.ChoCluster) []string {
+	audited, _ := json.Marshal(cluster.Status.Audited) // plain values can't fail
+	since, _ := json.Marshal(cluster.Status.AuditLogSince)
+	return []string{"record of the cluster", string(cluster.UID), string(audited), string(since)}
+}
+
+// IsClusterRecord tells whether chorister wrote what the ChoCluster has on record. A new one
+// has neither a record nor a seal.
+func IsClusterRecord(cluster *choristerv1alpha1.ChoCluster) bool {
+	status := &cluster.Status
+	return status.Audited == nil && status.AuditLogSince == nil && status.Seal == "" || vouch.Good(status.Seal, ClusterRecordParts(cluster)...)
+}
+
+// earlierLog is what the ChoClusters say about the log.
+type earlierLog struct {
+	was   bool
+	since string // when it began
+	// allowed names the ChoCluster that lets chorister go on without it.
+	allowed string
+}
+
+func (l *ChainLogger) earlier(ctx context.Context) (earlierLog, error) {
+	clusters := &choristerv1alpha1.ChoClusterList{}
+	if err := l.client.List(ctx, clusters); err != nil {
+		return earlierLog{}, fmt.Errorf("find out whether there was an audit log: %w", err)
+	}
+	log := earlierLog{since: "a time that nobody knows"}
+	for i := range clusters.Items {
+		cluster := &clusters.Items[i]
+		if since := cluster.Status.AuditLogSince; since != nil {
+			log.was, log.since = true, stamp(since.Time)
+		}
+		// Whoever wrote there may have taken it out.
+		log.was = log.was || !IsClusterRecord(cluster)
+		if cluster.Spec.WithoutAuditLog {
+			log.allowed = clusterKind + cluster.Name
+		}
+	}
+	return log, nil
+}
+
+// discard drops the event, and remembers since when that goes on. It is an error if there was
+// a log, unless a ChoCluster allows it. The events about the ChoCluster itself are kept then,
+// because they say who allowed it.
+func (l *ChainLogger) discard(ctx context.Context, cm *corev1.ConfigMap, head *Head, event *Event) error {
+	log, err := l.earlier(ctx)
+	if err != nil {
+		return err
+	}
+	if head.Delivered || head.forged {
+		log.was, log.since = true, stamp(head.Began)
+	}
+	if log.was && log.allowed == "" {
+		return fmt.Errorf("chorister was started with --audit-sink=none, but it writes into an audit log in this cluster since %s. "+
+			"Start it with the log again, or set spec.withoutAuditLog of the ChoCluster to go on without one, which gets on record", log.since)
+	}
+	changed := head.Without.IsZero()
+	if changed {
+		head.Without = time.Now().UTC()
+	}
+	if event != nil && log.was && strings.HasPrefix(event.Resource, clusterKind) && head.isNew(event) && head.pendingSize() < maxPending {
+		if _, err := head.add(*event); err != nil {
+			return err
+		}
+		changed = true
+	}
+	if changed {
+		if err := l.save(ctx, cm, head); err != nil {
+			return err
+		}
+	}
+	l.setState(StateDisabled, nil)
+	return nil
+}
+
+// moved looks into a Loki at another address than before. If that doesn't have the last event, it
+// is another log, and that is an error, unless a ChoCluster allows it. Whoever may change
+// chorister's Deployment could otherwise have the events of a while written to a place that
+// nobody knows, or begin with an empty log for good.
+func (l *ChainLogger) moved(ctx context.Context, head *Head) ([]Event, error) {
+	address, err := l.locate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now, before := withoutLogin(address), head.Loki
+	if before == "" || before == now {
+		return nil, nil
+	}
+	last := head.Hash
+	if len(head.Pending) > 0 {
+		var first chained
+		if err := json.Unmarshal([]byte(head.Pending[0]), &first); err != nil {
+			return nil, fmt.Errorf("read an audit event that waits: %w", err)
+		}
+		last = first.Prev
+	}
+	head.Loki = now
+	if last == "" {
+		return nil, nil // None was delivered yet.
+	}
+	found, err := NewLokiLogger(address).has(ctx, last, head.Began)
+	if err != nil {
+		return nil, fmt.Errorf("find out whether the Loki at %s has the audit log: %w", now, err)
+	}
+	if found {
+		return nil, nil
+	}
+	log, err := l.earlier(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if log.allowed == "" {
+		return nil, fmt.Errorf("the Loki at %s doesn't have the last audit event, which chorister wrote to the one at %s. "+
+			"Go back to that one, or set spec.withoutAuditLog of the ChoCluster to go on without what is in it, which gets on record", now, before)
+	}
+	return []Event{aboutLog(ActionLogMoved, map[string]string{DetailFrom: before, "to": now})}, nil
+}
+
+func withoutLogin(address string) string {
+	u, err := url.Parse(address)
+	if err != nil {
+		return "" // Nothing gets there either.
+	}
+	u.User = nil
+	return strings.TrimRight(u.String(), "/")
+}
+
+// maxQuery is the longest period Loki accepts by default, less a day.
+const maxQuery = 29 * 24 * time.Hour
+
+// has tells whether Loki has the event with this hash, filed after since.
+func (l *LokiLogger) has(ctx context.Context, hash string, since time.Time) (bool, error) {
+	since = since.Add(-time.Hour) // The clocks can differ.
+	for end := time.Now().Add(time.Hour); end.After(since); end = end.Add(-maxQuery) {
+		q := url.Values{"query": {fmt.Sprintf("{job=%q} |~ `%s`", LokiJob, hash)}, "limit": {"1"},
+			"start": {strconv.FormatInt(end.Add(-maxQuery).UnixNano(), 10)}, "end": {strconv.FormatInt(end.UnixNano(), 10)}}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.endpoint+"/loki/api/v1/query_range?"+q.Encode(), nil)
+		if err != nil {
+			return false, fmt.Errorf("create loki request: %w", err)
+		}
+		var answer struct {
+			Data struct {
+				Result []json.RawMessage `json:"result"`
+			} `json:"data"`
+		}
+		if err := l.ask(req, &answer); err != nil {
+			return false, err
+		}
+		if len(answer.Data.Result) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (l *LokiLogger) ask(req *http.Request, answer any) error {
+	resp, err := l.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("ask Loki: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("loki returned status %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(resp.Body).Decode(answer); err != nil {
+		return fmt.Errorf("read the answer of Loki: %w", err)
+	}
+	return nil
+}
+
+// aboutLog makes an event about the log itself.
+func aboutLog(action string, details map[string]string) Event {
+	return Event{ID: rand.Text(), Timestamp: time.Now(), Actor: "system:chorister-controller", Action: action,
+		Resource: "ConfigMap/" + HeadName, Namespace: headNamespace, Result: "success", Details: details}
+}
+
+// withGaps puts before the events those that say what isn't in the log.
+func (l *ChainLogger) withGaps(ctx context.Context, head *Head, events []Event) ([]Event, error) {
+	var gaps []Event
+	if head.Seq == 0 && (len(events) > 0 || !head.Without.IsZero()) {
+		log, err := l.earlier(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if log.was {
+			gaps = append(gaps, aboutLog(ActionLogBegunAgain, map[string]string{"since": log.since}))
+		}
+	}
+	if !head.Without.IsZero() {
+		gaps = append(gaps, aboutLog(ActionLogOff, map[string]string{
+			DetailFrom: stamp(head.Without), DetailUntil: stamp(time.Now()),
+			"reason": "chorister was started with --audit-sink=none",
+		}))
+		head.Without = time.Time{}
+	}
+	return append(gaps, events...), nil
+}
+
+// Gap returns from when to when nobody recorded anything, if that is what the event says.
+func (e *Event) Gap() (string, bool) {
+	return fmt.Sprintf("from %s until %s", e.Details[DetailFrom], e.Details[DetailUntil]), e.Action == ActionLogOff
+}

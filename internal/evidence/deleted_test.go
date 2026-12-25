@@ -349,7 +349,7 @@ func TestChangedListOfApplications(t *testing.T) {
 	refused.Application = ""
 	s := newSummary(&Manifest{Application: shop}, &content{log: chainOf(t, 120, founded(aLife()[:3], []audit.Event{refused})...), declared: &declared{}})
 	s.findingsSection()
-	expectText(t, s.String(), []string{"The list of applications that chorister keeps was changed, and not by chorister", "it named blog", "The reason: no seal"}, nil)
+	expectText(t, s.String(), []string{"The end of the audit log that chorister keeps, with its list of applications, was changed, and not by chorister", "the list named blog", "The reason: no seal"}, nil)
 }
 
 // Whoever may make applications in a namespace of their own can't end what is wrong here.

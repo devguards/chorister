@@ -249,7 +249,7 @@ func VerifyChain(lines []Line, head, after *Head, from, now time.Time, whole boo
 	}
 
 	if head == nil {
-		r.problem("missing", "the cluster has no ConfigMap %s/%s, so nothing shows which events belong in the log",
+		r.problem("missing", "the cluster has no end of a log in ConfigMap %s/%s, so nothing shows which events belong in the log",
 			headNamespace, HeadName)
 		for _, id := range sortedKeys(chains) {
 			r.checkLinks(chains[id], changed[id])
@@ -272,6 +272,16 @@ func VerifyChain(lines []Line, head, after *Head, from, now time.Time, whole boo
 	r.checkStart(own, changed[head.Chain], head, from, now, whole)
 	r.checkEnd(own, changed[head.Chain], head, from)
 	r.checkPlain(plain, head.Began, from)
+	for _, seq := range sortedKeys(own) {
+		for _, e := range own[seq] {
+			if gap, ok := e.Gap(); ok {
+				r.note("nobody recorded what happened %s, because chorister ran without the log, see event %d", gap, seq)
+			}
+		}
+	}
+	if !head.Without.IsZero() {
+		r.note("nobody records what happens since %s, because chorister runs without the log", stamp(head.Without))
+	}
 	return r
 }
 

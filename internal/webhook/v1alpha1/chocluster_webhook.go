@@ -67,7 +67,7 @@ func validateLogStays(old, cluster *choristerv1alpha1.ChoCluster) error {
 	if old.Status.Audited == nil {
 		return nil // nothing is on record yet
 	}
-	const why = "the audit log is there and doesn't move along. To start another one, delete this ChoCluster, which the old one records, and create it anew"
+	const why = "the audit log is there and doesn't move along. To start another one, delete this ChoCluster, which the old one records, and create it anew with spec.withoutAuditLog"
 	var allErrs field.ErrorList
 	if before, after := monitoringNamespace(old), monitoringNamespace(cluster); before != after {
 		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "observability", "monitoringNamespace"),

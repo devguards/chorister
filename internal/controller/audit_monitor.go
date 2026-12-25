@@ -89,7 +89,7 @@ func (m *AuditMonitor) check(ctx context.Context) {
 			continue
 		case have.Reason == want.Reason:
 			continue
-		case have.Reason == reasonAuditWriteFailed && want.Status != metav1.ConditionTrue:
+		case have.Reason == reasonAuditWriteFailed && want.Reason == string(audit.StateUnavailable):
 			continue // says more: a change is waiting
 		}
 		switch obj.(type) {
@@ -119,7 +119,7 @@ func auditCondition(ctx context.Context, logger audit.Logger, maxAge time.Durati
 	case audit.StateUnavailable:
 		c.Message = fmt.Sprintf("Audit events can't be stored, so changes wait: %s", stableText(err))
 	default:
-		c.Message = "Audit events are discarded (--audit-sink=none)"
+		c.Message = "Audit events are discarded (--audit-sink=none). Since when gets on record at the next start with a log"
 	}
 	return c
 }

@@ -229,6 +229,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	reportNotEnforced(cluster, &cluster.Status.Conditions)
 	setCondition(&cluster.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
+	if err := r.noteAuditLog(ctx, cluster); err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.Status().Update(ctx, cluster); err != nil {
 		return ctrl.Result{}, err
 	}

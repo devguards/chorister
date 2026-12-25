@@ -337,10 +337,23 @@ spec:
                   - tag
                   type: object
                 type: array
+              withoutAuditLog:
+                description: |-
+                  withoutAuditLog lets chorister go on without the audit log that it had. Otherwise a
+                  chorister that is started with --audit-sink=none, or with another Loki that doesn't have the
+                  events so far, goes on as if the log were down: it closes what has to be closed, and
+                  everything else waits. The time without a log gets on record as soon as there is one again.
+                type: boolean
             type: object
           status:
             description: ChoClusterStatus defines the observed state of ChoCluster.
             properties:
+              auditLogSince:
+                description: |-
+                  auditLogSince is when chorister began to write into an audit log in this cluster. From then
+                  on it doesn't go on without one, unless withoutAuditLog says so.
+                format: date-time
+                type: string
               audited:
                 description: audited is what the audit log already says about this
                   object.
@@ -568,8 +581,9 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               seal:
-                description: seal shows that chorister itself wrote audited. Without
-                  it, chorister doesn't go by it.
+                description: |-
+                  seal shows that chorister itself wrote audited and auditLogSince. Without it, chorister
+                  doesn't go by them.
                 type: string
             type: object
         type: object

@@ -101,7 +101,7 @@ func NewLogger(sink, lokiURL string, c client.Client) (Logger, error) {
 		}
 		return NewChainLogger(c, NewLokiLogger(lokiURL)), nil
 	case "none", "noop":
-		return NewNoopLogger(), nil
+		return &ChainLogger{client: c, none: true}, nil
 	default:
 		return nil, fmt.Errorf("unknown --audit-sink %q: use auto, loki or none", sink)
 	}
@@ -109,7 +109,8 @@ func NewLogger(sink, lokiURL string, c client.Client) (Logger, error) {
 
 // --- NoopLogger ---
 
-// NoopLogger discards all audit events. Used when audit logging is not configured.
+// NoopLogger discards all audit events and says so nowhere. For tests: --audit-sink=none puts
+// the time without a log on record, see silence.go.
 type NoopLogger struct{}
 
 // NewNoopLogger creates a NoopLogger.

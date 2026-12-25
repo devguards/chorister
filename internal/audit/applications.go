@@ -65,6 +65,9 @@ type ApplicationRecord interface {
 func (l *ChainLogger) CheckApplications(ctx context.Context, there func(context.Context) ([]Application, error),
 	gone func(Application) Event, refused func(claimed []Application) Event,
 ) error {
+	if l.none {
+		return nil // The list stays, so that the next log hears of those that went.
+	}
 	if err := l.hanging(); err != nil {
 		return err
 	}
@@ -142,5 +145,6 @@ func (h *Head) sealParts() []string {
 		list = nil // As it is when it is read again.
 	}
 	applications, _ := json.Marshal(list) // plain values can't fail
-	return []string{"applications on record", h.Chain, strconv.FormatUint(h.Seq, 10), h.Hash, string(applications)}
+	return []string{"applications on record", h.Chain, strconv.FormatUint(h.Seq, 10), h.Hash, string(applications),
+		strconv.FormatBool(h.Delivered), h.Without.UTC().Format(time.RFC3339Nano), h.Loki}
 }

@@ -159,7 +159,7 @@ func TestCLI_AdminEvidenceVerify(t *testing.T) {
 	// This cluster never wrote an event, and nothing else is wrong.
 	out, err := verify()
 	if err == nil || !strings.Contains(err.Error(), "1 problem(s)") ||
-		!strings.Contains(out, "the cluster has no ConfigMap") {
+		!strings.Contains(out, "the cluster has no end of a log in ConfigMap") {
 		t.Errorf("got error %v:\n%s", err, out)
 	}
 	if err := os.WriteFile(filepath.Join(folder, "scans.json"), []byte("[]"), 0o600); err != nil {
