@@ -270,8 +270,12 @@ type ConsumeRef struct {
 
 // SupplySpec declares what a domain exposes.
 type SupplySpec struct {
+	// services are the names of what others may use: a ChoCompute, ChoDatabase, ChoCache or ChoQueue.
 	Services []string `json:"services"`
-	Port     int      `json:"port"`
+
+	// port is the port of the services that are a ChoCompute. The others always have their own,
+	// which a consumer names: 5432 for a ChoDatabase, 6379 for a ChoCache, 4222 for a ChoQueue.
+	Port int `json:"port"`
 
 	// consumers lists the domains of other applications that may use these
 	// services. Without an entry here, a link from another application stays

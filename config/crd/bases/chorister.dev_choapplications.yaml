@@ -144,8 +144,13 @@ spec:
                             type: object
                           type: array
                         port:
+                          description: |-
+                            port is the port of the services that are a ChoCompute. The others always have their own,
+                            which a consumer names: 5432 for a ChoDatabase, 6379 for a ChoCache, 4222 for a ChoQueue.
                           type: integer
                         services:
+                          description: 'services are the names of what others may
+                            use: a ChoCompute, ChoDatabase, ChoCache or ChoQueue.'
                           items:
                             type: string
                           type: array

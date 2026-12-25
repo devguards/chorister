@@ -81,7 +81,7 @@ func declaredPolicies(ctx context.Context, c client.Client, app *choristerv1alph
 	if err != nil {
 		return nil, err
 	}
-	databases, err := compiler.ReadDatabases(ctx, c, client.InNamespace(app.Name+"-"+domain))
+	databases, err := compiler.ReadDatabases(ctx, c) // Also those of the domains that this one consumes.
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +113,7 @@ func declaredPolicies(ctx context.Context, c client.Client, app *choristerv1alph
 			declared[kindCiliumPolicy+"/"+object.GetName()] = policy
 		}
 	}
-	for _, policy := range append(compiler.CompileDomainPolicies(app, domain, owners, dns, databases), compiler.CompileLinkPolicies(app, domain, others, owners)...) {
+	for _, policy := range append(compiler.CompileDomainPolicies(app, domain, owners, dns, databases), compiler.CompileLinkPolicies(app, domain, others, owners, databases)...) {
 		switch policy := policy.(type) {
 		case *unstructured.Unstructured:
 			declared[kindCiliumPolicy+"/"+policy.GetName()] = declaredPolicy{spec: policy.Object["spec"]}

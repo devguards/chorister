@@ -1,0 +1,154 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package compiler
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/ownership"
+)
+
+// offering returns an application whose domain web asks auth for service on port. auth supplies
+// an API on port 8080 and, by name only, what it keeps its data in.
+func offering(service string, port int) (*choristerv1alpha1.ChoApplication, Databases) {
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "ns"}}
+	app.Spec.Domains = []choristerv1alpha1.DomainSpec{
+		{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{service}, Port: port}}},
+		{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api", "main", "hot", "jobs"}, Port: 8080}},
+	}
+	at := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: "shop-auth"} }
+	return app, Databases{
+		List: []choristerv1alpha1.ChoDatabase{{ObjectMeta: at("main")}, {ObjectMeta: at("other")},
+			{ObjectMeta: metav1.ObjectMeta{Name: "hot", Namespace: "shop-auth-sandbox-dana"}}},
+		Caches:   []choristerv1alpha1.ChoCache{{ObjectMeta: at("hot")}},
+		Queues:   []choristerv1alpha1.ChoQueue{{ObjectMeta: at("jobs")}},
+		Computes: []choristerv1alpha1.ChoCompute{{ObjectMeta: at("api")}},
+	}
+}
+
+func TestResolvePaths_Stores(t *testing.T) {
+	now := metav1.Now()
+	type application = choristerv1alpha1.ChoApplication
+	tests := []struct {
+		name, service string
+		port          int
+		change        func(app *application, d *Databases)
+		kind          string // of the open path
+		problem       string // or why there is none
+	}{
+		{"database", "main", 5432, nil, KindDatabase, ""},
+		{"cache", "hot", 6379, nil, KindCache, ""},
+		{"queue", "jobs", 4222, nil, KindQueue, ""},
+		{"the API next to them", "api", 8080, nil, "", ""},
+		{"database past its pooler", "main", 5433, nil, "", "that kind is supplied on port 5432 only"},
+		{"database on the port of the API", "main", 8080, nil, "", "that kind is supplied on port 5432 only"},
+		{"queue on the port for its monitoring", "jobs", 8222, nil, "", "that kind is supplied on port 4222 only"},
+		{"every port in supplies", "jobs", 8222, func(app *application, _ *Databases) { app.Spec.Domains[1].Supplies.Port = 8222 }, "", "on port 4222 only"},
+		{"cache on the port of a database", "hot", 5432, nil, "", "that kind is supplied on port 6379 only"},
+		{"the API on the port of a database", "api", 5432, nil, "", `on port 5432 but "auth" supplies on port 8080`},
+		{"a database that isn't supplied", "other", 5432, nil, "", `which "auth" does not supply`},
+		{"archived", "main", 5432, func(_ *application, d *Databases) { d.List[0].Status.Lifecycle = "Archived" }, "", "is archived, so it stays closed"},
+		{"time of the archive is over", "hot", 6379, func(_ *application, d *Databases) { d.Caches[0].Status.Lifecycle = "Deletable" }, "", "is archived"},
+		{"being deleted", "jobs", 4222, func(_ *application, d *Databases) { d.Queues[0].DeletionTimestamp = &now }, "", "is being deleted"},
+		{"renamed", "main", 5432, func(_ *application, d *Databases) { d.List[0].Name = "main2" }, "", `domain "auth" has nothing of that name now`},
+		{"gone, and supplies has its port", "main", 5432, func(app *application, d *Databases) { app.Spec.Domains[1].Supplies.Port, d.List = 5432, nil }, "", "nothing of that name"},
+		{"restricted", "main", 5432, func(app *application, _ *Databases) { app.Spec.Domains[1].Sensitivity = "restricted" }, "", "can speak only HTTP"},
+		{"a compute that is a database", "api", 5432, func(app *application, _ *Databases) { app.Spec.Domains[1].Supplies.Port = 5432 }, "", ""},
+		{"nobody looked", "main", 5432, func(_ *application, d *Databases) { *d = Undiscovered }, KindDatabase, ""},
+		{"nobody looked, but no store has that port", "main", 9090, func(_ *application, d *Databases) { *d = Undiscovered }, "", "supplies on port 8080"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app, databases := offering(tt.service, tt.port)
+			if tt.change != nil {
+				tt.change(app, &databases)
+			}
+			paths, problems := ResolvePaths(app, databases)
+			var want []Path
+			if tt.problem == "" {
+				want = []Path{{Consumer: "web", Supplier: "auth", Port: tt.port, Kind: tt.kind, Services: []string{tt.service}}}
+			}
+			if !reflect.DeepEqual(paths, want) {
+				t.Errorf("paths = %+v, want %+v", paths, want)
+			}
+			if got := strings.Join(problems, "; "); (tt.problem == "") != (got == "") || !strings.Contains(got, tt.problem) {
+				t.Errorf("problems = %q, want %q", got, tt.problem)
+			}
+			// The same over a link, which gets everything on its port.
+			target := app.DeepCopy()
+			target.Name = "bank"
+			const namespace = "bank-auth"
+			for i := range databases.List {
+				databases.List[i].Namespace = strings.Replace(databases.List[i].Namespace, "shop-", "bank-", 1)
+			}
+			for i := range databases.Caches {
+				databases.Caches[i].Namespace = namespace
+				databases.Queues[i].Namespace, databases.Computes[i].Namespace = namespace, namespace
+			}
+			target.Spec.Domains[1].Supplies.Services = []string{tt.service}
+			target.Spec.Domains[1].Supplies.Consumers = []choristerv1alpha1.SupplyConsumer{{Application: "shop", Domain: "web"}}
+			owners := ownership.Owners{"shop-web": "ChoApplication/ns/shop", namespace: "ChoApplication/ns/bank"}
+			link := choristerv1alpha1.LinkSpec{Name: "l", Target: "bank", TargetDomain: "auth", Port: tt.port, Consumers: []string{"web"}}
+			if tt.name == "a database that isn't supplied" {
+				return // A link can't name one.
+			}
+			if got := LinkProblem(app, link, "web", target, owners, databases); (got == "") != (tt.problem == "") {
+				t.Errorf("problem of the link: %q", got)
+			}
+		})
+	}
+}
+
+// Policies see the port of the pod and its labels: a wrong one here closes the way, or opens PostgreSQL
+// itself, which also takes replication.
+func TestCompileDomainPolicies_Database(t *testing.T) {
+	app, databases := offering("main", 5432)
+	owners := ownership.Owners{"shop-web": "ChoApplication/ns/shop", "shop-auth": "ChoApplication/ns/shop"}
+	for domain, name := range map[string]string{"web": "database-allow-egress-to-auth-5432", "auth": "database-allow-ingress-from-web-5432"} {
+		found := false
+		for _, object := range CompileDomainPolicies(app, domain, owners, UsualDNS(), databases) {
+			policy, ok := object.(*networkingv1.NetworkPolicy)
+			if !ok || policy.Name != name {
+				continue
+			}
+			found = true
+			pods, ports := &policy.Spec.PodSelector, []networkingv1.NetworkPolicyPort(nil)
+			if domain == "web" {
+				pods, ports = policy.Spec.Egress[0].To[0].PodSelector, policy.Spec.Egress[0].Ports
+			} else {
+				ports = policy.Spec.Ingress[0].Ports
+			}
+			want := &metav1.LabelSelector{MatchLabels: map[string]string{"app": "StackGresCluster"},
+				MatchExpressions: []metav1.LabelSelectorRequirement{{Key: "stackgres.io/cluster-name", Operator: "In", Values: []string{"auth-main"}}}}
+			if !reflect.DeepEqual(pods, want) {
+				t.Errorf("%s selects %v", name, pods)
+			}
+			if len(ports) != 1 || ports[0].Port.IntValue() != 6432 {
+				t.Errorf("%s opens %v", name, ports)
+			}
+		}
+		if !found {
+			t.Errorf("%s isn't there", name)
+		}
+	}
+}

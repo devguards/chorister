@@ -26,14 +26,25 @@ means:
   NetworkPolicy, free traffic inside a domain, allow-policies compiled from the
   `consumes`/`supplies` dependency graph (with cycle detection). They open the
   declared port on the pods of the declared services only; a `consumes` the
-  supplier doesn't match stays closed and sets `Valid` to False. So does supplying a
-  database, or a cache or queue of a restricted domain: other domains can't reach
-  those. Removing a
+  supplier doesn't match stays closed and sets `Valid` to False. Removing a
   declaration removes its policies and namespace. `Ready` is False
   when a reconcile fails or the spec has problems.
   Connections that are open when their path closes are cut as well, in both directions and
   also behind the proxy of a restricted domain. Measured with Cilium 1.18.4: under a second.
   Another network plugin may keep them; Kubernetes doesn't promise either.
+- **The data of another domain** → a domain can supply its ChoDatabase, ChoCache or ChoQueue by name in
+  `supplies.services`, like an API. The consumer names it too, with the port of that kind: 5432 (through the pooler), 6379 or 4222.
+  `supplies.port` is only for the computes, so a domain can supply an API and its database. A link between applications
+  gets what is supplied on its port. No other port of them can be opened, such as PostgreSQL past its pooler (5433) or
+  what the servers of a queue use between them. The way closes when the thing is archived, deleted or renamed, and
+  `Valid` or `LinksReady` of the consumer's application says so. What a restricted domain holds stays closed. The access matrix shows the way
+  with the kind and name.
+  **The login is missing:** chorister gives a consumer none for a database. The condition `DataLinks` says that for each
+  open way, and what a person has to do: put the login of the database into a new Secret in the consumer's namespace, again
+  after each new password. Whoever has it can do there what the owner's computes can. Caches and queues ask for no
+  login: every pod of the consumer can read and change everything in them, and `DataLinks` says that too.
+  As with every link, the whole domain is let in: no field names one compute of the consumer.
+  Tested against the rules that chorister writes and its own reading of them. Not tried on a cluster yet.
 - **Links between applications** → direct traffic from one domain to the supplied
   services of another application in the same namespace, open only while the
   target names the consumer in `supplies.consumers`. `LinksReady` says what is
@@ -748,7 +759,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | Kind | Works | Partly | Not built |
 |---|---|---|---|
 | **ChoApplication** | `domains` (`name`, `sensitivity`, `consumes`, `supplies`), `links` (`name`, `target`, `targetDomain`, `port`, `consumers`), `policy`: `auditRetention`, `archiveRetention`, `quotas`, `promotion` (`requiredApprovers`, `allowedRoles`, `requireSecurityScan`), `network.egress.allowlist` (`host`, `port`), `network.ingress.allowAnonymousRoutes`, `sandbox.maxIdleDays` | `owners`, `domains[].owners`: shown, give no access. `policy.compliance`: `standard` and `regulated` ask for scans, `regulated` also makes Tetragon policies; the rest is the same in all. `policy.network.ingress.allowedIdPs`*: limits what a ChoNetwork can name (none listed, none allowed), but nobody checks a login. `policy.sandbox.defaultBudgetPerDomain`: only with rates in the ChoCluster. Over budget no new sandbox is made; those that are there keep running | `policy.ha`*, `policy.promotion.requireTicketRef`*, `policy.network.egress.allowlist[]`: `criticality`*, `expectedLatency`*, `alertOnErrorRate`*, `policy.sandbox.budgetAlertThreshold`*, `domains[].sandbox`*, `links[]`: `auth`* (the link stays closed), `rateLimit`*, `circuitBreaker`* |
-| its status | `domainNamespaces`, `audited`, `rules`, `access`, conditions `Ready`, `Valid`, `LinksReady`, `TrafficEncrypted`, `NetworkIsolated`, `PodsFromComponents`, `LimitsFromChorister`, `AccessAsDeclared`, `AuditReady`, `VulnerabilityScanningReady`, `NoCriticalVulnerabilities`, `SpecEnforced` | `phase`: always `Active`. `DomainHealthy-*`: whether the pods are ready, at any time, and False if a Deployment or StatefulSet has fewer than it should, with the reason if Kubernetes says one, such as a quota (not for jobs); Unknown if none should run. A pod that failed counts until it is deleted, also if its job went well at the second try | `egressHealth`: always Unknown. `sandboxSummary`: always empty |
+| its status | `domainNamespaces`, `audited`, `rules`, `access`, conditions `Ready`, `Valid`, `LinksReady`, `DataLinks` (ways to data of other domains, and what they still need), `TrafficEncrypted`, `NetworkIsolated`, `PodsFromComponents`, `LimitsFromChorister`, `AccessAsDeclared`, `AuditReady`, `VulnerabilityScanningReady`, `NoCriticalVulnerabilities`, `SpecEnforced` | `phase`: always `Active`. `DomainHealthy-*`: whether the pods are ready, at any time, and False if a Deployment or StatefulSet has fewer than it should, with the reason if Kubernetes says one, such as a quota (not for jobs); Unknown if none should run. A pod that failed counts until it is deleted, also if its job went well at the second try | `egressHealth`: always Unknown. `sandboxSummary`: always empty |
 | **ChoCluster** | `gatewayClassName`, `dns`, `databaseBackups`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `cloudProvider`: says where the buckets for logs, metrics and traces are; chorister doesn't make them. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
 | its status | `audited`, `observabilityReady`, `requirements`, conditions `AuditReady`, `RequirementsMet`, `AdmissionRulesInstalled`, `WebhooksInstalled`, `SchemasInstalled`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied and what it requires is there; the message says if the monitoring stack doesn't run. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
 | **ChoDatabase** | `application`, `domain` | `engine` (only postgres), `size` small, medium or large, `ha`: a second instance on another node (tried on one node only) | `resources`*, any other `size`* |

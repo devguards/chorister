@@ -355,6 +355,94 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(k8sClient.Update(ctx, sandbox)).To(Succeed())
 	})
 
+	newDatabase := func(app, domain, name string) *choristerv1alpha1.ChoDatabase {
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app + "-" + domain},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app, Domain: domain, Engine: "postgres", Size: "small"}}
+		ExpectWithOffset(1, k8sClient.Create(ctx, db)).To(Succeed())
+		return db
+	}
+
+	It("opens a database to the domains that both sides declare, says what they still need, and closes it when it goes", func() {
+		uses := []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}, {Domain: "auth", Services: []string{"main"}, Port: 5432}}
+		bank := newApp("dbbank", nil, domainSpec{Name: "web", Consumes: uses}, domainSpec{Name: "other"},
+			domainSpec{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api", "main"}, Port: 8080,
+				Consumers: []choristerv1alpha1.SupplyConsumer{{Application: "dbshop", Domain: "web"}}}})
+		shop := newApp("dbshop", []choristerv1alpha1.LinkSpec{{Name: "d", Target: "dbbank", TargetDomain: "auth", Port: 5432, Consumers: []string{"web"}}}, domainSpec{Name: "web"})
+		round := func() {
+			GinkgoHelper()
+			for _, app := range []*application{shop, bank, shop} {
+				Expect(reconcileApp(app)).To(Succeed())
+			}
+		}
+		always := []any{"default-deny", "allow-same-namespace"}
+		expectClosed := func(why string) {
+			GinkgoHelper()
+			round()
+			Expect(policyNames("dbbank-auth")).To(ConsistOf(append(always, "allow-ingress-from-web-8080")...))
+			Expect(policyNames("dbbank-web")).To(ConsistOf(append(always, "allow-egress-to-auth-8080")...))
+			Expect(policyNames("dbshop-web")).To(ConsistOf(always...))
+			for _, c := range []metav1.Condition{condition(bank, "Valid"), condition(shop, "LinksReady")} {
+				Expect(c.Status).To(Equal(metav1.ConditionFalse))
+				Expect(c.Message).To(ContainSubstring(why))
+			}
+			for _, app := range []*application{bank, shop} {
+				Expect(meta.FindStatusCondition(app.Status.Conditions, conditionDataLinks)).To(BeNil())
+			}
+		}
+		round()
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "dbbank-auth"},
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: "dbbank", Domain: "auth", Image: "example.com/api:1"}})).To(Succeed())
+		expectClosed("has nothing of that name now")
+
+		db := newDatabase("dbbank", "auth", "main")
+		round()
+		Expect(policyNames("dbbank-auth")).To(ConsistOf(append(always, "allow-ingress-from-web-8080", "database-allow-ingress-from-web-5432", "database-link-ingress-from-dbshop-web-5432")...))
+		Expect(policyNames("dbbank-web")).To(ConsistOf(append(always, "allow-egress-to-auth-8080", "database-allow-egress-to-auth-5432")...))
+		Expect(policyNames("dbbank-other")).To(ConsistOf(always...))
+		Expect(policyNames("dbshop-web")).To(ConsistOf(append(always, "database-link-egress-to-dbbank-auth-5432")...))
+		Expect(condition(bank, "Valid").Status).To(Equal(metav1.ConditionTrue))
+		Expect(condition(shop, "LinksReady").Status).To(Equal(metav1.ConditionTrue))
+		for _, app := range []*application{bank, shop} {
+			needs := condition(app, conditionDataLinks)
+			Expect(needs.Reason).To(Equal("LoginNeeded"))
+			Expect(needs.Message).To(And(HavePrefix("Domain web reaches ChoDatabase main at auth-main.dbbank-auth.svc:5432."),
+				ContainSubstring("Secret auth--database--main-credentials in dbbank-auth"), ContainSubstring("new Secret in "+app.Name+"-web")))
+		}
+
+		By("archiving it")
+		db.Status.Lifecycle = lifecycleArchived
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		expectClosed("is archived, so it stays closed")
+		db.Status.Lifecycle = lifecycleActive
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		round()
+		Expect(policyNames("dbbank-auth")).To(ContainElement("database-allow-ingress-from-web-5432"))
+
+		By("not calling it open while the way can't be checked")
+		broken := &listFails{Client: k8sClient}
+		_, _, err := (&ChoApplicationReconciler{Client: broken}).reportPaths(ctx, bank, nil, ownership.Owners{}, false)
+		Expect(err).To(HaveOccurred())
+		Expect(condition(bank, conditionDataLinks).Status).To(Equal(metav1.ConditionUnknown))
+
+		By("deleting it")
+		Expect(k8sClient.Delete(ctx, db)).To(Succeed())
+		newDatabase("dbbank", "auth", "renamed")
+		expectClosed("has nothing of that name now")
+	})
+
+	It("says that a cache of another domain asks for no login", func() {
+		app := newApp("hotapp", nil, domainSpec{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"hot"}, Port: 6379}}},
+			domainSpec{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"hot"}, Port: 6379}})
+		Expect(reconcileApp(app)).To(Succeed())
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "hot", Namespace: "hotapp-auth"},
+			Spec: choristerv1alpha1.ChoCacheSpec{Application: "hotapp", Domain: "auth", Size: "small"}})).To(Succeed())
+		Expect(reconcileApp(app)).To(Succeed())
+		Expect(policyNames("hotapp-auth")).To(ContainElement("cache-allow-ingress-from-web-6379"))
+		needs := condition(app, conditionDataLinks)
+		Expect(needs.Reason).To(Equal("NoLogin"))
+		Expect(needs.Message).To(ContainSubstring("every pod in hotapp-web can read and change everything in it"))
+	})
+
 	It("says which supplied services other domains can't reach", func() {
 		supplies := func(services ...string) *choristerv1alpha1.SupplySpec {
 			return &choristerv1alpha1.SupplySpec{Services: services, Port: 6379}
@@ -382,7 +470,6 @@ var _ = Describe("Isolation in unusual states", func() {
 		valid := condition(app, "Valid")
 		Expect(valid.Status).To(Equal(metav1.ConditionFalse))
 		Expect(strings.Split(valid.Message, "; ")).To(ConsistOf(
-			ContainSubstring(`domain "open" supplies "main", which is a ChoDatabase`),
 			ContainSubstring(`domain "vault" supplies "tokens", which is a ChoCache`),
 			ContainSubstring(`domain "vault" supplies "events", which is a ChoQueue`),
 		))
@@ -525,6 +612,25 @@ var _ = Describe("Isolation in unusual states", func() {
 			return ns.Labels["pod-security.kubernetes.io/enforce"]
 		}, soon, often).Should(Equal("restricted"))
 
+		By("closing the way to a database when it is archived")
+		settle()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(bank), bank)).To(Succeed())
+		before := bank.DeepCopy() // A patch, because the controllers write to these too.
+		bank.Spec.Domains[0].Supplies.Services = []string{"api", "main"}
+		Expect(k8sClient.Patch(ctx, bank, client.MergeFrom(before))).To(Succeed())
+		shop := &application{}
+		Expect(k8sClient.Get(ctx, keyOf(home, "wshop"), shop)).To(Succeed())
+		before = shop.DeepCopy()
+		shop.Spec.Links = append(shop.Spec.Links, choristerv1alpha1.LinkSpec{Name: "d", Target: "wbank", TargetDomain: "pricing", Port: 5432, Consumers: []string{"web"}})
+		Expect(k8sClient.Patch(ctx, shop, client.MergeFrom(before))).To(Succeed())
+		db := newDatabase("wbank", "pricing", "main")
+		Eventually(policyNames, soon, often).WithArguments("wshop-web").Should(ContainElement("database-link-egress-to-wbank-pricing-5432"))
+		settle()
+		db.Status.Lifecycle = lifecycleArchived
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		Eventually(policyNames, soon, often).WithArguments("wshop-web").Should(ConsistOf("default-deny", "allow-same-namespace", "link-egress-to-wbank-pricing-8080"))
+		Eventually(policyNames, soon, often).WithArguments("wbank-pricing").ShouldNot(ContainElement(HavePrefix("database-")))
+
 		By("closing the consumer's side when consent goes")
 		settle()
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(bank), bank)).To(Succeed())
@@ -604,7 +710,6 @@ var _ = Describe("Isolation in unusual states", func() {
 		Eventually(rules, soon, often).Should(Equal(own))
 
 		By("closing what a ChoNetwork opens in a sandbox that is being deleted, before the audit log knows")
-		shop := &application{}
 		Eventually(func() error { // Its controller still writes that it has other policies now.
 			if err := k8sClient.Get(ctx, keyOf(home, "wshop"), shop); err != nil {
 				return err
@@ -672,4 +777,11 @@ func (l *slowLogger) Log(context.Context, audit.Event) error {
 	l.Lock()
 	defer l.Unlock()
 	return nil
+}
+
+// listFails is a client that can't list anything.
+type listFails struct{ client.Client }
+
+func (*listFails) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	return errors.New("the API server is busy")
 }

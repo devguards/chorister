@@ -25,6 +25,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/chorister-dev/chorister/internal/compiler"
 )
 
 // party is one end of a path: pods that no policy tells apart, or something outside.
@@ -225,6 +227,9 @@ func (c *partition) add(namespace *corev1.Namespace, labels map[string]string, p
 		p.running = append(p.running, namespace.Name+"/"+running)
 	}
 	service := ""
+	if cluster := labels[compiler.LabelCluster]; c.mentioned[compiler.LabelCluster][cluster] && labels["app"] == compiler.DatabasePods[0] {
+		service = cluster // All databases have the same label "app".
+	}
 	for _, label := range serviceLabels {
 		if service == "" {
 			service = labels[label]
@@ -494,7 +499,7 @@ func (c *partition) nameAll(known map[string]*corev1.Namespace) {
 		}
 		p.name = p.place + others
 		if services := sortedKeys(c.services[id]); len(services) == 1 && services[0] != "" &&
-			slices.ContainsFunc(serviceLabels, func(label string) bool { return c.mentioned[label][services[0]] }) {
+			slices.ContainsFunc(append([]string{compiler.LabelCluster}, serviceLabels...), func(label string) bool { return c.mentioned[label][services[0]] }) {
 			p.name = p.place + "/" + services[0]
 		}
 		count[p.name]++

@@ -35,8 +35,9 @@ import (
 )
 
 // ValidateConsumesSupplies checks that every consumes reference has a matching supplies declaration.
+// Whether a database that it asks for is there is no question for the spec: the controller says so.
 func ValidateConsumesSupplies(app *choristerv1alpha1.ChoApplication) []string {
-	_, problems := compiler.ResolvePaths(app)
+	_, problems := compiler.ResolvePaths(app, compiler.Undiscovered)
 	return problems
 }
 

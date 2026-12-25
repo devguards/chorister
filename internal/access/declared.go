@@ -117,6 +117,24 @@ func requests(app *choristerv1alpha1.ChoApplication, domain string) []string {
 	return nil
 }
 
+// offered returns the pods that a path leads to and their port, and what they are if they hold data.
+func offered(app *choristerv1alpha1.ChoApplication, p compiler.Path) (to peer, number portRange, what string) {
+	namespace := app.Name + "-" + p.Supplier
+	if p.Kind != "" {
+		what = fmt.Sprintf(": %s %s", p.Kind, strings.Join(p.Services, ", "))
+	}
+	if p.Kind != compiler.KindDatabase {
+		return pods(namespace, p.Services...), port("TCP", p.Port), what
+	}
+	to = pods(namespace, compiler.DatabasePods[0])
+	var clusters []string
+	for _, service := range p.Services {
+		clusters = append(clusters, p.Supplier+"-"+service)
+	}
+	to.selector.add(compiler.LabelCluster, metav1.LabelSelectorOpIn, clusters...)
+	return to, port("TCP", compiler.DatabasePodPort), fmt.Sprintf("%s, port %d of its Service", what, p.Port)
+}
+
 // declarations returns everything that applies to the namespaces of the application, and
 // what doesn't count because it isn't agreed or isn't valid.
 func declarations(in *Input, mine map[string]string) (declared []declaration, notAgreed []string) {
@@ -133,14 +151,15 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 		lookups[name] = []string{lookupOf("*." + in.DNS.ClusterDomain)}
 	}
 
-	paths, problems := compiler.ResolvePaths(app)
+	paths, problems := compiler.ResolvePaths(app, in.Databases)
 	notAgreed = append(notAgreed, problems...)
 	for _, p := range paths {
 		if production(p.Consumer) && production(p.Supplier) {
+			to, number, what := offered(app, p)
 			declared = append(declared, declaration{
-				from: pods(app.Name + "-" + p.Consumer), to: pods(app.Name+"-"+p.Supplier, p.Services...),
-				ports: []portRange{port("TCP", p.Port)}, only: requests(app, p.Supplier), suspended: isolated(app, p.Consumer, p.Supplier),
-				by: fmt.Sprintf("consumes of domain %s, supplies of domain %s", p.Consumer, p.Supplier),
+				from: pods(app.Name + "-" + p.Consumer), to: to,
+				ports: []portRange{number}, only: requests(app, p.Supplier), suspended: isolated(app, p.Consumer, p.Supplier),
+				by: fmt.Sprintf("consumes of domain %s, supplies of domain %s%s", p.Consumer, p.Supplier, what),
 			})
 		}
 	}
@@ -245,7 +264,7 @@ func declaredLinks(in *Input) (declared []declaration, notAgreed []string) {
 			open = withoutIsolation(target)
 		}
 		for _, consumer := range link.Consumers {
-			if problem := compiler.LinkProblem(withoutIsolation(app), link, consumer, open, owners); problem != "" {
+			if problem := compiler.LinkProblem(withoutIsolation(app), link, consumer, open, owners, in.Databases); problem != "" {
 				notAgreed = append(notAgreed, fmt.Sprintf("link %s of application %s, for domain %s: %s", link.Name, app.Name, consumer, problem))
 				continue
 			}
@@ -253,17 +272,18 @@ func declaredLinks(in *Input) (declared []declaration, notAgreed []string) {
 			if suspended == "" {
 				suspended = isolated(target, link.TargetDomain)
 			}
-			var services []string
-			for i := range target.Spec.Domains {
-				if domain := &target.Spec.Domains[i]; domain.Name == link.TargetDomain {
-					services = domain.Supplies.Services
-				}
+			paths, closed := compiler.LinkPaths(target, link.TargetDomain, link.Port, in.Databases)
+			for _, problem := range closed {
+				notAgreed = append(notAgreed, fmt.Sprintf("link %s of application %s, for domain %s: %s", link.Name, app.Name, consumer, problem))
 			}
-			declared = append(declared, declaration{
-				from: pods(app.Name + "-" + consumer), to: pods(target.Name+"-"+link.TargetDomain, services...),
-				ports: []portRange{port("TCP", link.Port)}, only: requests(target, link.TargetDomain), suspended: suspended,
-				by: fmt.Sprintf("link %s of application %s, supplies of domain %s of application %s", link.Name, app.Name, link.TargetDomain, target.Name),
-			})
+			for _, p := range paths {
+				to, number, what := offered(target, p)
+				declared = append(declared, declaration{
+					from: pods(app.Name + "-" + consumer), to: to,
+					ports: []portRange{number}, only: requests(target, link.TargetDomain), suspended: suspended,
+					by: fmt.Sprintf("link %s of application %s, supplies of domain %s of application %s%s", link.Name, app.Name, link.TargetDomain, target.Name, what),
+				})
+			}
 		}
 	}
 	others := map[string]*choristerv1alpha1.ChoApplication{}

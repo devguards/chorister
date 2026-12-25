@@ -52,6 +52,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/ownership"
@@ -174,7 +175,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 
 	// Validate consumes/supplies declarations
-	validationErrors := append(validation.ValidateConsumesSupplies(app), validation.ValidateLinks(app)...)
+	validationErrors := validation.ValidateLinks(app)
 	cycleErr := validation.ValidateCycleDetection(app)
 	if cycleErr != nil {
 		validationErrors = append(validationErrors, cycleErr.Error())
@@ -224,10 +225,10 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if goerrors.Is(err, errUnedited) {
 		return r.holdBack(ctx, app, neighbours, owners, closeErr)
 	}
-	waiting, waitingErr := r.waitingLinks(ctx, app, neighbours, owners)
-	err = goerrors.Join(inspectErr, err, waitingErr)
+	err = goerrors.Join(inspectErr, err)
 	// Here, for the same reason.
-	setLinksCondition(app, neighbours, owners, waiting, err != nil)
+	databases, waiting, pathsErr := r.reportPaths(ctx, app, neighbours, owners, err != nil)
+	err = goerrors.Join(err, pathsErr)
 	// Also after an error above: Tetragon can be missing for good, and then nothing would limit a domain.
 	for _, domain := range app.Spec.Domains {
 		if owners.HasDomain(app, domain.Name) {
@@ -239,11 +240,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 
-	unreachable, err := r.unreachableSupplies(ctx, app)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	validationErrors = append(validationErrors, unreachable...)
+	// What a domain consumes has to be there, too: a database can be archived or deleted.
+	_, problems := compiler.ResolvePaths(app, databases)
+	validationErrors = slices.Concat(problems, validationErrors, compiler.UnreachableSupplies(app, databases))
 
 	for _, domain := range app.Spec.Domains {
 		nsName := desiredDomains[domain.Name]
@@ -316,8 +315,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 // away is closed already, and what it adds waits.
 func (r *ChoApplicationReconciler) holdBack(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, closeErr error) (ctrl.Result, error) {
 	message := uneditedMessage(app)
-	waiting, err := r.waitingLinks(ctx, app, neighbours, owners)
-	setLinksCondition(app, neighbours, owners, waiting, true)
+	_, _, err := r.reportPaths(ctx, app, neighbours, owners, true)
 	setCondition(&app.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
 	if err := goerrors.Join(closeErr, err); err != nil {
 		return ctrl.Result{}, err // reportFailure says so in Ready, and saves it.
@@ -774,6 +772,9 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		UpdateFunc:  func(event.UpdateEvent) bool { return false },
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	})
+	specOrState := func(more ...predicate.Predicate) builder.Predicates {
+		return builder.WithPredicates(predicate.Or(append(more, predicate.GenerationChangedPredicate{}, archivedChanges)...))
+	}
 	c, err := ctrl.NewControllerManagedBy(mgr).
 		WithOptions(closesOnTime()).
 		For(&choristerv1alpha1.ChoApplication{}).
@@ -782,9 +783,9 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.applicationOfPod), builder.WithPredicates(podChanges)).
-		Watches(&choristerv1alpha1.ChoDatabase{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
-		Watches(&choristerv1alpha1.ChoCache{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specOrAltered).
-		Watches(&choristerv1alpha1.ChoQueue{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specOrAltered).
+		Watches(&choristerv1alpha1.ChoDatabase{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specOrState()).
+		Watches(&choristerv1alpha1.ChoCache{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specOrState(alteredChanges)).
+		Watches(&choristerv1alpha1.ChoQueue{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specOrState(alteredChanges)).
 		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specOrAltered).
 		Watches(&choristerv1alpha1.ChoNetwork{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoStorage{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specOrAltered).

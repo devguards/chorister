@@ -59,6 +59,12 @@ func StackGresName(db *choristerv1alpha1.ChoDatabase) string {
 // Databases are the databases that there are, and what a policy for them needs to know.
 type Databases struct {
 	List []choristerv1alpha1.ChoDatabase
+	// Caches, Queues and Computes are what else a domain can supply.
+	Caches   []choristerv1alpha1.ChoCache
+	Queues   []choristerv1alpha1.ChoQueue
+	Computes []choristerv1alpha1.ChoCompute
+	// notRead says that nobody looked at what there is, see Undiscovered.
+	notRead bool
 	// APIPort is the port on which the Kubernetes API server listens itself, which is not the
 	// one of its Service: Cilium sees where a connection really goes.
 	APIPort int
@@ -144,21 +150,26 @@ func AddressOf(endpoint string) (BucketAddress, error) {
 	return at, nil
 }
 
-// ReadDatabases returns the databases in the namespaces that the options say.
+// ReadDatabases returns the databases, and what else a domain can supply, in the namespaces that
+// the options say.
 func ReadDatabases(ctx context.Context, c client.Reader, opts ...client.ListOption) (Databases, error) {
-	list := &choristerv1alpha1.ChoDatabaseList{}
-	if err := c.List(ctx, list, opts...); err != nil {
-		return Databases{}, fmt.Errorf("read the databases: %w", err)
+	list, caches := &choristerv1alpha1.ChoDatabaseList{}, &choristerv1alpha1.ChoCacheList{}
+	queues, computes := &choristerv1alpha1.ChoQueueList{}, &choristerv1alpha1.ChoComputeList{}
+	for what, into := range map[string]client.ObjectList{"databases": list, "caches": caches, "queues": queues, "computes": computes} {
+		if err := c.List(ctx, into, opts...); err != nil {
+			return Databases{}, fmt.Errorf("read the %s: %w", what, err)
+		}
 	}
+	databases := Databases{List: list.Items, Caches: caches.Items, Queues: queues.Items, Computes: computes.Items}
 	if len(list.Items) == 0 {
-		return Databases{}, nil
+		return databases, nil
 	}
-	bucket, err := bucketAddress(ctx, c)
-	if err != nil {
+	var err error
+	if databases.Bucket, err = bucketAddress(ctx, c); err != nil {
 		return Databases{}, err
 	}
-	port, err := apiServerPort(ctx, c)
-	return Databases{List: list.Items, APIPort: port, Bucket: bucket}, err
+	databases.APIPort, err = apiServerPort(ctx, c)
+	return databases, err
 }
 
 // bucketAddress returns where the bucket is, or nil if there is none that a way can lead to:

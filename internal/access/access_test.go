@@ -108,7 +108,7 @@ func shop(t *testing.T, change func(shop *choristerv1alpha1.ChoApplication)) *In
 	apps := map[string]*choristerv1alpha1.ChoApplication{"shop": app, "bank": bank}
 	for _, a := range apps {
 		for _, domain := range a.Spec.Domains {
-			for _, o := range slices.Concat(compiler.CompileDomainPolicies(a, domain.Name, owners(in), in.DNS, in.Databases), compiler.CompileLinkPolicies(a, domain.Name, apps, owners(in))) {
+			for _, o := range slices.Concat(compiler.CompileDomainPolicies(a, domain.Name, owners(in), in.DNS, in.Databases), compiler.CompileLinkPolicies(a, domain.Name, apps, owners(in), in.Databases)) {
 				switch o := o.(type) {
 				case *networkingv1.NetworkPolicy:
 					in.NetworkPolicies = append(in.NetworkPolicies, *o)
@@ -464,4 +464,85 @@ func TestWhatNoPolicyStops(t *testing.T) {
 	if n := Compare(in).Count(); n.Unknown != 1 {
 		t.Errorf("a domain without a namespace has to count as unknown: %+v", n)
 	}
+}
+
+// A domain that supplies its database, cache and queue opens one port of each, to the domain that
+// declares it. Everything else that somebody could try stays closed.
+func TestWayToTheDataOfAnotherDomain(t *testing.T) {
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "cho-system"}}
+	app.Spec.Domains = []choristerv1alpha1.DomainSpec{
+		{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api", "main", "hot", "jobs"}, Port: 8080}},
+		{Name: "other"},
+		{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{
+			{Domain: "auth", Services: []string{"main"}, Port: 5432}, {Domain: "auth", Services: []string{"hot"}, Port: 6379}, {Domain: "auth", Services: []string{"jobs"}, Port: 4222}}},
+	}
+	sandbox := choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "dana", Namespace: "cho-system"},
+		Spec: choristerv1alpha1.ChoSandboxSpec{Application: "shop", Domain: "web", Name: "dana"}}
+	in := &Input{App: app, DNS: compiler.UsualDNS(), Applications: []choristerv1alpha1.ChoApplication{*app}, Sandboxes: []choristerv1alpha1.ChoSandbox{sandbox}}
+	claims := make([]ownership.Claim, 0, 1+len(app.Spec.Domains))
+	claims = append(claims, ownership.ForSandbox(&sandbox))
+	for _, domain := range app.Spec.Domains {
+		claims = append(claims, ownership.ForDomain(app, domain.Name))
+	}
+	run := func(namespace, name string, labels map[string]string) {
+		in.Pods = append(in.Pods, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels}, Status: corev1.PodStatus{Phase: corev1.PodRunning}})
+	}
+	for _, claim := range claims {
+		in.Namespaces = append(in.Namespaces, corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: claim.Namespace,
+			Labels: map[string]string{corev1.LabelMetadataName: claim.Namespace}, Annotations: map[string]string{ownership.Annotation: claim.Owner}}})
+		at := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: claim.Namespace} }
+		for _, name := range []string{"main", "beside"} {
+			in.Databases.List = append(in.Databases.List, choristerv1alpha1.ChoDatabase{ObjectMeta: at(name), Spec: choristerv1alpha1.ChoDatabaseSpec{Domain: "auth"}})
+			run(claim.Namespace, name+"-0", map[string]string{"app": "StackGresCluster", "stackgres.io/cluster-name": "auth-" + name})
+		}
+		in.Databases.Caches = append(in.Databases.Caches, choristerv1alpha1.ChoCache{ObjectMeta: at("hot")})
+		in.Databases.Queues = append(in.Databases.Queues, choristerv1alpha1.ChoQueue{ObjectMeta: at("jobs")})
+		for _, name := range []string{"api", "hot", "jobs"} {
+			run(claim.Namespace, name, map[string]string{"app": name})
+		}
+		run(claim.Namespace, "backup", map[string]string{"app": "StackGresBackup", "stackgres.io/cluster-name": "auth-main"})
+	}
+	write := func() {
+		in.NetworkPolicies, in.CiliumPolicies = nil, nil
+		for _, domain := range app.Spec.Domains {
+			for _, o := range compiler.CompileDomainPolicies(app, domain.Name, owners(in), in.DNS, in.Databases) {
+				if policy, ok := o.(*networkingv1.NetworkPolicy); ok {
+					in.NetworkPolicies = append(in.NetworkPolicies, *policy)
+				}
+			}
+		}
+		in.NetworkPolicies = append(in.NetworkPolicies, *compiler.CompileDefaultDeny(claims[0].Namespace, nil), *compiler.CompileAllowSameNamespace(claims[0].Namespace, nil))
+	}
+	between := func(verdict Verdict) (found []string) {
+		for _, line := range rows(Compare(in), verdict) {
+			from, to, _ := strings.Cut(line, " -> ")
+			// The sandboxes and domains themselves are open inside.
+			if fromPlace, _, _ := strings.Cut(from, " "); strings.HasPrefix(to, "shop-") && !strings.HasPrefix(to, strings.SplitN(fromPlace, "/", 2)[0]+" ") && !strings.HasPrefix(to, strings.SplitN(fromPlace, "/", 2)[0]+"/") {
+				found = append(found, line)
+			}
+		}
+		return found
+	}
+	ways := []string{"shop-web (all pods) -> shop-auth/auth-main TCP 6432", "shop-web (all pods) -> shop-auth/hot TCP 6379", "shop-web (all pods) -> shop-auth/jobs TCP 4222"}
+	write()
+	expect(t, "open", between(Open), ways...)
+	expect(t, "not declared", between(NotDeclared))
+	expect(t, "closed", between(Closed))
+	var by []string
+	for _, row := range Compare(in).Rows {
+		if row.To == "shop-auth/auth-main" && row.Ports == "TCP 6432" {
+			by = append(by, row.DeclaredBy...)
+		}
+	}
+	expect(t, "declared by", by, "consumes of domain web, supplies of domain auth: ChoDatabase main, port 5432 of its Service")
+
+	// The comparison doesn't go by the policies that chorister would write.
+	in.Databases.List[2].Status.Lifecycle = "Archived" // main of auth
+	expect(t, "open but archived", between(NotDeclared), ways[0])
+	write()
+	expect(t, "open after that", between(Open), ways[1:]...)
+	expect(t, "not declared after that", between(NotDeclared))
+	in.NetworkPolicies = nil
+	bad(t, in, "{apiVersion: networking.k8s.io/v1, kind: NetworkPolicy, metadata: {name: x, namespace: shop-auth}, spec: {podSelector: {}, policyTypes: [Ingress]}}")
+	expect(t, "without the policies", between(Closed), ways[1:]...)
 }

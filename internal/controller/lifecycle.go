@@ -28,7 +28,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/validation"
@@ -74,6 +76,17 @@ func lifecycleOf(obj client.Object) *lifecycle {
 
 func (l *lifecycle) archived() bool {
 	return *l.state == lifecycleArchived || *l.state == lifecycleDeletable
+}
+
+// archivedChanges wakes the application when something is archived or comes back: the ways that
+// other domains have to it close and open with that.
+var archivedChanges = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		return lifecycleOf(e.ObjectOld).archived() != lifecycleOf(e.ObjectNew).archived()
+	},
 }
 
 // bringBack makes an archived resource an active one again. Its controller does the rest.

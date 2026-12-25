@@ -118,7 +118,7 @@ func TestResolvePaths(t *testing.T) {
 			app := &choristerv1alpha1.ChoApplication{Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{
 				{Name: "pay", Consumes: tt.consumes}, {Name: "auth", Supplies: tt.supplies},
 			}}}
-			paths, problems := ResolvePaths(app)
+			paths, problems := ResolvePaths(app, Databases{})
 			var want []Path
 			if tt.want != nil {
 				want = []Path{{Consumer: "pay", Supplier: "auth", Port: tt.supplies.Port, Services: tt.want}}
@@ -179,13 +179,13 @@ func TestLinkProblem(t *testing.T) {
 			owners := ownership.Owners{"shop-web": "ChoApplication/ns/shop", "bank-pricing": "ChoApplication/ns/bank"}
 			tt.change(app, target, &app.Spec.Links[0], owners)
 
-			got := LinkProblem(app, app.Spec.Links[0], "web", target, owners)
+			got := LinkProblem(app, app.Spec.Links[0], "web", target, owners, Databases{})
 			if (got == "") != (tt.want == "") || !strings.Contains(got, tt.want) {
 				t.Errorf("problem = %q, want %q", got, tt.want)
 			}
 			// Both sides must come to the same conclusion.
-			out := CompileLinkPolicies(app, "web", map[string]*application{"bank": target}, owners)
-			in := CompileLinkPolicies(target, app.Spec.Links[0].TargetDomain, map[string]*application{"shop": app}, owners)
+			out := CompileLinkPolicies(app, "web", map[string]*application{"bank": target}, owners, Databases{})
+			in := CompileLinkPolicies(target, app.Spec.Links[0].TargetDomain, map[string]*application{"shop": app}, owners, Databases{})
 			if open := tt.want == ""; (len(out) == 1) != open || (len(in) == 1) != open {
 				t.Errorf("got %d policies out and %d in, link open: %v", len(out), len(in), open)
 			}
@@ -193,10 +193,10 @@ func TestLinkProblem(t *testing.T) {
 	}
 
 	app := &application{ObjectMeta: metav1.ObjectMeta{Name: "shop"}, Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{{Name: "web"}}}}
-	if got := LinkProblem(app, link{Target: "shop"}, "web", nil, nil); !strings.Contains(got, "use consumes") {
+	if got := LinkProblem(app, link{Target: "shop"}, "web", nil, nil, Databases{}); !strings.Contains(got, "use consumes") {
 		t.Errorf("link to itself: %q", got)
 	}
-	if got := LinkProblem(app, link{Target: "bank"}, "web", nil, nil); !strings.Contains(got, "there is no application") {
+	if got := LinkProblem(app, link{Target: "bank"}, "web", nil, nil, Databases{}); !strings.Contains(got, "there is no application") {
 		t.Errorf("link to nothing: %q", got)
 	}
 }

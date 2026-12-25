@@ -1,0 +1,185 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package compiler
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+)
+
+// The kinds that hold data and that a domain can supply to others. They are stores here.
+const (
+	KindDatabase = "ChoDatabase"
+	KindCache    = "ChoCache"
+	KindQueue    = "ChoQueue"
+)
+
+// storePorts are the ports for clients, which consumers declare. The others of a store are never
+// opened: 5433 goes past the pooler of a database, 6222 and 8222 are between the servers of a
+// queue and for its monitoring.
+var storePorts = map[int]string{5432: KindDatabase, 6379: KindCache, 4222: KindQueue}
+
+// DatabasePodPort is where the pods of a database take what comes to port 5432 of its Service:
+// the pooler listens there. Policies see the port of the pod. Port 5432 of the pod is
+// PostgreSQL itself, which the Service offers as 5433.
+const DatabasePodPort = 6432
+
+// LabelCluster is where StackGres writes the name of the SGCluster on its pods.
+const LabelCluster = "stackgres.io/cluster-name"
+
+// Undiscovered stands for what there is where nobody looked. A store may then be what its port
+// says. That is for the checks of a spec alone: a database can come later than the
+// application that supplies it.
+var Undiscovered = Databases{notRead: true}
+
+// offer says what service, which domain supplies, is for somebody who asks for it on port: the
+// kind of a store, or "" for anything else. A store always has the port of its kind, and what is
+// in supplies.port is for the others: so a domain can supply an API and its database.
+//
+// problem explains what stays closed. It follows on the name of the domain. With otherPort, the
+// service is supplied, but not on this port.
+func (d Databases) offer(application string, domain *choristerv1alpha1.DomainSpec, service string, port int) (kind, problem string, otherPort bool) {
+	wanted, supplied := storePorts[port], port == domain.Supplies.Port
+	wrongPort := fmt.Sprintf("on port %d but %q supplies on port %d", port, domain.Name, domain.Supplies.Port)
+	if d.notRead {
+		if supplied || wanted != "" {
+			return wanted, "", false
+		}
+		return "", wrongPort, true
+	}
+	namespace := application + "-" + domain.Name
+	compute, other, ownPort := false, "", 0
+	for i := range d.Computes {
+		compute = compute || d.Computes[i].Namespace == namespace && d.Computes[i].Name == service
+	}
+	for _, store := range d.stores(namespace) {
+		name := fmt.Sprintf("service %q, which is a %s", service, store.kind)
+		switch {
+		case store.name != service:
+		case store.kind != wanted:
+			other, ownPort = name, store.port
+		case store.gone != "":
+			return wanted, fmt.Sprintf("%s that %s, so it stays closed", name, store.gone), false
+		case domain.Sensitivity == "restricted":
+			return wanted, name + " that stays closed: " + notHTTP, false
+		default:
+			return wanted, "", false
+		}
+	}
+	switch {
+	case supplied && (compute || other == "" && wanted == ""):
+		return "", "", false
+	case other != "" && !compute:
+		return "", fmt.Sprintf("%s, on port %d: that kind is supplied on port %d only", other, port, ownPort), true
+	case wanted != "" && !compute:
+		return wanted, fmt.Sprintf("service %q on port %d, but domain %q has nothing of that name now", service, port, domain.Name), false
+	}
+	return "", wrongPort, true
+}
+
+// UnreachableSupplies names the stores that a restricted domain supplies: nobody can reach them,
+// whoever consumes them.
+func UnreachableSupplies(app *choristerv1alpha1.ChoApplication, databases Databases) []string {
+	var problems []string
+	for _, domain := range app.Spec.Domains {
+		if domain.Supplies == nil || domain.Sensitivity != "restricted" {
+			continue
+		}
+		for _, store := range databases.stores(app.Name + "-" + domain.Name) {
+			if slices.Contains(domain.Supplies.Services, store.name) {
+				problems = append(problems, fmt.Sprintf("domain %q supplies %q, which is a %s that stays closed: %s", domain.Name, store.name, store.kind, notHTTP))
+			}
+		}
+	}
+	return problems
+}
+
+const notHTTP = "other domains can speak only HTTP to a restricted domain, and it doesn't speak that"
+
+// store is a ChoDatabase, ChoCache or ChoQueue.
+type store struct {
+	kind, name string
+	port       int
+	// gone says why nobody may reach it any more.
+	gone string
+}
+
+func (d Databases) stores(namespace string) []store {
+	var stores []store
+	add := func(port int, object client.Object, lifecycle string) {
+		if object.GetNamespace() != namespace {
+			return
+		}
+		s := store{kind: storePorts[port], name: object.GetName(), port: port}
+		if !object.GetDeletionTimestamp().IsZero() {
+			s.gone = "is being deleted"
+		} else if lifecycle == "Archived" || lifecycle == "Deletable" {
+			s.gone = "is archived"
+		}
+		stores = append(stores, s)
+	}
+	for i := range d.List {
+		add(5432, &d.List[i], d.List[i].Status.Lifecycle)
+	}
+	for i := range d.Caches {
+		add(6379, &d.Caches[i], d.Caches[i].Status.Lifecycle)
+	}
+	for i := range d.Queues {
+		add(4222, &d.Queues[i], d.Queues[i].Status.Lifecycle)
+	}
+	return stores
+}
+
+// policyName returns the name of a policy for the path. Those for stores begin with another word:
+// a domain can supply a compute on the same port, and a name that ends in one could also belong to
+// another domain.
+func (p Path) policyName(name string) string {
+	if p.Kind == "" {
+		return name
+	}
+	return strings.ToLower(strings.TrimPrefix(p.Kind, "Cho")) + "-" + name
+}
+
+// podPort is the port of the path on the pods.
+func (p Path) podPort() int {
+	if p.Kind == KindDatabase {
+		return DatabasePodPort
+	}
+	return p.Port
+}
+
+// pods selects the pods of the path.
+func (p Path) pods() *metav1.LabelSelector {
+	if p.Kind != KindDatabase {
+		return podsOf(p.Services)
+	}
+	clusters := make([]string, len(p.Services))
+	for i, service := range p.Services {
+		clusters[i] = p.Supplier + "-" + service // as StackGresName
+	}
+	// Without the first label it would be the pod that starts a backup too.
+	return &metav1.LabelSelector{
+		MatchLabels:      map[string]string{"app": DatabasePods[0]},
+		MatchExpressions: []metav1.LabelSelectorRequirement{{Key: LabelCluster, Operator: metav1.LabelSelectorOpIn, Values: clusters}},
+	}
+}

@@ -210,7 +210,7 @@ func narrowed(existing, wanted *unstructured.Unstructured) *unstructured.Unstruc
 func serviceSelector(node any) map[string]any {
 	switch n := node.(type) {
 	case map[string]any:
-		if n["key"] == "app" && n["operator"] == "In" {
+		if (n["key"] == "app" || n["key"] == compiler.LabelCluster) && n["operator"] == "In" {
 			return n
 		}
 		for _, child := range n {
@@ -407,7 +407,7 @@ func (r *ChoApplicationReconciler) recordNamespaces(ctx context.Context, app *ch
 // domainObjects returns everything the application wants in the namespace of a domain.
 func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases) []*unstructured.Unstructured {
 	var objects []*unstructured.Unstructured
-	policies := append(compiler.CompileDomainPolicies(app, domain.Name, owners, dns, databases), compiler.CompileLinkPolicies(app, domain.Name, neighbours, owners)...)
+	policies := append(compiler.CompileDomainPolicies(app, domain.Name, owners, dns, databases), compiler.CompileLinkPolicies(app, domain.Name, neighbours, owners, databases)...)
 	for _, policy := range policies {
 		objects = append(objects, toUnstructured(policy))
 	}
@@ -533,46 +533,6 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 	return goerrors.Join(errs...)
 }
 
-// unreachableSupplies names the supplied services that other domains can't reach
-// although both sides declare them, because of what kind of thing they are.
-func (r *ChoApplicationReconciler) unreachableSupplies(ctx context.Context, app *choristerv1alpha1.ChoApplication) ([]string, error) {
-	const notHTTP = "other domains can speak only HTTP to a restricted domain, and it doesn't speak that"
-	var problems []string
-	for _, domain := range app.Spec.Domains {
-		if domain.Supplies == nil {
-			continue
-		}
-		restricted := domain.Sensitivity == "restricted"
-		for _, kind := range []struct {
-			name, reason string
-			list         client.ObjectList
-			affected     bool
-		}{
-			// StackGres needs the "app" label of its pods for itself, so no policy finds them by name.
-			{"ChoDatabase", "chorister can't open a database to other domains yet. Supply a service in front of it", &choristerv1alpha1.ChoDatabaseList{}, true},
-			{"ChoCache", notHTTP, &choristerv1alpha1.ChoCacheList{}, restricted},
-			{"ChoQueue", notHTTP, &choristerv1alpha1.ChoQueueList{}, restricted},
-		} {
-			if !kind.affected {
-				continue
-			}
-			if err := r.List(ctx, kind.list, client.InNamespace(app.Name+"-"+domain.Name)); err != nil {
-				return nil, err
-			}
-			err := meta.EachListItem(kind.list, func(item runtime.Object) error {
-				if name := item.(client.Object).GetName(); slices.Contains(domain.Supplies.Services, name) {
-					problems = append(problems, fmt.Sprintf("domain %q supplies %q, which is a %s that stays closed: %s", domain.Name, name, kind.name, kind.reason))
-				}
-				return nil
-			})
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	return problems, nil
-}
-
 // neighbours returns the other applications in the namespace of an application, by
 // name. Links are looked up here only: otherwise anybody who may create an
 // application called "bank" in some other namespace could speak for bank.
@@ -684,12 +644,12 @@ const linkCheckInterval = 5 * time.Second
 // waitingLinks returns the paths that both applications declare, but whose target
 // hasn't written its policy yet. The target does that in its own time: it can be
 // waiting for the audit log, or fail.
-func (r *ChoApplicationReconciler) waitingLinks(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) (map[string]bool, error) {
+func (r *ChoApplicationReconciler) waitingLinks(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, databases compiler.Databases) (map[string]bool, error) {
 	waiting := map[string]bool{}
 	for _, link := range app.Spec.Links {
 		for _, consumer := range link.Consumers {
 			target := neighbours[link.Target]
-			if owners == nil || compiler.LinkProblem(app, link, consumer, target, owners) != "" {
+			if owners == nil || compiler.LinkProblem(app, link, consumer, target, owners, databases) != "" {
 				continue
 			}
 			// With this path as the only link, what the target has to write is its policy.
@@ -697,7 +657,7 @@ func (r *ChoApplicationReconciler) waitingLinks(ctx context.Context, app *choris
 			only := link
 			only.Consumers = []string{consumer}
 			from.Spec.Links, to.Spec.Links = []choristerv1alpha1.LinkSpec{only}, nil
-			for _, policy := range compiler.CompileLinkPolicies(to, link.TargetDomain, map[string]*choristerv1alpha1.ChoApplication{app.Name: from}, owners) {
+			for _, policy := range compiler.CompileLinkPolicies(to, link.TargetDomain, map[string]*choristerv1alpha1.ChoApplication{app.Name: from}, owners, databases) {
 				want := toUnstructured(policy)
 				have := &unstructured.Unstructured{}
 				have.SetGroupVersionKind(want.GroupVersionKind())
@@ -718,6 +678,76 @@ func (r *ChoApplicationReconciler) waitingLinks(ctx context.Context, app *choris
 	return waiting, nil
 }
 
+// reportPaths says in the conditions which links and which ways to data are open. failed tells that
+// the policies may not be in place, so nothing counts as open. For waiting see waitingLinks.
+func (r *ChoApplicationReconciler) reportPaths(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, failed bool) (databases compiler.Databases, waiting map[string]bool, err error) {
+	databases, err = compiler.ReadDatabases(ctx, r.Client)
+	if err != nil {
+		owners = nil // Without the databases, nobody knows what is open either.
+	} else {
+		waiting, err = r.waitingLinks(ctx, app, neighbours, owners, databases)
+	}
+	failed = failed || err != nil
+	setLinksCondition(app, neighbours, owners, databases, waiting, failed)
+	setDataLinksCondition(app, neighbours, owners, databases, waiting, failed)
+	return databases, waiting, err
+}
+
+// conditionDataLinks is there while a domain has a way to a database, cache or queue of another one.
+const conditionDataLinks = "DataLinks"
+
+// setDataLinksCondition says for each open way to data of another domain what the consumer still needs:
+// chorister opens the way, but gives nobody the login of another domain. What is closed is in
+// the conditions Valid and LinksReady.
+func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, databases compiler.Databases, waiting map[string]bool, failed bool) {
+	condition := metav1.Condition{Type: conditionDataLinks, Status: metav1.ConditionTrue, Reason: "NoLogin", ObservedGeneration: app.Generation}
+	var messages []string
+	add := func(supplier *choristerv1alpha1.ChoApplication, consumer string, path compiler.Path) {
+		if path.Kind == "" {
+			return
+		}
+		from, to := app.Name+"-"+consumer, supplier.Name+"-"+path.Supplier
+		for _, name := range path.Services {
+			host, needs := name, fmt.Sprintf("It asks for no login: every pod in %s can read and change everything in it", from)
+			if path.Kind == compiler.KindDatabase {
+				condition.Reason = "LoginNeeded"
+				host = path.Supplier + "-" + name // The Service of StackGres.
+				needs = fmt.Sprintf("A compute needs a login for it, and chorister gives it none: somebody who may read Secret %s--database--%s-credentials in %s "+
+					"has to put its keys into a new Secret in %s, under a name that doesn't begin with %q, and again after each new password. "+
+					"Whoever has that login can do in the database what domain %s can", path.Supplier, name, to, from, consumer+"-", path.Supplier)
+			}
+			messages = append(messages, fmt.Sprintf("Domain %s reaches %s %s at %s.%s.svc:%d. %s", consumer, path.Kind, name, host, to, path.Port, needs))
+		}
+	}
+	if owners != nil {
+		for _, path := range compiler.OpenPaths(app, owners, databases) {
+			add(app, path.Consumer, path)
+		}
+		for _, link := range app.Spec.Links {
+			for _, consumer := range link.Consumers {
+				target := neighbours[link.Target]
+				if waiting[linkPath(link, consumer)] || compiler.LinkProblem(app, link, consumer, target, owners, databases) != "" {
+					continue
+				}
+				paths, _ := compiler.LinkPaths(target, link.TargetDomain, link.Port, databases)
+				for _, path := range paths {
+					add(target, consumer, path)
+				}
+			}
+		}
+	}
+	switch {
+	case len(messages) == 0 && (!failed || meta.FindStatusCondition(app.Status.Conditions, conditionDataLinks) == nil):
+		meta.RemoveStatusCondition(&app.Status.Conditions, conditionDataLinks)
+		return
+	case failed:
+		condition.Status, condition.Reason = metav1.ConditionUnknown, reasonReconcileFailed
+		messages = append([]string{"The last reconcile failed, see Ready, so these ways may not be open"}, messages...)
+	}
+	condition.Message = joinMessages(messages)
+	setCondition(&app.Status.Conditions, condition)
+}
+
 func linkPath(link choristerv1alpha1.LinkSpec, consumer string) string {
 	return fmt.Sprintf("link %q from %s to %s/%s:%d", link.Name, consumer, link.Target, link.TargetDomain, link.Port)
 }
@@ -725,7 +755,7 @@ func linkPath(link choristerv1alpha1.LinkSpec, consumer string) string {
 // setLinksCondition says for each link whether it is open, and if not, what to do.
 // waiting comes from waitingLinks. failed tells that the policies may not be in place,
 // so no link counts as open.
-func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, waiting map[string]bool, failed bool) {
+func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, databases compiler.Databases, waiting map[string]bool, failed bool) {
 	if len(app.Spec.Links) == 0 {
 		meta.RemoveStatusCondition(&app.Status.Conditions, "LinksReady")
 		return
@@ -738,7 +768,7 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 	}
 	var first, closed, open []string
 	if failed {
-		condition.Status, condition.Reason = metav1.ConditionUnknown, "ReconcileFailed"
+		condition.Status, condition.Reason = metav1.ConditionUnknown, reasonReconcileFailed
 		first = []string{"The last reconcile failed, see Ready, so what is said here about links may not be true yet"}
 	}
 	links := app.Spec.Links
@@ -748,7 +778,8 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 	for _, link := range links {
 		for _, consumer := range link.Consumers {
 			path := linkPath(link, consumer)
-			switch problem := compiler.LinkProblem(app, link, consumer, neighbours[link.Target], owners); {
+			problem := compiler.LinkProblem(app, link, consumer, neighbours[link.Target], owners, databases)
+			switch {
 			case problem != "":
 				condition.Status, condition.Reason = metav1.ConditionFalse, "Closed"
 				closed = append(closed, path+" is closed: "+problem)
@@ -759,6 +790,13 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 				open = append(open, path+" is open, but its rateLimit and circuitBreaker are not enforced")
 			default:
 				open = append(open, path+" is open")
+			}
+			if problem != "" {
+				continue
+			}
+			if _, not := compiler.LinkPaths(neighbours[link.Target], link.TargetDomain, link.Port, databases); len(not) > 0 {
+				condition.Status, condition.Reason = metav1.ConditionFalse, "Closed"
+				closed = append(closed, path+" doesn't reach all that is supplied: "+strings.Join(not, ", "))
 			}
 		}
 	}
@@ -781,6 +819,9 @@ func (r *ChoApplicationReconciler) notRecorded(ctx context.Context, app *chorist
 	return goerrors.Join(closeErr, auditErr)
 }
 
+// reasonReconcileFailed says that the last round ended in an error.
+const reasonReconcileFailed = "ReconcileFailed"
+
 // reasonNoLastBackup says that something waits, because production data would be gone for good.
 const reasonNoLastBackup = "NoLastBackup"
 
@@ -793,7 +834,7 @@ func (r *ChoApplicationReconciler) reportFailure(ctx context.Context, app *chori
 		r.reportWaitingLinks(ctx, app) // writeAudit has reported the rest.
 		return
 	}
-	reason := "ReconcileFailed"
+	reason := reasonReconcileFailed
 	if ownership.IsRefused(err) {
 		reason = reasonNamespaceRefused
 	}
@@ -827,15 +868,11 @@ func (r *ChoApplicationReconciler) reportWaitingLinks(ctx context.Context, app *
 	if err == nil {
 		owners, err = ownership.ListOwners(ctx, r.Client)
 	}
-	var waiting map[string]bool
-	if err == nil {
-		waiting, err = r.waitingLinks(ctx, fresh, neighbours, owners)
-	}
-	if err != nil {
+	before := fresh.DeepCopy()
+	_, _, pathsErr := r.reportPaths(ctx, fresh, neighbours, owners, true)
+	if err = goerrors.Join(err, pathsErr); err != nil {
 		log.Error(err, "Failed to look up the links of ChoApplication")
 	}
-	before := fresh.DeepCopy()
-	setLinksCondition(fresh, neighbours, owners, waiting, true)
 	if equality.Semantic.DeepEqual(before.Status, fresh.Status) {
 		return
 	}

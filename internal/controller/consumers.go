@@ -71,7 +71,7 @@ func (r *ChoPromotionRequestReconciler) consumers(ctx context.Context, pr *chori
 		consumers = append(consumers, c)
 		return err
 	}
-	paths, _ := compiler.ResolvePaths(app)
+	paths, _ := compiler.ResolvePaths(app, compiler.Undiscovered)
 	for _, path := range paths {
 		if path.Supplier != pr.Spec.Domain || path.Consumer == pr.Spec.Domain {
 			continue
@@ -136,7 +136,7 @@ func (r *ChoPromotionRequestReconciler) startsToUse(ctx context.Context, pr *cho
 	}
 	type place struct{ application, domain, words string }
 	var suppliers []place
-	paths, _ := compiler.ResolvePaths(app)
+	paths, _ := compiler.ResolvePaths(app, compiler.Undiscovered)
 	for _, path := range paths {
 		if path.Consumer == pr.Spec.Domain && path.Supplier != pr.Spec.Domain {
 			suppliers = append(suppliers, place{app.Name, path.Supplier, "domain " + path.Supplier})

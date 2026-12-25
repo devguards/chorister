@@ -103,8 +103,9 @@ Nothing left here.
       own pod (127.0.0.1:4317). Alloy runs the example file of its image and sends only its own metrics, to itself.
       Grafana has no data sources and doesn't load chorister's dashboards. Mimir and Tempo without a bucket, and
       Grafana always, lose everything at a restart.
-- [ ] **A domain can't offer its database to another one.** The pods of a database don't carry the name that the
-      policies look for, so a supplied database stays closed. The app's status says so; make it work.
+- [ ] **A domain that uses the database of another one gets no login.** The way opens when both sides declare it (not
+      tried on a cluster yet), but somebody has to copy the login of the owner by hand, with all its rights. Make a user
+      for each consumer, with its Secret in the namespace of the consumer, that goes when the link does.
 - [ ] **Internet ingress can't check a login.** Paths that ask for a JWT, a claim or a signature stay unpublished, so a
       ChoNetwork with ingress is never Ready. Cilium's Gateway API can't check them. Its Envoy has the filter
       (`jwt_authn`), but that takes a listener of our own (CiliumEnvoyConfig), or another gateway.
