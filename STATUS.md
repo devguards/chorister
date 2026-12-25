@@ -124,7 +124,7 @@ means:
   belong to chorister, except `chorister.dev/rev`; so does the Pod Security level of its namespaces.
   Only chorister deletes these namespaces, when a sandbox, a domain or an application goes: not an
   administrator, and not Kubernetes for an owner that somebody wrote on one. The same holds for the volume claims
-  in production, until the time of an archived component is over. Secrets, ConfigMaps and SGClusters that chorister or
+  in production, until the time of an archived component, or of a claim that a cache left behind, is over. Secrets, ConfigMaps and SGClusters that chorister or
   an operator made for a component there are changed and deleted only by those two; what people put there stays theirs.
   Not covered: in the own sandbox a member can read the token of a database with `kubectl exec`. It
   works while that pod lives, for what StackGres lets the pod do in the sandbox.
@@ -221,6 +221,12 @@ means:
   A database, queue, cache or storage that it no longer has is archived, with its data. The request
   (`status.content.archives` and `removes`), `approve`, the web UI and the audit log show both
   before the approval: first what is archived and until when it is kept at least. What isn't shown there stays as it is.
+  A cache that gets fewer instances, or keeps nothing on a disk any more, leaves volume claims behind. They are kept like something
+  archived, for the same time from that promotion. The request (`leaves`) says so, and `status.volumes` of the application has the
+  time (`deletableAfter`). After it, chorister marks the claim and anybody with the rights may delete it. If the instances come back
+  before somebody does, they find their data, and the request says that before the approval (`startsWith`), like the events about it. If that
+  changes before the promotion starts, it fails (`OldDataChanged`). If production is in a cluster of its own, nobody keeps a record
+  of volumes there: the request shows both all the same, but such a claim gets no mark.
   A promotion that archives something while a compute in production goes on using it fails before anybody approves
   (`ArchivedDependency`, with the names). A use is seen where a compute names the Secret or the address in its
   variables, command or arguments. Nothing in a compute can name a ChoStorage yet.

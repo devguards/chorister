@@ -176,6 +176,14 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchivedDependency",
 				fmt.Sprintf("Promotion blocked: %s. Put what they use into the sandbox, or take out what refers to it, and ask again", strings.Join(uses, "; ")))
 		}
+		_, starts, err := content.claimChanges(ctx, production, nil, pr.Spec.Application+"-"+pr.Spec.Domain, there)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !slices.EqualFunc(starts, pr.Status.Content.StartsWith, choristerv1alpha1.FoundClaim.Same) {
+			return ctrl.Result{}, r.askAgain(ctx, pr, "OldDataChanged",
+				"Which data is there already, for what this promotion puts into production, changed after the request")
+		}
 	}
 
 	// Initial state: set to Pending
@@ -291,7 +299,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 
 		// Archive stateful resources that exist in production but not in sandbox
-		if err := content.archiveOrphans(ctx, production, prodNs, pr, archiveRetention(app), goOn); err != nil {
+		if err := content.archiveOrphans(ctx, production, prodNs, pr, app, goOn); err != nil {
 			return ctrl.Result{}, end(err, "ArchiveFailed", "archive orphaned resources")
 		}
 
@@ -444,6 +452,11 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	until := metav1.NewTime(time.Now().Add(archiveRetention(app)))
 	for _, orphan := range content.orphans(production) {
 		summary.Archives = append(summary.Archives, choristerv1alpha1.ArchivedResource{Kind: orphan.kind, Name: orphan.object.GetName(), DeletableAfter: &until})
+	}
+	if production != nil {
+		if summary.Leaves, summary.StartsWith, err = content.claimChanges(ctx, target, app, pr.Spec.Application+"-"+pr.Spec.Domain, production); err != nil {
+			return nil, err
+		}
 	}
 	pr.Status.Content, pr.Status.TargetCluster = summary, cluster
 	return content, r.Status().Update(ctx, pr)

@@ -79,6 +79,8 @@ type componentsLost struct {
 	changing map[string]bool
 	// volumes is what status.volumes should be.
 	volumes map[string]choristerv1alpha1.PromotedVolume
+	// marks are the claims that need the mark that their time is over.
+	marks []*corev1.PersistentVolumeClaim
 	// elsewhere are the domains whose production is in another cluster, with its name.
 	elsewhere []string
 }
@@ -170,7 +172,7 @@ func lookForLost(ctx context.Context, c client.Reader, app *choristerv1alpha1.Ch
 // lossOf returns nil if obj, which is what has the name of component now, is that component.
 func lossOf(component choristerv1alpha1.PromotedComponent, obj client.Object) *loss {
 	one := &loss{component: component, state: missingGone,
-		expired: component.DeletableAfter != nil && !time.Now().Before(component.DeletableAfter.Time)}
+		expired: over(component.DeletableAfter)}
 	switch {
 	case obj == nil:
 	case component.UID != "" && component.UID != string(obj.GetUID()):
@@ -204,6 +206,11 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 	lost, err := findLost(ctx, r.Client, app)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	for _, claim := range lost.marks {
+		if err := switchMark(ctx, r.Client, claim); err != nil {
+			return nil, nil, nil, err
+		}
 	}
 	next := map[string]string{}
 	for _, key := range slices.Sorted(maps.Keys(lost.losses)) {
@@ -338,7 +345,11 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 			details["volume"] = one.volume.Volume
 		}
 	}
-	if until := one.component.DeletableAfter; until != nil {
+	until := one.component.DeletableAfter
+	if one.volume != nil && one.volume.DeletableAfter != nil {
+		until = one.volume.DeletableAfter
+	}
+	if until != nil {
 		details["archivedUntil"] = until.UTC().Format(time.RFC3339)
 	}
 	event := newAuditEvent(app, action, auditActorUnknown, auditResultSuccess, details, key)

@@ -62,6 +62,12 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 		"something archived that nobody saw": {func(_ *Manifest, _ *content, p *request) {
 			p.Status.Content.Archives = []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "ledger"}}
 		}, `as what it archives "ChoDatabase/ledger", and event 16 has ""`, nothing},
+		"old data that nobody saw": {func(_ *Manifest, _ *content, p *request) {
+			p.Status.Content.StartsWith = []choristerv1alpha1.FoundClaim{{Component: "ChoCache/hot", Claim: "data-hot-0"}}
+		}, `as the data that is there already "ChoCache/hot starts with what is on volume claim data-hot-0`, nothing},
+		"a claim left behind that nobody saw": {func(_ *Manifest, _ *content, p *request) {
+			p.Status.Content.Leaves = []choristerv1alpha1.LeftClaim{{Component: "ChoCache/hot", Claim: "data-hot-0"}}
+		}, `as the volume claims that it leaves behind "ChoCache/hot: volume claim data-hot-0`, nothing},
 		"an approval that nobody gave": {func(m *Manifest, _ *content, p *request) { mallory(p, p.CreationTimestamp.Time) },
 			"says that mallory (org-admin) approved it at 2026-12-24 13:52:35, but there is no event", nothing},
 		"with a time before the log, though the request is newer": {func(_ *Manifest, _ *content, p *request) { mallory(p, time.Unix(0, 0)) },

@@ -17,7 +17,9 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -138,6 +140,20 @@ type PromotionContent struct {
 	// +optional
 	Removes []PromotedResource `json:"removes,omitempty"`
 
+	// leaves lists the volume claims in production that a component doesn't use any more after
+	// the promotion, because it has fewer instances or keeps nothing on a disk. They keep
+	// their data, at least until the time given here.
+	// +listType=atomic
+	// +optional
+	Leaves []LeftClaim `json:"leaves,omitempty"`
+
+	// startsWith lists the volume claims that are in production already and that a component
+	// uses only from this promotion on: it finds the data there that is on them. The promotion
+	// fails if they aren't the same any more when it starts.
+	// +listType=atomic
+	// +optional
+	StartsWith []FoundClaim `json:"startsWith,omitempty"`
+
 	// archived lists what was archived in production when the controller first saw the
 	// request. It only stops a promotion with a compute that still uses one of them.
 	// +listType=atomic
@@ -160,6 +176,31 @@ func (c *PromotionContent) WillRemove(kind, name string) bool {
 	return slices.ContainsFunc(c.Removes, func(r PromotedResource) bool { return r.Kind == kind && r.Name == name })
 }
 
+// Details returns the content as the events about the request have it. What is empty is left out,
+// but for the resources.
+func (c *PromotionContent) Details() map[string]string {
+	details := map[string]string{"contentHash": c.Hash, "resources": texts(c.Resources, ", ")}
+	for name, text := range map[string]string{
+		"archives":   texts(c.Archives, "; "),
+		"removes":    texts(c.Removes, ", "),
+		"leaves":     texts(c.Leaves, "; "),
+		"startsWith": texts(c.StartsWith, "; "),
+	} {
+		if text != "" {
+			details[name] = text
+		}
+	}
+	return details
+}
+
+func texts[T fmt.Stringer](all []T, separator string) string {
+	out := make([]string, 0, len(all))
+	for _, one := range all {
+		out = append(out, one.String())
+	}
+	return strings.Join(out, separator)
+}
+
 // ArchivedResource is a resource in production that a promotion archives, or that an earlier one archived.
 type ArchivedResource struct {
 	// kind is the kind of the resource.
@@ -179,6 +220,61 @@ func (r ArchivedResource) String() string {
 		return r.Kind + "/" + r.Name
 	}
 	return r.Kind + "/" + r.Name + ", kept at least until " + r.DeletableAfter.UTC().Format(time.DateOnly)
+}
+
+// LeftClaim is a volume claim in production that a promotion leaves behind.
+type LeftClaim struct {
+	// component is the one that used it, as "Kind/name".
+	Component string `json:"component"`
+
+	// claim is the name of the volume claim.
+	Claim string `json:"claim"`
+
+	// deletableAfter is when somebody may delete it, with its data.
+	DeletableAfter metav1.Time `json:"deletableAfter"`
+}
+
+// String returns the claim as "ChoCache/x: volume claim data-x-1, kept at least until 2027-01-23".
+func (l LeftClaim) String() string {
+	return l.Component + ": volume claim " + l.Claim + ", kept at least until " + l.DeletableAfter.UTC().Format(time.DateOnly)
+}
+
+// FoundClaim is a volume claim in production that a component starts to use with a promotion.
+type FoundClaim struct {
+	// component is the one that starts to use it, as "Kind/name".
+	Component string `json:"component"`
+
+	// claim is the name of the volume claim.
+	Claim string `json:"claim"`
+
+	// uid is the UID of the claim.
+	UID string `json:"uid"`
+
+	// createdAt is when the claim was made.
+	CreatedAt metav1.Time `json:"createdAt"`
+
+	// dataOf is the component whose data is on it, as "Kind/name". It is empty if chorister has
+	// no record of that.
+	// +optional
+	DataOf string `json:"dataOf,omitempty"`
+}
+
+// Same tells whether both are about the same component and the same claim.
+func (f FoundClaim) Same(other FoundClaim) bool {
+	return f.Component == other.Component && f.Claim == other.Claim && f.UID == other.UID
+}
+
+// String returns the claim as "ChoCache/x starts with the data of ChoCache/x on volume claim data-x-1 of 2027-01-23".
+func (f FoundClaim) String() string {
+	of := "what is on volume claim " + f.Claim
+	if f.DataOf != "" {
+		of = "the data of " + f.DataOf + " on volume claim " + f.Claim
+	}
+	of = f.Component + " starts with " + of + " of " + f.CreatedAt.UTC().Format(time.DateOnly)
+	if f.DataOf == "" {
+		of += " (chorister has no record of whose data that is)"
+	}
+	return of
 }
 
 // PromotedResource is one resource that a promotion copies.

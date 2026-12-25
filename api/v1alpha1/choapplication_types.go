@@ -447,6 +447,13 @@ type PromotedVolume struct {
 	// written, or when the volume was found missing. A later one settles that.
 	// +optional
 	Request string `json:"request,omitempty"`
+
+	// deletableAfter is there if a promotion left the claim behind: the component is in
+	// production, but doesn't use the claim any more, because it has fewer instances or keeps
+	// nothing on a disk. It says until when chorister keeps the claim. If it is used again
+	// before somebody deletes it, this is gone.
+	// +optional
+	DeletableAfter *metav1.Time `json:"deletableAfter,omitempty"`
 }
 
 // Same tells whether other is the same object.

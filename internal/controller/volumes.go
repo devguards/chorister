@@ -54,8 +54,9 @@ const (
 
 	kindClaim = "PersistentVolumeClaim"
 
-	// expiredAnnotation is on the volume claims of a component that is Deletable. The rule
-	// "volumes" lets others delete only those, Kubernetes included.
+	// expiredAnnotation is on the volume claims of a component that is Deletable, and on those
+	// that a promotion left behind when their own time is over. The rule "volumes" lets others
+	// delete only those, Kubernetes included.
 	expiredAnnotation = "chorister.dev/expired"
 )
 
@@ -100,8 +101,8 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 		obj := content.get(component.Kind, component.Name)
 		if obj != nil {
 			kept := lifecycleOf(obj)
-			if kept == nil || kept.isVolume == nil {
-				continue // A promotion can have changed that. What is on the old ones isn't used any more.
+			if kept == nil {
+				continue
 			}
 			for key, object := range claims {
 				claim, ok := object.(*corev1.PersistentVolumeClaim)
@@ -118,6 +119,10 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 		}
 		for _, key := range slices.Sorted(maps.Keys(mine)) {
 			was := mine[key]
+			claim, _ := claims[key].(*corev1.PersistentVolumeClaim)
+			if claim != nil && obj != nil && !usesClaim(obj, key) && content.uses(claim) {
+				continue // It belongs to another component with the same name now.
+			}
 			if name, ok := strings.CutPrefix(key, sgClusterGVK.Kind+"/"+namespace+"/"); ok {
 				cluster, err := clusterNow(ctx, c, client.ObjectKey{Namespace: namespace, Name: name})
 				if err != nil {
@@ -139,13 +144,18 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 					if made := claims[key].GetCreationTimestamp(); seen.Before(&made) {
 						now.SeenAt = &made
 					}
+					now.DeletableAfter = was.DeletableAfter
+					noteLeft(app, component, obj, key, now)
 					l.volumes[key] = *now
+					l.markLeft(claim, now)
 					continue
 				}
 				if was.UID == "" || !usesClaim(obj, key) {
 					continue // It has no volume yet, or needs none under this name any more.
 				}
 			}
+			noteLeft(app, component, obj, key, &was)
+			l.markLeft(claim, &was)
 			if one := volumeLoss(component, &was, claims[key], now); one != nil {
 				if !reported {
 					was.Request = component.Request
@@ -159,15 +169,108 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 	return nil
 }
 
-// usesClaim says whether obj, a component in production, keeps data on the claim with this
-// key. A cache that a promotion gave fewer replicas leaves the claims of the others behind.
+// noteLeft says on volume until when chorister keeps it, if obj, the component in production,
+// doesn't use it any more, and forgets that if it does. The time counts from the promotion.
+func noteLeft(app *choristerv1alpha1.ChoApplication, component choristerv1alpha1.PromotedComponent, obj client.Object, key string, volume *choristerv1alpha1.PromotedVolume) {
+	switch {
+	case obj == nil:
+	case usesClaim(obj, key):
+		volume.DeletableAfter = nil
+	case volume.DeletableAfter == nil:
+		from := metav1.Now()
+		if component.SeenAt != nil {
+			from = *component.SeenAt
+		}
+		volume.DeletableAfter = &metav1.Time{Time: from.Add(archiveRetention(app))}
+	}
+}
+
+func over(until *metav1.Time) bool {
+	return until != nil && !time.Now().Before(until.Time)
+}
+
+// markLeft notes that claim, which a promotion left behind, needs the annotation that its time
+// is over. If the component uses it again, markVolumes takes that off.
+func (l *componentsLost) markLeft(claim *corev1.PersistentVolumeClaim, volume *choristerv1alpha1.PromotedVolume) {
+	if claim != nil && claim.DeletionTimestamp == nil && claim.Annotations[expiredAnnotation] == "" && over(volume.DeletableAfter) {
+		l.marks = append(l.marks, claim)
+	}
+}
+
+// usesDisk says whether obj keeps its data on a volume claim, or on the SGCluster of a database.
+func usesDisk(obj client.Object) bool {
+	switch o := obj.(type) {
+	case *choristerv1alpha1.ChoCache:
+		return cachePersists(o)
+	case *choristerv1alpha1.ChoQueue:
+		return o.Spec.Type != "streaming"
+	case *choristerv1alpha1.ChoStorage:
+		return o.Spec.Variant != "object"
+	}
+	return true
+}
+
+// usesClaim says whether obj keeps data on that one of its claims with this name or key. A
+// cache that a promotion gave fewer replicas leaves the claims of the others behind.
 func usesClaim(obj client.Object, key string) bool {
+	if !usesDisk(obj) {
+		return false
+	}
 	cache, ok := obj.(*choristerv1alpha1.ChoCache)
 	if !ok {
 		return true
 	}
 	number, err := strconv.Atoi(key[strings.LastIndex(key, "-")+1:])
 	return err != nil || number < int(cacheReplicas(cache))
+}
+
+// uses says whether any component in content keeps data on claim. A queue and a cache with
+// the same name would have the same claims.
+func (content promotionContent) uses(claim *corev1.PersistentVolumeClaim) bool {
+	return slices.ContainsFunc(content, func(r promotedResource) bool {
+		l := lifecycleOf(r.object)
+		return l != nil && l.isVolume(claim) && usesClaim(r.object, claim.Name)
+	})
+}
+
+// claimChanges says which volume claims in production the promotion of content leaves behind,
+// and which ones that are there already get used again. What becomes of the claims of a database
+// is up to StackGres. app says whose data that is; without it, nobody is named.
+func (content promotionContent) claimChanges(ctx context.Context, target client.Reader, app *choristerv1alpha1.ChoApplication, namespace string, production promotionContent) (leaves []choristerv1alpha1.LeftClaim, starts []choristerv1alpha1.FoundClaim, err error) {
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := target.List(ctx, claims, client.InNamespace(namespace)); err != nil {
+		return nil, nil, fmt.Errorf("list volume claims: %w", err)
+	}
+	slices.SortFunc(claims.Items, func(a, b corev1.PersistentVolumeClaim) int { return strings.Compare(a.Name, b.Name) })
+	until, known := metav1.Now(), map[string]choristerv1alpha1.PromotedVolume{}
+	if app != nil {
+		until, known = metav1.NewTime(until.Add(archiveRetention(app))), app.Status.Volumes
+	}
+	for _, r := range content {
+		l, there := lifecycleOf(r.object), production.get(r.kind, r.object.GetName())
+		if l == nil || r.kind == "ChoDatabase" || there == nil {
+			continue
+		}
+		component := r.kind + "/" + r.object.GetName()
+		for i := range claims.Items {
+			claim := &claims.Items[i]
+			if !l.isVolume(claim) || claim.DeletionTimestamp != nil {
+				continue
+			}
+			before, after := usesClaim(there, claim.Name), usesClaim(r.object, claim.Name)
+			switch {
+			case before && !after && !content.uses(claim) && claim.Spec.VolumeName != "":
+				leaves = append(leaves, choristerv1alpha1.LeftClaim{Component: component, Claim: claim.Name, DeletableAfter: until})
+			case after && !before:
+				found := choristerv1alpha1.FoundClaim{Component: component, Claim: claim.Name, UID: string(claim.UID), CreatedAt: claim.CreationTimestamp}
+				if volume, ok := known[kindClaim+"/"+namespace+"/"+claim.Name]; ok && volume.UID == found.UID {
+					found.DataOf = strings.Replace(volume.Component, "/"+namespace+"/", "/", 1)
+				}
+				starts = append(starts, found)
+			}
+		}
+	}
+	return leaves, starts, nil
 }
 
 // clusterNow returns the SGCluster of a database, or nil if there is none. Like all that is
@@ -210,6 +313,9 @@ func volumeNow(ctx context.Context, c client.Reader, object client.Object) (*cho
 func volumeLoss(component choristerv1alpha1.PromotedComponent, was *choristerv1alpha1.PromotedVolume, claim client.Object, now *choristerv1alpha1.PromotedVolume) *loss {
 	one := lossOf(component, nil) // for whether its time is over
 	one.volume = was
+	if was.DeletableAfter != nil {
+		one.expired = over(was.DeletableAfter) // It has a time of its own.
+	}
 	switch {
 	case claim == nil:
 		one.state = volumeDeleted
@@ -253,7 +359,8 @@ func lostData(ctx context.Context, c client.Reader, obj client.Object) (string, 
 	var lost []string
 	for _, key := range slices.Sorted(maps.Keys(app.Status.Missing)) {
 		volume, ok := app.Status.Volumes[key]
-		if ok && volume.Component == kind+"/"+obj.GetNamespace()+"/"+obj.GetName() && volume.Request == last.Resources[at].Request {
+		// What the component doesn't use any more doesn't keep it from running.
+		if ok && volume.DeletableAfter == nil && volume.Component == kind+"/"+obj.GetNamespace()+"/"+obj.GetName() && volume.Request == last.Resources[at].Request {
 			lost = append(lost, ruleName(key)+" "+app.Status.Missing[key])
 		}
 	}
@@ -320,10 +427,11 @@ func volumeSettledEvent(app *choristerv1alpha1.ChoApplication, key string, was, 
 	return settled
 }
 
-// markVolumes says on the volume claims of obj whether its time in the archive is over.
+// markVolumes says on the volume claims that obj uses whether its time in the archive is over.
+// Those that it left behind have a time of their own, see markLeft.
 func markVolumes(ctx context.Context, c client.Client, obj client.Object) error {
 	l := lifecycleOf(obj)
-	if l.isVolume == nil {
+	if !usesDisk(obj) {
 		return nil
 	}
 	claims := &corev1.PersistentVolumeClaimList{}
@@ -332,21 +440,26 @@ func markVolumes(ctx context.Context, c client.Client, obj client.Object) error 
 	}
 	for i := range claims.Items {
 		claim := &claims.Items[i]
-		if _, marked := claim.Annotations[expiredAnnotation]; !l.isVolume(claim) || marked == (*l.state == lifecycleDeletable) {
+		if _, marked := claim.Annotations[expiredAnnotation]; !l.isVolume(claim) || !usesClaim(obj, claim.Name) || marked == (*l.state == lifecycleDeletable) {
 			continue
 		}
-		before := claim.DeepCopy()
-		if *l.state == lifecycleDeletable {
-			if claim.Annotations == nil {
-				claim.Annotations = map[string]string{}
-			}
-			claim.Annotations[expiredAnnotation] = annotationTrue
-		} else {
-			delete(claim.Annotations, expiredAnnotation)
+		if err := switchMark(ctx, c, claim); err != nil {
+			return err
 		}
-		if err := c.Patch(ctx, claim, client.MergeFrom(before)); client.IgnoreNotFound(err) != nil {
-			return fmt.Errorf("mark volume claim %s: %w", claim.Name, err)
-		}
+	}
+	return nil
+}
+
+// switchMark puts the annotation that its time is over onto claim, or takes it off.
+func switchMark(ctx context.Context, c client.Client, claim *corev1.PersistentVolumeClaim) error {
+	before := claim.DeepCopy()
+	if _, marked := claim.Annotations[expiredAnnotation]; marked {
+		delete(claim.Annotations, expiredAnnotation)
+	} else {
+		metav1.SetMetaDataAnnotation(&claim.ObjectMeta, expiredAnnotation, annotationTrue)
+	}
+	if err := c.Patch(ctx, claim, client.MergeFrom(before)); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("mark volume claim %s: %w", claim.Name, err)
 	}
 	return nil
 }

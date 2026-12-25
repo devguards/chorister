@@ -1152,6 +1152,12 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 	for _, r := range pr.Status.Content.Archives {
 		fmt.Fprintf(&b, "  archives in production: %s\n", r)
 	}
+	for _, r := range pr.Status.Content.StartsWith {
+		fmt.Fprintf(&b, "  old data: %s\n", r)
+	}
+	for _, r := range pr.Status.Content.Leaves {
+		fmt.Fprintf(&b, "  doesn't use any more in production: %s\n", r)
+	}
 	for _, r := range pr.Status.Content.Resources {
 		fmt.Fprintf(&b, "  %s\n", r)
 	}

@@ -658,7 +658,7 @@ func requestedBy(obj client.Object) (one corev1.ResourceList, count int32, err e
 			volume, err = cacheVolumeSize(o)
 		}
 	case *choristerv1alpha1.ChoStorage:
-		if o.Spec.Size != nil && lifecycleOf(o).isVolume != nil { // the same for buckets
+		if o.Spec.Size != nil && usesDisk(o) { // the same for buckets
 			volume = *o.Spec.Size
 		}
 	}

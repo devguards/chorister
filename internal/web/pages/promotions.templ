@@ -97,6 +97,12 @@ templ promotionRow(pr query.PromotionInfo) {
 				for _, r := range pr.Content.Archives {
 					<div class="text-xs text-red-600">Archives { r.String() }</div>
 				}
+				for _, r := range pr.Content.StartsWith {
+					<div class="text-xs text-red-600">{ r.String() }</div>
+				}
+				for _, r := range pr.Content.Leaves {
+					<div class="text-xs text-red-600">Doesn't use any more { r.String() }</div>
+				}
 				for _, r := range pr.Content.Resources {
 					<div class="text-xs text-gray-500">{ r.String() }</div>
 				}

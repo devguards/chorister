@@ -497,12 +497,18 @@ func TestPrintPromotionContent_ShowsArchives(t *testing.T) {
 	pr.Status.Content = &choristerv1alpha1.PromotionContent{
 		Archives:  []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "orders", DeletableAfter: &until}},
 		Resources: []choristerv1alpha1.PromotedResource{{Kind: "ChoCompute", Name: "web"}},
-		Archived:  []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "ledger", DeletableAfter: &until}}}
+		StartsWith: []choristerv1alpha1.FoundClaim{
+			{Component: "ChoCache/hot", Claim: "data-hot-1", DataOf: "ChoCache/hot", CreatedAt: until}},
+		Leaves:   []choristerv1alpha1.LeftClaim{{Component: "ChoCache/warm", Claim: "data-warm-1", DeletableAfter: until}},
+		Archived: []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "ledger", DeletableAfter: &until}}}
 	var out bytes.Buffer
 	if err := printPromotionContent(&out, pr); err != nil {
 		t.Fatal(err)
 	}
-	want := ":\n  archives in production: ChoDatabase/orders, kept at least until 2027-01-23\n  ChoCompute/web\n" +
+	want := ":\n  archives in production: ChoDatabase/orders, kept at least until 2027-01-23\n" +
+		"  old data: ChoCache/hot starts with the data of ChoCache/hot on volume claim data-hot-1 of 2027-01-23\n" +
+		"  doesn't use any more in production: ChoCache/warm: volume claim data-warm-1, kept at least until 2027-01-23\n" +
+		"  ChoCompute/web\n" +
 		"  archived in production before: ChoDatabase/ledger, kept at least until 2027-01-23\n"
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("expected %q in:\n%s", want, out.String())

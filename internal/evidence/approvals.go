@@ -257,17 +257,7 @@ func (c *comparison) compareContent() {
 	if content == nil {
 		content = &choristerv1alpha1.PromotionContent{}
 	}
-	names := func(resources []choristerv1alpha1.PromotedResource) string {
-		all := make([]string, 0, len(resources))
-		for _, r := range resources {
-			all = append(all, r.String())
-		}
-		return strings.Join(all, ", ")
-	}
-	archives := make([]string, 0, len(content.Archives))
-	for _, r := range content.Archives {
-		archives = append(archives, r.String())
-	}
+	says := content.Details()
 	for i := range c.events {
 		e := &c.events[i]
 		if e.Details["omitted"] != "" {
@@ -279,9 +269,11 @@ func (c *comparison) compareContent() {
 		}
 		before := len(c.wrong)
 		c.same(e, "the checksum", content.Hash, e.Details["contentHash"])
-		c.same(e, "the images and components", names(content.Resources), e.Details["resources"])
-		c.same(e, "as what it archives", strings.Join(archives, "; "), e.Details["archives"])
-		c.same(e, "as what it removes", names(content.Removes), e.Details["removes"])
+		c.same(e, "the images and components", says["resources"], e.Details["resources"])
+		c.same(e, "as what it archives", says["archives"], e.Details["archives"])
+		c.same(e, "as what it removes", says["removes"], e.Details["removes"])
+		c.same(e, "as the volume claims that it leaves behind", says["leaves"], e.Details["leaves"])
+		c.same(e, "as the data that is there already", says["startsWith"], e.Details["startsWith"])
 		if len(c.wrong) > before {
 			return // It is the same for the other events.
 		}

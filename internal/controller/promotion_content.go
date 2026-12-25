@@ -27,7 +27,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -148,7 +147,7 @@ func (content promotionContent) orphans(production promotionContent) promotionCo
 
 // archiveOrphans archives in production what the approvers saw that the promotion archives,
 // and keeps it at least as long as they saw.
-func (content promotionContent) archiveOrphans(ctx context.Context, target client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest, retention time.Duration, goOn func() error) error {
+func (content promotionContent) archiveOrphans(ctx context.Context, target client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest, app *choristerv1alpha1.ChoApplication, goOn func() error) error {
 	production, err := readPromotionContent(ctx, target, namespace)
 	if err != nil {
 		return err
@@ -162,9 +161,15 @@ func (content promotionContent) archiveOrphans(ctx context.Context, target clien
 			return err
 		}
 		now := metav1.Now()
-		until := metav1.NewTime(now.Add(retention))
+		until := metav1.NewTime(now.Add(archiveRetention(app)))
 		if shown := announced.DeletableAfter; shown != nil && until.Before(shown) {
 			until = *shown
+		}
+		// The claims that it left behind earlier go with it, so not before their own time.
+		for _, volume := range app.Status.Volumes {
+			if volume.Component == r.kind+"/"+namespace+"/"+r.object.GetName() && until.Before(volume.DeletableAfter) {
+				until = *volume.DeletableAfter
+			}
 		}
 		l := lifecycleOf(r.object)
 		*l.state, *l.archivedAt, *l.deletableAfter, *l.ready = lifecycleArchived, &now, &until, false
@@ -473,32 +478,11 @@ func (content promotionContent) computes() []choristerv1alpha1.ChoCompute {
 
 // contentDetails adds to event details what the promotion request covers.
 func contentDetails(pr *choristerv1alpha1.ChoPromotionRequest, details map[string]string) map[string]string {
-	content := pr.Status.Content
-	if content == nil {
-		return details // rejected before the controller saw it
-	}
-	resources := make([]string, 0, len(content.Resources))
-	for _, r := range content.Resources {
-		resources = append(resources, r.String())
-	}
-	if len(content.Archives) > 0 {
-		archives := make([]string, 0, len(content.Archives))
-		for _, r := range content.Archives {
-			archives = append(archives, r.String())
+	if content := pr.Status.Content; content != nil { // or rejected before the controller saw it
+		maps.Copy(details, content.Details())
+		if images := withoutDigest(content); len(images) > 0 {
+			details["imagesWithoutDigest"] = strings.Join(images, ", ")
 		}
-		details["archives"] = strings.Join(archives, "; ")
-	}
-	details["contentHash"] = content.Hash
-	details["resources"] = strings.Join(resources, ", ")
-	if len(content.Removes) > 0 {
-		removes := make([]string, 0, len(content.Removes))
-		for _, r := range content.Removes {
-			removes = append(removes, r.String())
-		}
-		details["removes"] = strings.Join(removes, ", ")
-	}
-	if images := withoutDigest(content); len(images) > 0 {
-		details["imagesWithoutDigest"] = strings.Join(images, ", ")
 	}
 	return details
 }
@@ -699,6 +683,20 @@ func recordPromoted(ctx context.Context, c client.Client, app *choristerv1alpha1
 		app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{}
 	}
 	app.Status.Promoted[domain] = last
+	for key, volume := range app.Status.Volumes {
+		for _, component := range last.Resources[:len(copied)] {
+			if volume.Component != componentKey(app.Name, domain, component.PromotedResource) {
+				continue
+			}
+			noteLeft(app, component, inUse.get(component.Kind, component.Name), key, &volume)
+			for _, shown := range pr.Status.Content.Leaves {
+				if key == kindClaim+"/"+app.Name+"-"+domain+"/"+shown.Claim && volume.DeletableAfter.Before(&shown.DeletableAfter) {
+					volume.DeletableAfter = &shown.DeletableAfter
+				}
+			}
+			app.Status.Volumes[key] = volume
+		}
+	}
 	if len(events) == 0 {
 		return c.Status().Update(ctx, app)
 	}

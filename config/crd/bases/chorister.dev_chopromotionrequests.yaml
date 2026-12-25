@@ -309,6 +309,33 @@ spec:
                     description: hash is the SHA-256 over kind, name, labels and spec
                       of all resources.
                     type: string
+                  leaves:
+                    description: |-
+                      leaves lists the volume claims in production that a component doesn't use any more after
+                      the promotion, because it has fewer instances or keeps nothing on a disk. They keep
+                      their data, at least until the time given here.
+                    items:
+                      description: LeftClaim is a volume claim in production that
+                        a promotion leaves behind.
+                      properties:
+                        claim:
+                          description: claim is the name of the volume claim.
+                          type: string
+                        component:
+                          description: component is the one that used it, as "Kind/name".
+                          type: string
+                        deletableAfter:
+                          description: deletableAfter is when somebody may delete
+                            it, with its data.
+                          format: date-time
+                          type: string
+                      required:
+                      - claim
+                      - component
+                      - deletableAfter
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
                   removes:
                     description: |-
                       removes lists the computes and networks in production that the sandbox doesn't have.
@@ -360,6 +387,42 @@ spec:
                       required:
                       - kind
                       - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  startsWith:
+                    description: |-
+                      startsWith lists the volume claims that are in production already and that a component
+                      uses only from this promotion on: it finds the data there that is on them. The promotion
+                      fails if they aren't the same any more when it starts.
+                    items:
+                      description: FoundClaim is a volume claim in production that
+                        a component starts to use with a promotion.
+                      properties:
+                        claim:
+                          description: claim is the name of the volume claim.
+                          type: string
+                        component:
+                          description: component is the one that starts to use it,
+                            as "Kind/name".
+                          type: string
+                        createdAt:
+                          description: createdAt is when the claim was made.
+                          format: date-time
+                          type: string
+                        dataOf:
+                          description: |-
+                            dataOf is the component whose data is on it, as "Kind/name". It is empty if chorister has
+                            no record of that.
+                          type: string
+                        uid:
+                          description: uid is the UID of the claim.
+                          type: string
+                      required:
+                      - claim
+                      - component
+                      - createdAt
+                      - uid
                       type: object
                     type: array
                     x-kubernetes-list-type: atomic

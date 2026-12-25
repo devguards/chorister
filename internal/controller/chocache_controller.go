@@ -156,8 +156,14 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		if err := r.reconcileStatefulSet(ctx, cache, size); err != nil {
 			return ctrl.Result{}, err
 		}
+		if err := r.dropWorkload(ctx, cache, &appsv1.Deployment{}); err != nil {
+			return ctrl.Result{}, err
+		}
 	} else {
 		if err := r.reconcileDeployment(ctx, cache); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.dropWorkload(ctx, cache, &appsv1.StatefulSet{}); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -211,6 +217,18 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	log.Info("Reconciled ChoCache", "name", cache.Name, "size", cache.Spec.Size)
 	return res, nil
+}
+
+// dropWorkload deletes what ran the cache before its spec asked for the other kind. Left alone,
+// it would go on answering under the name of the cache, with the old data.
+func (r *ChoCacheReconciler) dropWorkload(ctx context.Context, cache *choristerv1alpha1.ChoCache, old client.Object) error {
+	if err := r.Get(ctx, client.ObjectKeyFromObject(cache), old); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if !metav1.IsControlledBy(old, cache) {
+		return nil
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, old))
 }
 
 func (r *ChoCacheReconciler) reconcileDeployment(ctx context.Context, cache *choristerv1alpha1.ChoCache) error {
@@ -514,6 +532,10 @@ func (r *ChoCacheReconciler) reconcileStatefulSet(ctx context.Context, cache *ch
 		return err
 	}
 
+	// Kubernetes lets nobody change that. The claims stay, and the deletion wakes us to make the new one.
+	if len(existing.Spec.VolumeClaimTemplates) != len(desired.Spec.VolumeClaimTemplates) {
+		return r.dropWorkload(ctx, cache, existing)
+	}
 	if !equality.Semantic.DeepEqual(existing.Spec.Template, desired.Spec.Template) ||
 		!equality.Semantic.DeepEqual(existing.Spec.Replicas, desired.Spec.Replicas) {
 		existing.Spec.Template = desired.Spec.Template

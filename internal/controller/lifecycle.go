@@ -46,7 +46,8 @@ type lifecycle struct {
 	archivedAt, deletableAfter **metav1.Time
 	ready                      *bool
 	conditions                 *[]metav1.Condition
-	// isVolume recognizes the volume claims of the resource, nil if it keeps nothing on a disk.
+	// isVolume recognizes the volume claims of the resource by their names, also those that it
+	// doesn't use any more, see usesClaim.
 	isVolume func(*corev1.PersistentVolumeClaim) bool
 }
 
@@ -58,25 +59,13 @@ func lifecycleOf(obj client.Object) *lifecycle {
 		return &lifecycle{"ChoDatabase", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, validation.ClaimOfDatabase(o)}
 	case *choristerv1alpha1.ChoQueue:
 		s := &o.Status
-		l := &lifecycle{"ChoQueue", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, nil}
-		if o.Spec.Type != "streaming" {
-			l.isVolume = validation.ClaimOfStatefulSet(o.Name)
-		}
-		return l
+		return &lifecycle{"ChoQueue", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, validation.ClaimOfStatefulSet(o.Name)}
 	case *choristerv1alpha1.ChoCache:
 		s := &o.Status
-		l := &lifecycle{"ChoCache", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, nil}
-		if cachePersists(o) {
-			l.isVolume = validation.ClaimOfStatefulSet(o.Name)
-		}
-		return l
+		return &lifecycle{"ChoCache", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, validation.ClaimOfStatefulSet(o.Name)}
 	case *choristerv1alpha1.ChoStorage:
 		s := &o.Status
-		l := &lifecycle{"ChoStorage", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, nil}
-		if o.Spec.Variant != "object" {
-			l.isVolume = validation.ClaimOfStorage(o)
-		}
-		return l
+		return &lifecycle{"ChoStorage", &s.Lifecycle, &s.ArchivedAt, &s.DeletableAfter, &s.Ready, &s.Conditions, validation.ClaimOfStorage(o)}
 	}
 	return nil
 }
@@ -103,7 +92,7 @@ func cantComeBack(ctx context.Context, c client.Reader, obj client.Object) error
 		return fmt.Errorf("%s %s in production is being deleted, with its data. Ask again when it is gone, then it starts empty",
 			l.kind, obj.GetName())
 	}
-	if !l.archived() || l.isVolume == nil {
+	if !l.archived() || !usesDisk(obj) {
 		return nil
 	}
 	claims := &corev1.PersistentVolumeClaimList{}
@@ -111,7 +100,7 @@ func cantComeBack(ctx context.Context, c client.Reader, obj client.Object) error
 		return fmt.Errorf("list volume claims: %w", err)
 	}
 	for i := range claims.Items {
-		if l.isVolume(&claims.Items[i]) && claims.Items[i].DeletionTimestamp == nil {
+		if l.isVolume(&claims.Items[i]) && usesClaim(obj, claims.Items[i].Name) && claims.Items[i].DeletionTimestamp == nil {
 			return nil
 		}
 	}
