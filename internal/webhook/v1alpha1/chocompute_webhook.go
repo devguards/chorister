@@ -18,7 +18,6 @@ package v1alpha1
 
 import (
 	"context"
-	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -29,6 +28,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/registry"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 // nolint:unused
@@ -81,16 +81,12 @@ func validateChoCompute(compute *choristerv1alpha1.ChoCompute) error {
 		allErrs = append(allErrs, field.Required(field.NewPath("spec", "gpu"), "gpu configuration is required for gpu variant"))
 	}
 
-	// The key of the bucket opens the backups of the databases of all applications. It is next to each
-	// database in production, once from chorister and once from StackGres.
 	for i, env := range compute.Spec.Env {
 		if env.ValueFrom == nil || env.ValueFrom.SecretKeyRef == nil {
 			continue
 		}
-		if name := env.ValueFrom.SecretKeyRef.Name; strings.Contains(name, "--database--") && strings.HasSuffix(name, "-backups") ||
-			strings.HasPrefix(name, compute.Spec.Domain+"-") && strings.HasSuffix(name, "-backup") {
-			allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "env").Index(i).Child("valueFrom", "secretKeyRef", "name"),
-				name+" is the name of a Secret with the key to the backups of all databases. Give your own Secret another name"))
+		if err := validation.CheckSecretName(compute.Spec.Domain, env.ValueFrom.SecretKeyRef.Name); err != nil {
+			allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "env").Index(i).Child("valueFrom", "secretKeyRef", "name"), err.Error()))
 		}
 	}
 

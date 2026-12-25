@@ -17,8 +17,11 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -39,6 +42,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 // ChoComputeReconciler reconciles a ChoCompute object
@@ -91,6 +95,15 @@ func (r *ChoComputeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return wait, err
 	}
 
+	if refused, err := r.refusedSecrets(ctx, compute); err != nil {
+		return ctrl.Result{}, err
+	} else if refused != "" {
+		compute.Status.Ready = false
+		setCondition(&compute.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "SecretRefused",
+			Message: "chorister starts and changes nothing because of this. What ran before goes on running. " + refused, ObservedGeneration: compute.Generation})
+		return ctrl.Result{RequeueAfter: uneditedInterval}, r.Status().Update(ctx, compute)
+	}
+
 	variant := compute.Spec.Variant
 	if variant == "" {
 		variant = "long-running"
@@ -130,6 +143,45 @@ func (r *ChoComputeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	log.Info("Reconciled ChoCompute", "name", compute.Name, "variant", variant)
 	return res, nil
+}
+
+// refusedSecrets says which Secrets compute may not have. The webhook knows only the names,
+// and somebody can switch it off.
+func (r *ChoComputeReconciler) refusedSecrets(ctx context.Context, compute *choristerv1alpha1.ChoCompute) (string, error) {
+	secrets := validation.SecretsOf(compute)
+	if len(secrets) == 0 {
+		return "", nil
+	}
+	// Whoever switches the webhooks off can also write any domain into a component.
+	domains := map[string]bool{compute.Spec.Domain: true}
+	databases := &choristerv1alpha1.ChoDatabaseList{}
+	if err := r.List(ctx, databases, client.InNamespace(compute.Namespace)); err != nil {
+		return "", err
+	}
+	for _, db := range databases.Items {
+		domains[db.Spec.Domain] = true
+	}
+	var refused []string
+	for _, name := range slices.Sorted(maps.Keys(secrets)) {
+		var problem error
+		for _, domain := range slices.Sorted(maps.Keys(domains)) {
+			problem = cmp.Or(problem, validation.CheckSecretName(domain, name))
+		}
+		if problem == nil {
+			secret := &corev1.Secret{}
+			err := r.Get(ctx, client.ObjectKey{Namespace: compute.Namespace, Name: name}, secret)
+			if client.IgnoreNotFound(err) != nil {
+				return "", err
+			}
+			if err == nil {
+				problem = validation.CheckSecret(compute.Spec.Domain, secret)
+			}
+		}
+		if problem != nil {
+			refused = append(refused, fmt.Sprintf("Variable %s: %s", secrets[name], problem))
+		}
+	}
+	return joinMessages(refused), nil
 }
 
 func (r *ChoComputeReconciler) reconcileDeployment(ctx context.Context, compute *choristerv1alpha1.ChoCompute) error {

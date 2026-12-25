@@ -1754,6 +1754,38 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(inProduction()).To(BeEmpty())
 		})
 
+		It("when a compute names a Secret that isn't meant for it", func() {
+			computes := &ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			for name, labels := range map[string]map[string]string{
+				"stripe": nil, "api--cache--sess-credentials": {labelDomain: "api"},
+				"api-ledger": nil, "other": {"stackgres.io/cluster-name": "other"}, "elsewhere-ledger": nil,
+			} {
+				Expect(k8sClient.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: compute.Namespace, Labels: labels}})).To(Succeed())
+			}
+			// Without the webhook, it can say that it is of another domain.
+			Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "ledger", Namespace: compute.Namespace},
+				Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "elsewhere", Engine: "postgres"}})).To(Succeed())
+			use := func(secret string) string {
+				GinkgoHelper()
+				compute.Spec.Env = []corev1.EnvVar{{Name: "PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: secret}, Key: "password"}}}}
+				Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+				reason := look(computes, compute)
+				deploy := &appsv1.Deployment{}
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(compute), deploy)).To(Succeed())
+				if deploy.Spec.Template.Spec.Containers[0].Env[0].ValueFrom.SecretKeyRef.Name == secret {
+					return "runs"
+				}
+				return reason
+			}
+			Expect(use("stripe")).To(Equal("runs"))
+			Expect(use("api--cache--sess-credentials")).To(Equal("runs"))
+			Expect(use("api-ledger")).To(Equal("SecretRefused"))
+			Expect(use("other")).To(Equal("SecretRefused"))
+			Expect(use("elsewhere-ledger")).To(Equal("SecretRefused"))
+			Expect(use("stripe")).To(Equal("runs"))
+		})
+
 		It("when somebody creates a component there", func() {
 			app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
 				Allowlist: []choristerv1alpha1.EgressTarget{{Host: "allowed.example", Port: 443}}}}

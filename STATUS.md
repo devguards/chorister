@@ -238,7 +238,10 @@ means:
   (`DomainNamespaceDeleted`, `ArchivedComponentDeleted`) says who did that and when, in `withoutBackup`, and so does part 1
   of the evidence. When the database is gone, chorister takes the name off again.
   The Secret `<domain>--database--<name>-credentials` opens it, with the keys `uri`, `host`, `port`, `database`, `username`
-  and `password`. A compute names it in `env` (`valueFrom.secretKeyRef`). Database and user are called `<domain>-<name>`,
+  and `password`. A compute names it in `env` (`valueFrom.secretKeyRef`).
+  Other Secrets it may name are those of its queue and cache, and what somebody made for the application. Refused are names that start
+  with `<domain>-` (StackGres' own, such as the superuser's), what a label or owner of `chorister.dev` or `stackgres.io` marks, and tokens
+  of service accounts: by the webhook as far as the name says it, and by the controller (`SecretRefused`), which then starts nothing. Database and user are called `<domain>-<name>`,
   at most 44 characters. The user may do everything in that database, but isn't its owner and no superuser: extensions
   have to be installed with StackGres first, and `ALTER DATABASE` is refused.
   To change the password, delete the Secret, or write another `password` into it: visible ASCII, up to 128 characters,

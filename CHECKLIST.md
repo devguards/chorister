@@ -90,9 +90,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       cluster that StackGres deletes the oldest ones, that a bucket outside the cluster works over https, two instances
       (`ha`), and a bucket that is away for long: PostgreSQL then keeps its changes on its own volume until that is full. Nobody
       deletes the files of a database that is gone, and they are encrypted only if the bucket does that.
-- [ ] **A compute in production can get into its database as superuser** (found by reading). It can name the Secret that
-      StackGres keeps for itself (`<domain>-<database>`) in `env`. Approvers see the name. The Secrets with the key of the
-      bucket are refused; refuse this one too.
 - [ ] **The key of the bucket stays behind.** When an administrator takes `databaseBackups` out of the ChoCluster, the copied
       Secret and the SGObjectStorage stay beside each database until that is deleted.
 - [ ] **Monitoring can't reach domain pods.** Default-deny also blocks metrics scraping. Allow it by name so it shows up in the

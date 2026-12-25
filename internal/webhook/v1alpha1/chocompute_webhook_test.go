@@ -195,6 +195,17 @@ var _ = Describe("ChoCompute Webhook", func() {
 			}
 		})
 
+		It("Should deny the Secret of the superuser, and admit the login for computes", func() {
+			obj := &choristerv1alpha1.ChoCompute{Spec: choristerv1alpha1.ChoComputeSpec{Application: "myapp", Domain: "payments", Image: "api:v1",
+				Env: []corev1.EnvVar{{Name: "PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "payments--database--main-credentials"}, Key: "password"}}}}}}
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).NotTo(HaveOccurred())
+			obj.Spec.Env[0].ValueFrom.SecretKeyRef.Name = "payments-main"
+			_, err = validator.ValidateUpdate(ctx, obj, obj)
+			Expect(err).To(MatchError(ContainSubstring("spec.env[0].valueFrom.secretKeyRef.name: Forbidden: secret payments-main")))
+		})
+
 		It("Should allow delete", func() {
 			obj := &choristerv1alpha1.ChoCompute{}
 			_, err := validator.ValidateDelete(ctx, obj)
