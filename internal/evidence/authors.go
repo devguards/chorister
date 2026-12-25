@@ -217,6 +217,7 @@ func (s *summary) authorSection() {
 	}
 	if len(items) > 0 {
 		s.line("Who changed what these requests copy, in the sandbox, since it was made or since the last promotion from it that was complete when they were asked for. " +
+			"A change counts even if it was undone again, so a request can name somebody whose change it no longer has. " +
 			"\"unknown\" is somebody whom chorister didn't see, because its webhooks were off.\n")
 		if slices.ContainsFunc(all, func(a *authorship) bool {
 			return slices.ContainsFunc(a.authors, func(w author) bool { return w.name == edits.Controller })
