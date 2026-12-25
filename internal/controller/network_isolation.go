@@ -87,34 +87,67 @@ func stillDeclared(app *choristerv1alpha1.ChoApplication) *choristerv1alpha1.Cho
 	return app
 }
 
+// leftDomains returns the domains that left the spec and whose namespaces are still there.
+func leftDomains(app *choristerv1alpha1.ChoApplication) []choristerv1alpha1.DomainSpec {
+	var left []choristerv1alpha1.DomainSpec
+	for _, name := range slices.Sorted(maps.Keys(app.Status.DomainNamespaces)) {
+		if !slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == name }) {
+			left = append(left, choristerv1alpha1.DomainSpec{Name: name})
+		}
+	}
+	return left
+}
+
+// closingRules returns the policies that close the namespaces of these domains. All others
+// of chorister open something.
+func closingRules(app *choristerv1alpha1.ChoApplication, domains []choristerv1alpha1.DomainSpec, owners ownership.Owners) []*unstructured.Unstructured {
+	var rules []*unstructured.Unstructured
+	for _, domain := range domains {
+		if !owners.HasDomain(app, domain.Name) {
+			continue
+		}
+		closing := []client.Object{compiler.CompileDefaultDeny(app.Name+"-"+domain.Name, map[string]string{labelApplication: app.Name})}
+		if app.IsIsolated(domain.Name) {
+			closing = append(closing, compiler.CompileIsolated(app, domain.Name))
+		}
+		for _, policy := range closing {
+			rule := toUnstructured(policy)
+			setDomainLabels(app, domain.Name, rule)
+			rules = append(rules, rule)
+		}
+	}
+	return rules
+}
+
 // closePaths closes what the spec no longer declares and opens nothing, so it can go
 // ahead of the audit log. A domain that left the spec keeps its namespace for now,
 // because deleting that destroys data; only the paths in and out of it go.
+//
+// It also writes the policies that close a namespace, if they aren't there: one that somebody
+// deleted and that inspect failed to put back would otherwise wait for the audit log.
 func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) error {
 	dns, err := compiler.ClusterDNS(ctx, r.Client)
 	if err != nil {
 		return err
 	}
-	app = stillDeclared(app)
-	domains := slices.Clone(app.Spec.Domains)
-	for name := range app.Status.DomainNamespaces {
-		if !slices.ContainsFunc(domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == name }) {
-			domains = append(domains, choristerv1alpha1.DomainSpec{Name: name})
+	declared := stillDeclared(app)
+	domains := append(slices.Clone(declared.Spec.Domains), leftDomains(declared)...)
+	var errs []error
+	keeper := r.keeper(app)
+	before := maps.Clone(keeper.rules().Written)
+	for _, rule := range closingRules(declared, domains, owners) {
+		if err := keeper.write(ctx, []*unstructured.Unstructured{rule}); !namespaceGoes(err) {
+			errs = append(errs, err)
 		}
 	}
-	var errs []error
+	if !maps.Equal(before, keeper.rules().Written) {
+		// At once: if the audit log is down, nobody saves the status afterwards.
+		errs = append(errs, r.Status().Update(ctx, app))
+	}
 	for _, domain := range domains {
-		if !owners.HasDomain(app, domain.Name) {
-			continue
+		if owners.HasDomain(declared, domain.Name) {
+			errs = append(errs, r.pruneDomain(ctx, declared, domain, neighbours, owners, dns, true))
 		}
-		if app.IsIsolated(domain.Name) {
-			isolated := toUnstructured(compiler.CompileIsolated(app, domain.Name))
-			setDomainLabels(app, domain.Name, isolated)
-			if r.keeper(app).rules().Written[ruleKey(isolated)] == "" {
-				errs = append(errs, ensureUnstructured(ctx, r.Client, isolated))
-			}
-		}
-		errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, dns, true))
 	}
 	return goerrors.Join(errs...)
 }
@@ -223,7 +256,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 	}
 	keeper := r.keeper(app)
 	rules, others := wantedRules(app, neighbours, owners, dns)
-	if err := keeper.prepare(ctx, rules); err != nil {
+	if err := keeper.prepare(ctx, append(slices.Clone(rules), closingRules(app, leftDomains(app), owners)...)); err != nil {
 		return owners, goerrors.Join(append(errs, err)...)
 	}
 	for _, domain := range app.Spec.Domains {
@@ -279,6 +312,7 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 		}
 	}
 	rules, _ := wantedRules(declared, neighbours, owners, dns)
+	rules = append(rules, closingRules(declared, leftDomains(declared), owners)...)
 	keeper := r.keeper(app)
 	keeper.checks = []foreignCheck{
 		{onlyMemberships, func(ctx context.Context) ([]*unstructured.Unstructured, error) {

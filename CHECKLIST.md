@@ -49,10 +49,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       makes the SGBackup without a label, so the rule `chorister-parts` takes it for somebody's own. With the label nobody could
       delete it later either, so decide first who may, and when.
 
-- [ ] **A policy that chorister fails to put back at the first try can stay open until the audit log is back** (found by
-      reading, not tried). `repair` in `drift.go` then empties its entry, and only `keeper.write` writes it again, which comes
-      after the log for an application. `closePaths` could do it, as it does with the policy of an isolated domain.
-
 - [ ] **A promotion can't get into a second cluster that has the admission rules** (found by reading). The chorister over
       there makes the namespaces of the domains, and `chorister setup` installs it together with the rules. The rule
       `promotions` lets only a pod of chorister in that cluster change production, and the chorister at home comes with a

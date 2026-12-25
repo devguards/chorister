@@ -337,8 +337,8 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 			case err == nil:
 				written[key] = declared + "/" + ruleState(object)
 				change.then = "chorister put it back"
-			case errors.HasStatusCause(err, corev1.NamespaceTerminatingCause) || errors.IsNotFound(err):
-				continue // The whole namespace goes.
+			case namespaceGoes(err):
+				continue
 			default:
 				errs = append(errs, fmt.Errorf("put back %s: %w", key, err))
 				change.then = "chorister could not put it back at once: " + err.Error()
@@ -347,6 +347,11 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 		changes = append(changes, change)
 	}
 	return changes, goerrors.Join(errs...)
+}
+
+// namespaceGoes tells that a rule couldn't be written because its whole namespace goes.
+func namespaceGoes(err error) bool {
+	return errors.HasStatusCause(err, corev1.NamespaceTerminatingCause) || errors.IsNotFound(err)
 }
 
 // mark empties the entries of the rules that are about to change.

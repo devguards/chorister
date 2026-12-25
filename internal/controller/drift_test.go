@@ -59,6 +59,7 @@ var _ = Describe("Changes by others", func() {
 		// membership goes while somebody asks for that.
 		behind bool
 		ending *rbacv1.RoleBinding
+		full   bool // the API server takes no new policy
 	)
 	BeforeEach(func() {
 		run++
@@ -75,7 +76,7 @@ var _ = Describe("Changes by others", func() {
 				writes = append(writes, verb+" "+u.GetKind()+"/"+u.GetName())
 			}
 		}
-		databases, behind, ending = nil, false, nil
+		databases, behind, ending, full = nil, false, nil, false
 		c = interceptor.NewClient(direct, interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
 				notFound := apierrors.NewNotFound(schema.GroupResource{Resource: "chodomainmemberships"}, key.Name)
@@ -97,6 +98,9 @@ var _ = Describe("Changes by others", func() {
 				return c.Get(ctx, key, o, options...)
 			},
 			Create: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.CreateOption) error {
+				if u, ok := o.(*unstructured.Unstructured); ok && full && strings.HasSuffix(u.GetKind(), "NetworkPolicy") {
+					return apierrors.NewTooManyRequestsError("no new policy")
+				}
 				note("create", o)
 				return c.Create(ctx, o, options...)
 			},
@@ -274,6 +278,76 @@ var _ = Describe("Changes by others", func() {
 			Expect(said()).To(Equal([]string{fmt.Sprintf("pay: NetworkPolicy %s/default-deny was changed. chorister put it back", namespace),
 				fmt.Sprintf("pay: NetworkPolicy %s/default-deny was deleted. chorister put it back", namespace)}))
 		}
+	})
+
+	It("don't keep a namespace open until the audit log is back when the first try to undo them fails", func() {
+		app := newApp()
+		app.Spec.Domains = append(app.Spec.Domains, choristerv1alpha1.DomainSpec{Name: "old"})
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(app)
+		app.Annotations = map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + "auth": "true"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(app)
+		app.Spec.Domains = app.Spec.Domains[:2] // The namespace of the third one stays until the log has that.
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		log.broken = true
+		waits := MatchError(ContainSubstring("audit write failed"))
+		Expect(reconcileOnce(app)).To(waits)
+
+		type rule struct{ namespace, name string }
+		closing := []rule{{"pay", "default-deny"}, {"auth", "default-deny"}, {"auth", "isolated"}, {"old", "default-deny"}}
+		opening := rule{"pay", "allow-dns"}
+		policy := func(r rule) client.Object {
+			if r.name == "default-deny" {
+				return &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: app.Name + "-" + r.namespace, Name: r.name}}
+			}
+			return cilium("CiliumNetworkPolicy", app.Name+"-"+r.namespace, r.name)
+		}
+		isThere := func(r rule) bool {
+			o := policy(r)
+			err := k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)
+			ExpectWithOffset(1, client.IgnoreNotFound(err)).To(Succeed())
+			return err == nil
+		}
+		for _, r := range append(closing, opening) {
+			Expect(k8sClient.Delete(ctx, policy(r))).To(Succeed(), "%v", r)
+		}
+		full = true
+		Expect(reconcileOnce(app)).To(MatchError(ContainSubstring("no new policy")))
+		full = false
+		Expect(reconcileOnce(app)).To(waits)
+		for _, r := range closing {
+			Expect(isThere(r)).To(BeTrue(), "%v closes, so it is back", r)
+		}
+		Expect(isThere(opening)).To(BeFalse(), "what opens a path waits for the log")
+		version := app.ResourceVersion
+		Expect(reconcileOnce(app)).To(waits)
+		Expect(app.ResourceVersion).To(Equal(version), "nothing changes any more")
+
+		By("and what somebody does to the second one is on record too")
+		for _, r := range closing {
+			Expect(k8sClient.Delete(ctx, policy(r))).To(Succeed())
+		}
+		Expect(reconcileOnce(app)).To(waits)
+		log.broken = false
+		settle(app)
+		Expect(isThere(opening)).To(BeTrue())
+		failed := "%s was deleted. chorister could not put it back at once: Too many requests: no new policy"
+		again := "%s was deleted. chorister put it back"
+		name := func(r rule) string {
+			kind := "CiliumNetworkPolicy "
+			if r.name == "default-deny" {
+				kind = "NetworkPolicy "
+			}
+			return kind + app.Name + "-" + r.namespace + "/" + r.name
+		}
+		Expect(said()).To(ConsistOf(
+			"pay: "+fmt.Sprintf(failed, name(opening))+"; "+fmt.Sprintf(failed, name(closing[0])),
+			"auth: "+fmt.Sprintf(failed, name(closing[2]))+"; "+fmt.Sprintf(failed, name(closing[1])),
+			"old: "+fmt.Sprintf(failed, name(closing[3])),
+			"pay: "+fmt.Sprintf(again, name(closing[0])),
+			"auth: "+fmt.Sprintf(again, name(closing[2]))+"; "+fmt.Sprintf(again, name(closing[1])),
+			"old: "+fmt.Sprintf(again, name(closing[3]))))
 	})
 
 	It("are not blamed on anybody when another version of chorister looks at more of a rule", func() {
