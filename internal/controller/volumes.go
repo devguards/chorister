@@ -158,12 +158,24 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 			}
 			noteLeft(app, component, obj, key, &was)
 			l.markLeft(claim, &was)
+			// If a promotion made the component again since the volume was seen, a loss found only now is one of
+			// the component before it. The new one begins with what is there now.
+			anew := false
+			if obj != nil && was.SeenAt != nil && was.Request != component.Request {
+				made := obj.GetCreationTimestamp()
+				anew = was.SeenAt.Before(&made)
+			}
 			if one := volumeLoss(component, &was, claims[key], now); one != nil {
-				if !reported {
+				if anew {
+					one.component.Request = was.Request
+				} else if !reported {
 					was.Request = component.Request
 				}
 				one.domain = domain
 				l.losses[key] = *one
+			} else if anew { // It outlived the other one, so from now on it is a loss of this one.
+				made := obj.GetCreationTimestamp()
+				was.Request, was.SeenAt = component.Request, &made
 			}
 			l.volumes[key] = was
 		}

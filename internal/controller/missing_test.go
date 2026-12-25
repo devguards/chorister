@@ -1145,6 +1145,55 @@ var _ = Describe("What promotions put into production", func() {
 		}
 	})
 
+	// Somebody deletes a component and its claim, and a promotion puts it there before chorister looks.
+	It("is Ready with the promotion that made it again, also if the loss shows only after that", func() {
+		ready := func() *metav1.Condition {
+			GinkgoHelper()
+			_, err := (&ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: production, Name: "jobs"}})
+			Expect(err).NotTo(HaveOccurred())
+			return meta.FindStatusCondition(inProduction("jobs").Status.Conditions, "Ready")
+		}
+		volumes := func() (all []string) {
+			GinkgoHelper()
+			for _, e := range log.GetEvents() {
+				if e.Details["claim"] != "" {
+					all = append(all, strings.TrimSpace(e.Action+" "+e.Details["state"]+" "+e.Details["promotion"]))
+				}
+			}
+			said()
+			return all
+		}
+		first := promote()
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		bound("data-jobs-0", corev1.ClaimBound)
+		Expect(volumes()).To(BeEmpty())
+
+		By("with its claim gone too")
+		letGo(inProduction("jobs"))
+		letGo(claimOf("data-jobs-0"))
+		nextSecond() // The API keeps whole seconds.
+		promote()
+		reconcileApp()
+		Expect(volumes()).To(Equal([]string{"ProductionVolumeLost was deleted " + first}), "it was the volume of that promotion")
+		Expect(ready().Reason).To(Equal("NotRunning"))
+		bound("data-jobs-0", corev1.ClaimBound)
+		Expect(volumes()).To(ConsistOf(HavePrefix("ProductionVolumeSettled")))
+		Expect(ready().Reason).To(Equal("NotRunning"))
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+
+		By("with its claim still there, which goes later")
+		letGo(inProduction("jobs"))
+		nextSecond()
+		third := promote()
+		reconcileApp()
+		Expect(volumes()).To(BeEmpty())
+		letGo(claimOf("data-jobs-0"))
+		reconcileApp()
+		Expect(volumes()).To(Equal([]string{"ProductionVolumeLost was deleted " + third}))
+		Expect(ready().Reason).To(Equal("DataLost"))
+	})
+
 	It("doesn't stay on record as lost when a promotion needs that volume no more", func() {
 		cache := &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "shards", Namespace: sandbox},
 			Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api", Replicas: ptr.To(int32(2)), Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true}}}
