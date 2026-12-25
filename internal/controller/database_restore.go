@@ -25,9 +25,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -41,9 +41,16 @@ type restoreError string
 
 func (e restoreError) Error() string { return string(e) }
 
+// isEarlier tells whether something with the name of db is of a database that had this name before. Not if db had an
+// SGCluster already: then it has that one's volumes, which are older if db took it over.
+func isEarlier(db *choristerv1alpha1.ChoDatabase, object metav1.Object) bool {
+	made := object.GetCreationTimestamp()
+	return made.Before(&db.CreationTimestamp) && meta.FindStatusCondition(db.Status.Conditions, conditionApplied) == nil
+}
+
 // earlierData returns a restoreError as long as own, the SGCluster of db, would get the data of a database
 // that had its name before. That goes a while after its ChoDatabase: first its SGCluster, and then Kubernetes
-// collects its volumes. An SGCluster that nobody deleted belongs to db, and so do volumes that are younger.
+// collects its volumes. An SGCluster that nobody deleted belongs to db.
 func (r *ChoDatabaseReconciler) earlierData(ctx context.Context, db *choristerv1alpha1.ChoDatabase, own *unstructured.Unstructured) error {
 	refuse := func(what string) error {
 		return restoreError("It isn't made yet, because it would begin with the data of the database that had its name before: " + what + " is still there. " +
@@ -57,7 +64,7 @@ func (r *ChoDatabaseReconciler) earlierData(ctx context.Context, db *choristerv1
 		return err
 	case err == nil && cluster.GetDeletionTimestamp() == nil:
 		return nil
-	case err == nil && ptr.To(cluster.GetCreationTimestamp()).Before(&db.CreationTimestamp):
+	case err == nil && isEarlier(db, cluster):
 		return refuse("SGCluster " + own.GetName())
 	}
 	claims := &corev1.PersistentVolumeClaimList{}
@@ -65,7 +72,7 @@ func (r *ChoDatabaseReconciler) earlierData(ctx context.Context, db *choristerv1
 		return fmt.Errorf("look for volumes of %s: %w", own.GetName(), err)
 	}
 	for i := range claims.Items {
-		if claims.Items[i].CreationTimestamp.Before(&db.CreationTimestamp) {
+		if isEarlier(db, &claims.Items[i]) {
 			return refuse("volume claim " + claims.Items[i].Name)
 		}
 	}

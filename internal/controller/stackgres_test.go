@@ -807,6 +807,26 @@ var _ = Describe("A database with StackGres", func() {
 			c, _, err := begin(plan, isNew, volume(now)) // Somebody deleted its own SGCluster.
 			Expect(err).NotTo(HaveOccurred())
 			Expect(beginsWith(c)).To(BeEmpty())
+			took := func(db *choristerv1alpha1.ChoDatabase) { // The same, and it had taken that over.
+				isNew(db)
+				db.Status.Conditions = []metav1.Condition{{Type: conditionApplied, Status: metav1.ConditionTrue}}
+			}
+			_, _, err = begin(plan, took, volume(before))
+			Expect(err).NotTo(HaveOccurred())
+
+			By("which Kubernetes can only collect while they have their dead owner")
+			owned := volume(before)
+			owned.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "pay-main", UID: "dead"}})
+			for want, change := range map[int]func(*choristerv1alpha1.ChoDatabase){1: isNew, 0: took} {
+				_, db := databaseAtWork()
+				change(db)
+				writes := 0
+				c := withStackGres(&writes, owned.DeepCopyObject().(client.Object))
+				Expect(dropDeadOwners(ctx, c, db)).To(Succeed())
+				kept := &corev1.PersistentVolumeClaim{}
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(owned), kept)).To(Succeed())
+				Expect(kept.OwnerReferences).To(HaveLen(want))
+			}
 		})
 
 		It("in production only", func() {

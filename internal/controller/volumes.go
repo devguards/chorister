@@ -510,6 +510,7 @@ func markVolumes(ctx context.Context, c client.Client, obj client.Object) error 
 // dropDeadOwners takes the owners that aren't there any more off the volume claims of a database.
 // If its SGCluster was lost, the claims keep the StatefulSet of that one as their controller.
 // The next one can't own them then, and StackGres' work on the database fails at each round.
+// Those of a deleted database keep theirs: without an owner, Kubernetes would never collect them.
 func dropDeadOwners(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase) error {
 	claims := &corev1.PersistentVolumeClaimList{}
 	if err := c.List(ctx, claims, client.InNamespace(db.Namespace)); err != nil {
@@ -528,7 +529,7 @@ func dropDeadOwners(ctx context.Context, c client.Client, db *choristerv1alpha1.
 	}
 	for i := range claims.Items {
 		claim := &claims.Items[i]
-		if !ofDatabase(claim) {
+		if !ofDatabase(claim) || isEarlier(db, claim) {
 			continue
 		}
 		var alive []metav1.OwnerReference
