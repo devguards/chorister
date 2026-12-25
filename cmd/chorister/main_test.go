@@ -511,7 +511,9 @@ func TestPrintPromotionContent_ShowsArchives(t *testing.T) {
 		StartsWith: []choristerv1alpha1.FoundClaim{
 			{Component: "ChoCache/hot", Claim: "data-hot-1", DataOf: "ChoCache/hot", CreatedAt: until}},
 		Leaves:   []choristerv1alpha1.LeftClaim{{Component: "ChoCache/warm", Claim: "data-warm-1", DeletableAfter: until}},
-		Archived: []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "ledger", DeletableAfter: &until}}}
+		Archived: []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "ledger", DeletableAfter: &until}},
+		Ways: []string{"may reach api in domain auth, port 8080: ChoCompute cart of domain web",
+			"may reach main in domain pay of application bank, port 5432: all programs of domain web"}}
 	var out bytes.Buffer
 	if err := printPromotionContent(&out, pr); err != nil {
 		t.Fatal(err)
@@ -521,6 +523,8 @@ func TestPrintPromotionContent_ShowsArchives(t *testing.T) {
 		"  note: ChoDatabase main gets no backups\n" +
 		"  old data: ChoCache/hot starts with the data of ChoCache/hot on volume claim data-hot-1 of 2027-01-23\n" +
 		"  doesn't use any more in production: ChoCache/warm: volume claim data-warm-1, kept at least until 2027-01-23\n" +
+		"  may reach api in domain auth, port 8080: ChoCompute cart of domain web\n" +
+		"  may reach main in domain pay of application bank, port 5432: all programs of domain web\n" +
 		"  adds ChoCompute/new\n    image: \"new:1\"\n" +
 		"  changes ChoCompute/web\n    args: not set -> [\"-v\"]\n    replicas: 1 -> 2\n" +
 		"    and 3 more fields, for which the request has no room: compare the sandbox with production\n" +

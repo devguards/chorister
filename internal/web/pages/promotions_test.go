@@ -25,6 +25,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"sigs.k8s.io/yaml"
 
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/query"
 )
 
@@ -57,6 +58,22 @@ func TestTheFilterHasEveryPhase(t *testing.T) {
 		}
 		if want := `<option value="` + phase + `" selected>`; !bytes.Contains(page.Bytes(), []byte(want)) {
 			t.Errorf("the filter lacks %s", want)
+		}
+	}
+}
+
+// Who approves on the page has to see what the programs may reach in other domains, and which ones.
+func TestThePageShowsTheWaysOfARequest(t *testing.T) {
+	ways := []string{"may reach api in domain auth, port 8080: ChoCompute cart of domain web",
+		"may reach main in domain pay of application bank, port 5432: all programs of domain web"}
+	var page bytes.Buffer
+	if err := PromotionsPage([]query.PromotionInfo{{Name: "shop-web-x", Content: &choristerv1alpha1.PromotionContent{Ways: ways}}},
+		query.PromotionFilter{}, nil).Render(t.Context(), &page); err != nil {
+		t.Fatal(err)
+	}
+	for _, way := range ways {
+		if !bytes.Contains(page.Bytes(), []byte(">"+way+"<")) {
+			t.Errorf("the page lacks %q", way)
 		}
 	}
 }
