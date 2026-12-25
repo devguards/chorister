@@ -75,8 +75,24 @@ means:
   A database that was archived and came back had only the logins of the ways that were open by then. Restored from a backup in which another
   domain had a login that ended later, PostgreSQL took that old login again for about 5 seconds, until chorister's script took it out. With the way
   opened at once, a program of a domain that had one got in with the old password. Since it opens after the script (tried again, same backup), it didn't.
-  Inside the domain of the database everything is open, so its own programs could use the old login for those seconds. Deleting one database
-  that such a consumer uses wasn't tried.
+  Inside the domain of the database everything is open, so its own programs could use the old login for that time. In a third run, on a very busy
+  machine, that was 53 seconds: a program in the domain got in with two old logins all that time, and programs of another domain and of another application, which
+  tried the same two about nine times a second, never did. Nor did they when the database came back from the archive.
+  The other cases, tried on the same day. "Cut" means that the connection gets no more answers; PostgreSQL ends it later, when the user goes:
+
+  | What was done | What a program with an open connection noticed |
+  |---|---|
+  | A program loses its name, audit log away | cut after 2 seconds. Named again, it waits until the log is back; then the same connection went on |
+  | The link goes, audit log away | cut at once, Secret gone, user dropped after a minute. A new link gets its Secret and way only when the log is back |
+  | `access: write` and back to `read` | goes on, and may or may not write within a minute. Back to `read` works with the audit log away too |
+  | A new password for a consumer | goes on until its pod is started again, 20 to 50 seconds later |
+  | The domain of the database isolated | cut within seconds. The database stops too, and each consumer has another login two minutes after the isolation ends |
+  | The domain of the consumer isolated | cut after a second. A new login a minute after the isolation ends |
+  | The controller killed in between | the same as without that: the way was closed before the kill took effect, the rest came afterwards, and no event was missing. While none runs, nobody can edit an application |
+  | The database deleted alone | refused, for an administrator too. With the rule `chorister-promotions` taken away: Secrets gone at once, cut after 2 seconds, then a last backup, then the end |
+
+  After such a deletion past the rules the volume claim of the database stays, because the rule `chorister-volumes` keeps it, and a promotion with `restoreFrom` is refused
+  until somebody takes that away in the same manner. `AsPromoted` says wrongly that the data was deleted.
   Tables that somebody other than the owner's login made aren't readable for consumers. A database in a second cluster gives nobody a login.
   Caches and queues ask for no login: every pod that is let in can read and change everything in them, and `DataLinks` says that too.
   Tried on a cluster on 2026-12-25 (Cilium 1.18.4, StackGres 1.19.8) with a database, a cache and a queue: the consumer got to
