@@ -59,6 +59,9 @@ func DatabaseCantHave(ctx context.Context, c client.Reader, namespace string, db
 			return fmt.Sprintf("its volume has %s, the size %s has %s, and no volume gets smaller", has, DatabaseSize(db), &wants), nil
 		}
 		has, name := claim.Status.Capacity.Storage(), ptr.Deref(claim.Spec.StorageClassName, "")
+		if has.IsZero() { // It isn't made yet, and gets what was asked for.
+			has = claim.Spec.Resources.Requests.Storage()
+		}
 		if has.Cmp(wants) >= 0 || name == "" {
 			continue
 		}

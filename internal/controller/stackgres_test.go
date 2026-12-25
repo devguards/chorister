@@ -1562,6 +1562,14 @@ var _ = Describe("A database with StackGres", func() {
 			_, refused = told(promotionContent{{kindDatabase, there}})
 			Expect(refused).To(Equal("ChoDatabase/main can't get the size medium: its volume has 10Gi, the size medium has 50Gi, and the StorageClass fast doesn't let volumes grow"))
 
+			claim.Status.Capacity = nil
+			_, refused = told(promotionContent{{kindDatabase, there}})
+			Expect(refused).To(HavePrefix("ChoDatabase/main can't get the size medium: its volume has 10Gi,"), "it isn't made yet, and that was asked for")
+			wanted.Spec.Size = "small"
+			_, refused = told(promotionContent{{kindDatabase, there}})
+			Expect(refused).To(BeEmpty(), "it isn't made yet, and gets that")
+			wanted.Spec.Size = "medium"
+
 			claim.Spec.Resources.Requests = storage("200Gi")
 			_, refused = told(promotionContent{{kindDatabase, there}})
 			Expect(refused).To(Equal("ChoDatabase/main can't get the size medium: its volume has 200Gi, the size medium has 50Gi, and no volume gets smaller"))
