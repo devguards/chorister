@@ -41,7 +41,7 @@ p, li, .long { overflow-wrap: anywhere; }
 h1 + p { font-size: 1.1rem; padding: .7rem 1rem; background: #f1f3f5; border-left: 4px solid #1c2127; }
 code { font: .9em ui-monospace, Consolas, Menlo, monospace; background: #f1f3f5; padding: .1em .3em; }
 nav { margin: 0 0 1.5rem; font-size: .92rem; }
-nav ul { columns: 2; }
+nav ul { columns: 2 15rem; column-gap: 2rem; list-style: none; padding: 0; }
 nav a { color: #0b57a4; }
 .table { overflow-x: auto; margin: 0 0 1.1rem; }
 table { border-collapse: collapse; font-size: .875rem; line-height: 1.4; }
@@ -49,6 +49,14 @@ th, td { border: 1px solid #c9ced4; padding: .35rem .55rem; text-align: left; ve
 th { background: #f1f3f5; }
 td strong { color: #a4161a; }
 .time { white-space: nowrap; }
+@media screen and (max-width: 48rem) {
+  body { padding: 0 1rem; }
+  table, tbody, tr, td { display: block; }
+  thead { display: none; }
+  tr { border: 1px solid #c9ced4; margin: 0 0 .7rem; padding: .3rem .6rem; }
+  td { border: 0; position: relative; padding: .2rem 0 .2rem 6.5rem; min-height: 1.4em; }
+  td::before { content: attr(data-label); position: absolute; left: 0; width: 6rem; font-weight: 600; }
+}
 @page { size: A4 landscape; margin: 14mm 12mm; }
 @media print {
   body { font-size: 10pt; max-width: none; margin: 0; padding: 0; }
@@ -59,12 +67,14 @@ td strong { color: #a4161a; }
   thead { display: table-header-group; }
   tr, li { break-inside: avoid; }
   h1, h2, h3, h2 + p, h3 + p { break-after: avoid; }
+  p:has(+ .table), p:has(+ ul) { break-after: avoid; }
   h1 + p, th, code { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }
 `
 
 var (
-	onlyTime = regexp.MustCompile(`^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$`)
+	// aTime stays on one line.
+	aTime = regexp.MustCompile(`\b\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\b`)
 	// longWord may be broken to fit into its column. Shorter ones stay whole.
 	longWord = regexp.MustCompile(`[^\s<>]{20,}`)
 	partOf   = regexp.MustCompile(`^(\d+)\. `)
@@ -75,6 +85,7 @@ func page(summary []byte) []byte {
 	var body, parts bytes.Buffer
 	title, rows := "", 0
 	items := false
+	var labels []string // of the columns; a narrow screen shows a row as a list with them
 	blocks := strings.Split(string(summary), "\n")
 	for i, line := range blocks {
 		if item, is := strings.CutPrefix(line, "- "); is {
@@ -91,10 +102,20 @@ func page(summary []byte) []byte {
 		if strings.HasPrefix(line, "|") {
 			switch rows++; rows {
 			case 1:
-				body.WriteString("<div class=\"table\"><table>\n<thead>" + row(line, "th") + "</thead>\n<tbody>\n")
+				labels = cells(line)
+				body.WriteString("<div class=\"table\"><table>\n<thead><tr>")
+				for _, label := range labels {
+					body.WriteString("<th>" + inline(label) + "</th>")
+				}
+				body.WriteString("</tr></thead>\n<tbody>\n")
 			case 2: // The line between them.
 			default:
-				body.WriteString(row(line, "td") + "\n")
+				body.WriteString("<tr>")
+				for i, value := range cells(line) {
+					_, _ = fmt.Fprintf(&body, "<td data-label=\"%s\">%s</td>", tags.ReplaceAllString(inline(labels[min(i, len(labels)-1)]), ""),
+						longWord.ReplaceAllString(inline(value), `<span class="long">$0</span>`))
+				}
+				body.WriteString("</tr>\n")
 			}
 			if i+1 == len(blocks) || !strings.HasPrefix(blocks[i+1], "|") {
 				body.WriteString("</tbody></table></div>\n")
@@ -138,34 +159,23 @@ func page(summary []byte) []byte {
 `, tags.ReplaceAllString(inline(title), ""), pageStyle, parts.Bytes(), body.Bytes())
 }
 
+// tags are what inline puts around a text.
 var tags = regexp.MustCompile("<[^>]*>")
 
-// row writes a line of a table. A "|" with a backslash in front is part of a name.
-func row(line, cell string) string {
-	var out strings.Builder
-	out.WriteString("<tr>")
+// cells returns what is in the columns of a line of a table. A "|" with a backslash in front is part of a name.
+func cells(line string) (all []string) {
 	line = strings.TrimSuffix(strings.TrimPrefix(line, "| "), " |")
-	add := func(value string) {
-		value = strings.TrimSpace(value)
-		class := ""
-		if onlyTime.MatchString(value) {
-			class = ` class="time"`
-		}
-		_, _ = fmt.Fprintf(&out, "<%s%s>%s</%s>", cell, class, longWord.ReplaceAllString(inline(value), `<span class="long">$0</span>`), cell)
-	}
 	start := 0
 	for i := 0; i < len(line); i++ {
 		switch line[i] {
 		case '\\':
 			i++
 		case '|':
-			add(line[start:i])
+			all = append(all, strings.TrimSpace(line[start:i]))
 			start = i + 1
 		}
 	}
-	add(line[start:])
-	out.WriteString("</tr>")
-	return out.String()
+	return append(all, strings.TrimSpace(line[start:]))
 }
 
 // inline writes what is within a line. It takes back what text did to a name, and makes it safe for HTML.
@@ -204,5 +214,5 @@ func inline(line string) string {
 	if bold {
 		toggle(&bold, "strong")
 	}
-	return out.String()
+	return aTime.ReplaceAllString(out.String(), `<span class="time">$0</span>`)
 }

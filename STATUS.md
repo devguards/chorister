@@ -655,7 +655,8 @@ means:
   which times each can have been open. It comes from the audit log alone, so links that are gone are there too. It says what
   the log can't tell. Not tried on a real cluster yet.
   Nobody has to approve a link: whoever may change the ChoApplication declares it alone. Parts 2 and 3 say so.
-  The summary is there as a page (`SUMMARY.html`: one file, no scripts, nothing from elsewhere) and as Markdown. The page is made from the
+  The summary is there as a page (`SUMMARY.html`: one file, no scripts, nothing from elsewhere) and as Markdown. On a narrow screen each row of a table
+  is a list of its own. Looked at on a wide and a narrow screen and as a PDF, in Chromium. The page is made from the
   Markdown, both are among the checksums, and `verify` makes both again. Its last part says how to check the bundle.
   `admin evidence verify` checks one offline, with a digest or an Ed25519 key that
   the auditor got in another way, and says what it doesn't prove. Without either it

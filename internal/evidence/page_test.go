@@ -50,7 +50,7 @@ func readPage(t *testing.T, page []byte) string {
 			}
 			for _, a := range e.Attr {
 				switch a.Name.Local {
-				case "lang", "charset", "name", "content", "http-equiv", "id", "class":
+				case "lang", "charset", "name", "content", "http-equiv", "id", "class", "data-label":
 				case "href":
 					if !strings.HasPrefix(a.Value, "#part-") {
 						t.Errorf("the page leads to %q", a.Value)
@@ -119,6 +119,14 @@ func TestThePageSaysWhatTheSummarySays(t *testing.T) {
 		}
 		expectText(t, strings.ReplaceAll(said, "***", ""), []string{"This page alone proves nothing", "chorister admin evidence verify BUNDLE --digest DIGEST"}, []string{"**", "&lt;", "\\", "| "})
 	}
+}
+
+// A narrow screen shows each row as a list, so every cell carries the name of its column. A time isn't torn.
+func TestCellsCarryTheirColumn(t *testing.T) {
+	s := &summary{}
+	s.table([]string{"Who", "When"}, [][]string{{text("a|b"), "by ada at 2026-12-25 15:09:14 (event 1)"}})
+	expectText(t, string(page([]byte(s.String()))), []string{
+		`<td data-label="Who">a|b</td><td data-label="When">by ada at <span class="time">2026-12-25 15:09:14</span> (event 1)</td>`}, nil)
 }
 
 // Whoever only has the page can be given a wrong one, so it is under the checksums, and is made again to compare.
