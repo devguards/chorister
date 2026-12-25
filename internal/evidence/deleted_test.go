@@ -517,3 +517,39 @@ func TestWhoMadeWhatWasPromoted(t *testing.T) {
 		`Somebody used chorister's own account**: changed ChoCompute/api in shop-web-sandbox-try`,
 	}, []string{erin, "second: bob", "Request first for", "Request third for", "Request fourth for"})
 }
+
+// Whoever ends a sandbox changed nothing of what the next one of that name promotes.
+func TestAuthorsAfterTheEndOfASandbox(t *testing.T) {
+	const cleaner, net, bob, erin = "system:serviceaccount:kube-system:namespace-controller", "ChoNetwork/out", "bob@example.com", "erin@example.com"
+	in := func(who, action, resource string, details ...string) audit.Event {
+		e := logged(who, action, resource, append(details, "domain", web)...)
+		e.Namespace = "shop-web-sandbox-try"
+		return e
+	}
+	sandbox := func(action string) audit.Event {
+		return logged(ada, action, "ChoSandbox/try", "domain", web, "name", "try")
+	}
+	ask := func(name string) audit.Event {
+		return logged(dana, requested, "ChoPromotionRequest/"+name, "domain", web, "sandbox", "try")
+	}
+	early := firstDay.Format(time.RFC3339)
+	b := mustCollectDeleted(t, chainOf(t, 100, founded([]audit.Event{
+		logged(ada, actionApplicationCreated, appShop),
+		sandbox("SandboxCreated"),
+		in(bob, "NetworkCreated", net),
+		ask("before"),
+		sandbox("SandboxDestroyed"),
+		in(cleaner, "NetworkDeleted", net, "deletedAt", early),
+		ask("between"), // while the namespace went
+		sandbox("SandboxCreated"),
+		in(cleaner, "NetworkDeleted", "ChoNetwork/late", "deletedAt", early), // the log had it late
+		in(erin, "NetworkCreated", net),
+		ask("after"),
+		sandbox("SandboxAutoDestroyed"),
+		ask("last"),
+		logged(ada, actionApplicationDeleted, appShop),
+	})...), 0)
+	summary, _, _ := strings.Cut(string(b.Files[SummaryFile]), "## 4")
+	expectText(t, summary, []string{"- before: bob@example.com made ChoNetwork/out (event ", "- between: the sandbox had been deleted already\n",
+		"- after: erin@example.com made ChoNetwork/out (event ", "- last: the sandbox had been deleted already\n"}, []string{cleaner})
+}

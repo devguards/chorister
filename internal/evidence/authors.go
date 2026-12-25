@@ -47,6 +47,8 @@ type authorship struct {
 	// log has no beginning of.
 	before bool
 	unsaid []string
+	// ended is set if the sandbox had been deleted by then, and there was no new one.
+	ended bool
 }
 
 var componentVerbs = map[string]string{
@@ -73,12 +75,26 @@ func (r *loggedRequest) has(e *audit.Record) bool {
 	return e.Seq < r.asked.Seq && (err != nil || !e.Timestamp.After(readAt))
 }
 
+func isSandboxEnd(e *audit.Record) bool {
+	return e.Action == "SandboxDestroyed" || e.Action == "SandboxAutoDestroyed"
+}
+
+// ofEarlierSandbox tells whether a change was in a sandbox that was there before the one that starts.
+// What goes with a sandbox is in the log after its end, under the name of whoever cleans up.
+func ofEarlierSandbox(e, start *audit.Record) bool {
+	if e.Seq < start.Seq || isSandboxEnd(start) {
+		return true
+	}
+	deletedAt, err := time.Parse(time.RFC3339, e.Details["deletedAt"])
+	return err == nil && deletedAt.Before(start.Timestamp)
+}
+
 func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest) *authorship {
 	sandbox, domain := r.asked.Details["sandbox"], r.asked.Domain
 	a := &authorship{request: r, before: true}
 
 	// It begins with the last request from this sandbox that was carried out before somebody asked
-	// for this one, or with the sandbox. One that was still open then doesn't count: this request
+	// for this one, or with the sandbox: there can have been others of this name. One that was still open then doesn't count: this request
 	// was for the same changes.
 	var last *loggedRequest
 	var ended uint64
@@ -94,18 +110,19 @@ func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest) *author
 		}
 	}
 	for _, e := range s.history() {
-		if e.Action == "SandboxCreated" && e.Domain == domain && e.Details["name"] == sandbox && r.has(&e) && (last == nil || !last.has(&e)) {
+		if (e.Action == "SandboxCreated" || isSandboxEnd(&e)) && e.Domain == domain && e.Details["name"] == sandbox && r.has(&e) && (last == nil || !last.has(&e)) {
 			start = &e
 		}
 	}
 	a.before = last == nil && start == nil
+	a.ended = start != nil && isSandboxEnd(start)
 
 	namespace := ownership.SandboxNamespace(s.m.Application, domain, sandbox)
 	made := map[string]bool{}
 	for _, e := range s.history() {
 		verb := componentVerbs[e.Action]
 		if verb == "" || e.Namespace != namespace || !r.has(&e) ||
-			last != nil && last.has(&e) || start != nil && e.Seq < start.Seq {
+			last != nil && last.has(&e) || start != nil && ofEarlierSandbox(&e, start) {
 			continue
 		}
 		made[e.Resource] = made[e.Resource] || verb == "made"
@@ -198,7 +215,9 @@ func (s *summary) authorSection() {
 		for _, w := range a.authors {
 			parts = append(parts, fmt.Sprintf("%s %s (%s)", w.name, strings.Join(w.changes, ", "), eventNumbers(w.events)))
 		}
-		if len(a.authors) == 0 && len(a.unsaid) == 0 && !a.before {
+		if a.ended {
+			parts = append(parts, "the sandbox had been deleted already")
+		} else if len(a.authors) == 0 && len(a.unsaid) == 0 && !a.before {
 			parts = append(parts, "nobody changed anything")
 		}
 		if len(a.unsaid) > 0 {
