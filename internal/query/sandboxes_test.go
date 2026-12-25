@@ -135,7 +135,7 @@ func TestSandboxesOfAMember(t *testing.T) {
 		return &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ControlPlaneNamespace},
 			Spec: choristerv1alpha1.ChoSandboxSpec{Application: "a", Domain: "d", Name: name}}
 	}
-	may := []string{"mine", "gone"}
+	may, comesAfter := []string{"mine", "gone"}, 0 // so many questions
 	c := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(named("mine"), named("theirs")).WithInterceptorFuncs(interceptor.Funcs{
 		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
 			return apierrors.NewForbidden(schema.GroupResource{Resource: "chosandboxes"}, "", nil)
@@ -143,6 +143,9 @@ func TestSandboxesOfAMember(t *testing.T) {
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
 			if _, ok := obj.(*authorizationv1.SelfSubjectRulesReview); !ok {
 				return c.Create(ctx, obj)
+			}
+			if comesAfter--; comesAfter == 0 {
+				may = []string{"mine"}
 			}
 			obj.(*authorizationv1.SelfSubjectRulesReview).Status.ResourceRules = []authorizationv1.ResourceRule{
 				{Verbs: []string{"get"}, Resources: []string{"chodomainmemberships"}, ResourceNames: []string{"theirs"}},
@@ -165,8 +168,7 @@ func TestSandboxesOfAMember(t *testing.T) {
 	}
 	// Right after it was made, the rights to it aren't there yet.
 	defer func(before time.Duration) { rightsCome = before }(rightsCome)
-	may = nil
-	time.AfterFunc(300*time.Millisecond, func() { may = []string{"mine"} })
+	may, comesAfter = nil, 3
 	if err := NewQuerier(c).WaitForCondition(context.Background(), "sandbox", "mine", "team", "Active", time.Minute); err != nil {
 		t.Errorf("waiting for a sandbox right after it was made: %v", err)
 	}

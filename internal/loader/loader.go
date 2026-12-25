@@ -175,7 +175,7 @@ func splitYAMLDocuments(data []byte) ([][]byte, error) {
 
 // Objects returns all resources, set to a domain and its namespace.
 func (r *Resources) Objects(namespace, application, domain string) []client.Object {
-	var all []client.Object
+	all := make([]client.Object, 0, r.Total())
 	for i := range r.Computes {
 		r.Computes[i].Spec.Application, r.Computes[i].Spec.Domain = application, domain
 		all = append(all, &r.Computes[i])

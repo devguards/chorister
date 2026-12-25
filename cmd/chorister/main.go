@@ -338,7 +338,8 @@ func newApplyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Apply DSL to a sandbox (always sandbox, never production)",
-		Long: `Reads the DSL file and creates/updates CRDs in the target sandbox namespace. Refuses to target production namespaces. Use 'chorister promote' to move changes to production.
+		Long: `Reads the DSL file and creates/updates CRDs in the target sandbox namespace.
+Refuses to target production namespaces. Use 'chorister promote' to move changes to production.
 If one part of the file is refused, nothing of it is applied. What the sandbox has and the file doesn't stays there.`,
 		Example: `  chorister apply --domain payments --sandbox alice --file infra.yaml
   chorister apply -d payments -s alice -f infra.yaml`,
@@ -592,7 +593,8 @@ func newSandboxDestroyCmd() *cobra.Command {
 			}
 
 			if err := c.Delete(cmd.Context(), target); apierrors.IsForbidden(err) {
-				return fmt.Errorf("a platform admin destroys sandboxes. A role in a domain doesn't allow that, even to the owner: %w", err)
+				return fmt.Errorf("a platform admin destroys sandboxes. "+
+					"A role in a domain doesn't allow that, even to the owner: %w", err)
 			} else if err != nil {
 				return fmt.Errorf("delete ChoSandbox: %w", err)
 			}
@@ -1034,7 +1036,8 @@ func showRequested(cmd *cobra.Command, c client.Client, pr *choristerv1alpha1.Ch
 		why = err.Error()
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(),
-		"What it changes, and what production loses, can't be shown now: %s. See it later with: chorister get promotion %s\n", why, pr.Name)
+		"What it changes, and what production loses, can't be shown now: %s. "+
+			"See it later with: chorister get promotion %s\n", why, pr.Name)
 	return err
 }
 
@@ -3822,7 +3825,8 @@ func newWaitCmd() *cobra.Command {
 		Short: "Wait for a chorister resource to reach a condition",
 		Long: `Blocks until a chorister resource reaches the specified condition, then exits 0.
 Exits 1 if the timeout is reached before the condition is met, and says how things are. Exits 1 at once
-if waiting can't help: you may not read the resource (of a sandbox, after 20 seconds, as it may be new), or the promotion ended in another way.
+if waiting can't help: you may not read the resource (of a sandbox, after 20 seconds, as it may be new),
+or the promotion ended in another way.
 
 Conditions: Ready, Completed, Approved, Failed
 Resource types: compute, database, queue, cache, storage, network, sandbox, promotion
