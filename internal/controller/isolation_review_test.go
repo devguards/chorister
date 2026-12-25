@@ -758,7 +758,7 @@ var _ = Describe("Isolation in unusual states", func() {
 		Eventually(ciliumPolicyNames, soon, often).WithArguments("wbank-pricing").ShouldNot(ContainElement("public-ingress"))
 
 		By("removing what poses as the rule of a ChoNetwork that doesn't exist")
-		posing := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}
+		posing := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"endpointSelector": map[string]any{}, "egress": []any{}}}}
 		posing.SetAPIVersion("cilium.io/v2")
 		posing.SetKind("CiliumNetworkPolicy")
 		posing.SetName("ghost-egress")

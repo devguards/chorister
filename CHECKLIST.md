@@ -85,8 +85,6 @@ Nothing left here.
       (`hack/setup-test-cluster.sh`), which 05, 12, 14 and 17 need. In 07 and 08 fixtures have fields the API doesn't know,
       in 06 the application has.
       A missing requirement prints `[SKIP]` and counts as passed. `run.sh` of the others leaves the cluster behind when a check fails.
-- [ ] **A way in from the internet raises a false alarm (seen).** chorister writes an HTTPRoute, the API server fills in defaults
-      (`group`, `kind`, `weight`), and chorister reports its own route as changed by somebody unknown: `NetworkIsolated` is False.
 - [ ] **A new budget, new idle days and freed money count only at the next look at a sandbox (seen), up to an hour later.**
 - [ ] **Nobody has tried chorister with IPv6.** `chorister setup` says so where pods have IPv6 addresses. Still to do:
       a Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6, too. Alloy listens on IPv4 only.

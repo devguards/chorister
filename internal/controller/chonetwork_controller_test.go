@@ -553,7 +553,7 @@ var _ = Describe("ChoNetwork Controller", func() {
 		Expect(k8sClient.Delete(ctx, network)).To(Succeed())
 		Expect(made()).To(BeEmpty())
 		key.Name = "mine"
-		mine := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"endpointSelector": map[string]any{}}}}
+		mine := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"endpointSelector": map[string]any{}, "egress": []any{}}}}
 		mine.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: "CiliumNetworkPolicy"})
 		mine.SetNamespace(ns.Name)
 		mine.SetName("mine-ingress")

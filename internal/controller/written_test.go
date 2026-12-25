@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -28,6 +29,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,6 +41,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 var _ = Describe("What chorister makes for components", func() {
@@ -99,6 +103,67 @@ var _ = Describe("What chorister makes for components", func() {
 			Expect(*alteredIn(component)).To(BeEmpty(), component.GetName())
 		}
 		Expect(versions()).To(Equal(before), "Nothing may be written when nothing changed")
+	})
+})
+
+// A field that the API server fills in and that chorister doesn't spell out makes it say that a
+// stranger changed its own rule. So whatever it writes for the network has to come back from a
+// real API server, with the real kinds, exactly as it was sent: the evidence compares like that.
+// The policy for Tetragon isn't here, because chorister writes it each time and compares nothing.
+var _ = Describe("What chorister makes for the network", func() {
+	It("comes back from the API server as it was sent", func() {
+		ctx := context.Background()
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "kept", Namespace: "default"}, Spec: choristerv1alpha1.ChoApplicationSpec{
+			Policy: choristerv1alpha1.ApplicationPolicy{Network: &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
+				Allowlist: []choristerv1alpha1.EgressTarget{{Host: "api.example.com", Port: 443}}}}},
+			Domains: []choristerv1alpha1.DomainSpec{
+				{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "pay", Services: []string{"pay"}, Port: 8080}, {Domain: "data", Services: []string{"api"}, Port: 8080, Computes: []string{"shop"}}}},
+				{Name: "pay", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"pay"}, Port: 8080}},
+				{Name: "data", Sensitivity: "restricted", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}},
+				{Name: "shut"}}}}
+		app.Annotations = map[string]string{choristerv1alpha1.IsolateAnnotationPrefix + "shut": "true"}
+		owned := ownership.Owners{}
+		for _, domain := range app.Spec.Domains {
+			owned[app.Name+"-"+domain.Name] = ownership.ApplicationOwner(app)
+		}
+		dns := compiler.UsualDNS()
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "kept-web"}, Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "web",
+			Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080,
+				Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/healthz", Auth: "none"}}},
+			Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"api.example.com"}}}}
+		made := make([]client.Object, 0, 40)
+		made = append(made, compiler.CompileIngressCiliumPolicy(network), compiler.CompileIngressHTTPRoute(network),
+			compiler.CompileEgressCiliumPolicy(network, app.Spec.Policy.Network.Egress.Allowlist, dns),
+			compiler.CompileGateway(app.Name, "web", "cilium"))
+		databases := compiler.Databases{APIPort: 6443, Bucket: &compiler.BucketAddress{Host: "s3.example.com", Port: 443}, List: []choristerv1alpha1.ChoDatabase{
+			{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "kept-data"}, Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "data"}}}}
+		metrics := compiler.Metrics{Collector: "cho-monitoring", Computes: []choristerv1alpha1.ChoCompute{{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "kept-web"},
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "web", Metrics: &choristerv1alpha1.MetricsSpec{Port: 8080, Path: "/metrics"}}}}}
+		for _, domain := range app.Spec.Domains {
+			made = append(made, compiler.CompileDomainPolicies(app, domain.Name, owned, dns, databases)...)
+			made = append(made, compiler.CompileMetricsAccess(app, domain.Name, metrics)...)
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-" + domain.Name}})).To(Succeed())
+		}
+		for _, policy := range compiler.CompileMonitoringPolicies("kept-web", nil) {
+			made = append(made, policy)
+		}
+		kinds := map[string]int{}
+		var differ []string
+		for _, object := range made {
+			want := toUnstructured(object)
+			there := want.DeepCopy()
+			Expect(k8sClient.Create(ctx, there)).To(Succeed(), "%s %s", want.GetKind(), want.GetName())
+			kinds[want.GetKind()]++
+			fields, err := alteredFields(want, there)
+			Expect(err).NotTo(HaveOccurred())
+			if len(fields) > 0 || !equality.Semantic.DeepEqual(there.Object["spec"], want.Object["spec"]) {
+				differ = append(differ, fmt.Sprintf("%s %s %v:\n%v\n%v", want.GetKind(), want.GetName(), fields, want.Object["spec"], there.Object["spec"]))
+			}
+		}
+		Expect(differ).To(BeEmpty())
+		Expect(kinds).To(HaveLen(4), "%v", kinds)
+		Expect(kinds["NetworkPolicy"]).To(BeNumerically(">=", 10), "%v", kinds)
+		Expect(kinds["CiliumNetworkPolicy"]).To(BeNumerically(">=", 9), "%v", kinds)
 	})
 })
 

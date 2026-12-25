@@ -84,7 +84,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 		return &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "cilium.io/v2", "kind": "CiliumNetworkPolicy",
 			"metadata": map[string]any{"namespace": namespace, "name": name},
-			"spec":     map[string]any{"endpointSelector": map[string]any{}},
+			"spec":     map[string]any{"endpointSelector": map[string]any{}, "ingress": []any{}},
 		}}
 	}
 	ingress := func(namespace, name string) *networkingv1.Ingress {

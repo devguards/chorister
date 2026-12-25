@@ -77,7 +77,8 @@ func PublicPaths(ingress *choristerv1alpha1.NetworkIngressSpec) []string {
 var plainPath = regexp.MustCompile(`^/[-/A-Za-z0-9_.~]*$`)
 
 // CompileIngressHTTPRoute leads the public paths of a ChoNetwork, and only them, from the
-// gateway to the service with its name.
+// gateway to the service with its name. The defaults of the API server are spelled out: a field
+// that it adds would look like a change by somebody else.
 func CompileIngressHTTPRoute(network *choristerv1alpha1.ChoNetwork) *unstructured.Unstructured {
 	route := newUnstructured(httpRouteGVK, network.Namespace, network.Name+"-ingress")
 	paths := PublicPaths(network.Spec.Ingress)
@@ -87,7 +88,7 @@ func CompileIngressHTTPRoute(network *choristerv1alpha1.ChoNetwork) *unstructure
 	}
 	route.Object["spec"] = map[string]any{
 		"parentRefs": []any{
-			map[string]any{"name": GatewayName},
+			map[string]any{"group": gatewayGVK.Group, "kind": gatewayGVK.Kind, "name": GatewayName},
 		},
 		"hostnames": []any{publicHost(network.Spec.Application, network.Spec.Domain)},
 		"rules": []any{
@@ -95,8 +96,9 @@ func CompileIngressHTTPRoute(network *choristerv1alpha1.ChoNetwork) *unstructure
 				"matches": matches,
 				"backendRefs": []any{
 					map[string]any{
-						"name": network.Name,
-						"port": int64(network.Spec.Ingress.Port), // An int can't be copied by DeepCopy.
+						"group": "", "kind": "Service", "name": network.Name,
+						"port":   int64(network.Spec.Ingress.Port), // An int can't be copied by DeepCopy.
+						"weight": int64(1),
 					},
 				},
 			},

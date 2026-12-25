@@ -64,7 +64,7 @@ func TestCompileNetwork_IngressHTTPRoute(t *testing.T) {
 	}
 	want := []any{map[string]any{
 		"matches":     []any{map[string]any{"path": map[string]any{"type": "Exact", "value": "/healthz"}}},
-		"backendRefs": []any{map[string]any{"name": "public-api", "port": int64(443)}},
+		"backendRefs": []any{map[string]any{"group": "", "kind": "Service", "name": "public-api", "port": int64(443), "weight": int64(1)}},
 	}}
 	if got := getSpec(t, route)["rules"]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v, want %v", got, want)

@@ -692,7 +692,7 @@ var _ = Describe("Application isolation", func() {
 		By("repairing the policy that cuts it off")
 		cut := unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "isoshop-pay", "isolated", nil)
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cut), cut)).To(Succeed())
-		cut.Object["spec"] = map[string]any{"endpointSelector": map[string]any{}}
+		cut.Object["spec"] = map[string]any{"endpointSelector": map[string]any{}, "ingress": []any{}}
 		Expect(k8sClient.Update(ctx, cut)).To(Succeed())
 		Expect(reconcileWith(down, app)).NotTo(Succeed())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cut), cut)).To(Succeed())
