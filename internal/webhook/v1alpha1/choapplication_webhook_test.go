@@ -242,6 +242,38 @@ var _ = Describe("ChoApplication Webhook", func() {
 			Expect(err).NotTo(HaveOccurred())
 		})
 
+		It("Should refuse the name of a compute that the domain doesn't have", func() {
+			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "namer"}, Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{
+				{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 80}}},
+				{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 80}}},
+				Links: []choristerv1alpha1.LinkSpec{{Name: "l", Target: "bank", TargetDomain: "pay", Port: 80, Consumers: []string{"web"}}}}}
+			for namespace, name := range map[string]string{"namer-web": "prod", "namer-web-sandbox-dana": "new", "namer-auth": "beside"} {
+				Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
+				Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+					Spec: choristerv1alpha1.ChoComputeSpec{Application: "namer", Domain: "web", Image: "good:1"}})).To(Succeed())
+			}
+			named := app.DeepCopy()
+			named.Spec.Domains[0].Consumes[0].Computes, named.Spec.Links[0].Computes = []string{"prod", "new"}, []string{"new"}
+			_, err := validator.ValidateUpdate(ctx, app, named)
+			Expect(err).NotTo(HaveOccurred())
+
+			wrong := named.DeepCopy()
+			wrong.Spec.Domains[0].Consumes[0].Computes, wrong.Spec.Links[0].Computes = []string{"prod", "beside"}, []string{"typo"}
+			_, err = validator.ValidateUpdate(ctx, named, wrong)
+			Expect(err).To(MatchError(And(ContainSubstring(`domain "web" has no ChoCompute "beside"`), ContainSubstring(`domain "web" has no ChoCompute "typo"`),
+				Not(ContainSubstring(`"prod",`)))))
+
+			By("letting an old one be while something else is taken back")
+			less := wrong.DeepCopy()
+			less.Spec.Links = nil
+			_, err = validator.ValidateUpdate(ctx, wrong, less)
+			Expect(err).NotTo(HaveOccurred())
+
+			wrong.Spec.Links[0].Computes, wrong.Spec.Links[0].Consumers = []string{"new"}, []string{"web", "auth"}
+			_, err = validator.ValidateUpdate(ctx, named, wrong)
+			Expect(err).To(MatchError(ContainSubstring("make a link for each consumer")))
+		})
+
 		It("Should refuse only the problems that an update adds", func() {
 			type application = choristerv1alpha1.ChoApplication
 			consumes := func(domain string, services ...string) []choristerv1alpha1.ConsumeRef {

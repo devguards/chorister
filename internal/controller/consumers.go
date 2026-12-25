@@ -116,9 +116,90 @@ func agreed(app *choristerv1alpha1.ChoApplication, domain, consumer, consumingDo
 	})
 }
 
+// removedNames says which computes the application names for a way into another domain and the
+// promotion removes. The name would stay, for whatever gets it next.
+func removedNames(app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.ChoPromotionRequest) []string {
+	var uses []string
+	check := func(computes []string, where string) {
+		for _, name := range computes {
+			if pr.Status.Content.WillRemove("ChoCompute", name) {
+				uses = append(uses, fmt.Sprintf("%s of domain %s names ChoCompute %s, and this promotion removes that", where, pr.Spec.Domain, name))
+			}
+		}
+	}
+	for _, domain := range app.Spec.Domains {
+		if domain.Name != pr.Spec.Domain {
+			continue
+		}
+		for _, consume := range domain.Consumes {
+			check(consume.Computes, fmt.Sprintf("consumes %q", consume.Domain))
+		}
+	}
+	for _, link := range app.Spec.Links {
+		if slices.Contains(link.Consumers, pr.Spec.Domain) {
+			check(link.Computes, fmt.Sprintf("link %q", link.Name))
+		}
+	}
+	return uses
+}
+
+// way is one service in another domain that a program of the domain of a promotion may use.
+type way struct {
+	path     compiler.Path
+	supplier string
+	service  string
+}
+
+func (w way) String() string {
+	return fmt.Sprintf("may reach %s in domain %s, port %d: %s", w.service, w.supplier, w.path.Port, w.path.Who(w.path.Consumer))
+}
+
+// shownIn tells whether what an approver saw covers the way: for the compute, or for its whole domain.
+func (w way) shownIn(ways []string) bool {
+	whole := w
+	whole.path.Compute = ""
+	return slices.Contains(ways, w.String()) || slices.Contains(ways, whole.String())
+}
+
+// ways returns what the programs of the domain of a promotion may reach in other domains, as
+// far as both sides declare it.
+func (r *ChoPromotionRequestReconciler) ways(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest) ([]way, error) {
+	app := &choristerv1alpha1.ChoApplication{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.Application}, app); err != nil {
+		return nil, client.IgnoreNotFound(err) // The promotion fails for that later on.
+	}
+	neighbours, err := neighboursOf(ctx, r.Client, app)
+	if err != nil {
+		return nil, err
+	}
+	var ways []way
+	add := func(paths []compiler.Path, supplier string) {
+		for _, path := range paths {
+			for _, service := range path.Services {
+				path.Consumer = pr.Spec.Domain
+				ways = append(ways, way{path, supplier, service})
+			}
+		}
+	}
+	paths, _ := compiler.ResolvePaths(app, compiler.Undiscovered)
+	for _, path := range paths {
+		if path.Consumer == pr.Spec.Domain {
+			add([]compiler.Path{path}, path.Supplier)
+		}
+	}
+	for _, link := range app.Spec.Links {
+		if target := neighbours[link.Target]; target != nil && slices.Contains(link.Consumers, pr.Spec.Domain) && agreed(target, link.TargetDomain, app.Name, pr.Spec.Domain) {
+			paths, _ := compiler.LinkPaths(app, link, target, compiler.Undiscovered)
+			add(paths, link.TargetDomain+" of application "+target.Name)
+		}
+	}
+	return ways, nil
+}
+
 // startsToUse says which of the computes in content use something archived in another domain
 // that both sides declare a path to. Those in there, which is production now, that use it
-// already don't count: that would stop every later promotion of this domain.
+// already don't count: that would stop every later promotion of this domain. It also has what
+// removedNames says.
 func (r *ChoPromotionRequestReconciler) startsToUse(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, target client.Client, content, there promotionContent) ([]string, error) {
 	list := &choristerv1alpha1.ChoApplicationList{}
 	if err := r.List(ctx, list, client.InNamespace(pr.Namespace)); err != nil {
@@ -147,7 +228,7 @@ func (r *ChoPromotionRequestReconciler) startsToUse(ctx context.Context, pr *cho
 			suppliers = append(suppliers, place{other.Name, link.TargetDomain, fmt.Sprintf("domain %s of application %s", link.TargetDomain, other.Name)})
 		}
 	}
-	var uses []string
+	uses := removedNames(app, pr)
 	for _, supplier := range suppliers {
 		production, err := productionOf(ctx, target, pr.Namespace, supplier.application, supplier.domain)
 		if err != nil {

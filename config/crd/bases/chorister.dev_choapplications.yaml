@@ -63,6 +63,15 @@ spec:
                         description: ConsumeRef declares a dependency on another domain's
                           service.
                         properties:
+                          computes:
+                            description: |-
+                              computes are the names of the ChoComputes of this domain that need it. The way is closed for
+                              everything else in the domain. Without names, everything in the domain gets in.
+                            items:
+                              type: string
+                            minItems: 1
+                            type: array
+                            x-kubernetes-list-type: set
                           domain:
                             type: string
                           port:
@@ -220,6 +229,16 @@ spec:
                       required:
                       - consecutiveErrors
                       type: object
+                    computes:
+                      description: |-
+                        computes are the names of the ChoComputes of the consumer that need the link. It is closed for
+                        everything else in that domain. Without names, everything in the consumers gets in. A link
+                        with names has one consumer.
+                      items:
+                        type: string
+                      minItems: 1
+                      type: array
+                      x-kubernetes-list-type: set
                     consumers:
                       items:
                         type: string

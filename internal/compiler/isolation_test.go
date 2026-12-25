@@ -17,6 +17,7 @@ limitations under the License.
 package compiler
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -155,6 +156,11 @@ func TestLinkProblem(t *testing.T) {
 		{"auth", func(_, _ *application, l *link, _ ownership.Owners) {
 			l.Auth = &choristerv1alpha1.LinkAuth{Type: "jwt"}
 		}, "can't enforce"},
+		{"computes of one consumer", func(_, _ *application, l *link, _ ownership.Owners) { l.Computes = []string{"cart"} }, ""},
+		{"computes of nobody", func(_, _ *application, l *link, _ ownership.Owners) { l.Computes = []string{"typo"} }, `names ChoCompute "typo"`},
+		{"computes of two consumers", func(_, _ *application, l *link, _ ownership.Owners) {
+			l.Computes, l.Consumers = []string{"cart"}, []string{"web", "web2"}
+		}, "make a link for each"},
 		{"other port", func(_, _ *application, l *link, _ ownership.Owners) { l.Port = 9090 }, "supplies on port 8080"},
 		{"bad port", func(_, target *application, l *link, _ ownership.Owners) { l.Port, pricing(target).Port = 0, 0 }, "not between"},
 		{"no such domain", func(_, _ *application, l *link, _ ownership.Owners) { l.TargetDomain = "risk" }, `has no domain "risk"`},
@@ -179,13 +185,14 @@ func TestLinkProblem(t *testing.T) {
 			owners := ownership.Owners{"shop-web": "ChoApplication/ns/shop", "bank-pricing": "ChoApplication/ns/bank"}
 			tt.change(app, target, &app.Spec.Links[0], owners)
 
-			got := LinkProblem(app, app.Spec.Links[0], "web", target, owners, Databases{})
+			databases := Databases{Computes: []choristerv1alpha1.ChoCompute{{ObjectMeta: metav1.ObjectMeta{Name: "cart", Namespace: "shop-web"}}}}
+			got := LinkProblem(app, app.Spec.Links[0], "web", target, owners, databases)
 			if (got == "") != (tt.want == "") || !strings.Contains(got, tt.want) {
 				t.Errorf("problem = %q, want %q", got, tt.want)
 			}
 			// Both sides must come to the same conclusion.
-			out := CompileLinkPolicies(app, "web", map[string]*application{"bank": target}, owners, Databases{})
-			in := CompileLinkPolicies(target, app.Spec.Links[0].TargetDomain, map[string]*application{"shop": app}, owners, Databases{})
+			out := CompileLinkPolicies(app, "web", map[string]*application{"bank": target}, owners, databases)
+			in := CompileLinkPolicies(target, app.Spec.Links[0].TargetDomain, map[string]*application{"shop": app}, owners, databases)
 			if open := tt.want == ""; (len(out) == 1) != open || (len(in) == 1) != open {
 				t.Errorf("got %d policies out and %d in, link open: %v", len(out), len(in), open)
 			}
@@ -229,6 +236,58 @@ func TestCompileIsolatedLetsTheNodeIn(t *testing.T) {
 		// NotIn alone also means everything that has no namespace, and the node is one of those.
 		if endpoints, ok := rule["fromEndpoints"].([]any); ok && !strings.Contains(fmt.Sprint(endpoints), "operator:Exists") {
 			t.Errorf("refuses what isn't a pod: %v", endpoints)
+		}
+	}
+}
+
+// Two programs of a domain each get what they name, and not what the other one names. Both sides
+// say so, whatever kind of policy it is.
+func TestPathForOneCompute(t *testing.T) {
+	named := func(namespace string, names ...string) (computes []choristerv1alpha1.ChoCompute) {
+		for _, name := range names {
+			computes = append(computes, choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}})
+		}
+		return computes
+	}
+	consume := func(service string, port int, computes ...string) choristerv1alpha1.ConsumeRef {
+		return choristerv1alpha1.ConsumeRef{Domain: "auth", Services: []string{service}, Port: port, Computes: computes}
+	}
+	databases := Databases{Computes: named("shop-web", "cart", "mail"),
+		List: []choristerv1alpha1.ChoDatabase{{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "shop-auth"}, Spec: choristerv1alpha1.ChoDatabaseSpec{Domain: "auth"}}}}
+	for _, sensitivity := range []string{"internal", "restricted"} {
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop"}, Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{
+			{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{consume("api", 80, "cart", "mail"), consume("login", 80, "mail"), consume("main", 5432, "cart", "typo")}},
+			{Name: "auth", Sensitivity: sensitivity, Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api", "login", "main"}, Port: 80}},
+		}}}
+		owners := ownership.Owners{"shop-web": ownership.ApplicationOwner(app), "shop-auth": ownership.ApplicationOwner(app)}
+		got := map[string]string{}
+		for _, domain := range []string{"web", "auth"} {
+			for _, object := range CompileDomainPolicies(app, domain, owners, UsualDNS(), databases) {
+				if kind := object.GetLabels()[LabelNetpolType]; kind == "consumes-egress" || kind == "supplies-ingress" {
+					text, err := json.Marshal(object)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, name := range []string{"cart", "mail", "api", "login", "auth-main", "typo"} {
+						if strings.Contains(string(text), `:"`+name+`"`) || strings.Contains(string(text), `["`+name) || strings.Contains(string(text), `,"`+name+`"`) {
+							got[object.GetName()] += name + " "
+						}
+					}
+				}
+			}
+		}
+		want := map[string]string{
+			"allow-egress-to-auth-80.cart": "cart api ", "allow-egress-to-auth-80.mail": "mail api login ",
+			"allow-ingress-from-web-80.cart": "cart api ", "allow-ingress-from-web-80.mail": "mail api login ",
+		}
+		if sensitivity == "internal" {
+			want["database-allow-egress-to-auth-5432.cart"], want["database-allow-ingress-from-web-5432.cart"] = "cart auth-main ", "cart auth-main "
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %v, want %v", sensitivity, got, want)
+		}
+		if _, problems := ResolvePaths(app, databases); !strings.Contains(strings.Join(problems, "; "), `names ChoCompute "typo", which isn't in production of domain "web"`) {
+			t.Errorf("problems = %v", problems)
 		}
 	}
 }

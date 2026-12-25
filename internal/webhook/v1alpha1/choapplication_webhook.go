@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -158,6 +159,12 @@ func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before, ap
 		}
 	}
 
+	unknown, err := v.unknownComputes(ctx, before, app)
+	if err != nil {
+		return err
+	}
+	allErrs = append(allErrs, unknown...)
+
 	known := map[string]bool{}
 	if before != nil {
 		for _, problem := range append(specProblems(before), specProblems(withdraw(before, app))...) {
@@ -180,6 +187,57 @@ func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before, ap
 		return nil
 	}
 	return apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: "ChoApplication"}, app.Name, allErrs)
+}
+
+// unknownComputes refuses to name a compute for a way into another domain that is neither in
+// production of its domain nor in a sandbox of it. A name that is wrong would only show when the
+// program that needs the way doesn't get in. Only names that the edit adds count.
+func (v *ChoApplicationCustomValidator) unknownComputes(ctx context.Context, before, app *choristerv1alpha1.ChoApplication) (field.ErrorList, error) {
+	type compute struct{ domain, name string }
+	named := func(app *choristerv1alpha1.ChoApplication, found func(at *field.Path, c compute)) {
+		for i, domain := range app.Spec.Domains {
+			for j, consume := range domain.Consumes {
+				for k, name := range consume.Computes {
+					found(field.NewPath("spec", "domains").Index(i).Child("consumes").Index(j).Child("computes").Index(k), compute{domain.Name, name})
+				}
+			}
+		}
+		for i, link := range app.Spec.Links {
+			for _, domain := range link.Consumers {
+				for k, name := range link.Computes {
+					found(field.NewPath("spec", "links").Index(i).Child("computes").Index(k), compute{domain, name})
+				}
+			}
+		}
+	}
+	known := map[compute]bool{}
+	if before != nil {
+		named(before, func(_ *field.Path, c compute) { known[c] = true })
+	}
+	added := map[compute]*field.Path{}
+	named(app, func(at *field.Path, c compute) {
+		if !known[c] && added[c] == nil {
+			added[c] = at
+		}
+	})
+	if len(added) == 0 {
+		return nil, nil
+	}
+	list := &choristerv1alpha1.ChoComputeList{}
+	if err := v.Reader.List(ctx, list); err != nil {
+		return nil, err
+	}
+	var problems field.ErrorList
+	for c, at := range added {
+		namespace := app.Name + "-" + c.domain
+		if !slices.ContainsFunc(list.Items, func(there choristerv1alpha1.ChoCompute) bool {
+			return there.Name == c.name && (there.Namespace == namespace || strings.HasPrefix(there.Namespace, namespace+"-sandbox-"))
+		}) {
+			problems = append(problems, field.Invalid(at, c.name, fmt.Sprintf("domain %q has no ChoCompute %q, in production or in a sandbox: put it into a sandbox first, then name it here", c.domain, c.name)))
+		}
+	}
+	slices.SortFunc(problems, func(a, b *field.Error) int { return strings.Compare(a.Field, b.Field) })
+	return problems, nil
 }
 
 // withdraw returns the object before the edit, without the supplies that the edit

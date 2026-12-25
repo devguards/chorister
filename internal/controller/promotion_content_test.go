@@ -896,16 +896,16 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(pr.Status.Phase).To(Equal("Pending"))
 			return
 		}
-		Expect(failure()).To(HavePrefix("Promotion blocked: " + strings.ReplaceAll(uses, "APP", app.Name) + ", and this promotion archives that. "))
+		Expect(failure()).To(HavePrefix("Promotion blocked: " + strings.ReplaceAll(uses, "APP", app.Name) + ". "))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(queue), queue)).To(Succeed())
 		Expect(lifecycleOf(queue).archived()).To(BeFalse())
 	},
 		Entry("a domain that consumes it", func(_ *choristerv1alpha1.ChoCompute, _ *choristerv1alpha1.ChoApplication) {
 			app.Spec.Domains[1].Consumes[0].Services = []string{"jobs"}
-		}, false, "domain shop uses ChoQueue jobs by its consumes"),
+		}, false, "domain shop uses ChoQueue jobs by its consumes, and this promotion archives that"),
 		Entry("a compute of a consuming domain that has its address", func(user *choristerv1alpha1.ChoCompute, _ *choristerv1alpha1.ChoApplication) {
 			user.Spec.Args = []string{"--queue=nats://jobs." + app.Name + "-api:4222"}
-		}, false, "ChoCompute cart of domain shop uses ChoQueue jobs in its args"),
+		}, false, "ChoCompute cart of domain shop uses ChoQueue jobs in its args, and this promotion archives that"),
 		Entry("a compute of a consuming domain that has a queue of the same name itself", func(user *choristerv1alpha1.ChoCompute, _ *choristerv1alpha1.ChoApplication) {
 			user.Spec.Args = []string{"--queue=nats://jobs:4222"}
 			user.Spec.Env = []corev1.EnvVar{{Name: "X", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
@@ -914,13 +914,44 @@ var _ = Describe("What was approved is what runs", func() {
 		Entry("another application with a link", func(_ *choristerv1alpha1.ChoCompute, other *choristerv1alpha1.ChoApplication) {
 			app.Spec.Domains[0].Supplies.Consumers = []choristerv1alpha1.SupplyConsumer{{Application: other.Name, Domain: "till"}}
 			other.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "orders", Target: app.Name, TargetDomain: "api", Port: 4222, Consumers: []string{"till"}}}
-		}, false, "domain till of application APP-other uses ChoQueue jobs by its link orders"),
+		}, false, "domain till of application APP-other uses ChoQueue jobs by its link orders, and this promotion archives that"),
+		Entry("one of its own computes, for a way that names it", func(_ *choristerv1alpha1.ChoCompute, _ *choristerv1alpha1.ChoApplication) {
+			gone := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: app.Name + "-api"},
+				Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "api", Image: "good:1"}}
+			Expect(k8sClient.Create(ctx, gone)).To(Succeed())
+			app.Spec.Domains[1].Supplies, app.Spec.Domains[1].Consumes = &choristerv1alpha1.SupplySpec{Services: []string{"cart"}, Port: 80}, nil
+			app.Spec.Domains[0].Consumes = []choristerv1alpha1.ConsumeRef{{Domain: "shop", Services: []string{"cart"}, Port: 80, Computes: []string{"gone"}}}
+		}, false, `consumes "shop" of domain api names ChoCompute gone, and this promotion removes that`),
 		Entry("another application with a link that nobody agreed to", func(_ *choristerv1alpha1.ChoCompute, other *choristerv1alpha1.ChoApplication) {
 			other.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "orders", Target: app.Name, TargetDomain: "api", Port: 4222, Consumers: []string{"till"}}}
 		}, false, ""),
 		Entry("a domain that consumes what is archived already", func(_ *choristerv1alpha1.ChoCompute, _ *choristerv1alpha1.ChoApplication) {
 			app.Spec.Domains[1].Consumes[0].Services = []string{"jobs"}
 		}, true, ""))
+
+	It("shows which programs may reach other domains, and removes none that is named", func() {
+		app.Spec.Domains = []choristerv1alpha1.DomainSpec{
+			{Name: "api", Consumes: []choristerv1alpha1.ConsumeRef{
+				{Domain: "shop", Services: []string{"pay"}, Port: 80, Computes: []string{"cart"}}, {Domain: "shop", Services: []string{"jobs"}, Port: 4222}}},
+			{Name: "shop", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"pay", "jobs"}, Port: 80}}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
+		settle()
+		Expect(pr.Status.Content.Ways).To(ConsistOf(
+			"may reach pay in domain shop, port 80: ChoCompute cart of domain api",
+			"may reach jobs in domain shop, port 4222: all programs of domain api"))
+
+		By("refusing to take one away")
+		pr.Status.Content.Removes = []choristerv1alpha1.PromotedResource{{Kind: "ChoCompute", Name: "cart"}, {Kind: "ChoCompute", Name: "other"}}
+		Expect(removedNames(app, pr)).To(ConsistOf(`consumes "shop" of domain api names ChoCompute cart, and this promotion removes that`))
+
+		By("asking again when somebody opens a way that nobody saw")
+		app.Spec.Domains[0].Consumes[0].Computes = []string{"cart", "mail"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
+		settle()
+		Expect(failure()).To(ContainSubstring("may reach pay in domain shop, port 80: ChoCompute mail of domain api"))
+	})
 
 	DescribeTable("looks at what others have archived", func(agree, already, archived bool, fromOther bool) {
 		owner, domain, of := app, "shop", "domain shop"

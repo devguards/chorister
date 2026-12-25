@@ -1130,6 +1130,9 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 	for _, r := range pr.Status.Content.Leaves {
 		fmt.Fprintf(&b, "  doesn't use any more in production: %s\n", r)
 	}
+	for _, way := range pr.Status.Content.Ways {
+		fmt.Fprintf(&b, "  %s\n", way)
+	}
 	for i := range pr.Status.Content.Changes {
 		change := &pr.Status.Content.Changes[i]
 		fmt.Fprintf(&b, "  %s\n", change.What())

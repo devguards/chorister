@@ -175,6 +175,12 @@ type PromotionContent struct {
 	// +optional
 	Warnings []string `json:"warnings,omitempty"`
 
+	// ways lists what the application lets the programs of the domain reach in other domains,
+	// and which programs. The promotion doesn't change that, but what it copies gets it.
+	// +listType=atomic
+	// +optional
+	Ways []string `json:"ways,omitempty"`
+
 	// archived lists what was archived in production when the controller first saw the
 	// request. It only stops a promotion with a compute that still uses one of them.
 	// +listType=atomic
@@ -212,6 +218,7 @@ func (c *PromotionContent) Details() map[string]string {
 		"leaves":     texts(c.Leaves, "; "),
 		"startsWith": texts(c.StartsWith, "; "),
 		"warnings":   strings.Join(c.Warnings, "; "),
+		"ways":       strings.Join(c.Ways, "; "),
 	} {
 		if text != "" {
 			details[name] = text

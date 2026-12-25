@@ -172,7 +172,11 @@ func domainConsumes(appName string, specs []v1alpha1.DomainSpec, name string) st
 			}
 			parts := make([]string, 0, len(d.Consumes))
 			for _, c := range d.Consumes {
-				parts = append(parts, c.Domain+"/"+strings.Join(c.Services, ","))
+				part := c.Domain + "/" + strings.Join(c.Services, ",")
+				if len(c.Computes) > 0 {
+					part += " (only for " + strings.Join(c.Computes, ", ") + ")"
+				}
+				parts = append(parts, part)
 			}
 			return strings.Join(parts, " · ")
 		}

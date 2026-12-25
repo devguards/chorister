@@ -567,6 +567,14 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: atomic
+                  ways:
+                    description: |-
+                      ways lists what the application lets the programs of the domain reach in other domains,
+                      and which programs. The promotion doesn't change that, but what it copies gets it.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
                 required:
                 - hash
                 type: object

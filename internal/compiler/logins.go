@@ -72,7 +72,7 @@ func LoginsOf(app *choristerv1alpha1.ChoApplication, others map[string]*choriste
 			if link.Target != app.Name || link.TargetDomain != domain {
 				continue
 			}
-			if paths, _ := LinkPaths(app, domain, link.Port, databases); !slices.ContainsFunc(paths, opens) {
+			if paths, _ := LinkPaths(other, link, app, databases); !slices.ContainsFunc(paths, opens) {
 				continue
 			}
 			for _, consumer := range link.Consumers {

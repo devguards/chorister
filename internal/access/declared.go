@@ -136,6 +136,14 @@ func offered(app *choristerv1alpha1.ChoApplication, p compiler.Path) (to peer, n
 	return to, port("TCP", compiler.DatabasePodPort), fmt.Sprintf("%s, port %d of its Service", what, p.Port)
 }
 
+// computesOf returns the one compute that a path is for, or none if it is for its whole domain.
+func computesOf(p compiler.Path) []string {
+	if p.Compute == "" {
+		return nil
+	}
+	return []string{p.Compute}
+}
+
 // logins says as whom a consumer gets into the databases of a path, and what it may do there.
 func logins(in *Input, supplier string, p compiler.Path, consumer compiler.Login) (says string) {
 	if p.Kind != compiler.KindDatabase {
@@ -171,9 +179,9 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 		if production(p.Consumer) && production(p.Supplier) {
 			to, number, what := offered(app, p)
 			declared = append(declared, declaration{
-				from: pods(app.Name + "-" + p.Consumer), to: to,
+				from: pods(app.Name+"-"+p.Consumer, computesOf(p)...), to: to,
 				ports: []portRange{number}, only: requests(app, p.Supplier), suspended: isolated(app, p.Consumer, p.Supplier),
-				by: fmt.Sprintf("consumes of domain %s, supplies of domain %s%s%s", p.Consumer, p.Supplier, what,
+				by: fmt.Sprintf("consumes of %s, supplies of domain %s%s%s", p.Who(p.Consumer), p.Supplier, what,
 					logins(in, app.Name+"-"+p.Supplier, p, compiler.Login{Application: app.Name, Domain: p.Consumer})),
 			})
 		}
@@ -303,16 +311,16 @@ func declaredLinks(in *Input) (declared []declaration, notAgreed []string) {
 			if suspended == "" {
 				suspended = isolated(target, link.TargetDomain)
 			}
-			paths, closed := compiler.LinkPaths(target, link.TargetDomain, link.Port, in.Databases)
+			paths, closed := compiler.LinkPaths(app, link, target, in.Databases)
 			for _, problem := range closed {
 				notAgreed = append(notAgreed, fmt.Sprintf("link %s of application %s, for domain %s: %s", link.Name, app.Name, consumer, problem))
 			}
 			for _, p := range paths {
 				to, number, what := offered(target, p)
 				declared = append(declared, declaration{
-					from: pods(app.Name + "-" + consumer), to: to,
+					from: pods(app.Name+"-"+consumer, computesOf(p)...), to: to,
 					ports: []portRange{number}, only: requests(target, link.TargetDomain), suspended: suspended,
-					by: fmt.Sprintf("link %s of application %s, supplies of domain %s of application %s%s%s", link.Name, app.Name, link.TargetDomain, target.Name, what,
+					by: fmt.Sprintf("link %s of application %s for %s, supplies of domain %s of application %s%s%s", link.Name, app.Name, p.Who(consumer), link.TargetDomain, target.Name, what,
 						logins(in, target.Name+"-"+link.TargetDomain, p, compiler.Login{Application: app.Name, Domain: consumer})),
 				})
 			}

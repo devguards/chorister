@@ -160,12 +160,24 @@ func (d Databases) stores(namespace string) []store {
 
 // policyName returns the name of a policy for the path. Those for stores begin with another word:
 // a domain can supply a compute on the same port, and a name that ends in one could also belong to
-// another domain.
+// another domain. After the only "." comes the compute that the path is for, see WholeDomain.
 func (p Path) policyName(name string) string {
+	if p.Compute != "" {
+		name += "." + p.Compute
+	}
 	if p.Kind == "" {
 		return name
 	}
 	return strings.ToLower(strings.TrimPrefix(p.Kind, "Cho")) + "-" + name
+}
+
+// WholeDomain returns the name that a policy for one compute would have if it were for the whole
+// domain, or "" if it isn't for one compute.
+func WholeDomain(policy string) string {
+	if name, _, one := strings.Cut(policy, "."); one {
+		return name
+	}
+	return ""
 }
 
 // podPort is the port of the path on the pods.

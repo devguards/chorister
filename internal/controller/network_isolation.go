@@ -171,6 +171,8 @@ func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choriste
 			errs = append(errs, err)
 		}
 	}
+	handed, err := r.handedOver(ctx, declared, neighbours, owners, dns, databases, metrics)
+	errs = append(errs, err, keeper.write(ctx, handed))
 	if !equality.Semantic.DeepEqual(before, keeper.rules()) {
 		// At once: if the audit log is down, nobody saves the status afterwards.
 		errs = append(errs, r.Status().Update(ctx, app))
@@ -181,6 +183,65 @@ func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choriste
 		}
 	}
 	return goerrors.Join(errs...)
+}
+
+// handedOver returns the policies for single computes that take the place of one for their whole
+// domain, as far as that one opens the same now. When somebody names the computes that need a
+// way, those keep it while the others lose it, also while the audit log is down.
+func (r *ChoApplicationReconciler) handedOver(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases, metrics compiler.Metrics) ([]*unstructured.Unstructured, error) {
+	rules, _ := wantedRules(app, neighbours, owners, dns, databases, metrics)
+	var handed []*unstructured.Unstructured
+	for _, want := range rules {
+		name := compiler.WholeDomain(want.GetName())
+		if name == "" {
+			continue
+		}
+		whole, one := &unstructured.Unstructured{}, want.DeepCopy()
+		whole.SetGroupVersionKind(want.GroupVersionKind())
+		err := r.Get(ctx, client.ObjectKeyFromObject(want), whole)
+		if err == nil {
+			continue // pruneDomain looks after it.
+		}
+		if errors.IsNotFound(err) {
+			err = r.Get(ctx, client.ObjectKey{Namespace: want.GetNamespace(), Name: name}, whole)
+		}
+		if errors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			continue
+		}
+		if err != nil {
+			return handed, err
+		}
+		if open := narrowed(whole, forWholeDomain(want)); open != nil {
+			serviceSelector(one.Object["spec"])["values"] = serviceSelector(open.Object["spec"])["values"]
+			handed = append(handed, one)
+		}
+	}
+	return handed, nil
+}
+
+// forWholeDomain returns a policy for one compute as it would be for its whole domain.
+func forWholeDomain(policy *unstructured.Unstructured) *unstructured.Unstructured {
+	whole := policy.DeepCopy()
+	spec, _ := whole.Object["spec"].(map[string]any)
+	if rules, _ := spec["ingress"].([]any); len(rules) == 1 {
+		rule, _ := rules[0].(map[string]any)
+		for _, peers := range []any{rule["from"], rule["fromEndpoints"]} {
+			for _, peer := range asList(peers) {
+				if from, ok := peer.(map[string]any); ok {
+					delete(from, "podSelector")
+					unstructured.RemoveNestedField(from, "matchLabels", "k8s:app")
+				}
+			}
+		}
+	} else {
+		spec["podSelector"] = map[string]any{}
+	}
+	return whole
+}
+
+func asList(value any) []any {
+	list, _ := value.([]any)
+	return list
 }
 
 // narrowed returns the policy that opens what both the existing and the wanted policy
@@ -535,6 +596,12 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 				}
 			} else if object.GetLabels()[labelManagedBy] != managedByApplication || onlyClose && object.GetName() == compiler.IsolatedPolicy {
 				continue
+			} else if want := wanted[object.GetKind()+"/"+compiler.WholeDomain(object.GetName())]; want != nil && onlyClose {
+				// The one for the whole domain opens this too, but it can have to wait for the audit log.
+				whole := forWholeDomain(object)
+				if open := narrowed(whole, want); open != nil && equality.Semantic.DeepEqual(open.Object["spec"], whole.Object["spec"]) {
+					continue
+				}
 			}
 			if err := r.Delete(ctx, object); client.IgnoreNotFound(err) != nil {
 				errs = append(errs, err)
@@ -731,6 +798,9 @@ func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map
 				condition.Reason = "NoLogin"
 			}
 			host, needs := name, fmt.Sprintf("It asks for no login: every pod in %s can read and change everything in it", from)
+			if path.Compute != "" {
+				needs = fmt.Sprintf("It asks for no login: ChoCompute %s can read and change everything in it", path.Compute)
+			}
 			if path.Kind == compiler.KindDatabase {
 				host = path.Supplier + "-" + name // The Service of StackGres.
 				login := databases.LoginTo(to, name, compiler.Login{Application: app.Name, Domain: consumer}.User())
@@ -742,7 +812,11 @@ func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map
 					needs = fmt.Sprintf("Secret %s in %s opens it as user %s, who can %s", login.Secret, from, login.User, rights[login.Access])
 				}
 			}
-			messages = append(messages, fmt.Sprintf("Domain %s reaches %s %s at %s.%s.svc:%d. %s", consumer, path.Kind, name, host, to, path.Port, needs))
+			who := "Domain " + consumer
+			if path.Compute != "" {
+				who = path.Who(consumer)
+			}
+			messages = append(messages, fmt.Sprintf("%s reaches %s %s at %s.%s.svc:%d. %s", who, path.Kind, name, host, to, path.Port, needs))
 		}
 	}
 	if owners != nil {
@@ -755,7 +829,7 @@ func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map
 				if waiting[linkPath(link, consumer)] || compiler.LinkProblem(app, link, consumer, target, owners, databases) != "" {
 					continue
 				}
-				paths, _ := compiler.LinkPaths(target, link.TargetDomain, link.Port, databases)
+				paths, _ := compiler.LinkPaths(app, link, target, databases)
 				for _, path := range paths {
 					add(target, consumer, path)
 				}
@@ -822,9 +896,9 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 			if problem != "" {
 				continue
 			}
-			if _, not := compiler.LinkPaths(neighbours[link.Target], link.TargetDomain, link.Port, databases); len(not) > 0 {
+			if _, not := compiler.LinkPaths(app, link, neighbours[link.Target], databases); len(not) > 0 {
 				condition.Status, condition.Reason = metav1.ConditionFalse, "Closed"
-				closed = append(closed, path+" doesn't reach all that is supplied: "+strings.Join(not, ", "))
+				closed = append(closed, path+" is not fully open: "+strings.Join(not, ", "))
 			}
 		}
 	}

@@ -20,6 +20,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -475,6 +477,78 @@ var _ = Describe("Application isolation", func() {
 		Expect(valid).NotTo(BeNil())
 		Expect(valid.Status).To(Equal(metav1.ConditionFalse))
 		Expect(valid.Message).To(ContainSubstring(`add "db" to the supplies of "auth" or remove it from the consumes of "web"`))
+	})
+
+	It("lets the computes in that a domain names, and closes at once for the others", func() {
+		consume := func(computes ...string) []choristerv1alpha1.ConsumeRef {
+			return []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080, Computes: computes}}
+		}
+		for i, sensitivity := range []string{"internal", "restricted"} {
+			name := fmt.Sprintf("names%d", i)
+			app := newApp(name,
+				choristerv1alpha1.DomainSpec{Name: "auth", Sensitivity: sensitivity, Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}},
+				choristerv1alpha1.DomainSpec{Name: "web", Consumes: consume()})
+			// Of both sides. At the restricted one the policy is one of Cilium.
+			ways := func() (found []string) {
+				for _, gvk := range pathKinds {
+					for _, namespace := range []string{name + "-auth", name + "-web"} {
+						list := &unstructured.UnstructuredList{}
+						list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
+						Expect(k8sClient.List(ctx, list, client.InNamespace(namespace))).To(Succeed())
+						for _, policy := range list.Items {
+							if strings.Contains(policy.GetName(), "gress") {
+								found = append(found, policy.GetName())
+							}
+						}
+					}
+				}
+				return found
+			}
+			both := func(computes ...string) (names []any) {
+				for _, compute := range computes {
+					names = append(names, "allow-egress-to-auth-8080"+compute, "allow-ingress-from-web-8080"+compute)
+				}
+				return names
+			}
+			change := func(computes ...string) {
+				app.Spec.Domains[1].Consumes = consume(computes...)
+				Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			}
+			down := audit.NewFailingLogger(errors.New("loki is down"))
+			Expect(reconcileApp(app)).To(Succeed())
+			Expect(ways()).To(ConsistOf(both("")...))
+			for _, compute := range []string{"cart", "mail"} {
+				Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: compute, Namespace: name + "-web"},
+					Spec: choristerv1alpha1.ChoComputeSpec{Application: name, Domain: "web", Image: "good:1"}})).To(Succeed())
+			}
+
+			By("naming one: it keeps its way without the audit log, the others lose theirs")
+			change("cart")
+			Expect(reconcileWith(down, app)).To(MatchError(ContainSubstring("audit write failed")))
+			Expect(ways()).To(ConsistOf(both(".cart")...))
+			Expect(reconcileApp(app)).To(Succeed())
+			Expect(ways()).To(ConsistOf(both(".cart")...))
+
+			By("naming another one: that waits for the audit log")
+			change("cart", "mail")
+			Expect(reconcileWith(down, app)).To(MatchError(ContainSubstring("audit write failed")))
+			Expect(ways()).To(ConsistOf(both(".cart")...))
+			Expect(reconcileApp(app)).To(Succeed())
+			Expect(ways()).To(ConsistOf(both(".cart", ".mail")...))
+
+			By("taking one out")
+			change("mail")
+			Expect(reconcileWith(down, app)).To(MatchError(ContainSubstring("audit write failed")))
+			Expect(ways()).To(ConsistOf(both(".mail")...))
+
+			By("opening it for all again: the one keeps its way until then")
+			Expect(reconcileApp(app)).To(Succeed())
+			change()
+			Expect(reconcileWith(down, app)).To(MatchError(ContainSubstring("audit write failed")))
+			Expect(ways()).To(ConsistOf(both(".mail")...))
+			Expect(reconcileApp(app)).To(Succeed())
+			Expect(ways()).To(ConsistOf(both("")...))
+		}
 	})
 
 	It("closes paths while the audit log is down, and opens none", func() {

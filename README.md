@@ -133,6 +133,8 @@ domain "payments" {
 }
 ```
 
+A way is open to every program of the domain that consumes it, unless `computes` names the ones that need it.
+
 No undeclared traffic. No forgotten firewall rules. The dependency graph IS the network policy.
 
 ### 3. Compliance as code — one word

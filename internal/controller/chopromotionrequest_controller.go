@@ -199,6 +199,15 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "NetworkNotAllowed",
 				fmt.Sprintf("Promotion blocked: %s. Have an administrator allow it in the application, or take it out of the sandbox, and ask again", strings.Join(problems, "; ")))
 		}
+		ways, err := r.ways(ctx, pr)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		for _, way := range ways {
+			if !way.shownIn(pr.Status.Content.Ways) {
+				return ctrl.Result{}, r.askAgain(ctx, pr, "WaysChanged", "The application opened a way after the request, which the approvers don't see: "+way.String())
+			}
+		}
 		_, starts, err := content.claimChanges(ctx, production, nil, pr.Spec.Application+"-"+pr.Spec.Domain, there)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -507,6 +516,13 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 		return nil, err
 	}
 	summary.Warnings = append(summary.Warnings, content.resizes(production)...)
+	ways, err := r.ways(ctx, pr)
+	if err != nil {
+		return nil, err
+	}
+	for _, way := range ways {
+		summary.Ways = append(summary.Ways, way.String())
+	}
 	if problem := approval.ImagesProblem(pr); problem != "" {
 		summary.Warnings = append(summary.Warnings, problem)
 	}

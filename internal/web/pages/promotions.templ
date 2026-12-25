@@ -112,6 +112,9 @@ templ promotionRow(pr query.PromotionInfo) {
 				for _, r := range pr.Content.Leaves {
 					<div class="text-xs text-red-600">Doesn't use any more { r.String() }</div>
 				}
+				for _, way := range pr.Content.Ways {
+					<div class="text-xs text-gray-500">{ way }</div>
+				}
 				for i := range pr.Content.Changes {
 					@componentChange(&pr.Content.Changes[i])
 				}

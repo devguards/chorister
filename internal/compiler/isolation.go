@@ -46,6 +46,38 @@ type Path struct {
 	Kind string
 	// Services are the names of what may be reached.
 	Services []string
+	// Compute is the one ChoCompute of the consumer that the path is for, or empty if it is for
+	// everything in there. One path is for one, so that they don't get what only another one needs.
+	Compute string
+}
+
+// Who names what the path is for, in the domain that consumes.
+func (p Path) Who(domain string) string {
+	if p.Compute == "" {
+		return "all programs of domain " + domain
+	}
+	return fmt.Sprintf("ChoCompute %s of domain %s", p.Compute, domain)
+}
+
+// users returns the computes that a path is for: those of names that are in the domain, or one
+// empty name for everything. problems has the others. The way of those stays closed: a pod gets
+// in by its name alone, and nobody should get one ready that nothing has.
+func (d Databases) users(application, domain string, names []string) (users, problems []string) {
+	if len(names) == 0 {
+		return []string{""}, nil
+	}
+	namespace := application + "-" + domain
+	for _, name := range names {
+		switch {
+		case !validService(name):
+			problems = append(problems, fmt.Sprintf("names ChoCompute %q, which is not a valid name", name))
+		case !d.notRead && !slices.ContainsFunc(d.Computes, func(c choristerv1alpha1.ChoCompute) bool { return c.Namespace == namespace && c.Name == name }):
+			problems = append(problems, fmt.Sprintf("names ChoCompute %q, which isn't in production of domain %q", name, domain))
+		default:
+			users = append(users, name)
+		}
+	}
+	return users, problems
 }
 
 // ResolvePaths compares every consumes with the supplies it refers to. What both
@@ -82,6 +114,10 @@ func ResolvePaths(app *choristerv1alpha1.ChoApplication, databases Databases) (p
 				continue
 			}
 
+			users, unknown := databases.users(app.Name, domain.Name, consume.Computes)
+			for _, problem := range unknown {
+				problems = append(problems, prefix+" and "+problem)
+			}
 			for _, service := range consume.Services {
 				switch kind, problem, _ := databases.offer(app.Name, supplier, service, consume.Port); {
 				case !validService(service):
@@ -95,7 +131,9 @@ func ResolvePaths(app *choristerv1alpha1.ChoApplication, databases Databases) (p
 						problems = append(problems, problem)
 					}
 				default:
-					paths = addService(paths, Path{Consumer: domain.Name, Supplier: consume.Domain, Port: consume.Port, Kind: kind}, service)
+					for _, user := range users {
+						paths = addService(paths, Path{Consumer: domain.Name, Supplier: consume.Domain, Port: consume.Port, Kind: kind, Compute: user}, service)
+					}
 				}
 			}
 		}
@@ -107,7 +145,7 @@ func ResolvePaths(app *choristerv1alpha1.ChoApplication, databases Databases) (p
 // in one path shares one policy.
 func addService(paths []Path, path Path, service string) []Path {
 	i := slices.IndexFunc(paths, func(p Path) bool {
-		return p.Consumer == path.Consumer && p.Supplier == path.Supplier && p.Port == path.Port && p.Kind == path.Kind
+		return p.Consumer == path.Consumer && p.Supplier == path.Supplier && p.Port == path.Port && p.Kind == path.Kind && p.Compute == path.Compute
 	})
 	if i < 0 {
 		paths = append(paths, path)
@@ -172,6 +210,9 @@ func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.L
 	if link.Target == app.Name {
 		return "the target is the application itself: use consumes for its own domains"
 	}
+	if len(link.Computes) > 0 && len(link.Consumers) != 1 {
+		return "it names computes, but not one consumer that they are in: make a link for each consumer"
+	}
 	if link.Auth != nil {
 		return "it declares auth, which chorister can't enforce yet: remove auth to open the link without it"
 	}
@@ -207,7 +248,7 @@ func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.L
 	case !owners.HasDomain(target, link.TargetDomain):
 		return fmt.Sprintf("the namespace of domain %q does not belong to application %q", link.TargetDomain, target.Name)
 	}
-	switch paths, closed := LinkPaths(target, link.TargetDomain, link.Port, databases); {
+	switch paths, closed := LinkPaths(app, link, target, databases); {
 	case len(paths) > 0:
 		return ""
 	case len(closed) > 0:
@@ -216,17 +257,28 @@ func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.L
 	return fmt.Sprintf("it uses port %d but %q supplies on port %d", link.Port, link.TargetDomain, supplies.Port)
 }
 
-// LinkPaths returns what a link to a domain of target reaches on a port. A link names no
-// services: it gets all that are supplied on its port. closed explains those that can't be reached.
-func LinkPaths(target *choristerv1alpha1.ChoApplication, domain string, port int, databases Databases) (paths []Path, closed []string) {
+// LinkPaths returns what a link of app to a domain of target reaches on its port. A link names no
+// services: it gets all that are supplied there. closed explains what can't be reached, and which
+// computes can't reach it.
+func LinkPaths(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.LinkSpec, target *choristerv1alpha1.ChoApplication, databases Databases) (paths []Path, closed []string) {
+	domain, port := link.TargetDomain, link.Port
 	i := slices.IndexFunc(target.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain })
 	if i < 0 || target.Spec.Domains[i].Supplies == nil {
 		return nil, nil
 	}
+	var users []string
+	for _, consumer := range link.Consumers { // With names there is only one, see LinkProblem.
+		users, closed = databases.users(app.Name, consumer, link.Computes)
+	}
+	for i, problem := range closed {
+		closed[i] = "it " + problem
+	}
 	for _, service := range suppliedServices(target.Spec.Domains[i].Supplies) {
 		switch kind, problem, otherPort := databases.offer(target.Name, &target.Spec.Domains[i], service, port); {
 		case problem == "":
-			paths = addService(paths, Path{Supplier: domain, Port: port, Kind: kind}, service)
+			for _, user := range users {
+				paths = addService(paths, Path{Supplier: domain, Port: port, Kind: kind, Compute: user}, service)
+			}
 		case !otherPort:
 			closed = append(closed, problem)
 		}
@@ -247,7 +299,7 @@ func CompileLinkPolicies(app *choristerv1alpha1.ChoApplication, domain string, o
 			continue
 		}
 		targetNamespace := target.Name + "-" + link.TargetDomain
-		paths, _ := LinkPaths(target, link.TargetDomain, link.Port, databases)
+		paths, _ := LinkPaths(app, link, target, databases)
 		for _, path := range paths {
 			policies = append(policies, egressPolicy(namespace, fmt.Sprintf("link-egress-to-%s-%d", targetNamespace, link.Port),
 				maps.Clone(labels), targetNamespace, path))
@@ -263,7 +315,7 @@ func CompileLinkPolicies(app *choristerv1alpha1.ChoApplication, domain string, o
 					continue
 				}
 				source := other.Name + "-" + consumer
-				paths, _ := LinkPaths(app, domain, link.Port, databases)
+				paths, _ := LinkPaths(other, link, app, databases)
 				for _, path := range paths {
 					policies = append(policies, ingressPolicy(IsRestricted(app, domain), namespace, fmt.Sprintf("link-ingress-from-%s-%d", source, link.Port),
 						maps.Clone(labels), source, path))
@@ -284,9 +336,23 @@ func validService(name string) bool {
 	return name != "" && len(validation.IsValidLabelValue(name)) == 0
 }
 
-// egressPolicy lets every pod in a namespace reach the services of a path in another.
+// from selects the pods that the path is for. In production only chorister gives a pod the label
+// "app" of a component: the ValidatingAdmissionPolicy "components" refuses it to everybody else.
+func (p Path) from() *metav1.LabelSelector {
+	if p.Compute == "" {
+		return nil
+	}
+	return &metav1.LabelSelector{MatchLabels: map[string]string{"app": p.Compute}}
+}
+
+// egressPolicy lets the pods in a namespace that a path is for reach its services in another.
 func egressPolicy(namespace, name string, labels map[string]string, target string, path Path) *networkingv1.NetworkPolicy {
+	pods := metav1.LabelSelector{}
+	if from := path.from(); from != nil {
+		pods = *from
+	}
 	return networkPolicy(namespace, path.policyName(name), labels, networkingv1.NetworkPolicySpec{
+		PodSelector: pods,
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
 		Egress: []networkingv1.NetworkPolicyEgressRule{{
 			// One peer with both selectors means "these pods in that namespace".
@@ -297,17 +363,17 @@ func egressPolicy(namespace, name string, labels map[string]string, target strin
 	})
 }
 
-// ingressPolicy lets every pod in another namespace reach the services of a path here.
+// ingressPolicy lets the pods in another namespace that a path is for reach its services here.
 // With httpOnly it lets HTTP requests through and nothing else on that port.
 func ingressPolicy(httpOnly bool, namespace, name string, labels map[string]string, source string, path Path) client.Object {
 	if httpOnly { // Never a store: offer refuses those.
-		return httpIngressPolicy(namespace, name, labels, source, path.Services, path.Port)
+		return httpIngressPolicy(namespace, labels, source, path, name)
 	}
 	return networkPolicy(namespace, path.policyName(name), labels, networkingv1.NetworkPolicySpec{
 		PodSelector: *path.pods(),
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
 		Ingress: []networkingv1.NetworkPolicyIngressRule{{
-			From:  []networkingv1.NetworkPolicyPeer{{NamespaceSelector: ExactNamespace(source)}},
+			From:  []networkingv1.NetworkPolicyPeer{{NamespaceSelector: ExactNamespace(source), PodSelector: path.from()}},
 			Ports: tcpPort(path.podPort()),
 		}},
 	})
@@ -319,12 +385,16 @@ func ingressPolicy(httpOnly bool, namespace, name string, labels map[string]stri
 //
 // Every method and path is allowed, because the spec has no field to name them.
 // A rule for GET alone would break the login of an auth service.
-func httpIngressPolicy(namespace, name string, labels map[string]string, source string, services []string, port int) client.Object {
-	values := make([]any, len(services))
-	for i, service := range services {
+func httpIngressPolicy(namespace string, labels map[string]string, source string, path Path, name string) client.Object {
+	values := make([]any, len(path.Services))
+	for i, service := range path.Services {
 		values[i] = service
 	}
-	policy := newUnstructured(ciliumNetworkPolicyGVK, namespace, name)
+	from := map[string]any{"k8s:io.kubernetes.pod.namespace": source}
+	if path.Compute != "" {
+		from["k8s:app"] = path.Compute
+	}
+	policy := newUnstructured(ciliumNetworkPolicyGVK, namespace, path.policyName(name))
 	policy.SetLabels(labels)
 	policy.Object["spec"] = map[string]any{
 		"endpointSelector": map[string]any{"matchExpressions": []any{
@@ -332,10 +402,10 @@ func httpIngressPolicy(namespace, name string, labels map[string]string, source 
 		}},
 		"ingress": []any{map[string]any{
 			"fromEndpoints": []any{map[string]any{
-				"matchLabels": map[string]any{"k8s:io.kubernetes.pod.namespace": source},
+				"matchLabels": from,
 			}},
 			"toPorts": []any{map[string]any{
-				"ports": []any{map[string]any{"port": strconv.Itoa(port), "protocol": "TCP"}},
+				"ports": []any{map[string]any{"port": strconv.Itoa(path.Port), "protocol": "TCP"}},
 				"rules": map[string]any{"http": []any{map[string]any{}}}, // One rule without conditions: any request.
 			}},
 		}},

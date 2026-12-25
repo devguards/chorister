@@ -343,7 +343,7 @@ func (content promotionContent) usesArchived(production promotionContent, shown 
 		}
 	}
 	slices.Sort(uses)
-	return uses
+	return slices.Compact(uses) // A consumer is there once for each of its paths.
 }
 
 // refersTo returns where compute names the Secret or the address of r, or nothing. An address

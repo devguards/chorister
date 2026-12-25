@@ -70,6 +70,9 @@ func ValidateLinks(app *choristerv1alpha1.ChoApplication) []string {
 				errs = append(errs, fmt.Sprintf("link %q names consumer %q, which is not a domain of this application", link.Name, consumer))
 			}
 		}
+		if len(link.Computes) > 0 && len(link.Consumers) != 1 {
+			errs = append(errs, fmt.Sprintf("link %q names computes, but not one consumer that they are in: make a link for each consumer", link.Name))
+		}
 	}
 	return errs
 }

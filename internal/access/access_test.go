@@ -588,7 +588,25 @@ func TestWayToTheDataOfAnotherDomain(t *testing.T) {
 			by = append(by, row.DeclaredBy...)
 		}
 	}
-	expect(t, "declared by", by, "consumes of domain web, supplies of domain auth: ChoDatabase main, port 5432 of its Service, login shop.web to main (write)")
+	expect(t, "declared by", by, "consumes of all programs of domain web, supplies of domain auth: ChoDatabase main, port 5432 of its Service, login shop.web to main (write)")
+
+	// For one program: the way of the whole domain is too wide now, on both sides.
+	app.Spec.Domains[2].Consumes[0].Computes = []string{"api"}
+	in.Databases.Computes = []choristerv1alpha1.ChoCompute{{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "shop-web"}}}
+	narrow := "shop-web/api -> shop-auth/auth-main TCP 6432"
+	if more := between(NotDeclared); !slices.Contains(more, "shop-web/hot -> shop-auth/auth-main TCP 6432") || slices.Contains(more, narrow) {
+		t.Errorf("open to more than the one: %v", more)
+	}
+	write()
+	expect(t, "open to one", between(Open), ways[1], ways[2], narrow)
+	expect(t, "not declared for one", between(NotDeclared))
+	for _, row := range Compare(in).Rows {
+		if row.From == "shop-web/api" && row.To == "shop-auth/auth-main" {
+			expect(t, "declared for one", row.DeclaredBy, "consumes of ChoCompute api of domain web, supplies of domain auth: ChoDatabase main, port 5432 of its Service, login shop.web to main (write)")
+		}
+	}
+	app.Spec.Domains[2].Consumes[0].Computes = nil
+	write()
 
 	// The comparison doesn't go by the policies that chorister would write.
 	in.Databases.List[2].Status.Lifecycle = "Archived" // main of auth

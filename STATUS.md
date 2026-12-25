@@ -61,13 +61,32 @@ means:
   application, and the same password in another domain, which gets no connection. Tests with a stand-in for StackGres
   cover archiving and a consumer from another application. Nothing covers a restore, or deleting one database that such a consumer uses.
   Tables that somebody other than the owner's login made aren't readable for consumers. A database in a second cluster gives nobody a login.
-  Caches and queues ask for no login: every pod of the consumer can read and change everything in them, and `DataLinks` says that too.
-  As with every link, the whole domain is let in: no field names one compute of the consumer.
+  Caches and queues ask for no login: every pod that is let in can read and change everything in them, and `DataLinks` says that too.
   Tried on a cluster on 2026-12-25 (Cilium 1.18.4, StackGres 1.19.8) with a database, a cache and a queue: the consumer got to
   exactly the declared ports. Closed stayed PostgreSQL past the pooler, the other ports of all three, a second database beside it,
   another domain, a sandbox of the consumer, and the way back. A connection that was open ended within a second after `consumes` was gone.
   A link from another application opened when `supplies.consumers` agreed. A database that comes back from the archive is
   open again after up to half a minute. While a domain consumes a database, no promotion can archive it.
+- **Only the programs that need it** → `computes` in a `consumes` names the ChoComputes of the domain that need the way, also
+  one into a database, cache or queue. For everything else in the domain it is closed on both sides. Without names it is open to all of the
+  domain, and the access matrix says "all programs of domain ...". A link has `computes` too, and then one consumer.
+
+  ```yaml
+  consumes:
+  - {domain: auth, services: [api], port: 8080, computes: [cart]}
+  ```
+
+  An application can only name what is there: a ChoCompute in production of that domain, or in one of its sandboxes. Anything else is refused.
+  So a new application can't come with names: first promote the compute, then name it. Until it is in production, `Valid` or
+  `LinksReady` says so and its way is closed. A promotion that would remove a compute that is named fails (`ArchivedDependency`).
+  Who approves a promotion sees every way of the domain and for whom it is (`status.content.ways`), and has to be asked again if one
+  opens after the request (`WaysChanged`). Taking a name out closes at once, also while the audit log is down. Adding one waits for the log.
+  Taking out the last one with `computes` itself opens the way to the whole domain, so an empty list is refused.
+  Two limits: a domain is open inside, so a neighbour can still ask the program that has the way. And the login to a database is
+  one for the whole domain: any ChoCompute there can name its Secret, but only those with the way get to the database.
+  Tried on a cluster on 2026-12-25 (Cilium 1.18.4) between two domains of an application, over one port of a ChoCompute: the named program got in and
+  its neighbour did not, on neither side, also not with a new connection. A connection of the neighbour ended within about a second after its name was gone, and the
+  one of the named program stayed open all the time. Not tried there: a database, cache or queue, a restricted domain, a link from another application.
 - **Links between applications** → direct traffic from one domain to the supplied
   services of another application in the same namespace, open only while the
   target names the consumer in `supplies.consumers`. `LinksReady` says what is
@@ -797,7 +816,7 @@ application). `Ready` doesn't depend on that condition. The list is
 
 | Kind | Works | Partly | Not built |
 |---|---|---|---|
-| **ChoApplication** | `domains` (`name`, `sensitivity`, `consumes`, `supplies`), `links` (`name`, `target`, `targetDomain`, `port`, `consumers`), `policy`: `auditRetention`, `archiveRetention`, `quotas`, `promotion` (`requiredApprovers`, `allowedRoles`, `requireSecurityScan`), `network.egress.allowlist` (`host`, `port`), `network.ingress.allowAnonymousRoutes`, `sandbox.maxIdleDays` | `owners`, `domains[].owners`: shown, give no access. `policy.compliance`: `standard` and `regulated` ask for scans, `regulated` also makes Tetragon policies; the rest is the same in all. `policy.network.ingress.allowedIdPs`*: limits what a ChoNetwork can name (none listed, none allowed), but nobody checks a login. `policy.sandbox.defaultBudgetPerDomain`: only with rates in the ChoCluster. Over budget no new sandbox is made; those that are there keep running | `policy.ha`*, `policy.promotion.requireTicketRef`*, `policy.network.egress.allowlist[]`: `criticality`*, `expectedLatency`*, `alertOnErrorRate`*, `policy.sandbox.budgetAlertThreshold`*, `domains[].sandbox`*, `links[]`: `auth`* (the link stays closed), `rateLimit`*, `circuitBreaker`* |
+| **ChoApplication** | `domains` (`name`, `sensitivity`, `consumes`, `supplies`), `links` (`name`, `target`, `targetDomain`, `port`, `consumers`, `computes`), `policy`: `auditRetention`, `archiveRetention`, `quotas`, `promotion` (`requiredApprovers`, `allowedRoles`, `requireSecurityScan`), `network.egress.allowlist` (`host`, `port`), `network.ingress.allowAnonymousRoutes`, `sandbox.maxIdleDays` | `owners`, `domains[].owners`: shown, give no access. `policy.compliance`: `standard` and `regulated` ask for scans, `regulated` also makes Tetragon policies; the rest is the same in all. `policy.network.ingress.allowedIdPs`*: limits what a ChoNetwork can name (none listed, none allowed), but nobody checks a login. `policy.sandbox.defaultBudgetPerDomain`: only with rates in the ChoCluster. Over budget no new sandbox is made; those that are there keep running | `policy.ha`*, `policy.promotion.requireTicketRef`*, `policy.network.egress.allowlist[]`: `criticality`*, `expectedLatency`*, `alertOnErrorRate`*, `policy.sandbox.budgetAlertThreshold`*, `domains[].sandbox`*, `links[]`: `auth`* (the link stays closed), `rateLimit`*, `circuitBreaker`* |
 | its status | `domainNamespaces`, `audited`, `rules`, `access`, conditions `Ready`, `Valid`, `LinksReady`, `DataLinks` (ways to data of other domains, and what they still need), `TrafficEncrypted`, `NetworkIsolated`, `PodsFromComponents`, `LimitsFromChorister`, `AccessAsDeclared`, `AuditReady`, `VulnerabilityScanningReady`, `NoCriticalVulnerabilities`, `SpecEnforced` | `phase`: always `Active`. `DomainHealthy-*`: whether the pods are ready, at any time, and False if a Deployment or StatefulSet has fewer than it should, with the reason if Kubernetes says one, such as a quota (not for jobs); Unknown if none should run. A pod that failed counts until it is deleted, also if its job went well at the second try | `egressHealth`: always Unknown. `sandboxSummary`: always empty |
 | **ChoCluster** | `gatewayClassName`, `dns`, `databaseBackups`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `cloudProvider`: says where the buckets for logs and metrics are; chorister doesn't make them. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
 | its status | `audited`, `observabilityReady`, `requirements`, conditions `AuditReady`, `RequirementsMet`, `AdmissionRulesInstalled`, `WebhooksInstalled`, `SchemasInstalled`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied and what it requires is there; the message says if the monitoring stack doesn't run. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |

@@ -70,7 +70,7 @@ func TestCauses(t *testing.T) {
 			"shop-payments (all pods) -> shop-auth/api, TCP 1-8079, TCP 8081-65535, UDP all, SCTP all, ICMP]"}},
 		{"a refusal", func(in *Input) {
 			bad(t, in, meta+"shop-web}, spec: {endpointSelector: {}, egressDeny: [{toEndpoints: [{matchLabels: {'k8s:io.kubernetes.pod.namespace': bank-pricing}}]}]}}")
-		}, []string{"declared-but-closed declared from shop-web by link pricing of application shop, supplies of domain pricing of application bank " +
+		}, []string{"declared-but-closed declared from shop-web by link pricing of application shop for all programs of domain web, supplies of domain pricing of application bank " +
 			"[shop-web (all pods) -> bank-pricing/api, TCP 8080: on the way out CiliumNetworkPolicy shop-web/bad refuses it]"}},
 		{"what can't be judged", func(in *Input) {
 			bad(t, in, meta+"shop-web}, spec: {endpointSelector: {}, ingress: [{fromEndpoints: [{matchLabels: {'k8s:io.kubernetes.pod.namespace': outside}}], authentication: {mode: required}}]}}")

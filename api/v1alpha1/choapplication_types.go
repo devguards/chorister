@@ -266,6 +266,13 @@ type ConsumeRef struct {
 	Domain   string   `json:"domain"`
 	Services []string `json:"services"`
 	Port     int      `json:"port"`
+
+	// computes are the names of the ChoComputes of this domain that need it. The way is closed for
+	// everything else in the domain. Without names, everything in the domain gets in.
+	// +kubebuilder:validation:MinItems=1
+	// +listType=set
+	// +optional
+	Computes []string `json:"computes,omitempty"`
 }
 
 // SupplySpec declares what a domain exposes.
@@ -331,6 +338,13 @@ type LinkSpec struct {
 	Port         int    `json:"port"`
 	// +kubebuilder:validation:MinItems=1
 	Consumers []string `json:"consumers"`
+	// computes are the names of the ChoComputes of the consumer that need the link. It is closed for
+	// everything else in that domain. Without names, everything in the consumers gets in. A link
+	// with names has one consumer.
+	// +kubebuilder:validation:MinItems=1
+	// +listType=set
+	// +optional
+	Computes []string `json:"computes,omitempty"`
 	// auth is not enforced yet. A link that declares it stays closed.
 	// +optional
 	Auth *LinkAuth `json:"auth,omitempty"`
