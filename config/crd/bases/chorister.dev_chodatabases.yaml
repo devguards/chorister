@@ -201,6 +201,49 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: atomic
+                  repeated:
+                    additionalProperties:
+                      description: RepeatedChange is what others do to the same thing
+                        again and again.
+                      properties:
+                        gone:
+                          description: gone says that according to that event it is
+                            over.
+                          type: boolean
+                        held:
+                          description: held is the latest event, as JSON, if it waits,
+                            and heldTimes how often it came since last.
+                          type: string
+                        heldTimes:
+                          format: int64
+                          type: integer
+                        last:
+                          description: last is when the last event about it was for
+                            the log.
+                          format: date-time
+                          type: string
+                        seal:
+                          description: seal shows that chorister itself wrote held.
+                          type: string
+                        seen:
+                          description: seen are hashes of what the events said. Anything
+                            else is new and never waits.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        times:
+                          description: times is how often something came that had
+                            been there before.
+                          format: int64
+                          type: integer
+                      required:
+                      - last
+                      type: object
+                    description: |-
+                      repeated is what others did to the rules, webhooks and kinds of chorister more than once in
+                      the last ten minutes. Only the ChoCluster has it.
+                    type: object
                   revision:
                     description: |-
                       revision counts the recorded changes. It keeps the IDs of two events apart

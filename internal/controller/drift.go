@@ -168,7 +168,7 @@ func isRecent(at time.Time, interval time.Duration) bool {
 // waits: nothing wakes chorister then.
 func lookAgain(obj client.Object, res ctrl.Result) ctrl.Result {
 	rules := networkRulesOf(obj)
-	next := nextRelease(rules)
+	next := nextRelease(rules.Repeated)
 	if len(rules.Tried) > 0 && (next == 0 || next > uneditedInterval) {
 		next = uneditedInterval
 	}

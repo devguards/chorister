@@ -20,7 +20,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -55,10 +57,28 @@ const (
 // foreignKinds are all that foreignOf can return.
 var foreignKinds = []foreignKind{onlyWritten, foreignPolicies, onlyPromoted, onlyMemberships, onlyComponents, onlyLimits}
 
+// timesOrTime is what differs in two events about the same change of a rule.
+var timesOrTime = regexp.MustCompile(`\b(once|\d+ times|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\b`)
+
 // aboutThing returns what an event is about, a hash of what it says of that, and whether it
 // says that it is over. Changes that were undone at once have no end.
 func aboutThing(e audit.Event) (thing, content string, gone bool) {
 	details := maps.Clone(e.Details)
+	for _, group := range ruleGroups {
+		if what, ok := strings.CutPrefix(e.Action, group.events); ok {
+			for _, when := range []string{"from", "until", "notBefore"} {
+				delete(details, when)
+			}
+			for key, text := range details { // One more change of the same rule is nothing new.
+				parts := strings.Split(timesOrTime.ReplaceAllString(text, ""), "; ")
+				slices.Sort(parts)
+				details[key] = strings.Join(slices.Compact(parts), "; ")
+			}
+			if what == "Missing" || what == "Restored" {
+				return group.events, shortHash(details), what == "Restored"
+			}
+		}
+	}
 	for _, what := range foreignKinds {
 		if e.Action == what.found || e.Action == what.gone {
 			delete(details, "changed") // It only says that it was there before.
@@ -69,29 +89,33 @@ func aboutThing(e audit.Event) (thing, content string, gone bool) {
 	return e.Action + "/" + details["namespace"] + "/" + content, content, false
 }
 
-// calm returns the events that are for the log now, and keeps those that wait.
 func (k *ruleKeeper) calm(events []audit.Event) []audit.Event {
-	rules := k.rules()
-	if !k.obj.GetDeletionTimestamp().IsZero() {
-		return append(released(k.obj), events...)
+	return calm(k.obj, &k.rules().Repeated, k.asIncident, events)
+}
+
+// calm returns the events about obj that are for the log now, and keeps those that wait in
+// repeated, as asSaved returns them.
+func calm(obj client.Object, repeated *map[string]choristerv1alpha1.RepeatedChange, asSaved func(audit.Event) audit.Event, events []audit.Event) []audit.Event {
+	if !obj.GetDeletionTimestamp().IsZero() {
+		return append(released(obj), events...)
 	}
 	var out []audit.Event
-	for _, thing := range slices.Sorted(maps.Keys(rules.Repeated)) {
-		r := rules.Repeated[thing]
+	for _, thing := range slices.Sorted(maps.Keys(*repeated)) {
+		r := (*repeated)[thing]
 		if isRecent(r.Last.Time, repeatInterval) {
 			continue
 		}
 		if r.Held == "" {
-			delete(rules.Repeated, thing)
+			delete(*repeated, thing)
 			continue
 		}
-		out = append(out, release(k.obj, &r))
+		out = append(out, release(obj, &r))
 		r.Last = metav1.Now()
-		rules.Repeated[thing] = r
+		(*repeated)[thing] = r
 	}
 	for _, e := range events {
 		thing, content, gone := aboutThing(e)
-		r := rules.Repeated[thing]
+		r := (*repeated)[thing]
 		isNew := !slices.Contains(r.Seen, content)
 		if isNew {
 			r.Seen = append(r.Seen, content)
@@ -101,25 +125,25 @@ func (k *ruleKeeper) calm(events []audit.Event) []audit.Event {
 		}
 		// One that is over by the log has to be there again at once.
 		if wait := r.Times >= maxRepeats && (gone || !isNew && !r.Gone); wait {
-			k.hold(&r, e, gone)
+			hold(obj, &r, e, gone, asSaved)
 		} else {
 			if r.Held != "" {
-				out = append(out, release(k.obj, &r))
+				out = append(out, release(obj, &r))
 			}
 			out = append(out, e)
 			r.Last, r.Gone = metav1.Now(), gone
 		}
-		if rules.Repeated == nil {
-			rules.Repeated = map[string]choristerv1alpha1.RepeatedChange{}
+		if *repeated == nil {
+			*repeated = map[string]choristerv1alpha1.RepeatedChange{}
 		}
-		rules.Repeated[thing] = r
+		(*repeated)[thing] = r
 	}
 	return out
 }
 
 // hold keeps the event in place of an earlier one, with how often it came since the last one
 // that was for the log.
-func (k *ruleKeeper) hold(r *choristerv1alpha1.RepeatedChange, e audit.Event, gone bool) {
+func hold(obj client.Object, r *choristerv1alpha1.RepeatedChange, e audit.Event, gone bool, asSaved func(audit.Event) audit.Event) {
 	if !gone {
 		r.HeldTimes++
 	}
@@ -127,9 +151,9 @@ func (k *ruleKeeper) hold(r *choristerv1alpha1.RepeatedChange, e audit.Event, go
 		e.Details = maps.Clone(e.Details)
 		e.Details[repeatedDetail] = fmt.Sprintf("%d times since %s", r.HeldTimes, r.Last.UTC().Format(time.RFC3339))
 	}
-	data, _ := json.Marshal(audit.Shorten(k.asIncident(e))) // plain values can't fail
+	data, _ := json.Marshal(audit.Shorten(asSaved(e))) // plain values can't fail
 	r.Held = string(data)
-	r.Seal = vouch.Seal(heldParts(k.obj, r.Held)...)
+	r.Seal = vouch.Seal(heldParts(obj, r.Held)...)
 }
 
 func heldParts(obj client.Object, line string) []string {
@@ -142,34 +166,40 @@ func release(obj client.Object, r *choristerv1alpha1.RepeatedChange) audit.Event
 	if !vouch.Good(r.Seal, heldParts(obj, r.Held)...) {
 		e = eventsRefused(obj, fmt.Sprintf("%s by %s", e.Action, e.Actor))
 	}
-	r.Gone = slices.ContainsFunc(foreignKinds, func(what foreignKind) bool { return what.gone == e.Action })
+	r.Gone = slices.ContainsFunc(foreignKinds, func(what foreignKind) bool { return what.gone == e.Action }) ||
+		slices.ContainsFunc(ruleGroups, func(group *ruleGroup) bool { return group.events+"Restored" == e.Action })
 	r.Held, r.Seal, r.HeldTimes = "", "", 0
 	return e
 }
 
 // released returns all events of obj that wait: it goes, and nobody will look again.
 func released(obj client.Object) []audit.Event {
-	var rules *choristerv1alpha1.NetworkRules
-	switch obj.(type) {
+	var repeated *map[string]choristerv1alpha1.RepeatedChange
+	switch o := obj.(type) {
 	case *choristerv1alpha1.ChoApplication, *choristerv1alpha1.ChoSandbox, *choristerv1alpha1.ChoNetwork:
-		rules = networkRulesOf(obj)
+		repeated = &networkRulesOf(obj).Repeated
+	case *choristerv1alpha1.ChoCluster:
+		if o.Status.Audited == nil {
+			return nil
+		}
+		repeated = &o.Status.Audited.Repeated
 	default:
 		return nil
 	}
 	var events []audit.Event
-	for _, thing := range slices.Sorted(maps.Keys(rules.Repeated)) {
-		if r := rules.Repeated[thing]; r.Held != "" {
+	for _, thing := range slices.Sorted(maps.Keys(*repeated)) {
+		if r := (*repeated)[thing]; r.Held != "" {
 			events = append(events, release(obj, &r))
 		}
 	}
-	rules.Repeated = nil
+	*repeated = nil
 	return events
 }
 
 // nextRelease returns in how long an event that waits is due, or 0 if none waits.
-func nextRelease(rules *choristerv1alpha1.NetworkRules) time.Duration {
+func nextRelease(repeated map[string]choristerv1alpha1.RepeatedChange) time.Duration {
 	next := time.Duration(0)
-	for _, r := range rules.Repeated {
+	for _, r := range repeated {
 		if r.Held == "" {
 			continue
 		}

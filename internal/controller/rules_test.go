@@ -221,6 +221,57 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 		Expect(events()).To(BeEmpty())
 	})
 
+	It("get a few events and then one every ten minutes, if somebody takes them away for ever", func() {
+		again := func(kind string) reconcile.Result {
+			Expect(c.Delete(ctx, hook(kind))).To(Succeed())
+			Expect(guard.putBack(ctx)).To(Succeed())
+			return look()
+		}
+		waited := func() { // ten minutes
+			for thing, one := range cluster.Status.Audited.Repeated {
+				one.Last.Time = one.Last.Add(-repeatInterval)
+				cluster.Status.Audited.Repeated[thing] = one
+			}
+			sealRecord(cluster)
+			Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+		}
+		gap, over := "WebhooksMissing: "+validating+" was deleted and made again", "WebhooksRestored: "
+		for range 12 {
+			Expect(again("Validating").RequeueAfter).To(BeNumerically("<=", repeatInterval))
+		}
+		Expect(events()).To(Equal([]string{gap, over, gap, over, gap, over, gap, over, gap, over, gap}),
+			"while it goes on, the log doesn't say that it is over")
+
+		By("another rule is news, and what waits comes before it")
+		again("Mutating")
+		Expect(details("WebhooksRestored", "repeated")).To(HavePrefix("6 times since 20"))
+		Expect(events()).To(Equal([]string{over, "WebhooksMissing: " + mutating + " was deleted and made again"}))
+
+		By("after ten minutes the log gets the last one")
+		waited()
+		look()
+		Expect(details("WebhooksRestored", "until")).NotTo(BeEmpty())
+		Expect(events()).To(Equal([]string{over}))
+		look()
+		Expect(events()).To(BeEmpty())
+		again("Validating")
+		Expect(events()).To(Equal([]string{gap}), "by the log it was over")
+
+		By("what waits isn't lost with the record or the ChoCluster")
+		cluster.Status.Audited.Facts = nil
+		Expect(k8sClient.Status().Update(ctx, cluster)).To(Succeed())
+		look()
+		Expect(events()).To(ContainElement(over))
+		for range 7 {
+			again("Validating")
+		}
+		events()
+		Expect(k8sClient.Delete(ctx, cluster)).To(Succeed())
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cluster)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(details("WebhooksRestored", "repeated")).To(HavePrefix("1 times since"))
+	})
+
 	It("are on record too if chorister wasn't running", func() {
 		ignoreFailures("Validating")
 		Expect(guard.putBack(ctx)).To(Succeed())

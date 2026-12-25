@@ -89,6 +89,8 @@ var (
 	}
 )
 
+var ruleGroups = []*ruleGroup{&policyRules, &webhookRules, &schemaRules}
+
 // rulesSeen is what this process saw of the rules of a group.
 type rulesSeen struct {
 	right time.Time // when they were last as on record
@@ -255,12 +257,12 @@ func (r *ChoClusterReconciler) checkRuleGroup(ctx context.Context, cluster *chor
 	case group == &policyRules && r.Policies != nil:
 		changes = &r.Policies.changes
 	}
-	events := ruleEvents(cluster, group, &found, recorded, seen, changes)
-	if len(events) == 0 && slices.Equal(facts, auditedFacts(cluster.Status.Audited)) {
-		return false, save()
-	}
 	next := *cluster.Status.Audited.DeepCopy()
 	next.Facts = facts
+	events := calm(cluster, &next.Repeated, func(e audit.Event) audit.Event { return e }, ruleEvents(cluster, group, &found, recorded, seen, changes))
+	if len(events) == 0 && equality.Semantic.DeepEqual(&next, cluster.Status.Audited) {
+		return false, save()
+	}
 	if err := saveChange(ctx, r.Client, cluster, next, events...); err != nil {
 		return false, err
 	}

@@ -243,13 +243,16 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if settling {
 		return ctrl.Result{RequeueAfter: settlingTime / 3}, nil
 	}
+	again := requirementsInterval // Nothing tells the controller when somebody removes Cilium, or installs StackGres.
+	if next := nextRelease(cluster.Status.Audited.Repeated); next > 0 {
+		again = min(again, next)
+	}
 	// Components whose availability has not been observed yet keep the
 	// cluster requeueing until statuses converge to their real state.
 	if ready.Status != metav1.ConditionTrue || !cluster.Status.ObservabilityReady || rulesUnknown(cluster) {
-		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+		return ctrl.Result{RequeueAfter: min(again, 30*time.Second)}, nil
 	}
-	// Nothing tells the controller when somebody removes Cilium, or installs StackGres.
-	return ctrl.Result{RequeueAfter: requirementsInterval}, nil
+	return ctrl.Result{RequeueAfter: again}, nil
 }
 
 const (

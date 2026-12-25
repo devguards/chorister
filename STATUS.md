@@ -241,7 +241,7 @@ means:
   When others do the same to the same thing again and again (they change a network rule that chorister puts back, or something of theirs comes
   and goes), the audit log has the first ones as they come, about five, and then one every ten minutes with how often it was
   (`repeated`). What says something new never waits. While something comes and goes, the log says that it is there.
-  The rules and webhooks of chorister itself (`AdmissionRulesMissing`, `WebhooksMissing`) don't have this limit yet.
+  The rules, webhooks and kinds of chorister itself (`AdmissionRulesMissing`, `WebhooksMissing`, `SchemasMissing`) have the same limit.
   `PodsFromComponents` names pods in production that no component explains, with image, account, how long they are there
   and why nothing explains them. A pod that isn't what its Deployment or the like says counts too, also for one more variable or volume (audit log: `UnexplainedPodsFound`, `UnexplainedPodsGone`; those of one Deployment or the like together).
   chorister follows the owners of each pod to its ChoCompute, ChoQueue, ChoCache or ChoDatabase, and compares what its programs are, read and may

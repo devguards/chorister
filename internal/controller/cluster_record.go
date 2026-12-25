@@ -75,6 +75,7 @@ func (r *ChoClusterReconciler) checkRecord(ctx context.Context, cluster *chorist
 	if old := cluster.Status.Audited; old != nil {
 		next.Pending, next.PendingSeals = old.Pending, old.PendingSeals // each has a seal of its own
 	}
+	held := released(cluster) // They have seals of their own too.
 	cluster.Status.Audited = next
 	if generation == recordRefused && cluster.Status.AuditLogSince == nil {
 		// Whoever wrote the record may have taken this out.
@@ -82,6 +83,11 @@ func (r *ChoClusterReconciler) checkRecord(ctx context.Context, cluster *chorist
 	}
 	if err := refusePending(cluster); err != nil {
 		return err
+	}
+	for _, event := range held {
+		if err := addPending(cluster, event); err != nil {
+			return err
+		}
 	}
 	details := map[string]string{"reason": reason, actorUnknownDetail: actorNotSeenReason}
 	right := r.seen[cluster.Name+"/"+policyRules.condition].right

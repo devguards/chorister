@@ -244,6 +244,9 @@ func saveChange(ctx context.Context, c client.Client, obj client.Object, next ch
 			}
 		}
 	}
+	if next.Repeated == nil && *audited != nil {
+		next.Repeated = (*audited).Repeated
+	}
 	if next.Edits == 0 && *audited != nil {
 		next.Edits = (*audited).Edits
 	}

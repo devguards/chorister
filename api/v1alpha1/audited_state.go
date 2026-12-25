@@ -67,6 +67,11 @@ type AuditedState struct {
 	// +optional
 	Written map[string]string `json:"written,omitempty"`
 
+	// repeated is what others did to the rules, webhooks and kinds of chorister more than once in
+	// the last ten minutes. Only the ChoCluster has it.
+	// +optional
+	Repeated map[string]RepeatedChange `json:"repeated,omitempty"`
+
 	// pending are events, as JSON, that the log may not have yet. They are saved
 	// here before they are written, so that a change can't get lost even if it is
 	// undone before the log has taken it.
