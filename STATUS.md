@@ -269,6 +269,7 @@ means:
   The rules, webhooks and kinds of chorister itself (`AdmissionRulesMissing`, `WebhooksMissing`, `SchemasMissing`) have the same limit.
   `PodsFromComponents` names pods in production that no component explains, with image, account, how long they are there
   and why nothing explains them. A pod that isn't what its Deployment or the like says counts too, also for one more variable or volume (audit log: `UnexplainedPodsFound`, `UnexplainedPodsGone`; those of one Deployment or the like together).
+  What is left of a deleted database for a moment, and its backup pods that have ended, don't count.
   chorister follows the owners of each pod to its ChoCompute, ChoQueue, ChoCache or ChoDatabase, and compares what its programs are, read and may
   do (containers, variables, volumes, rights, account, names for DNS), CPU and memory with what the owner says. It doesn't compare labels, annotations, ports, health
   checks and the node, nor CPU and memory that the component doesn't set. So what a webhook of the cluster adds counts too. A pod that is gone before chorister looks isn't named. If chorister restarts in the seconds

@@ -381,6 +381,12 @@ type ChoApplicationStatus struct {
 	// +optional
 	Deletions []ProductionDeletion `json:"deletions,omitempty"`
 
+	// goneDatabases are the archived databases that were deleted after their time, and whose backups are
+	// still there. What StackGres made for them doesn't stop at the same moment.
+	// +listType=atomic
+	// +optional
+	GoneDatabases []GoneDatabase `json:"goneDatabases,omitempty"`
+
 	// namespaceUIDs maps domain names to the UID of their namespace. Somebody who deletes a
 	// namespace can make another one with the same name, but not with the same UID.
 	// +optional
@@ -457,6 +463,20 @@ type ProductionDeletion struct {
 
 	// at is when.
 	At metav1.Time `json:"at"`
+}
+
+// GoneDatabase is a database whose deletion is on record.
+type GoneDatabase struct {
+	// database is what was deleted, as "ChoDatabase/namespace/name".
+	Database string `json:"database"`
+
+	// at is when chorister saw that it was gone.
+	At metav1.Time `json:"at"`
+
+	// uids are those of its SGCluster and of the SGBackups that chorister had asked for.
+	// +listType=atomic
+	// +optional
+	UIDs []types.UID `json:"uids,omitempty"`
 }
 
 // PromotedVolume is what has the data of a component in production: a volume, or the SGCluster

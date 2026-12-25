@@ -247,7 +247,18 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 					return nil, nil, nil, err
 				}
 			}
-			events = append(events, r.lossEvent(app, actionArchiveDeleted, key, &one))
+			if with, err := r.wentWithDatabase(ctx, app, lost, key, &one); err != nil {
+				return nil, nil, nil, err
+			} else if with {
+				continue // The event about the database has it, or will.
+			}
+			event := r.lossEvent(app, actionArchiveDeleted, key, &one)
+			if one.volume == nil && one.component.Kind == kindDatabase {
+				if err := r.noteGone(ctx, app, lost, key, &one, event.Details); err != nil {
+					return nil, nil, nil, err
+				}
+			}
+			events = append(events, event)
 			if one.volume != nil {
 				delete(lost.volumes, key)
 				continue

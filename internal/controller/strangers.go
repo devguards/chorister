@@ -215,6 +215,8 @@ type podOrigins struct {
 	lists   map[string][]unstructured.Unstructured // what list returned, by kind
 	// before is what was found out about these pods earlier.
 	before map[types.UID]podOrigin
+	// gone are the databases whose deletion is on record.
+	gone []choristerv1alpha1.GoneDatabase
 }
 
 // podOrigin is what was found out about a pod, see unexplained.
@@ -311,6 +313,11 @@ func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why stri
 			return "", nil, err
 		}
 		if next == nil {
+			if explained, note := o.leftOver(pod, owner.UID); explained {
+				return "", nil, nil
+			} else if note != "" {
+				return owner.Kind + " " + owner.Name + ", which it names as its owner, isn't there" + note, from, nil
+			}
 			if known {
 				return earlier.why, earlier.from, nil // as above
 			}
@@ -329,7 +336,11 @@ func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why stri
 			}) {
 				return "", nil, nil
 			}
-			return "no ChoDatabase belongs to " + owner.Kind + " " + owner.Name, from, nil
+			explained, note := o.leftOver(pod, owner.UID)
+			if explained {
+				return "", nil, nil
+			}
+			return "no ChoDatabase belongs to " + owner.Kind + " " + owner.Name + note, from, nil
 		}
 		// A Deployment looks after its ReplicaSets itself, and has older ones. Nobody looks after
 		// a Job that says that it is from a CronJob, or a pod that has the name of its owner only.
@@ -409,7 +420,7 @@ func (r *ChoApplicationReconciler) findStrangers(ctx context.Context, c client.R
 		if err := c.List(ctx, pods, client.InNamespace(namespace)); err != nil {
 			return nil, fmt.Errorf("list pods: %w", err)
 		}
-		origins := &podOrigins{before: before, lists: map[string][]unstructured.Unstructured{},
+		origins := &podOrigins{before: before, gone: app.Status.GoneDatabases, lists: map[string][]unstructured.Unstructured{},
 			list: func(ctx context.Context, kind schema.GroupVersionKind) ([]unstructured.Unstructured, error) {
 				return r.keeper(app).list(ctx, kind, namespace)
 			}}

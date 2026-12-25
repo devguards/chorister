@@ -30,6 +30,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -327,7 +328,7 @@ var _ = Describe("What promotions put into production", func() {
 			app.Status.Deletions[i].At = metav1.NewTime(app.Status.Deletions[i].At.Add(-long))
 		}
 		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
-		reconcileApp() // another look
+		reconcileApp()                             // another look
 		apps.complete.Store(app.UID, metav1.Now()) // which was now
 		Expect(k8sClient.Patch(ctx, database, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
 		reconcileApp()
@@ -335,6 +336,161 @@ var _ = Describe("What promotions put into production", func() {
 		e := log.GetEvents()[0]
 		Expect(e.Action + " by " + e.Actor).To(Equal("ArchivedComponentDeleted by paula@example.com"))
 		Expect(e.Details).To(And(HaveKey("deletedAt"), Not(HaveKey(actorUnknownDetail)), Not(HaveKey("goneAfter")), Not(HaveKey("alsoAskedToDelete"))))
+	})
+
+	It("raises no alarm about what StackGres leaves of a database whose deletion is on record, but about all else", func() {
+		// There is no StackGres here, so this says which of its objects there are.
+		there := map[string]*unstructured.Unstructured{}
+		made := func(kind schema.GroupVersionKind, name, uid string, more map[string]any) *unstructured.Unstructured {
+			o := &unstructured.Unstructured{Object: more}
+			o.SetGroupVersionKind(kind)
+			o.SetNamespace(production)
+			o.SetName(name)
+			o.SetUID(types.UID(uid))
+			there[kind.Kind+"/"+name] = o
+			return o
+		}
+		backup := func(name, uid string, began time.Time) *unstructured.Unstructured {
+			return made(sgBackupGVK, name, uid, map[string]any{"spec": map[string]any{"sgCluster": "api-main"}, "status": map[string]any{"process": map[string]any{
+				"status": "Completed", "timing": map[string]any{"start": began.UTC().Format(time.RFC3339), "stored": began.UTC().Format(time.RFC3339)}}}})
+		}
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		apps.Client = interceptor.NewClient(direct, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+				if u, ok := o.(*unstructured.Unstructured); ok && u.GroupVersionKind() == sgClusterGVK {
+					if there["SGCluster/"+key.Name] == nil {
+						return apierrors.NewNotFound(schema.GroupResource{Resource: "sgclusters"}, key.Name)
+					}
+					there["SGCluster/"+key.Name].DeepCopyInto(u)
+					return nil
+				}
+				return c.Get(ctx, key, o, options...)
+			},
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+				u, ok := list.(*unstructured.UnstructuredList)
+				kind := strings.TrimSuffix(list.GetObjectKind().GroupVersionKind().Kind, "List")
+				if !ok || kind != "SGBackup" && kind != "SGCluster" {
+					return c.List(ctx, list, options...)
+				}
+				for key, o := range there {
+					if strings.HasPrefix(key, kind+"/") {
+						u.Items = append(u.Items, *o)
+					}
+				}
+				return nil
+			}})
+		pod := func(name string, owner *unstructured.Unstructured, phase corev1.PodPhase) *corev1.Pod {
+			GinkgoHelper()
+			p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: production, OwnerReferences: []metav1.OwnerReference{
+				{APIVersion: owner.GetAPIVersion(), Kind: owner.GetKind(), Name: owner.GetName(), UID: owner.GetUID(), Controller: ptr.To(true)}}},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "x:1"}}}}
+			restrictPod(&p.Spec, ptr.To(int64(1000)))
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			p.Status.Phase = phase
+			Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+			return p
+		}
+		events := func() (all []string) {
+			for _, e := range log.GetEvents() {
+				if e.Details["component"]+e.Details["pods"]+e.Details["binding"] == "" {
+					continue // about the promotion
+				}
+				all = append(all, strings.ReplaceAll(strings.TrimSpace(e.Action+" "+e.Details["component"]+e.Details["pods"]+e.Details["binding"]+" "+e.Details["clusterDeleted"]+e.Details["sgCluster"]), production+"/", ""))
+			}
+			log.Events = nil
+			return all
+		}
+
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}})).To(Succeed())
+		promote()
+		cluster := made(sgClusterGVK, "api-main", "cluster", nil)
+		database := &choristerv1alpha1.ChoDatabase{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: "main"}, database)).To(Succeed())
+		database.Finalizers = []string{"test/last-backup"}
+		Expect(k8sClient.Update(ctx, database)).To(Succeed())
+		runs := pod("api-main-0", cluster, corev1.PodRunning)
+		pod("before", backup("before", "before", time.Now().Add(-time.Hour)), corev1.PodSucceeded)
+		role := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "api-main-patroni", Namespace: production, OwnerReferences: runs.OwnerReferences},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "api-main-patroni"},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "api-main-patroni", Namespace: production}}}
+		Expect(k8sClient.Create(ctx, role)).To(Succeed())
+		reconcileApp()
+		last := app.Status.Promoted["api"]
+		for i := range last.Resources {
+			if last.Resources[i].Name == "main" {
+				last.Resources[i].DeletableAfter = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+			}
+		}
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		Expect(events()).To(BeEmpty())
+
+		By("a deletion after its time, with a last backup")
+		Expect(k8sClient.Delete(ctx, database)).To(Succeed())
+		reconcileApp()
+		pod("last", backup("last", "last", time.Now().Add(time.Second)), corev1.PodSucceeded)
+		delete(there, "SGCluster/api-main")
+		reconcileApp()
+		Expect(events()).To(BeEmpty(), "the event about the database will say it")
+		Expect(k8sClient.Patch(ctx, database, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+		reconcileApp()
+		Expect(events()).To(Equal([]string{"ArchivedComponentDeleted ChoDatabase main SGCluster api-main"}))
+		settled()
+
+		By("a pod that another process of chorister finds, and one made later")
+		apps.origins.Clear()
+		nextSecond()
+		pod("later", there["SGBackup/last"], corev1.PodSucceeded)
+		reconcileApp()
+		Expect(events()).To(Equal([]string{"UnexplainedPodsFound Pods of SGBackup last"}))
+		Expect(k8sClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "later", Namespace: production}}, client.GracePeriodSeconds(0))).To(Succeed())
+		reconcileApp()
+		Expect(events()).To(Equal([]string{"UnexplainedPodsGone Pods of SGBackup last"}))
+
+		By("what is still there after the time in which it should have ended")
+		seen, _ := seenBindings.Load(app.UID)
+		bindings := seen.(map[types.UID]seenBinding)
+		Expect(bindings).To(HaveKey(role.UID))
+		bindings[role.UID] = seenBinding{state: bindings[role.UID].state, gone: time.Now().Add(-leftOverTime)}
+		reconcileApp()
+		Expect(events()).To(Equal([]string{"ForeignRoleBindingFound RoleBinding api-main-patroni"}))
+		at := time.Now().Add(-2 * leftOverTime)
+		origins := &podOrigins{gone: []choristerv1alpha1.GoneDatabase{{Database: "ChoDatabase/" + production + "/main", At: metav1.NewTime(at), UIDs: []types.UID{"last"}}}}
+		explained := func(owner types.UID, phase corev1.PodPhase, made time.Time, containers ...corev1.ContainerStatus) string {
+			ok, note := origins.leftOver(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(made)}, Status: corev1.PodStatus{Phase: phase, ContainerStatuses: containers}}, owner)
+			return fmt.Sprint(ok, " ", strings.Contains(note, "probably left over from ChoDatabase "+production+"/main"))
+		}
+		Expect(explained("last", corev1.PodSucceeded, at.Add(-time.Hour))).To(Equal("true false"))
+		Expect(explained("last", corev1.PodRunning, at.Add(-time.Hour))).To(Equal("false true"))
+		Expect(explained("last", corev1.PodSucceeded, at.Add(-time.Hour), corev1.ContainerStatus{State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}})).To(Equal("false true"), "it only says that it ended")
+		Expect(explained("last", corev1.PodSucceeded, at.Add(time.Minute))).To(Equal("false true"), "it was made later")
+		Expect(explained("other", corev1.PodSucceeded, at.Add(-time.Hour))).To(Equal("false false"), "chorister didn't ask for that backup")
+	})
+
+	It("still reports an SGCluster that went before the last backup of its database began", func() {
+		one := &loss{component: choristerv1alpha1.PromotedComponent{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "main"},
+			DeletedAt: ptr.To(metav1.Now())}, domain: "api", volume: &choristerv1alpha1.PromotedVolume{}}
+		began := time.Now().Add(-time.Hour)
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		apps.Client = interceptor.NewClient(direct, interceptor.Funcs{List: func(_ context.Context, _ client.WithWatch, list client.ObjectList, _ ...client.ListOption) error {
+			at := began.UTC().Format(time.RFC3339)
+			list.(*unstructured.UnstructuredList).Items = []unstructured.Unstructured{{Object: map[string]any{"spec": map[string]any{"sgCluster": "api-main"}, "status": map[string]any{
+				"process": map[string]any{"status": "Completed", "timing": map[string]any{"start": at, "stored": at}}}}}}
+			return nil
+		}})
+		went := func() bool {
+			GinkgoHelper()
+			with, err := apps.wentWithDatabase(ctx, app, &componentsLost{}, "SGCluster/"+production+"/api-main", one)
+			Expect(err).NotTo(HaveOccurred())
+			return with
+		}
+		Expect(went()).To(BeFalse(), "an old backup")
+		began = time.Now().Add(time.Second)
+		Expect(went()).To(BeTrue())
+		one.component.DeletedAt = nil
+		Expect(went()).To(BeFalse(), "nobody deleted the database")
 	})
 
 	It("is what runs there, whatever others make of the objects of chorister", func() {

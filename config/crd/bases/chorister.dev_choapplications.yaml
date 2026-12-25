@@ -735,6 +735,37 @@ spec:
                 description: egressHealth summarizes per-FQDN egress health. Nobody
                   measures it yet, so all are Unknown.
                 type: object
+              goneDatabases:
+                description: |-
+                  goneDatabases are the archived databases that were deleted after their time, and whose backups are
+                  still there. What StackGres made for them doesn't stop at the same moment.
+                items:
+                  description: GoneDatabase is a database whose deletion is on record.
+                  properties:
+                    at:
+                      description: at is when chorister saw that it was gone.
+                      format: date-time
+                      type: string
+                    database:
+                      description: database is what was deleted, as "ChoDatabase/namespace/name".
+                      type: string
+                    uids:
+                      description: uids are those of its SGCluster and of the SGBackups
+                        that chorister had asked for.
+                      items:
+                        description: |-
+                          UID is a type that holds unique ID values, including UUIDs.  Because we
+                          don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                          intent and helps make sure that UIDs and names do not get conflated.
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: atomic
+                  required:
+                  - at
+                  - database
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               missing:
                 additionalProperties:
                   type: string

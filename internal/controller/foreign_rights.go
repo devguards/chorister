@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -49,6 +50,8 @@ var onlyMemberships = foreignKind{
 // in a namespace, or "".
 func (k *ruleKeeper) foreignRights(ctx context.Context, namespaces []string, roleOf func(m *choristerv1alpha1.ChoDomainMembership, namespace string) string) ([]*unstructured.Unstructured, error) {
 	var found []*unstructured.Unstructured
+	remembered, _ := seenBindings.LoadOrStore(k.obj.GetUID(), map[types.UID]seenBinding{})
+	before, next := remembered.(map[types.UID]seenBinding), map[types.UID]seenBinding{}
 	for _, namespace := range namespaces {
 		items, err := k.list(ctx, roleBindingKind, namespace)
 		if err != nil {
@@ -64,7 +67,13 @@ func (k *ruleKeeper) foreignRights(ctx context.Context, namespaces []string, rol
 			}
 			explained, err := k.fromMembership(ctx, binding, roleOf, false)
 			if err == nil && !explained {
-				explained, err = k.ofDatabase(ctx, binding)
+				if explained, err = k.ofDatabase(ctx, binding); explained {
+					next[binding.UID] = seenBinding{state: ruleState(&items[i])}
+				} else if err == nil {
+					if seen, ok := wasOfDatabase(before, binding, ruleState(&items[i])); seen.state != "" {
+						next[binding.UID], explained = seen, ok
+					}
+				}
 			}
 			if err == nil && !explained {
 				explained, err = k.wasBehind(ctx, binding, roleOf)
@@ -79,6 +88,7 @@ func (k *ruleKeeper) foreignRights(ctx context.Context, namespaces []string, rol
 			}
 		}
 	}
+	seenBindings.Store(k.obj.GetUID(), next)
 	return found, nil
 }
 
