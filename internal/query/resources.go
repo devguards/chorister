@@ -189,6 +189,21 @@ func (q *Querier) WaitForCondition(ctx context.Context, kind, name, namespace, c
 	}
 }
 
+const notSeen = "new, and chorister hasn't looked at it yet"
+
+// PromotionState says how far a promotion is, and why it is there.
+func PromotionState(pr *choristerv1alpha1.ChoPromotionRequest) string {
+	why := meta.FindStatusCondition(pr.Status.Conditions, pr.Status.Phase)
+	if pr.Status.Phase == choristerv1alpha1.PromotionExecuting {
+		why = cmp.Or(meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionRolledOut), why)
+	}
+	state := "it is " + cmp.Or(pr.Status.Phase, notSeen)
+	if why != nil && why.Message != "" {
+		state += ": " + why.Message
+	}
+	return state
+}
+
 // isIn tells whether an object has a condition set to True or is in the phase of that name, or
 // never will be, and how things are.
 func isIn(obj client.Object, conditionType string) (met, over bool, state string) {
@@ -196,15 +211,15 @@ func isIn(obj client.Object, conditionType string) (met, over bool, state string
 	phase := ""
 	if field := status.FieldByName("Phase"); field.IsValid() {
 		phase = field.String()
-		state = "it is " + cmp.Or(phase, "new, and chorister hasn't looked at it yet")
+		state = "it is " + cmp.Or(phase, notSeen)
 	}
-	if _, ok := obj.(*choristerv1alpha1.ChoPromotionRequest); ok {
+	if pr, ok := obj.(*choristerv1alpha1.ChoPromotionRequest); ok {
 		order := []string{choristerv1alpha1.PromotionApproved, choristerv1alpha1.PromotionExecuting, choristerv1alpha1.PromotionCompleted}
 		wanted := slices.IndexFunc(order, func(p string) bool { return strings.EqualFold(p, conditionType) })
 		met = strings.EqualFold(phase, conditionType) || wanted >= 0 && slices.Index(order, phase) > wanted
 		over = slices.Contains([]string{choristerv1alpha1.PromotionCompleted, choristerv1alpha1.PromotionFailed,
 			choristerv1alpha1.PromotionRejected, choristerv1alpha1.PromotionReplaced}, phase)
-		return met, over, state
+		return met, over, PromotionState(pr)
 	}
 	if strings.EqualFold(phase, conditionType) {
 		return true, false, state

@@ -1024,16 +1024,23 @@ var contentWait = 15 * time.Second
 func showRequested(cmd *cobra.Command, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest) error {
 	seen := func(ctx context.Context) (bool, error) {
 		err := c.Get(ctx, client.ObjectKeyFromObject(pr), pr)
-		return pr.Status.Content != nil || pr.Status.Phase == choristerv1alpha1.PromotionFailed, err
+		// The phase comes last: some reasons to refuse it are looked at after the content.
+		return pr.Status.Content != nil && pr.Status.Phase != "" || pr.Status.Phase == choristerv1alpha1.PromotionFailed, err
 	}
 	err := wait.PollUntilContextTimeout(cmd.Context(), time.Second/2, contentWait, true, seen)
 	if pr.Status.Content != nil {
-		return printPromotionContent(cmd.OutOrStdout(), pr)
+		if err := printPromotionContent(cmd.OutOrStdout(), pr); err != nil {
+			return err
+		}
+	}
+	if pr.Status.Phase == choristerv1alpha1.PromotionFailed {
+		return fmt.Errorf("nothing changes in production. Promotion %s: %s", pr.Name, query.PromotionState(pr))
+	}
+	if pr.Status.Content != nil {
+		return nil
 	}
 	why := "chorister hasn't looked into the sandbox yet"
-	if pr.Status.Phase == choristerv1alpha1.PromotionFailed {
-		why = "the promotion failed, see its conditions"
-	} else if err != nil && !wait.Interrupted(err) {
+	if err != nil && !wait.Interrupted(err) {
 		why = err.Error()
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(),
@@ -3750,7 +3757,7 @@ func newGetCmd() *cobra.Command {
 Resource types: compute, database, queue, cache, storage, network, sandbox, promotion
 
 Components need a namespace: use --app and --domain for production, or pass --namespace directly.
-A sandbox and a promotion are found by their name.`,
+A sandbox and a promotion are found by their name. How a promotion is and why comes last, on standard error.`,
 		Example: `  chorister get database ledger --domain payments --app myproduct
   chorister get compute api --domain payments --app myproduct --output yaml
   chorister get compute api --namespace myproduct-payments-sandbox-alice
@@ -3793,7 +3800,14 @@ A sandbox and a promotion are found by their name.`,
 			if format == "" {
 				format = "yaml"
 			}
-			return renderOutput(cmd.OutOrStdout(), format, obj, nil)
+			if err := renderOutput(cmd.OutOrStdout(), format, obj, nil); err != nil {
+				return err
+			}
+			// Below the object, and not part of it for a program that reads the output.
+			if pr, ok := obj.(*choristerv1alpha1.ChoPromotionRequest); ok {
+				_, err = fmt.Fprintf(cmd.ErrOrStderr(), "Promotion %s: %s\n", name, query.PromotionState(pr))
+			}
+			return err
 		},
 	}
 	cmd.Flags().String("namespace", "", "Kubernetes namespace (alternative to --app + --domain)")

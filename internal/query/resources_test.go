@@ -86,10 +86,17 @@ func TestWaitForCondition(t *testing.T) {
 		return &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ControlPlaneNamespace},
 			Status: choristerv1alpha1.ChoPromotionRequestStatus{Phase: phase}}
 	}
+	because := func(name, phase, condition string, status metav1.ConditionStatus, message string) *choristerv1alpha1.ChoPromotionRequest {
+		pr := promotion(name, phase)
+		pr.Status.Conditions = []metav1.Condition{{Type: "Executing", Status: metav1.ConditionTrue, Message: "Started copying"},
+			{Type: condition, Status: status, Message: message}}
+		return pr
+	}
 	cache := &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "hot", Namespace: "ns"}}
 	cache.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Message: "no pod yet"}}
 	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(cache, promotion("done", "Completed"),
-		promotion("failed", "Failed"), promotion("open", "Pending"), &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "x"},
+		because("failed", "Failed", "Failed", metav1.ConditionTrue, "The sandbox changed after the request, ask again"), promotion("open", "Pending"),
+		because("slow", "Executing", choristerv1alpha1.PromotionRolledOut, metav1.ConditionFalse, "ChoCompute/api doesn't run"), &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "x"},
 			Spec: choristerv1alpha1.ChoSandboxSpec{Name: "dana"}, Status: choristerv1alpha1.ChoSandboxStatus{Phase: "Ready"}}).Build(), interceptor.Funcs{
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if key.Name == "secret" {
@@ -102,7 +109,8 @@ func TestWaitForCondition(t *testing.T) {
 		{"promotion", "done", "", "Completed", ""},
 		{"promotion", "done", "", "approved", ""}, // it was, or it would not be there
 		{"promotion", "failed", "", "Failed", ""},
-		{"promotion", "failed", "", "Completed", "will not be Completed any more: it is Failed"},
+		{"promotion", "failed", "", "Completed", "will not be Completed any more: it is Failed: The sandbox changed after the request, ask again"},
+		{"promotion", "slow", "", "Completed", "timeout: it is Executing: ChoCompute/api doesn't run"},
 		{"promotion", "done", "", "Failed", "it is Completed"},
 		{"queue", "secret", "ns", "Ready", "no access"},
 		{"compute", "api", "", "Ready", "which namespace"},

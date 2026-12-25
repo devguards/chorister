@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -3086,5 +3087,33 @@ func TestApply_ShowsWarnings(t *testing.T) {
 	out, err := executeCmd("apply", "--server", server.URL, "--app", "shop", "-d", "pay", "-s", "alice", "-f", file)
 	if err != nil || strings.Count(out, "Warning: this host isn't allowed\n") != 1 {
 		t.Errorf("want the warning once, although the server is asked twice, got %v:\n%s", err, out)
+	}
+}
+
+// Why a promotion failed is somewhere in the middle of the object, which a program may read from the output.
+func TestGetPromotion_SaysWhyItFailed(t *testing.T) {
+	pr := testPendingPR("p", "alice")
+	pr.Status.Phase = choristerv1alpha1.PromotionFailed
+	pr.Status.Conditions = []metav1.Condition{{Type: "Failed", Status: metav1.ConditionTrue, Message: "The sandbox changed, ask again"}}
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(pr).Build()
+	root, stdout, stderr := newRootCmd(), &bytes.Buffer{}, &bytes.Buffer{}
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+	root.SetArgs([]string{"get", "promotion", "p", "--output", "json"})
+	root.SetContext(context.WithValue(t.Context(), clientContextKey, fc))
+	if err := root.Execute(); err != nil || stderr.String() != "Promotion p: it is Failed: The sandbox changed, ask again\n" {
+		t.Errorf("want the reason, got %v, %q", err, stderr)
+	}
+	if !json.Valid(stdout.Bytes()) {
+		t.Errorf("not JSON: %s", stdout)
+	}
+	fc = fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments"}}, "Ready", "essential")).
+		WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			obj.(*choristerv1alpha1.ChoPromotionRequest).Status = pr.Status
+			obj.(*choristerv1alpha1.ChoPromotionRequest).Status.Content = nil
+			return c.Create(ctx, obj, opts...)
+		}}).Build()
+	if out, err := executeCmdWithClient(fc, "promote", "--app", "myproduct", "--domain", "payments", "--sandbox", "alice"); err == nil || !strings.Contains(err.Error(), "it is Failed: The sandbox changed, ask again") {
+		t.Errorf("promote should say why, got %v, %s", err, out)
 	}
 }
