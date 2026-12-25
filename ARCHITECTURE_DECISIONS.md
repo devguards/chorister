@@ -96,7 +96,7 @@ Why the controller deploys the observability stack (not the CLI):
 | **Sandbox** | Many per domain | Developer (owner) | `chorister apply` directly |
 | **Production** | One per domain | Controller only | **Only via approved ChoPromotionRequest** |
 
-**Core safety invariant:** production can only be modified by the controller after an approved `ChoPromotionRequest`. No `chorister apply` to prod. chorister-managed RBAC does not grant human write access to production namespaces. Any break-glass cluster-admin access outside chorister is outside this contract.
+**Core safety invariant:** the components in production can only be modified by the controller after an approved `ChoPromotionRequest`. What the ChoApplication itself says (`consumes`, `supplies`, `links`, policies) holds in production as soon as somebody who may edit it writes it. Nobody approves a link; that is on record, and whether it should need an approval is open (see `CHECKLIST.md`). No `chorister apply` to prod. chorister-managed RBAC does not grant human write access to production namespaces. Any break-glass cluster-admin access outside chorister is outside this contract.
 
 ### CLI design: persona-based
 
@@ -127,7 +127,7 @@ $ chorister status / logs / export
 |---|---|
 | `chorister apply` always targets sandbox | CLI default. No `--env prod` flag exists. |
 | Production only via `chorister promote` | Only the controller ServiceAccount writes production resources. |
-| Promotion requires approval | Controller enforces ChoPromotionRequest policy. |
+| Promotion requires approval | Controller enforces the promotion policy of the ChoApplication. |
 | Sandbox ownership | Developer can only modify their own sandboxes. |
 
 **Server-side compilation** — single source of truth for compiler version, continuous reconciliation, validation with full cluster context, CLI stays simple.
@@ -208,7 +208,7 @@ Controller enforces during reconciliation:
 1. **Supply/consume match** — a service, port or domain that the supplier doesn't declare stays closed, and the application's `Valid` condition says what to change. Its other paths stay open. The webhook refuses a spec with such a problem when it is created, and a change that adds one. Old problems never block a change, and an application can always take back what it supplies.
 2. **No undeclared access** — NetworkPolicy blocks undeclared traffic
 3. **Cycle detection** — cycles = reconciliation error
-4. **Service and port enforcement** — only the declared port, only on the pods of the declared services. A service name is the name of a compute, cache or queue: chorister puts it in the `app` label of the pods it creates. The pods of a database are made by StackGres, which needs that label for itself, so a domain can't supply its database yet. A restricted domain can't supply a cache or queue either, because those don't speak HTTP. Such a supply stays closed and `Valid` says so.
+4. **Service and port enforcement** — only the declared port, only on the pods of the declared services. A service name is the name of a compute, database, cache or queue. The last three always have their own port, which the consumer names. In a database others can only read, unless `supplies.databases` says that they may write. A restricted domain can't supply a database, cache or queue, because those don't speak HTTP. Such a supply stays closed and `Valid` says so.
 
 ### Access policy levels
 
@@ -640,7 +640,7 @@ For `restricted` domains or `regulated` applications, `expiresAt` is required on
 | chorister intent log | Who promoted, who approved, what DSL was compiled | Loki (object storage, default 2y retention) |
 | K8s audit log | Actual API calls, resource mutations | K8s-native |
 
-Intent log is **controller-driven and synchronous** — if Loki rejects the write, reconciliation fails. No client can bypass the audit trail. Only closing doesn't wait for the write: a person's access is taken away and undeclared network paths are closed first, and recorded as soon as Loki takes it.
+Intent log is **controller-driven and synchronous** — if Loki rejects the write, reconciliation fails. While chorister's webhooks run, no edit goes past it; an administrator can take them away, and that is an event too (`WebhooksMissing`). Only closing doesn't wait for the write: a person's access is taken away and undeclared network paths are closed first, and recorded as soon as Loki takes it.
 
 ### Security scanning: aggregate, don't build
 
@@ -660,6 +660,7 @@ metadata:
   name: payments-prod-042
   namespace: cho-system
 spec:
+  application: myproduct
   domain: payments
   sandbox: alice
   requestedBy: alice@company.com
@@ -667,9 +668,6 @@ spec:
     compute/api-server: replicas 2 → 3
     database/orders-db: tier small → medium
   externalRef: "JIRA-4521"
-  policy:
-    requiredApprovers: 1
-    allowedRoles: [domain-admin, org-admin]
 status:
   phase: Pending  # → Approved → Executing → Completed / Rejected / Failed
   approvals:
@@ -678,7 +676,7 @@ status:
       approvedAt: "2026-04-13T14:30:00Z"
 ```
 
-Sandboxes are free. Production always requires approval. Not configurable — platform invariant.
+How many approvals, and of which roles, is in `policy.promotion` of the ChoApplication. Sandboxes are free. A promotion always requires at least one approval, of somebody else than who asked. Not configurable — platform invariant.
 
 ### Incident response: service health baseline
 
@@ -1191,8 +1189,8 @@ Earlier, `ChoCluster.spec.sizingTemplates` was meant to let the platform team de
 | 7 | Blueprint | K8s manifests (direct reconciler output) + kro RGDs for cloud resources only. Exportable for GitOps. |
 | 8 | Network | 3-zone trust. Intra-domain=free. Cross-domain=consumes/supplies. Internet=JWT. Cross-app=link agreed by both sides. |
 | 9 | Identity | OIDC + ChoDomainMembership → K8s RoleBindings. No user database. |
-| 10 | Audit | Controller writes to Loki (synchronous) + K8s audit log. Tamper-proof. |
-| 11 | Approval | ChoPromotionRequest CRD. Production always requires approval. |
+| 10 | Audit | Controller writes to Loki (synchronous) + K8s audit log. Each event is chained to the one before, so a change or a gap shows. |
+| 11 | Approval | ChoPromotionRequest CRD. A promotion always requires approval, a link doesn't. |
 | 12 | Observability | Grafana LGTM (Alloy + Mimir + Loki + Tempo) on object storage. |
 | 13 | Networking | Cilium (CNI + Gateway API + NetworkPolicy + Hubble). |
 | 14 | Database | StackGres. Patroni HA, PgBouncer, automated backups. |

@@ -6,7 +6,7 @@ Implementation checklist for chorister. Each step is designed to be:
 2. **Integration-testable** — verifiable against a Kind cluster with Cilium CNI
 3. **Incremental** — each step builds on the previous and produces a working artifact
 
-This document is the implementation sequence, not the product contract. README and architecture describe the target end-state; this roadmap calls out MVP slices explicitly.
+This document is the implementation sequence, not the product contract. `README.md` and `STATUS.md` say what works today, `CHECKLIST.md` what is missing, and `ARCHITECTURE_DECISIONS.md` describes the target, with notes where something isn't built; this roadmap calls out MVP slices explicitly.
 
 > **Note on checkboxes:** `[x]` means "scaffolded — types, reconciler stubs, and basic happy-path logic are in place." It does **not** mean every sub-feature is production-complete. `[~]` means partially implemented. See `STATUS.md` for the current honest state of the implementation and its known gaps.
 

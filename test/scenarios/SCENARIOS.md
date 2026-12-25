@@ -33,7 +33,7 @@ The existing make targets need new names to distinguish the two Go-based test la
 ## Which Ones Pass
 
 On a Kind cluster with Cilium 1.18, chorister running in it under its own account with the webhooks and all admission
-rules on, all but 08 and 13 pass, and 03, 04, 05, 09, 12, 14, 15 and 16 also at the same time. Section 5 of `CHECKLIST.md` says what is
+rules on, all but 08 and 13 pass, and 03, 04, 05, 09, 12, 14, 15 and 16 also at the same time. `CHECKLIST.md` says what is
 missing. A tick below means that the check is written, and but for 13 also that it passes.
 
 Last run on 2026-12-25 on a new cluster, one scenario at a time. Cilium 1.18.4 with its defaults, the Gateway API and

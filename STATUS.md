@@ -188,7 +188,7 @@ means:
   restricted domain. Nothing opens without the field, without the monitoring stack, in a sandbox, or while the domain
   is isolated, and the component can't reach the collector. The field gets into production by promotion like the rest of the
   spec. `chorister admin access`, `AccessAsDeclared` and the evidence show the path as "metrics of
-  ChoCompute ...". Not tried with real traffic yet. Databases, caches and queues can't declare metrics.
+  ChoCompute ...". Tried on a cluster, see "Metrics" below. Databases, caches and queues can't declare metrics.
 - **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicyNamespaced.
   chorister doesn't encrypt traffic, Cilium does. For apps
   with confidential or restricted domains it checks that: `TrafficEncrypted` and
@@ -433,7 +433,8 @@ means:
     goes, and `Ready` is `False` (`NoLastBackup`) with the names, how the backup is, and what to do. While it can't be made, because the bucket is away or the
     database doesn't run, it waits for as long as it takes, and starts again five minutes after one failed. A database that can get none, for example without a
     bucket, isn't deleted: the webhooks refuse it, and if they were off, chorister waits. An administrator gives a database up by name, in the
-    annotation `chorister.dev/delete-without-backup` of the application (`<domain>/<database>`), and chorister takes the name off when it is gone. The event
+    annotation `chorister.dev/delete-without-backup` of the application (`<domain>/<database>`), and chorister takes the name off when it is gone. For about a minute after
+    an archived database was deleted, its volume is still there, and deleting the application is refused as if the data weren't saved. The event
     of the deletion (`DomainNamespaceDeleted`, `ArchivedComponentDeleted`) and part 1 of the evidence name the last backup, or who gave one up and when.
     That is one event with the person: the SGCluster that chorister deletes with the database and the claims that Kubernetes collects after that have none
     of their own (tested, not tried in a cluster yet). Those that somebody deletes by hand do.
@@ -959,8 +960,8 @@ ChoPromotionRequest only.
     CI does not install helm/cilium CLIs. The scenario suite
     (`test/scenarios/`) is the real integration suite — it is not in CI yet.
     On an existing Kind cluster with Cilium, scenarios 01, 02, 03, 04, 05, 06, 07, 09, 10, 11, 12, 14, 15, 16
-    and 17 pass. 04 and 09 try every path between their pods. The other scenarios don't pass
-    yet, see section 5 of `CHECKLIST.md`.
+    and 17 pass. 04 and 09 try every path between their pods. In 08, 9 of 11 checks passed and
+    two about Tetragon couldn't be made there. 13, with a second cluster, never passed. See `CHECKLIST.md`.
     Note: e2e approve steps also need a second identity now (see
     `cho_as`/`cho_grant_approver` in `test/scenarios/lib/chorister.sh`).
 11. **What the seal of an approval doesn't hold against**: a cluster administrator who

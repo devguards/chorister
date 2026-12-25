@@ -1,134 +1,89 @@
 # Production checklist
 
-What stands between chorister and a customer who has to pass an audit with it.
-Two promises matter most:
+What stands between chorister and a customer who has to pass an audit with it. Two promises matter most:
 
 1. **Only declared links are reachable.** If it isn't in the spec, no packet gets through.
 2. **The evidence is true and easy to hand over.** An auditor can check it without trusting us.
 
-Finished lines leave this file in the commit that finishes them. `STATUS.md` says what works today.
+In one cluster no hole in the first promise is known but those that `STATUS.md` names (gap 16), where also stands what works today.
+Here is only what somebody would notice, the most important first. Finished lines leave this file in the commit that finishes them.
+"By reading" means that nobody has seen it on a cluster.
 
-Items marked **(seen)** were reproduced on 2026-12-24 on Kind with Cilium 1.18, using an app that
-declares exactly one path, `payments -> auth (api) :8080`. The rest were found by reading the code.
+## The owner decides
 
-## 1. Only declared links are reachable
+- [ ] **Does a link in production need somebody's approval?** Today it needs none: whoever may edit an application declares a link alone,
+      and it opens in production at once. It is on record, and the evidence says so. Components need a promotion that somebody else approves.
+- [ ] **MIT or Apache-2.0?** `LICENSE` says MIT, the file headers say Apache-2.0.
+- [ ] **Which public host names, and who issues their certificates?** Without that there is no HTTPS, see "Internet ingress" below.
+- [ ] **May chorister run a pod as root on each node once a week?** It would see the processes and settings of the node. Without it,
+      the line about kube-bench below stays open.
+- [ ] **How do links carry traffic?** Today directly from one application to the other, and a link that asks for `auth` stays closed.
+      A gateway would allow a login and a rate limit per link.
+- [ ] **May a database with two instances lose the last moment before a crash?** Today it may, because StackGres copies changes `async`.
+      `sync` prevents that and makes each write slower.
+- [ ] **What do people write?** CRD YAML as today, a language of our own, or the web UI.
 
-Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try every path on a real cluster. Section 3 lists the ways around it that are still open.
-
-## 2. Evidence that is true
-
-- [ ] **The weekly run of kube-bench measures nothing (seen, with the program alone).** Its pod sees neither the processes
-      nor the files of its node. Then kube-bench still ends with success and calls 47 of 60 checks of the control plane
-      failed, however it is set up. So reading the result as it is would put false findings into the evidence, and it stays Unknown.
-      Decide first: may chorister run a pod as root that sees the processes and settings of each node, once a week?
-      If so: a namespace of its own that nobody else may use, no token, no network, files read-only, image by digest,
-      the version of Kubernetes given by the controller. One Job for each node, with the control plane's checks only where that
-      runs. The controller may read logs in that namespace only, and only takes the pods of its own Jobs.
-      The status gets per node and section the counts, the failed checks by number and name, and the time.
-      Fail if a check failed that saw something (`actual_value`); Pass if every node has a complete result of the last two weeks
-      and nothing failed; else Unknown with the reason, also for checks that saw nothing. Name what kube-bench leaves
-      to a person (WARN), and that a managed control plane can't be looked at.
-## 3. Keeping it closed
-
-- [ ] **An administrator can still change a database with StackGres' own kinds, without a record** (found by reading): an
-      SGStream copies its changes elsewhere, an SGDbOps restarts or upgrades it, and the SGObjectStorage and SGPoolingConfig
-      that every SGCluster names are made by people. Decide how those get into production: by chorister, or by a promotion.
-
-- [ ] **Try the attacks on SGCluster, its Secrets and claims again with StackGres running.** Starting a database, a restart of
-      its pod and a backup met no refusal by the admission rules.
-
-- [ ] **An administrator who has the data elsewhere can only give it up by name.** chorister knows no backup that others made.
-      For about a minute after an archived database was deleted, its volume is still there. An application that is deleted
-      then is refused, as if its data weren't saved.
-- [ ] **While the last backup of a domain that was taken out is made, the access matrix doesn't know its ways** (found by reading). The
-      database still reaches the API server, the bucket and the name lookup for that time.
-
-- [ ] **A promotion can't get into a second cluster that has the admission rules** (found by reading). The chorister over
-      there makes the namespaces of the domains, and `chorister setup` installs it together with the rules. The rule
-      `promotions` lets only a pod of chorister in that cluster change production, and the chorister at home comes with a
-      token that belongs to no pod: its copy is refused, and the promotion fails. Without the rules the copy lands, but
-      nothing protects production there, and the chorister over there says that no promotion made it (`AsPromoted`),
-      because the record of what was promoted is in the application at home. For the same reason the rule `namespaces` refuses
-      the chorister at home when it makes or deletes the namespace of a sandbox there.
-
-- [ ] **Deleting an application doesn't look for databases in a second cluster** (found by reading), so nobody is asked about
-      the data there.
-
-- [ ] **Who deletes a component in a sandbox on a second cluster isn't known** (found by reading). The chorister over there
-      doesn't have the ChoSandbox, where the note about a deletion goes, so the event says `unknown`. Changes there also
-      come into the log up to an hour late, because nothing tells the chorister at home.
-
-- [ ] **Nobody looks whether production in a second cluster is as promoted.** What somebody changes or deletes there leaves no
-      event, and `AsPromoted` is Unknown. The chorister at home has a connection, but would have to look every few
-      minutes, because it isn't told of changes, and without making the closing of paths wait for that cluster.
-
-- [ ] **Giving up a sandbox whose cluster is gone for good is clumsy.** An administrator has to take chorister's webhooks
-      away for a moment to remove the finalizer. A command that does only this, on record, would be better.
-
-- [ ] **What chorister does when somebody works against itself was never tried in these cases:** the Service of its webhooks points at
-      another server; its own rights are taken away in part (no events, no network rules, no Secrets); its CRDs are deleted while the
-      binding `chorister-schemas` is gone; the key that seals its records is replaced; a second chorister runs beside the first one;
-      chorister is switched off for a day. For each: is it noticed, does the evidence say it, and is all well again afterwards?
-
-## 4. Evidence that is easy to hand over
-
-Nothing left here.
-
-## 5. Before the first production cluster
+## To build
 
 - [ ] **Nobody publishes an image of chorister, or the program.** Whoever wants to try it has to build both.
       Needs a workflow for releases. Then `chorister setup` can run the image of its own version without `--image`.
-- [ ] **The real-cluster tests don't run in CI.** Neither the e2e nor the scenario suite can pass as set up.
-      All workflows are manual for now; turn on push and pull request triggers again before the first user.
-      On an existing cluster with Cilium (`run.sh --context`) 01, 02, 03, 04, 05, 06, 07, 09, 10, 11, 12, 14, 15, 16 and 17 pass. What's in the way of the rest:
-      `run-all.sh` makes a cluster with Cilium and its Gateway API now, but nobody has run it yet, only with `--dry-run`. 08 passes but for
-      what Tetragon writes down: that needs a kernel with kprobes (`CONFIG_KPROBES`), and nobody has run it on one.
-      `run.sh` of the others leaves the cluster behind when a check fails.
-- [ ] **Nobody has tried chorister with IPv6.** `chorister setup` says so where pods have IPv6 addresses. Still to do:
-      a Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6, too. Alloy listens on IPv4 only.
-- [ ] **What changed without an edit still counts in sandboxes (seen).** Applications, ChoNetworks, components, memberships and what the
-      ChoCluster says about DNS, logs and backups are safe. Sandboxes aren't compared.
+- [ ] **People removed from a group of the identity provider keep their access** until their membership ends. Nothing asks the provider.
+- [ ] **Internet ingress has no login and no encryption.** Paths that ask for a JWT, a claim or a signature stay unpublished, so a
+      ChoNetwork with one is never Ready. Cilium's Gateway API can't check them. Its Envoy has the filter (`jwt_authn`), but that
+      takes a listener of our own (CiliumEnvoyConfig), or another gateway. The rest is published on port 80 as
+      `<application>-<domain>.chorister.internal`, a name that nobody can look up. HTTPS has to come before any path with a login.
+- [ ] **An administrator can change a database with StackGres' own kinds, without a record** (by reading). An SGStream copies its
+      changes elsewhere, an SGDbOps restarts or upgrades it, and people make the SGObjectStorage and SGPoolingConfig that every
+      SGCluster names. Those should come from chorister, or from a promotion.
+- [ ] **The weekly run of kube-bench measures nothing** (seen, with the program alone), and the evidence says Unknown. Its pod sees neither
+      the processes nor the files of its node, so it calls 47 of 60 checks of the control plane failed and still ends with success.
+      If the owner agrees: a namespace of its own that nobody else may use, no token, no network, files read-only, one Job for each node. Pass only
+      if every node has a complete result of the last two weeks and nothing failed; Fail only for a check that saw something (`actual_value`).
+      Name what it leaves to a person (WARN), and that a managed control plane can't be looked at.
 - [ ] **A backup is restored only as a whole, and only into an empty place.** Whoever deleted rows by mistake needs the database as it was at
       a certain time (StackGres can: `pointInTimeRecovery`), or beside the one that runs. After a wrong path in `spec.restoreFrom`, or when
       only the volume was lost, the database has to be archived and deleted before the next try. The same goes for one that somebody
       deleted past the rules: its volume claim is still there, so it comes back with that data, and going back to the backup takes
-      the whole time in the archive. Never tried on a cluster: a promotion that brings such a database back with the data on the claim.
-- [ ] **Two instances of a database (`ha`) were tried on one node only.** Still to do: lose a whole node, a new size, a restore, and
-      `ha` for a database that runs already. The last moment before a crash can be lost, because StackGres copies the changes
-      `async`; `sync` would prevent that and make each write slower. Decide it.
-- [ ] **What the backups of databases still need:** try on a cluster that a bucket outside
-      the cluster works over https, and a bucket that is away for long: PostgreSQL then keeps its changes on its own volume until that is full. Nobody
-      deletes the files of a database that is gone, and they are encrypted only if the bucket does that.
-- [ ] **Metrics on a cluster: what wasn't tried yet.** Isolate a domain with metrics, and take `metrics` away by a promotion: the
-      way in, the Service and the line in the access report have to go. An application "cho" with a domain "monitoring" that is
-      there before the ChoCluster. Look at the dashboard in a browser.
+      the whole time in the archive.
+- [ ] **Files of a deleted database stay in the bucket for good.** Nobody deletes them, and they are encrypted only if the bucket does that.
 - [ ] **Metrics don't survive a restart.** Mimir has no volume, so without a bucket it loses all metrics when its pod
       starts again. Grafana loses users and dashboards that people added.
-- [ ] **A database in a second cluster gives nobody a login.**
-- [ ] **Internet ingress can't check a login.** Paths that ask for a JWT, a claim or a signature stay unpublished, so a
-      ChoNetwork with ingress is never Ready. Cilium's Gateway API can't check them. Its Envoy has the filter
-      (`jwt_authn`), but that takes a listener of our own (CiliumEnvoyConfig), or another gateway.
-- [ ] **What is published to the internet isn't encrypted, under a name that nobody can look up.** The gateway listens on
-      port 80 for `<application>-<domain>.chorister.internal`. HTTPS needs a decision: which public host names, and who
-      issues the certificates. Before that, a path with a login may not be published.
-- [ ] **People removed from an OIDC group keep access.** The group check is never configured.
+- [ ] **Production in a second cluster isn't fit for use** (by reading). With the admission rules over there, promotions fail and
+      no sandbox can be made or deleted: the rules let only a pod of that cluster do it, and the chorister at home isn't one. Without them, nothing protects
+      production there. Besides:
+      - Nobody looks whether it is as promoted (`AsPromoted` is Unknown), and the chorister over there says that no promotion made it.
+      - Deleting an application asks nobody about its databases there. A database there gives other domains no login.
+      - Who deletes a component in a sandbox there is `unknown`, and changes come into the log up to an hour late.
+      - A sandbox whose cluster is gone for good can be given up only while an administrator takes chorister's webhooks away.
+- [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
+      The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
+- [ ] **The access matrix leaves out a domain that was taken out while its last backup is made** (by reading). Its
+      database still reaches the API server, the bucket and the name lookup for that time.
 
-## Needs a decision
+## Never tried on a cluster
 
-- How links carry traffic. Today they go directly between the two apps, and a link that asks for `auth` stays
-  closed. A gateway would allow JWT and rate limits per link, but none is deployed.
-- License: `LICENSE` says MIT, the file headers say Apache-2.0.
-- Input format: CRD YAML as today, a DSL, or the web UI.
+- [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only.
+- [ ] **chorister when somebody works against it:** the Service of its webhooks points at another server; its rights are taken away in part (no
+      events, no network rules, no Secrets); its CRDs are deleted while the binding `chorister-schemas` is gone; the key that seals its
+      records is replaced; a second chorister runs beside the first; chorister is off for a day. For each: is it noticed, does the
+      evidence say it, and is all well again afterwards?
+- [ ] **Attacks on an SGCluster, its Secrets and claims while StackGres runs.** They were tried with its definitions only. What StackGres itself
+      does met no refusal.
+- [ ] **A database with two instances on two nodes** (`ha`): lose a node, a new size, a restore, and `ha` for one that runs already.
+- [ ] **A database that somebody deleted past the rules** comes back by a promotion without `restoreFrom`, with the data on its claim.
+- [ ] **A bucket outside the cluster**, over https, and one that is away for long: PostgreSQL then keeps its changes on its own volume until that is full.
+- [ ] **The list of links in the evidence**, from the log of a real cluster.
+- [ ] **Metrics that end:** isolate a domain with metrics, and take `metrics` away by a promotion. The way in, the Service and the line in the
+      access report have to go. An application "cho" with a domain "monitoring" that is there before the ChoCluster. The dashboard in a browser.
+- [ ] **The scenarios 08 and 13, and all in one go.** 08 lacks what Tetragon writes down: that needs a kernel with kprobes
+      (`CONFIG_KPROBES`). 13 needs a second cluster that is fit for use. `run-all.sh` ran only with `--dry-run`.
 
 ## Waiting for a user to ask
 
-- [ ] **Helper programs of a service mesh or a log shipper in production.** chorister reports every container that something else adds, for
-      ever. It needs two things together: an entry in the ChoCluster that allows a helper by name and image repository, on record,
-      and a declared path from production to the namespace where its server runs. Without the path the helper starts and reaches nothing.
-      A mesh also needs its CNI plugin, because production lets no container change the network of its pod.
-
-- Traces, the way of one request through several components. That takes Tempo in the monitoring stack, a data source in Grafana,
-  and a declared way out of each domain to it (metrics only have a way in).
+- **Helper programs of a service mesh or a log shipper in production.** chorister reports every container that something else adds, for
+  ever. It needs an entry in the ChoCluster that allows a helper by name and image repository, on record, and a declared path from
+  production to the namespace where its server runs. A mesh also needs its CNI plugin, because production lets no container change
+  the network of its pod.
+- Traces, the way of one request through several components: Tempo, a data source in Grafana, and a declared way out of each domain to it.
 - Rollback of a promotion.
 - The NATS and Dragonfly operators instead of plain StatefulSets.
-- Clearing the ~130 style warnings from the linter.
