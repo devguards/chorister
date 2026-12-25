@@ -82,6 +82,35 @@ type RestoredBackup struct {
 	At metav1.Time `json:"at"`
 }
 
+// DatabaseConsumer is the login that another domain has to a database.
+type DatabaseConsumer struct {
+	// application and domain are those of the consumer.
+	Application string `json:"application"`
+	Domain      string `json:"domain"`
+
+	// user is its name in PostgreSQL.
+	User string `json:"user"`
+
+	// access is what it may do: read or write.
+	Access string `json:"access"`
+
+	// since is when it got this login, or this access.
+	Since metav1.Time `json:"since"`
+
+	// secret is the name of the Secret with the login, in the namespace of the consumer. It is
+	// empty until the audit log has the login.
+	// +optional
+	Secret string `json:"secret,omitempty"`
+
+	// works says that PostgreSQL took the user, its password and its rights.
+	// +optional
+	Works bool `json:"works,omitempty"`
+
+	// gone says that the way is closed. The Secret is deleted.
+	// +optional
+	Gone bool `json:"gone,omitempty"`
+}
+
 // ChoDatabaseStatus defines the observed state of ChoDatabase.
 type ChoDatabaseStatus struct {
 	// conditions represent the current state of the ChoDatabase resource.
@@ -104,6 +133,11 @@ type ChoDatabaseStatus struct {
 	// changes the one of the database.
 	// +optional
 	CredentialsSecretRef string `json:"credentialsSecretRef,omitempty"`
+
+	// consumers are the other domains that have a login of their own, in production. One whose way
+	// is gone stays here until PostgreSQL doesn't know its user any more and the audit log has that.
+	// +optional
+	Consumers []DatabaseConsumer `json:"consumers,omitempty"`
 
 	// lastBackup is the last one that is complete in the bucket. The condition BackedUp says whether
 	// it is recent enough.

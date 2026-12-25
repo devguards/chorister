@@ -152,3 +152,11 @@ func TestCompileDomainPolicies_Database(t *testing.T) {
 		}
 	}
 }
+
+func TestUnreachableSupplies_AccessWithoutTheDatabase(t *testing.T) {
+	app, databases := offering("main", 5432)
+	app.Spec.Domains[1].Supplies.Databases = []choristerv1alpha1.SuppliedDatabase{{Name: "main", Access: "write"}, {Name: "mian", Access: "write"}}
+	if got := UnreachableSupplies(app, databases); len(got) != 1 || !strings.Contains(got[0], `database "mian", but doesn't supply it`) {
+		t.Errorf("problems = %q", got)
+	}
+}

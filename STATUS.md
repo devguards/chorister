@@ -39,10 +39,29 @@ means:
   what the servers of a queue use between them. The way closes when the thing is archived, deleted or renamed, and
   `Valid` or `LinksReady` of the consumer's application says so. What a restricted domain holds stays closed. The access matrix shows the way
   with the kind and name.
-  **The login is missing:** chorister gives a consumer none for a database. The condition `DataLinks` says that for each
-  open way, and what a person has to do: put the login of the database into a new Secret in the consumer's namespace, again
-  after each new password. Whoever has it can do there what the owner's computes can. Caches and queues ask for no
-  login: every pod of the consumer can read and change everything in them, and `DataLinks` says that too.
+  **The login:** chorister makes a PostgreSQL user for each consumer, called `<application>.<domain>`, in production only. Its Secret
+  `<domain>--from--<namespace of the database>--<database>-credentials` is in the consumer's namespace, with the same keys as the owner's, and a
+  ChoCompute names it in `env`. In a sandbox it isn't there, so a compute that needs it doesn't start there; it can be promoted.
+  The user reads everything that the owner's programs made and will make, and nothing more. It writes only if the supplier says so:
+
+  ```yaml
+  supplies:
+    services: [main]
+    port: 8080
+    databases: [{name: main, access: write}]   # rows, not tables; for all consumers of this database
+  ```
+
+  When the way closes on either side, the Secret goes at once, and within about a minute StackGres ends the open
+  connections and drops the user. The condition `DataLinks` of the consumer's application names the Secret and what it allows, or says that it
+  isn't ready; the access matrix has the user; `status.consumers` of the ChoDatabase lists them. The audit log has `DatabaseLoginMade`,
+  `DatabaseLoginChanged` and `DatabaseLoginGone`, with the promotion that put the database there and who asked for it.
+  A new password works as for the owner's login: write `<domain>/<database>/<user>` into the annotation of the supplier's application.
+  When the supplier's whole application is deleted, the log has no `DatabaseLoginGone`, only the end of the application and its namespaces.
+  Tried on a cluster on 2026-12-25: reading, no writing, no tables, writing after `access: write`, a new password, the end of the link, deleting the
+  application, and the same password in another domain, which gets no connection. Tests with a stand-in for StackGres
+  cover archiving and a consumer from another application. Nothing covers a restore, or deleting one database that such a consumer uses.
+  Tables that somebody other than the owner's login made aren't readable for consumers. A database in a second cluster gives nobody a login.
+  Caches and queues ask for no login: every pod of the consumer can read and change everything in them, and `DataLinks` says that too.
   As with every link, the whole domain is let in: no field names one compute of the consumer.
   Tried on a cluster on 2026-12-25 (Cilium 1.18.4, StackGres 1.19.8) with a database, a cache and a queue: the consumer got to
   exactly the declared ports. Closed stayed PostgreSQL past the pooler, the other ports of all three, a second database beside it,

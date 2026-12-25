@@ -277,11 +277,38 @@ type SupplySpec struct {
 	// which a consumer names: 5432 for a ChoDatabase, 6379 for a ChoCache, 4222 for a ChoQueue.
 	Port int `json:"port"`
 
+	// databases says what consumers may do in a ChoDatabase of services. In one that isn't here
+	// they can only read.
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	Databases []SuppliedDatabase `json:"databases,omitempty"`
+
 	// consumers lists the domains of other applications that may use these
 	// services. Without an entry here, a link from another application stays
 	// closed. Domains of the same application don't need one.
 	// +optional
 	Consumers []SupplyConsumer `json:"consumers,omitempty"`
+}
+
+// The rights that a consumer can have in a database of another domain.
+const (
+	AccessRead  = "read"
+	AccessWrite = "write"
+)
+
+// SuppliedDatabase says what the login of each consumer may do in a database. The supplier decides that.
+type SuppliedDatabase struct {
+	// name is that of the ChoDatabase. It has to be in services too.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// access is read, or write: then consumers can also add, change and delete rows, but
+	// make, change or drop no table.
+	// +kubebuilder:validation:Enum=read;write
+	// +kubebuilder:default=read
+	// +optional
+	Access string `json:"access,omitempty"`
 }
 
 // SupplyConsumer names a domain of another application.
@@ -620,7 +647,7 @@ func (a *ChoApplication) WithoutBackup() []string {
 }
 
 // NewPasswordAnnotation names the databases in production that get a new password, as "domain/name",
-// with commas between them. chorister puts on record who asked, and takes the name off when it has made one.
+// with commas between them. "domain/name/user" is the login that a consumer has there. chorister puts on record who asked, and takes the name off when it has made one.
 const NewPasswordAnnotation = "chorister.dev/new-password"
 
 // DatabaseNames reads the value of an annotation that names databases.

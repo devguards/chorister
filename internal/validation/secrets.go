@@ -39,11 +39,11 @@ func SecretsOf(compute *choristerv1alpha1.ChoCompute) map[string]string {
 }
 
 // isLogin tells whether a Secret has the name that chorister gives to the login or the address
-// of a database, queue or cache of domain. No Secret of StackGres can be called that, as the
+// of a database, queue or cache of domain, or to the login it has to a database of another one. No Secret of StackGres can be called that, as the
 // name of a database doesn't start with a hyphen.
 func isLogin(domain, name string) bool {
 	rest, ok := strings.CutPrefix(name, domain+"--")
-	return ok && strings.HasSuffix(rest, "-credentials") && slices.ContainsFunc([]string{"database--", "queue--", "cache--"},
+	return ok && strings.HasSuffix(rest, "-credentials") && slices.ContainsFunc([]string{"database--", "queue--", "cache--", "from--"},
 		func(kind string) bool { return strings.HasPrefix(rest, kind) })
 }
 

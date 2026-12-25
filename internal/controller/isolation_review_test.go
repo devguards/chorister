@@ -404,9 +404,17 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(condition(shop, "LinksReady").Status).To(Equal(metav1.ConditionTrue))
 		for _, app := range []*application{bank, shop} {
 			needs := condition(app, conditionDataLinks)
-			Expect(needs.Reason).To(Equal("LoginNeeded"))
-			Expect(needs.Message).To(And(HavePrefix("Domain web reaches ChoDatabase main at auth-main.dbbank-auth.svc:5432."),
-				ContainSubstring("Secret auth--database--main-credentials in dbbank-auth"), ContainSubstring("new Secret in "+app.Name+"-web")))
+			Expect([]any{needs.Status, needs.Reason}).To(Equal([]any{metav1.ConditionFalse, "LoginNotReady"}))
+			db.Status.Consumers = append(db.Status.Consumers, choristerv1alpha1.DatabaseConsumer{Application: app.Name, Domain: "web", User: app.Name + ".web",
+				Access: "read", Since: metav1.Now(), Secret: "web--from--dbbank-auth--main-credentials", Works: true})
+		}
+		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+		round()
+		for _, app := range []*application{bank, shop} {
+			needs := condition(app, conditionDataLinks)
+			Expect([]any{needs.Status, needs.Reason}).To(Equal([]any{metav1.ConditionTrue, "LoginReady"}))
+			Expect(needs.Message).To(Equal(fmt.Sprintf("Domain web reaches ChoDatabase main at auth-main.dbbank-auth.svc:5432. "+
+				"Secret web--from--dbbank-auth--main-credentials in %[1]s-web opens it as user %[1]s.web, who can only read", app.Name)))
 		}
 
 		By("archiving it")

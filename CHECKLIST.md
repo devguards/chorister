@@ -102,9 +102,9 @@ Nothing left here.
       there before the ChoCluster. Look at the dashboard in a browser.
 - [ ] **Metrics don't survive a restart.** Mimir has no volume, so without a bucket it loses all metrics when its pod
       starts again. Grafana loses users and dashboards that people added.
-- [ ] **A domain that uses the database of another one gets no login.** The way opens when both sides declare it,
-      but somebody has to copy the login of the owner by hand, with all its rights. Make a user
-      for each consumer, with its Secret in the namespace of the consumer, that goes when the link does.
+- [ ] **The login of a consumer to another domain's database wasn't tried in every case.** On a cluster still to do: archiving,
+      deleting and restoring the database while somebody has one, and a consumer from another application, whose Secret has to go
+      too when the supplier's application is deleted. The audit log has no `DatabaseLoginGone` then. A database in a second cluster gives nobody a login.
 - [ ] **A link opens for a whole domain, not for one program.** `consumes` names the domain and what it wants there, so every
       program of the consumer gets in, also into a database. Let `consumes` name the computes that need it; without names it stays
       as it is, and the access matrix says "all programs of" the domain.

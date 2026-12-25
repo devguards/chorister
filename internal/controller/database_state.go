@@ -105,21 +105,31 @@ func databaseProblem(ctx context.Context, c client.Client, db *choristerv1alpha1
 	if problem, err = primaryProblem(ctx, c, key); problem != "" || err != nil {
 		return problem, "", false, err
 	}
-	cluster, script := &sgClusterState{}, &sgClusterState{}
-	for kind, state := range map[schema.GroupVersionKind]*sgClusterState{sgClusterGVK: cluster, sgScriptGVK: script} {
-		object := &unstructured.Unstructured{}
-		object.SetGroupVersionKind(kind)
-		if err := c.Get(ctx, key, object); err != nil {
-			return "", "", false, fmt.Errorf("read the %s: %w", kind.Kind, err)
-		}
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, state); err != nil {
-			return "", "", false, fmt.Errorf("read the %s: %w", kind.Kind, err)
-		}
+	cluster, script, err := scriptStates(ctx, c, db)
+	if err != nil {
+		return "", "", false, err
 	}
 	for _, condition := range cluster.Status.Conditions {
 		restart = restart || condition.Type == "PendingRestart" && condition.Status == "True"
 	}
-	return loginProblem(key.Name, cluster, script), lacks, restart, nil
+	return loginProblem(key.Name, cluster, script, false), lacks, restart, nil
+}
+
+// scriptStates reads which scripts db shall run and which it ran.
+func scriptStates(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase) (cluster, script *sgClusterState, err error) {
+	key := client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}
+	cluster, script = &sgClusterState{}, &sgClusterState{}
+	for kind, state := range map[schema.GroupVersionKind]*sgClusterState{sgClusterGVK: cluster, sgScriptGVK: script} {
+		object := &unstructured.Unstructured{}
+		object.SetGroupVersionKind(kind)
+		if err := c.Get(ctx, key, object); err != nil {
+			return nil, nil, fmt.Errorf("read the %s: %w", kind.Kind, err)
+		}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, state); err != nil {
+			return nil, nil, fmt.Errorf("read the %s: %w", kind.Kind, err)
+		}
+	}
+	return cluster, script, nil
 }
 
 // primaryProblem says why no instance takes writes. Patroni writes down which one does, and
@@ -148,8 +158,13 @@ func primaryProblem(ctx context.Context, c client.Client, key client.ObjectKey) 
 const loginWaits = "StackGres hasn't set up the "
 
 // loginProblem says why the login in the Secret doesn't work yet. StackGres notes the version of
-// each script that it ran last.
-func loginProblem(name string, cluster, script *sgClusterState) string {
+// each script that it ran last. With consumers it is about the logins of other domains, and else
+// about the owner's: the database can be used whatever is wrong with the others.
+func loginProblem(name string, cluster, script *sgClusterState, consumers bool) string {
+	ours := map[int64]bool{}
+	for _, want := range script.Spec.Scripts {
+		ours[want.ID] = (want.Name == consumersEntry) == consumers
+	}
 	for _, entry := range cluster.Spec.ManagedSQL.Scripts {
 		if entry.SGScript != name {
 			continue
@@ -157,7 +172,7 @@ func loginProblem(name string, cluster, script *sgClusterState) string {
 		done := map[int64]int64{}
 		for _, ran := range cluster.Status.ManagedSQL.Scripts {
 			for _, one := range ran.Scripts {
-				if ran.ID != entry.ID {
+				if ran.ID != entry.ID || !ours[one.ID] {
 					continue
 				}
 				if one.Failure != "" {
@@ -169,7 +184,7 @@ func loginProblem(name string, cluster, script *sgClusterState) string {
 			}
 		}
 		for _, want := range script.Spec.Scripts {
-			if version, ok := done[want.ID]; !ok || version != want.Version {
+			if version, ok := done[want.ID]; ours[want.ID] && (!ok || version != want.Version) {
 				return fmt.Sprintf(loginWaits+"%s yet. It does so once a minute", want.Name)
 			}
 		}

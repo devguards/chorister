@@ -136,6 +136,19 @@ func offered(app *choristerv1alpha1.ChoApplication, p compiler.Path) (to peer, n
 	return to, port("TCP", compiler.DatabasePodPort), fmt.Sprintf("%s, port %d of its Service", what, p.Port)
 }
 
+// logins says as whom a consumer gets into the databases of a path, and what it may do there.
+func logins(in *Input, supplier string, p compiler.Path, consumer compiler.Login) (says string) {
+	if p.Kind != compiler.KindDatabase {
+		return ""
+	}
+	for _, name := range p.Services {
+		if login := in.Databases.LoginTo(supplier, name, consumer.User()); login != nil && login.Secret != "" {
+			says += fmt.Sprintf(", login %s to %s (%s)", login.User, name, login.Access)
+		}
+	}
+	return says
+}
+
 // declarations returns everything that applies to the namespaces of the application, and
 // what doesn't count because it isn't agreed or isn't valid.
 func declarations(in *Input, mine map[string]string) (declared []declaration, notAgreed []string) {
@@ -160,7 +173,8 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 			declared = append(declared, declaration{
 				from: pods(app.Name + "-" + p.Consumer), to: to,
 				ports: []portRange{number}, only: requests(app, p.Supplier), suspended: isolated(app, p.Consumer, p.Supplier),
-				by: fmt.Sprintf("consumes of domain %s, supplies of domain %s%s", p.Consumer, p.Supplier, what),
+				by: fmt.Sprintf("consumes of domain %s, supplies of domain %s%s%s", p.Consumer, p.Supplier, what,
+					logins(in, app.Name+"-"+p.Supplier, p, compiler.Login{Application: app.Name, Domain: p.Consumer})),
 			})
 		}
 	}
@@ -298,7 +312,8 @@ func declaredLinks(in *Input) (declared []declaration, notAgreed []string) {
 				declared = append(declared, declaration{
 					from: pods(app.Name + "-" + consumer), to: to,
 					ports: []portRange{number}, only: requests(target, link.TargetDomain), suspended: suspended,
-					by: fmt.Sprintf("link %s of application %s, supplies of domain %s of application %s%s", link.Name, app.Name, link.TargetDomain, target.Name, what),
+					by: fmt.Sprintf("link %s of application %s, supplies of domain %s of application %s%s%s", link.Name, app.Name, link.TargetDomain, target.Name, what,
+						logins(in, target.Name+"-"+link.TargetDomain, p, compiler.Login{Application: app.Name, Domain: consumer})),
 				})
 			}
 		}

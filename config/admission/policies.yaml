@@ -506,7 +506,7 @@ spec:
   - name: made # before and after
     expression: >-
       [request.operation == "CREATE" ? null : oldObject, request.operation == "DELETE" ? null : object].map(o, o != null && (
-      request.resource.resource == "secrets" && request.name.matches("^.+--(database|queue|cache)--.+-credentials$") ||
+      request.resource.resource == "secrets" && request.name.matches("^.+--(database|queue|cache|from)--.+-credentials$") ||
       o.metadata.?labels.orValue({}).exists(k, k.startsWith("chorister.dev/") || k.startsWith("stackgres.io/")) ||
       o.metadata.?ownerReferences.orValue([]).exists(r, r.apiVersion.startsWith("chorister.dev/") || r.apiVersion.startsWith("stackgres.io/"))))
   - name: cluster

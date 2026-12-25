@@ -143,6 +143,36 @@ spec:
                             - domain
                             type: object
                           type: array
+                        databases:
+                          description: |-
+                            databases says what consumers may do in a ChoDatabase of services. In one that isn't here
+                            they can only read.
+                          items:
+                            description: SuppliedDatabase says what the login of each
+                              consumer may do in a database. The supplier decides
+                              that.
+                            properties:
+                              access:
+                                default: read
+                                description: |-
+                                  access is read, or write: then consumers can also add, change and delete rows, but
+                                  make, change or drop no table.
+                                enum:
+                                - read
+                                - write
+                                type: string
+                              name:
+                                description: name is that of the ChoDatabase. It has
+                                  to be in services too.
+                                minLength: 1
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - name
+                          x-kubernetes-list-type: map
                         port:
                           description: |-
                             port is the port of the services that are a ChoCompute. The others always have their own,

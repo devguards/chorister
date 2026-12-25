@@ -111,12 +111,18 @@ func (v *ChoApplicationCustomValidator) newPasswords(ctx context.Context, before
 	var problems field.ErrorList
 	for _, name := range names {
 		domain, database, _ := strings.Cut(name, "/")
+		database, user, consumer := strings.Cut(database, "/")
 		problem := "production in this cluster has no such database: write <domain>/<name of the ChoDatabase>. " +
 			"A database in a sandbox gets a new password when its credentials Secret is deleted"
 		if namespace := app.Status.DomainNamespaces[domain]; namespace != "" && database != "" {
 			db := &choristerv1alpha1.ChoDatabase{}
 			err := v.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: database}, db)
 			if err == nil && (db.Status.Lifecycle == "" || db.Status.Lifecycle == "Active") {
+				if !consumer || slices.ContainsFunc(db.Status.Consumers, func(c choristerv1alpha1.DatabaseConsumer) bool { return c.User == user && !c.Gone }) {
+					continue
+				}
+				problems = append(problems, field.Invalid(field.NewPath("metadata", "annotations").Key(choristerv1alpha1.NewPasswordAnnotation), name,
+					"no other domain has this login: write <domain>/<database>/<username in the Secret of the consumer>"))
 				continue
 			}
 			if client.IgnoreNotFound(err) != nil {

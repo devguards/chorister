@@ -67,17 +67,7 @@ func (r *ChoDatabaseReconciler) ensureLogin(ctx context.Context, db *choristerv1
 			return nil, fmt.Errorf("generating password: %w", err)
 		}
 	}
-	name, host := sgClusterName(db), fmt.Sprintf("%s.%s.svc", sgClusterName(db), db.Namespace)
-	const port = "5432"
-	uri := url.URL{Scheme: "postgresql", User: url.UserPassword(name, password), Host: host + ":" + port, Path: "/" + name}
-	if secret.Data == nil {
-		secret.Data = map[string][]byte{}
-	}
-	for key, value := range map[string]string{
-		"host": host, "port": port, "database": name, "username": name, "password": password, "uri": uri.String(),
-	} {
-		secret.Data[key] = []byte(value)
-	}
+	setLogin(secret, sgClusterName(db), db.Namespace, sgClusterName(db), password)
 	if secret.Labels == nil {
 		secret.Labels = map[string]string{}
 	}
@@ -94,6 +84,26 @@ func (r *ChoDatabaseReconciler) ensureLogin(ctx context.Context, db *choristerv1
 	return secret, r.Update(ctx, secret)
 }
 
+// setLogin writes into secret what opens the database called name in namespace.
+func setLogin(secret *corev1.Secret, name, namespace, user, password string) {
+	host := fmt.Sprintf("%s.%s.svc", name, namespace)
+	const port = "5432"
+	uri := url.URL{Scheme: "postgresql", User: url.UserPassword(user, password), Host: host + ":" + port, Path: "/" + name}
+	if secret.Data == nil {
+		secret.Data = map[string][]byte{}
+	}
+	for key, value := range map[string]string{
+		"host": host, "port": port, "database": name, "username": user, "password": password, "uri": uri.String(),
+	} {
+		secret.Data[key] = []byte(value)
+	}
+}
+
+// loginSecret is the name of the Secret with the login of the owner.
+func loginSecret(db *choristerv1alpha1.ChoDatabase) string {
+	return fmt.Sprintf("%s--database--%s-credentials", db.Spec.Domain, db.Name)
+}
+
 // usablePassword is what every client sends the same way: visible ASCII.
 var usablePassword = regexp.MustCompile(`^[!-~]{1,128}$`)
 
@@ -106,11 +116,16 @@ var usablePassword = regexp.MustCompile(`^[!-~]{1,128}$`)
 //
 // It returns since when that is the password. This is on the SGScript, because only there it
 // can't differ from the password, whoever changed that and whenever chorister stopped.
-func (r *ChoDatabaseReconciler) ensureSGScript(ctx context.Context, db *choristerv1alpha1.ChoDatabase, password string) (changed string, err error) {
+//
+// logins are those of other domains. Their script comes last, so one that fails keeps nobody else out.
+func (r *ChoDatabaseReconciler) ensureSGScript(ctx context.Context, db *choristerv1alpha1.ChoDatabase, password string, logins []*consumerLogin) (changed string, err error) {
 	// The salt follows from the password, so that the text is the same at each round.
-	salt := hmac.New(sha256.New, []byte(password))
-	salt.Write([]byte(db.UID))
-	verifier, err := scramVerifier(password, salt.Sum(nil)[:16])
+	verifierOf := func(password, user string) (string, error) {
+		salt := hmac.New(sha256.New, []byte(password))
+		salt.Write([]byte(string(db.UID) + user))
+		return scramVerifier(password, salt.Sum(nil)[:16])
+	}
+	verifier, err := verifierOf(password, "")
 	if err != nil {
 		return "", err
 	}
@@ -118,6 +133,17 @@ func (r *ChoDatabaseReconciler) ensureSGScript(ctx context.Context, db *choriste
 	if err != nil {
 		return "", err
 	}
+	verifiers := make([]string, len(logins))
+	for i, login := range logins {
+		if verifiers[i], err = verifierOf(login.password, login.status.User); err != nil {
+			return "", err
+		}
+	}
+	consumers, err := consumersScript(sgClusterName(db), logins, verifiers)
+	if err != nil {
+		return "", err
+	}
+	scripts = append(scripts, map[string]any{"name": consumersEntry, "retryOnError": true, "script": consumers})
 	script := ofStackGres(db, sgScriptGVK, map[string]any{
 		"managedVersions": true, "continueOnError": false, "scripts": scripts,
 	})
@@ -169,14 +195,14 @@ func (r *ChoDatabaseReconciler) notePassword(ctx context.Context, secret *corev1
 
 // recordPassword writes to the audit log that a password somebody asked for opens the database. The
 // programs don't wait for that: until they start again, the database refuses them.
-func (r *ChoDatabaseReconciler) recordPassword(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret) error {
+func (r *ChoDatabaseReconciler) recordPassword(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret, name string) error {
 	askedBy := secret.Annotations[passwordAskedByAnnotation]
 	if askedBy == "" || app == nil {
 		return nil
 	}
 	changed := secret.Annotations[passwordChangedAnnotation]
-	details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "requestedBy": askedBy, "changedAt": changed}
-	event := newAuditEvent(app, "DatabasePasswordWorks", auditActorController, auditResultSuccess, details, string(db.UID), changed)
+	details := map[string]string{databaseDetail: name, "requestedBy": askedBy, "changedAt": changed}
+	event := newAuditEvent(app, "DatabasePasswordWorks", auditActorController, auditResultSuccess, details, string(db.UID), changed, name)
 	event.Domain = db.Spec.Domain
 	if err := writeAudit(ctx, r.Client, r.AuditLogger, app, event); err != nil {
 		return err
@@ -199,9 +225,8 @@ const newPasswordComes = "Its new password works within about a minute. Until th
 const getsPassword = "It gets the new password that somebody asked for "
 
 // passwordAsked tells whether somebody asked for a new password of db, a database in production, and
-// whether it gets one now. by is who that was, and waits says why not yet.
-func (r *ChoDatabaseReconciler) passwordAsked(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (app *choristerv1alpha1.ChoApplication, by, waits string, err error) {
-	name := db.Spec.Domain + "/" + db.Name
+// whether it gets one now. by is who that was, and waits says why not yet. name is the loginName.
+func (r *ChoDatabaseReconciler) passwordAsked(ctx context.Context, db *choristerv1alpha1.ChoDatabase, name string) (app *choristerv1alpha1.ChoApplication, by, waits string, err error) {
 	asked := func(app *choristerv1alpha1.ChoApplication) bool {
 		return slices.Contains(choristerv1alpha1.DatabaseNames(app.Annotations[choristerv1alpha1.NewPasswordAnnotation]), name)
 	}
@@ -228,15 +253,15 @@ func (r *ChoDatabaseReconciler) passwordAsked(ctx context.Context, db *chorister
 	return app, notes[at].User, "", nil
 }
 
-// passwordMade takes db out of the annotation that asks for a new password.
-func (r *ChoDatabaseReconciler) passwordMade(ctx context.Context, db *choristerv1alpha1.ChoDatabase, app *choristerv1alpha1.ChoApplication) error {
+// passwordMade takes the login called made out of the annotation that asks for a new password.
+func (r *ChoDatabaseReconciler) passwordMade(ctx context.Context, app *choristerv1alpha1.ChoApplication, made string) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := liveGet(ctx, r.Client, client.ObjectKeyFromObject(app), app); err != nil {
 			return client.IgnoreNotFound(err)
 		}
 		before := app.DeepCopy()
 		names := slices.DeleteFunc(choristerv1alpha1.DatabaseNames(app.Annotations[choristerv1alpha1.NewPasswordAnnotation]),
-			func(name string) bool { return name == db.Spec.Domain+"/"+db.Name })
+			func(name string) bool { return name == made })
 		metav1.SetMetaDataAnnotation(&app.ObjectMeta, choristerv1alpha1.NewPasswordAnnotation, strings.Join(names, ","))
 		if len(names) == 0 {
 			delete(app.Annotations, choristerv1alpha1.NewPasswordAnnotation)

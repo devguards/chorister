@@ -17,11 +17,13 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	stderrors "errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"time"
 
@@ -123,6 +125,15 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
+	production, err := r.planOf(ctx, db)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	open, err := r.closeLogins(ctx, production.app, db)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Handle deletion via finalizer
 	if !db.DeletionTimestamp.IsZero() {
 		return r.handleDeletion(ctx, db)
@@ -134,6 +145,9 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	if lifecycleOf(db).archived() {
+		if err := r.endLogins(ctx, production.app, db, false); err != nil {
+			log.Error(err, "Failed to end the logins of other domains", "name", db.Name)
+		}
 		leaves, err := r.backUpLast(ctx, db)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -141,7 +155,11 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if leaves {
 			return ctrl.Result{RequeueAfter: lastBackupCheck}, r.Status().Update(ctx, db)
 		}
-		return reconcileArchived(ctx, r.Client, db)
+		result, err := reconcileArchived(ctx, r.Client, db)
+		if err == nil && len(db.Status.Consumers) > 0 {
+			result.RequeueAfter = appliedCheck
+		}
+		return result, err
 	}
 	if wait, err := holdUnpromoted(ctx, r.Client, db); err != nil || !wait.IsZero() {
 		return wait, err
@@ -170,18 +188,20 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{RequeueAfter: diskCheckInterval}, r.Status().Update(ctx, db)
 	}
 
-	secretName := fmt.Sprintf("%s--database--%s-credentials", db.Spec.Domain, db.Name)
-	asked, askedBy, waits, err := r.passwordAsked(ctx, db)
+	secretName := loginSecret(db)
+	asked, askedBy, waits, err := r.passwordAsked(ctx, db, loginName(db, ""))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	logins, consumerWaits, loginsErr := r.loginsNow(ctx, production.app, db, open)
+	waits = joinMessages(slices.DeleteFunc([]string{waits, consumerWaits}, func(s string) bool { return s == "" }))
 	password := ""
 	if asked != nil {
 		if password, err = generatePassword(24); err != nil {
 			return ctrl.Result{}, err
 		}
 		// StackGres first. If it doesn't take the password, the Secret still opens the database.
-		if _, err := r.ensureSGScript(ctx, db, password); err != nil {
+		if _, err := r.ensureSGScript(ctx, db, password, logins); err != nil {
 			log.Error(err, "Failed to give StackGres a new password", "name", db.Name)
 			asked, askedBy, waits, password = nil, "", getsPassword+"when StackGres takes it", ""
 		}
@@ -200,14 +220,15 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		plan, clusterErr = r.planBackups(ctx, db)
 	}
 	if clusterErr == nil {
-		changed, clusterErr = r.ensureSGScript(ctx, db, string(secret.Data["password"]))
+		changed, clusterErr = r.ensureSGScript(ctx, db, string(secret.Data["password"]), logins)
 	}
 	if clusterErr == nil {
+		loginsErr = stderrors.Join(loginsErr, r.writeLogins(ctx, db, logins))
 		if err := r.notePassword(ctx, secret, changed, askedBy, false); err != nil {
 			return ctrl.Result{}, err
 		}
 		if asked != nil {
-			if err := r.passwordMade(ctx, db, asked); err != nil {
+			if err := r.passwordMade(ctx, asked, loginName(db, "")); err != nil {
 				return ctrl.Result{}, err
 			}
 			log.Info("Made a new password", "name", db.Name)
@@ -232,9 +253,11 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	// Update status
+	consumers := db.Status.Consumers // The cache can still have those from before.
 	if err := r.Get(ctx, req.NamespacedName, db); err != nil {
 		return ctrl.Result{}, err
 	}
+	db.Status.Consumers = consumers
 	db.Status.Instances = instances
 	db.Status.CredentialsSecretRef = secretName
 	if db.Status.Lifecycle == "" {
@@ -262,7 +285,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			if err := r.notePassword(ctx, secret, changed, "", true); err != nil {
 				return ctrl.Result{}, err
 			}
-			if err := r.recordPassword(ctx, plan.app, db, secret); err != nil {
+			if err := r.recordPassword(ctx, plan.app, db, secret, loginName(db, "")); err != nil {
 				return ctrl.Result{}, err
 			}
 			result.RequeueAfter = databaseCheck
@@ -311,6 +334,22 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		ready.Reason = "NotCreated"
 		result.RequeueAfter = time.Minute // StackGres can be installed later.
 	}
+	if clusterErr == nil && loginsErr == nil && len(db.Status.Consumers) > 0 {
+		problem, err := consumersProblem(ctx, r.Client, db)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		var pending bool
+		if pending, loginsErr = r.settleLogins(ctx, production.app, db, logins, problem == ""); pending {
+			ready.Message += ". For other domains: " + cmp.Or(problem, "their logins change")
+			result.RequeueAfter = min(cmp.Or(result.RequeueAfter, appliedCheck), appliedCheck)
+		}
+	}
+	if loginsErr != nil {
+		log.Error(loginsErr, "Failed to settle the logins of other domains", "name", db.Name)
+		ready.Message += ". For other domains: " + redact.Text(loginsErr.Error())
+		result.RequeueAfter = min(cmp.Or(result.RequeueAfter, appliedCheck), appliedCheck)
+	}
 	if waits != "" {
 		ready.Message += ". " + waits
 		result.RequeueAfter = min(result.RequeueAfter, appliedCheck)
@@ -353,9 +392,16 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		return ctrl.Result{}, patchFinalizer(ctx, r.Client, db, dbFinalizerName, controllerutil.RemoveFinalizer)
 	}
 
+	plan, err := r.planOf(ctx, db)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	// The data of production goes only with a last backup, or if an administrator said so.
 	var unsaved *lastbackup.Error
 	if err := lastbackup.OfDatabase(ctx, liveReader{r.Client}, db, sgClusterName(db)); stderrors.As(err, &unsaved) {
+		if err := r.endLogins(ctx, plan.app, db, false); err != nil {
+			log.Error(err, "Failed to end the logins of other domains", "name", db.Name)
+		}
 		wait := deletionCheckInterval
 		if len(unsaved.Waiting) > 0 {
 			wait = lastBackupCheck
@@ -373,9 +419,10 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 	if err := r.deleteCluster(ctx, db); err != nil {
 		return ctrl.Result{}, err
 	}
-	if plan, err := r.planOf(ctx, db); err != nil {
+	if err := r.endLogins(ctx, plan.app, db, true); err != nil {
 		return ctrl.Result{}, err
-	} else if plan.app != nil && plan.app.DeletionTimestamp.IsZero() {
+	}
+	if plan.app != nil && plan.app.DeletionTimestamp.IsZero() {
 		if err := r.recordBackedUp(ctx, plan.app, db, metav1.ConditionUnknown, reasonDatabaseDeleted, "The database was deleted"); err != nil {
 			return ctrl.Result{}, err
 		}

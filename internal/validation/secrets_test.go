@@ -32,13 +32,15 @@ func TestSecretsForComputes(t *testing.T) {
 	for name, allowed := range map[string]bool{
 		"pay--database--main-credentials": true,
 		"pay--queue--jobs-credentials":    true,
-		"pay--cache--sess-credentials":    true,
-		"stripe":                          true,
-		"payroll":                         true,
-		"pay-main":                        false, // the superuser
-		"pay-main-backup":                 false,
-		"pay--database--main-backups":     false,
-		"pay-x--credentials":              false,
+
+		"pay--from--shop-auth--main-credentials": true, // The login to a database of another domain.
+		"pay--cache--sess-credentials":           true,
+		"stripe":                                 true,
+		"payroll":                                true,
+		"pay-main":                               false, // the superuser
+		"pay-main-backup":                        false,
+		"pay--database--main-backups":            false,
+		"pay-x--credentials":                     false,
 		// The superuser of a database that is called x--database--y-credentials.
 		"pay-x--database--y-credentials": false,
 	} {

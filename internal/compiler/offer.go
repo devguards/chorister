@@ -98,11 +98,19 @@ func (d Databases) offer(application string, domain *choristerv1alpha1.DomainSpe
 }
 
 // UnreachableSupplies names the stores that a restricted domain supplies: nobody can reach them,
-// whoever consumes them.
+// whoever consumes them. It also names the databases that have an access, but aren't supplied.
 func UnreachableSupplies(app *choristerv1alpha1.ChoApplication, databases Databases) []string {
 	var problems []string
 	for _, domain := range app.Spec.Domains {
-		if domain.Supplies == nil || domain.Sensitivity != "restricted" {
+		if domain.Supplies == nil {
+			continue
+		}
+		for _, database := range domain.Supplies.Databases {
+			if !slices.Contains(domain.Supplies.Services, database.Name) {
+				problems = append(problems, fmt.Sprintf("domain %q says which access others have to database %q, but doesn't supply it: add it to supplies.services", domain.Name, database.Name))
+			}
+		}
+		if domain.Sensitivity != "restricted" {
 			continue
 		}
 		for _, store := range databases.stores(app.Name + "-" + domain.Name) {

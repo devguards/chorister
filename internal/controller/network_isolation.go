@@ -550,8 +550,12 @@ func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *chorist
 // name. Links are looked up here only: otherwise anybody who may create an
 // application called "bank" in some other namespace could speak for bank.
 func (r *ChoApplicationReconciler) neighbours(ctx context.Context, app *choristerv1alpha1.ChoApplication) (map[string]*choristerv1alpha1.ChoApplication, error) {
+	return neighboursOf(ctx, r.Client, app)
+}
+
+func neighboursOf(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication) (map[string]*choristerv1alpha1.ChoApplication, error) {
 	list := &choristerv1alpha1.ChoApplicationList{}
-	if err := r.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
+	if err := c.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
 		return nil, err
 	}
 	others := make(map[string]*choristerv1alpha1.ChoApplication, len(list.Items))
@@ -710,11 +714,12 @@ func (r *ChoApplicationReconciler) reportPaths(ctx context.Context, app *chorist
 // conditionDataLinks is there while a domain has a way to a database, cache or queue of another one.
 const conditionDataLinks = "DataLinks"
 
-// setDataLinksCondition says for each open way to data of another domain what the consumer still needs:
-// chorister opens the way, but gives nobody the login of another domain. What is closed is in
+// setDataLinksCondition says for each open way to data of another domain how a program gets in: which
+// Secret has the login to a database, and that a cache or a queue asks for none. What is closed is in
 // the conditions Valid and LinksReady.
 func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, databases compiler.Databases, waiting map[string]bool, failed bool) {
-	condition := metav1.Condition{Type: conditionDataLinks, Status: metav1.ConditionTrue, Reason: "NoLogin", ObservedGeneration: app.Generation}
+	condition := metav1.Condition{Type: conditionDataLinks, Status: metav1.ConditionTrue, Reason: "LoginReady", ObservedGeneration: app.Generation}
+	waits := false
 	var messages []string
 	add := func(supplier *choristerv1alpha1.ChoApplication, consumer string, path compiler.Path) {
 		if path.Kind == "" {
@@ -722,13 +727,20 @@ func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map
 		}
 		from, to := app.Name+"-"+consumer, supplier.Name+"-"+path.Supplier
 		for _, name := range path.Services {
+			if path.Kind != compiler.KindDatabase {
+				condition.Reason = "NoLogin"
+			}
 			host, needs := name, fmt.Sprintf("It asks for no login: every pod in %s can read and change everything in it", from)
 			if path.Kind == compiler.KindDatabase {
-				condition.Reason = "LoginNeeded"
 				host = path.Supplier + "-" + name // The Service of StackGres.
-				needs = fmt.Sprintf("A compute needs a login for it, and chorister gives it none: somebody who may read Secret %s--database--%s-credentials in %s "+
-					"has to put its keys into a new Secret in %s, under a name that doesn't begin with %q, and again after each new password. "+
-					"Whoever has that login can do in the database what domain %s can", path.Supplier, name, to, from, consumer+"-", path.Supplier)
+				login := databases.LoginTo(to, name, compiler.Login{Application: app.Name, Domain: consumer}.User())
+				rights := map[string]string{choristerv1alpha1.AccessRead: "only read", choristerv1alpha1.AccessWrite: "read, and add, change and delete rows"}
+				if login == nil || !login.Works {
+					waits = true
+					needs = fmt.Sprintf("Its login isn't ready yet: ChoDatabase %s in %s says what it waits for", name, to)
+				} else {
+					needs = fmt.Sprintf("Secret %s in %s opens it as user %s, who can %s", login.Secret, from, login.User, rights[login.Access])
+				}
 			}
 			messages = append(messages, fmt.Sprintf("Domain %s reaches %s %s at %s.%s.svc:%d. %s", consumer, path.Kind, name, host, to, path.Port, needs))
 		}
@@ -754,6 +766,8 @@ func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map
 	case len(messages) == 0 && (!failed || meta.FindStatusCondition(app.Status.Conditions, conditionDataLinks) == nil):
 		meta.RemoveStatusCondition(&app.Status.Conditions, conditionDataLinks)
 		return
+	case waits && !failed:
+		condition.Status, condition.Reason = metav1.ConditionFalse, "LoginNotReady"
 	case failed:
 		condition.Status, condition.Reason = metav1.ConditionUnknown, reasonReconcileFailed
 		messages = append([]string{"The last reconcile failed, see Ready, so these ways may not be open"}, messages...)

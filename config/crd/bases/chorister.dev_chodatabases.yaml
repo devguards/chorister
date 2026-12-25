@@ -346,6 +346,50 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              consumers:
+                description: |-
+                  consumers are the other domains that have a login of their own, in production. One whose way
+                  is gone stays here until PostgreSQL doesn't know its user any more and the audit log has that.
+                items:
+                  description: DatabaseConsumer is the login that another domain has
+                    to a database.
+                  properties:
+                    access:
+                      description: 'access is what it may do: read or write.'
+                      type: string
+                    application:
+                      description: application and domain are those of the consumer.
+                      type: string
+                    domain:
+                      type: string
+                    gone:
+                      description: gone says that the way is closed. The Secret is
+                        deleted.
+                      type: boolean
+                    secret:
+                      description: |-
+                        secret is the name of the Secret with the login, in the namespace of the consumer. It is
+                        empty until the audit log has the login.
+                      type: string
+                    since:
+                      description: since is when it got this login, or this access.
+                      format: date-time
+                      type: string
+                    user:
+                      description: user is its name in PostgreSQL.
+                      type: string
+                    works:
+                      description: works says that PostgreSQL took the user, its password
+                        and its rights.
+                      type: boolean
+                  required:
+                  - access
+                  - application
+                  - domain
+                  - since
+                  - user
+                  type: object
+                type: array
               credentialsSecretRef:
                 description: |-
                   credentialsSecretRef is the name of the Secret that opens the database, with the keys uri, host, port,

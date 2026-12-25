@@ -49,6 +49,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 // withStackGres returns a client that does with an SGCluster what StackGres 1.19.8 did on a
@@ -161,7 +162,7 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(c.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: "pay-main"}, object)).To(Succeed())
 			list, _, err := unstructured.NestedSlice(object.Object, "spec", "scripts")
 			Expect(err).NotTo(HaveOccurred())
-			Expect(list).To(HaveLen(2))
+			Expect(list).To(HaveLen(3)) // The last one is for other domains.
 			return list
 		}
 		says := func(password string) {
@@ -1047,6 +1048,170 @@ var _ = Describe("A database with StackGres", func() {
 			By("the Secret being gone for a moment")
 			Expect(c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay--database--main-credentials"}})).To(Succeed())
 			Expect(computes.passwordTimes(ctx, compute, pods)).To(Equal(pods))
+		})
+
+		It("and each consumer gets a login of its own, which ends with its way", func() {
+			namespace, db := databaseAtWork()
+			owned := func(name, app string) *corev1.Namespace {
+				return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{ownership.Annotation: "ChoApplication/cho-system/" + app}}}
+			}
+			namespace.Annotations = owned("", "bank").Annotations
+			bank := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank", Generation: 4}, Spec: choristerv1alpha1.ChoApplicationSpec{
+				Domains: []choristerv1alpha1.DomainSpec{
+					{Name: "pay", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"main"}, Port: 8080, Consumers: []choristerv1alpha1.SupplyConsumer{{Application: "shop", Domain: "web"}}}},
+					{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "pay", Services: []string{"main"}, Port: 5432}}},
+					{Name: "other"}}},
+				Status: choristerv1alpha1.ChoApplicationStatus{DomainNamespaces: map[string]string{"pay": "bank-pay", "web": "bank-web"}, Audited: &choristerv1alpha1.AuditedState{Edits: 7, Generation: 4}}}
+			shop := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "shop", Generation: 2}, Spec: choristerv1alpha1.ChoApplicationSpec{
+				Domains: []choristerv1alpha1.DomainSpec{{Name: "web"}},
+				Links:   []choristerv1alpha1.LinkSpec{{Name: "accounts", Target: "bank", TargetDomain: "pay", Port: 5432, Consumers: []string{"web"}}}}}
+			promoted, err := promotionContent{{kindDatabase, db}}.summary()
+			Expect(err).NotTo(HaveOccurred())
+			bank.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{{PromotedResource: promoted.Resources[0], Request: "bank-pay-x"}}}}
+			request := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank-pay-x"}, Spec: choristerv1alpha1.ChoPromotionRequestSpec{RequestedBy: "dana"}}
+			writes := 0
+			c := withStackGres(&writes, namespace, owned("bank-web", "bank"), owned("shop-web", "shop"), db, bank, shop, request)
+			log := &switchLogger{without: "DatabaseNotBackedUp"}
+			databases := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: log}
+
+			var script string
+			scripts := func() []any {
+				GinkgoHelper()
+				sg := &unstructured.Unstructured{}
+				sg.SetGroupVersionKind(sgScriptGVK)
+				Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: "pay-main"}, sg)).To(Succeed())
+				entries, _, _ := unstructured.NestedSlice(sg.Object, "spec", "scripts")
+				Expect(entries).To(HaveLen(3))
+				return entries
+			}
+			// look returns the password that each consumer has, by namespace.
+			look := func() map[string]string {
+				GinkgoHelper()
+				_, err := databases.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+				if !log.broken { // Without it, the event about its backups fails.
+					Expect(err).NotTo(HaveOccurred())
+				}
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+				script = scripts()[2].(map[string]any)["script"].(string)
+				has := map[string]string{}
+				for ns, user := range map[string]string{"bank-web": "bank.web", "shop-web": "shop.web", "bank-pay": ""} {
+					secret := &corev1.Secret{}
+					err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "web--from--bank-pay--main-credentials"}, secret)
+					if err != nil {
+						Expect(client.IgnoreNotFound(err)).To(Succeed())
+						continue
+					}
+					has[ns] = string(secret.Data["password"])
+					Expect(validation.CheckSecretName("web", secret.Name)).To(Succeed())
+					Expect(validation.CheckSecret("web", secret)).To(Succeed())
+					Expect(string(secret.Data["username"])).To(Equal(user))
+					Expect(string(secret.Data["uri"])).To(And(HavePrefix("postgresql://"+user+":"), HaveSuffix("@pay-main.bank-pay.svc:5432/pay-main")))
+					Expect(script).NotTo(ContainSubstring(has[ns]))
+				}
+				return has
+			}
+			// runs lets StackGres run the scripts as they are now.
+			runs := func() {
+				GinkgoHelper()
+				w := atWork(c, db)
+				entries := scripts()
+				all := make([]any, 0, len(entries))
+				for _, entry := range entries {
+					entry := entry.(map[string]any)
+					version, _ := entry["version"].(int64)
+					all = append(all, done(entry["id"].(int64), version))
+				}
+				ran(w, all...)
+				Expect(c.Update(ctx, w.cluster)).To(Succeed())
+			}
+			events := func() (all []string) {
+				for _, e := range log.GetEvents() {
+					all = append(all, strings.Join([]string{e.Action, e.Details["user"], e.Details["access"], e.Details["promotedBy"]}, " "))
+				}
+				return all
+			}
+
+			By("the audit log being away")
+			log.broken = true
+			Expect(look()).To(BeEmpty())
+			Expect(script).To(ContainSubstring("ARRAY[]::text[]"))
+			log.broken = false
+
+			By("the first ones")
+			first := look()
+			Expect(first).To(And(HaveLen(2), HaveKey("bank-web"), HaveKey("shop-web")))
+			Expect(first["bank-web"]).NotTo(Equal(first["shop-web"]))
+			Expect(script).To(And(ContainSubstring("ARRAY['bank.web', 'shop.web']::text[]"), ContainSubstring("ARRAY[false, false]::bool[]")))
+			Expect(events()).To(ConsistOf("DatabaseLoginMade bank.web read dana", "DatabaseLoginMade shop.web read dana"))
+			w := atWork(c, db)
+			for _, o := range []client.Object{w.set, w.lease} {
+				Expect(c.Create(ctx, o)).To(Succeed())
+			}
+			Expect(c.Update(ctx, w.cluster)).To(Succeed())
+			Expect(look()).To(Equal(first))
+			Expect(db.Status.Ready).To(BeTrue(), "the owner doesn't wait for the others")
+			Expect(db.Status.Consumers).To(HaveEach(HaveField("Works", false)))
+			runs()
+			Expect(look()).To(Equal(first))
+			Expect(db.Status.Consumers).To(HaveEach(And(HaveField("Works", true), HaveField("Secret", "web--from--bank-pay--main-credentials"))))
+
+			By("a new password for one of them")
+			edit := func(change func()) {
+				GinkgoHelper()
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(bank), bank)).To(Succeed())
+				change()
+				bank.Generation++
+				bank.Status.Audited.Generation++
+				Expect(c.Update(ctx, bank)).To(Succeed())
+			}
+			edit(func() {
+				bank.Annotations = map[string]string{choristerv1alpha1.NewPasswordAnnotation: "pay/main/shop.web",
+					edits.Annotation: edits.Encode([]edits.Edit{{Seq: 7, User: "olga", What: edits.NewPassword + "pay/main/shop.web"}})}
+			})
+			second := look()
+			Expect(second["bank-web"]).To(Equal(first["bank-web"]))
+			Expect(second["shop-web"]).NotTo(Equal(first["shop-web"]))
+			runs()
+			Expect(look()).To(Equal(second))
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(bank), bank)).To(Succeed())
+			Expect(bank.Annotations).NotTo(HaveKey(choristerv1alpha1.NewPasswordAnnotation))
+			Expect(log.GetEvents()[2]).To(And(HaveField("Action", "DatabasePasswordWorks"),
+				HaveField("Details", And(HaveKeyWithValue("requestedBy", "olga"), HaveKeyWithValue("database", "pay/main/shop.web")))))
+
+			By("the supplier letting them write")
+			edit(func() {
+				bank.Spec.Domains[0].Supplies.Databases = []choristerv1alpha1.SuppliedDatabase{{Name: "main", Access: "write"}}
+			})
+			log.broken = true
+			Expect(look()).To(Equal(second))
+			Expect(script).To(ContainSubstring("ARRAY[false, false]::bool[]"), "as before, until that is on record")
+			log.broken = false
+			Expect(look()).To(Equal(second))
+			Expect(script).To(ContainSubstring("ARRAY[true, true]::bool[]"))
+			runs()
+			look()
+			Expect(events()[3:]).To(ConsistOf("DatabaseLoginChanged bank.web write dana", "DatabaseLoginChanged shop.web write dana"))
+
+			By("one way going")
+			edit(func() { bank.Spec.Domains[1].Consumes = nil })
+			Expect(look()).To(Equal(map[string]string{"shop-web": second["shop-web"]}))
+			Expect(script).To(ContainSubstring("ARRAY['shop.web']::text[]"))
+			Expect(db.Status.Consumers).To(ContainElement(And(HaveField("User", "bank.web"), HaveField("Gone", true))))
+			Expect(events()).To(HaveLen(5), "PostgreSQL still knows it")
+			runs()
+			look()
+			Expect(db.Status.Consumers).To(HaveExactElements(HaveField("User", "shop.web")))
+			Expect(events()[5:]).To(ConsistOf("DatabaseLoginGone bank.web write dana"))
+
+			By("archiving the database")
+			db.Status.Lifecycle = lifecycleArchived
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			Expect(look()).To(BeEmpty())
+			Expect(script).To(ContainSubstring("ARRAY[]::text[]"))
+			runs()
+			look()
+			Expect(db.Status.Consumers).To(BeEmpty())
+			Expect(events()[6:]).To(ConsistOf("DatabaseLoginGone shop.web write dana"))
 		})
 
 		It("which approvers of a new size know beforehand, and one that the volume can't have is refused", func() {

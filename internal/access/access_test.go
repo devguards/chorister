@@ -572,6 +572,11 @@ func TestWayToTheDataOfAnotherDomain(t *testing.T) {
 		}
 		return found
 	}
+	for i := range in.Databases.List {
+		if in.Databases.List[i].Namespace == "shop-auth" && in.Databases.List[i].Name == "main" {
+			in.Databases.List[i].Status.Consumers = []choristerv1alpha1.DatabaseConsumer{{User: "shop.web", Access: "write", Secret: "s"}, {User: "bank.web", Access: "read", Secret: "s"}}
+		}
+	}
 	ways := []string{"shop-web (all pods) -> shop-auth/auth-main TCP 6432", "shop-web (all pods) -> shop-auth/hot TCP 6379", "shop-web (all pods) -> shop-auth/jobs TCP 4222"}
 	write()
 	expect(t, "open", between(Open), ways...)
@@ -583,7 +588,7 @@ func TestWayToTheDataOfAnotherDomain(t *testing.T) {
 			by = append(by, row.DeclaredBy...)
 		}
 	}
-	expect(t, "declared by", by, "consumes of domain web, supplies of domain auth: ChoDatabase main, port 5432 of its Service")
+	expect(t, "declared by", by, "consumes of domain web, supplies of domain auth: ChoDatabase main, port 5432 of its Service, login shop.web to main (write)")
 
 	// The comparison doesn't go by the policies that chorister would write.
 	in.Databases.List[2].Status.Lifecycle = "Archived" // main of auth

@@ -575,7 +575,9 @@ func TestANewPasswordIsForADatabaseInProduction(t *testing.T) {
 	database := func(namespace, name, lifecycle string) *choristerv1alpha1.ChoDatabase {
 		return &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Status: choristerv1alpha1.ChoDatabaseStatus{Lifecycle: lifecycle}}
 	}
-	v := &ChoApplicationCustomValidator{Reader: fake.NewClientBuilder().WithScheme(known).WithObjects(database("shop-pay", "main", "Active"),
+	main := database("shop-pay", "main", "Active")
+	main.Status.Consumers = []choristerv1alpha1.DatabaseConsumer{{User: "shop.web"}, {User: "bank.web", Gone: true}}
+	v := &ChoApplicationCustomValidator{Reader: fake.NewClientBuilder().WithScheme(known).WithObjects(main,
 		database("shop-pay", "old", "Archived"), database("shop-pay-sandbox-dana", "mine", "Active")).Build()}
 	for _, tt := range []struct{ before, after, says string }{
 		{"", "pay/main", ""},
@@ -584,6 +586,8 @@ func TestANewPasswordIsForADatabaseInProduction(t *testing.T) {
 		{"", "pay-sandbox-dana/mine", "no such database"},
 		{"", "main", "write <domain>/<name of the ChoDatabase>"},
 		{"", "pay/old", "archived"},
+		{"", "pay/main/shop.web", ""},
+		{"", "pay/main/bank.web", "no other domain has this login"},
 		{"pay/gone", "pay/gone, pay/main", ""},
 	} {
 		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "cho-system", Annotations: map[string]string{choristerv1alpha1.NewPasswordAnnotation: tt.before}},

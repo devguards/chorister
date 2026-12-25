@@ -23,6 +23,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -79,12 +80,16 @@ func (l *lifecycle) archived() bool {
 }
 
 // archivedChanges wakes the application when something is archived or comes back: the ways that
-// other domains have to it close and open with that.
+// other domains have to it close and open with that. It also does when a login of another domain changes.
 var archivedChanges = predicate.Funcs{
 	CreateFunc:  func(event.CreateEvent) bool { return false },
 	DeleteFunc:  func(event.DeleteEvent) bool { return false },
 	GenericFunc: func(event.GenericEvent) bool { return false },
 	UpdateFunc: func(e event.UpdateEvent) bool {
+		if was, ok := e.ObjectOld.(*choristerv1alpha1.ChoDatabase); ok &&
+			!equality.Semantic.DeepEqual(was.Status.Consumers, e.ObjectNew.(*choristerv1alpha1.ChoDatabase).Status.Consumers) {
+			return true
+		}
 		return lifecycleOf(e.ObjectOld).archived() != lifecycleOf(e.ObjectNew).archived()
 	},
 }

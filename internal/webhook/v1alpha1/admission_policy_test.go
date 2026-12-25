@@ -958,6 +958,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 			}
 		}
 		Expect(person.Create(ctx, secret(production, "pay--database--later-credentials", nil))).To(refused, "chorister would use it")
+		Expect(person.Create(ctx, secret(production, "pay--from--shop-auth--main-credentials", nil))).To(refused, "chorister would use it")
 
 		By("a namespace that goes")
 		Expect(controller.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ending}})).To(Succeed())
