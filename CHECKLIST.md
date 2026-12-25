@@ -38,12 +38,18 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       SGStream copies its changes elsewhere, an SGDbOps restarts or upgrades it, and the SGObjectStorage and SGPoolingConfig
       that every SGCluster names are made by people. Decide how those get into production: by chorister, or by a promotion.
 
-- [ ] **Try the rules with StackGres running.** Only its definitions were installed. Look whether it can do everything that it
-      needs, whether a deleted SGCluster that chorister makes again finds its data, and whether the last backup stays.
+- [ ] **Deleting an application with a database in production destroys the data and never ends (seen).** The namespace goes
+      first and takes the database, its volume and the SGBackups along. Then nobody can make the last backup that the
+      ChoDatabase waits for ("unable to create new content in namespace"), and the application is gone already, so nobody says
+      so. Make that backup first. If there can't be one, say so and what to do, and still come to an end.
 
-- [ ] **Deleting an application with a database in production never ends (seen, without StackGres running).** The namespace
-      is deleted first, and then nobody can make the last SGBackup in it that the ChoDatabase waits for ("unable to create
-      new content in namespace"). Make that backup before the namespace goes.
+- [ ] **A database whose SGCluster was lost comes back with its data, but StackGres' work on it then fails at each round
+      (seen).** The volume claim keeps the old StatefulSet as its owner next to the new one ("Only one reference can have
+      Controller set to true"). Take the dead owner off. Only the rule `chorister-volumes` saves the data: StackGres' claims go
+      with their SGCluster, so in a sandbox they do.
+
+- [ ] **Try the attacks on SGCluster, its Secrets and claims again with StackGres running.** Starting a database, a restart of
+      its pod and a backup met no refusal by the admission rules.
 
 - [ ] **Anybody with the rights can delete the last backup of a database, or call it finished** (found by reading). chorister
       makes the SGBackup without a label, so the rule `chorister-parts` takes it for somebody's own. With the label nobody could
@@ -82,8 +88,19 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       `run-all.sh` makes a cluster without Cilium. In 07, 08, 10 and 11 fixtures have fields the API doesn't know,
       in 06 the application has.
       A missing requirement prints `[SKIP]` and counts as passed. `run.sh` of the others leaves the cluster behind when a check fails.
-- [ ] **Operators and monitoring can't reach domain pods.** Default-deny also blocks StackGres and metrics
-      scraping. Allow them by name so they show up in the access matrix.
+- [ ] **No database starts (seen, StackGres 1.19.8).** What is in the way, in this order. With each solved by hand, one ran in a
+      sandbox and in production, and a backup reached a bucket.
+      1. After it has made the SGCluster, chorister writes it again without what StackGres filled in, and is refused
+         ("sgPostgresConfig is required"). The status then says that there is no database. Write only our own fields.
+      2. It names a pooling configuration (`sgpoolingconfig1`) and a backup storage (`default-backup-storage`) that nobody
+         makes. Without either, StackGres starts nothing at all.
+      3. The network policies keep its pods, and the one that starts a backup, from the Kubernetes API server. Patroni waits
+         for that for ever. StackGres itself needs no way in.
+      4. The database's pods can't reach the bucket.
+      5. The pod that starts a backup breaks the Pod Security level "restricted", because StackGres gives it no
+         `securityContext` and has no setting for it. It also asks for a whole CPU, which the instance profile can change.
+- [ ] **Monitoring can't reach domain pods.** Default-deny also blocks metrics scraping. Allow it by name so it shows up in the
+      access matrix.
 - [ ] **The monitoring stack runs, but nothing is connected (seen).** Tempo takes traces only from inside its
       own pod (127.0.0.1:4317). Alloy runs the example file of its image and sends only its own metrics, to itself.
       Grafana has no data sources and doesn't load chorister's dashboards. Mimir and Tempo without a bucket, and
@@ -97,10 +114,9 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       port 80 for `<application>-<domain>.chorister.internal`. HTTPS needs a decision: which public host names, and who
       issues the certificates. Before that, a path with a login may not be published.
 - [ ] **`Ready` of a database doesn't mean that it runs**, only that StackGres took the request. Read the state of its cluster.
-- [ ] **The password of a database opens nothing.** chorister writes one into a Secret, but StackGres is never told about
-      it and makes its own. An application that uses the Secret can't log in.
-- [ ] **Databases refer to objects that nobody creates**: the backup storage `default-backup-storage` and the pooling
-      configuration `sgpoolingconfig1`. So no backup is made, not even the final one before a deletion.
+- [ ] **The password of a database opens nothing (seen).** chorister writes a Secret with a user, a database and an address
+      (`<name>.<namespace>.svc`) that don't exist. StackGres is never told about them. Its own address is
+      `<domain>-<name>`, and only its superuser can log in.
 - [ ] **People removed from an OIDC group keep access.** The group check is never configured.
 
 ## Needs a decision

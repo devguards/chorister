@@ -1,6 +1,6 @@
 # Implementation Status
 
-> Last updated: **2026-12-24**. This is the single living status document. It
+> Last updated: **2026-12-25**. This is the single living status document. It
 > replaces `GAP_ANALYSIS_REPORT.md` and `ACTION_PLAN.md`, both of which went
 > stale within days of being written. Rule for this file: **every claim below
 > must be verifiable in the code at the commit that last touched this file.**
@@ -197,15 +197,18 @@ means:
   gives and no database needs (audit log: `ForeignRoleBindingFound`). Until somebody deletes them, they
   give their rights to whoever has a token. Only the bindings of StackGres are known: those
   of other operators are named too. A sandbox in another cluster is looked at once an hour.
-- **ChoDatabase** → StackGres `SGCluster` + instance profile, encrypted
-  StorageClass selection, final `SGBackup` on deletion (blocks until complete).
+- **ChoDatabase** is a placeholder: **no database starts** (tried with StackGres 1.19.8 on 2026-12-25). chorister
+  picks an encrypted StorageClass and makes an `SGCluster` and an instance profile, but StackGres makes no pod from
+  them, no backup is made, and the Secret with the password opens nothing. The promotion that was tried with a
+  database didn't complete. Deleting an application with one in production never ends. `CHECKLIST.md` lists what is in the way.
 - **ChoCompute / ChoQueue / ChoCache / ChoStorage** → Deployments/Services/
   PDB, NATS and Dragonfly StatefulSets, PVCs. No buckets.
   Their pods meet the "restricted" pod rules that the namespaces enforce. So an
   image that starts as root, or names its user instead of giving a number, needs
   `runAsUser` in the ChoCompute. `Ready` of a ChoCompute, ChoQueue or ChoCache
-  means that its pods run, and otherwise says why not. For a ChoDatabase it only
-  means that StackGres took the request, for a cron job that it is scheduled.
+  means that its pods run, and otherwise says why not. For a cron job it only
+  means that it is scheduled. `Ready` of a
+  ChoDatabase only means that StackGres took what chorister wrote last. It refuses that from the second time on.
   A job runs again when its image, command, arguments, environment, resources or user
   are edited, also by a promotion. The version before is stopped first if it still runs,
   so an edit can interrupt a migration.
@@ -549,7 +552,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | its status | `domainNamespaces`, `audited`, `rules`, `access`, conditions `Ready`, `Valid`, `LinksReady`, `TrafficEncrypted`, `NetworkIsolated`, `PodsFromComponents`, `AccessAsDeclared`, `AuditReady`, `VulnerabilityScanningReady`, `NoCriticalVulnerabilities`, `SpecEnforced` | `phase`: always `Active`. `DomainHealthy-*`: whether the pods are ready, at any time; Unknown without pods. A pod that failed counts until it is deleted, also if its job went well at the second try | `egressHealth`: always Unknown. `sandboxSummary`: always empty |
 | **ChoCluster** | `gatewayClassName`, `dns`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `cloudProvider`: says where the buckets for logs, metrics and traces are; chorister doesn't make them. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
 | its status | `audited`, `observabilityReady`, `requirements`, conditions `AuditReady`, `RequirementsMet`, `AdmissionRulesInstalled`, `WebhooksInstalled`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied and what it requires is there; the message says if the monitoring stack doesn't run. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
-| **ChoDatabase** | `application`, `domain`, `engine` (only postgres), `size` small, medium or large | `ha`: asks StackGres for two instances. Daily and final backups: they need an `SGObjectStorage` named `default-backup-storage`, and the cluster an `sgpoolingconfig1`; chorister makes neither | `resources`*, any other `size`* |
+| **ChoDatabase** | `application`, `domain` | `engine` (only postgres), `size` small, medium or large, `ha`: StackGres is asked for it, but starts nothing, because the `SGObjectStorage` `default-backup-storage` and the `SGPoolingConfig` `sgpoolingconfig1` that the request names don't exist and chorister makes neither | A running database, backups. `resources`*, any other `size`* |
 | its status | `lifecycle`, `archivedAt`, `deletableAfter`, condition `DiskEncrypted` | `Ready`: StackGres took the request. `instances`: how many were asked for. `finalSnapshotRef`: see backups | `credentialsSecretRef`*: nobody gives StackGres this password |
 | **ChoCompute** | `image`, `variant`, `replicas`, `port`, `schedule`, `resources`, `env`, `command`, `args`, `runAsUser`, `gpu` (`count`, `type`). Status `ready`, `readyReplicas` | `port`, `replicas`: not for jobs. `autoscaling`: an autoscaler that decides how many pods run; it needs the metrics server and `resources`, which nobody checks, and wasn't tried on a real cluster | `size`*, `gpu.memory`*, `gpu` for jobs* |
 | **ChoCache** | `size` small, medium or large, `resources`, `persistence`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `replicas`: more than one* start, each with its own data | `ha`* (the same), any other `size`* |
@@ -574,8 +577,9 @@ ChoPromotionRequest only.
    decision:** commit to raw CRD YAML, build the YAML/CUE front-end, or make
    the web UI the authoring surface. Owner decision required.
 2. **chorister installs no other operators**, on purpose. It says what is missing, see
-   `requirements` above. The commands it prints for StackGres, Tetragon and the Gateway API
-   come from those projects and weren't run on a test cluster.
+   `requirements` above. The commands it prints for StackGres were run on a test
+   cluster, without its web console and collector, and work. Those for Tetragon and the Gateway API come from
+   those projects and weren't run on one.
 3. **No OPA.** chorister doesn't use Gatekeeper. The compliance report checks
    `pod-security-restricted` against the Pod Security level of the namespaces instead.
 4. **Rollback does not exist.** `promote --rollback` was removed from the

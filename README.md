@@ -77,7 +77,7 @@ The example above uses HCL-like pseudo-syntax to show the model clearly. The fir
 That's it. `chorister apply` and you get:
 
 - **3 isolated namespaces** with deny-all NetworkPolicy
-- **HA Postgres** (Patroni failover, PgBouncer pooling, automated backups) — no Cloud SQL bill
+- **HA Postgres** (Patroni failover, PgBouncer pooling, automated backups) — no Cloud SQL bill (planned: chorister asks StackGres for it, but no database starts yet)
 - **NATS JetStream** queue, **Dragonfly** caches — all on-cluster
 - **Zero-trust networking** — payments can reach auth:8080, dashboard can reach both, nothing else is allowed
 - **JWT-authenticated ingress** via Gateway API + Cilium (planned: until tokens are checked, only paths declared public are published)
@@ -160,7 +160,7 @@ The controller reads `ChoCluster` and runs Loki, Mimir, Tempo, Alloy and Grafana
 | **Cilium**, required | Nothing closes the paths between applications. The ChoCluster isn't `Ready` |
 | A default StorageClass | Loki gets no disk, so the audit log is only in the output of the controller |
 | Cilium's Gateway API | Nothing can be published to the internet |
-| StackGres | A ChoDatabase gets no database |
+| StackGres | A ChoDatabase gets no database. Today it gets none with StackGres either: see [CHECKLIST.md](CHECKLIST.md) |
 | Tetragon | Nobody logs which programs run in restricted domains and regulated applications |
 
 Queues (NATS), caches (Dragonfly) and image scans (Trivy) need no operator.

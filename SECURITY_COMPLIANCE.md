@@ -101,7 +101,7 @@ chorister also sees no change in the storage behind the cluster, such as a disk 
 
 **What a component is made of besides that:** the Secret with its password, the ConfigMap with its settings, and the SGCluster that StackGres makes a database from. Only chorister and operators change or delete those, or give them an owner (rule `chorister-parts`). It knows them by a label or an owner of `chorister.dev` or `stackgres.io`. A Secret, a ConfigMap or an object of StackGres that people put there themselves has neither and stays theirs, except under the name of a password that chorister would use (`<domain>--database--<name>-credentials`, the same with `queue` and `cache`). An operator counts only with a token that belongs to a pod. Only chorister deletes an SGCluster, together with its ChoDatabase, and after the last backup. If one goes nevertheless, chorister makes it again, the audit log has `ProductionDatabaseLost`, and `AsPromoted=False` names it until a promotion puts the database there again. For Secrets and ConfigMaps there is no such event: chorister makes them again if they are gone, and `AdmissionRulesMissing` says that the rule was off.
 
-These rules were tried with StackGres' definitions (version 1.19.8), but without StackGres itself. Whether it needs something that they refuse, and what becomes of the data when its SGCluster is made again, only a cluster with StackGres shows.
+**Databases are a placeholder: today none starts that chorister asks StackGres for** ([CHECKLIST.md](CHECKLIST.md) says why), so these rules protect none yet. They were tried with StackGres 1.19.8 and what is in the way solved by hand. The admission rules refused nothing that StackGres did to start a database, to start its pod again and to make a backup. When the SGCluster was deleted, the rule `chorister-volumes` kept the volume, and the new one found its data. The attacks on it were tried with StackGres' definitions only.
 
 **Not refused:**
 
@@ -225,7 +225,7 @@ Earlier versions of this document claimed these. They don't exist, or do nothing
 | Alerts | Nobody is alerted. Grafana has no data sources |
 | Runtime detection | Policies for Tetragon are written; nobody reads what it finds, and the report never says Pass |
 | Results of kube-bench | It is scheduled every week, but its pod can't see the settings of the node, so the result would be wrong. Nobody collects it, and the check is Unknown |
-| Backups of databases | They need an object storage and settings for StackGres that chorister doesn't make. The rest has no backups |
+| Databases and their backups | No database starts, and no backup is made, not even the last one before a deletion. The rest has no backups either |
 | High availability required by a profile | `policy.ha` has no effect |
 | Removing people who left an OIDC group | Access ends with the membership or its expiry date only |
 | Access reviews | `chorister admin member audit` lists memberships that expired or have no end. Nobody is reminded |
