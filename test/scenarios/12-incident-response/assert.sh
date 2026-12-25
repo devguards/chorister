@@ -128,7 +128,7 @@ traffic_expect_cut control in out
 expect_ways "no way to or from the internet, no DNS" closed closed closed closed
 assert_eq False "$(health)" "the status says that the domain is not healthy"
 rc=0
-out="$(cli promote --app "$APP" --domain payments --sandbox alice)" || rc=$?
+out="$(cli promote --app "$APP" --domain payments --sandbox promoter)" || rc=$?
 assert_eq "1 1" "$rc $(grep -c 'is isolated' <<<"$out")" "a promotion to it is refused"
 
 kctl delete pod broken -n "$PAY" >/dev/null
@@ -139,7 +139,7 @@ traffic_expect opening "afterwards the declared paths are open again, and nothin
 expect_ways "and the ways to and from the internet" open open open-by-address open
 assert_eq True "$(health)" "the domain is healthy again"
 rc=0
-cli promote --app "$APP" --domain payments --sandbox alice || rc=$?
+cli promote --app "$APP" --domain payments --sandbox promoter || rc=$?
 assert_eq 0 "$rc" "promotions can be requested again"
 
 print_summary
