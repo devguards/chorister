@@ -53,6 +53,9 @@ means:
     databases: [{name: main, access: write}]   # rows, not tables; for all consumers of this database
   ```
 
+  Writing begins when the audit log has it. It ends within about a minute after the supplier takes it away, also in open connections and while the audit
+  log is away; the condition and `status.consumers` say `write` until the log has the change.
+
   The way opens when PostgreSQL has the user, which takes about a minute. Until then `DataLinks` and `LinksReady` say that it is closed. It is
   so for a restored database too: that knows the logins of the time of its backup, also ended ones, until chorister's script has run there.
   When the way closes on either side, the Secret goes at once, and within about a minute StackGres ends the open

@@ -1302,16 +1302,27 @@ var _ = Describe("A database with StackGres", func() {
 			look()
 			Expect(events()[3:]).To(ConsistOf("DatabaseLoginChanged bank.web write dana", "DatabaseLoginChanged shop.web write dana"))
 
+			By("the supplier taking that away")
+			edit(func() { bank.Spec.Domains[0].Supplies.Databases[0].Access = "read" })
+			log.broken = true
+			Expect(look()).To(Equal(second))
+			Expect(script).To(ContainSubstring("ARRAY[false, false]::bool[]"), "what closes doesn't wait for the audit log")
+			log.broken = false
+			runs()
+			look()
+			Expect(events()[5:]).To(ConsistOf("DatabaseLoginChanged bank.web read dana", "DatabaseLoginChanged shop.web read dana"))
+			Expect(db.Status.Consumers).To(HaveEach(And(HaveField("Access", "read"), HaveField("Works", true))))
+
 			By("one way going")
 			edit(func() { bank.Spec.Domains[1].Consumes = nil })
 			Expect(look()).To(Equal(map[string]string{"shop-web": second["shop-web"]}))
 			Expect(script).To(ContainSubstring("ARRAY['shop.web']::text[]"))
 			Expect(db.Status.Consumers).To(ContainElement(And(HaveField("User", "bank.web"), HaveField("Gone", true))))
-			Expect(events()).To(HaveLen(5), "PostgreSQL still knows it")
+			Expect(events()).To(HaveLen(7), "PostgreSQL still knows it")
 			runs()
 			look()
 			Expect(db.Status.Consumers).To(HaveExactElements(HaveField("User", "shop.web")))
-			Expect(events()[5:]).To(ConsistOf("DatabaseLoginGone bank.web write dana"))
+			Expect(events()[7:]).To(ConsistOf("DatabaseLoginGone bank.web read dana"))
 
 			By("archiving the database")
 			db.Status.Lifecycle = lifecycleArchived
@@ -1321,7 +1332,7 @@ var _ = Describe("A database with StackGres", func() {
 			runs()
 			look()
 			Expect(db.Status.Consumers).To(BeEmpty())
-			Expect(events()[6:]).To(ConsistOf("DatabaseLoginGone shop.web write dana"))
+			Expect(events()[8:]).To(ConsistOf("DatabaseLoginGone shop.web read dana"))
 		})
 
 		It("which approvers of a new size know beforehand, and one that the volume can't have is refused", func() {

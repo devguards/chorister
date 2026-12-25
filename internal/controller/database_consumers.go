@@ -124,8 +124,8 @@ func (r *ChoDatabaseReconciler) consumerSecret(ctx context.Context, db *choriste
 	return secret, client.IgnoreNotFound(liveGet(ctx, r.Client, client.ObjectKeyFromObject(secret), secret))
 }
 
-// loginsNow returns the logins that PostgreSQL shall know, for ensureSGScript. A new one, or another access,
-// comes in only when the audit log has it. problem says what is missing because of that; the owner of the
+// loginsNow returns the logins that PostgreSQL shall know, for ensureSGScript. A new one, or one that may write
+// from now on, comes in only when the audit log has it. problem says what is missing because of that; the owner of the
 // database and the others don't wait for it.
 func (r *ChoDatabaseReconciler) loginsNow(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, open []compiler.Login) (logins []*consumerLogin, waits string, problem error) {
 	for _, one := range db.Status.Consumers {
@@ -148,6 +148,9 @@ func (r *ChoDatabaseReconciler) loginsNow(ctx context.Context, app *choristerv1a
 			login.password = string(login.secret.Data["password"])
 			if at := slices.IndexFunc(open, func(l compiler.Login) bool { return l.User() == one.User }); at >= 0 && one.Access != open[at].Access {
 				one.Access, one.Since = open[at].Access, metav1.Now().Rfc3339Copy()
+				if one.Access == choristerv1alpha1.AccessRead { // Writing ends at once. The status keeps it until that is on record.
+					login.status = one
+				}
 				if err := r.recordLogin(ctx, app, db, &one, actionLoginChanged); err != nil {
 					return err
 				}
