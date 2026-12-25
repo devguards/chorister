@@ -635,13 +635,26 @@ func (s *summary) sayChanges() {
 	s.line("Links between domains that were declared or taken back in the period: %s.\n", said)
 }
 
+// sayNoApproval says that the approvals of part 3 aren't about links. The webhooks check what an application
+// says, not who says it, and no membership gives a right to change one.
+func (s *summary) sayNoApproval() {
+	s.line("**Nobody has to approve a link.** Whoever has the right to change an application can declare one or take it back alone, and chorister follows within seconds. " +
+		"Both sides of a link between two domains of this application are in the same object, so one person can ask and offer. " +
+		"A link between two applications needs a change in both, which can be the same person too. " +
+		"Whoever has this right can also change how many approvals a promotion needs. " +
+		"chorister gives it to nobody: an administrator of the cluster does, and this bundle doesn't show to whom. " +
+		"A way to the world outside the cluster also needs a ChoNetwork in production, and that takes a promotion.\n")
+}
+
 // linksSection says which links were declared or taken back in the period.
 func (s *summary) linksSection() {
 	s.line("### Links declared or taken back in the period\n")
 	if s.c.log == nil {
+		s.sayNoApproval()
 		s.line("Not known, because the audit log is missing.\n")
 		return
 	}
+	s.sayNoApproval()
 	l, first := s.linkHistory()
 	changed, stayed := s.inPeriod(l, first)
 	s.line("From `%s` alone, so links that are gone today are here too. A link is there while both sides declare it: one domain asks for something, and the other one offers it.\n", auditLogFile)

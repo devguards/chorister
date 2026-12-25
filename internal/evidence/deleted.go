@@ -417,7 +417,7 @@ func (s *summary) requests() (all []*loggedRequest) {
 func (s *summary) loggedPromotions() {
 	s.line("## 3. Who approved changes to production\n")
 	s.line("From `%s` alone: the requests are gone with the application, so nothing could be compared with them.\n", auditLogFile)
-	s.line("Production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. " +
+	s.line("What runs in production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. Links between domains need no approval, see part 2. " +
 		"These are all requests that the audit log of the period has events about. Images are named with the beginning of their checksum.\n")
 	requests := s.requests()
 	rows := make([][]string, 0, len(requests))

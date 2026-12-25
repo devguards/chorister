@@ -605,6 +605,7 @@ means:
   A table in part 2 says which links between domains and applications were declared or taken back in the period, by whom and when, and between
   which times each can have been open. It comes from the audit log alone, so links that are gone are there too. It says what
   the log can't tell. Not tried on a real cluster yet.
+  Nobody has to approve a link: whoever may change the ChoApplication declares it alone. Parts 2 and 3 say so.
   `admin evidence verify` checks one offline, with a digest or an Ed25519 key that
   the auditor got in another way, and says what it doesn't prove. Without either it
   fails as `Unverified`. Both compare who

@@ -381,7 +381,7 @@ func (s *summary) promotionSection() {
 	if !s.section("3. Who approved changes to production", promotionsFile, s.c.promotions != nil) {
 		return
 	}
-	s.line("Production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. " +
+	s.line("What runs in production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. Links between domains need no approval, see part 2. " +
 		"These are all requests that still exist, also older ones. Requests that were deleted are only in the audit log.\n")
 	if d := s.c.declared; d != nil {
 		rule := d.Application.Spec.Policy.Promotion

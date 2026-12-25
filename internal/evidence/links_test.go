@@ -54,6 +54,15 @@ func linksOf(t *testing.T, days int, all ...audit.Event) string {
 	return s.String()
 }
 
+// A reader must not take the approvals of part 3 for approvals of links.
+func TestNobodyApprovesALink(t *testing.T) {
+	const alone = "**Nobody has to approve a link.** Whoever has the right to change an application can declare one or take it back alone"
+	for _, name := range samples {
+		expectText(t, string(bundleIn(t, name).Files[SummaryFile]), []string{alone, "What runs in production changes only by a promotion"}, []string{"\nProduction changes only"})
+	}
+	expectText(t, linksOf(t, 200, logged(ada, actionApplicationCreated, appShop)), []string{alone}, nil)
+}
+
 func TestLinksDeclaredOrTakenBack(t *testing.T) {
 	const appStats, changed = "ChoApplication/stats", "ApplicationChanged"
 	for name, test := range map[string]struct {

@@ -83,6 +83,8 @@ Domain web is isolated: somebody cut it off on purpose from everything outside i
 
 ### Links declared or taken back in the period
 
+**Nobody has to approve a link.** Whoever has the right to change an application can declare one or take it back alone, and chorister follows within seconds. Both sides of a link between two domains of this application are in the same object, so one person can ask and offer. A link between two applications needs a change in both, which can be the same person too. Whoever has this right can also change how many approvals a promotion needs. chorister gives it to nobody: an administrator of the cluster does, and this bundle doesn't show to whom. A way to the world outside the cluster also needs a ChoNetwork in production, and that takes a promotion.
+
 From `audit-log.json` alone, so links that are gone today are here too. A link is there while both sides declare it: one domain asks for something, and the other one offers it.
 
 | From | To | Declared | Taken back | Open at most |
@@ -99,7 +101,7 @@ What the log can't tell:
 
 From `promotions.json`.
 
-Production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. These are all requests that still exist, also older ones. Requests that were deleted are only in the audit log.
+What runs in production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. Links between domains need no approval, see part 2. These are all requests that still exist, also older ones. Requests that were deleted are only in the audit log.
 
 The application now asks for 1 approval, by somebody with one of these roles: org-admin. Nobody can approve their own request.
 
