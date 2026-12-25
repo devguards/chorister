@@ -250,7 +250,7 @@ type PolicyGuard struct {
 }
 
 // Kubernetes can't limit "create" by name, and with it chorister could make rules for everything.
-// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,resourceNames=chorister-network-policies;chorister-rights;chorister-namespaces;chorister-promotions;chorister-components;chorister-volumes;chorister-parts;chorister-services;chorister-connections;chorister-own-namespace;chorister-schemas,verbs=update
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingadmissionpolicies;validatingadmissionpolicybindings,resourceNames=chorister-network-policies;chorister-rights;chorister-namespaces;chorister-promotions;chorister-components;chorister-volumes;chorister-parts;chorister-services;chorister-connections;chorister-own-namespace;chorister-monitoring;chorister-schemas,verbs=update
 
 // Start looks whenever something happens to a policy or a binding, and every minute.
 func (g *PolicyGuard) Start(ctx context.Context) error {

@@ -97,6 +97,13 @@ means:
   approved stays closed and sets `Ready` to False; the approved ones next to it stay open.
   Cilium opens the addresses it saw in the DNS answer, so another site at the same address
   and port is reachable too. A name that leads to a pod in the cluster opens nothing.
+- **ChoCompute with `metrics`** (port, and path, `/metrics` by default) → one CiliumNetworkPolicy
+  `<name>-metrics`: the collector of the monitoring stack (the pods `app=alloy` in the monitoring
+  namespace) may send GET requests for exactly that path to that port of that component, also in a
+  restricted domain. Nothing opens without the field, without the monitoring stack, in a sandbox, or while the domain
+  is isolated, and the component can't reach the collector. The field gets into production by promotion like the rest of the
+  spec. `chorister admin access`, `AccessAsDeclared` and the evidence show the path as "metrics of
+  ChoCompute ...". Not tried with real traffic yet. Databases, caches and queues can't declare metrics.
 - **Also per domain** → ResourceQuota/LimitRange, Tetragon TracingPolicyNamespaced.
   chorister doesn't encrypt traffic, Cilium does. For apps
   with confidential or restricted domains it checks that: `TrafficEncrypted` and
@@ -155,6 +162,11 @@ means:
   account as an administrator and give the controller a token that belongs to that pod:
   `kubectl create token chorister-controller-manager -n cho-system --bound-object-kind Pod --bound-object-name POD`.
   It ends with the pod.
+- **Nobody poses as the collector of the metrics**: in the monitoring namespace only chorister and Kubernetes
+  run or change pods with the label `app` of a part of the stack, change the ConfigMaps `alloy-config`
+  and `grafana-config`, or get into the collector with `kubectl exec` or `attach` (admission rule `chorister-monitoring`).
+  The stack doesn't start in a namespace that belongs to an application: "cho" with a domain
+  "monitoring" could have that name. Not covered: pods on the network of the node.
 - **Changes by others are noticed**, if somebody gets round or switches off the
   admission policies. A network policy or route of chorister that was edited or deleted
   is back within seconds, also while the audit log is down, and the audit log says what
@@ -662,8 +674,8 @@ means:
   bucket. Loki doesn't move its data, so the next events would go to an empty log.
 - **Who reaches the audit log**: only the controller and Grafana, by NetworkPolicy;
   the other parts of the monitoring stack are open to their own namespace only.
-  Tried with real requests in scenario 15. Whoever controls the monitoring
-  namespace can still get in. `audit-log-access` in the compliance report reads the policies
+  Tried with real requests in scenario 15. Whoever may write network policies in the monitoring
+  namespace can still let somebody in. `audit-log-access` in the compliance report reads the policies
   and asks the Cilium agents whether they enforce them.
 - **Mimir, Tempo, Alloy, Grafana**: start and answer, in fixed versions tested
   the same way. Not connected to each other yet, see `CHECKLIST.md`.
@@ -764,7 +776,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | its status | `audited`, `observabilityReady`, `requirements`, conditions `AuditReady`, `RequirementsMet`, `AdmissionRulesInstalled`, `WebhooksInstalled`, `SchemasInstalled`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied and what it requires is there; the message says if the monitoring stack doesn't run. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
 | **ChoDatabase** | `application`, `domain` | `engine` (only postgres), `size` small, medium or large, `ha`: a second instance on another node (tried on one node only) | `resources`*, any other `size`* |
 | its status | `Ready`, `credentialsSecretRef`, `lastBackup`, `lifecycle`, `archivedAt`, `deletableAfter`, conditions `DiskEncrypted`, `BackedUp` | `instances`: how many were asked for | |
-| **ChoCompute** | `image`, `variant`, `replicas`, `port`, `schedule`, `resources`, `env`, `command`, `args`, `runAsUser`, `gpu` (`count`, `type`). Status `ready`, `readyReplicas` | `port`, `replicas`: not for jobs. `autoscaling`: an autoscaler that decides how many pods run; it needs the metrics server and `resources`, which nobody checks, and wasn't tried on a real cluster | `size`*, `gpu.memory`*, `gpu` for jobs* |
+| **ChoCompute** | `image`, `variant`, `replicas`, `port`, `schedule`, `resources`, `env`, `command`, `args`, `runAsUser`, `metrics` (`port`, `path`), `gpu` (`count`, `type`). Status `ready`, `readyReplicas` | `port`, `replicas`: not for jobs. `autoscaling`: an autoscaler that decides how many pods run; it needs the metrics server and `resources`, which nobody checks, and wasn't tried on a real cluster | `size`*, `gpu.memory`*, `gpu` for jobs* |
 | **ChoCache** | `size` small, medium or large, `resources`, `persistence`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `replicas`: more than one* start, each with its own data | `ha`* (the same), any other `size`* |
 | **ChoQueue** | `type` nats, `size` small, medium or large, `resources`, `storageSize`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `jetStream.maxBytes`*: limits only streams in memory | `type` streaming* (`Ready` is False), `jetStream.retention`* other than limits, `jetStream.maxAge`*, any other `size`* |
 | **ChoStorage** | `variant` block, `size`, `accessMode`, `storageClass`. Status `lifecycle`, `archivedAt`, `deletableAfter` | `variant` file: the same volume as block. An edit of an existing volume does nothing. `Ready`: Kubernetes was asked for the volume | `variant` object* with `objectBackend` (`Ready` is False). Status `endpoint`, `bucketName`, `credentialsSecretRef`: always empty |

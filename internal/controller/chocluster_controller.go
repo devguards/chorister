@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -54,6 +55,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/multicluster"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/requirements"
 	"github.com/chorister-dev/chorister/internal/validation"
@@ -61,7 +63,7 @@ import (
 
 const (
 	clusterLabelManagedBy = "chorister.dev/managed-by"
-	clusterLabelComponent = "chorister.dev/component"
+	clusterLabelComponent = compiler.LabelMonitoring
 
 	clusterFinalizerName = "chorister.dev/cluster-audit"
 )
@@ -394,10 +396,7 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		return nil
 	}
 
-	if err := r.ensureClusterNamespace(ctx, monNs, map[string]string{
-		clusterLabelManagedBy: "chocluster",
-		clusterLabelComponent: "monitoring",
-	}); err != nil {
+	if err := r.ensureMonitoringNamespace(ctx, monNs); err != nil {
 		return err
 	}
 
@@ -763,6 +762,31 @@ func generateDashboardJSON(appName, domainName string) string {
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
+
+// ensureMonitoringNamespace creates the namespace of the monitoring stack, or gives an existing one
+// the labels that the admission rule "monitoring" and the ways to the metrics go by. It refuses the
+// namespace of a domain or a sandbox: an application "cho" can have a domain "monitoring", and its
+// pods would pass for the collector.
+func (r *ChoClusterReconciler) ensureMonitoringNamespace(ctx context.Context, name string) error {
+	labels := map[string]string{clusterLabelManagedBy: "chocluster", clusterLabelComponent: compiler.MonitoringComponent}
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, types.NamespacedName{Name: name}, ns); errors.IsNotFound(err) {
+		return r.ensureClusterNamespace(ctx, name, labels)
+	} else if err != nil {
+		return err
+	}
+	if owner := ns.Annotations[ownership.Annotation]; owner != "" {
+		return fmt.Errorf("the monitoring stack can't run in namespace %s, because that belongs to %s", name, owner)
+	}
+	if compiler.IsMonitoring(ns) {
+		return nil
+	}
+	if ns.Labels == nil {
+		ns.Labels = map[string]string{}
+	}
+	maps.Copy(ns.Labels, labels)
+	return r.Update(ctx, ns)
+}
 
 func (r *ChoClusterReconciler) ensureClusterNamespace(ctx context.Context, name string, labels map[string]string) error {
 	ns := &corev1.Namespace{}

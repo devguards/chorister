@@ -48,7 +48,7 @@ declared, promotions as the way into production, read-only access to production 
 
 **Admission enforcement:** Validating webhooks for `ChoApplication` and `ChoNetwork` enforce policy at creation/update time. The webhooks call `internal/validation/` functions including ingress auth requirements, egress allowlist validation, compliance escalation checks, and consumes/supplies consistency. Invalid resources are rejected before they enter the cluster.
 
-ValidatingAdmissionPolicies protect what chorister made: network policies, who has rights, the labels of namespaces, and what runs in production. `STATUS.md` says what each refuses.
+ValidatingAdmissionPolicies protect what chorister made: network policies, who has rights, the labels of namespaces, what runs in production, and the collector of the metrics with the rest of the monitoring stack. `STATUS.md` says what each refuses.
 
 **Break-glass:** these policies hold for cluster administrators too. In an emergency, an administrator who has to change a network policy by hand deletes the binding first, and puts it back afterwards:
 

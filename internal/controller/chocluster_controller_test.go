@@ -32,11 +32,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
+	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
 func deployedLokiConfig() string {
@@ -96,6 +99,18 @@ var _ = Describe("ChoCluster Controller", func() {
 	// -----------------------------------------------------------------------
 
 	Context("Phase 11 — Observability stack", func() {
+		It("doesn't run the monitoring stack in the namespace of an application", func() {
+			owned := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "obs-taken", Annotations: map[string]string{ownership.Annotation: "ChoApplication/cho-system/obs"}}}
+			Expect(k8sClient.Create(ctx, owned)).To(Succeed())
+			made := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "obs-made"}}
+			Expect(k8sClient.Create(ctx, made)).To(Succeed())
+			r := &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			Expect(r.ensureMonitoringNamespace(ctx, "obs-taken")).To(MatchError(ContainSubstring("belongs to ChoApplication/cho-system/obs")))
+			Expect(r.ensureMonitoringNamespace(ctx, "obs-made")).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(made), made)).To(Succeed())
+			Expect(compiler.IsMonitoring(made)).To(BeTrue(), "the collector and the admission rules go by the label")
+		})
+
 		It("should create monitoring namespace and LGTM deployments (11.1)", func() {
 			cluster := &choristerv1alpha1.ChoCluster{
 				ObjectMeta: metav1.ObjectMeta{Name: "obs-cluster"},

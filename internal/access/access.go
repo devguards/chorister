@@ -50,6 +50,7 @@ type Input struct {
 	Networks     []choristerv1alpha1.ChoNetwork
 	DNS          choristerv1alpha1.DNSSpec
 	Databases    compiler.Databases
+	Metrics      compiler.Metrics
 
 	Namespaces      []corev1.Namespace
 	Pods            []corev1.Pod

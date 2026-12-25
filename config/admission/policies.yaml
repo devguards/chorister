@@ -756,3 +756,78 @@ metadata:
 spec:
   policyName: schemas
   validationActions: [Deny]
+---
+# The components of production let the collector in, by the namespace of the monitoring stack and
+# its label "app". Loki, with the audit log, lets Grafana in the same way. So in that namespace,
+# only chorister runs or changes what has the label of a part of the stack, says what the collector
+# and Grafana read, or gets into the collector. Pods with other labels are none of its business.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: monitoring
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: {chorister.dev/component: monitoring} # See namespaces: only chorister changes it.
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE]
+      resources: [pods, pods/status, pods/ephemeralcontainers, replicationcontrollers, configmaps]
+    - apiGroups: [""]
+      apiVersions: ["*"]
+      operations: [CONNECT]
+      resources: [pods/exec, pods/attach]
+    - apiGroups: [apps]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE]
+      resources: [deployments, replicasets, statefulsets, daemonsets]
+    - apiGroups: [batch]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE]
+      resources: [jobs, cronjobs]
+  variables:
+  - name: chorister
+    expression: >-
+      "system:serviceaccounts:" + "cho-system" in request.userInfo.groups &&
+      request.userInfo.?extra[?"authentication.kubernetes.io/pod-name"].hasValue()
+  - name: kubelet # It says how the pods on its node are.
+    expression: request.?subResource.orValue("") == "status" && "system:nodes" in request.userInfo.groups
+  - name: kubernetes # makes pods from Deployments and the like, which were checked themselves
+    expression: >-
+      "system:serviceaccounts:kube-system" in request.userInfo.groups ||
+      request.userInfo.username == "system:kube-controller-manager"
+  - name: apps # before and after
+    expression: >-
+      request.operation == "CONNECT" || request.resource.resource == "configmaps" ? [] :
+      (request.operation == "CREATE" ? [object] : [oldObject, object]).map(o,
+      (request.kind.kind == "Pod" ? o : request.kind.kind == "CronJob" ? o.spec.jobTemplate.spec.template :
+      o.spec.template).?metadata.?labels[?"app"].orValue(""))
+  validations:
+  - expression: >-
+      variables.chorister || variables.kubernetes || variables.kubelet ||
+      !variables.apps.exists(a, a in ["alloy", "grafana", "loki", "mimir", "tempo"])
+    reason: Forbidden
+    message: >-
+      only chorister runs or changes pods here with the label "app" of its monitoring stack, because
+      metrics and the audit log are open to that label. Give other pods another label
+  - expression: >-
+      variables.chorister || request.resource.resource != "configmaps" ||
+      !(object.metadata.?name.orValue("") in ["alloy-config", "grafana-config"])
+    reason: Forbidden
+    message: only chorister changes what its collector and Grafana read, because they get to the metrics and the audit log
+  - expression: >-
+      variables.chorister || request.operation != "CONNECT" || !request.name.startsWith("alloy-")
+    reason: Forbidden
+    message: >-
+      nobody gets into the collector, because the metrics of production are open to it. In an
+      emergency, see "Break-glass" in SECURITY_COMPLIANCE.md
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: monitoring
+spec:
+  policyName: monitoring
+  validationActions: [Deny]

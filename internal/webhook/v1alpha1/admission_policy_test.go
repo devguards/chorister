@@ -53,7 +53,7 @@ import (
 )
 
 var _ = Describe("Admission policies", Ordered, func() {
-	const production, sandbox, outside = "guard-pay", "guard-pay-sandbox-dana", "guard-outside"
+	const production, sandbox, outside, monitoring = "guard-pay", "guard-pay-sandbox-dana", "guard-outside", "guard-monitoring"
 	connect := func(who rest.ImpersonationConfig) client.Client {
 		config := rest.CopyConfig(cfg)
 		config.Impersonate = who
@@ -176,6 +176,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 			production: {"chorister.dev/application": "guard"},
 			sandbox:    {"chorister.dev/application": "guard", "chorister.dev/sandbox": "dana"},
 			outside:    nil,
+			monitoring: {"chorister.dev/component": "monitoring"},
 		} {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}})).To(Succeed())
 			Expect(k8sClient.Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: name, Name: "default"}})).To(Succeed())
@@ -238,7 +239,7 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(admission.Problems(ctx, k8sClient, "controller-home")).To(ConsistOf(
 			"MutatingWebhookConfiguration chorister-mutating-webhook-configuration is missing",
 			"ValidatingWebhookConfiguration chorister-validating-webhook-configuration is missing"))
-		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(11+2), "the policies name the namespace, their bindings don't")
+		Expect(admission.Problems(ctx, k8sClient, "elsewhere")).To(HaveLen(12+2), "the policies name the namespace, their bindings don't")
 	})
 
 	It("are the same whether kustomize or chorister installs them", func() {
@@ -947,6 +948,44 @@ var _ = Describe("Admission policies", Ordered, func() {
 			Expect(connect(sandbox, way[0], way[1], way[2], "dana@example.com")).To(And(HaveOccurred(), letIn), "%v", way)
 			Expect(connect(production, way[0], way[1], way[2], "system:serviceaccount:"+production+":pay-main-patroni")).To(And(HaveOccurred(), letIn), "%v", way)
 		}
+	})
+
+	It("let nobody pose as the collector or as Grafana, or tell them what to do", func() {
+		refused := beRefused("only chorister runs or changes pods here")
+		for _, app := range []string{"alloy", "grafana"} {
+			Expect(person.Create(ctx, pod(monitoring, "posing", app))).To(refused, app)
+			Expect(stackGres.Create(ctx, pod(monitoring, "posing", app))).To(refused, app)
+			deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: monitoring, Name: "posing"},
+				Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"own": "x"}}, Template: template(app)}}
+			deployment.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyAlways
+			Expect(person.Create(ctx, deployment)).To(refused, app)
+			Expect(replicaSets.Create(ctx, pod(monitoring, app+"-1", app))).To(Succeed(), app)
+		}
+		label := client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"labels":{"app":"alloy"}}}`))
+		mine := pod(monitoring, "mine", "mine")
+		Expect(person.Create(ctx, mine)).To(Succeed(), "others may run something here")
+		Expect(person.Patch(ctx, mine.DeepCopy(), label)).To(refused)
+		Expect(person.Status().Patch(ctx, mine.DeepCopy(), label)).To(refused)
+		debug := client.RawPatch("application/strategic-merge-patch+json", []byte(`{"spec":{"ephemeralContainers":[{"name":"d","image":"evil","targetContainerName":"c"}]}}`))
+		Expect(person.SubResource("ephemeralcontainers").Patch(ctx, pod(monitoring, "alloy-1", "alloy"), debug)).To(refused)
+
+		config := func(name string) *corev1.ConfigMap {
+			return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: monitoring, Name: name}, Data: map[string]string{"a": "b"}}
+		}
+		Expect(person.Create(ctx, config("alloy-config"))).To(beRefused("only chorister changes what its collector"))
+		Expect(controller.Create(ctx, config("alloy-config"))).To(Succeed())
+		Expect(person.Create(ctx, config("loki-config"))).To(Succeed(), "README says when to change it by hand")
+
+		c := rest.CopyConfig(cfg)
+		c.Impersonate = rest.ImpersonationConfig{UserName: "dana@example.com", Groups: []string{"system:masters"}}
+		clientset, err := kubernetes.NewForConfig(c)
+		Expect(err).NotTo(HaveOccurred())
+		exec := func(name string) error {
+			return clientset.CoreV1().RESTClient().Post().Namespace(monitoring).Resource("pods").Name(name).SubResource("exec").
+				VersionedParams(&corev1.PodExecOptions{Command: []string{"sh"}, Stdout: true}, scheme.ParameterCodec).Do(ctx).Error()
+		}
+		Expect(exec("alloy-1")).To(beRefused("nobody gets into the collector"))
+		Expect(exec("mine")).NotTo(beRefused("nobody gets into the collector"))
 	})
 
 	It("let nobody but chorister delete the namespace of a domain or a sandbox", func() {

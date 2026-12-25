@@ -1251,6 +1251,7 @@ var protected = []struct{ rule, objects string }{
 	{"chorister-services", "Services and their endpoints"},
 	{"chorister-connections", "pods, though a shell in one leaves no trace there"},
 	{"chorister-schemas", "what every declaration of chorister says, because its kinds could be changed"},
+	{"chorister-monitoring", "the metrics of its components, because somebody could pose as the collector"},
 	{ownNamespaceRule, ""}, // not in the namespaces of an application
 }
 

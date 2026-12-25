@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -208,6 +209,41 @@ var _ = Describe("Application isolation", func() {
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
 		return ns
 	}
+
+	It("lets the collector in to the metrics that a component declares, while chorister runs one", func() {
+		app := newApp("scraped", choristerv1alpha1.DomainSpec{Name: "web"})
+		Expect(reconcileApp(app)).To(Succeed())
+		api := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "scraped-web"},
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: "scraped", Domain: "web", Image: "a:1", Metrics: &choristerv1alpha1.MetricsSpec{Port: 9090}}}
+		Expect(k8sClient.Create(ctx, api)).To(Succeed())
+		policy := unstructuredObject("cilium.io/v2", "CiliumNetworkPolicy", "scraped-web", "api-metrics", nil)
+
+		elsewhere := createNamespace("scraped-monitoring", nil, nil)
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "scraped"},
+			Spec: choristerv1alpha1.ChoClusterSpec{Observability: &choristerv1alpha1.ObservabilitySpec{MonitoringNamespace: elsewhere.Name}}}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		defer deleteCluster(cluster)
+		Expect(reconcileApp(app)).To(Succeed())
+		Expect(exists(policy)).To(BeFalse(), "the namespace isn't chorister's, so anybody may run pods in it")
+
+		elsewhere.Labels = map[string]string{compiler.LabelMonitoring: compiler.MonitoringComponent}
+		Expect(k8sClient.Update(ctx, elsewhere)).To(Succeed())
+		Expect((&ChoApplicationReconciler{Client: k8sClient}).applicationsOfNamespace(ctx, elsewhere)).
+			To(ContainElement(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)}))
+		Expect(reconcileApp(app)).To(Succeed())
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+		found, err := json.Marshal(policy.Object["spec"])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(found).To(MatchJSON(`{"endpointSelector": {"matchExpressions": [{"key": "app", "operator": "In", "values": ["api"]}]},
+			"ingress": [{"fromEndpoints": [{"matchLabels": {"k8s:io.kubernetes.pod.namespace": "scraped-monitoring", "k8s:app": "alloy"}}],
+				"toPorts": [{"ports": [{"port": "9090", "protocol": "TCP"}], "rules": {"http": [{"method": "GET", "path": "/metrics"}]}}]}]}`))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(api), api)).To(Succeed())
+		api.Spec.Metrics = nil
+		Expect(k8sClient.Update(ctx, api)).To(Succeed())
+		Expect(reconcileApp(app)).To(Succeed())
+		Expect(exists(policy)).To(BeFalse())
+	})
 
 	It("removes what a declaration made when the declaration goes", func() {
 		app := newApp("prune",

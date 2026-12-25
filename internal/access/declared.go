@@ -17,6 +17,7 @@ package access
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -166,6 +167,22 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 
 	links, problems := declaredLinks(in)
 	declared, notAgreed = append(declared, links...), append(notAgreed, problems...)
+
+	for _, domain := range app.Spec.Domains {
+		if !production(domain.Name) {
+			continue
+		}
+		for _, compute := range in.Metrics.Of(app, domain.Name) {
+			metrics := compute.Spec.Metrics
+			declared = append(declared, declaration{
+				from: pods(in.Metrics.Collector, compiler.CollectorApp), to: pods(compute.Namespace, compute.Name),
+				ports:     []portRange{port("TCP", int(metrics.Port))},
+				only:      []string{anyRequest + " with " + describe("http", map[string]any{"method": "GET", "path": regexp.QuoteMeta(metrics.Path)})},
+				suspended: isolated(app, domain.Name),
+				by:        fmt.Sprintf("metrics of ChoCompute %s/%s", compute.Namespace, compute.Name),
+			})
+		}
+	}
 
 	for i := range in.Networks {
 		network := &in.Networks[i]

@@ -107,6 +107,16 @@ var _ = Describe("ChoCompute Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("schedule"))
 		})
 
+		It("Should deny metrics of a job, which nobody collects", func() {
+			obj := &choristerv1alpha1.ChoCompute{Spec: choristerv1alpha1.ChoComputeSpec{Application: "myapp", Domain: "payments",
+				Image: "registry.example.com/cron:v1", Variant: "job", Metrics: &choristerv1alpha1.MetricsSpec{Port: 9090}}}
+			_, err := validator.ValidateCreate(ctx, obj)
+			Expect(err).To(MatchError(ContainSubstring("spec.metrics")))
+			obj.Spec.Variant = "long-running"
+			_, err = validator.ValidateCreate(ctx, obj)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
 		It("Should admit cronjob variant with schedule", func() {
 			obj := &choristerv1alpha1.ChoCompute{
 				Spec: choristerv1alpha1.ChoComputeSpec{

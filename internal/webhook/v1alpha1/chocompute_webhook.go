@@ -81,6 +81,10 @@ func validateChoCompute(compute *choristerv1alpha1.ChoCompute) error {
 		allErrs = append(allErrs, field.Required(field.NewPath("spec", "gpu"), "gpu configuration is required for gpu variant"))
 	}
 
+	if compute.Spec.Metrics != nil && (compute.Spec.Variant == "job" || compute.Spec.Variant == "cronjob") {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "metrics"), "a job is often gone before anybody asks for its metrics, so only long-running and gpu have them"))
+	}
+
 	for i, env := range compute.Spec.Env {
 		if env.ValueFrom == nil || env.ValueFrom.SecretKeyRef == nil {
 			continue

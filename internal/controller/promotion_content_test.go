@@ -1888,7 +1888,7 @@ func TestNewDefaultHoldsNothing(t *testing.T) {
 func TestDefaultsStayTheSame(t *testing.T) {
 	want := map[string]string{
 		"ChoCompute, empty":  `{"application":"","domain":"","image":""}`,
-		"ChoCompute.variant": `"long-running"`, "ChoCompute.replicas": "1", "ChoCompute.gpu.type": `"nvidia.com/gpu"`,
+		"ChoCompute.variant": `"long-running"`, "ChoCompute.replicas": "1", "ChoCompute.gpu.type": `"nvidia.com/gpu"`, "ChoCompute.metrics.path": `"/metrics"`,
 		"ChoCompute.env[].valueFrom.configMapKeyRef.name": `""`, "ChoCompute.env[].valueFrom.secretKeyRef.name": `""`,
 		"ChoCompute.env[].valueFrom.fileKeyRef.optional": "false",
 		"ChoDatabase, empty":                             `{"application":"","domain":"","engine":""}`, "ChoDatabase.engine": `"postgres"`,

@@ -48,6 +48,13 @@ type ChoComputeSpec struct {
 	// +optional
 	Port *int32 `json:"port,omitempty"`
 
+	// metrics says where the component answers with its metrics, in the format of Prometheus.
+	// In production, the collector of chorister's monitoring stack then may ask for that path on
+	// that port, and nobody else gets in through this. Without it, nothing opens. Sandboxes stay
+	// closed. Only for long-running and gpu.
+	// +optional
+	Metrics *MetricsSpec `json:"metrics,omitempty"`
+
 	// schedule is the cron schedule (required when variant=cronjob).
 	// +optional
 	Schedule string `json:"schedule,omitempty"`
@@ -87,6 +94,22 @@ type ChoComputeSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	RunAsUser *int64 `json:"runAsUser,omitempty"`
+}
+
+// MetricsSpec says where a component answers with its metrics.
+type MetricsSpec struct {
+	// port is the TCP port. It can be the one of the component itself: only requests for path get
+	// through to the collector.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int32 `json:"port"`
+
+	// path is what the collector asks for.
+	// +kubebuilder:validation:Pattern=`^/[A-Za-z0-9._~/-]*$`
+	// +kubebuilder:validation:MaxLength=256
+	// +kubebuilder:default="/metrics"
+	// +optional
+	Path string `json:"path,omitempty"`
 }
 
 // AutoscalingSpec defines horizontal pod autoscaling configuration.

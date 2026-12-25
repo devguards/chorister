@@ -232,6 +232,55 @@ func TestWayOfADatabaseIsDeclared(t *testing.T) {
 	}
 }
 
+// The collector gets to the metrics of a component that says where they are, with that one
+// request, and gets nowhere else. Who only has its label or runs next to it gets nowhere.
+func TestWayToTheMetricsIsDeclared(t *testing.T) {
+	collected := func(t *testing.T, change func(shop *choristerv1alpha1.ChoApplication), domain string) *Input {
+		in := shop(t, change)
+		in.Metrics = compiler.Metrics{Collector: "cho-monitoring", Computes: []choristerv1alpha1.ChoCompute{{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-" + domain, Name: "api"},
+			Spec: choristerv1alpha1.ChoComputeSpec{Application: "shop", Domain: domain, Metrics: &choristerv1alpha1.MetricsSpec{Port: 8080, Path: "/app.metrics"}}}}}
+		in.Namespaces = append(in.Namespaces, corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cho-monitoring"}})
+		for at, name := range map[string]string{"cho-monitoring/alloy": "alloy", "cho-monitoring/grafana": "grafana", "outside/posing": "alloy"} {
+			namespace, pod, _ := strings.Cut(at, "/")
+			in.Pods = append(in.Pods, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: pod, Namespace: namespace, Labels: map[string]string{"app": name}},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning}})
+		}
+		return in
+	}
+	monitoring := func(m *Matrix, verdict Verdict) []string {
+		return slices.DeleteFunc(rows(m, verdict), func(row string) bool {
+			return !strings.Contains(row, "cho-monitoring") && !strings.Contains(row, "alloy")
+		})
+	}
+	for _, domain := range []string{"web", "auth"} { // The second one is restricted.
+		in := collected(t, nil, domain)
+		row := "cho-monitoring/alloy -> shop-" + domain + "/api TCP 8080 only HTTP requests with method GET and path /app\\.metrics"
+		expect(t, "closed without the policy", monitoring(Compare(in), Closed), strings.TrimSuffix(row, " only HTTP requests with method GET and path /app\\.metrics"))
+		for _, o := range compiler.CompileMetricsAccess(in.App, domain, in.Metrics) {
+			in.CiliumPolicies = append(in.CiliumPolicies, *o.(*unstructured.Unstructured))
+		}
+		m := Compare(in)
+		expect(t, "open with it", monitoring(m, Open), row)
+		if n := m.Count(); n.NotDeclared+n.Closed+n.Unknown != 0 {
+			t.Errorf("differences: %v", m.Differences())
+		}
+		if i := slices.IndexFunc(m.Rows, func(r Row) bool { return r.From == "cho-monitoring/alloy" }); i < 0 || !slices.Equal(m.Rows[i].DeclaredBy, []string{"metrics of ChoCompute shop-" + domain + "/api"}) {
+			t.Error("the row doesn't say which ChoCompute declares it")
+		}
+		in.Metrics.Computes[0].Spec.Metrics = nil
+		if m := Compare(in); len(monitoring(m, NotDeclared)) != 1 {
+			t.Errorf("open without a declaration: %v", m.Differences())
+		}
+	}
+	in := collected(t, func(shop *choristerv1alpha1.ChoApplication) {
+		shop.Annotations[choristerv1alpha1.IsolateAnnotationPrefix+"web"] = set
+	}, "web")
+	if policies := compiler.CompileMetricsAccess(in.App, "web", in.Metrics); len(policies) != 0 {
+		t.Errorf("an isolated domain is open to the collector: %v", policies)
+	}
+	expect(t, "open in an isolated domain", monitoring(Compare(in), Open))
+}
+
 // Where databases are backed up to, only they reach it, wherever it is.
 func TestWayToTheBucketIsDeclared(t *testing.T) {
 	for want, bucket := range map[string]*compiler.BucketAddress{

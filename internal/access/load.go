@@ -108,6 +108,9 @@ func ReadCluster(ctx context.Context, c client.Reader, logs *AgentLogs, namespac
 	if in.Databases, err = compiler.ReadDatabases(ctx, c); err != nil {
 		return nil, err
 	}
+	if in.Metrics, err = compiler.ReadMetrics(ctx, c); err != nil {
+		return nil, err
+	}
 	in.Applications, in.Sandboxes, in.Networks, in.Namespaces, in.Pods = apps.Items, sandboxes.Items, networks.Items, namespaces.Items, pods.Items
 
 	// Unstructured objects come from the API server and not from the controller's cache,

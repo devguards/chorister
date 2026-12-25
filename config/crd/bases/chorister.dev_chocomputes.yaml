@@ -281,6 +281,30 @@ spec:
               image:
                 description: image is the container image reference.
                 type: string
+              metrics:
+                description: |-
+                  metrics says where the component answers with its metrics, in the format of Prometheus.
+                  In production, the collector of chorister's monitoring stack then may ask for that path on
+                  that port, and nobody else gets in through this. Without it, nothing opens. Sandboxes stay
+                  closed. Only for long-running and gpu.
+                properties:
+                  path:
+                    default: /metrics
+                    description: path is what the collector asks for.
+                    maxLength: 256
+                    pattern: ^/[A-Za-z0-9._~/-]*$
+                    type: string
+                  port:
+                    description: |-
+                      port is the TCP port. It can be the one of the component itself: only requests for path get
+                      through to the collector.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                required:
+                - port
+                type: object
               port:
                 description: port is the primary container port.
                 format: int32

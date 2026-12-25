@@ -157,6 +157,10 @@ func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choriste
 	if err != nil {
 		return err
 	}
+	metrics, err := compiler.ReadMetrics(ctx, r.Client)
+	if err != nil {
+		return err
+	}
 	declared := stillDeclared(app)
 	domains := append(slices.Clone(declared.Spec.Domains), leftDomains(declared)...)
 	var errs []error
@@ -173,7 +177,7 @@ func (r *ChoApplicationReconciler) closePaths(ctx context.Context, app *choriste
 	}
 	for _, domain := range domains {
 		if owners.HasDomain(declared, domain.Name) {
-			errs = append(errs, r.pruneDomain(ctx, declared, domain, neighbours, owners, dns, databases, true))
+			errs = append(errs, r.pruneDomain(ctx, declared, domain, neighbours, owners, dns, databases, metrics, true))
 		}
 	}
 	return goerrors.Join(errs...)
@@ -247,6 +251,10 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 	if err != nil {
 		return owners, err
 	}
+	metrics, err := compiler.ReadMetrics(ctx, r.Client)
+	if err != nil {
+		return owners, err
+	}
 
 	var errs []error
 	declared, mine := map[string]bool{}, map[string]string{}
@@ -288,13 +296,13 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 		owners[namespace] = ownership.ApplicationOwner(app) // The cache may not know yet.
 	}
 	keeper := r.keeper(app)
-	rules, others := wantedRules(app, neighbours, owners, dns, databases)
+	rules, others := wantedRules(app, neighbours, owners, dns, databases, metrics)
 	if err := keeper.prepare(ctx, append(slices.Clone(rules), leftRules(app, owners, dns, databases)...)); err != nil {
 		return owners, goerrors.Join(append(errs, err)...)
 	}
 	for _, domain := range app.Spec.Domains {
 		if owners.HasDomain(app, domain.Name) {
-			errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, dns, databases, false))
+			errs = append(errs, r.pruneDomain(ctx, app, domain, neighbours, owners, dns, databases, metrics, false))
 		}
 	}
 	errs = append(errs, keeper.write(ctx, rules))
@@ -314,12 +322,12 @@ func (r *ChoApplicationReconciler) keeper(app *choristerv1alpha1.ChoApplication)
 
 // wantedRules returns what the application wants in the namespaces it owns: the policies
 // that open or close paths, and the others.
-func wantedRules(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases) (rules, others []*unstructured.Unstructured) {
+func wantedRules(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases, metrics compiler.Metrics) (rules, others []*unstructured.Unstructured) {
 	for _, domain := range app.Spec.Domains {
 		if !owners.HasDomain(app, domain.Name) {
 			continue
 		}
-		for _, object := range domainObjects(app, domain, neighbours, owners, dns, databases) {
+		for _, object := range domainObjects(app, domain, neighbours, owners, dns, databases, metrics) {
 			if slices.Contains(pathKinds, object.GroupVersionKind()) {
 				rules = append(rules, object)
 			} else {
@@ -341,6 +349,10 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 	if err != nil {
 		return err
 	}
+	metrics, err := compiler.ReadMetrics(ctx, r.Client)
+	if err != nil {
+		return err
+	}
 	declared := stillDeclared(app)
 	var namespaces []string
 	for _, domain := range declared.Spec.Domains {
@@ -348,7 +360,7 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 			namespaces = append(namespaces, app.Name+"-"+domain.Name)
 		}
 	}
-	rules, _ := wantedRules(declared, neighbours, owners, dns, databases)
+	rules, _ := wantedRules(declared, neighbours, owners, dns, databases, metrics)
 	rules = append(rules, leftRules(declared, owners, dns, databases)...)
 	keeper := r.keeper(app)
 	keeper.checks = []foreignCheck{
@@ -405,9 +417,10 @@ func (r *ChoApplicationReconciler) recordNamespaces(ctx context.Context, app *ch
 }
 
 // domainObjects returns everything the application wants in the namespace of a domain.
-func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases) []*unstructured.Unstructured {
+func domainObjects(app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases, metrics compiler.Metrics) []*unstructured.Unstructured {
 	var objects []*unstructured.Unstructured
 	policies := append(compiler.CompileDomainPolicies(app, domain.Name, owners, dns, databases), compiler.CompileLinkPolicies(app, domain.Name, neighbours, owners, databases)...)
+	policies = append(policies, compiler.CompileMetricsAccess(app, domain.Name, metrics)...)
 	for _, policy := range policies {
 		objects = append(objects, toUnstructured(policy))
 	}
@@ -483,10 +496,10 @@ func (r *ChoApplicationReconciler) checkTrafficEncrypted(ctx context.Context, ap
 // person made, and one that something else changes each time chorister writes it: write
 // tries that one again after a minute. With onlyClose it leaves everything that isn't a path, and the policy
 // that cuts off an isolated domain: without that one, paths are open again.
-func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases, onlyClose bool) error {
+func (r *ChoApplicationReconciler) pruneDomain(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases, metrics compiler.Metrics, onlyClose bool) error {
 	namespace := app.Name + "-" + domain.Name
 	wanted := map[string]*unstructured.Unstructured{}
-	for _, object := range domainObjects(app, domain, neighbours, owners, dns, databases) {
+	for _, object := range domainObjects(app, domain, neighbours, owners, dns, databases, metrics) {
 		wanted[object.GetKind()+"/"+object.GetName()] = object
 	}
 	kinds := isolationKinds
@@ -596,7 +609,8 @@ func (r *ChoApplicationReconciler) applicationsOfRule(ctx context.Context, objec
 
 // applicationsOfNamespace maps a namespace to every application with a domain that
 // has this name, and to those at the other end of their links. Both write policies
-// that depend on who owns it. For an object in a namespace it does the same.
+// that depend on who owns it. For an object in a namespace it does the same. The namespace of
+// the monitoring stack concerns all applications: their components may let its collector in.
 func (r *ChoApplicationReconciler) applicationsOfNamespace(ctx context.Context, object client.Object) []reconcile.Request {
 	namespace := object.GetNamespace()
 	if namespace == "" {
@@ -610,7 +624,7 @@ func (r *ChoApplicationReconciler) applicationsOfNamespace(ctx context.Context, 
 	var requests []reconcile.Request
 	for i := range list.Items {
 		app := &list.Items[i]
-		if hasDomainIn(app, namespace) {
+		if hasDomainIn(app, namespace) || object.GetNamespace() == "" && compiler.IsMonitoring(object) {
 			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
 			requests = append(requests, r.linkedApplications(ctx, app)...)
 		}
