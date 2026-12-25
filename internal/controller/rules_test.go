@@ -530,6 +530,23 @@ var _ = Describe("The kinds of chorister", func() {
 		Expect(found[0].Details["notBefore"]).NotTo(BeEmpty())
 	})
 
+	It("get no record before the API server uses those of a new version", func() {
+		tamper()
+		r.Schemas = &SchemaGuard{Client: direct}
+		revision := cluster.Status.Audited.Revision
+		wait := func() time.Duration {
+			result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cluster)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+			return result.RequeueAfter
+		}
+		Expect(wait()).To(BeNumerically("~", servedAfter, time.Second), "it would drop the fields that are new")
+		Expect(cluster.Status.Audited.Revision).To(Equal(revision))
+		r.Schemas.updated = r.Schemas.updated.Add(-servedAfter)
+		tamper()
+		Expect(wait()).NotTo(BeNumerically("~", servedAfter, time.Second), "a change by somebody else doesn't hold it up")
+	})
+
 	It("are brought up to date by a new version, which is no part of a later gap", func() {
 		tamper()
 		for i, fact := range cluster.Status.Audited.Facts {

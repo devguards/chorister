@@ -188,6 +188,24 @@ type SchemaGuard struct {
 	Cache  cache.Cache
 
 	changes changesSeen
+
+	mu sync.Mutex
+	// looked says that this process has put the kinds right once. updated is when, if there was
+	// something to change.
+	looked  bool
+	updated time.Time
+}
+
+// servedAfter is how long the API server may go on with the old version of a kind after it
+// took the new one. Until then it drops the fields that only the new one has.
+const servedAfter = 5 * time.Second
+
+// settles returns how long to wait until the API server uses the kinds of this version. It is
+// only for the start of a new version, so nobody can keep chorister waiting.
+func (g *SchemaGuard) settles() time.Duration {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return servedAfter - time.Since(g.updated)
 }
 
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=list;watch;create
@@ -201,13 +219,24 @@ func (g *SchemaGuard) Start(ctx context.Context) error {
 // putBack makes the kinds what chorister ships. An object that somebody wrote in the meantime
 // keeps what the API server put in; see unedited.go.
 func (g *SchemaGuard) putBack(ctx context.Context) error {
+	changed, err := g.putRight(ctx)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if changed && !g.looked {
+		g.updated = time.Now()
+	}
+	g.looked = g.looked || err == nil
+	return err
+}
+
+func (g *SchemaGuard) putRight(ctx context.Context) (changed bool, _ error) {
 	shipped, err := admission.Schemas()
 	if err != nil {
-		return err
+		return false, err
 	}
 	kinds, err := admission.Look(ctx, g.Client, shipped)
 	if err != nil {
-		return err
+		return false, err
 	}
 	log := logf.FromContext(ctx).WithName("schema-guard")
 	for i, kind := range kinds {
@@ -215,20 +244,22 @@ func (g *SchemaGuard) putBack(ctx context.Context) error {
 		case kind.Problem == "":
 		case kind.Object == nil:
 			if err := g.Client.Create(ctx, shipped[i].DeepCopy()); err != nil && !errors.IsAlreadyExists(err) {
-				return err
+				return changed, err
 			}
+			changed = true
 			log.Info("Put back a kind that was missing", "rule", kind.Name)
 		default:
 			fixed := kind.Object.DeepCopy()
 			fixed.Object["spec"] = shipped[i].DeepCopy().Object["spec"]
 			if err := g.Client.Update(ctx, fixed); err != nil {
-				return err
+				return changed, err
 			}
+			changed = true
 			g.changes.note(shipped[i], kind.Object)
 			log.Info("Put right a kind that was changed", "rule", kind.Name)
 		}
 	}
-	return nil
+	return changed, nil
 }
 
 // changesSeen are the changes that a guard put right and that aren't on record yet: which

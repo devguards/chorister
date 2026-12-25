@@ -135,6 +135,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if err := r.Schemas.putBack(ctx); err != nil {
 			log.Error(err, "Failed to put right the kinds of chorister")
 		}
+		if wait := r.Schemas.settles(); wait > 0 {
+			return ctrl.Result{RequeueAfter: wait}, nil
+		}
 	}
 	if err := r.checkRecord(ctx, cluster); err != nil {
 		return ctrl.Result{}, err
