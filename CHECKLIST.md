@@ -123,6 +123,11 @@ Nothing left here.
 
 ## Waiting for a user to ask
 
+- [ ] **Helper programs of a service mesh or a log shipper in production.** chorister reports every container that something else adds, for
+      ever. It needs two things together: an entry in the ChoCluster that allows a helper by name and image repository, on record,
+      and a declared path from production to the namespace where its server runs. Without the path the helper starts and reaches nothing.
+      A mesh also needs its CNI plugin, because production lets no container change the network of its pod.
+
 - Rollback of a promotion.
 - The NATS and Dragonfly operators instead of plain StatefulSets.
 - Clearing the ~130 style warnings from the linter.
