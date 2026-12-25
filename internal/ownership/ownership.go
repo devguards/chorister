@@ -123,6 +123,9 @@ func (c Claim) Check(ns *corev1.Namespace) error {
 		return refuse("it exists already, without the annotation %s=%s that chorister writes when it creates a namespace: "+
 			"choose another name, or delete the namespace if nobody needs it", Annotation, c.Owner)
 	default:
+		if !ns.DeletionTimestamp.IsZero() {
+			return refuse("it belonged to %s, and is being deleted. That can take a few minutes: try again when it is gone", owner)
+		}
 		return refuse("it already belongs to %s: choose another name", owner)
 	}
 }

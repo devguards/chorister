@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -96,6 +97,13 @@ func TestOf(t *testing.T) {
 			Note(details, app, all...)
 			if (details["withoutBackup"] == "") != tt.goes || (details["lastBackup"] != "") != (all[0].Backup != nil) {
 				t.Errorf("the event says %v", details)
+			}
+			app.Annotations = map[string]string{choristerv1alpha1.WithoutBackupAnnotation: "pay/main",
+				edits.Annotation: edits.Encode([]edits.Edit{{User: "dana", What: edits.WithoutBackup + "pay/main", UIDs: []string{string(all[0].UID)}}})}
+			details = map[string]string{}
+			Note(details, app, all...)
+			if older := all[0].Backup != nil; !tt.goes && (!strings.Contains(details["withoutBackup"], "allowed by dana") || strings.Contains(details["withoutBackup"], "lastBackup") != older) {
+				t.Errorf("the event with a permission says %v", details)
 			}
 		})
 	}

@@ -154,16 +154,29 @@ func endLostApprovals(ctx context.Context, c client.Client, pr *choristerv1alpha
 // requestsOfMember returns the requests that a membership may have an approval for.
 func (r *ChoPromotionRequestReconciler) requestsOfMember(ctx context.Context, obj client.Object) []reconcile.Request {
 	m := obj.(*choristerv1alpha1.ChoDomainMembership)
+	return r.openRequests(ctx, func(pr *choristerv1alpha1.ChoPromotionRequest) bool {
+		return pr.Namespace == m.Namespace && pr.Spec.Application == m.Spec.Application &&
+			slices.ContainsFunc(pr.Status.Approvals, func(a choristerv1alpha1.PromotionApproval) bool { return a.Approver == m.Spec.Identity })
+	})
+}
+
+// requestsOfApplication returns those that a change of any application can put an end to: it can open a way
+// for a domain of another one. Nobody should approve a request in vain.
+func (r *ChoPromotionRequestReconciler) requestsOfApplication(ctx context.Context, _ client.Object) []reconcile.Request {
+	return r.openRequests(ctx, func(*choristerv1alpha1.ChoPromotionRequest) bool { return true })
+}
+
+// openRequests returns those that aren't decided yet, and that concern somebody.
+func (r *ChoPromotionRequestReconciler) openRequests(ctx context.Context, concerns func(*choristerv1alpha1.ChoPromotionRequest) bool) []reconcile.Request {
 	list := &choristerv1alpha1.ChoPromotionRequestList{}
-	if err := r.List(ctx, list, client.InNamespace(m.Namespace)); err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to list promotion requests for ChoDomainMembership", "name", m.Name)
+	if err := r.List(ctx, list); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list promotion requests")
 		return nil
 	}
 	var requests []reconcile.Request
-	for _, pr := range list.Items {
-		if pr.Spec.Application == m.Spec.Application && slices.ContainsFunc(pr.Status.Approvals, func(a choristerv1alpha1.PromotionApproval) bool { return a.Approver == m.Spec.Identity }) &&
-			!isTerminalPromotion(&pr) && !isCopied(&pr) {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&pr)})
+	for i := range list.Items {
+		if pr := &list.Items[i]; !isTerminalPromotion(pr) && !isCopied(pr) && concerns(pr) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
 		}
 	}
 	return requests

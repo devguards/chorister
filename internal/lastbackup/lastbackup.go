@@ -337,6 +337,9 @@ func Note(details map[string]string, app *choristerv1alpha1.ChoApplication, data
 // allowedBy says who allowed to delete a database without a last backup, and when.
 func allowedBy(app *choristerv1alpha1.ChoApplication, d Database) string {
 	if e := permission(app, d.Name, d.UID); e != nil {
+		if d.Backup != nil {
+			return fmt.Sprintf("%s: what changed after the backup in lastBackup is in none, allowed by %s at %s", d.Name, e.User, e.At.UTC().Format(time.RFC3339))
+		}
 		return fmt.Sprintf("%s, allowed by %s at %s", d.Name, e.User, e.At.UTC().Format(time.RFC3339))
 	}
 	return d.Name + ", and nobody had allowed it"

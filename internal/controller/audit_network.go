@@ -47,6 +47,10 @@ func egressPath(network *choristerv1alpha1.ChoNetwork, target choristerv1alpha1.
 }
 
 func ingressPath(network *choristerv1alpha1.ChoNetwork, urlPath string) string {
+	if strings.HasPrefix(network.Namespace, SandboxNamespace(network.Spec.Application, network.Spec.Domain, "")) {
+		return fmt.Sprintf("route to %s/%s:%d%s in a sandbox, which has no gateway: nothing reaches it from the internet",
+			network.Spec.Application, network.Spec.Domain, network.Spec.Ingress.Port, urlPath)
+	}
 	return fmt.Sprintf("internet to %s/%s:%d%s without a login", network.Spec.Application, network.Spec.Domain, network.Spec.Ingress.Port, urlPath)
 }
 

@@ -1571,6 +1571,8 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(r.requestsOfMember(ctx, m)).To(ConsistOf(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)}))
 		m.Spec.Identity = "bob@example.com"
 		Expect(r.requestsOfMember(ctx, m)).To(BeEmpty())
+		other := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "elsewhere"}} // Its links can open ways here.
+		Expect(r.requestsOfApplication(ctx, other)).To(ContainElement(reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)}))
 	})
 
 	It("follows stricter rules and an isolation at once, also after it was approved", func() {

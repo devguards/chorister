@@ -116,7 +116,7 @@ means:
   A domain that has no ChoCompute at all, in neither of them, is new: there any name is accepted, with a warning, so a whole application can
   come from Git with its names. Until the ChoCompute is in production its way is closed, and `Valid` or `LinksReady` lists every name that waits. A promotion that would remove a compute that is named fails (`ArchivedDependency`).
   Who approves a promotion sees every way of the domain and for whom it is (`status.content.ways`), and has to be asked again if one
-  opens after the request (`WaysChanged`). Taking a name out closes at once, also while the audit log is down. Adding one waits for the log.
+  opens after the request (`WaysChanged`), as soon as the application changes, so nobody approves it in vain. Taking a name out closes at once, also while the audit log is down. Adding one waits for the log.
   An open connection of the program ended within a second after the edit (measured eight times on a cluster on 2026-12-25, with the machine half
   busy). It takes longer when the machine is overloaded, or when chorister is still at work on the edit before.
   Taking out the last one with `computes` itself opens the way to the whole domain, so an empty list is refused.

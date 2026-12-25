@@ -1042,6 +1042,11 @@ var _ = Describe("Audit events", func() {
 		}
 		last := func() map[string]string { return log.Events[len(log.Events)-1].Details }
 
+		It("never says that something in a sandbox is open to the internet", func() {
+			network.Namespace = name + "-api-sandbox-dana"
+			Expect(openedBy(network, nil, []*unstructured.Unstructured{compiler.CompileIngressHTTPRoute(network)})).To(ConsistOf(And(Not(HavePrefix("internet")), ContainSubstring("/open in a sandbox"))))
+		})
+
 		It("opens only what the log has, closes at once, and names who did it", func() {
 			refused(r, network)
 			Expect(open()).To(BeEmpty())
