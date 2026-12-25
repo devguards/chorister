@@ -80,8 +80,7 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       `run-all.sh` makes a cluster without Cilium. In 07, 08, 10 and 11 fixtures have fields the API doesn't know,
       in 06 the application has.
       A missing requirement prints `[SKIP]` and counts as passed. `run.sh` of the others leaves the cluster behind when a check fails.
-- [ ] **What changed without an edit still counts in some objects (seen).** Applications, ChoNetworks and production are safe.
-      A promotion takes a value from a sandbox that nobody put there.
+- [ ] **What changed without an edit still counts in some objects (seen).** Applications, ChoNetworks and components are safe.
       The ChoCluster gets an event, but its DNS setting still opens paths. A membership that lost its expiry date this way
       never ends, and the log says that chorister changed it.
 - [ ] **Nobody has restored a backup of a database yet.** Those of production reach the bucket (tried with StackGres 1.19.8 and

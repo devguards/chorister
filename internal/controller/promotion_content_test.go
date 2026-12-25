@@ -1702,6 +1702,58 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(runs().Image).To(HavePrefix("good:2"))
 		})
 
+		It("when a component in the sandbox changed without an edit", func() {
+			again := func(name string) {
+				GinkgoHelper()
+				pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-" + name, Namespace: ns}, Spec: pr.Spec}
+				Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+				settle()
+			}
+			computes := &ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			look(computes, compute)
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Pending"))
+			approve("bob@example.com")
+
+			cure := addDefault("chocomputes", []string{"--injected"}, "args")
+			Eventually(func() []string {
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(compute), compute)).To(Succeed())
+				return compute.Spec.Args
+			}).ShouldNot(BeEmpty())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+			approve("carol@example.com")
+			settle()
+			Expect(failure()).To(ContainSubstring("ChoCompute/web: args"), "also before the controller of the component has looked")
+			Expect(meta.FindStatusCondition(pr.Status.Conditions, "Failed").Reason).To(Equal("ChangedWithoutEdit"))
+			look(computes, compute)
+			cure()
+
+			By("an edit of something else, once the kind is right again")
+			setImage("good:2")
+			look(computes, compute)
+			Expect(compute.Spec.Args).NotTo(BeEmpty())
+			again("other")
+			Expect(failure()).To(ContainSubstring("ChoCompute/web: args"))
+
+			By("an edit that takes it out")
+			Eventually(func() []string {
+				compute.Spec.Args = nil
+				setImage("good:3")
+				return compute.Spec.Args
+			}).Should(BeEmpty())
+			look(computes, compute)
+			again("clean")
+			Expect(pr.Status.Phase).To(Equal("Pending"))
+
+			By("and one that somebody wants")
+			compute.Spec.Args = []string{"--injected"}
+			setImage("good:4")
+			look(computes, compute)
+			again("wanted")
+			Expect(pr.Status.Phase).To(Equal("Pending"))
+			Expect(inProduction()).To(BeEmpty())
+		})
+
 		It("when somebody creates a component there", func() {
 			app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
 				Allowlist: []choristerv1alpha1.EgressTarget{{Host: "allowed.example", Port: 443}}}}

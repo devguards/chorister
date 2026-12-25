@@ -132,6 +132,11 @@ type ChoComputeStatus struct {
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 
+	// audited is what the spec was after its last edit. What differs from that without
+	// another edit can't be promoted.
+	// +optional
+	Audited *AuditedState `json:"audited,omitempty"`
+
 	// ready indicates whether the compute resource is fully available.
 	// +optional
 	Ready bool `json:"ready,omitempty"`

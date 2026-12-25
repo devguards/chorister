@@ -67,10 +67,15 @@ func isPromoted(ctx context.Context, c client.Client, obj client.Object) (bool, 
 }
 
 // holdUnpromoted says in the status of obj, a component with a workload, that nothing is
-// written because of it, if no promotion put it into production like this. The caller has to
+// written because of it, if no promotion put it into production like this. It also keeps on
+// record what somebody edited last, for a promotion of it. The caller has to
 // go on with the same obj: what it reads again can be something else by then. A result that isn't
 // empty means to stop here.
 func holdUnpromoted(ctx context.Context, c client.Client, obj client.Object) (ctrl.Result, error) {
+	// First, as the answer of the API server replaces obj.
+	if err := noteContent(ctx, c, obj); err != nil {
+		return ctrl.Result{}, err
+	}
 	promoted, err := isPromoted(ctx, c, obj)
 	if err != nil || promoted {
 		return ctrl.Result{}, err

@@ -111,7 +111,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		log.Info("Promotion request waits for the digests of its images", "name", pr.Name, "reason", unresolved.message)
 		return ctrl.Result{RequeueAfter: imageRetryInterval}, r.Status().Update(ctx, pr)
 	}
-	if refusal != nil && !ownership.IsRefused(refusal) {
+	if refusal != nil && !ownership.IsRefused(refusal) && !goerrors.Is(refusal, errUnedited) {
 		return ctrl.Result{}, refusal
 	}
 	if err := auditPromotionDecisions(ctx, r.Client, r.AuditLogger, pr); err != nil {
@@ -141,6 +141,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		return r.waitForRollout(ctx, pr, production)
 	}
 
+	if goerrors.Is(refusal, errUnedited) {
+		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, choristerv1alpha1.ReasonChangedWithoutEdit, "The sandbox can't be promoted: "+refusal.Error())
+	}
 	if refusal != nil {
 		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reasonNamespaceRefused, refusal.Error())
 	}
@@ -418,7 +421,8 @@ func (r *ChoPromotionRequestReconciler) askAgain(ctx context.Context, pr *choris
 // promotionContent reads what the promotion copies. The first time, it saves the
 // summary in the status, which the approvals then stand for. It returns a
 // RefusedError for somebody else's sandbox, before anything of it can be seen, and
-// an unresolvedError if the request has to wait for the digest of an image.
+// an unresolvedError if the request has to wait for the digest of an image, and errUnedited
+// if something in the sandbox changed without an edit.
 func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, target client.Client, cluster string) (promotionContent, error) {
 	if isTerminalPromotion(pr) || isCopied(pr) {
 		return nil, nil
@@ -428,6 +432,9 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 		return nil, err
 	}
 	content, err := readPromotionContent(ctx, r.Client, sandboxNs)
+	if err == nil {
+		err = content.checkEdited() // Before the images get their digests.
+	}
 	if err != nil {
 		return nil, err
 	}

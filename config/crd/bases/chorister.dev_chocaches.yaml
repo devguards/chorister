@@ -159,6 +159,76 @@ spec:
                 description: archivedAt is the time the resource was archived.
                 format: date-time
                 type: string
+              audited:
+                description: |-
+                  audited is what the spec was after its last edit. What differs from that without
+                  another edit can't be promoted.
+                properties:
+                  edits:
+                    description: |-
+                      edits is up to which note of the webhook in the annotation chorister.dev/edits
+                      the changes are on record, so that every editor is named once.
+                    format: int64
+                    type: integer
+                  facts:
+                    description: facts are the recorded values that later events are
+                      compared with.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  generation:
+                    description: generation is the metadata.generation the last event
+                      was written for.
+                    format: int64
+                    type: integer
+                  pending:
+                    description: |-
+                      pending are events, as JSON, that the log may not have yet. They are saved
+                      here before they are written, so that a change can't get lost even if it is
+                      undone before the log has taken it.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  pendingSeals:
+                    description: |-
+                      pendingSeals show, one for each of pending, that chorister itself wrote the event.
+                      One without a seal doesn't get into the log.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  revision:
+                    description: |-
+                      revision counts the recorded changes. It keeps the IDs of two events apart
+                      when the same change happens twice, such as isolating a domain again.
+                    format: int64
+                    type: integer
+                  specKind:
+                    description: |-
+                      specKind is a hash of the kind that specParts were made with. With another version of
+                      the kind, the same object can read differently although nobody changed it.
+                    type: string
+                  specParts:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      specParts are the hashes of the parts of the recorded spec, by name such as
+                      policy or domains[payments], of the fields of those, such as domains[payments]/consumes,
+                      and of all of it as "whole spec". They tell which parts a later edit changed, and
+                      whether something changed without one.
+                    type: object
+                  unedited:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      unedited are the parts of the spec that changed although nobody edited the object,
+                      with the hash of what they are now. specParts keeps what somebody made of them last.
+                    type: object
+                required:
+                - revision
+                type: object
               compiledWithRevision:
                 description: compiledWithRevision is the controller revision that
                   compiled this resource.

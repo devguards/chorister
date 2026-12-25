@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -198,16 +199,39 @@ func specHashes(obj client.Object) map[string]string {
 	return hashes
 }
 
+// auditedOf returns status.audited of obj, which every kind has whose content is compared.
+func auditedOf(obj client.Object) *choristerv1alpha1.AuditedState {
+	return *auditedIn(obj)
+}
+
+func auditedIn(obj client.Object) **choristerv1alpha1.AuditedState {
+	return reflect.ValueOf(obj).Elem().FieldByName("Status").FieldByName("Audited").Addr().Interface().(**choristerv1alpha1.AuditedState)
+}
+
+// noteContent keeps in the status of a component what its spec was after the last edit, and
+// what changed since without one. Nobody is told: in a sandbox it can run, and only a
+// promotion of it is refused.
+func noteContent(ctx context.Context, c client.Client, obj client.Object) error {
+	next := &choristerv1alpha1.AuditedState{Generation: obj.GetGeneration(), SpecKind: kindOf(obj).version, SpecParts: specHashes(obj)}
+	keepUnedited(obj, next, map[string]string{})
+	audited := auditedIn(obj)
+	if equality.Semantic.DeepEqual(*audited, next) {
+		return nil
+	}
+	*audited = next
+	return c.Status().Update(ctx, obj)
+}
+
 // readsAnew tells that the hashes on record are those of another version of chorister.
 func readsAnew(obj client.Object) bool {
-	audited := *auditSubjectOf(obj).audited
+	audited := auditedOf(obj)
 	return audited != nil && audited.SpecParts != nil && audited.SpecKind != kindOf(obj).version
 }
 
 // unedited returns the parts of the spec that changed without an edit since they were
 // recorded, with the hash of what they are now.
 func unedited(obj client.Object) map[string]string {
-	audited := *auditSubjectOf(obj).audited
+	audited := auditedOf(obj)
 	if audited == nil || audited.SpecParts == nil {
 		return nil
 	}
@@ -233,7 +257,7 @@ func unedited(obj client.Object) map[string]string {
 
 // uneditedEvents returns the events about a spec that nobody edited since the last event.
 func uneditedEvents(obj client.Object, next *choristerv1alpha1.AuditedState) ([]audit.Event, error) {
-	audited := *auditSubjectOf(obj).audited
+	audited := auditedOf(obj)
 	found, anew := unedited(obj), readsAnew(obj)
 	if audited.SpecParts == nil || !anew && maps.Equal(found, audited.Unedited) {
 		return nil, nil
@@ -286,7 +310,7 @@ func objectName(obj client.Object) string {
 // keepUnedited leaves on record what the parts were that changed without an edit and that
 // nobody edited since, and says so in the event about an edit.
 func keepUnedited(obj client.Object, next *choristerv1alpha1.AuditedState, details map[string]string) {
-	audited := *auditSubjectOf(obj).audited
+	audited := auditedOf(obj)
 	if audited == nil {
 		return
 	}
@@ -320,14 +344,14 @@ func keepUnedited(obj client.Object, next *choristerv1alpha1.AuditedState, detai
 	}
 }
 
-// uneditedMessage says for the status what changed without an edit, and what to do.
-func uneditedMessage(obj client.Object) string {
+// uneditedParts names what changed without an edit, with the fields.
+func uneditedParts(obj client.Object) []string {
 	parts := slices.Sorted(maps.Keys(unedited(obj)))
 	hashes := specHashes(obj)
 	names := make([]string, 0, len(parts))
 	for _, part := range parts {
 		var fields []string
-		for _, field := range changedParts((*auditSubjectOf(obj).audited).SpecParts, hashes, true) {
+		for _, field := range changedParts(auditedOf(obj).SpecParts, hashes, true) {
 			if name, ok := strings.CutPrefix(field, part+"/"); ok {
 				fields = append(fields, name)
 			}
@@ -337,7 +361,29 @@ func uneditedMessage(obj client.Object) string {
 		}
 		names = append(names, part)
 	}
+	return names
+}
+
+// uneditedMessage says for the status what changed without an edit, and what to do.
+func uneditedMessage(obj client.Object) string {
 	return joinMessages(append([]string{fmt.Sprintf("Nothing opens or starts because of this object, as its content changed although nobody edited it. "+
 		"If what is there now is wrong, take it out with an edit. If it is right, take it out and put it in again. "+
-		"The audit log has it under %s. What changed", actionUnedited)}, names...))
+		"The audit log has it under %s. What changed", actionUnedited)}, uneditedParts(obj)...))
+}
+
+// checkEdited returns an error with errUnedited if somebody else than an editor changed a
+// component of a sandbox. No sandbox has it like this because of a person, so nobody can ask
+// for it in production.
+func (content promotionContent) checkEdited() error {
+	var changed []string
+	for _, r := range content {
+		if parts := uneditedParts(r.object); len(parts) > 0 {
+			changed = append(changed, r.kind+"/"+r.object.GetName()+": "+strings.Join(parts, ", "))
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w. If what is there now is wrong, take it out with an edit. If it is right, take it out and put it in again. "+
+		"Then ask again. A changed kind (CustomResourceDefinition) does that, which the audit log has under Schemas. %s", errUnedited, strings.Join(changed, "; "))
 }
