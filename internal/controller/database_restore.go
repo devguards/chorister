@@ -42,8 +42,13 @@ type restoreError string
 func (e restoreError) Error() string { return string(e) }
 
 // isEarlier tells whether something with the name of db is of a database that had this name before. Not if db had an
-// SGCluster already: then it has that one's volumes, which are older if db took it over.
-func isEarlier(db *choristerv1alpha1.ChoDatabase, object metav1.Object) bool {
+// SGCluster already: then it has that one's volumes, which are older if db took it over. And not a volume claim in
+// production without the mark that its time is over: somebody deleted the database past the rules, so the claim stays,
+// and db gets the data back.
+func isEarlier(db *choristerv1alpha1.ChoDatabase, object metav1.Object, sandbox bool) bool {
+	if claim, ok := object.(*corev1.PersistentVolumeClaim); ok && !sandbox && claim.Annotations[expiredAnnotation] == "" {
+		return false
+	}
 	made := object.GetCreationTimestamp()
 	return made.Before(&db.CreationTimestamp) && meta.FindStatusCondition(db.Status.Conditions, conditionApplied) == nil
 }
@@ -56,6 +61,7 @@ func (r *ChoDatabaseReconciler) earlierData(ctx context.Context, db *choristerv1
 		return restoreError("It isn't made yet, because it would begin with the data of the database that had its name before: " + what + " is still there. " +
 			"Kubernetes deletes it in about a minute. If it doesn't, look at who keeps it")
 	}
+	sandbox := r.isInSandbox(ctx, db.Namespace)
 	cluster := &unstructured.Unstructured{}
 	cluster.SetGroupVersionKind(sgClusterGVK)
 	err := r.Get(ctx, client.ObjectKeyFromObject(own), cluster)
@@ -64,7 +70,7 @@ func (r *ChoDatabaseReconciler) earlierData(ctx context.Context, db *choristerv1
 		return err
 	case err == nil && cluster.GetDeletionTimestamp() == nil:
 		return nil
-	case err == nil && isEarlier(db, cluster):
+	case err == nil && isEarlier(db, cluster, sandbox):
 		return refuse("SGCluster " + own.GetName())
 	}
 	claims := &corev1.PersistentVolumeClaimList{}
@@ -72,7 +78,7 @@ func (r *ChoDatabaseReconciler) earlierData(ctx context.Context, db *choristerv1
 		return fmt.Errorf("look for volumes of %s: %w", own.GetName(), err)
 	}
 	for i := range claims.Items {
-		if isEarlier(db, &claims.Items[i]) {
+		if isEarlier(db, &claims.Items[i], sandbox) {
 			return refuse("volume claim " + claims.Items[i].Name)
 		}
 	}

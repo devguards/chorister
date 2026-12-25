@@ -500,7 +500,7 @@ func markVolumes(ctx context.Context, c client.Client, obj client.Object) error 
 		if _, marked := claim.Annotations[expiredAnnotation]; !l.isVolume(claim) || !usesClaim(obj, claim.Name) || marked == (*l.state == lifecycleDeletable) {
 			continue
 		}
-		if db, ok := obj.(*choristerv1alpha1.ChoDatabase); ok && isEarlier(db, claim) {
+		if db, ok := obj.(*choristerv1alpha1.ChoDatabase); ok && isEarlier(db, claim, false) {
 			continue // Without the mark, Kubernetes may not collect it: see the policy "volumes".
 		}
 		if err := switchMark(ctx, c, claim); err != nil {
@@ -514,7 +514,7 @@ func markVolumes(ctx context.Context, c client.Client, obj client.Object) error 
 // If its SGCluster was lost, the claims keep the StatefulSet of that one as their controller.
 // The next one can't own them then, and StackGres' work on the database fails at each round.
 // Those of a deleted database keep theirs: without an owner, Kubernetes would never collect them.
-func dropDeadOwners(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase) error {
+func dropDeadOwners(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase, sandbox bool) error {
 	claims := &corev1.PersistentVolumeClaimList{}
 	if err := c.List(ctx, claims, client.InNamespace(db.Namespace)); err != nil {
 		return fmt.Errorf("list volume claims: %w", err)
@@ -532,7 +532,7 @@ func dropDeadOwners(ctx context.Context, c client.Client, db *choristerv1alpha1.
 	}
 	for i := range claims.Items {
 		claim := &claims.Items[i]
-		if !ofDatabase(claim) || isEarlier(db, claim) {
+		if !ofDatabase(claim) || isEarlier(db, claim, sandbox) {
 			continue
 		}
 		var alive []metav1.OwnerReference

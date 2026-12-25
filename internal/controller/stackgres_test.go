@@ -789,12 +789,19 @@ var _ = Describe("A database with StackGres", func() {
 			volume := func(made metav1.Time) client.Object {
 				one := claim.DeepCopy()
 				one.CreationTimestamp = made
+				one.Annotations = map[string]string{expiredAnnotation: annotationTrue}
+				return one
+			}
+			left := func() client.Object { // Somebody deleted the database past the rules.
+				one := volume(before)
+				one.SetAnnotations(nil)
 				return one
 			}
 			isNew := func(db *choristerv1alpha1.ChoDatabase) { db.Spec.RestoreFrom, db.CreationTimestamp = "", now }
 			for why, there := range map[string][]client.Object{
 				"SGCluster pay-main is still there": {cluster(before, true), volume(before)},
 				"volume claim data is still there":  {volume(before)},
+				"SGCluster pay-main is":             {cluster(before, true), left()},
 				"":                                  {cluster(before, false), volume(before)}, // Somebody only lost its ChoDatabase.
 			} {
 				_, _, err := begin(plan, isNew, there...)
@@ -807,6 +814,9 @@ var _ = Describe("A database with StackGres", func() {
 			c, _, err := begin(plan, isNew, volume(now)) // Somebody deleted its own SGCluster.
 			Expect(err).NotTo(HaveOccurred())
 			Expect(beginsWith(c)).To(BeEmpty())
+			c, _, err = begin(plan, isNew, left())
+			Expect(err).NotTo(HaveOccurred(), "nobody gave that data up")
+			Expect(beginsWith(c)).To(BeEmpty())
 			took := func(db *choristerv1alpha1.ChoDatabase) { // The same, and it had taken that over.
 				isNew(db)
 				db.Status.Conditions = []metav1.Condition{{Type: conditionApplied, Status: metav1.ConditionTrue}}
@@ -816,19 +826,31 @@ var _ = Describe("A database with StackGres", func() {
 
 			By("which Kubernetes can only collect while they have their dead owner and the mark that their time is over")
 			owned := volume(before)
-			owned.SetAnnotations(map[string]string{expiredAnnotation: annotationTrue})
 			owned.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "pay-main", UID: "dead"}})
 			for want, change := range map[int]func(*choristerv1alpha1.ChoDatabase){1: isNew, 0: took} {
 				_, db := databaseAtWork()
 				change(db)
 				writes := 0
 				c := withStackGres(&writes, owned.DeepCopyObject().(client.Object))
-				Expect(dropDeadOwners(ctx, c, db)).To(Succeed())
+				Expect(dropDeadOwners(ctx, c, db, false)).To(Succeed())
 				Expect(markVolumes(ctx, c, db)).To(Succeed())
 				kept := &corev1.PersistentVolumeClaim{}
 				Expect(c.Get(ctx, client.ObjectKeyFromObject(owned), kept)).To(Succeed())
 				Expect(kept.OwnerReferences).To(HaveLen(want))
 				Expect(kept.Annotations).To(HaveLen(want))
+			}
+
+			By("or without one, if the next database shall have it")
+			owned.SetAnnotations(nil)
+			for sandbox, want := range map[bool]int{true: 1, false: 0} {
+				_, db := databaseAtWork()
+				isNew(db)
+				writes := 0
+				c := withStackGres(&writes, owned.DeepCopyObject().(client.Object))
+				Expect(dropDeadOwners(ctx, c, db, sandbox)).To(Succeed())
+				kept := &corev1.PersistentVolumeClaim{}
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(owned), kept)).To(Succeed())
+				Expect(kept.OwnerReferences).To(HaveLen(want))
 			}
 		})
 

@@ -181,7 +181,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	// ---- Normal Active reconciliation ----
 
-	if err := dropDeadOwners(ctx, r.Client, db); err != nil {
+	if err := dropDeadOwners(ctx, r.Client, db, r.isInSandbox(ctx, db.Namespace)); err != nil {
 		return ctrl.Result{}, err
 	}
 
