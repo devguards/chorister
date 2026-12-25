@@ -183,6 +183,10 @@ func TestFindingsOverThePeriod(t *testing.T) {
 			found: audit.Event{Action: "WebhooksMissing", Resource: "ChoCluster/cluster", Details: map[string]string{"problems": "ValidatingWebhookConfiguration chorister-validating-webhook-configuration is missing"}},
 			gone:  audit.Event{Action: "WebhooksRestored", Resource: "ChoCluster/cluster", Details: map[string]string{"previous.problems": "ValidatingWebhookConfiguration chorister-validating-webhook-configuration is missing"}},
 			holds: func(c *content) { c.compliance.Checks[0].Status = report.CheckFail }},
+		{name: "rights of chorister", title: "all the rights that it needs for its work",
+			found: audit.Event{Action: "OwnRightsMissing", Resource: "ChoCluster/cluster", Details: map[string]string{"problems": "chorister can't close links"}},
+			gone:  audit.Event{Action: "OwnRightsRestored", Resource: "ChoCluster/cluster", Details: map[string]string{"previous.problems": "chorister can't close links"}},
+			holds: func(c *content) { c.compliance.Checks[2].Status = report.CheckFail }},
 		{name: "backups", title: "A database in production had no backups, or they had a problem**: web/main. It has no backups",
 			found: event("DatabaseNotBackedUp", "database", "web/main", "state", "It has no backups"),
 			gone:  event("DatabaseBackedUpAgain", "database", "web/main", "state", "It has no backups"),
@@ -261,7 +265,7 @@ func TestFindingsOverThePeriod(t *testing.T) {
 				log := periodLog(start, collected, all)
 				state := &content{access: &access.Matrix{}, policies: []unstructured.Unstructured{}, log: log,
 					compliance: &report.ComplianceResult{Checks: []report.ComplianceCheck{{ControlID: "admission-rules-installed", Status: report.CheckPass},
-						{ControlID: "databases-backed-up", Status: report.CheckPass}}},
+						{ControlID: "databases-backed-up", Status: report.CheckPass}, {ControlID: report.OwnProtectionControl, Status: report.CheckPass}}},
 					declared: &declared{Application: choristerv1alpha1.ChoApplication{Status: choristerv1alpha1.ChoApplicationStatus{Rules: &choristerv1alpha1.NetworkRules{}, Access: &choristerv1alpha1.AccessStatus{CheckedAt: metav1.Time{Time: collected}}}}}}
 				if c.ended == notEnded {
 					k.holds(state)
@@ -283,7 +287,7 @@ func TestFindingsOverThePeriod(t *testing.T) {
 					}
 					return
 				}
-				if (k.name == "admission rules" || k.name == "webhooks" || k.name == "backups" || k.name == "changes") && c.holds && c.began == forgot {
+				if (k.name == "admission rules" || k.name == "webhooks" || k.name == "rights of chorister" || k.name == "backups" || k.name == "changes") && c.holds && c.began == forgot {
 					if !slices.ContainsFunc(s.f.holds, func(f finding) bool { return strings.HasPrefix(f.title, "Check failed") }) {
 						t.Error("the check that failed isn't there")
 					}

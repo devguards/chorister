@@ -35,6 +35,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/selfcheck"
 )
 
 var _ = Describe("The way from the API server to the webhooks", func() {
@@ -49,7 +50,9 @@ var _ = Describe("The way from the API server to the webhooks", func() {
 	create := func(o client.Object) {
 		o.SetNamespace(Namespace())
 		ExpectWithOffset(1, k8sClient.Create(ctx, o)).To(Succeed())
-		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, o, client.GracePeriodSeconds(0)))).To(Succeed()) })
+		DeferCleanup(func() {
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, o, client.GracePeriodSeconds(0)))).To(Succeed())
+		})
 	}
 	slice := func(name, by, address string) *discoveryv1.EndpointSlice {
 		return &discoveryv1.EndpointSlice{
@@ -128,7 +131,7 @@ var _ = Describe("The way from the API server to the webhooks", func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(service), service)).To(Succeed())
 		want, err := admission.WebhookService(Namespace())
 		Expect(err).NotTo(HaveOccurred())
-		Expect(leadsElsewhere(want, service)).To(BeEmpty())
+		Expect(selfcheck.LeadsElsewhere(want, service)).To(BeEmpty())
 
 		// The watch tells of the same version again.
 		guard.note(wrong)

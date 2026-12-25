@@ -47,6 +47,7 @@ const (
 	notApproved              // Something says it is an approval and may be none.
 	pathOpen                 // Data can get out.
 	rulesOff                 // Everybody can go around chorister.
+	hindered                 // chorister had not all of its rights, so nobody can rely on it.
 	otherRights              // Somebody has rights that nobody gave.
 	notPromoted              // Something runs that nobody approved.
 	vulnerable               //
@@ -610,6 +611,8 @@ const (
 	ofGuest = "guest"
 	// ofObject is the detail that names an object of chorister.
 	ofObject = "object"
+	// ofItself stands for the detail "problems" in the events about what chorister itself needs.
+	ofItself = "itself"
 )
 
 // limitKinds are the kinds that scale or limit what runs.
@@ -621,6 +624,8 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"AdmissionRulesMissing", "AdmissionRulesRestored", ""},
 	{"WebhooksMissing", "WebhooksRestored", ""},
 	{"SchemasMissing", "SchemasRestored", ""},
+	{ownRightsMissing, "OwnRightsRestored", ofItself},
+	{"WebhookServiceMissing", "WebhookServiceRestored", ofItself},
 	{"ForeignNetworkPolicyFound", "ForeignNetworkPolicyGone", ofPolicy},
 	{"ForeignRoleBindingFound", "ForeignRoleBindingGone", "binding"},
 	{"MonitoringGuestFound", "MonitoringGuestGone", ofGuest},
@@ -915,6 +920,8 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 		switch detail {
 		case "":
 			return s.passed(report.AdmissionRulesControl)
+		case ofItself:
+			return s.passed(report.OwnProtectionControl)
 		case ofDatabase, ofChanges:
 			return s.passed(report.BackupsControl)
 		case ofPolicy:
@@ -958,6 +965,8 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 			switch kind.detail {
 			case "":
 				s.findRulesOff(f, e, strings.TrimSuffix(kind.found, "Missing"))
+			case ofItself:
+				s.findHindered(f, e, kind.found)
 			case ofPolicy:
 				for _, d := range s.differences {
 					if d.opened(name) && d.beganBefore(e.end) && e.beganBefore(d.end) {
@@ -1519,7 +1528,13 @@ func (s *summary) findRulesOff(f *findings, e *episode, what string) {
 		found.detail += ". Changed with " + client
 	}
 	found.about, found.gap = names, s.gap(what, names)
-	// chorister can notice later, for instance because it wasn't running.
+	e.asTold(&found)
+	f.add(found)
+}
+
+// asTold takes over the times that the events give, if they do: chorister can notice later, for instance because it wasn't
+// running.
+func (e *episode) asTold(found *finding) {
 	told := func(event *audit.Record, key string) time.Time {
 		if event == nil {
 			return time.Time{}
@@ -1539,7 +1554,36 @@ func (s *summary) findRulesOff(f *findings, e *episode, what string) {
 	if !found.until.IsZero() && found.from.After(found.until) {
 		found.from = found.until // Both are whole seconds.
 	}
-	f.add(found)
+}
+
+const ownRightsMissing = "OwnRightsMissing"
+
+// findHindered says when chorister couldn't do all of its work, because somebody took from it what it needs. That opens
+// nothing, but nobody can rely on it for that time.
+func (s *summary) findHindered(f *findings, e *episode, found string) {
+	over := e.ended() || s.m.Deleted != nil
+	title := map[bool]string{false: "chorister doesn't have all the rights that it needs for its work", true: "chorister didn't have all the rights that it needs for its work"}[over]
+	how, advice := hindered, "Nothing opens because of that, but for that time nobody can rely on chorister for what is named here: it may have closed something late, or missed something"
+	if found != ownRightsMissing {
+		title = map[bool]string{false: "The Service of chorister's webhooks doesn't lead only to chorister", true: "The Service of chorister's webhooks didn't lead only to chorister"}[over]
+		how, advice = changeFailed, "The API server trusts only the certificate of chorister. So changes of applications, memberships and requests were refused if another server was asked, "+
+			"unless that had the key in the Secret chorister-webhook-cert. Who deleted a volume claim then isn't on record"
+	}
+	one := e.finding(how, title, strings.Join(slices.DeleteFunc(slices.Clone(e.problems), func(p string) bool { return p == "" }), "; "))
+	if client := e.detail("client"); client != "" {
+		one.detail += ". Changed with " + client
+	}
+	one.about, one.advice = []string{title}, advice+". "+whoDidIt
+	e.asTold(&one)
+	if e.first != nil && e.first.Details["from"] == "" && e.first.Details["reason"] != "" {
+		one.noStart = true
+		one.detail += ". It was like this already when chorister started, so it can have begun earlier"
+	} else if e.first != nil {
+		if right := timeIn(e.first.Details["notBefore"]); right != "" {
+			one.detail += ". chorister saw it when it looked, and still had all of them at " + right
+		}
+	}
+	f.add(one)
 }
 
 // isSetup says whether everything up to an event was about a cluster that chorister had
@@ -1902,6 +1946,8 @@ func cut(reason string) string {
 // remedies say what to do about a check that failed, if its reason doesn't say it. What stands second has to be in the reason.
 var remedies = []struct{ control, reason, does string }{
 	{report.AdmissionRulesControl, "", "One that somebody deleted stays away until an administrator runs \"chorister setup\" again"},
+	{report.OwnProtectionControl, "it may not", "An administrator gives the rights back with \"chorister setup\""},
+	{report.OwnProtectionControl, "EndpointSlice", "Whoever made this EndpointSlice has to say what it is for. Delete it"},
 	{report.BackupsControl, "", "Look at the condition of the ChoDatabase that is named. Where backups go is in spec.databaseBackups of the ChoCluster"},
 	{"audit-log-stored", "auditRetention", "Say in the application how long events have to stay (policy.auditRetention, such as 2y)"},
 	{"audit-log-access", "lets somebody in", "Whoever made this policy has to say what it is for. Delete it if nobody needs it"},

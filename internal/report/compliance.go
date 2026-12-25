@@ -48,6 +48,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/requirements"
 	"github.com/chorister-dev/chorister/internal/scanning"
+	"github.com/chorister-dev/chorister/internal/selfcheck"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -149,6 +150,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, logs *access.AgentL
 		checkNonRoot(ctx, q.Client(), app),
 		checkDefaultDeny(ctx, q.Client(), app, network, networkErr),
 		checkAdmissionRules(ctx, q.Client()),
+		checkOwnProtection(ctx, q.Client()),
 		checkBypass(ctx, q.Client(), app),
 		checkEncryptionAtRest(ctx, q.Client(), app),
 		checkBackups(ctx, q.Client(), app),
@@ -709,6 +711,40 @@ func checkAdmissionRules(ctx context.Context, c client.Client) ComplianceCheck {
 	}
 	f.apply(&check, "Compared the admission policies, their bindings, the webhook configurations and the kinds of chorister in this cluster with those chorister ships. "+
 		"Whether they were missing or others before is in the audit log: AdmissionRulesMissing, WebhooksMissing, SchemasMissing")
+	return check
+}
+
+// OwnProtectionControl is the check of what chorister itself needs.
+const OwnProtectionControl = "chorister-can-work"
+
+// checkOwnProtection reads whether chorister has the rights that it was installed with, and whether the Service of its
+// webhooks leads to it. It doesn't go by what chorister says about that, which can't write anything down without rights.
+func checkOwnProtection(ctx context.Context, c client.Client) ComplianceCheck {
+	check := ComplianceCheck{
+		ControlID:   OwnProtectionControl,
+		Description: "chorister has its rights in the cluster, and the API server reaches its webhooks",
+	}
+	var f findings
+	missing, err := selfcheck.MissingRights(ctx, c, query.ControlPlaneNamespace)
+	switch {
+	case err != nil:
+		f.unknown = append(f.unknown, fmt.Sprintf("rights of chorister (%v)", err))
+	case len(missing) > 0:
+		f.failed = append(f.failed, selfcheck.InWords(missing)...)
+	default:
+		f.passed = append(f.passed, "chorister has all rights that it was installed with")
+	}
+	problems, err := selfcheck.ServiceProblems(ctx, c, query.ControlPlaneNamespace)
+	switch {
+	case err != nil:
+		f.unknown = append(f.unknown, fmt.Sprintf("Service of the webhooks (%v)", err))
+	case len(problems) > 0:
+		f.failed = append(f.failed, problems...)
+	default:
+		f.passed = append(f.passed, "the Service of the webhooks leads to the pods of chorister and nowhere else")
+	}
+	f.apply(&check, "Compared the ClusterRoles bound to the account of chorister, the Service of its webhooks and the EndpointSlices of that with those chorister ships. "+
+		"Whether they were others before is in the audit log: OwnRightsMissing, WebhookServiceMissing")
 	return check
 }
 

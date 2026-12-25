@@ -281,8 +281,11 @@ func (s *summary) sayLinks() {
 	if slices.ContainsFunc(s.f.holds, is(logBroken)) || len(s.discarded()) > 0 {
 		gaps = append(gaps, "what is missing in the audit log")
 	}
-	if slices.ContainsFunc(slices.Concat(s.f.holds, s.f.ended), is(rulesOff)) || s.rulesFail() {
+	if slices.ContainsFunc(slices.Concat(s.f.holds, s.f.ended), is(rulesOff)) || s.fails(report.AdmissionRulesControl) {
 		gaps = append(gaps, "the time when the rules that let only chorister change the network were not all in force")
+	}
+	if slices.ContainsFunc(slices.Concat(s.f.holds, s.f.ended), is(hindered)) || s.lacksRights() {
+		gaps = append(gaps, "the time when chorister didn't have all of its rights")
 	}
 	if slices.ContainsFunc(s.f.unknown, func(f finding) bool { return f.title == stillLooks }) {
 		gaps = append(gaps, "the time when chorister didn't look after the application")
@@ -315,10 +318,17 @@ func (s *summary) sayLimits() {
 		"and %s.\n", before)
 }
 
-// rulesFail tells whether the check of chorister's own rules has no good result.
-func (s *summary) rulesFail() bool {
+// fails tells whether a check has no good result.
+func (s *summary) fails(check string) bool {
 	return s.c.compliance != nil && slices.ContainsFunc(s.c.compliance.Checks, func(c report.ComplianceCheck) bool {
-		return c.ControlID == report.AdmissionRulesControl && c.Status != report.CheckPass
+		return c.ControlID == check && c.Status != report.CheckPass
+	})
+}
+
+// lacksRights tells whether chorister lacked rights when this was collected, or nobody could look.
+func (s *summary) lacksRights() bool {
+	return s.c.compliance != nil && slices.ContainsFunc(s.c.compliance.Checks, func(c report.ComplianceCheck) bool {
+		return c.ControlID == report.OwnProtectionControl && (c.Status == report.CheckUnknown || c.Status == report.CheckFail && strings.Contains(c.Reason(), "chorister can't"))
 	})
 }
 

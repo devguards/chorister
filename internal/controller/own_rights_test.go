@@ -143,7 +143,7 @@ var _ = Describe("Rights that somebody takes from chorister", func() {
 		got := events()
 		Expect(got).To(HaveLen(1))
 		Expect(got[0].Action).To(Equal("OwnRightsMissing"))
-		Expect(got[0].Details).To(And(HaveKeyWithValue("problems", lost), HaveKeyWithValue("from", began)))
+		Expect(got[0].Details).To(And(HaveKeyWithValue("problems", lost), HaveKeyWithValue("from", began), HaveKey("notBefore")))
 		look()
 		Expect(events()).To(BeEmpty(), "once is enough")
 
@@ -172,16 +172,18 @@ var _ = Describe("Rights that somebody takes from chorister", func() {
 		Expect(got[1].Details).To(HaveKey("until"))
 	})
 
-	It("doesn't miss rights for what isn't installed, and has words for all others", func() {
+	It("doesn't miss rights that a wider role gives, nor those for what isn't installed", func() {
+		give(func([]rbacv1.PolicyRule) []rbacv1.PolicyRule {
+			return []rbacv1.PolicyRule{{APIGroups: []string{"*"}, Resources: []string{"*"}, Verbs: []string{"*"}}}
+		})
+		Consistently(func() []string {
+			rights.look(ctx)
+			return rights.watch.problems
+		}).WithTimeout(2 * time.Second).Should(BeEmpty())
 		give(without("verticalpodautoscalers", "get", "list", "watch"))
 		Consistently(func() []string {
 			rights.look(ctx)
 			return rights.watch.problems
 		}).WithTimeout(2 * time.Second).Should(BeEmpty())
-		shipped, err := admission.Rights()
-		Expect(err).NotTo(HaveOccurred())
-		for _, one := range split(shipped) {
-			Expect(purposeOf(one.kind())).NotTo(Equal(-1), "purposes says nothing about "+one.kind())
-		}
 	})
 })

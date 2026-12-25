@@ -21,14 +21,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -37,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
@@ -836,6 +840,39 @@ func TestComplianceReport_AdmissionRulesMissing(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(testReportScheme()).Build()
 	if got := findCheck(t, c, testReportApp("myproduct", "essential", nil), "admission-rules-installed"); got.Status != CheckFail || !strings.Contains(got.Evidence, "chorister-network-policies is missing") {
 		t.Errorf("got %s %q", got.Status, got.Evidence)
+	}
+}
+
+func TestComplianceReport_OwnProtection(t *testing.T) {
+	role, err := admission.Rights()
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := admission.WebhookService("cho-system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(schema.GroupVersionKind{Group: "networking.k8s.io", Version: "v1", Kind: "NetworkPolicy"}, meta.RESTScopeNamespace)
+	check := func(role *rbacv1.ClusterRole, service *corev1.Service, also ...client.Object) ComplianceCheck {
+		binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "chorister"}, RoleRef: rbacv1.RoleRef{Kind: "ClusterRole", Name: role.Name},
+			Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: "cho-system", Name: "chorister-controller-manager"}}}
+		c := fake.NewClientBuilder().WithScheme(testReportScheme()).WithRESTMapper(mapper).WithObjects(append(also, role, binding, service)...).Build()
+		return findCheck(t, c, testReportApp("myproduct", "essential", nil), OwnProtectionControl)
+	}
+	if got := check(role, service); got.Status != CheckPass {
+		t.Errorf("with everything as installed: %s %q", got.Status, got.Evidence)
+	}
+	less := role.DeepCopy()
+	less.Rules = slices.DeleteFunc(less.Rules, func(r rbacv1.PolicyRule) bool { return slices.Contains(r.Resources, "networkpolicies") })
+	if got := check(less, service); got.Status != CheckFail || !strings.Contains(got.Evidence, "chorister can't close links") {
+		t.Errorf("without rights for network policies: %s %q", got.Status, got.Evidence)
+	}
+	elsewhere := service.DeepCopy()
+	elsewhere.Spec.Selector = map[string]string{"app": "mine"}
+	foreign := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "sneaky", Labels: map[string]string{discoveryv1.LabelServiceName: service.Name}}}
+	if got := check(role, elsewhere, foreign); got.Status != CheckFail || !strings.Contains(got.Evidence, "selector app=mine") || !strings.Contains(got.Evidence, "EndpointSlice sneaky") {
+		t.Errorf("with a Service that leads elsewhere: %s %q", got.Status, got.Evidence)
 	}
 }
 

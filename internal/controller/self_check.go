@@ -39,13 +39,13 @@ var (
 	ownRights = ruleGroup{
 		condition: "OwnRightsComplete", fact: "right=", events: "OwnRights",
 		good: "chorister has all rights in the cluster that it was installed with",
-		bad:  `Somebody took rights from chorister's own account. No link opens because of that. "chorister setup" gives them back: `,
+		bad:  `chorister's own account doesn't have all the rights that this version needs: somebody took them away, or only the image was updated. No link opens because of that. "chorister setup" gives them back: `,
 	}
 	webhookService = ruleGroup{
 		condition: "WebhookServiceInstalled", fact: "service=", events: "WebhookService",
 		good: "What the API server asks the webhooks of chorister goes to the pods of chorister",
-		bad: "What the API server asks the webhooks of chorister may go elsewhere. Nothing gets through because of that: the API server trusts only the certificate of chorister. " +
-			"But changes of applications, memberships and requests can fail. chorister puts the Service back. An EndpointSlice of somebody else it leaves, so delete that: ",
+		bad: "What the API server asks the webhooks of chorister may go elsewhere. The API server trusts only the certificate of chorister, so changes of applications, " +
+			"memberships and requests are refused then. chorister puts the Service back. An EndpointSlice of somebody else it leaves, so delete that: ",
 	}
 )
 
@@ -59,10 +59,9 @@ type selfWatch struct {
 	err   error
 	// problems are those of now, met all since the last time that this went on record.
 	problems, met []string
-	// from is when it was first seen wrong and until when it was right again. sawRight says that this
-	// process had seen it right before, so that from is the beginning.
-	from, until time.Time
-	sawRight    bool
+	// from is when it was first seen wrong and until when it was right again. right is when this process had
+	// last seen it right before from, or zero if it never had, so that nobody knows when it began.
+	from, until, right time.Time
 	// clients are the programs that made the changes.
 	clients []string
 	// changed wakes the controller of the ChoCluster.
@@ -86,7 +85,9 @@ func (w *selfWatch) saw(problems []string, err error, clients ...string) {
 			if !w.from.IsZero() && w.until.IsZero() {
 				w.until = now
 			}
-			w.sawRight = true
+			if w.from.IsZero() {
+				w.right = now
+			}
 		case w.from.IsZero():
 			w.from = now
 			fallthrough
@@ -112,6 +113,20 @@ func (w *selfWatch) saw(problems []string, err error, clients ...string) {
 		default: // It has yet to look anyway.
 		}
 	}
+}
+
+// says returns what the status has to say. The caller holds the lock.
+func (w *selfWatch) says(check *ruleGroup) metav1.Condition {
+	condition := metav1.Condition{Type: check.condition, Status: metav1.ConditionTrue, Reason: "Complete", Message: check.good}
+	switch {
+	case len(w.problems) > 0:
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, "Changed", check.bad+joinMessages(w.problems)
+	case w.err != nil:
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked, "This could not be checked: "+stableText(w.err)
+	case !w.asked:
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked, "chorister has just started and hasn't checked this yet"
+	}
+	return condition
 }
 
 // checkSelf says in the status whether chorister has what it needs for its own work, and puts on record when it hadn't.
@@ -142,16 +157,7 @@ func (r *ChoClusterReconciler) recordSelf(ctx context.Context, cluster *choriste
 		}
 		return r.Status().Update(ctx, cluster)
 	}
-	condition := metav1.Condition{Type: check.condition, Status: metav1.ConditionTrue, Reason: "Complete", Message: check.good}
-	switch {
-	case len(w.problems) > 0:
-		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, "Changed", check.bad+joinMessages(w.problems)
-	case w.err != nil:
-		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, "NotChecked", "This could not be checked: "+stableText(w.err)
-	case !w.asked:
-		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, "NotChecked", "chorister has just started and hasn't checked this yet"
-	}
-	setCondition(&cluster.Status.Conditions, condition)
+	setCondition(&cluster.Status.Conditions, w.says(check))
 	if !w.asked {
 		return false, save()
 	}
@@ -193,9 +199,11 @@ func (r *ChoClusterReconciler) recordSelf(ctx context.Context, cluster *choriste
 		d := details(all)
 		if len(recorded) == 0 {
 			d["from"] = w.from.UTC().Format(time.RFC3339)
-			if !w.sawRight {
+			if w.right.IsZero() {
 				delete(d, "from")
 				d["reason"] = "it was like this when this controller started, so nobody knows since when"
+			} else if check == &ownRights { // This one is on a timer, so it began a little earlier.
+				d["notBefore"] = w.right.UTC().Format(time.RFC3339)
 			}
 		}
 		if len(w.clients) > 0 {
@@ -225,7 +233,7 @@ func (r *ChoClusterReconciler) recordSelf(ctx context.Context, cluster *choriste
 	}
 	w.met, w.clients = slices.Clone(w.problems), nil
 	if len(w.problems) == 0 {
-		w.from, w.until = time.Time{}, time.Time{}
+		w.from, w.until, w.right = time.Time{}, time.Time{}, w.until
 	}
 	return false, nil
 }

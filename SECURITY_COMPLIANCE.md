@@ -204,6 +204,7 @@ This section follows the code (`internal/report/controls.go`); a test fails when
 | `pod-security-restricted` | Pod Security level "restricted" enforced on all domain namespaces | all profiles | CC7.1 | A.8.9 | 5.2.1, 5.2.2, 5.2.3, 5.2.4, 5.2.5, 5.2.6, 5.2.7, 5.2.8, 5.2.9, 5.2.10, 5.2.11, 5.2.12, 5.6.2 |
 | `network-default-deny` | Network of all domain namespaces closed by default, and the policies enforced | all profiles | CC6.1, CC6.6 | A.8.20, A.8.22 | 5.3.2 |
 | `admission-rules-installed` | Rules and webhooks installed that let only chorister change network policies, people's access and production components | all profiles | CC6.1, CC6.3, CC8.1 | A.5.18, A.8.9, A.8.32 | — |
+| `chorister-can-work` | chorister has its rights in the cluster, and the API server reaches its webhooks | all profiles | CC6.1, CC7.2 | A.8.9 | — |
 | `only-admins-bypass-rules` | Only cluster administrators have rights that lead past the admission rules, no other people | all profiles | CC6.1, CC6.3 | A.5.18, A.8.3 | — |
 | `volumes-encrypted` | Encryption at rest for persistent storage | all profiles | CC6.1 | A.8.24 | — |
 | `databases-backed-up` | Backups of each database in production work, with a complete one of the last two days, and later changes get into the bucket within minutes | all profiles | A1.2 | A.8.13 | — |
@@ -225,9 +226,9 @@ This section follows the code (`internal/report/controls.go`); a test fails when
 | CC6.6 | Logical and Physical Access Controls |
 | CC6.3 | Logical and Physical Access Controls |
 | CC8.1 | Change Management |
+| CC7.2 | System Operations |
 | A1.2 | Additional Criteria for Availability |
 | CC6.7 | Logical and Physical Access Controls |
-| CC7.2 | System Operations |
 | CC6.2 | Logical and Physical Access Controls |
 
 **ISO/IEC 27001:2022, Annex A**
@@ -305,12 +306,9 @@ Earlier versions of this document claimed these. They don't exist, or do nothing
 
 - **The cluster itself.** API server, etcd, nodes and their settings (sections 1 to 4 of the CIS Kubernetes Benchmark), and namespaces
   that aren't chorister's.
-- **Its own webhook Service and EndpointSlices.** The admission rules keep others out of the Services in `cho-system`, but chorister itself
-  doesn't watch `chorister-webhook-service`: a cluster administrator can point it at another server. Nothing is let through, because the API
-  server trusts only a certificate signed by chorister's own, which the webhook guard keeps in the `caBundle`, so a server without the Secret
-  `chorister-webhook-cert` can't answer and the questions are refused until it is put back; but the change is in no condition, audit event or
-  evidence. See gap 19 in [STATUS.md](STATUS.md).
-- **Its own rights.** When an administrator takes a right from chorister's account, it fails safe and logs the refusal, but no condition or
-  evidence names the loss, and `AuditReady` stays True while it can't write the audit head. See gap 19 in [STATUS.md](STATUS.md).
+- **Its own rights and the Service of its webhooks, for a moment.** It checks its rights every 30 seconds and watches that Service, and the evidence says from when to when
+  something was wrong there. What it can miss is in gap 19 of [STATUS.md](STATUS.md). While the Service leads elsewhere, the API server refuses changes of applications, memberships and requests, because it
+  trusts only the certificate of chorister. An administrator who also took the key from the Secret `chorister-webhook-cert` could answer in its place, and
+  who deletes a volume claim in that time isn't on record.
 - **The audit log of the API server.** chorister writes its own. Turn that one on too: only it says who did what outside of chorister.
 - **The organization.** Training, suppliers, buildings, incident handling, penetration tests, risk assessment, and who may hold which role.

@@ -19,18 +19,13 @@ package controller
 import (
 	"context"
 	"fmt"
-	"net"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -38,14 +33,12 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/chorister-dev/chorister/config/admission"
+	"github.com/chorister-dev/chorister/internal/selfcheck"
 )
 
 // behind is how long an EndpointSlice of Kubernetes may still name a pod of chorister that is gone, or one that
 // a changed Service led to.
 const behind = 3 * time.Second
-
-// controllerDeployment is what the pods of chorister come from, and their ServiceAccount.
-const controllerDeployment = "chorister-controller-manager"
 
 // ServiceGuard watches the way from the API server to chorister's webhooks: the Service, and the
 // EndpointSlices that say which addresses are behind it. It puts the Service back. An EndpointSlice of
@@ -163,10 +156,10 @@ func (g *ServiceGuard) look(ctx context.Context, passed []client.Object) error {
 	}
 	wrong := ""
 	if missing {
-		add("the Service "+want.Name+" is missing", nil)
+		add(selfcheck.Missing(want), nil)
 		g.uid = ""
 	} else {
-		wrong = leadsElsewhere(want, have)
+		wrong = selfcheck.LeadsElsewhere(want, have)
 		add(wrong, have)
 		if g.uid != "" && g.uid != have.UID {
 			add("the Service "+want.Name+" was deleted and made again", have)
@@ -179,10 +172,10 @@ func (g *ServiceGuard) look(ctx context.Context, passed []client.Object) error {
 		}
 		switch o := object.(type) {
 		case *corev1.Service:
-			add(leadsElsewhere(want, o), o)
+			add(selfcheck.LeadsElsewhere(want, o), o)
 		case *discoveryv1.EndpointSlice:
-			if !fromKubernetes(o) {
-				add(foreignSlice(o), o)
+			if !selfcheck.FromKubernetes(o) {
+				add(selfcheck.ForeignSlice(o), o)
 			}
 		}
 	}
@@ -210,7 +203,7 @@ func (g *ServiceGuard) look(ctx context.Context, passed []client.Object) error {
 	}
 
 	problems, clients = nil, nil
-	slicesWrong, unsure, err := g.wrongSlices(ctx, want)
+	slicesWrong, unsure, err := selfcheck.WrongSlices(ctx, g.Client, want)
 	if err != nil {
 		return err
 	}
@@ -220,106 +213,15 @@ func (g *ServiceGuard) look(ctx context.Context, passed []client.Object) error {
 			return nil
 		case <-time.After(behind):
 		}
-		if slicesWrong, _, err = g.wrongSlices(ctx, want); err != nil {
+		if slicesWrong, _, err = selfcheck.WrongSlices(ctx, g.Client, want); err != nil {
 			return err
 		}
 	}
 	for _, slice := range slicesWrong {
-		add(foreignSlice(slice), slice)
+		add(selfcheck.ForeignSlice(slice), slice)
 	}
 	g.watch.saw(problems, nil, clients...)
 	return nil
 }
 
 func version(o client.Object) string { return string(o.GetUID()) + "/" + o.GetResourceVersion() }
-
-// leadsElsewhere says how a Service differs from the one that leads to chorister, or nothing.
-func leadsElsewhere(want, have *corev1.Service) string {
-	var differences []string
-	differ := func(what, want, have string) {
-		if want != have {
-			differences = append(differences, fmt.Sprintf("%s %s instead of %s", what, have, want))
-		}
-	}
-	ports := func(s *corev1.Service) string {
-		var all []string
-		for _, port := range s.Spec.Ports {
-			all = append(all, fmt.Sprintf("%d to %s/%s", port.Port, port.TargetPort.String(), port.Protocol))
-		}
-		return strings.Join(all, ", ")
-	}
-	kind := func(t corev1.ServiceType) string {
-		if t == "" {
-			return string(corev1.ServiceTypeClusterIP)
-		}
-		return string(t)
-	}
-	differ("selector", labels.FormatLabels(want.Spec.Selector), labels.FormatLabels(have.Spec.Selector))
-	differ("ports", ports(want), ports(have))
-	differ("type", kind(want.Spec.Type), strings.TrimSpace(kind(have.Spec.Type)+" "+have.Spec.ExternalName))
-	differ("addresses from outside", "none", strings.Join(append(slices.Clone(have.Spec.ExternalIPs), "none")[:max(1, len(have.Spec.ExternalIPs))], ", "))
-	differ("pods that aren't ready", "left out", map[bool]string{false: "left out", true: "used"}[have.Spec.PublishNotReadyAddresses])
-	if len(differences) == 0 {
-		return ""
-	}
-	return "the Service " + have.Name + " led elsewhere: " + strings.Join(differences, ", ")
-}
-
-// fromKubernetes says whether an EndpointSlice says that Kubernetes made it for the Service. Anybody can write that.
-func fromKubernetes(slice *discoveryv1.EndpointSlice) bool {
-	return slice.Labels[discoveryv1.LabelManagedBy] == "endpointslice-controller.k8s.io"
-}
-
-// foreignSlice says where an EndpointSlice leads.
-func foreignSlice(slice *discoveryv1.EndpointSlice) string {
-	var all []string
-	for _, endpoint := range slice.Endpoints {
-		for _, address := range endpoint.Addresses {
-			for _, port := range slice.Ports {
-				if port.Port != nil {
-					all = append(all, net.JoinHostPort(address, strconv.Itoa(int(*port.Port))))
-				}
-			}
-		}
-	}
-	slices.Sort(all)
-	if len(all) > 5 {
-		all = append(all[:5], fmt.Sprintf("%d more", len(all)-5))
-	}
-	return "the EndpointSlice " + slice.Name + " led to " + strings.Join(append(all, "nothing")[:max(1, len(all))], ", ") + ", which isn't chorister"
-}
-
-// wrongSlices returns the EndpointSlices of the Service that aren't those of Kubernetes for the pods of chorister.
-// unsure says that Kubernetes may only be a little behind with one.
-func (g *ServiceGuard) wrongSlices(ctx context.Context, service *corev1.Service) (wrong []*discoveryv1.EndpointSlice, unsure bool, _ error) {
-	list := &discoveryv1.EndpointSliceList{}
-	if err := g.Client.List(ctx, list, client.InNamespace(service.Namespace), client.MatchingLabels{discoveryv1.LabelServiceName: service.Name}); err != nil {
-		return nil, false, fmt.Errorf("list where the Service of the webhooks leads: %w", err)
-	}
-	pods := &corev1.PodList{}
-	if err := g.Client.List(ctx, pods, client.InNamespace(service.Namespace), client.MatchingLabels(service.Spec.Selector)); err != nil {
-		return nil, false, fmt.Errorf("list the pods of chorister: %w", err)
-	}
-	own := map[string]bool{}
-	for _, pod := range pods.Items {
-		owner := metav1.GetControllerOf(&pod)
-		if owner == nil || owner.Kind != "ReplicaSet" || !strings.HasPrefix(owner.Name, controllerDeployment+"-") || pod.Spec.ServiceAccountName != controllerDeployment {
-			continue
-		}
-		for _, ip := range pod.Status.PodIPs {
-			own[ip.IP] = true
-		}
-	}
-	for i := range list.Items {
-		slice := &list.Items[i]
-		ours := fromKubernetes(slice) && !slices.ContainsFunc(slice.Endpoints, func(e discoveryv1.Endpoint) bool {
-			return slices.ContainsFunc(e.Addresses, func(address string) bool { return !own[address] })
-		}) && !slices.ContainsFunc(slice.Ports, func(p discoveryv1.EndpointPort) bool {
-			return p.Port == nil || !slices.ContainsFunc(service.Spec.Ports, func(s corev1.ServicePort) bool { return s.TargetPort.IntVal == *p.Port })
-		})
-		if !ours {
-			wrong, unsure = append(wrong, slice), unsure || fromKubernetes(slice)
-		}
-	}
-	return wrong, unsure, nil
-}

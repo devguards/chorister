@@ -62,10 +62,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
 
-- [ ] **The evidence doesn't say that chorister's own protection was changed** (seen). Somebody takes a right from its account, or points the Service of
-      its webhooks at another server: neither opens a way, but only the log of its pods says it, and `AuditReady` stays True while the head of the
-      audit log can't be written. It should check its own rights and watch that Service, and the evidence should say from when to when.
-
 ## Never tried on a cluster
 
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a

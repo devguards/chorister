@@ -417,6 +417,7 @@ func TestFindingsFromEvents(t *testing.T) {
 	}
 	const (
 		policy  = "NetworkPolicy shop-web/emergency"
+		closes  = "chorister can't close links, or open declared ones (it may not create, update networkpolicies.networking.k8s.io)"
 		missing = "ValidatingAdmissionPolicy chorister-rights is missing; ValidatingAdmissionPolicyBinding chorister-rights is missing"
 	)
 	const never = ". chorister never does this by itself. It takes the token of chorister's pod. " + whoDidIt
@@ -588,6 +589,20 @@ func TestFindingsFromEvents(t *testing.T) {
 			cluster("WebhooksMissing", "ValidatingWebhookConfiguration chorister-validating-webhook-configuration was deleted and made again", "from", "2026-01-01T01:59:58Z"),
 			cluster("WebhooksRestored", "", "until", "2026-01-01T02:00:00Z")}, ended: []string{
 			"From 2026-01-01 01:59:58 to 02:00:00: **The webhooks that check every change of applications, memberships and requests were not all in force**: chorister-validating-webhook-configuration" + meanwhile + ofShop + compare + " (see events 2 and 3)"}},
+		"rights that chorister lacks": {events: []audit.Event{event("ApplicationCreated"), cluster("OwnRightsMissing", closes, "from", "2026-01-01T01:59:58Z", "notBefore", "2026-01-01T01:59:28Z")}, holds: []string{
+			"**chorister doesn't have all the rights that it needs for its work**: " + closes + ". chorister saw it when it looked, and still had all of them at 2026-01-01 01:59:28. Nothing opens because of that, but for that time nobody can rely on chorister for what is named here: " +
+				"it may have closed something late, or missed something. chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 01:59:58 (see event 2)"}},
+		"rights that chorister lacked when it started": {events: []audit.Event{event("ApplicationCreated"), cluster("OwnRightsMissing", closes, "reason", "it was like this"),
+			cluster("OwnRightsRestored", "", "until", "2026-01-01T02:30:00Z")}, ended: []string{
+			"From 2026-01-01 02:00:00 to 02:30:00: **chorister didn't have all the rights that it needs for its work**: " + closes + ". It was like this already when chorister started, so it can have begun earlier. " +
+				"Nothing opens because of that, but for that time nobody can rely on chorister for what is named here: " +
+				"it may have closed something late, or missed something. chorister can't tell who did it, only the log of the Kubernetes API server can (see events 2 and 3)"}},
+		"a Service that led elsewhere": {events: []audit.Event{event("ApplicationCreated"),
+			cluster("WebhookServiceMissing", "the Service chorister-webhook-service led elsewhere: selector app=mine instead of x=y", "from", "2026-01-01T01:59:58Z", "client", "kubectl-edit at 2026-01-01T01:59:58Z"),
+			cluster("WebhookServiceRestored", "", "until", "2026-01-01T02:00:00Z")}, ended: []string{
+			"From 2026-01-01 01:59:58 to 02:00:00: **The Service of chorister's webhooks didn't lead only to chorister**: the Service chorister-webhook-service led elsewhere: selector app=mine instead of x=y. " +
+				"Changed with kubectl-edit at 2026-01-01T01:59:58Z. The API server trusts only the certificate of chorister. So changes of applications, memberships and requests were refused if another server was asked, " +
+				"unless that had the key in the Secret chorister-webhook-cert. Who deleted a volume claim then isn't on record. chorister can't tell who did it, only the log of the Kubernetes API server can (see events 2 and 3)"}},
 		"kinds that were changed for a moment": {events: []audit.Event{event("ApplicationCreated"),
 			cluster("SchemasMissing", "CustomResourceDefinition choapplications.chorister.dev was changed 2 times, and is as it should be again", "from", "2026-01-01T01:59:58Z",
 				"client", `kubectl-edit at 2026-01-01T01:59:58Z in choapplications.chorister.dev: consumes.default is new: "c"`),
