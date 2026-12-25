@@ -793,6 +793,19 @@ func TestAnIsolatedDomainStillReachesItself(t *testing.T) {
 	}, []string{"cut it off from everything on purpose"})
 }
 
+// "As far as chorister recorded" is worth as much as the time between two looks, and an auditor has to know what no
+// page of this kind shows. Both stand on the first page.
+func TestTheTopSaysWhatTheBundleCannotShow(t *testing.T) {
+	gone := mustCollectDeleted(t, chainOf(t, 100, founded(aLife())...), 0)
+	for name, b := range map[string]*Bundle{"sample": sample(t), "deleted": gone} {
+		top, rest, _ := strings.Cut(string(b.Files[SummaryFile]), "\n## 1. ")
+		expectText(t, top, []string{"about once a minute", "twice in a row", "What this bundle can't show: who used a path, "}, nil)
+		if strings.Contains(rest, "What this bundle can't show") {
+			t.Errorf("%s says it twice", name)
+		}
+	}
+}
+
 // The first page answers what an auditor signs, and says for which time nobody can.
 func TestWereOnlyDeclaredLinksOpen(t *testing.T) {
 	const now, period = "- When this was collected: ", "- In the period: "

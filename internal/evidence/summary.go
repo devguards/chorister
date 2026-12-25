@@ -196,6 +196,7 @@ func (s *summary) head() {
 		s.line("%s\n", s.f.verdict())
 		s.sayLinks()
 	}
+	s.sayLimits()
 	s.sayChanges()
 	s.sayBefore()
 	s.line("Collected at %s by %s. All times are UTC.\n", at(s.m.CollectedAt), text(s.m.CollectedBy))
@@ -298,6 +299,19 @@ func (s *summary) sayLinks() {
 		period = "chorister recorded nothing else, but " + nobody + "."
 	}
 	s.line("- In the period: %s\n", period)
+}
+
+// sayLimits says what "as far as chorister recorded" is worth, and what no bundle has.
+func (s *summary) sayLimits() {
+	s.line("How often chorister looks: while it runs, it compares what is open with what is declared about once a minute, in a very large cluster less often, " +
+		"and records a difference that it finds twice in a row, so one that was over within two minutes can be missing here, " +
+		"unless it came from a network policy that somebody else made or changed: those it records at once.\n")
+	before := "anything from before the period"
+	if s.c.log != nil && len(s.c.log.Earlier) > 0 {
+		before += ", except what was still wrong, who had access and what was declared when it began"
+	}
+	s.line("What this bundle can't show: who used a path, whether the cluster told the truth, what administrators did past chorister unless an event says so, "+
+		"and %s.\n", before)
 }
 
 // rulesFail tells whether the check of chorister's own rules has no good result.
@@ -744,10 +758,4 @@ func (s *summary) about() {
 		"Secrets were not read. From all other texts chorister takes out what looks like a password or a token. It can't recognise every one: "+
 		"a password that somebody used as a name or in a path is in here. In the audit log this happened before each event was written. "+
 		"Lines that somebody else put there are as they wrote them, and the check of the log reports them.\n", redact.Hidden)
-	before := "anything from before the period"
-	if s.c.log != nil && len(s.c.log.Earlier) > 0 {
-		before += ", except what was still wrong, who had access and what was declared when it began"
-	}
-	s.line("What this bundle can't show: that the cluster told the truth, what administrators did past chorister unless an event says so, "+
-		"and %s.", before)
 }

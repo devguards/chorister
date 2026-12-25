@@ -7,6 +7,10 @@ Were only declared links open?
 - When this was collected: **no**. Part 2 has 1 path that is open and that nobody declared.
 - In the period: **not all the time**. Part 1 names what was or could be open, and when. Beyond that nobody can say it for the time when the rules that let only chorister change the network were not all in force.
 
+How often chorister looks: while it runs, it compares what is open with what is declared about once a minute, in a very large cluster less often, and records a difference that it finds twice in a row, so one that was over within two minutes can be missing here, unless it came from a network policy that somebody else made or changed: those it records at once.
+
+What this bundle can't show: who used a path, whether the cluster told the truth, what administrators did past chorister unless an event says so, and anything from before the period.
+
 Links between domains that were declared or taken back in the period: 1 link. The table of links in part 2 says by whom and when.
 
 Collected at 2026-12-24 13:53:22 by kubernetes-admin. All times are UTC.
@@ -247,4 +251,3 @@ This summary is made from those files and adds nothing.
 
 What may be secret is not in here, and `***` stands in its place: the values of environment variables, of HTTP headers and of annotations and labels that people made up, commands with their arguments, logins and parameters in addresses, and the description that somebody wrote for a change. Secrets were not read. From all other texts chorister takes out what looks like a password or a token. It can't recognise every one: a password that somebody used as a name or in a path is in here. In the audit log this happened before each event was written. Lines that somebody else put there are as they wrote them, and the check of the log reports them.
 
-What this bundle can't show: that the cluster told the truth, what administrators did past chorister unless an event says so, and anything from before the period.
