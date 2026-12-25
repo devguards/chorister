@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -29,12 +30,16 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
+	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/defaulting"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -355,7 +360,8 @@ var _ = Describe("What was approved is what runs", func() {
 		}
 		spec := choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "api", Image: "old:1"}
 		old := put(&choristerv1alpha1.ChoCompute{Spec: spec}, "old")
-		way := put(&choristerv1alpha1.ChoNetwork{Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api"}}, "way")
+		way := put(&choristerv1alpha1.ChoNetwork{Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api",
+			Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"allowed.example"}}}}, "way")
 		queue := func() client.Object {
 			return &choristerv1alpha1.ChoQueue{Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats", Size: "small"}}
 		}
@@ -542,7 +548,7 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(k8sClient.Create(ctx, inSandbox)).To(Succeed())
 
 		networkLog := &switchLogger{}
-		nr := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: networkLog}
+		nr := &ChoNetworkReconciler{Client: everythingPromoted{k8sClient}, Scheme: k8sClient.Scheme(), AuditLogger: networkLog}
 		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: app.Name + "-api"}}
 		// look adds the note that the webhook would add, and lets the controller look.
 		look := func(who, what string) audit.Event {
@@ -1624,7 +1630,196 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(old.Labels).To(Equal(map[string]string{"tier": "front"}))
 		Expect(old.Annotations).To(HaveKey("keep"))
 	})
+
+	Describe("and nothing else starts in production", func() {
+		var inProd string
+		BeforeEach(func() { inProd = app.Name + "-api" })
+		look := func(r reconcile.Reconciler, obj client.Object) string {
+			GinkgoHelper()
+			for range 2 {
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+			o, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+			Expect(err).NotTo(HaveOccurred())
+			conditions, _, _ := unstructured.NestedSlice(o, "status", "conditions")
+			for _, c := range conditions {
+				if c.(map[string]any)["type"] == "Ready" {
+					return c.(map[string]any)["reason"].(string)
+				}
+			}
+			return ""
+		}
+
+		It("when a kind gets a default, or somebody edits a component by hand", func() {
+			settle()
+			approve("bob@example.com")
+			approve("carol@example.com")
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Completed"))
+			computes := &ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			web := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: inProd}}
+			runs := func() corev1.Container {
+				GinkgoHelper()
+				deploy := &appsv1.Deployment{}
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(web), deploy)).To(Succeed())
+				return deploy.Spec.Template.Spec.Containers[0]
+			}
+			Expect(look(computes, web)).NotTo(Equal("NotPromoted"))
+			approved := runs()
+
+			cure := addDefault("chocomputes", []string{"--injected"}, "args")
+			Eventually(func() []string {
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(web), web)).To(Succeed())
+				return web.Spec.Args
+			}).ShouldNot(BeEmpty())
+			Expect(look(computes, web)).To(Equal("NotPromoted"))
+			Expect(web.Status.Ready).To(BeFalse())
+			Expect(runs()).To(Equal(approved))
+			cure() // The status that was written meanwhile has stored the default, so it stays.
+			Eventually(func() []string {
+				web.Spec.Args = nil
+				Expect(k8sClient.Update(ctx, web)).To(Succeed())
+				return web.Spec.Args
+			}).Should(BeEmpty())
+			Expect(look(computes, web)).NotTo(Equal("NotPromoted"))
+
+			web.Spec.Image = "evil:1"
+			Expect(k8sClient.Update(ctx, web)).To(Succeed())
+			Expect(look(computes, web)).To(Equal("NotPromoted"))
+			Expect(runs()).To(Equal(approved))
+
+			By("until a promotion says what runs")
+			setImage("good:2")
+			pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-again", Namespace: ns}, Spec: pr.Spec}
+			Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+			settle()
+			approve("bob@example.com")
+			approve("carol@example.com")
+			settle()
+			Expect(look(computes, web)).NotTo(Equal("NotPromoted"))
+			Expect(runs().Image).To(HavePrefix("good:2"))
+		})
+
+		It("when somebody creates a component there", func() {
+			app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
+				Allowlist: []choristerv1alpha1.EgressTarget{{Host: "allowed.example", Port: 443}}}}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			putOnRecord(app)
+			domain := &corev1.Namespace{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: inProd}, domain)).To(Succeed())
+			domain.Labels = map[string]string{labelApplication: app.Name, labelDomain: "api"}
+			Expect(k8sClient.Update(ctx, domain)).To(Succeed())
+			named := metav1.ObjectMeta{Name: "byhand", Namespace: inProd}
+			size := resource.MustParse("1Gi")
+			for _, one := range []struct {
+				obj client.Object
+				r   reconcile.Reconciler
+			}{
+				{&choristerv1alpha1.ChoCompute{ObjectMeta: named, Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "api", Image: "evil:1"}},
+					&ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}},
+				{&choristerv1alpha1.ChoDatabase{ObjectMeta: named, Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres"}},
+					&ChoDatabaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}},
+				{&choristerv1alpha1.ChoQueue{ObjectMeta: named, Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats"}},
+					&ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}},
+				{&choristerv1alpha1.ChoCache{ObjectMeta: named, Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api"}},
+					&ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}},
+				{&choristerv1alpha1.ChoStorage{ObjectMeta: named, Spec: choristerv1alpha1.ChoStorageSpec{Application: app.Name, Domain: "api", Variant: "block", Size: &size}},
+					&ChoStorageReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}},
+				{&choristerv1alpha1.ChoNetwork{ObjectMeta: named, Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api",
+					Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"allowed.example"}}}},
+					&ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}},
+			} {
+				Expect(k8sClient.Create(ctx, one.obj)).To(Succeed())
+				Expect(look(one.r, one.obj)).To(Equal("NotPromoted"), "%T", one.obj)
+			}
+			for _, list := range []client.ObjectList{&appsv1.DeploymentList{}, &appsv1.StatefulSetList{}, &corev1.ServiceList{},
+				&corev1.SecretList{}, &corev1.PersistentVolumeClaimList{}} {
+				Expect(k8sClient.List(ctx, list, client.InNamespace(inProd))).To(Succeed())
+				Expect(meta.LenList(list)).To(BeZero(), "%T", list)
+			}
+			Expect(ciliumPolicyNames(inProd)).To(BeEmpty())
+		})
+	})
 })
+
+// The next version of chorister can have a new field with a default. If that changed what counts
+// as promoted, everything in production would be held after the update, and every approval void.
+func TestNewDefaultHoldsNothing(t *testing.T) {
+	spec := func() map[string]any {
+		return specWithoutDefaults(&choristerv1alpha1.ChoCompute{Spec: choristerv1alpha1.ChoComputeSpec{
+			Image: "a", Env: []corev1.EnvVar{{Name: "A", Value: "1"}}, Autoscaling: &choristerv1alpha1.AutoscalingSpec{MinReplicas: 1, MaxReplicas: 3}}})
+	}
+	next := kindOf(&choristerv1alpha1.ChoCompute{}).schema.DeepCopy()
+	field := func(value any) structuralschema.Structural {
+		return structuralschema.Structural{Generic: structuralschema.Generic{Default: structuralschema.JSON{Object: value}}}
+	}
+	parent := field(map[string]any{})
+	parent.Properties = map[string]structuralschema.Structural{"child": field("x")}
+	next.Properties["new"], next.Properties["newParent"] = field("on"), parent
+	next.Properties["env"].Items.Properties["new"] = field(int64(1))
+	next.Properties["autoscaling"].Properties["new"] = field(true)
+
+	read := spec()
+	defaulting.Default(read, next)
+	if reflect.DeepEqual(read, spec()) {
+		t.Fatal("the new defaults aren't in what is read")
+	}
+	dropDefaults(read, next)
+	if !reflect.DeepEqual(read, spec()) {
+		t.Errorf("the next version reads %v, this one %v", read, spec())
+	}
+	// Whoever puts the same into the kind by hand changes what counts.
+	read = spec()
+	defaulting.Default(read, next)
+	dropDefaults(read, kindOf(&choristerv1alpha1.ChoCompute{}).schema)
+	if reflect.DeepEqual(read, spec()) {
+		t.Error("a default that chorister doesn't ship goes unseen")
+	}
+}
+
+// What is in production has the defaults of its time written into it, and what no promotion
+// left like this is held. So a default can be new, but an old one can't change or go away
+// without every component being promoted again, and a new field must not be written if it is empty.
+func TestDefaultsStayTheSame(t *testing.T) {
+	want := map[string]string{
+		"ChoCompute, empty":  `{"application":"","domain":"","image":""}`,
+		"ChoCompute.variant": `"long-running"`, "ChoCompute.replicas": "1", "ChoCompute.gpu.type": `"nvidia.com/gpu"`,
+		"ChoCompute.env[].valueFrom.configMapKeyRef.name": `""`, "ChoCompute.env[].valueFrom.secretKeyRef.name": `""`,
+		"ChoCompute.env[].valueFrom.fileKeyRef.optional": "false",
+		"ChoDatabase, empty":                             `{"application":"","domain":"","engine":""}`, "ChoDatabase.engine": `"postgres"`,
+		"ChoQueue, empty": `{"application":"","domain":"","type":""}`, "ChoQueue.type": `"nats"`, "ChoQueue.jetStream.retention": `"limits"`,
+		"ChoCache, empty": `{"application":"","domain":""}`, "ChoCache.persistence.size": `"1Gi"`,
+		"ChoNetwork, empty": `{"application":"","domain":""}`,
+		"ChoStorage, empty": `{"application":"","domain":"","variant":""}`,
+	}
+	got := map[string]string{}
+	for _, k := range promotedKinds {
+		obj := reflect.New(reflect.TypeOf(k.list()).Elem().Field(2).Type.Elem()).Interface().(client.Object)
+		var walk func(path string, of *structuralschema.Structural)
+		walk = func(path string, of *structuralschema.Structural) {
+			if of.Default.Object != nil {
+				got[path] = fmt.Sprintf("%#v", of.Default.Object)
+			}
+			if of.Items != nil {
+				walk(path+"[]", of.Items)
+			}
+			for name, props := range of.Properties {
+				walk(path+"."+name, &props)
+			}
+		}
+		walk(k.kind, kindOf(obj).schema)
+		empty, err := json.Marshal(specOf(obj).Interface())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[k.kind+", empty"] = string(empty)
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("got  %#v\nwant %#v\nAdd what is new here. If something else differs, see above", got, want)
+	}
+}
 
 // everythingRuns is a client for a cluster where all promoted resources run. There
 // are no controllers in envtest that would say so.
@@ -1638,6 +1833,38 @@ func (c everythingRuns) Get(ctx context.Context, key client.ObjectKey, obj clien
 		}}, "status", "conditions")
 	}
 	return err
+}
+
+// everythingPromoted is a client for a cluster where a promotion puts everything into production
+// that is there, for tests of what a component does then.
+type everythingPromoted struct{ client.Client }
+
+func (c everythingPromoted) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	err := c.Client.List(ctx, list, opts...)
+	requests, ok := list.(*choristerv1alpha1.ChoPromotionRequestList)
+	if err != nil || !ok {
+		return err
+	}
+	var apps choristerv1alpha1.ChoApplicationList
+	if err := c.Client.List(ctx, &apps, opts...); err != nil {
+		return err
+	}
+	for _, app := range apps.Items {
+		for _, domain := range app.Spec.Domains {
+			content, err := readPromotionContent(ctx, c.Client, app.Name+"-"+domain.Name)
+			if err != nil {
+				return err
+			}
+			summary, err := content.summary()
+			if err != nil {
+				return err
+			}
+			requests.Items = append(requests.Items, choristerv1alpha1.ChoPromotionRequest{
+				Spec:   choristerv1alpha1.ChoPromotionRequestSpec{Application: app.Name, Domain: domain.Name},
+				Status: choristerv1alpha1.ChoPromotionRequestStatus{Phase: choristerv1alpha1.PromotionExecuting, Content: summary}})
+		}
+	}
+	return nil
 }
 
 // conflictingUpdates refuses the first updates of a ChoCompute.
@@ -1753,10 +1980,10 @@ var _ = Describe("What a compute refers to", func() {
 	env := func(name, value string) choristerv1alpha1.ChoComputeSpec {
 		return choristerv1alpha1.ChoComputeSpec{Env: []corev1.EnvVar{{Name: name, Value: value}}}
 	}
-	meta := metav1.ObjectMeta{Name: "ledger", Namespace: "shop-pay"}
-	database := promotedResource{"ChoDatabase", &choristerv1alpha1.ChoDatabase{ObjectMeta: meta, Spec: choristerv1alpha1.ChoDatabaseSpec{Domain: "pay"}}}
-	queue := promotedResource{"ChoQueue", &choristerv1alpha1.ChoQueue{ObjectMeta: meta, Spec: choristerv1alpha1.ChoQueueSpec{Domain: "pay"}}}
-	cache := promotedResource{"ChoCache", &choristerv1alpha1.ChoCache{ObjectMeta: meta, Spec: choristerv1alpha1.ChoCacheSpec{Domain: "pay"}}}
+	named := metav1.ObjectMeta{Name: "ledger", Namespace: "shop-pay"}
+	database := promotedResource{"ChoDatabase", &choristerv1alpha1.ChoDatabase{ObjectMeta: named, Spec: choristerv1alpha1.ChoDatabaseSpec{Domain: "pay"}}}
+	queue := promotedResource{"ChoQueue", &choristerv1alpha1.ChoQueue{ObjectMeta: named, Spec: choristerv1alpha1.ChoQueueSpec{Domain: "pay"}}}
+	cache := promotedResource{"ChoCache", &choristerv1alpha1.ChoCache{ObjectMeta: named, Spec: choristerv1alpha1.ChoCacheSpec{Domain: "pay"}}}
 
 	DescribeTable("is found where it names the Secret or the address, and nowhere else", func(spec choristerv1alpha1.ChoComputeSpec, r promotedResource, where string) {
 		Expect(refersTo(&choristerv1alpha1.ChoCompute{Spec: spec}, r)).To(Equal(where))

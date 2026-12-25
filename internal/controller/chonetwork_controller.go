@@ -150,10 +150,18 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 	}
-	changed := ""
+	promoted, err := isPromoted(ctx, r.Client, network)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	changed, reason := "", choristerv1alpha1.ReasonChangedWithoutEdit
 	if len(unedited(network)) > 0 {
-		// What it asks for now was declared by nobody, except for the rules that are the same as before.
 		changed = uneditedMessage(network)
+	} else if !promoted {
+		changed, reason = notPromotedMessage, onlyPromoted.reason
+	}
+	if changed != "" {
+		// What it asks for now was declared by nobody, except for the rules that are the same as before.
 		written := networkRulesOf(network).Written
 		left = slices.DeleteFunc(left, func(rule *unstructured.Unstructured) bool {
 			return !strings.HasPrefix(written[ruleKey(rule)], declaredHash(rule)+"/")
@@ -189,7 +197,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 	if changed != "" {
-		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, choristerv1alpha1.ReasonChangedWithoutEdit, changed
+		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reason, changed
 	}
 	if len(validationErrors) > 0 {
 		if len(waiting) > 0 {

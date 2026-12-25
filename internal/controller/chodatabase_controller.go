@@ -136,6 +136,9 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if lifecycleOf(db).archived() {
 		return reconcileArchived(ctx, r.Client, db)
 	}
+	if wait, err := holdUnpromoted(ctx, r.Client, db); err != nil || !wait.IsZero() {
+		return wait, err
+	}
 
 	// ---- Normal Active reconciliation ----
 

@@ -94,6 +94,9 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if lifecycleOf(storage).archived() {
 		return reconcileArchived(ctx, r.Client, storage)
 	}
+	if wait, err := holdUnpromoted(ctx, r.Client, storage); err != nil || !wait.IsZero() {
+		return wait, err
+	}
 
 	// ---- Normal Active reconciliation ----
 

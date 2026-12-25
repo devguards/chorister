@@ -336,19 +336,29 @@ func volumeLoss(component choristerv1alpha1.PromotedComponent, was *choristerv1a
 	return one
 }
 
-// recordOf returns the application that the namespace of obj is a domain of, and what it has on
-// record about obj. Both can be nil: nothing in a sandbox is on record.
-func recordOf(ctx context.Context, c client.Reader, ns *corev1.Namespace, obj client.Object) (*choristerv1alpha1.ChoApplication, *choristerv1alpha1.PromotedComponent, error) {
+// promotedInto returns the application that a namespace is a domain of, and which, or nil. It
+// goes by what chorister wrote on the namespace: anybody can write a name into a component.
+func promotedInto(ctx context.Context, c client.Reader, ns *corev1.Namespace) (*choristerv1alpha1.ChoApplication, string, error) {
 	owner := strings.Split(ns.Annotations[ownership.Annotation], "/")
 	if len(owner) != 3 || owner[0] != "ChoApplication" {
-		return nil, nil, nil
+		return nil, "", nil
 	}
 	app := &choristerv1alpha1.ChoApplication{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: owner[1], Name: owner[2]}, app); err != nil {
-		return nil, nil, client.IgnoreNotFound(err)
+		return nil, "", client.IgnoreNotFound(err)
+	}
+	return app, strings.TrimPrefix(ns.Name, app.Name+"-"), nil
+}
+
+// recordOf returns the application that the namespace of obj is a domain of, and what it has on
+// record about obj. Both can be nil: nothing in a sandbox is on record.
+func recordOf(ctx context.Context, c client.Reader, ns *corev1.Namespace, obj client.Object) (*choristerv1alpha1.ChoApplication, *choristerv1alpha1.PromotedComponent, error) {
+	app, domain, err := promotedInto(ctx, c, ns)
+	if app == nil {
+		return nil, nil, err
 	}
 	kind := lifecycleOf(obj).kind
-	last := app.Status.Promoted[strings.TrimPrefix(ns.Name, app.Name+"-")]
+	last := app.Status.Promoted[domain]
 	at := slices.IndexFunc(last.Resources, func(r choristerv1alpha1.PromotedComponent) bool { return r.Kind == kind && r.Name == obj.GetName() })
 	if at < 0 {
 		return app, nil, nil

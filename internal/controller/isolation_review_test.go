@@ -408,7 +408,7 @@ var _ = Describe("Isolation in unusual states", func() {
 			Application: "early", Domain: "pay", Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"any.example"}},
 		}}
 		Expect(k8sClient.Create(ctx, network)).To(Succeed())
-		r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
+		r := &ChoNetworkReconciler{Client: everythingPromoted{k8sClient}, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
@@ -447,7 +447,7 @@ var _ = Describe("Isolation in unusual states", func() {
 		mgr, err := ctrl.NewManager(cfg, options)
 		Expect(err).NotTo(HaveOccurred())
 		Expect((&ChoApplicationReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), AuditLogger: audit.NewNoopLogger()}).SetupWithManager(mgr)).To(Succeed())
-		Expect((&ChoNetworkReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), AuditLogger: audit.NewNoopLogger()}).SetupWithManager(mgr)).To(Succeed())
+		Expect((&ChoNetworkReconciler{Client: everythingPromoted{mgr.GetClient()}, Scheme: mgr.GetScheme(), AuditLogger: audit.NewNoopLogger()}).SetupWithManager(mgr)).To(Succeed())
 		sandboxLog := &slowLogger{}
 		Expect((&ChoSandboxReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), AuditLogger: sandboxLog}).SetupWithManager(mgr)).To(Succeed())
 		Expect((&ChoDomainMembershipReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(), AuditLogger: audit.NewNoopLogger()}).SetupWithManager(mgr)).To(Succeed())

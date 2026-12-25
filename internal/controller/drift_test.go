@@ -169,7 +169,7 @@ var _ = Describe("Changes by others", func() {
 		case *choristerv1alpha1.ChoSandbox:
 			r = &ChoSandboxReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log}
 		case *choristerv1alpha1.ChoNetwork:
-			r = &ChoNetworkReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log}
+			r = &ChoNetworkReconciler{Client: everythingPromoted{c}, Scheme: c.Scheme(), AuditLogger: log}
 		case *choristerv1alpha1.ChoCluster:
 			r = &ChoClusterReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log}
 		}

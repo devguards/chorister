@@ -138,6 +138,9 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if lifecycleOf(cache).archived() {
 		return reconcileArchived(ctx, r.Client, cache)
 	}
+	if wait, err := holdUnpromoted(ctx, r.Client, cache); err != nil || !wait.IsZero() {
+		return wait, err
+	}
 
 	var where *disk
 	var size resource.Quantity

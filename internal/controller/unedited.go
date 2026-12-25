@@ -32,6 +32,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/defaulting"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/runtime"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -127,10 +128,10 @@ func kindOf(obj client.Object) contentKind {
 	return contentKinds()[reflect.TypeOf(obj).Elem().Name()](specOf(obj).Type())
 }
 
-// specHashes returns the hashes of the spec of obj, see hashParts. The defaults that
-// chorister ships count as part of it, whether the API server has put them in or not: a new
-// version of chorister starts before the kinds are up to date.
-func specHashes(obj client.Object) map[string]string {
+// specWithDefaults returns the spec of obj as JSON. The defaults that chorister ships count
+// as part of it, whether the API server has put them in or not: a new version of chorister
+// starts before the kinds are up to date.
+func specWithDefaults(obj client.Object) map[string]any {
 	data, err := json.Marshal(specOf(obj).Interface())
 	if err != nil {
 		panic(err) // Only for a Go type that can't be written as JSON, and so for the rest.
@@ -140,7 +141,54 @@ func specHashes(obj client.Object) map[string]string {
 		panic(err)
 	}
 	defaulting.Default(spec, kindOf(obj).schema)
-	if data, err = json.Marshal(spec); err != nil {
+	return spec
+}
+
+// specWithoutDefaults leaves out what has the default that chorister ships. So the next
+// version can have a new field with a default, and what it reads is still the same. A default
+// that somebody else put into the kind stays in.
+func specWithoutDefaults(obj client.Object) map[string]any {
+	spec := specWithDefaults(obj)
+	dropDefaults(spec, kindOf(obj).schema)
+	return spec
+}
+
+func dropDefaults(value any, schema *structuralschema.Structural) {
+	if schema == nil {
+		return
+	}
+	switch v := value.(type) {
+	case []any:
+		for _, item := range v {
+			dropDefaults(item, schema.Items)
+		}
+	case map[string]any:
+		for name, child := range v {
+			props, known := schema.Properties[name]
+			if !known {
+				if schema.AdditionalProperties != nil {
+					dropDefaults(child, schema.AdditionalProperties.Structural)
+				}
+				continue
+			}
+			dropDefaults(child, &props)
+			if props.Default.Object == nil {
+				continue
+			}
+			shipped := runtime.DeepCopyJSONValue(props.Default.Object)
+			defaulting.Default(shipped, &props)
+			dropDefaults(shipped, &props)
+			if equality.Semantic.DeepEqual(child, shipped) {
+				delete(v, name)
+			}
+		}
+	}
+}
+
+// specHashes returns the hashes of the spec of obj, see hashParts.
+func specHashes(obj client.Object) map[string]string {
+	data, err := json.Marshal(specWithDefaults(obj))
+	if err != nil {
 		panic(err)
 	}
 	hashes, err := hashParts(data)

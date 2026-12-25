@@ -141,6 +141,9 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if lifecycleOf(queue).archived() {
 		return reconcileArchived(ctx, r.Client, queue)
 	}
+	if wait, err := holdUnpromoted(ctx, r.Client, queue); err != nil || !wait.IsZero() {
+		return wait, err
+	}
 
 	// ---- Normal Active reconciliation ----
 

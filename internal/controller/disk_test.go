@@ -92,13 +92,13 @@ var _ = Describe("Encryption at rest", Ordered, func() {
 		var conditions *[]metav1.Condition
 		switch o := obj.(type) {
 		case *choristerv1alpha1.ChoDatabase:
-			r, conditions = &ChoDatabaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, &o.Status.Conditions
+			r, conditions = &ChoDatabaseReconciler{Client: everythingPromoted{k8sClient}, Scheme: k8sClient.Scheme()}, &o.Status.Conditions
 		case *choristerv1alpha1.ChoCache:
-			r, conditions = &ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, &o.Status.Conditions
+			r, conditions = &ChoCacheReconciler{Client: everythingPromoted{k8sClient}, Scheme: k8sClient.Scheme()}, &o.Status.Conditions
 		case *choristerv1alpha1.ChoQueue:
-			r, conditions = &ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, &o.Status.Conditions
+			r, conditions = &ChoQueueReconciler{Client: everythingPromoted{k8sClient}, Scheme: k8sClient.Scheme()}, &o.Status.Conditions
 		case *choristerv1alpha1.ChoStorage:
-			r, conditions = &ChoStorageReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, &o.Status.Conditions
+			r, conditions = &ChoStorageReconciler{Client: everythingPromoted{k8sClient}, Scheme: k8sClient.Scheme()}, &o.Status.Conditions
 		}
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
 		Expect(err).NotTo(HaveOccurred())

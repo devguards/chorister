@@ -1,0 +1,90 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"reflect"
+	"slices"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+)
+
+// Production runs what a promotion put there. Webhooks and admission rules keep others from
+// editing it, but an administrator can switch those off, and a default in a kind changes every
+// component without an edit. So each controller compares, right before it writes a workload.
+
+// notPromotedMessage goes into the condition Ready of a component that is held.
+const notPromotedMessage = "This isn't what a promotion put into production, so chorister starts and changes nothing because of it. " +
+	"What ran before goes on running. Somebody changed it or its kind by hand. The next promotion of this domain puts that right"
+
+// isPromoted tells whether obj is as a promotion put it there, or as one that runs now does. It
+// says yes to everything outside of production, and while the application goes away: the
+// requests go first then.
+func isPromoted(ctx context.Context, c client.Client, obj client.Object) (bool, error) {
+	ns := &corev1.Namespace{}
+	if err := c.Get(ctx, client.ObjectKey{Name: obj.GetNamespace()}, ns); err != nil {
+		return false, err
+	}
+	app, domain, err := promotedInto(ctx, c, ns)
+	if err != nil || app == nil || app.DeletionTimestamp != nil {
+		return err == nil, err
+	}
+	now, err := promotionContent{{reflect.TypeOf(obj).Elem().Name(), obj}}.summary()
+	if err != nil {
+		return false, err
+	}
+	// The cache can have a component and not yet its promotion.
+	for _, reader := range []client.Reader{c, liveReader{c}} {
+		promoted, err := readPromoted(ctx, reader, app)
+		if err != nil {
+			return false, err
+		}
+		if slices.Contains(promoted[domain], now.Resources[0]) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// holdUnpromoted says in the status of obj, a component with a workload, that nothing is
+// written because of it, if no promotion put it into production like this. The caller has to
+// go on with the same obj: what it reads again can be something else by then. A result that isn't
+// empty means to stop here.
+func holdUnpromoted(ctx context.Context, c client.Client, obj client.Object) (ctrl.Result, error) {
+	promoted, err := isPromoted(ctx, c, obj)
+	if err != nil || promoted {
+		return ctrl.Result{}, err
+	}
+	var ready *bool
+	var conditions *[]metav1.Condition
+	if compute, ok := obj.(*choristerv1alpha1.ChoCompute); ok {
+		ready, conditions = &compute.Status.Ready, &compute.Status.Conditions
+	} else {
+		l := lifecycleOf(obj)
+		ready, conditions = l.ready, l.conditions
+	}
+	*ready = false
+	setCondition(conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse,
+		Reason: onlyPromoted.reason, Message: notPromotedMessage, ObservedGeneration: obj.GetGeneration()})
+	return ctrl.Result{RequeueAfter: uneditedInterval}, c.Status().Update(ctx, obj)
+}

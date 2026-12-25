@@ -221,7 +221,7 @@ var _ = Describe("Content that changed without an edit", func() {
 					Auth:   &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{Issuer: "https://i.example", JWKSUri: "https://i.example/k"}},
 					Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/open", Auth: "none"}, {Path: "/private"}}}}}
 		Expect(k8sClient.Create(ctx, network)).To(Succeed())
-		r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		r := &ChoNetworkReconciler{Client: everythingPromoted{k8sClient}, Scheme: k8sClient.Scheme(), AuditLogger: log}
 		settle(r, network)
 		ingress := []string{"shop-ingress"}
 		rules := func() []string {

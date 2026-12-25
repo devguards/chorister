@@ -87,6 +87,10 @@ func (r *ChoComputeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
+	if wait, err := holdUnpromoted(ctx, r.Client, compute); err != nil || !wait.IsZero() {
+		return wait, err
+	}
+
 	variant := compute.Spec.Variant
 	if variant == "" {
 		variant = "long-running"

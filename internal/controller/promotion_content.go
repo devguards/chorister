@@ -97,7 +97,7 @@ func (content promotionContent) summary() (*choristerv1alpha1.PromotionContent, 
 	for _, r := range content {
 		_, image := promotedSpec(r.object)
 		name := r.object.GetName()
-		one := r.hashed()
+		one := r.withoutDefaults()
 		byKey[r.kind+"/"+name] = one
 		hash, err := contentHash(one)
 		if err != nil {
@@ -110,7 +110,7 @@ func (content promotionContent) summary() (*choristerv1alpha1.PromotionContent, 
 	return s, err
 }
 
-// hashedResource is what the hash of a resource covers.
+// hashedResource is what a promotion copies of a resource.
 type hashedResource struct {
 	Kind   string            `json:"kind"`
 	Name   string            `json:"name"`
@@ -121,6 +121,15 @@ type hashedResource struct {
 func (r promotedResource) hashed() hashedResource {
 	spec, _ := promotedSpec(r.object)
 	return hashedResource{r.kind, r.object.GetName(), r.object.GetLabels(), spec}
+}
+
+// withoutDefaults is what the hash of a resource covers. Only so it is the same in the next
+// version of chorister, see specWithoutDefaults: what is approved stays approved, and what a
+// promotion put into production goes on being that.
+func (r promotedResource) withoutDefaults() hashedResource {
+	one := r.hashed()
+	one.Spec = specWithoutDefaults(r.object)
+	return one
 }
 
 // maxChangesLen limits the texts of all changes in a request, which the API server has to store.
@@ -136,19 +145,19 @@ func (content promotionContent) changes(production promotionContent, pr *chorist
 		after := r.hashed()
 		var before any
 		if there := production.get(r.kind, change.Name); there != nil {
-			old := promotedResource{r.kind, there}.hashed()
-			hash, err := contentHash(old)
+			old := promotedResource{r.kind, there}
+			hash, err := contentHash(old.withoutDefaults())
 			if err != nil {
 				return nil, err
 			}
 			l := lifecycleOf(there)
 			change.Replaces, change.Archived = hash, l != nil && l.archived()
-			if wanted, err := contentHash(after); err != nil {
+			if wanted, err := contentHash(r.withoutDefaults()); err != nil {
 				return nil, err
 			} else if wanted == hash && !change.Archived {
 				continue
 			}
-			before = old
+			before = old.hashed()
 		}
 		fields, err := diff.Fields(before, after)
 		if err != nil {
@@ -192,11 +201,11 @@ func (content promotionContent) unseen(production promotionContent, shown *chori
 		if there == nil {
 			continue // Nothing is replaced: it gets what was there before, with the changes they saw.
 		}
-		now, err := contentHash(promotedResource{r.kind, there}.hashed())
+		now, err := contentHash(promotedResource{r.kind, there}.withoutDefaults())
 		if err != nil {
 			return nil, err
 		}
-		wanted, err := contentHash(r.hashed())
+		wanted, err := contentHash(r.withoutDefaults())
 		if err != nil {
 			return nil, err
 		}

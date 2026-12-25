@@ -65,7 +65,7 @@ var _ = Describe("The gateway to the internet", func() {
 	open, private := choristerv1alpha1.NetworkRouteSpec{Path: "/open", Auth: "none"}, choristerv1alpha1.NetworkRouteSpec{Path: "/private"}
 
 	BeforeEach(func() {
-		networks = &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
+		networks = &ChoNetworkReconciler{Client: everythingPromoted{k8sClient}, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}
 		gateways = &GatewayReconciler{Client: k8sClient}
 	})
 

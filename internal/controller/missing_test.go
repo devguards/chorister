@@ -453,13 +453,13 @@ var _ = Describe("What promotions put into production", func() {
 			otherwise  string // the reason when nothing is lost: nothing runs here
 		}{
 			"PersistentVolumeClaim/" + production + "/data-keep-0": {&choristerv1alpha1.ChoQueue{ObjectMeta: named,
-				Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats", Size: "small"}}, &ChoQueueReconciler{Client: c, Scheme: scheme}, "NotRunning"},
+				Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "api", Type: "nats", Size: "small"}}, &ChoQueueReconciler{Client: everythingPromoted{c}, Scheme: scheme}, "NotRunning"},
 			"PersistentVolumeClaim/" + production + "/data-keep-1": {&choristerv1alpha1.ChoCache{ObjectMeta: named,
-				Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api"}}, &ChoCacheReconciler{Client: c, Scheme: scheme}, "NotRunning"},
+				Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api"}}, &ChoCacheReconciler{Client: everythingPromoted{c}, Scheme: scheme}, "NotRunning"},
 			"PersistentVolumeClaim/" + production + "/keep": {&choristerv1alpha1.ChoStorage{ObjectMeta: named,
-				Spec: choristerv1alpha1.ChoStorageSpec{Application: app.Name, Domain: "api", Variant: "block", Size: &one, StorageClass: class.Name}}, &ChoStorageReconciler{Client: c, Scheme: scheme}, "Reconciled"},
+				Spec: choristerv1alpha1.ChoStorageSpec{Application: app.Name, Domain: "api", Variant: "block", Size: &one, StorageClass: class.Name}}, &ChoStorageReconciler{Client: everythingPromoted{c}, Scheme: scheme}, "Reconciled"},
 			"SGCluster/" + production + "/api-keep": {&choristerv1alpha1.ChoDatabase{ObjectMeta: named,
-				Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}}, &ChoDatabaseReconciler{Client: c, Scheme: scheme}, "NotCreated"},
+				Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}}, &ChoDatabaseReconciler{Client: everythingPromoted{c}, Scheme: scheme}, "NotCreated"},
 		} {
 			kind := lifecycleOf(tt.obj).kind
 			By(kind)

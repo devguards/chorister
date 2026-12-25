@@ -824,7 +824,7 @@ var _ = Describe("Audit events", func() {
 						Auth:   &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{Issuer: "https://i.example", JWKSUri: "https://i.example/k"}},
 						Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/open", Auth: "none"}, {Path: "/private"}}}}}
 			Expect(k8sClient.Create(ctx, network)).To(Succeed())
-			r = &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+			r = &ChoNetworkReconciler{Client: everythingPromoted{k8sClient}, Scheme: k8sClient.Scheme(), AuditLogger: log}
 			from, to = name+"/api to ", "internet to "+name+"/api"
 		})
 		// open lists what the rules in the cluster let through.

@@ -164,7 +164,12 @@ means:
   it counts as edited, and the event names every field that differs. What it took away closes at once. After an update of chorister that
   reads an object differently, the audit log has `ApplicationReadDifferently` once, and the object works on. Limits: an edit before
   chorister has looked counts for everything that changed until then, and the event shows all of it.
-  Components, memberships and sandboxes aren't compared yet, and the ChoCluster only gets the event: its content still counts.
+  **Production runs what a promotion put there.** Each controller compares a component with `status.promoted` of the application right before
+  it writes a workload. If somebody changed it by hand, or its kind, it is held: chorister starts and changes nothing because of it, what ran before goes on
+  running, and `Ready` is `False` with `NotPromoted`. The next promotion ends that. A new field with a default in a later version of
+  chorister holds nothing, but another default for an old field would (`TestDefaultsStayTheSame`). Production in a cluster of its own isn't held:
+  nothing there says what was promoted. In a sandbox a component runs with such a value, and
+  a promotion takes it along, with the change shown to the approvers. Memberships and sandboxes aren't compared yet, and the ChoCluster only gets the event: its content still counts.
 - **Switching the rules or the webhooks off leaves a trace**, also if it was for a second or while chorister
   wasn't running. chorister has the UID and the generation of each policy, binding and webhook configuration on
   record. The audit log gets `WebhooksMissing` and `WebhooksRestored` (or `AdmissionRulesMissing` and
@@ -184,8 +189,8 @@ means:
   reported. A sandbox in another cluster is only looked at once an hour. A policy that poses as
   the rule of a ChoNetwork that doesn't exist is deleted without an event.
   The condition `AsPromoted` of the application compares production with what promotions left there, in both directions.
-  It names components that somebody made or changed while the rules were off (audit log: `UnpromotedComponentFound`), which go on
-  running, and those that are gone although no promotion took them away (`PromotedComponentMissing`, later
+  It names components that somebody made or changed while the rules were off (audit log: `UnpromotedComponentFound`), which start
+  nothing new, and those that are gone although no promotion took them away (`PromotedComponentMissing`, later
   `PromotedComponentSettled`). An event about a missing one has the promotion that brought it and says between which times it went (never before the promotion that brought it), but not who
   took it: only the audit log of the Kubernetes API server says that. One that was deleted and made again counts as missing,
   because its UID differs and its data is gone. An archived component counts until its time is over; after that its deletion
