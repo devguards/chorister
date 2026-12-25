@@ -31,6 +31,12 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       Fail if a check failed that saw something (`actual_value`); Pass if every node has a complete result of the last two weeks
       and nothing failed; else Unknown with the reason, also for checks that saw nothing. Name what kube-bench leaves
       to a person (WARN), and that a managed control plane can't be looked at.
+- [ ] **One incident can be in the audit log a dozen times (seen).** For about 10 seconds after chorister starts, the API
+      server can't reach its webhooks, so nothing can be saved in the status of an application. What chorister finds
+      then is written to the log all the same, and again at each new try, with a new ID: one ChoNetwork that was gone gave 13 lines.
+      `deliverAudit` (`audit_events.go`) has to save what waits before it writes it. But then the line about a policy that
+      somebody opened during a break-glass would only show what chorister made of it, so `inspect` (`drift.go`)
+      has to remember what it found until that is saved.
 
 ## 3. Keeping it closed
 

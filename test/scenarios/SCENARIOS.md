@@ -36,11 +36,12 @@ On a Kind cluster with Cilium 1.18, chorister running in it under its own accoun
 rules on, 03, 04, 05, 09, 12, 14, 15, 16 and 17 pass, all but 17 also several at the same time. The others don't yet: section 5 of
 `CHECKLIST.md` says why. A tick below means that the check is written, for those nine also that it passes.
 
-Last run on 2026-12-24 with the code of `7de0948`, installed with `chorister setup` over an older version, two scenarios at a time and 17 alone:
+Last run on 2026-12-24 and 25, installed with `chorister setup` over an older version, one scenario at a time, before
+the work of others that landed since then:
 
 | 03 | 04 | 05 | 09 | 12 | 14 | 15 | 16 | 17 |
 |---|---|---|---|---|---|---|---|---|
-| 16 of 16 | 8 of 8 | 8 of 8 | 7 of 7 | 15 of 15 | 10 of 10 | 9 of 9 | 12 of 12 | 15 of 15 |
+| 16 of 16 | 8 of 8 | 8 of 8 | 7 of 7 | 15 of 15 | 18 of 18 | 9 of 9 | 12 of 12 | 15 of 15 |
 
 With other work on the same machine, one round of probes can take longer than the 20 seconds a path has to
 open or close. The checks then wait for one more round. Answers get slow too, through Envoy and past it alike: the
@@ -531,7 +532,8 @@ or at `SCENARIO_OUTSIDE_IP`. A namespace chorister doesn't know does the same re
 - [x] **14-ingress-removed** — The way in closes, the way out stays
 - [x] **14-approval-withdrawn** — The way out closes when the application no longer approves the host, the way in stays
 - [x] **14-anonymous-forbidden** — The way in closes when the application no longer allows paths without a login
-- [x] **14-deleted** — Deleting the ChoNetwork closes both
+- [x] **14-deleted** — Deleting the ChoNetwork closes both and leaves no rule of it, also with `--cascade=foreground`,
+  where Kubernetes deletes the rules itself, and with `--cascade=orphan`, where it is told to leave them
 
 Not covered: a real gateway address and TLS, real hosts on the internet, IPv6, connections that are open when a path closes.
 

@@ -157,7 +157,20 @@ kctl patch choapplication "$APP" -n "$HOME_NS" --type=json \
   -p '[{"op": "replace", "path": "/spec/policy/network/ingress/allowAnonymousRoutes", "value": false}]' >/dev/null
 expect_edges "a path without a login closes when the application no longer allows those" 404 closed
 
-chorister_kctl delete chonetwork api -n "$WEB" >/dev/null
-expect_edges "deleting the ChoNetwork closes both" closed closed
+# With "foreground" Kubernetes deletes the rules itself, with "orphan" it takes their owner off
+# and leaves them. The admission rules have to let it, and chorister has to close them anyway.
+kctl patch choapplication "$APP" -n "$HOME_NS" --type=json -p '[
+  {"op": "replace", "path": "/spec/policy/network/ingress/allowAnonymousRoutes", "value": true},
+  {"op": "add", "path": "/spec/policy/network/egress", "value": {"allowlist": [{"host": "partner.scen14-outside.svc.cluster.local", "port": 18443}, {"host": "approved.example.com", "port": 443}]}}]' >/dev/null
+for cascade in background foreground orphan; do
+  if [[ "$cascade" != background ]]; then
+    chorister_kctl apply -f "${SCRIPT_DIR}/fixtures/network.yaml" >/dev/null
+    find_gateway
+  fi
+  expect_edges "both ways are open before the ChoNetwork goes (${cascade})" open open
+  chorister_kctl delete chonetwork api -n "$WEB" --cascade="$cascade" --timeout=60s >/dev/null
+  expect_edges "deleting the ChoNetwork closes both (${cascade})" closed closed
+  assert_eq "" "$(kctl get ciliumnetworkpolicy,httproute -n "$WEB" -o name | grep /api- || true)" "and leaves no rule of it (${cascade})"
+done
 
 print_summary
