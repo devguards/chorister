@@ -203,6 +203,10 @@ func TestLoadFile_MissingSeparator(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `line 8: key "apiVersion" already set`) || !strings.Contains(err.Error(), "---") {
 		t.Errorf("want the second apiVersion refused with its line, got %v", err)
 	}
+	_, err = LoadFile([]byte(compute + "---\n" + strings.Replace(network, "name: api", "nme: api", 1)))
+	if err == nil || !strings.Contains(err.Error(), "document 2 (ChoNetwork)") {
+		t.Errorf("want the second document named as the second, got %v", err)
+	}
 	// With a comment behind it, the parser would take the first document and drop the rest.
 	res, err := LoadFile([]byte(compute + "--- # the way out\n" + network))
 	if err != nil || res.Total() != 2 {

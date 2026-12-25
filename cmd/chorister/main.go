@@ -591,15 +591,16 @@ func newSandboxDestroyCmd() *cobra.Command {
 			}
 
 			target, err := q.FindSandbox(cmd.Context(), app, domain, name)
-			if err != nil {
-				return fmt.Errorf("find it in domain %s of application %s: %w", domain, app, err)
+			problem := fmt.Sprintf("find it in domain %s of application %s", domain, app)
+			if err == nil {
+				err, problem = c.Delete(cmd.Context(), target), "delete ChoSandbox"
 			}
-
-			if err := c.Delete(cmd.Context(), target); apierrors.IsForbidden(err) {
+			if apierrors.IsForbidden(err) {
 				return fmt.Errorf("a platform admin destroys sandboxes. "+
 					"A role in a domain doesn't allow that, even to the owner: %w", err)
-			} else if err != nil {
-				return fmt.Errorf("delete ChoSandbox: %w", err)
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %w", problem, err)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Sandbox %q deleted from domain %s in application %s (controller will clean up namespace)\n", name, domain, app)
 			return nil
@@ -2802,7 +2803,7 @@ func newAdminFinOpsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "finops",
 		Short: "FinOps cost reporting and budget tracking",
-		Long:  `Cost reporting and budget tracking across domains and sandboxes. Rates are sourced from ChoCluster.spec.rates. Sandbox costs include idle-warning detection.`,
+		Long:  `Cost reporting and budget tracking across domains and sandboxes. Rates are sourced from ChoCluster.spec.finops.rates. Sandbox costs include idle-warning detection.`,
 	}
 	cmd.AddCommand(
 		newAdminFinOpsReportCmd(),
@@ -3837,8 +3838,8 @@ func newWaitCmd() *cobra.Command {
 		Short: "Wait for a chorister resource to reach a condition",
 		Long: `Blocks until a chorister resource reaches the specified condition, then exits 0.
 Exits 1 if the timeout is reached before the condition is met, and says how things are. Exits 1 at once
-if waiting can't help: you may not read the resource (of a sandbox, after 20 seconds, as it may be new),
-or the promotion ended in another way.
+if waiting can't help: you may not read the resource, there is no such sandbox (both after 20 seconds
+for a sandbox, as it may be new), or the promotion ended in another way.
 
 Conditions: Ready, Completed, Approved, Failed
 Resource types: compute, database, queue, cache, storage, network, sandbox, promotion

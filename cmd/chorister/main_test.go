@@ -1352,6 +1352,15 @@ func TestCLI_Events(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "a platform admin destroys sandboxes") {
 		t.Errorf("who may not destroy a sandbox should read who can, got %v", err)
 	}
+	unseen := interceptor.NewClient(box, interceptor.Funcs{
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return apierrors.NewForbidden(schema.GroupResource{Resource: "chosandboxes"}, "", errors.New("no access"))
+		}})
+	_, err = executeCmdWithClient(unseen,
+		"sandbox", "destroy", "--app", "myproduct", "--domain", "payments", "--name", "alice")
+	if err == nil || !strings.Contains(err.Error(), "a platform admin destroys sandboxes") {
+		t.Errorf("who may not even read a sandbox should read who can destroy it, got %v", err)
+	}
 
 	out, err := executeCmdWithClient(fc, "events", "--domain", "payments", "--app", "myproduct")
 	if err != nil {

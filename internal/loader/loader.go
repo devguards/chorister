@@ -63,7 +63,7 @@ func LoadFile(data []byte) (*Resources, error) {
 
 	res := &Resources{}
 	for i, doc := range docs {
-		if err := parseDocument(res, doc, i); err != nil {
+		if err := parseDocument(res, doc, i+1); err != nil {
 			return nil, err
 		}
 	}

@@ -139,7 +139,8 @@ func (q *Querier) GetResource(ctx context.Context, kind, name, namespace string)
 				return &list.Items[i], nil
 			}
 		}
-		return nil, apierrors.NewNotFound(schema.GroupResource{Group: choristerv1alpha1.GroupVersion.Group, Resource: "chosandboxes"}, name)
+		return nil, fmt.Errorf("chorister sandbox list shows those that you may read: %w",
+			apierrors.NewNotFound(schema.GroupResource{Group: choristerv1alpha1.GroupVersion.Group, Resource: "chosandboxes"}, name))
 	case "promotion":
 		obj := &choristerv1alpha1.ChoPromotionRequest{}
 		key.Namespace = cmp.Or(namespace, ControlPlaneNamespace)
@@ -152,8 +153,8 @@ func (q *Querier) GetResource(ctx context.Context, kind, name, namespace string)
 	}
 }
 
-// rightsCome is how long after the start of a wait for a sandbox a refusal can mean that it is new:
-// chorister gives its owner the rights a few seconds after somebody made it.
+// rightsCome is how long after the start of a wait for a sandbox it can be new. Its owner may not read
+// it yet, or doesn't find it among their others: chorister gives the rights a few seconds later.
 var rightsCome = 20 * time.Second
 
 // WaitForCondition waits until the named resource has the condition type set to True, or is in the
@@ -178,7 +179,10 @@ func (q *Querier) WaitForCondition(ctx context.Context, kind, name, namespace, c
 			} else if over {
 				return fmt.Errorf("%s %s will not be %s any more: %s", kind, name, conditionType, state)
 			}
-		case strings.EqualFold(kind, "sandbox") && apierrors.IsForbidden(err) && time.Since(began) < rightsCome:
+		case strings.EqualFold(kind, "sandbox") && (apierrors.IsForbidden(err) || apierrors.IsNotFound(err)):
+			if time.Since(began) >= rightsCome {
+				return err
+			}
 			state = err.Error()
 		case errors.Is(err, errNeverThere), apierrors.IsForbidden(err), apierrors.IsUnauthorized(err), meta.IsNoMatchError(err):
 			return err

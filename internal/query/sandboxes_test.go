@@ -178,7 +178,12 @@ func TestSandboxesOfAMember(t *testing.T) {
 	if _, err := NewQuerier(c).FindSandbox(context.Background(), "b", "", "mine"); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Errorf("the sandbox of another application: %v", err)
 	}
-	rightsCome, may = 0, nil
+	rightsCome = 0
+	if err := NewQuerier(c).WaitForCondition(context.Background(), "sandbox", "mien", "", "Active", time.Minute); err == nil ||
+		!strings.Contains(err.Error(), `"mien" not found`) || strings.Contains(err.Error(), "timeout") {
+		t.Errorf("a name that is wrong should end the wait: %v", err)
+	}
+	may = nil
 	if err := NewQuerier(c).WaitForCondition(context.Background(), "sandbox", "mine", "", "Active", time.Minute); err == nil ||
 		!strings.Contains(err.Error(), "name the namespace") {
 		t.Errorf("a refusal says what may help: %v", err)
