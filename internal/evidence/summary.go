@@ -448,6 +448,10 @@ func (s *summary) scanSection() {
 		s.line("There are no scans.\n")
 		return
 	}
+	slices.SortStableFunc(s.c.scans, func(a, b choristerv1alpha1.ChoVulnerabilityReport) int { return scannedAt(&a).Compare(scannedAt(&b)) })
+	if s.ofEarlierApplication(&s.c.scans[0]) {
+		s.line("The application was made at %s. What was scanned before that belonged to %s.\n", when(&s.c.declared.Application.CreationTimestamp), earlierApplication)
+	}
 	rows := [][]string{}
 	for i := range s.c.scans {
 		r := &s.c.scans[i]
@@ -457,6 +461,9 @@ func (s *summary) scanSection() {
 		}
 		if !scanned(r) {
 			result += ", **not every image was scanned**"
+		}
+		if s.ofEarlierApplication(r) {
+			result += " (of " + earlierApplication + ")"
 		}
 		rows = append(rows, []string{when(r.Status.ScannedAt), text(r.Spec.Domain), text(r.Spec.Trigger), short(texts(r.Spec.Images)), text(r.Status.Scanner), result})
 	}

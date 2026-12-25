@@ -1715,6 +1715,13 @@ func (s *summary) findScans(f *findings) {
 	for _, key := range order {
 		now := &s.c.scans[last[key]]
 		where := fmt.Sprintf("domain %s, scanned at %s", now.Spec.Domain, when(now.Status.ScannedAt))
+		if s.ofEarlierApplication(now) {
+			if now.Status.CriticalCount > 0 { // Its images went with it.
+				f.add(finding{rank: vulnerable, title: number(now.Status.CriticalCount, "critical vulnerability", "critical vulnerabilities"), detail: where + ", in " + earlierApplication,
+					from: scannedAt(now), until: s.c.declared.Application.CreationTimestamp.Time, look: []string{"part 5"}, about: []string{"domain " + now.Spec.Domain}})
+			}
+			continue
+		}
 		if now.Status.CriticalCount > 0 {
 			f.add(finding{rank: vulnerable, title: number(now.Status.CriticalCount, "critical vulnerability", "critical vulnerabilities"), detail: where, look: []string{"part 5"}})
 			continue // Whether there were more before doesn't matter then.
@@ -1739,6 +1746,13 @@ func (s *summary) findScans(f *findings) {
 			f.add(old)
 		}
 	}
+}
+
+const earlierApplication = "an earlier application with this name"
+
+// ofEarlierApplication tells whether a scan is older than the application. A report outlives its application.
+func (s *summary) ofEarlierApplication(r *choristerv1alpha1.ChoVulnerabilityReport) bool {
+	return s.c.declared != nil && scannedAt(r).Before(s.c.declared.Application.CreationTimestamp.Time)
 }
 
 func scannedAt(r *choristerv1alpha1.ChoVulnerabilityReport) time.Time {

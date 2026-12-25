@@ -130,8 +130,8 @@ From `scans.json`.
 | Scanned at | Domain | Reason | Images | Scanner | Result |
 |---|---|---|---|---|---|
 | 2026-12-25 14:04:51 | payments | promotion | registry.example.com/api:1@sha256:111111111111 | signature-scanner | no critical ones |
-| 2026-12-25 14:04:57 | payments | promotion | registry.example.com/api:3@sha256:333333333333 | signature-scanner | no critical ones |
 | 2026-12-25 14:04:54 | reports | promotion | registry.example.com/web:2@sha256:222222222222 | signature-scanner | no critical ones |
+| 2026-12-25 14:04:57 | payments | promotion | registry.example.com/api:3@sha256:333333333333 | signature-scanner | no critical ones |
 
 ## 6. Checks
 

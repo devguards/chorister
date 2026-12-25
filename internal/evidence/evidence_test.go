@@ -750,3 +750,33 @@ func TestFindingsThatEnded(t *testing.T) {
 		t.Errorf("got %+v", s.f)
 	}
 }
+
+// Scans stand in the order of time, and those of an earlier application with the name aren't about this one.
+func TestScansOfAnEarlierApplication(t *testing.T) {
+	made := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	scan := func(hours, critical int) choristerv1alpha1.ChoVulnerabilityReport {
+		return choristerv1alpha1.ChoVulnerabilityReport{Spec: choristerv1alpha1.ChoVulnerabilityReportSpec{Domain: web, Trigger: "periodic"},
+			Status: choristerv1alpha1.ChoVulnerabilityReportStatus{Phase: "Clean", CriticalCount: critical, ScannedAt: &metav1.Time{Time: made.Add(time.Duration(hours) * time.Hour)}}}
+	}
+	render := func(scans ...choristerv1alpha1.ChoVulnerabilityReport) (*summary, string) {
+		c := &content{declared: &declared{}, scans: scans}
+		c.declared.Application.CreationTimestamp.Time = made
+		s := newSummary(&Manifest{}, c)
+		s.scanSection()
+		return s, s.String()
+	}
+	const earlier = "an earlier application with this name"
+	s, got := render(scan(3, 0), scan(-2, 1), scan(1, 0))
+	expectText(t, got, []string{"| 2026-05-01 10:00:00 | web | periodic | - | - | **1 critical** (of " + earlier + ") |\n| 2026-05-01 13:00:00 |",
+		"| no critical ones |\n| 2026-05-01 15:00:00 |"}, nil)
+	if len(s.f.holds) != 0 {
+		t.Errorf("wrong now: %+v", s.f.holds)
+	}
+	s, _ = render(scan(-2, 1))
+	if len(s.f.holds) != 0 || len(s.f.ended) != 1 || !strings.Contains(s.f.ended[0].markdown(), earlier) || !s.f.ended[0].until.Equal(made) {
+		t.Errorf("wrong now: %+v, before: %+v", s.f.holds, s.f.ended)
+	}
+	if s, got = render(scan(1, 1)); len(s.f.holds) != 1 || strings.Contains(got, earlier) {
+		t.Errorf("wrong now: %+v\n%s", s.f.holds, got)
+	}
+}

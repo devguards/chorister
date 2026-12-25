@@ -106,10 +106,12 @@ Access that was given through chorister. Administrators of the cluster can do ev
 
 From `scans.json`.
 
+The application was made at 2026-12-24 13:52:25. What was scanned before that belonged to an earlier application with this name.
+
 | Scanned at | Domain | Reason | Images | Scanner | Result |
 |---|---|---|---|---|---|
-| 2026-12-24 13:48:48 | payments | promotion | busybox:1.36@sha256:73aaf090f3d8 | trivy | no critical ones |
-| 2026-12-24 12:30:46 | payments | promotion | busybox:1.36@sha256:73aaf090f3d8 | trivy | no critical ones |
+| 2026-12-24 12:30:46 | payments | promotion | busybox:1.36@sha256:73aaf090f3d8 | trivy | no critical ones (of an earlier application with this name) |
+| 2026-12-24 13:48:48 | payments | promotion | busybox:1.36@sha256:73aaf090f3d8 | trivy | no critical ones (of an earlier application with this name) |
 | 2026-12-24 13:52:38 | payments | promotion | busybox:1.36@sha256:73aaf090f3d8 | trivy | no critical ones |
 | 2026-12-24 13:52:49 | payments | periodic | busybox:1.36@sha256:73aaf090f3d8 | trivy | no critical ones |
 
