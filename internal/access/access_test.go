@@ -320,6 +320,43 @@ func TestWayToTheBucketIsDeclared(t *testing.T) {
 	}
 }
 
+// While chorister makes the last backup of a database, its domain is closed but for what the database needs.
+func TestDomainThatWasTakenOut(t *testing.T) {
+	in := shop(t, nil)
+	in.App.Spec.Domains, in.App.Spec.Links = in.App.Spec.Domains[:2], nil // without web
+	in.App.Status.DomainNamespaces = map[string]string{"payments": "shop-payments", "auth": "shop-auth", "web": "shop-web"}
+	in.Applications[0] = *in.App
+	in.Databases = compiler.Databases{APIPort: 6443, Bucket: &compiler.BucketAddress{Host: "s3.example.com", Port: 443},
+		List: []choristerv1alpha1.ChoDatabase{{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-web", Name: "main"}, Spec: choristerv1alpha1.ChoDatabaseSpec{Domain: "web"}}}}
+	in.Pods = append(in.Pods, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web-main-0", Namespace: "shop-web", Labels: map[string]string{"app": "StackGresCluster"}},
+		Spec: corev1.PodSpec{ServiceAccountName: "web-main-patroni"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}})
+	in.NetworkPolicies = slices.DeleteFunc(in.NetworkPolicies, func(p networkingv1.NetworkPolicy) bool { return p.Namespace == "shop-web" })
+	in.CiliumPolicies = slices.DeleteFunc(in.CiliumPolicies, func(p unstructured.Unstructured) bool { return p.GetNamespace() == "shop-web" })
+	in.NetworkPolicies = append(in.NetworkPolicies, *compiler.CompileDefaultDeny("shop-web", nil))
+	for _, o := range append(compiler.CompileDatabaseAccess("shop-web", nil, in.Databases, in.DNS), compiler.CompileAllowDNS("shop-web", nil, in.DNS)) {
+		in.CiliumPolicies = append(in.CiliumPolicies, *o.(*unstructured.Unstructured))
+	}
+	ofWeb := func(m *Matrix, verdict Verdict) []string {
+		return slices.DeleteFunc(rows(m, verdict), func(row string) bool { return !strings.Contains(row, "shop-web") })
+	}
+	m := Compare(in)
+	open := strings.Join(ofWeb(m, Open), "\n")
+	for _, way := range []string{"s3.example.com TCP 443", "the Kubernetes API server TCP 6443", "kube-system/kube-dns TCP 53"} {
+		if !strings.Contains(open, way) {
+			t.Errorf("no way to %s in:\n%s", way, open)
+		}
+	}
+	if n := m.Count(); n.NotDeclared+n.Closed+n.Unknown != 0 {
+		t.Errorf("differences: %v", m.Differences())
+	}
+
+	in.NetworkPolicies = append(in.NetworkPolicies, networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "mine", Namespace: "shop-web"}, Spec: networkingv1.NetworkPolicySpec{
+		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}, Ingress: []networkingv1.NetworkPolicyIngressRule{{}}}})
+	if got := ofWeb(Compare(in), NotDeclared); len(got) == 0 {
+		t.Error("somebody opened the domain that was taken out, and the matrix doesn't have it")
+	}
+}
+
 func TestWhatChoristerWritesIsAsDeclared(t *testing.T) {
 	m := Compare(shop(t, nil))
 	const dns = " -> kube-system/kube-dns TCP 53, UDP 53 only "

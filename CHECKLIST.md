@@ -62,8 +62,6 @@ Here is only what somebody would notice, the most important first. Finished line
       - A sandbox whose cluster is gone for good can be given up only while an administrator takes chorister's webhooks away.
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
-- [ ] **The access matrix leaves out a domain that was taken out while its last backup is made** (by reading). Its
-      database still reaches the API server, the bucket and the name lookup for that time.
 
 ## Never tried on a cluster
 

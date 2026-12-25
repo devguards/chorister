@@ -675,7 +675,8 @@ means:
   `serve`, which hosts the local web dashboard (`internal/web`).
 - **Access matrix**: `admin access --app X` compares declared with allowed
   paths, for NetworkPolicies and both kinds of Cilium policies, and fails on what
-  is open and not declared or can't be judged. Compared with real traffic on
+  is open and not declared or can't be judged. A domain that was taken out is in it until its namespace is gone: while
+  chorister makes the last backup, only what its databases need counts as declared. Compared with real traffic on
   Cilium 1.18 for 21 hand-made policies. Between two machines on 2026-12-25: 34 pods of three applications and
   their sandboxes, on both, tried 3230 connections: to each other on a declared and another port, to services, the
   Kubernetes API, the machines, and two hosts outside by name and by address. Open was what `admin access` calls declared and
