@@ -26,6 +26,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -137,18 +138,15 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{RequeueAfter: diskCheckInterval}, r.Status().Update(ctx, db)
 	}
 
-	// Ensure StackGres SGInstanceProfile
-	profileName := sgClusterName(db)
-	if err := r.ensureSGInstanceProfile(ctx, db, profileName); err != nil {
-		log.Error(err, "Failed to ensure SGInstanceProfile", "name", profileName)
-		// Non-fatal: continue even if StackGres CRDs are not installed
-	}
-
-	// Ensure StackGres SGCluster
+	// Ensure what StackGres runs the database from. The SGCluster comes last, because StackGres
+	// starts nothing while an object that it names is missing.
 	clusterName := sgClusterName(db)
-	clusterErr := r.ensureSGCluster(ctx, db, clusterName, profileName, instances, where.class)
+	clusterErr := r.ensureSGInstanceProfile(ctx, db, clusterName)
+	if clusterErr == nil {
+		clusterErr = r.ensureSGCluster(ctx, db, clusterName, clusterName, instances, where.class)
+	}
 	if clusterErr != nil {
-		log.Error(clusterErr, "Failed to ensure SGCluster", "name", clusterName)
+		log.Error(clusterErr, "Failed to ensure the database in StackGres", "name", clusterName)
 		// Non-fatal: continue even if StackGres CRDs are not installed
 	}
 
@@ -364,24 +362,44 @@ func (r *ChoDatabaseReconciler) ensureCredentialSecret(ctx context.Context, db *
 
 // ensureSGCluster creates or updates a StackGres SGCluster for the database.
 func (r *ChoDatabaseReconciler) ensureSGCluster(ctx context.Context, db *choristerv1alpha1.ChoDatabase, name string, profileName string, instances int32, storageClassName string) error {
-	desired := buildSGCluster(db, name, profileName, instances, storageClassName)
+	return r.ensureOwnFields(ctx, buildSGCluster(db, name, profileName, instances, storageClassName))
+}
 
-	existing := &unstructured.Unstructured{}
-	existing.SetGroupVersionKind(sgClusterGVK)
-	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: db.Namespace}, existing)
-	if err != nil {
+// ensureOwnFields creates the object, or writes the fields that it has into the one that is
+// there. All others are left as they are: StackGres fills in many when an object is created,
+// and refuses one from which they are gone.
+func (r *ChoDatabaseReconciler) ensureOwnFields(ctx context.Context, own *unstructured.Unstructured) error {
+	there := &unstructured.Unstructured{}
+	there.SetGroupVersionKind(own.GroupVersionKind())
+	if err := r.Get(ctx, client.ObjectKeyFromObject(own), there); err != nil {
 		if !errors.IsNotFound(err) {
 			return err
 		}
-		return r.Create(ctx, desired)
+		return r.Create(ctx, own)
 	}
-
-	// Update existing — preserve resourceVersion.
-	desired.SetResourceVersion(existing.GetResourceVersion())
-	return r.Update(ctx, desired)
+	before := there.DeepCopy()
+	setFields(there.Object, own.Object)
+	if equality.Semantic.DeepEqual(before, there) {
+		return nil
+	}
+	return r.Update(ctx, there)
 }
 
-// buildSGCluster constructs an unstructured SGCluster with Patroni HA and PgBouncer.
+// setFields writes the fields of own into object, and leaves the others.
+func setFields(object, own map[string]any) {
+	for key, value := range own {
+		inner, isMap := value.(map[string]any)
+		if there, ok := object[key].(map[string]any); ok && isMap {
+			setFields(there, inner)
+			continue
+		}
+		object[key] = value
+	}
+}
+
+// buildSGCluster constructs an unstructured SGCluster with Patroni HA. It names no other object
+// of StackGres but its profile: StackGres makes a default for each one that is left out, and
+// starts nothing at all while one that is named is missing. So there are no backups yet.
 func buildSGCluster(db *choristerv1alpha1.ChoDatabase, name, profileName string, instances int32, storageClassName string) *unstructured.Unstructured {
 	volumeSize := dbVolumeSize(db.Spec.Size)
 
@@ -414,16 +432,6 @@ func buildSGCluster(db *choristerv1alpha1.ChoDatabase, name, profileName string,
 				"sgInstanceProfile": profileName,
 				"pods": map[string]any{
 					"persistentVolume": persistentVolume,
-				},
-				"configurations": map[string]any{
-					"sgPoolingConfig": "sgpoolingconfig1",
-					"backups": []any{
-						map[string]any{
-							"sgObjectStorage": "default-backup-storage",
-							"cronSchedule":    "0 3 * * *",
-							"retention":       int64(7),
-						},
-					},
 				},
 				"nonProductionOptions": map[string]any{
 					"disableClusterPodAntiAffinity": !db.Spec.HA,
@@ -458,17 +466,7 @@ func (r *ChoDatabaseReconciler) ensureSGInstanceProfile(ctx context.Context, db 
 		},
 	}
 
-	existing := &unstructured.Unstructured{}
-	existing.SetGroupVersionKind(sgInstanceProfileGVK)
-	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: db.Namespace}, existing)
-	if err != nil {
-		if !errors.IsNotFound(err) {
-			return err
-		}
-		return r.Create(ctx, desired)
-	}
-	desired.SetResourceVersion(existing.GetResourceVersion())
-	return r.Update(ctx, desired)
+	return r.ensureOwnFields(ctx, desired)
 }
 
 // dbVolumeSize returns the PVC size for the given database sizing tier.

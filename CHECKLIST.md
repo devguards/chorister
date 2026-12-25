@@ -96,14 +96,10 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       A missing requirement prints `[SKIP]` and counts as passed. `run.sh` of the others leaves the cluster behind when a check fails.
 - [ ] **No database starts (seen, StackGres 1.19.8).** What is in the way, in this order. With each solved by hand, one ran in a
       sandbox and in production, and a backup reached a bucket.
-      1. After it has made the SGCluster, chorister writes it again without what StackGres filled in, and is refused
-         ("sgPostgresConfig is required"). The status then says that there is no database. Write only our own fields.
-      2. It names a pooling configuration (`sgpoolingconfig1`) and a backup storage (`default-backup-storage`) that nobody
-         makes. Without either, StackGres starts nothing at all.
-      3. The network policies keep its pods, and the one that starts a backup, from the Kubernetes API server. Patroni waits
+      1. The network policies keep its pods, and the one that starts a backup, from the Kubernetes API server. Patroni waits
          for that for ever. StackGres itself needs no way in.
-      4. The database's pods can't reach the bucket.
-      5. The pod that starts a backup breaks the Pod Security level "restricted", because StackGres gives it no
+      2. chorister asks for no backups, because nobody says where to put them. The database's pods can't reach a bucket either.
+      3. The pod that starts a backup breaks the Pod Security level "restricted", because StackGres gives it no
          `securityContext` and has no setting for it. It also asks for a whole CPU, which the instance profile can change.
 - [ ] **Monitoring can't reach domain pods.** Default-deny also blocks metrics scraping. Allow it by name so it shows up in the
       access matrix.

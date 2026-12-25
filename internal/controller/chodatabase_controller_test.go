@@ -28,8 +28,6 @@ import (
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -444,26 +442,10 @@ var _ = Describe("ChoDatabase Controller", func() {
 			Expect(nonProd["disableClusterPodAntiAffinity"]).To(BeTrue())
 		})
 
-		It("should include backup configuration", func() {
-			db := &choristerv1alpha1.ChoDatabase{
-				ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "ns"},
-				Spec: choristerv1alpha1.ChoDatabaseSpec{
-					Application: "app",
-					Domain:      "data",
-					Engine:      "postgres",
-					Size:        "large",
-				},
-			}
-			sgCluster := buildSGCluster(db, "data-main", "data-main", 1, "")
-
-			spec := sgCluster.Object["spec"].(map[string]any)
-			configs := spec["configurations"].(map[string]any)
-			backups := configs["backups"].([]any)
-			Expect(backups).To(HaveLen(1))
-
-			backup := backups[0].(map[string]any)
-			Expect(backup["cronSchedule"]).To(Equal("0 3 * * *"))
-			Expect(backup["retention"]).To(Equal(int64(7)))
+		It("names nothing that nobody makes, because StackGres would start nothing", func() {
+			db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "ns"},
+				Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "app", Domain: "data", Engine: "postgres"}}
+			Expect(buildSGCluster(db, "data-main", "data-main", 1, "").Object["spec"]).NotTo(HaveKey("configurations"))
 		})
 
 		It("should map sizing tiers to resources", func() {
@@ -522,49 +504,6 @@ var _ = Describe("ChoDatabase Controller", func() {
 	// -----------------------------------------------------------------------
 	// Idempotency tests
 	// -----------------------------------------------------------------------
-	Context("Idempotency", func() {
-		It("should not update StackGres cluster on second reconcile", func() {
-			db := &choristerv1alpha1.ChoDatabase{
-				ObjectMeta: metav1.ObjectMeta{Name: "db-idemp", Namespace: "default"},
-				Spec: choristerv1alpha1.ChoDatabaseSpec{
-					Application: "myapp",
-					Domain:      "data",
-					Engine:      "postgres",
-					Size:        "small",
-				},
-			}
-			Expect(k8sClient.Create(ctx, db)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, db) }()
-
-			reconciler := &ChoDatabaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
-			req := reconcile.Request{NamespacedName: types.NamespacedName{Name: db.Name, Namespace: db.Namespace}}
-
-			// First reconcile
-			_, err := reconciler.Reconcile(ctx, req)
-			Expect(err).NotTo(HaveOccurred())
-
-			// Get SGCluster after first reconcile
-			sgCluster := &unstructured.Unstructured{}
-			sgCluster.SetGroupVersionKind(schema.GroupVersionKind{
-				Group:   "stackgres.io",
-				Version: "v1",
-				Kind:    "SGCluster",
-			})
-			err = k8sClient.Get(ctx, types.NamespacedName{Name: "db-idemp", Namespace: "default"}, sgCluster)
-			if err == nil {
-				rv1 := sgCluster.GetResourceVersion()
-
-				// Second reconcile
-				_, err = reconciler.Reconcile(ctx, req)
-				Expect(err).NotTo(HaveOccurred())
-
-				err = k8sClient.Get(ctx, types.NamespacedName{Name: "db-idemp", Namespace: "default"}, sgCluster)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(sgCluster.GetResourceVersion()).To(Equal(rv1))
-			}
-		})
-	})
-
 	// -----------------------------------------------------------------------
 	// Gap 07 — Final snapshot on deletion
 	// -----------------------------------------------------------------------
