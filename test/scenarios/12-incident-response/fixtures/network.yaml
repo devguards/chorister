@@ -1,12 +1,7 @@
-# The internet reaches /healthz of the service "api"
-apiVersion: v1
-kind: Service
-metadata: {name: api, namespace: scen12-shop-payments}
-spec: {selector: {app: api}, ports: [{port: 8080}]}
----
+# Goes into production by a promotion. The internet reaches /healthz of the service "api".
 apiVersion: chorister.dev/v1alpha1
 kind: ChoNetwork
-metadata: {name: api, namespace: scen12-shop-payments}
+metadata: {name: api}
 spec:
   application: scen12-shop
   domain: payments

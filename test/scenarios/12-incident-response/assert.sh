@@ -29,9 +29,7 @@ stop() {
   traffic_cleanup "${NAMESPACES[@]}"
 }
 trap stop EXIT
-# The CLI has no --context
-kctl config view --minify --flatten > "${TRAFFIC_DIR}/kubeconfig"
-cli() { cho --kubeconfig "${TRAFFIC_DIR}/kubeconfig" "$@" 2>&1; }
+cli() { cho "$@" 2>&1; }
 
 OUTSIDE_IP="${SCENARIO_OUTSIDE_IP:-$(kctl exec -n kube-system ds/cilium -c cilium-agent -- ip route show default 2>/dev/null | awk '{print $3; exit}')}"
 mkdir "${TRAFFIC_DIR}/www"
@@ -53,7 +51,14 @@ Y2
 TRAFFIC_LABELS=", chorister.dev/application: ${APP}, chorister.dev/domain: payments"
 traffic_pods "${NAMESPACES[@]}"
 operator_kctl exec -n "$PAY" api -- sh -c 'echo ok > /tmp/www/healthz'
-chorister_kctl create -f "${SCRIPT_DIR}/fixtures/network.yaml"
+chorister_kctl create -f - <<Y2
+apiVersion: v1
+kind: Service
+metadata: {name: api, namespace: ${PAY}}
+spec: {selector: {app: api}, ports: [{port: 8080}]}
+Y2
+# A way in that asks for a login is never ready, so the promotion is never completed
+PROMOTED=copied into_production cho-system "$APP" payments < "${SCRIPT_DIR}/fixtures/network.yaml"
 for _ in $(seq 30); do
   if kctl get service -n "$PAY" cilium-gateway-chorister-internet-gateway >/dev/null 2>&1; then break; fi
   sleep 1
