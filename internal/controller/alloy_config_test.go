@@ -79,3 +79,14 @@ func TestCollectorAsksWhoDeclaredMetrics(t *testing.T) {
 		t.Errorf("asks %v in an isolated domain", got)
 	}
 }
+
+// The API server and the cache list objects in any order. Another text would restart the collector.
+func TestCollectorConfigHasOneOrder(t *testing.T) {
+	_, _, api := withMetrics()
+	other, bank := api.DeepCopy(), api.DeepCopy()
+	other.Name, bank.Namespace = "web", "bank-office"
+	one := alloyConfig([]choristerv1alpha1.ChoCompute{*api, *other, *bank}, "cluster.local")
+	if two := alloyConfig([]choristerv1alpha1.ChoCompute{*other, *bank, *api}, "cluster.local"); one != two {
+		t.Errorf("the same components in another order give\n%s\ninstead of\n%s", two, one)
+	}
+}

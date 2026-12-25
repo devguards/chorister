@@ -18,6 +18,7 @@ package compiler
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -158,5 +159,17 @@ func TestUnreachableSupplies_AccessWithoutTheDatabase(t *testing.T) {
 	app.Spec.Domains[1].Supplies.Databases = []choristerv1alpha1.SuppliedDatabase{{Name: "main", Access: "write"}, {Name: "mian", Access: "write"}}
 	if got := UnreachableSupplies(app, databases); len(got) != 1 || !strings.Contains(got[0], `database "mian", but doesn't supply it`) {
 		t.Errorf("problems = %q", got)
+	}
+}
+
+// The cache lists objects in any order, and another message each time wakes the controller again.
+func TestUnreachableSupplies_OneOrder(t *testing.T) {
+	app, databases := offering("main", 5432)
+	app.Spec.Domains[1].Sensitivity = "restricted"
+	app.Spec.Domains[1].Supplies.Services = []string{"main", "other"}
+	one := UnreachableSupplies(app, databases)
+	slices.Reverse(databases.List)
+	if two := UnreachableSupplies(app, databases); len(one) != 2 || !slices.Equal(one, two) {
+		t.Errorf("problems = %q, in another order %q", one, two)
 	}
 }

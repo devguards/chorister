@@ -17,8 +17,10 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -48,6 +50,10 @@ const (
 // they get the prefix "exported_", so it can't pass for another one. Alloy follows no redirect: a
 // component could send it to an address that only the collector reaches.
 func alloyConfig(computes []choristerv1alpha1.ChoCompute, clusterDomain string) string {
+	// Their order in a list means nothing, and any other text restarts the collector.
+	slices.SortFunc(computes, func(a, b choristerv1alpha1.ChoCompute) int {
+		return cmp.Or(strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
+	})
 	var config strings.Builder
 	config.WriteString(`prometheus.remote_write "mimir" {
 	endpoint {

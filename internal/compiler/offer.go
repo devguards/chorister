@@ -155,6 +155,8 @@ func (d Databases) stores(namespace string) []store {
 	for i := range d.Queues {
 		add(4222, &d.Queues[i], d.Queues[i].Status.Lifecycle)
 	}
+	// A list from the cache has no order.
+	slices.SortStableFunc(stores, func(a, b store) int { return strings.Compare(a.name, b.name) })
 	return stores
 }
 
