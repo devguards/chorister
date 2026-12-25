@@ -402,7 +402,11 @@ var _ = Describe("A database with StackGres", func() {
 			Entry("in one that only says it is a domain", func(ns *corev1.Namespace) { ns.Annotations[ownership.Annotation] = "ChoApplication/cho-system/shop" }),
 		)
 
+		described := time.Now()
 		DescribeTable("says how its backups are", func(there []client.Object, status metav1.ConditionStatus, reason, says string, starts bool) {
+			for _, b := range there { // Their times count from now. The entries were made when the suite began, maybe half an hour ago.
+				b.SetCreationTimestamp(metav1.NewTime(b.GetCreationTimestamp().Add(time.Since(described))))
+			}
 			w := start(same, append(there, bucket, key)...)
 			said, condition := round(w)
 			Expect(said).To(ContainSubstring(says))
