@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 
+	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -155,6 +156,21 @@ func Schemas() ([]*unstructured.Unstructured, error) {
 	}
 	return objects, nil
 }
+
+// Rights returns the ClusterRole that chorister is installed with. It is made from what the code says it needs.
+var Rights = sync.OnceValues(func() (*rbacv1.ClusterRole, error) {
+	all, err := shipped()
+	if err != nil {
+		return nil, fmt.Errorf("read the rights of chorister: %w", err)
+	}
+	for _, object := range all {
+		if object.GetKind() == "ClusterRole" && object.GetName() == namePrefix+"manager-role" {
+			role := &rbacv1.ClusterRole{}
+			return role, runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, role)
+		}
+	}
+	return nil, errors.New("this program has no ClusterRole of chorister")
+})
 
 // Differences says where a rule in the cluster differs from what chorister ships: the first
 // few places, and how many more there are.

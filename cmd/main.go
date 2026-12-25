@@ -388,7 +388,13 @@ func main() {
 		setupLog.Error(err, "Failed to set up the watch on the admission policies")
 		os.Exit(1)
 	}
+	rights := controller.NewRightsMonitor(directClient)
+	if err := mgr.Add(rights); err != nil {
+		setupLog.Error(err, "Failed to set up the check of chorister's own rights")
+		os.Exit(1)
+	}
 	if err := (&controller.ChoClusterReconciler{
+		Rights:         rights,
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
 		Webhooks:       webhookGuard,

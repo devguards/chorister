@@ -48,6 +48,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/config/admission"
@@ -90,6 +91,9 @@ type ChoClusterReconciler struct {
 	Lease *WatchLease
 	// Policies puts back the admission policies that were changed.
 	Policies *PolicyGuard
+
+	// Rights knows whether chorister has all of its own rights. Without it nobody looks at them.
+	Rights *RightsMonitor
 
 	// woken is when something first happened to the rules since the last look, in Unix
 	// nanoseconds. seen is what this process saw of them, by cluster and condition.
@@ -172,9 +176,14 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 	if !deleting && !isNew {
 		var err error
-		if settling, err = r.checkRules(ctx, cluster); err != nil {
+		if settling, err = r.checkSelf(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
+		more, err := r.checkRules(ctx, cluster)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		settling = settling || more
 		if err := r.checkNodePods(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -213,9 +222,14 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	if isNew {
 		var err error
-		if settling, err = r.checkRules(ctx, cluster); err != nil {
+		if settling, err = r.checkSelf(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
+		more, err := r.checkRules(ctx, cluster)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		settling = settling || more
 		if err := r.checkNodePods(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -826,6 +840,11 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	wake := func(ctx context.Context, obj client.Object) []reconcile.Request {
 		r.woken.CompareAndSwap(0, time.Now().UnixNano())
 		return r.allClusters(ctx, obj)
+	}
+	if r.Rights != nil {
+		if err := c.Watch(source.Channel(r.Rights.watch.changed, handler.EnqueueRequestsFromMapFunc(r.allClusters))); err != nil {
+			return err
+		}
 	}
 	return watchRules(mgr, c, wake, append(slices.Concat(admission.Kinds, admission.WebhookKinds), admission.SchemaKind)...)
 }

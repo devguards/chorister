@@ -89,7 +89,7 @@ var (
 	}
 )
 
-var ruleGroups = []*ruleGroup{&policyRules, &webhookRules, &schemaRules}
+var ruleGroups = []*ruleGroup{&policyRules, &webhookRules, &schemaRules, &ownRights}
 
 // rulesSeen is what this process saw of the rules of a group.
 type rulesSeen struct {
