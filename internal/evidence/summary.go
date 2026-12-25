@@ -319,6 +319,9 @@ func (s *summary) promotionSection() {
 			strings.Join(decided, "; "), text(p.Status.Phase), texts(what), text(p.Name)})
 	}
 	s.table([]string{"Asked at", "Domain", "Asked by", "Decided", "State", "What", "Request"}, rows)
+	if s.c.log != nil {
+		s.authorSection()
+	}
 	s.changes()
 }
 

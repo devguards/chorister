@@ -306,7 +306,7 @@ func (s *summary) findDeleted(f *findings) {
 			found := finding{rank: changeFailed, title: "A change to production failed", from: e.Timestamp, events: []uint64{e.Seq}, look: []string{"part 3"},
 				detail: fmt.Sprintf("request %s for domain %s", nameIn(&e), e.Domain), about: []string{"request " + nameIn(&e)}}
 			for _, later := range events[i:] {
-				if later.Action == "PromotionCompleted" && later.Domain == e.Domain {
+				if later.Action == completed && later.Domain == e.Domain {
 					found.until = later.Timestamp
 					break
 				}
@@ -354,7 +354,7 @@ type loggedRequest struct {
 	approved     bool // before it was carried out
 }
 
-// requests returns those of an application that was deleted, the oldest first.
+// requests returns those that the log has events about, the oldest first.
 func (s *summary) requests() (all []*loggedRequest) {
 	open := map[string]*loggedRequest{}
 	for _, e := range s.history() {
@@ -373,7 +373,7 @@ func (s *summary) requests() (all []*loggedRequest) {
 			r.asked = &e
 		case approved:
 			r.approved = r.approved || r.began == nil
-		case "PromotionExecuting", "PromotionCompleted":
+		case "PromotionExecuting", completed:
 			r.began = cmp.Or(r.began, &e)
 		case deleted:
 			delete(open, key) // Another one can get its name.
@@ -440,6 +440,7 @@ func (s *summary) loggedPromotions() {
 		return
 	}
 	s.table([]string{"Asked at", "Domain", "Asked by", "Decided", "Last state", "What", "Request"}, rows)
+	s.authorSection()
 }
 
 // given is an event that gave access, and the next one about the same membership. That ends

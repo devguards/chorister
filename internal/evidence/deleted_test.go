@@ -412,3 +412,54 @@ func TestVerifyRefusesFalseDeletions(t *testing.T) {
 		expectRefused(t, b.Files, lenient, "doesn't say what the other files say")
 	})
 }
+
+// Who changed the content of a promotion in the sandbox stands with the request, and an
+// approver among them is a finding only if the application asks for two approvals.
+func TestWhoMadeWhatWasPromoted(t *testing.T) {
+	const ns, bob, erin = "shop-web-sandbox-try", "bob@example.com", "erin@example.com"
+	const api, cache, net = "ChoCompute/api", "ChoCache/hot", "ChoNetwork/in"
+	policy := func(approvers string) string {
+		return `{"policy":{"promotion":{"requiredApprovers":` + approvers + `}}}`
+	}
+	in := func(who, verb, component string, details ...string) audit.Event {
+		e := logged(who, verb, component, append(details, "domain", web)...)
+		e.Namespace = ns
+		return e
+	}
+	request := func(name string, approvers ...string) []audit.Event {
+		resource := "ChoPromotionRequest/" + name
+		all := make([]audit.Event, 0, 5)
+		all = append(all, logged(dana, requested, resource, "domain", web, "sandbox", "try", "resources", api+" shop/api:1, "+cache))
+		for _, who := range approvers {
+			all = append(all, logged(who, approved, resource, "domain", web, "role", "org-admin"))
+		}
+		return append(all, logged("chorister", "PromotionExecuting", resource, "domain", web), logged("chorister", "PromotionCompleted", resource, "domain", web))
+	}
+	events := founded([]audit.Event{
+		logged(ada, actionApplicationCreated, appShop, "spec", policy("1")),
+		in(erin, "SandboxComponentCreated", api), // in an older sandbox with this name
+		logged(dana, "SandboxCreated", "ChoSandbox/try", "domain", web, "name", "try"),
+		in(bob, "SandboxComponentCreated", api),
+	}, request("first", bob), []audit.Event{
+		// chorister heard of this one after the request, but it was made before.
+		in(bob, "SandboxComponentChanged", api, "changedFields", `image, env["MODE"]`, "editedAt", firstDay.AddDate(0, 0, 4).Add(time.Hour).Format(time.RFC3339)),
+		in("system:chorister-controller", "NetworkChanged", net),
+		in(olga, "NetworkCreated", net),
+		in("unknown", "SandboxComponentDeleted", cache),
+		logged(ada, "ApplicationChanged", appShop, "spec", policy("2")),
+	}, request("second", olga, bob), request("third", ada, bob), []audit.Event{
+		in(olga, "SandboxComponentChanged", api),
+	}, request("fourth", olga, ada, bob), []audit.Event{logged(ada, actionApplicationDeleted, appShop)})
+	b := mustCollectDeleted(t, chainOf(t, 100, events...), 0)
+	summary, _, _ := strings.Cut(string(b.Files[SummaryFile]), "## 4")
+	expectText(t, summary, []string{
+		`first: bob@example.com made ChoCompute/api, changed ChoCompute/api (image, env`,
+		`the audit log of the period doesn't say who made ChoCache/hot; approved by bob@example.com, who changed it too, and by nobody else`,
+		`second: olga@example.com made ChoNetwork/in`,
+		`unknown deleted ChoCache/hot`,
+		`third: nobody changed anything`,
+		`fourth: olga@example.com changed ChoCompute/api`,
+		`and by 2 others`,
+		`the application asks for 2 approvals. Request second for domain web has 1 approval by somebody who changed nothing of it in the sandbox. olga@example.com changed it and approved it`,
+	}, []string{erin, "system:chorister-controller made", "second: bob", "Request first for", "Request third for", "Request fourth for"})
+}

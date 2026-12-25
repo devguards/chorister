@@ -209,6 +209,7 @@ func (s *summary) find() *findings {
 	for _, r := range s.d.unknown {
 		f.doubt(r.title, r.detail, "part 3")
 	}
+	s.findOwnApprovals(f)
 	s.findPaths(f, strays)
 	s.findScans(f)
 	s.findFailures(f)

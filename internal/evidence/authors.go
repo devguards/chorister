@@ -1,0 +1,245 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package evidence
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/ownership"
+)
+
+// Those who ask for a promotion and approve it need not be those who wrote what it copies. The
+// audit log has who changed something in the sandbox, so this puts the two together. It goes
+// by the log alone: the sandbox may be gone.
+
+// author is somebody who changed what a request copies.
+type author struct {
+	name    string
+	changes []string
+	events  []uint64
+}
+
+// authorship is who made the content of a request what it is.
+type authorship struct {
+	request *loggedRequest
+	authors []author
+	// before is set if some of it can be from before the log, and unsaid is what the
+	// log has no beginning of.
+	before bool
+	unsaid []string
+}
+
+var componentVerbs = map[string]string{
+	"SandboxComponentCreated": "made", "SandboxComponentChanged": "changed", "SandboxComponentDeleted": "deleted",
+	"NetworkCreated": "made", "NetworkChanged": "changed", "NetworkEdited": "changed", "NetworkDeleted": "deleted",
+}
+
+// authorships returns that for each request the log has the beginning of, the oldest first.
+func (s *summary) authorships() (all []*authorship) {
+	requests := s.requests()
+	for _, r := range requests {
+		if r.asked != nil && r.asked.Details["sandbox"] != "" {
+			all = append(all, s.authorsOf(r, requests))
+		}
+	}
+	return all
+}
+
+// madeAt is when somebody did what the event says. chorister can hear of it later.
+func madeAt(e *audit.Record) time.Time {
+	for _, key := range []string{"editedAt", "deletedAt"} {
+		if t, err := time.Parse(time.RFC3339, e.Details[key]); err == nil {
+			return t
+		}
+	}
+	return e.Timestamp
+}
+
+func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest) *authorship {
+	sandbox, domain, until := r.asked.Details["sandbox"], r.asked.Domain, r.asked.Timestamp
+	a := &authorship{request: r, before: true}
+
+	// It begins with the last request from this sandbox that was carried out, or with the sandbox.
+	var from time.Time
+	first := true
+	for _, other := range requests {
+		if other == r || other.asked == nil || other.asked.Domain != domain || other.asked.Details["sandbox"] != sandbox || !other.asked.Timestamp.Before(until) {
+			continue
+		}
+		if slices.ContainsFunc(other.events, func(e audit.Record) bool { return e.Action == completed }) && other.asked.Timestamp.After(from) {
+			from, a.before, first = other.asked.Timestamp, false, false
+		}
+	}
+	for _, e := range s.history() {
+		isStart := e.Action == "SandboxCreated" && e.Domain == domain && e.Details["name"] == sandbox
+		if isStart && e.Timestamp.Before(until) && e.Timestamp.After(from) {
+			from, a.before, first = e.Timestamp, false, true
+		}
+	}
+
+	namespace := ownership.SandboxNamespace(s.m.Application, domain, sandbox)
+	made := map[string]bool{}
+	for _, e := range s.history() {
+		verb := componentVerbs[e.Action]
+		if at := madeAt(&e); verb == "" || e.Namespace != namespace || e.Actor == edits.Controller || at.After(until) || at.Before(from.Truncate(time.Second)) {
+			continue
+		}
+		made[e.Resource] = made[e.Resource] || verb == "made"
+		change := verb + " " + e.Resource
+		if fields := e.Details["changedFields"]; fields != "" {
+			change += " (" + fields + ")"
+		}
+		i := slices.IndexFunc(a.authors, func(w author) bool { return w.name == e.Actor })
+		if i < 0 {
+			i, a.authors = len(a.authors), append(a.authors, author{name: e.Actor})
+		}
+		w := &a.authors[i]
+		if !slices.Contains(w.changes, change) {
+			w.changes = append(w.changes, change)
+		}
+		w.events = append(w.events, e.Seq)
+	}
+	if first {
+		for resource := range strings.SplitSeq(r.asked.Details["resources"], ", ") {
+			name, _, _ := strings.Cut(resource, " ")
+			if strings.HasPrefix(name, "Cho") && !made[name] {
+				a.unsaid = append(a.unsaid, name)
+			}
+		}
+	}
+	return a
+}
+
+// ownApprovers returns who approved the request and is also one of its authors, and how many
+// others approved it.
+func (a *authorship) ownApprovers() (own []string, others int) {
+	var approvers []string
+	for _, e := range a.request.events {
+		switch e.Action {
+		case approved:
+			approvers = append(approvers, e.Actor)
+		case ended:
+			approvers = slices.DeleteFunc(approvers, func(name string) bool { return name == e.Details["named"] })
+		}
+	}
+	slices.Sort(approvers)
+	for _, name := range slices.Compact(approvers) {
+		if slices.ContainsFunc(a.authors, func(w author) bool { return w.name == name }) {
+			own = append(own, name)
+		} else {
+			others++
+		}
+	}
+	return own, others
+}
+
+// approversAt returns how many approvals the application asked for at a time, or 0 if the log
+// doesn't say.
+func (s *summary) approversAt(t time.Time) int {
+	needed, later := 0, false
+	for _, e := range s.history() {
+		if e.Resource != "ChoApplication/"+s.m.Application {
+			continue
+		}
+		if e.Timestamp.After(t) {
+			later = later || e.Details["spec"] != ""
+			continue
+		}
+		type policy struct {
+			Promotion struct {
+				RequiredApprovers int `json:"requiredApprovers"`
+			} `json:"promotion"`
+		}
+		var spec struct {
+			Policy policy `json:"policy"`
+		}
+		if json.Unmarshal([]byte(e.Details["spec"]), &spec) == nil {
+			needed = spec.Policy.Promotion.RequiredApprovers
+		} else if part := (policy{}); json.Unmarshal([]byte(e.Details["spec.policy"]), &part) == nil {
+			needed = part.Promotion.RequiredApprovers
+		}
+	}
+	if needed == 0 && !later && s.c.declared != nil {
+		return s.c.declared.Application.Spec.Policy.Promotion.RequiredApprovers // as nobody changed it since
+	}
+	return needed
+}
+
+// authorSection lists who changed what the requests copy.
+func (s *summary) authorSection() {
+	all := s.authorships()
+	items := make([]string, 0, len(all))
+	for _, a := range all {
+		var parts []string
+		for _, w := range a.authors {
+			parts = append(parts, fmt.Sprintf("%s %s (%s)", w.name, strings.Join(w.changes, ", "), eventNumbers(w.events)))
+		}
+		if len(a.authors) == 0 && len(a.unsaid) == 0 && !a.before {
+			parts = append(parts, "nobody changed anything")
+		}
+		if len(a.unsaid) > 0 {
+			parts = append(parts, "the audit log of the period doesn't say who made "+strings.Join(a.unsaid, ", "))
+		} else if a.before {
+			parts = append(parts, "earlier changes are not in the audit log of the period")
+		}
+		if own, others := a.ownApprovers(); len(own) > 0 {
+			rest := "nobody else"
+			if others > 0 {
+				rest = number(others, "other", "others")
+			}
+			parts = append(parts, fmt.Sprintf("approved by %s, who changed it too, and by %s", strings.Join(own, ", "), rest))
+		}
+		items = append(items, text(nameIn(a.request.asked)+": "+strings.Join(parts, "; ")))
+	}
+	if len(items) > 0 {
+		s.line("Who changed what these requests copy, in the sandbox, since the last promotion from it or since it was made. " +
+			"\"unknown\" is somebody whom chorister didn't see, because its webhooks were off.\n")
+		s.list(items)
+	}
+}
+
+// findOwnApprovals finds requests that fewer people approved than the application asked for, if
+// those who changed the content themselves don't count. With one approval the rules ask for
+// nobody besides the one who asks and the one who approves.
+func (s *summary) findOwnApprovals(f *findings) {
+	if s.c.log == nil {
+		return
+	}
+	for _, a := range s.authorships() {
+		own, others := a.ownApprovers()
+		var last audit.Record
+		for _, e := range a.request.events {
+			if e.Action == approved {
+				last = e
+			}
+		}
+		needed := s.approversAt(last.Timestamp)
+		if len(own) == 0 || needed < 2 || others >= needed || len(own)+others < needed {
+			continue
+		}
+		f.add(finding{rank: notApproved, title: "Somebody approved their own change to production",
+			detail: fmt.Sprintf("the application asks for %d approvals. Request %s for domain %s has %s by somebody who changed nothing of it in the sandbox. %s changed it and approved it",
+				needed, nameIn(a.request.asked), a.request.asked.Domain, number(others, "approval", "approvals"), strings.Join(own, ", ")),
+			from: last.Timestamp, look: []string{"part 3"}, events: []uint64{last.Seq}})
+	}
+}

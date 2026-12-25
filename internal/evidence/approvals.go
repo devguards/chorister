@@ -66,12 +66,13 @@ const (
 	ended     = "PromotionApprovalEnded" // the approver lost the role
 	rejected  = "PromotionRejected"
 	deleted   = "PromotionDeleted"
+	completed = "PromotionCompleted"
 )
 
 // phaseEvents are written when a request gets into the phase in their name.
 var phaseEvents = map[string]string{
 	"PromotionApproved": choristerv1alpha1.PromotionApproved, "PromotionExecuting": choristerv1alpha1.PromotionExecuting,
-	"PromotionCompleted": choristerv1alpha1.PromotionCompleted, "PromotionFailed": choristerv1alpha1.PromotionFailed,
+	completed: choristerv1alpha1.PromotionCompleted, "PromotionFailed": choristerv1alpha1.PromotionFailed,
 	rejected: choristerv1alpha1.PromotionRejected,
 }
 

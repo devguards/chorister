@@ -343,7 +343,8 @@ means:
     refused with the roles that count. CLI and web say so before they send
     it, if the approver may read the `ChoApplication`; else the webhook does.
   - The requester can never approve their own request; each identity counts
-    at most once (enforced in CLI, web, controller counting, and webhook).
+    at most once (enforced in CLI, web, controller counting, and webhook). Somebody who changed the content in the
+    sandbox and didn't ask for the promotion can approve it; the evidence says so.
   - The ChoPromotionRequest validating webhook intercepts **status**
     subresource writes: appended approvals must name the authenticated
     admission user, must be backed by a live membership holding the claimed
@@ -451,6 +452,9 @@ means:
   the auditor got in another way, and says what it doesn't prove. Without either it
   fails as `Unverified`. Both compare who
   asked, who approved, role, checksum and images in the requests with the audit log.
+  Part 3 also names, from the audit log, who changed in the sandbox what each request copies, since the last promotion
+  from it. It says so when an approver is one of them. That is wrong (part 1) only if the application asked for two or more approvals
+  and too few are left without theirs.
   For an application that was deleted, the bundle is made from the audit log alone: who deleted it, what
   happened, who approved and who had access. It says what can't be shown any more, and `verify` accepts it only
   if the log in it has the deletion. Tried with tests, not on a real cluster yet.
