@@ -435,31 +435,17 @@ a JWT, a path that asks for one has to answer 401 without a token and with a wro
 
 - [x] **10-run** — `run.sh`
 
-- [x] **10-setup** — Create `ChoApplication` with `payments` domain (sensitivity: `restricted`).
+- [x] **10-setup** — `chorister admin app create` with the domain `payments`, then `chorister admin domain set-sensitivity --level restricted`.
 
-- [x] **10-assert-add-member-requires-expiry** — `chorister admin member add --domain payments --identity alice@co --role developer` (no `--expires-at`)
-  - Assert error: "expires-at is required for restricted domain"
+- [x] **10-assert-expiry-required** — `chorister admin member add` for alice without `--expires-at` is refused, and says why. Alice may read nothing.
 
-- [x] **10-assert-add-member-with-expiry** — `chorister admin member add ... --expires-at 2027-01-01T00:00:00Z`
-  - Assert `ChoDomainMembership` CR created.
-  - Assert RoleBinding exists in sandbox namespace for alice.
+- [x] **10-assert-member** — With `--expires-at` it is accepted. `kubectl auth can-i --as alice`: she may read pods in production, not make
+  Deployments, not read Secrets. `chorister admin member list` has her.
 
-- [x] **10-assert-developer-cannot-write-prod** — Using a ServiceAccount that maps to alice's role:
-  - Assert `kubectl auth can-i create deployments --namespace myapp-payments --as alice@co` → `no`
+- [x] **10-assert-expiry** — bob gets a membership that ends in twenty seconds. He may read, then he may not, and his RoleBinding is gone, while
+  alice still may. The list has him only with `--include-expired`, and `chorister admin member audit` names him.
 
-- [x] **10-assert-developer-can-read-prod** — Assert `kubectl auth can-i get pods --namespace myapp-payments --as alice@co` → `yes`
-
-- [x] **10-assert-expired-membership-removed** — Create a membership with expiry in the past.
-  - Trigger reconciliation.
-  - Assert RoleBinding is deleted.
-  - `chorister admin member list --include-expired` shows the expired entry.
-
-- [x] **10-assert-member-audit** — `chorister admin member audit --app myapp`
-  - Assert command flags the expired/stale membership.
-
-- [x] **10-assert-member-remove** — `chorister admin member remove <membership-id>`
-  - Assert `ChoDomainMembership` deleted.
-  - Assert RoleBinding removed.
+- [x] **10-assert-member-remove** — `chorister admin member remove` for alice: she may not read any more and has no RoleBinding.
 
 ---
 

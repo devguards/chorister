@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Scenario 10: Domain Membership, RBAC, and Expiry — assert.sh
+# Requires: chorister CRDs + the controller running in the cluster, the chorister CLI, python3
+#
+# What somebody may do is asked from the Kubernetes API server, not read from objects.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,193 +11,81 @@ source "${LIB_DIR}/assert.sh"
 source "${LIB_DIR}/kubectl.sh"
 source "${LIB_DIR}/chorister.sh"
 
-APP_NAME="scen10-myapp"
+APP="scen10-myapp"
 DOMAIN="payments"
-PROD_NS="${APP_NAME}-${DOMAIN}"
-SANDBOX_NS="${APP_NAME}-${DOMAIN}-sandbox-alice"
-MEMBER_IDENTITY="alice@chorister-test.dev"
-FUTURE_EXPIRY="2027-01-01T00:00:00Z"
-PAST_EXPIRY="2020-01-01T00:00:00Z"
-
-# ── Setup ─────────────────────────────────────────────────────────────────────
-
-setup() {
-  cho admin app create "$APP_NAME" \
-    --owners test@chorister.dev \
-    --compliance essential \
-    --domains "$DOMAIN"
-
-  # Set domain sensitivity to restricted (requires expiry on membership)
-  cho admin domain set-sensitivity "$DOMAIN" --app "$APP_NAME" --sensitivity restricted 2>/dev/null || {
-    # Fall back to set-policy if set-sensitivity targets the whole app
-    cho admin app set-policy "$APP_NAME" --compliance regulated 2>/dev/null || true
-  }
-  wait_for_namespace "$PROD_NS" 60
-}
-
-# ── 10-assert-add-member-requires-expiry ──────────────────────────────────────
-
-assert_add_member_requires_expiry() {
-  # restricted domain: adding member without --expires-at should error
-  local output rc=0
-  output="$(cho admin member add \
-    --app "$APP_NAME" \
-    --domain "$DOMAIN" \
-    --identity "$MEMBER_IDENTITY" \
-    --role developer 2>&1)" || rc=$?
-
-  if [[ "$rc" -ne 0 ]] || echo "$output" | grep -qi "expires\|required\|error"; then
-    _assert_pass "admin member add without --expires-at is rejected for restricted domain"
-  else
-    _assert_fail "admin member add without --expires-at should fail for restricted domain" \
-      "exit=${rc} output=${output}"
-  fi
-}
-
-# ── 10-assert-add-member-with-expiry ─────────────────────────────────────────
-
-assert_add_member_with_expiry() {
-  local output rc=0
-  output="$(cho admin member add \
-    --app "$APP_NAME" \
-    --domain "$DOMAIN" \
-    --identity "$MEMBER_IDENTITY" \
-    --role developer \
-    --expires-at "$FUTURE_EXPIRY" 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "admin member add with --expires-at succeeds"
-
-  # Wait for ChoDomainMembership CR to appear
-  local elapsed=0
-  while [[ "$elapsed" -lt 30 ]]; do
-    local count
-    count=$(kctl get chodomainmemberships -n cho-system \
-      --no-headers 2>/dev/null | grep -c "$MEMBER_IDENTITY" || echo 0)
-    if [[ "$count" -gt 0 ]]; then
-      _assert_pass "ChoDomainMembership CR created for ${MEMBER_IDENTITY}"
-      return
-    fi
-    sleep 3; elapsed=$((elapsed + 3))
-  done
-  _assert_fail "ChoDomainMembership CR created for ${MEMBER_IDENTITY}" "not found after 30s"
-}
-
-# ── 10-assert-developer-cannot-write-prod ────────────────────────────────────
-
-assert_developer_cannot_write_prod() {
-  local result
-  result=$(kctl auth can-i create deployments \
-    --namespace "$PROD_NS" --as "$MEMBER_IDENTITY" 2>/dev/null || echo "no")
-  assert_eq "no" "$result" "developer alice cannot create Deployments in production"
-}
-
-# ── 10-assert-developer-can-read-prod ────────────────────────────────────────
-
-assert_developer_can_read_prod() {
-  # Developers get read access to production namespace via ChoDomainMembership RoleBinding
-  local result
-  result=$(kctl auth can-i get pods \
-    --namespace "$PROD_NS" --as "$MEMBER_IDENTITY" 2>/dev/null || echo "no")
-  if [[ "$result" == "yes" ]]; then
-    _assert_pass "developer alice can get pods in production (read-only)"
-  else
-    _assert_fail "developer alice can get pods in production (read-only)" "got: ${result}"
-  fi
-}
-
-# ── 10-assert-member-list ─────────────────────────────────────────────────────
-
-assert_member_list() {
-  local output rc=0
-  output="$(cho admin member list --app "$APP_NAME" --domain "$DOMAIN" 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "admin member list exits 0"
-}
-
-# ── 10-assert-expired-membership-removed ─────────────────────────────────────
-
-assert_expired_membership_removed() {
-  # Create a membership with expiry in the past via CLI
-  cho admin member add \
-    --app "$APP_NAME" \
-    --domain "$DOMAIN" \
-    --identity "bob-expired@chorister-test.dev" \
-    --role developer \
-    --expires-at "$PAST_EXPIRY" 2>/dev/null || {
-    # If CLI rejects past expiry, apply directly
-    kctl apply -f "${SCRIPT_DIR}/fixtures/cho-domainmembership-expired.yaml" 2>/dev/null || {
-      echo "[SKIP] Could not create expired ChoDomainMembership fixture"
-      return
-    }
-  }
-
-  # Trigger reconciliation by touching the object
-  kctl annotate chodomainmembership scen10-expired-member \
-    -n cho-system \
-    "chorister.dev/reconcile=$(date +%s)" --overwrite 2>/dev/null || true
-
-  local elapsed=0
-  while [[ "$elapsed" -lt 30 ]]; do
-    local rb_count
-    rb_count=$(kctl get rolebindings -n "$PROD_NS" \
-      --no-headers 2>/dev/null | grep -c "expired\|bob" || echo 0)
-    if [[ "$rb_count" -eq 0 ]]; then
-      _assert_pass "Expired membership RoleBinding is removed"
-      break
-    fi
-    sleep 5; elapsed=$((elapsed + 5))
-  done
-  echo "[SKIP] Expired membership RoleBinding removal is timing-dependent"
-
-  # assert member list --include-expired shows it
-  local output rc=0
-  output="$(cho admin member list \
-    --app "$APP_NAME" --domain "$DOMAIN" \
-    --include-expired 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "admin member list --include-expired exits 0"
-}
-
-# ── 10-assert-member-audit ────────────────────────────────────────────────────
-
-assert_member_audit() {
-  local output rc=0
-  output="$(cho admin member audit --app "$APP_NAME" 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "admin member audit exits 0"
-}
-
-# ── 10-assert-member-remove ───────────────────────────────────────────────────
-
-assert_member_remove() {
-  local output rc=0
-  output="$(cho admin member remove --app "$APP_NAME" --domain "$DOMAIN" \
-    --identity "$MEMBER_IDENTITY" --confirm 2>&1)" || rc=$?
-  assert_exit_ok "$rc" "admin member remove exits 0"
-  assert_contains "$output" "removed" "admin member remove confirms removal"
-}
-
-# ── Cleanup ───────────────────────────────────────────────────────────────────
+PROD_NS="${APP}-${DOMAIN}"
+ALICE="alice@chorister-test.dev"
+BOB="bob@chorister-test.dev"
+NEXT_YEAR="$(($(date -u +%Y) + 1))-12-31T00:00:00Z"
 
 cleanup() {
-  cho admin app delete "$APP_NAME" --confirm 2>/dev/null || true
-  kctl delete chodomainmembership scen10-expired-member \
-    -n cho-system --ignore-not-found=true 2>/dev/null || true
+  cho admin app delete "$APP" --confirm >/dev/null 2>&1 || true
+  wait_for_namespace_gone "$PROD_NS" 120 >/dev/null || true
 }
+trap cleanup EXIT
 
-# ── Main ──────────────────────────────────────────────────────────────────────
-
-main() {
-  echo "--- Scenario 10: Domain Membership, RBAC, and Expiry ---"
-
-  setup
-  assert_add_member_requires_expiry
-  assert_add_member_with_expiry
-  assert_developer_cannot_write_prod
-  assert_developer_can_read_prod
-  assert_member_list
-  assert_expired_membership_removed
-  assert_member_audit
-  assert_member_remove
-  cleanup
-
-  print_summary
+# later <seconds>: the time then
+later() {
+  python3 -c 'import datetime, sys
+print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=int(sys.argv[1]))).strftime("%Y-%m-%dT%H:%M:%SZ"))' "$1"
 }
+# may <identity> <verb> <resource>: yes or no, in production of the domain
+may() { kctl auth can-i "$2" "$3" -n "$PROD_NS" --as "$1" 2>/dev/null || true; }
+# until_may <seconds> <yes|no> <identity> <verb> <resource>: waits for that answer, and prints the last one
+until_may() {
+  local end=$((SECONDS + $1)) want="$2" got
+  shift 2
+  until got="$(may "$@")" && [[ "$got" == "$want" || $SECONDS -ge $end ]]; do sleep 1; done
+  echo "$got"
+}
+# rights <identity>: the RoleBindings in production that name them
+rights() {
+  kctl get rolebindings -n "$PROD_NS" -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.subjects[*].name}{"\n"}{end}' |
+    awk -v who="$1" '{for (i = 2; i <= NF; i++) if ($i == who) print $1}'
+}
+member() { cho admin member "$1" --app "$APP" --domain "$DOMAIN" "${@:2}" 2>&1; }
 
-main
+echo "--- Scenario 10: Domain Membership, RBAC, and Expiry ---"
+
+cho admin app create "$APP" --owners test@chorister.dev --compliance essential --domains "$DOMAIN" >/dev/null
+wait_for_namespace "$PROD_NS" 60
+cho admin domain set-sensitivity "$DOMAIN" --app "$APP" --level restricted >/dev/null
+assert_eq restricted "$(kctl get choapplication "$APP" -n cho-system -o jsonpath='{.spec.domains[0].sensitivity}')" "the domain is restricted"
+
+# ── A membership of a restricted domain has to end ───────────────────────────
+
+rc=0
+output="$(member add --identity "$ALICE" --role developer)" || rc=$?
+assert_exit_fail "$rc" "a membership without an end is refused in a restricted domain"
+assert_contains "$output" "expires" "and the message says that the end is missing"
+assert_eq "no" "$(may "$ALICE" get pods)" "alice may read nothing in production yet"
+
+rc=0
+member add --identity "$ALICE" --role developer --expires-at "$NEXT_YEAR" >/dev/null || rc=$?
+assert_exit_ok "$rc" "one with an end is accepted"
+assert_eq "yes" "$(until_may 30 yes "$ALICE" get pods)" "alice may read in production now"
+assert_eq "no" "$(may "$ALICE" create deployments)" "but not make a Deployment there"
+assert_eq "no" "$(may "$ALICE" get secrets)" "nor read Secrets"
+assert_contains "$(member list)" "$ALICE" "the list of members has alice"
+
+# ── It ends by itself ────────────────────────────────────────────────────────
+
+member add --identity "$BOB" --role viewer --expires-at "$(later 20)" >/dev/null
+assert_eq "yes" "$(until_may 15 yes "$BOB" get pods)" "bob may read for twenty seconds"
+assert_not_empty "$(rights "$BOB")" "with a RoleBinding"
+assert_eq "no" "$(until_may 60 no "$BOB" get pods)" "then bob may not read any more"
+assert_empty "$(rights "$BOB")" "and the RoleBinding is gone"
+assert_eq "yes" "$(may "$ALICE" get pods)" "alice still may"
+assert_not_contains "$(member list)" "$BOB" "the list of members leaves bob out"
+assert_contains "$(member list --include-expired)" "$BOB" "unless it is asked for those that expired"
+assert_contains "$(cho admin member audit --app "$APP" 2>&1)" "$BOB" "the check of memberships names bob"
+
+# ── Somebody ends it ─────────────────────────────────────────────────────────
+
+rc=0
+output="$(member remove --identity "$ALICE" --confirm)" || rc=$?
+assert_exit_ok "$rc" "alice's membership is removed"
+assert_eq "no" "$(until_may 30 no "$ALICE" get pods)" "alice may not read any more"
+assert_empty "$(rights "$ALICE")" "and has no RoleBinding left"
+
+print_summary
