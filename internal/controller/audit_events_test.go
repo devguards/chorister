@@ -56,7 +56,7 @@ type switchLogger struct {
 	audit.MemoryLogger
 	broken bool
 	tries  int
-	// without leaves out the actions that begin like this.
+	// without leaves out the actions that begin like one of these.
 	without string
 }
 
@@ -65,7 +65,7 @@ func (l *switchLogger) Log(ctx context.Context, e audit.Event) error {
 		l.tries++
 		return fmt.Errorf("loki is down, try %d", l.tries)
 	}
-	if l.without != "" && strings.HasPrefix(e.Action, l.without) {
+	if slices.ContainsFunc(strings.Fields(l.without), func(action string) bool { return strings.HasPrefix(e.Action, action) }) {
 		return nil
 	}
 	return l.MemoryLogger.Log(ctx, e)

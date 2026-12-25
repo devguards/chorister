@@ -370,7 +370,8 @@ means:
   by its label. If somebody changes or deletes an SGCluster, SGInstanceProfile, SGScript or SGObjectStorage that chorister made, it puts that
   right and `AlteredObjectFound` names the fields. The same event tells of a change in what StackGres filled into the SGCluster or made itself
   (SGPoolingConfig, SGPostgresConfig, its own SGScript). chorister can't put that right, so `AsPromoted=False` names it until it
-  says again what it did when chorister first saw it. If StackGres has a new version, chorister takes the new content for right after one report.
+  says again what it did when chorister first saw it. That first look is in the audit log with who wrote what last (`DatabaseFirstSeen`): it can't
+  tell what somebody changed before. If StackGres has a new version, chorister takes the new content for right after one report.
   A pod on the network of its node reaches every pod there, whatever the policies say. chorister doesn't refuse those,
   because every cluster has some: `chorister admin access` and the evidence list them (part 1 has how many, and which are new in the period), and the ChoCluster puts each new one on record
   (`NodeNetworkPodsFound`), once for each DaemonSet, Deployment or static pod with the same programs, not for each pod or node.

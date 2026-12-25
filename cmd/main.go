@@ -302,6 +302,7 @@ func main() {
 	}
 	if err := (&controller.ChoDatabaseReconciler{
 		Client:             mgr.GetClient(),
+		APIReader:          mgr.GetAPIReader(),
 		Scheme:             mgr.GetScheme(),
 		ControllerRevision: controllerRevision,
 		AuditLogger:        auditLogger,

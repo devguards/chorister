@@ -153,7 +153,7 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 		switch {
 		case before == nil && wrote != "" && kind != sgClusterGVK.Kind: // An SGCluster that is gone has an event of its own.
 			one.Fields, one.By = []string{"all of it, it was deleted"}, nameless
-		case before != nil && wrote == hash:
+		case before != nil && (wrote == hash || wrote == ""): // If chorister doesn't know what it wrote, only what has a writer counts.
 			compareValues("spec", after.Object["spec"], before.Object["spec"], func(field string) { one.Fields = append(one.Fields, field) })
 			slices.Sort(one.Fields)
 			if len(one.Fields) == 0 && !equality.Semantic.DeepEqual(after.Object["spec"], before.Object["spec"]) {
@@ -162,7 +162,9 @@ func (r *ChoDatabaseReconciler) ensureMade(ctx context.Context, db *choristerv1a
 			if !maps.Equal(before.GetLabels(), after.GetLabels()) {
 				one.Fields = append(one.Fields, "metadata.labels")
 			}
-			_, one.By = lastEdit(before)
+			if _, one.By = lastEdit(before); wrote == "" && one.By == nameless {
+				one.Fields = nil
+			}
 		}
 		if len(one.Fields) == 0 {
 			return nil
@@ -276,6 +278,52 @@ func (r *ChoDatabaseReconciler) compareMade(db *choristerv1alpha1.ChoDatabase, o
 		setStackGres(db, key, hash+" "+version)
 	}
 	noteAltered(db, altered)
+}
+
+// readPastCache reads a ChoDatabase from the API server itself. When a kind gets new fields, a watch
+// from before that goes on for about a second and leaves them out. An object that is written in this second
+// stays in the cache without them until its next change. Without status.stackGres, that change
+// would become what counts.
+func (r *ChoDatabaseReconciler) readPastCache(ctx context.Context, key client.ObjectKey, db *choristerv1alpha1.ChoDatabase) error {
+	if r.APIReader == nil {
+		return r.Get(ctx, key, db)
+	}
+	return r.APIReader.Get(ctx, key, db)
+}
+
+// recordFirstLook writes to the audit log what StackGres made for a database in production and
+// chorister has just seen for the first time. known is status.stackGres of before. From now on this
+// is what counts, so a change that somebody made earlier is found only by whoever reads this.
+func (r *ChoDatabaseReconciler) recordFirstLook(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, known map[string]string) error {
+	var first []string
+	id := []string{string(db.UID)}
+	for _, key := range slices.Sorted(maps.Keys(db.Status.StackGres)) {
+		value := db.Status.StackGres[key]
+		if _, there := known[key]; there || !strings.Contains(value, " ") {
+			continue
+		}
+		kind, name, _ := strings.Cut(key, "/")
+		one := &unstructured.Unstructured{}
+		one.SetGroupVersionKind(stackGresKinds[slices.IndexFunc(stackGresKinds, func(k schema.GroupVersionKind) bool { return k.Kind == kind })])
+		object, _, _ := strings.Cut(name, " ")
+		if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: object}, one); err != nil {
+			return err
+		}
+		says := key + ", made at " + one.GetCreationTimestamp().UTC().Format(time.RFC3339)
+		if fields, by := lastEdit(one); by != nameless {
+			says += ", " + strings.Join(shorten(fields), " ") + " last written by somebody " + by
+		}
+		first, id = append(first, says), append(id, key, value)
+	}
+	if len(first) == 0 || app == nil {
+		return nil
+	}
+	domain := strings.TrimPrefix(db.Namespace, app.Name+"-")
+	details := map[string]string{databaseDetail: domain + "/" + db.Name, "objects": strings.Join(first, "; "),
+		"state": "chorister saw these for the first time. What they say now counts as what StackGres made, and only later changes are found"}
+	event := newAuditEvent(app, "DatabaseFirstSeen", auditActorController, auditResultSuccess, details, id...)
+	event.Domain = domain
+	return writeAudit(ctx, r.Client, r.AuditLogger, app, event)
 }
 
 func setStackGres(db *choristerv1alpha1.ChoDatabase, key, value string) {

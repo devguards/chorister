@@ -520,6 +520,70 @@ var _ = Describe("A database with StackGres", func() {
 		running := func() map[string]any { return map[string]any{"status": "Running"} }
 		done, failed := func() map[string]any { return map[string]any{"status": "Completed"} }, func() map[string]any { return map[string]any{"status": "Failed", "failure": "no way\n"} }
 
+		It("isn't taken for right as somebody changed it when the cache doesn't have what chorister saw before, and the first look is on record", func() {
+			w := start(same)
+			app := &choristerv1alpha1.ChoApplication{}
+			Expect(w.client.Get(ctx, client.ObjectKey{Namespace: "cho-system", Name: "bank"}, app)).To(Succeed())
+			app.Status.Audited = &choristerv1alpha1.AuditedState{Revision: 1}
+			promoted, err := promotionContent{{kindDatabase, w.db}}.summary()
+			Expect(err).NotTo(HaveOccurred())
+			app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{{PromotedResource: promoted.Resources[0], Request: "req-7"}}}}
+			sealRecord(app)
+			Expect(w.client.Update(ctx, app)).To(Succeed())
+			pooler := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"mode": "session"}}}
+			pooler.SetGroupVersionKind(sgPoolingConfigGVK)
+			pooler.SetNamespace("bank-pay")
+			pooler.SetName("pay-main-default")
+			pooler.SetCreationTimestamp(metav1.Now())
+			Expect(w.client.Create(ctx, pooler)).To(Succeed())
+			behind := interceptor.NewClient(w.client.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+				err := c.Get(ctx, key, o, options...)
+				if db, ok := o.(*choristerv1alpha1.ChoDatabase); ok {
+					db.Status.StackGres = nil // as while the watch leaves out a new field
+				}
+				if one, ok := o.(*unstructured.Unstructured); ok { // The fake client leaves them out.
+					at := metav1.Now()
+					one.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "kubectl-edit", Time: &at, FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:cpu":{}}}`)}}})
+				}
+				return err
+			}})
+			look := func() *metav1.Condition {
+				GinkgoHelper()
+				r := &ChoDatabaseReconciler{Client: behind, APIReader: w.client, Scheme: scheme.Scheme, AuditLogger: log}
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(w.db)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(w.client.Get(ctx, client.ObjectKeyFromObject(w.db), w.db)).To(Succeed())
+				return meta.FindStatusCondition(w.db.Status.Conditions, conditionAsWritten)
+			}
+			firsts := func() (objects []string) {
+				for _, e := range log.GetEvents() {
+					if e.Action == "DatabaseFirstSeen" {
+						objects = append(objects, e.Domain+" "+e.Details["objects"])
+					}
+				}
+				return objects
+			}
+			look()
+			Expect(look().Status).To(Equal(metav1.ConditionTrue))
+			seen := firsts()
+			Expect(strings.Join(seen, "\n")).To(ContainSubstring("pay SGPoolingConfig/pay-main-default, made at 20"))
+
+			pooler = &list(w, sgPoolingConfigGVK)[0]
+			Expect(unstructured.SetNestedField(pooler.Object, "transaction", "spec", "mode")).To(Succeed())
+			Expect(w.client.Update(ctx, pooler)).To(Succeed())
+			Expect(look().Message).To(ContainSubstring("SGPoolingConfig pay-main-default"))
+			Expect(firsts()).To(Equal(seen))
+
+			By("a record that was lost: what counts from then on is on record, and what chorister made still counts")
+			profile := &list(w, sgInstanceProfileGVK)[0]
+			Expect(unstructured.SetNestedField(profile.Object, "7", "spec", "cpu")).To(Succeed())
+			Expect(w.client.Update(ctx, profile)).To(Succeed())
+			w.db.Status.StackGres, w.db.Status.Altered = nil, nil
+			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+			Expect(look().Message).To(ContainSubstring(`SGInstanceProfile pay-main (since `))
+			Expect(firsts()).To(HaveLen(len(seen) + 1))
+		})
+
 		It("doesn't count the backup of a database that had its name before", func() {
 			w := start(same, bucket, key, backup("old", time.Hour, done(), func(b *unstructured.Unstructured) {
 				b.SetLabels(map[string]string{labelManagedBy: databaseManager, labelDatabaseUID: "before"})
@@ -1474,7 +1538,7 @@ var _ = Describe("A database with StackGres", func() {
 				}
 				return c.Update(ctx, o, opts...)
 			}})
-			log := &switchLogger{without: "DatabaseNotBackedUp"}
+			log := &switchLogger{without: "DatabaseNotBackedUp DatabaseFirstSeen"}
 			databases := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: log}
 			computes := &ChoComputeReconciler{Client: c, Scheme: scheme.Scheme}
 
@@ -1677,7 +1741,7 @@ var _ = Describe("A database with StackGres", func() {
 			request := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank-pay-x"}, Spec: choristerv1alpha1.ChoPromotionRequestSpec{RequestedBy: "dana"}}
 			writes := 0
 			c := withStackGres(&writes, namespace, owned("bank-web", "bank"), owned("shop-web", "shop"), db, bank, shop, request, cart("bank-web"), cart("shop-web"))
-			log := &switchLogger{without: "DatabaseNotBackedUp"}
+			log := &switchLogger{without: "DatabaseNotBackedUp DatabaseFirstSeen"}
 			databases := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: log}
 
 			var script string

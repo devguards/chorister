@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	stderrors "errors"
 	"fmt"
+	"maps"
 	"math/big"
 	"slices"
 	"strings"
@@ -82,6 +83,8 @@ type ChoDatabaseReconciler struct {
 	Scheme             *runtime.Scheme
 	ControllerRevision string
 	AuditLogger        audit.Logger
+	// APIReader reads a ChoDatabase past the cache, see readPastCache.
+	APIReader client.Reader
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=chodatabases,verbs=get;list;watch;create;update;patch;delete
@@ -106,12 +109,13 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	log := logf.FromContext(ctx)
 
 	db := &choristerv1alpha1.ChoDatabase{}
-	if err := r.Get(ctx, req.NamespacedName, db); err != nil {
+	if err := r.readPastCache(ctx, req.NamespacedName, db); err != nil {
 		if errors.IsNotFound(err) {
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
 	}
+	known := maps.Clone(db.Status.StackGres)
 
 	// Controller revision labeling — skip if namespace revision doesn't match
 	if r.ControllerRevision != "" {
@@ -270,8 +274,8 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	// Update status
-	consumers, altered, stackGres := db.Status.Consumers, db.Status.Altered, db.Status.StackGres // The cache can still have those from before.
-	if err := r.Get(ctx, req.NamespacedName, db); err != nil {
+	consumers, altered, stackGres := db.Status.Consumers, db.Status.Altered, db.Status.StackGres // Not all of that is saved yet.
+	if err := r.readPastCache(ctx, req.NamespacedName, db); err != nil {
 		return ctrl.Result{}, err
 	}
 	db.Status.Consumers, db.Status.Altered, db.Status.StackGres = consumers, altered, stackGres
@@ -385,6 +389,9 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	reportNotEnforced(db, &db.Status.Conditions)
 	if clusterErr == nil {
 		if err := r.compareDefaults(ctx, db); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.recordFirstLook(ctx, production.app, db, known); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
