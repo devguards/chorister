@@ -83,7 +83,7 @@ That's it. `chorister apply` and you get:
 - **JWT-authenticated ingress** via Gateway API + Cilium (planned: until tokens are checked, only paths declared public are published)
 - **Egress locked** to Stripe and Slack only — no surprise outbound traffic
 - **`standard` compliance** enforced: image scanning before promotion, audit logs to Loki, OPA admission policies, RBAC lifecycle, HA databases, continuous vulnerability scanning
-- **Metrics** of each component that says where they are (`metrics: {port: 9090}`), collected without opening anything else (planned: Grafana dashboards with metrics, logs, and traces)
+- **Metrics** of each component that says where they are (`metrics: {port: 9090}`), collected without opening anything else, and shown in Grafana per application and domain
 
 All running on any K8s cluster. Same manifests on GKE, EKS, bare metal, or your laptop with Kind.
 
@@ -429,7 +429,9 @@ kubectl get secret grafana-login -n cho-monitoring -o jsonpath='{.data.password}
 kubectl port-forward -n cho-monitoring svc/grafana 3000   # then http://localhost:3000, user admin
 ```
 
-For a new password, delete the Secret. Within five minutes chorister makes another one and starts Grafana again. What people changed in Grafana, also users they added, is gone after each start, because it has no volume.
+The dashboard "Components" shows, for an application and a domain that you choose, how many pods answer the collector, and each metric that the components report themselves. Nobody collects CPU, memory or network traffic. **Whoever can log in sees the metrics of all applications and domains**, also of confidential and restricted ones, so don't put data about people into metrics.
+
+For a new password, delete the Secret. Within five minutes chorister makes another one and starts Grafana again. What people added in Grafana, such as users and their own dashboards, is gone after each start, because it has no volume.
 
 ### Examples
 

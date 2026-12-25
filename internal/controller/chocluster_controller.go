@@ -208,11 +208,6 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// Phase 12.3: Validate StorageClass for encryption
 	r.validateStorageClass(ctx, cluster)
 
-	// Phase 11.3: Reconcile Grafana dashboards
-	if err := r.reconcileGrafanaDashboards(ctx, cluster); err != nil {
-		return ctrl.Result{}, err
-	}
-
 	if err := r.reconcileKubeBench(ctx, cluster); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -457,6 +452,10 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		return err
 	}
 
+	grafanaConf, err := r.reconcileGrafanaConfig(ctx, monNs)
+	if err != nil {
+		return err
+	}
 	grafanaPassword, err := r.ensureGrafanaLogin(ctx, monNs)
 	if err != nil {
 		return err
@@ -471,8 +470,8 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		{name: "tempo", port: 3200, pod: componentPod("tempo", inVersion(tempoImage, versions.Tempo),
 			tempoArgs(objectStorageFor(cluster, "traces"), tracesRetention)...)},
 		{name: "alloy", port: 12345, config: alloyConf, pod: alloyPod(inVersion(alloyImage, versions.Alloy))},
-		// The Deployment gets a hash over the pod and the password. Nobody can guess 24 random characters from that.
-		{name: "grafana", port: 3000, config: grafanaPassword, pod: grafanaPod(inVersion(grafanaImage, versions.Grafana))},
+		// The Deployment gets a hash over the files and the password. Nobody can guess 24 random characters from that.
+		{name: "grafana", port: 3000, config: grafanaConf + grafanaPassword, pod: grafanaPod(inVersion(grafanaImage, versions.Grafana))},
 	}
 
 	allAvailable := true
@@ -682,89 +681,6 @@ func (r *ChoClusterReconciler) validateStorageClass(ctx context.Context, cluster
 
 func isEncryptedStorageClass(sc storagev1.StorageClass) bool {
 	return validation.StorageClassEncryption(&sc) == validation.EncryptionOn
-}
-
-// ---------------------------------------------------------------------------
-// Phase 11.3: Grafana dashboards
-// ---------------------------------------------------------------------------
-
-func (r *ChoClusterReconciler) reconcileGrafanaDashboards(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
-	monNs := audit.MonitoringNamespace(cluster)
-	if monNs == "" {
-		return nil
-	}
-
-	appList := &choristerv1alpha1.ChoApplicationList{}
-	if err := r.List(ctx, appList); err != nil {
-		return fmt.Errorf("list ChoApplications for dashboards: %w", err)
-	}
-
-	for i := range appList.Items {
-		app := &appList.Items[i]
-		for _, domain := range app.Spec.Domains {
-			dashboardName := fmt.Sprintf("dashboard-%s-%s", app.Name, domain.Name)
-			dashboardJSON := generateDashboardJSON(app.Name, domain.Name)
-
-			cm := &corev1.ConfigMap{}
-			err := r.Get(ctx, types.NamespacedName{Name: dashboardName, Namespace: monNs}, cm)
-			if errors.IsNotFound(err) {
-				cm = &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      dashboardName,
-						Namespace: monNs,
-						Labels: map[string]string{
-							clusterLabelManagedBy: "chocluster",
-							"grafana_dashboard":   "1",
-						},
-					},
-					Data: map[string]string{
-						dashboardName + ".json": dashboardJSON,
-					},
-				}
-				if err := r.Create(ctx, cm); err != nil {
-					return err
-				}
-			} else if err != nil {
-				return err
-			}
-		}
-	}
-
-	return nil
-}
-
-func generateDashboardJSON(appName, domainName string) string {
-	dashboard := map[string]any{
-		"editable":      true,
-		"schemaVersion": 39,
-		"tags":          []string{"chorister", appName, domainName},
-		"title":         fmt.Sprintf("%s / %s", appName, domainName),
-		"uid":           fmt.Sprintf("cho-%s-%s", appName, domainName),
-		"version":       1,
-		"time":          map[string]string{"from": "now-6h", "to": "now"},
-		"panels": []map[string]any{
-			{
-				"title":       "Pod Status",
-				"type":        "stat",
-				"datasource":  map[string]string{"type": "prometheus", "uid": "mimir"},
-				"description": fmt.Sprintf("Pod status for %s/%s", appName, domainName),
-			},
-			{
-				"title":       "Resource Usage",
-				"type":        "timeseries",
-				"datasource":  map[string]string{"type": "prometheus", "uid": "mimir"},
-				"description": fmt.Sprintf("Resource usage for %s/%s", appName, domainName),
-			},
-			{
-				"title":       "Network Flows",
-				"type":        "timeseries",
-				"datasource":  map[string]string{"type": "prometheus", "uid": "mimir"},
-				"description": fmt.Sprintf("Network flows for %s/%s", appName, domainName),
-			},
-		},
-	}
-	b, _ := json.MarshalIndent(dashboard, "", "  ")
-	return string(b)
 }
 
 // ---------------------------------------------------------------------------

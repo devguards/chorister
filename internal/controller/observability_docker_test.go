@@ -20,7 +20,9 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -28,6 +30,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -118,8 +121,16 @@ func startPod(t *testing.T, r *ChoClusterReconciler, deploy *appsv1.Deployment, 
 				t.Fatal(err)
 			}
 			dir := sharedDir(t, 0o755, 0)
+			paths := map[string]string{} // Without a list, each file has the name of its key.
+			for _, item := range v.ConfigMap.Items {
+				paths[item.Key] = item.Path
+			}
 			for file, content := range cm.Data {
-				if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o644); err != nil {
+				path := filepath.Join(dir, cmp.Or(paths[file], file))
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -377,7 +388,8 @@ func TestOtherImages(t *testing.T) {
 	}
 }
 
-// Metrics of a component get to Mimir, with the names of the component on them, whatever it says.
+// Metrics of a component get to Mimir, with the names of the component on them, whatever it says,
+// and Grafana shows them.
 func TestCollectorImage(t *testing.T) {
 	app, namespace, api := withMetrics()
 	r := newLokiReconciler(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "test"}}, app, namespace, api)
@@ -405,6 +417,64 @@ func TestCollectorImage(t *testing.T) {
 	eventually(t, 3*time.Minute, "the metric of the component in Mimir", func() bool {
 		return bodyHas(mimir+"/prometheus/api/v1/query?query="+url.QueryEscape(query), `"7"`)
 	})
+
+	grafana := startPod(t, r, deployment(t, r, "grafana"), 13243, podVolumes{}, on("grafana"), nil)
+	eventually(t, 90*time.Second, "Grafana ready", answers(grafana+"/api/health"))
+	checkDashboard(t, r, grafana)
+}
+
+// checkDashboard asks Grafana what each chart of its dashboard shows, and what there is to choose from.
+func checkDashboard(t *testing.T, r *ChoClusterReconciler, grafana string) {
+	t.Helper()
+	login := &corev1.Secret{}
+	if err := r.Get(context.Background(), types.NamespacedName{Name: grafanaLoginSecret, Namespace: monitoringNS}, login); err != nil {
+		t.Fatal(err)
+	}
+	ask := func(method, path, body string) (int, string) {
+		t.Helper()
+		request, err := http.NewRequest(method, grafana+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.SetBasicAuth("admin", string(login.Data["password"]))
+		request.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var answer bytes.Buffer
+		_, _ = answer.ReadFrom(resp.Body)
+		return resp.StatusCode, answer.String()
+	}
+	eventually(t, 30*time.Second, "the dashboard in Grafana", func() bool {
+		code, _ := ask(http.MethodGet, "/api/dashboards/uid/chorister-components", "")
+		return code == http.StatusOK
+	})
+	choice := strings.NewReplacer("$application", "shop", "$domain", "web", "$component", "api", "$metric", "orders_total")
+	_, dashboard := grafanaFiles(t, r)
+	for _, panel := range dashboard.Panels {
+		for _, target := range panel.Targets {
+			query, _ := json.Marshal(map[string]any{"from": "now-15m", "to": "now", "queries": []any{map[string]any{"refId": "A",
+				"datasource": map[string]string{"uid": "mimir"}, "expr": choice.Replace(target.Expr), "range": true, "intervalMs": 60000, "maxDataPoints": 100}}})
+			// A rate needs two values, a minute apart.
+			eventually(t, 3*time.Minute, panel.Title+" shows something", func() bool {
+				code, answer := ask(http.MethodPost, "/api/ds/query", string(query))
+				return code == http.StatusOK && strings.Contains(answer, `"values":[[`)
+			})
+		}
+	}
+	for _, variable := range dashboard.Templating.List {
+		match := regexp.MustCompile(`^label_values\((.+), (\w+)\)$`).FindStringSubmatch(variable.Query)
+		if match == nil {
+			t.Fatalf("%s: %s", variable.Name, variable.Query)
+		}
+		want := choice.Replace("$" + variable.Name)
+		if _, answer := ask(http.MethodGet, "/api/datasources/uid/mimir/resources/api/v1/label/"+match[2]+"/values?match[]="+
+			url.QueryEscape(choice.Replace(match[1])), ""); !strings.Contains(answer, `"`+want+`"`) {
+			t.Errorf("%s: no %s to choose from: %s", variable.Name, want, answer)
+		}
+	}
 }
 
 // Mimir's metrics go to a stand-in for S3 here. Tempo has no option for one

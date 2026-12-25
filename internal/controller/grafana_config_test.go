@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -71,5 +72,68 @@ func TestGrafanaGetsItsOwnPassword(t *testing.T) {
 	}
 	if hash() == firstHash {
 		t.Error("Grafana goes on with the old password")
+	}
+}
+
+type shownDashboard struct {
+	Panels []struct {
+		Title      string `json:"title"`
+		Type       string `json:"type"`
+		Datasource struct {
+			UID string `json:"uid"`
+		} `json:"datasource"`
+		Targets []struct {
+			Expr string `json:"expr"`
+		} `json:"targets"`
+	} `json:"panels"`
+	Templating struct {
+		List []struct {
+			Name  string `json:"name"`
+			Query string `json:"query"`
+		} `json:"list"`
+	} `json:"templating"`
+}
+
+// grafanaFiles returns what the ConfigMap of Grafana holds, and its dashboard.
+func grafanaFiles(t *testing.T, r *ChoClusterReconciler) (map[string]string, shownDashboard) {
+	t.Helper()
+	config := &corev1.ConfigMap{}
+	if err := r.Get(context.Background(), types.NamespacedName{Name: "grafana-config", Namespace: monitoringNS}, config); err != nil {
+		t.Fatal(err)
+	}
+	var dashboard shownDashboard
+	if err := json.Unmarshal([]byte(config.Data["components.json"]), &dashboard); err != nil {
+		t.Fatal(err)
+	}
+	return config.Data, dashboard
+}
+
+// A panel without a query shows nothing, and looks as if there were nothing to show.
+func TestGrafanaAsksMimirForEachPanel(t *testing.T) {
+	files, dashboard := grafanaFiles(t, deployStack(t, choristerv1alpha1.ChoClusterSpec{}))
+	source := files["datasources.yaml"]
+	if !strings.Contains(source, "uid: mimir") || !strings.Contains(source, "http://mimir:9009/prometheus") || strings.Contains(source, "loki") {
+		t.Errorf("Grafana needs Mimir and nothing else, has:\n%s", source)
+	}
+	charts := 0
+	for _, panel := range dashboard.Panels {
+		if panel.Type == "text" {
+			continue
+		}
+		charts++
+		if panel.Datasource.UID != "mimir" || len(panel.Targets) == 0 {
+			t.Errorf("%s: asks %q %d questions", panel.Title, panel.Datasource.UID, len(panel.Targets))
+		}
+		for _, target := range panel.Targets {
+			// Otherwise it adds up what belongs to different applications.
+			for _, label := range []string{`application="$application"`, `domain="$domain"`, `component=~"$component"`} {
+				if !strings.Contains(target.Expr, label) {
+					t.Errorf("%s: %s lacks %s", panel.Title, target.Expr, label)
+				}
+			}
+		}
+	}
+	if charts == 0 {
+		t.Error("no charts")
 	}
 }

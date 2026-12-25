@@ -686,9 +686,11 @@ means:
   it gets to Mimir, with the labels `application`, `domain` and `component`. chorister writes the list
   (ConfigMap `alloy-config`), so Alloy needs no rights in the Kubernetes API and has no token for it. It finds the pods by
   the DNS name of the headless Service `<name>--metrics`, so with `metrics` the name of a ChoCompute has at most 54 characters.
-  A change of the list starts Alloy again. Tested with the real images of Alloy and Mimir in Docker, not in a cluster.
+  Grafana shows them in one dashboard, "Components", for an application and a domain that one chooses: how many pods answer,
+  and each metric as reported. Whoever can log in sees all domains. There is no CPU, memory or network traffic, because nobody collects it.
+  A change of the list starts Alloy again. Tested with the real images of Alloy, Mimir and Grafana in Docker, not in a cluster.
 - **Mimir, Tempo, Alloy, Grafana**: start and answer, in fixed versions tested
-  the same way. Grafana isn't connected to the others yet and shows nothing, and Tempo gets no traces, see `CHECKLIST.md`.
+  the same way. Tempo gets no traces, see `CHECKLIST.md`.
 
 ## Honest-status rules now enforced
 

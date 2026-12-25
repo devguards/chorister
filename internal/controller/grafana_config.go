@@ -18,7 +18,10 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,7 +32,112 @@ import (
 const (
 	grafanaLoginSecret = "grafana-login" // The admission rule "monitoring" knows this name.
 	grafanaLoginDir    = "/etc/grafana-login"
+	grafanaConfigMap   = "grafana-config" // The admission rule "monitoring" knows this name too.
+	grafanaConfigDir   = "/etc/grafana-config"
 )
+
+// grafanaPaths says where Grafana looks for its files below grafanaConfigDir.
+var grafanaPaths = map[string]string{
+	"datasources.yaml": "datasources/chorister.yaml",
+	"dashboards.yaml":  "dashboards/chorister.yaml",
+	"components.json":  "shown/components.json",
+}
+
+// The audit log is no data source: whoever may use Grafana could read it.
+const grafanaDataSources = `apiVersion: 1
+datasources:
+- name: Mimir
+  uid: mimir
+  type: prometheus
+  access: proxy
+  url: http://mimir:9009/prometheus
+  isDefault: true
+  editable: false
+  jsonData:
+    prometheusType: Mimir
+    httpMethod: POST
+    timeInterval: 60s # how often the collector asks
+`
+
+const grafanaDashboards = `apiVersion: 1
+providers:
+- name: chorister
+  type: file
+  allowUiUpdates: false
+  options:
+    path: ` + grafanaConfigDir + `/shown
+`
+
+const dashboardNote = `Metrics that the components in production report themselves, asked for once a minute. Whoever can log in here sees those of **all** applications and domains.
+
+Not here: components without ` + "`metrics`" + ` in their ChoCompute, isolated domains, and sandboxes. A component without a running pod has no line, not a zero. Nobody collects CPU, memory or network traffic.`
+
+// componentsDashboard returns the only dashboard. It asks Mimir which applications, domains,
+// components and metrics there are, so it stays the same when those change.
+func componentsDashboard() (string, error) {
+	const (
+		domain = `application="$application", domain="$domain"`
+		chosen = `application="$application",domain="$domain",component=~"$component"`
+	)
+	mimir := map[string]any{"type": "prometheus", "uid": "mimir"}
+	variable := func(name, label, query string, more map[string]any) map[string]any {
+		v := map[string]any{"name": name, "label": label, "type": "query", "datasource": mimir,
+			"query": query, "definition": query, "refresh": 2, "sort": 1} // 2: also when the time changes
+		maps.Copy(v, more)
+		return v
+	}
+	chart := func(id, x, y int, title, description, query string, fields map[string]any) map[string]any {
+		defaults := map[string]any{"color": map[string]any{"mode": "palette-classic-by-name"},
+			"custom": map[string]any{"lineWidth": 2, "fillOpacity": 0, "showPoints": "auto"}}
+		maps.Copy(defaults, fields)
+		return map[string]any{
+			"id": id, "type": "timeseries", "title": title, "description": description, "datasource": mimir,
+			"gridPos":     map[string]any{"x": x, "y": y, "w": 12, "h": 9},
+			"targets":     []any{map[string]any{"refId": "A", "datasource": mimir, "expr": query, "legendFormat": "__auto", "range": true}},
+			"fieldConfig": map[string]any{"defaults": defaults, "overrides": []any{}},
+			"options": map[string]any{"legend": map[string]any{"showLegend": true, "displayMode": "table", "placement": "bottom", "calcs": []string{"lastNotNull"}},
+				"tooltip": map[string]any{"mode": "multi", "sort": "desc"}},
+		}
+	}
+	pods := map[string]any{"min": 0, "decimals": 0}
+	dashboard, err := json.MarshalIndent(map[string]any{
+		"uid": "chorister-components", "title": "Components", "tags": []string{"chorister"},
+		"schemaVersion": 39, "editable": false, "refresh": "1m",
+		"time": map[string]any{"from": "now-6h", "to": "now"},
+		"templating": map[string]any{"list": []any{
+			variable("application", "Application", `label_values(up, application)`, nil),
+			variable("domain", "Domain", `label_values(up{application="$application"}, domain)`, nil),
+			variable("component", "Component", `label_values(up{`+domain+`}, component)`,
+				map[string]any{"multi": true, "includeAll": true, "current": map[string]any{"text": "All", "value": "$__all"}}),
+			// The collector itself adds "up" and "scrape_...".
+			variable("metric", "Metric", `label_values({`+chosen+`}, __name__)`, map[string]any{"regex": `/^(?!up$|scrape_)/`}),
+		}},
+		"panels": []any{
+			chart(1, 0, 0, "Pods that answer", "Pods that gave the collector their metrics.",
+				`sum by (component) (up{`+chosen+`})`, pods),
+			chart(2, 12, 0, "Pods that don't answer", "Pods that run, but didn't give the collector their metrics. The reason can be the pod, or a wrong port or path in metrics.",
+				`count by (component) (up{`+chosen+`}) - sum by (component) (up{`+chosen+`})`, pods),
+			chart(3, 0, 9, "$metric, as reported", "What each pod says, unchanged. A counter only goes up, until the pod starts again.",
+				`{__name__="$metric",`+chosen+`}`, nil),
+			chart(4, 12, 9, "$metric, increase per second", "Only for counters, by their name: it ends with _total, _count, _sum or _bucket.",
+				`rate({__name__="$metric",__name__=~".+_(total|count|sum|bucket)",`+chosen+`}[$__rate_interval])`, map[string]any{"noValue": "Not a counter, or no data"}),
+			map[string]any{"id": 5, "type": "text", "title": "What this shows", "gridPos": map[string]any{"x": 0, "y": 18, "w": 24, "h": 5},
+				"options": map[string]any{"mode": "markdown", "content": dashboardNote}},
+		},
+	}, "", "  ")
+	return string(dashboard), err
+}
+
+// reconcileGrafanaConfig writes the data source and the dashboard of Grafana to their ConfigMap,
+// and returns them.
+func (r *ChoClusterReconciler) reconcileGrafanaConfig(ctx context.Context, namespace string) (string, error) {
+	dashboard, err := componentsDashboard()
+	if err != nil {
+		return "", err
+	}
+	return grafanaDataSources + grafanaDashboards + dashboard, r.ensureConfigMap(ctx, namespace, grafanaConfigMap, "grafana", map[string]string{
+		"datasources.yaml": grafanaDataSources, "dashboards.yaml": grafanaDashboards, "components.json": dashboard})
+}
 
 // ensureGrafanaLogin makes the Secret with the login of Grafana's administrator, and returns the
 // password. The image's own login is admin/admin.
@@ -66,9 +174,17 @@ func grafanaPod(image string) corev1.PodSpec {
 		{Name: "GF_SECURITY_ADMIN_PASSWORD__FILE", Value: grafanaLoginDir + "/password"},
 		{Name: "GF_AUTH_ANONYMOUS_ENABLED", Value: "false"},
 		{Name: "GF_USERS_ALLOW_SIGN_UP", Value: "false"},
+		{Name: "GF_PATHS_PROVISIONING", Value: grafanaConfigDir},
+		// Otherwise each start fetches the newest version of some plugins from grafana.com and runs them.
+		{Name: "GF_PLUGINS_PREINSTALL_DISABLED", Value: "true"},
 	}
-	pod.Volumes = []corev1.Volume{{Name: "login", VolumeSource: corev1.VolumeSource{
-		Secret: &corev1.SecretVolumeSource{SecretName: grafanaLoginSecret}}}}
-	pod.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "login", MountPath: grafanaLoginDir, ReadOnly: true}}
+	mountConfig(&pod, grafanaConfigMap, grafanaConfigDir)
+	for _, file := range slices.Sorted(maps.Keys(grafanaPaths)) {
+		files := pod.Volumes[0].ConfigMap
+		files.Items = append(files.Items, corev1.KeyToPath{Key: file, Path: grafanaPaths[file]})
+	}
+	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "login", VolumeSource: corev1.VolumeSource{
+		Secret: &corev1.SecretVolumeSource{SecretName: grafanaLoginSecret}}})
+	pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "login", MountPath: grafanaLoginDir, ReadOnly: true})
 	return pod
 }

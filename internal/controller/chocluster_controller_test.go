@@ -331,53 +331,6 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(look("none")).To(Succeed())
 		})
 
-		It("should create Grafana dashboard ConfigMaps for applications (11.3)", func() {
-			app := &choristerv1alpha1.ChoApplication{
-				ObjectMeta: metav1.ObjectMeta{Name: "dashboard-app", Namespace: "default"},
-				Spec: choristerv1alpha1.ChoApplicationSpec{
-					Owners: []string{"test@example.com"},
-					Policy: choristerv1alpha1.ApplicationPolicy{
-						Compliance: "essential",
-						Promotion: choristerv1alpha1.PromotionPolicy{
-							RequiredApprovers: 1,
-							AllowedRoles:      []string{"developer"},
-						},
-					},
-					Domains: []choristerv1alpha1.DomainSpec{
-						{Name: "payments"},
-						{Name: "auth"},
-					},
-				},
-			}
-			Expect(k8sClient.Create(ctx, app)).To(Succeed())
-			defer func() { _ = k8sClient.Delete(ctx, app) }()
-
-			cluster := &choristerv1alpha1.ChoCluster{
-				ObjectMeta: metav1.ObjectMeta{Name: "dashboard-cluster"},
-			}
-			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
-			defer deleteCluster(cluster)
-
-			reconciler := &ChoClusterReconciler{
-				Client:      k8sClient,
-				Scheme:      k8sClient.Scheme(),
-				AuditLogger: audit.NewNoopLogger(),
-			}
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: types.NamespacedName{Name: cluster.Name},
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			// Assert dashboard ConfigMaps exist in monitoring namespace
-			for _, domain := range []string{"payments", "auth"} {
-				cm := &corev1.ConfigMap{}
-				cmName := fmt.Sprintf("dashboard-%s-%s", app.Name, domain)
-				Expect(k8sClient.Get(ctx, types.NamespacedName{
-					Name: cmName, Namespace: "cho-monitoring",
-				}, cm)).To(Succeed(), "expected dashboard ConfigMap %q", cmName)
-				Expect(cm.Labels).To(HaveKeyWithValue("grafana_dashboard", "1"))
-			}
-		})
 		It("should apply default retention values in deployment args (11.4)", func() {
 			cluster := &choristerv1alpha1.ChoCluster{
 				ObjectMeta: metav1.ObjectMeta{Name: "retention-defaults-cluster"},

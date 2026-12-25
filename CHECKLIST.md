@@ -99,9 +99,9 @@ Nothing left here.
       deletes the files of a database that is gone, and they are encrypted only if the bucket does that.
 - [ ] **Metrics of components were collected in Docker only.** Try it on a cluster: that Alloy gets the declared path and
       nothing else on that port, also in a restricted domain, and that nobody else gets it.
-- [ ] **Nobody can look at the metrics, and there are no traces (seen).** Grafana has no data sources and doesn't load
-      chorister's dashboards, whose panels have no queries. Tempo takes traces only from inside its own pod
-      (127.0.0.1:4317). Mimir and Tempo without a bucket, and Grafana always, lose everything at a restart.
+- [ ] **There are no traces (seen).** Tempo takes them only from inside its own pod (127.0.0.1:4317).
+- [ ] **Metrics don't survive a restart.** Mimir has no volume, so without a bucket it loses all metrics when its pod
+      starts again. Grafana loses users and dashboards that people added.
 - [ ] **A domain that uses the database of another one gets no login.** The way opens when both sides declare it (not
       tried on a cluster yet), but somebody has to copy the login of the owner by hand, with all its rights. Make a user
       for each consumer, with its Secret in the namespace of the consumer, that goes when the link does.
