@@ -5,9 +5,9 @@
     "metadata": {
       "name": "bank-payments-first-scan",
       "namespace": "cho-system",
-      "uid": "9b831f46-d9bc-40d8-9cb0-9e04f76b17e4",
+      "uid": "20a2a836-234e-4329-9595-f875096ba9ee",
       "generation": 1,
-      "creationTimestamp": "2026-12-25T14:04:51Z"
+      "creationTimestamp": "2026-12-25T14:29:04Z"
     },
     "spec": {
       "application": "bank",
@@ -23,14 +23,14 @@
         {
           "type": "Ready",
           "status": "True",
-          "lastTransitionTime": "2026-12-25T14:04:51Z",
+          "lastTransitionTime": "2026-12-25T14:29:04Z",
           "reason": "ScanPassed",
           "message": "Promotion scan completed without critical findings"
         }
       ],
       "phase": "Passed",
       "scanner": "signature-scanner",
-      "scannedAt": "2026-12-25T14:04:51Z"
+      "scannedAt": "2026-12-25T14:29:04Z"
     }
   },
   {
@@ -39,9 +39,9 @@
     "metadata": {
       "name": "bank-payments-second-scan",
       "namespace": "cho-system",
-      "uid": "99c87ed1-c241-4cc5-8039-f3647df1f522",
+      "uid": "ae0af9c6-c93e-466b-8835-8dd07a580079",
       "generation": 1,
-      "creationTimestamp": "2026-12-25T14:04:57Z"
+      "creationTimestamp": "2026-12-25T14:29:10Z"
     },
     "spec": {
       "application": "bank",
@@ -57,14 +57,14 @@
         {
           "type": "Ready",
           "status": "True",
-          "lastTransitionTime": "2026-12-25T14:04:57Z",
+          "lastTransitionTime": "2026-12-25T14:29:10Z",
           "reason": "ScanPassed",
           "message": "Promotion scan completed without critical findings"
         }
       ],
       "phase": "Passed",
       "scanner": "signature-scanner",
-      "scannedAt": "2026-12-25T14:04:57Z"
+      "scannedAt": "2026-12-25T14:29:10Z"
     }
   },
   {
@@ -73,9 +73,9 @@
     "metadata": {
       "name": "bank-reports-first-scan",
       "namespace": "cho-system",
-      "uid": "fac89f86-576f-495f-bf54-b63beb2fed74",
+      "uid": "6a89e5db-5a08-4764-8a41-762a66470020",
       "generation": 1,
-      "creationTimestamp": "2026-12-25T14:04:54Z"
+      "creationTimestamp": "2026-12-25T14:29:07Z"
     },
     "spec": {
       "application": "bank",
@@ -91,14 +91,14 @@
         {
           "type": "Ready",
           "status": "True",
-          "lastTransitionTime": "2026-12-25T14:04:54Z",
+          "lastTransitionTime": "2026-12-25T14:29:07Z",
           "reason": "ScanPassed",
           "message": "Promotion scan completed without critical findings"
         }
       ],
       "phase": "Passed",
       "scanner": "signature-scanner",
-      "scannedAt": "2026-12-25T14:04:54Z"
+      "scannedAt": "2026-12-25T14:29:07Z"
     }
   }
 ]

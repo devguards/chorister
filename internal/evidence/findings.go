@@ -711,10 +711,10 @@ func (e *episode) addProblems(problems string) {
 }
 
 // Beginnings are the events that say that something is wrong until another says that it
-// is over, and those that say that, and the events about access. The ones from before the
+// is over, and those that say that, and the events about access and about what is declared. The ones from before the
 // period are needed to know what was wrong when it began, and who had access.
 func Beginnings() []string {
-	actions := append([]string{actionDiffers, actionNoDiffers, "ClusterCreated", actionApplicationCreated, actionApplicationDeleted, actionApplicationGone}, membershipEvents...)
+	actions := append([]string{actionDiffers, actionNoDiffers, "ClusterCreated", actionApplicationDeleted, actionApplicationGone}, slices.Concat(declaring, membershipEvents)...)
 	for _, kind := range remarkable {
 		actions = append(actions, kind.found, kind.gone)
 	}
@@ -724,7 +724,8 @@ func Beginnings() []string {
 // stillOpen returns the lines in log.Earlier that say what was wrong in an application when
 // the period began: of each thing the first and the last. Of each membership that is there,
 // or that the period has events about, it returns the last. Of applications that were deleted it
-// has when they were made and deleted, and when the one after them was made.
+// has when they were made and deleted, and when the one after them was made. And it returns
+// what was declared about links.
 func stillOpen(log *audit.Excerpt, application string, memberships []choristerv1alpha1.ChoDomainMembership) (lines []audit.Line) {
 	events := ofApplication(log.EarlierRecords(), application)
 	all := episodes(events, actionDiffers, actionNoDiffers, "cause")
@@ -750,6 +751,9 @@ func stillOpen(log *audit.Excerpt, application string, memberships []choristerv1
 		if later[key] != nil || slices.ContainsFunc(memberships, func(m choristerv1alpha1.ChoDomainMembership) bool { return membershipKey(&m) == key }) {
 			needed[said[len(said)-1].Seq] = true
 		}
+	}
+	for _, seq := range declarations(log, application) {
+		needed[seq] = true
 	}
 	for _, line := range log.Earlier {
 		for _, r := range (&audit.Excerpt{Lines: []audit.Line{line}}).Records() {

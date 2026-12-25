@@ -7,6 +7,8 @@ Were only declared links open?
 - When this was collected: **no**. Part 2 has 1 path that is open and that nobody declared.
 - In the period: **not all the time**. Part 1 names what was or could be open, and when. Beyond that nobody can say it for the time when the rules that let only chorister change the network were not all in force.
 
+Links between domains that were declared or taken back in the period: 1 link. The table of links in part 2 says by whom and when.
+
 Collected at 2026-12-24 13:53:22 by kubernetes-admin. All times are UTC.
 
 - What happened: from 2026-09-25 13:53:22 to 2026-12-24 13:53:22.
@@ -78,6 +80,20 @@ To know when reading this:
 - Ingress from the internet also needs a route at the gateway. This compares what the network lets through.
 
 Domain web is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the table says. The audit log says who did it.
+
+### Links declared or taken back in the period
+
+From `audit-log.json` alone, so links that are gone today are here too. A link is there while both sides declare it: one domain asks for something, and the other one offers it.
+
+| From | To | Declared | Taken back | Open at most |
+|---|---|---|---|---|
+| store-payments (all programs) | store-auth: api, port 8080 | by kubernetes-admin at 2026-12-24 13:52:25 (event 12) | no | since 2026-12-24 13:52:25 |
+
+What the log can't tell:
+
+- The moment when a link opened or closed. chorister opens one only after the event is written, and only when what it leads to is there, so "Open at most" is the longest it can have been. It closes one before it writes the event, usually seconds after somebody took it back. It compares every minute. If twice in a row a link isn't as declared, there is an event, and the line names it.
+- What was declared for a moment only. If somebody changes an application twice before chorister looks, the log has what it said in the end, and names of the others in events of their own. chorister opened nothing for what was in between.
+- Anything before 2026-12-24 13:50:53, when the log begins.
 
 ## 3. Who approved changes to production
 

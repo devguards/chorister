@@ -196,6 +196,7 @@ func (s *summary) head() {
 		s.line("%s\n", s.f.verdict())
 		s.sayLinks()
 	}
+	s.sayChanges()
 	s.sayBefore()
 	s.line("Collected at %s by %s. All times are UTC.\n", at(s.m.CollectedAt), text(s.m.CollectedBy))
 	s.line("- What happened: from %s to %s.", at(s.m.Period.From), at(s.m.Period.To))
@@ -332,6 +333,11 @@ func portsText(r *access.Row) string {
 }
 
 func (s *summary) accessSection() {
+	s.accessNow()
+	s.linksSection()
+}
+
+func (s *summary) accessNow() {
 	if !s.section("2. Who can reach what", accessFile, s.c.access != nil) {
 		return
 	}
@@ -631,7 +637,7 @@ func (s *summary) logSection() {
 		s.line("The table has the newest %d of %d events.\n", maxEvents, len(events))
 	}
 	earlier := slices.DeleteFunc(s.earlier(), func(r audit.Record) bool {
-		return slices.Contains(membershipEvents, r.Action) || about(&r, s.m.Application) && (r.Action == actionApplicationCreated || isEnd(r.Action))
+		return slices.Contains(membershipEvents, r.Action) || about(&r, s.m.Application) && (slices.Contains(declaring, r.Action) || isEnd(r.Action))
 	})
 	if len(earlier) > 0 {
 		s.line("The first %s from before the period, and about what was still wrong when it began.\n", number(len(earlier), "event is", "events are"))
@@ -747,7 +753,7 @@ func (s *summary) about() {
 		"Lines that somebody else put there are as they wrote them, and the check of the log reports them.\n", redact.Hidden)
 	before := "anything from before the period"
 	if s.c.log != nil && len(s.c.log.Earlier) > 0 {
-		before += ", except what was still wrong and who had access when it began"
+		before += ", except what was still wrong, who had access and what was declared when it began"
 	}
 	s.line("What this bundle can't show: that the cluster told the truth, what administrators did past chorister unless an event says so, "+
 		"and %s.", before)

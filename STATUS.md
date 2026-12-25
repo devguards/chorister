@@ -602,6 +602,9 @@ means:
   was and is over, then what couldn't be checked. What happened several times is one line
   (how often, how long in all, first and last), and part 8 has every single time. Tried on a real cluster. It shows the state at
   one moment; only the audit log covers the period.
+  A table in part 2 says which links between domains and applications were declared or taken back in the period, by whom and when, and between
+  which times each can have been open. It comes from the audit log alone, so links that are gone are there too. It says what
+  the log can't tell. Not tried on a real cluster yet.
   `admin evidence verify` checks one offline, with a digest or an Ed25519 key that
   the auditor got in another way, and says what it doesn't prove. Without either it
   fails as `Unverified`. Both compare who
