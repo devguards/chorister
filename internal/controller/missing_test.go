@@ -75,7 +75,7 @@ var _ = Describe("What promotions put into production", func() {
 	settled := func() {
 		GinkgoHelper()
 		version := app.ResourceVersion
-		time.Sleep(1100 * time.Millisecond) // Times in the status have seconds.
+		nextSecond() // Times in the status have seconds.
 		reconcileApp()
 		Expect(app.ResourceVersion).To(Equal(version))
 	}
@@ -136,6 +136,13 @@ var _ = Describe("What promotions put into production", func() {
 		return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: production}, Spec: corev1.PersistentVolumeClaimSpec{
 			VolumeName: production + "-disk", AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 			Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
+	}
+	// madeOn returns the day on which a claim was made. That may not be today: a test can run at midnight.
+	madeOn := func(name string) string {
+		GinkgoHelper()
+		claim := claimOf(name)
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+		return claim.CreationTimestamp.UTC().Format(time.DateOnly)
 	}
 	disk := func() *corev1.PersistentVolume {
 		return &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: production + "-disk"}, Spec: corev1.PersistentVolumeSpec{
@@ -620,7 +627,7 @@ var _ = Describe("What promotions put into production", func() {
 		bound("data-jobs-0", corev1.ClaimBound)
 		Expect(app.Status.Volumes).To(HaveLen(1))
 		letGo(claimOf("data-jobs-0"))
-		time.Sleep(time.Second) // The API keeps whole seconds.
+		nextSecond() // The API keeps whole seconds.
 		later := time.Now().Truncate(time.Second)
 		promote() // This keeps the component and says nothing about its volume.
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
@@ -899,13 +906,14 @@ var _ = Describe("What promotions put into production", func() {
 			bound(name, corev1.ClaimBound)
 		}
 		key := func(name string) string { return "PersistentVolumeClaim/" + production + "/" + name }
+		var changed time.Time // the last change of the cache
 		// left returns which claims are left behind, and checks until when they are kept.
-		left := func(since time.Time) (names []string) {
+		left := func() (names []string) {
 			GinkgoHelper()
 			Expect(app.Status.Volumes[key("data-jobs-0")].Component).To(HavePrefix("ChoQueue/"))
 			for name, volume := range app.Status.Volumes {
 				if volume.DeletableAfter != nil {
-					Expect(volume.DeletableAfter.Time).To(BeTemporally("~", since.Add(30*24*time.Hour), 20*time.Second))
+					Expect(volume.DeletableAfter.Time).To(And(BeTemporally(">=", changed.Add(30*24*time.Hour)), BeTemporally("<=", time.Now().Add(30*24*time.Hour))))
 					names = append(names, strings.TrimPrefix(name, key("")))
 				}
 			}
@@ -939,14 +947,17 @@ var _ = Describe("What promotions put into production", func() {
 			}
 			return names
 		}
-		Expect(left(time.Now())).To(BeEmpty())
+		Expect(left()).To(BeEmpty())
 		change := func(replicas int32, persists bool) {
 			GinkgoHelper()
 			cache.Spec.Replicas, cache.Spec.Persistence.Enabled = &replicas, persists
+			changed = time.Now().Truncate(time.Second)
 			Expect(k8sClient.Update(ctx, cache)).To(Succeed())
 			log.Events = nil
 		}
-		today, month := time.Now().UTC().Format(time.DateOnly), time.Now().Add(30*24*time.Hour).UTC().Format(time.DateOnly)
+		keptUntil := func(name string) string {
+			return app.Status.Volumes[key(name)].DeletableAfter.UTC().Format(time.DateOnly)
+		}
 
 		By("fewer instances")
 		change(1, true)
@@ -956,11 +967,11 @@ var _ = Describe("What promotions put into production", func() {
 		})
 		Expect(pr.Status.Phase).To(Equal("Completed"))
 		last := log.GetEvents()[len(log.GetEvents())-1]
-		Expect(last.Details).To(HaveKeyWithValue("leaves", "ChoCache/shards: volume claim data-shards-1, kept at least until "+month))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
-		Expect(left(time.Now())).To(Equal([]string{"data-shards-1"}), "the promotion itself notes it")
+		Expect(left()).To(Equal([]string{"data-shards-1"}), "the promotion itself notes it")
+		Expect(last.Details).To(HaveKeyWithValue("leaves", "ChoCache/shards: volume claim data-shards-1, kept at least until "+keptUntil("data-shards-1")))
 		reconcileApp()
-		Expect(left(time.Now())).To(Equal([]string{"data-shards-1"}))
+		Expect(left()).To(Equal([]string{"data-shards-1"}))
 		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
 		had := meta.FindStatusCondition(app.Status.Conditions, "DomainHealthy-api").Message
 		Expect(marked()).To(BeEmpty())
@@ -977,9 +988,9 @@ var _ = Describe("What promotions put into production", func() {
 		pr = promoteAfter(func(pr *choristerv1alpha1.ChoPromotionRequest) { Expect(pr.Status.Content.Leaves).To(BeEmpty()) })
 		Expect(pr.Status.Phase).To(Equal("Completed"))
 		last = log.GetEvents()[len(log.GetEvents())-1]
-		Expect(last.Details).To(HaveKeyWithValue("startsWith", "ChoCache/shards starts with the data of ChoCache/shards on volume claim data-shards-1 of "+today))
+		Expect(last.Details).To(HaveKeyWithValue("startsWith", "ChoCache/shards starts with the data of ChoCache/shards on volume claim data-shards-1 of "+madeOn("data-shards-1")))
 		reconcileApp()
-		Expect(left(time.Now())).To(BeEmpty())
+		Expect(left()).To(BeEmpty())
 		Expect(marked()).To(BeEmpty())
 
 		By("nothing on a disk any more")
@@ -989,13 +1000,14 @@ var _ = Describe("What promotions put into production", func() {
 		change(2, false)
 		promote()
 		reconcileApp()
-		Expect(left(time.Now())).To(Equal([]string{"data-shards-0", "data-shards-1"}))
+		Expect(left()).To(Equal([]string{"data-shards-0", "data-shards-1"}))
 		Expect(marked()).To(BeEmpty())
 		Expect(k8sClient.List(ctx, sets, client.InNamespace(production))).To(Succeed())
 		Expect(sets.Items).To(BeEmpty(), "or it would go on using the claims")
 		said()
 
 		By("one goes before its time")
+		month := keptUntil("data-shards-1")
 		letGo(claimOf("data-shards-1"))
 		reconcileApp()
 		Expect(log.GetEvents()).To(HaveLen(1))
@@ -1025,7 +1037,7 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(meta.FindStatusCondition(pr.Status.Conditions, "Failed")).To(HaveField("Reason", "OldDataChanged"))
 		pr = promoteAfter(func(pr *choristerv1alpha1.ChoPromotionRequest) {
 			Expect(pr.Status.Content.StartsWith).To(HaveLen(1))
-			Expect(pr.Status.Content.StartsWith[0].String()).To(Equal("ChoCache/shards starts with what is on volume claim data-shards-1 of " + today + " (chorister has no record of whose data that is)"))
+			Expect(pr.Status.Content.StartsWith[0].String()).To(Equal("ChoCache/shards starts with what is on volume claim data-shards-1 of " + madeOn("data-shards-1") + " (chorister has no record of whose data that is)"))
 		})
 		Expect(pr.Status.Phase).To(Equal("Completed"))
 
@@ -1034,7 +1046,7 @@ var _ = Describe("What promotions put into production", func() {
 		change(1, true)
 		promote()
 		reconcileApp()
-		Expect(left(time.Now())).To(Equal([]string{"data-shards-1"}))
+		Expect(left()).To(Equal([]string{"data-shards-1"}))
 		volume := app.Status.Volumes[key("data-shards-1")]
 		later := metav1.NewTime(time.Now().Add(60 * 24 * time.Hour).Truncate(time.Second))
 		volume.DeletableAfter = &later
@@ -1182,7 +1194,6 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
 		DeferCleanup(func() { letGo(disk()) })
 		bound("data-jobs-0", corev1.ClaimBound)
-		today := " of " + time.Now().UTC().Format(time.DateOnly)
 		// starts promotes, and returns what the approvers saw.
 		starts := func() (all []string) {
 			GinkgoHelper()
@@ -1201,18 +1212,18 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(k8sClient.Delete(ctx, queue("jobs"))).To(Succeed())
 		Expect(starts()).To(BeEmpty())
 		Expect(k8sClient.Create(ctx, queue("jobs"))).To(Succeed())
-		Expect(starts()).To(Equal([]string{"ChoQueue/jobs starts with the data of ChoQueue/jobs on volume claim data-jobs-0" + today}))
+		Expect(starts()).To(Equal([]string{"ChoQueue/jobs starts with the data of ChoQueue/jobs on volume claim data-jobs-0 of " + madeOn("data-jobs-0")}))
 		Expect(starts()).To(BeEmpty())
 
 		By("of one that somebody deleted past the rules")
 		Expect(k8sClient.Delete(ctx, inProduction("jobs"))).To(Succeed())
 		reconcileApp()
-		Expect(starts()).To(Equal([]string{"ChoQueue/jobs starts with the data of ChoQueue/jobs on volume claim data-jobs-0" + today}))
+		Expect(starts()).To(Equal([]string{"ChoQueue/jobs starts with the data of ChoQueue/jobs on volume claim data-jobs-0 of " + madeOn("data-jobs-0")}))
 
 		By("of nobody knows whom")
 		Expect(k8sClient.Create(ctx, claimOf("data-new-0"))).To(Succeed())
 		Expect(k8sClient.Create(ctx, queue("new"))).To(Succeed())
-		Expect(starts()).To(Equal([]string{"ChoQueue/new starts with what is on volume claim data-new-0" + today + " (chorister has no record of whose data that is)"}))
+		Expect(starts()).To(Equal([]string{"ChoQueue/new starts with what is on volume claim data-new-0 of " + madeOn("data-new-0") + " (chorister has no record of whose data that is)"}))
 	})
 
 	It("lets others delete its volume only when its time in the archive is over", func() {

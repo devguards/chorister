@@ -82,6 +82,15 @@ type ChoDomainMembershipReconciler struct {
 	Scheme           *runtime.Scheme
 	OIDCGroupChecker OIDCGroupChecker
 	AuditLogger      audit.Logger
+
+	now func() time.Time // nil: time.Now. For tests.
+}
+
+func (r *ChoDomainMembershipReconciler) time() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=chodomainmemberships,verbs=get;list;watch;create;update;patch;delete
@@ -121,7 +130,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	// Check membership expiry. spec stays what it is when a write of the status reads the object again.
 	spec := writtenSpec(membership)
-	now := time.Now()
+	now := r.time()
 	if end := spec.ExpiresAt; end != nil && !end.IsZero() && now.After(end.Time) {
 		return ctrl.Result{}, r.revokeMembership(ctx, membership, "Expired", "Expired",
 			"Membership has expired, RoleBindings removed")
@@ -132,7 +141,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 	if end != nil {
 		// Whatever fails below, access ends on time.
-		defer func() { result, err = beforeEnd(ctx, end.Time, result, err) }()
+		defer func() { result, err = beforeEnd(ctx, end.Sub(r.time()), result, err) }()
 	}
 
 	// OIDC group sync: verify identity still belongs to the group
@@ -214,7 +223,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 			Message:            fmt.Sprintf("New access waits until the audit log has the latest change of application %s", app.Name),
 			ObservedGeneration: membership.Generation,
 		})
-		return ctrl.Result{RequeueAfter: nextCheck(spec.Source, end)}, r.Status().Update(ctx, membership)
+		return ctrl.Result{RequeueAfter: r.nextCheck(spec.Source, end)}, r.Status().Update(ctx, membership)
 	}
 
 	// Update status
@@ -235,7 +244,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 		ObservedGeneration: membership.Generation,
 	})
 
-	check := nextCheck(spec.Source, end)
+	check := r.nextCheck(spec.Source, end)
 	if len(unedited(membership)) > 0 {
 		setCondition(&membership.Status.Conditions, metav1.Condition{
 			Type:   "Ready",
@@ -268,14 +277,13 @@ func closesOnTime() controller.Options {
 	return controller.Options{RateLimiter: workqueue.NewTypedItemExponentialFailureRateLimiter[reconcile.Request](5*time.Millisecond, retryAtMost)}
 }
 
-// beforeEnd replaces an error by a next try at end, if the retry of the error could come
-// later than that.
-func beforeEnd(ctx context.Context, end time.Time, result ctrl.Result, err error) (ctrl.Result, error) {
-	left := time.Until(end)
+// beforeEnd replaces an error by a next try at the end, for which so much time is left, if the
+// retry of the error could come later than that.
+func beforeEnd(ctx context.Context, left time.Duration, result ctrl.Result, err error) (ctrl.Result, error) {
 	if err == nil || left > retryAtMost {
 		return result, err
 	}
-	logf.FromContext(ctx).Error(err, "Failed to reconcile ChoDomainMembership, trying again when it ends", "end", end)
+	logf.FromContext(ctx).Error(err, "Failed to reconcile ChoDomainMembership, trying again when it ends", "left", left)
 	return ctrl.Result{RequeueAfter: max(left, time.Millisecond)}, nil
 }
 
@@ -348,13 +356,13 @@ func writtenSpec(membership *choristerv1alpha1.ChoDomainMembership) choristerv1a
 
 // nextCheck returns after what time a membership has to be looked at again, when it ends or
 // when its group is asked again, or 0 for never.
-func nextCheck(source string, end *metav1.Time) time.Duration {
+func (r *ChoDomainMembershipReconciler) nextCheck(source string, end *metav1.Time) time.Duration {
 	var after time.Duration
 	if source == "oidc-group" {
 		after = oidcSyncRequeueInterval
 	}
 	if end != nil {
-		if left := max(time.Until(end.Time), time.Millisecond); after == 0 || left < after {
+		if left := max(end.Sub(r.time()), time.Millisecond); after == 0 || left < after {
 			after = left
 		}
 	}

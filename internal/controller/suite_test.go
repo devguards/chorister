@@ -54,6 +54,15 @@ var (
 	k8sClient client.Client
 )
 
+// What a new test has to keep to:
+//   - make test (or make test-controller) runs these tests in four processes. Each has an API server
+//     of its own and gets any of the tests in any order, so no test may count on another one.
+//   - The answers of the API server are kept until the next write, see reads_test.go. A client of
+//     its own needs a copy of cfg (rest.CopyConfig), or the others don't notice what it writes.
+//   - Entry(...) is evaluated when the suite begins, long before the test runs. Give it a function
+//     if a time is in it.
+//   - Don't wait for time to pass and don't expect that a step takes less than some seconds. Give
+//     the reconciler a clock (now), and compare with a time taken before and one taken after.
 func TestControllers(t *testing.T) {
 	RegisterFailHandler(Fail)
 	vouch.Use([]byte("the key of the tests"))
@@ -108,6 +117,11 @@ func newAPIServer() *envtest.Environment {
 	env.ControlPlane.Etcd = &envtest.Etcd{}
 	env.ControlPlane.Etcd.Configure().Append("unsafe-no-fsync")
 	return env
+}
+
+// nextSecond waits until the clock shows another second. The API keeps times in whole seconds.
+func nextSecond() {
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 10*time.Millisecond)))
 }
 
 var _ = AfterSuite(func() {

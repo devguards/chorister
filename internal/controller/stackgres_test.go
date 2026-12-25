@@ -418,42 +418,59 @@ var _ = Describe("A database with StackGres", func() {
 			Entry("in one that only says it is a domain", func(ns *corev1.Namespace) { ns.Annotations[ownership.Annotation] = "ChoApplication/cho-system/shop" }),
 		)
 
-		described := time.Now()
-		DescribeTable("says how its backups are", func(there []client.Object, status metav1.ConditionStatus, reason, says string, starts bool) {
-			for _, b := range there { // Their times count from now. The entries were made when the suite began, maybe half an hour ago.
-				b.SetCreationTimestamp(metav1.NewTime(b.GetCreationTimestamp().Add(time.Since(described))))
-			}
-			w := start(same, append(there, bucket, key)...)
+		// The entries are functions, because they are made when the suite begins, and time passes until a test runs.
+		DescribeTable("says how its backups are", func(there func() []client.Object, status metav1.ConditionStatus, reason, says string, starts bool) {
+			w := start(same, append(there(), bucket, key)...)
 			said, condition := round(w)
 			Expect(said).To(ContainSubstring(says))
 			Expect([]any{condition.Status, condition.Reason, condition.Message}).To(Equal([]any{status, reason, said}))
 			isNew := func(b unstructured.Unstructured) bool { return strings.HasPrefix(b.GetName(), "pay-main-") }
 			Expect(slices.ContainsFunc(list(w, sgBackupGVK), isNew)).To(Equal(starts))
 		},
-			Entry("one of today", []client.Object{backup("b", 23*time.Hour, done())}, metav1.ConditionTrue, "Recent", "in s3://safe/folder/b", false),
-			Entry("one of yesterday", []client.Object{backup("b", 25*time.Hour, done()), backup("a", 49*time.Hour, done())}, metav1.ConditionTrue, "Recent", "in s3://safe/folder/b", true),
-			Entry("one that is too old", []client.Object{backup("b", 49*time.Hour, done())}, metav1.ConditionFalse, "BackupTooOld", "in s3://safe/folder/b, although", true),
-			Entry("a failed one after it", []client.Object{backup("b", 25*time.Hour, done()), backup("f", time.Minute, failed())}, metav1.ConditionFalse, "BackupFailed", "failed: no way", false),
-			Entry("one that failed a while ago", []client.Object{backup("f", 2*time.Hour, failed())}, metav1.ConditionFalse, "BackupFailed", "It has no backup yet. The one of", true),
-			Entry("a failed one before it", []client.Object{backup("b", time.Hour, done()), backup("f", 2*time.Hour, failed())}, metav1.ConditionTrue, "Recent", "folder/b", false),
-			Entry("one that takes its time", []client.Object{backup("h", 5*time.Minute, running())}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", false),
-			Entry("one that StackGres stopped", []client.Object{backup("b", 25*time.Hour, done()), backup("h", 26*time.Minute, map[string]any{"status": "Failed",
-				"failure": "a long log\ncommand terminated with exit code 124\n"})}, metav1.ConditionFalse, "BackupFailed", "failed: it wasn't complete in the time that chorister gives it", false),
-			Entry("one whose pod was lost", []client.Object{backup("b", 25*time.Hour, done()), backup("h", 26*time.Minute, map[string]any{"status": "Failed"})},
+			Entry("one of today", func() []client.Object { return []client.Object{backup("b", 23*time.Hour, done())} }, metav1.ConditionTrue, "Recent", "in s3://safe/folder/b", false),
+			Entry("one of yesterday", func() []client.Object {
+				return []client.Object{backup("b", 25*time.Hour, done()), backup("a", 49*time.Hour, done())}
+			}, metav1.ConditionTrue, "Recent", "in s3://safe/folder/b", true),
+			Entry("one that is too old", func() []client.Object { return []client.Object{backup("b", 49*time.Hour, done())} }, metav1.ConditionFalse, "BackupTooOld", "in s3://safe/folder/b, although", true),
+			Entry("a failed one after it", func() []client.Object {
+				return []client.Object{backup("b", 25*time.Hour, done()), backup("f", time.Minute, failed())}
+			}, metav1.ConditionFalse, "BackupFailed", "failed: no way", false),
+			Entry("one that failed a while ago", func() []client.Object { return []client.Object{backup("f", 2*time.Hour, failed())} }, metav1.ConditionFalse, "BackupFailed", "It has no backup yet. The one of", true),
+			Entry("a failed one before it", func() []client.Object {
+				return []client.Object{backup("b", time.Hour, done()), backup("f", 2*time.Hour, failed())}
+			}, metav1.ConditionTrue, "Recent", "folder/b", false),
+			Entry("one that takes its time", func() []client.Object { return []client.Object{backup("h", 5*time.Minute, running())} }, metav1.ConditionUnknown, "FirstBackup", "no backup yet", false),
+			Entry("one that StackGres stopped", func() []client.Object {
+				return []client.Object{backup("b", 25*time.Hour, done()), backup("h", 26*time.Minute, map[string]any{"status": "Failed",
+					"failure": "a long log\ncommand terminated with exit code 124\n"})}
+			}, metav1.ConditionFalse, "BackupFailed", "failed: it wasn't complete in the time that chorister gives it", false),
+			Entry("one whose pod was lost", func() []client.Object {
+				return []client.Object{backup("b", 25*time.Hour, done()), backup("h", 26*time.Minute, map[string]any{"status": "Failed"})}
+			},
 				metav1.ConditionFalse, "BackupFailed", "failed: StackGres doesn't say why. That happens when its pod is lost", false),
-			Entry("one that failed with a long log", []client.Object{backup("b", 25*time.Hour, done()), backup("h", 26*time.Minute, map[string]any{"status": "Failed",
-				"failure": "INFO: one\nERROR: two\nERROR: the bucket is away\ncommand terminated with exit code 1\n"})}, metav1.ConditionFalse, "BackupFailed",
+			Entry("one that failed with a long log", func() []client.Object {
+				return []client.Object{backup("b", 25*time.Hour, done()), backup("h", 26*time.Minute, map[string]any{"status": "Failed",
+					"failure": "INFO: one\nERROR: two\nERROR: the bucket is away\ncommand terminated with exit code 1\n"})}
+			}, metav1.ConditionFalse, "BackupFailed",
 				"failed: ERROR: the bucket is away", false),
-			Entry("one that nobody stops, although one failed before", []client.Object{backup("b", 25*time.Hour, done()), backup("f", 2*time.Hour, failed()),
-				backup("h", 31*time.Minute, running())}, metav1.ConditionFalse, "BackupFailed", "failed: it wasn't complete after 30m0s, so chorister gave it up", false),
-			Entry("one that failed soon after it was asked for the first time", []client.Object{backup("f", 6*time.Minute, failed())}, metav1.ConditionFalse, "BackupFailed", "failed: no way", true),
-			Entry("one that somebody else wrote", []client.Object{backup("b", time.Hour, done(), func(b *unstructured.Unstructured) { b.SetLabels(nil) })}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", true),
-			Entry("one in another bucket", []client.Object{backup("b", time.Hour, done(), func(b *unstructured.Unstructured) {
-				_ = unstructured.SetNestedField(b.Object, "old", "status", "sgBackupConfig", "storage", "s3Compatible", "bucket")
-			})}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", true),
-			Entry("one of another database", []client.Object{backup("b", time.Hour, done(), func(b *unstructured.Unstructured) {
-				_ = unstructured.SetNestedField(b.Object, "pay-other", "spec", "sgCluster")
-			})}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", true),
+			Entry("one that nobody stops, although one failed before", func() []client.Object {
+				return []client.Object{backup("b", 25*time.Hour, done()), backup("f", 2*time.Hour, failed()),
+					backup("h", 31*time.Minute, running())}
+			}, metav1.ConditionFalse, "BackupFailed", "failed: it wasn't complete after 30m0s, so chorister gave it up", false),
+			Entry("one that failed soon after it was asked for the first time", func() []client.Object { return []client.Object{backup("f", 6*time.Minute, failed())} }, metav1.ConditionFalse, "BackupFailed", "failed: no way", true),
+			Entry("one that somebody else wrote", func() []client.Object {
+				return []client.Object{backup("b", time.Hour, done(), func(b *unstructured.Unstructured) { b.SetLabels(nil) })}
+			}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", true),
+			Entry("one in another bucket", func() []client.Object {
+				return []client.Object{backup("b", time.Hour, done(), func(b *unstructured.Unstructured) {
+					_ = unstructured.SetNestedField(b.Object, "old", "status", "sgBackupConfig", "storage", "s3Compatible", "bucket")
+				})}
+			}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", true),
+			Entry("one of another database", func() []client.Object {
+				return []client.Object{backup("b", time.Hour, done(), func(b *unstructured.Unstructured) {
+					_ = unstructured.SetNestedField(b.Object, "pay-other", "spec", "sgCluster")
+				})}
+			}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", true),
 		)
 
 		DescribeTable("gets a last one when its domain is taken out", func(there func() *unstructured.Unstructured, runs, starts bool, says string) {

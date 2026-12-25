@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -47,6 +48,23 @@ import (
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
+
+// reconciles returns how much work the controllers of all managers in this process were given and have done.
+func reconciles() float64 {
+	GinkgoHelper()
+	families, err := metrics.Registry.Gather()
+	Expect(err).NotTo(HaveOccurred())
+	var n float64
+	for _, family := range families {
+		if name := family.GetName(); name == "workqueue_adds_total" || name == "controller_runtime_reconcile_total" {
+			for _, m := range family.GetMetric() {
+				n += m.GetCounter().GetValue()
+			}
+		}
+	}
+	Expect(n).To(BeNumerically(">", 0), "there is no such number any more")
+	return n
+}
 
 var _ = Describe("Isolation in unusual states", func() {
 	const team = "review"
@@ -459,7 +477,16 @@ var _ = Describe("Isolation in unusual states", func() {
 		const soon, often = 10 * time.Second, 50 * time.Millisecond
 		// settle lets the controllers finish with earlier changes. Otherwise work that is
 		// still waiting could do what the next change should, and hide a missing watch.
-		settle := func() { time.Sleep(time.Second) }
+		settle := func() {
+			GinkgoHelper()
+			quiet, last := time.Now(), reconciles()
+			for end := time.Now().Add(time.Minute); time.Since(quiet) < 500*time.Millisecond; time.Sleep(20 * time.Millisecond) {
+				Expect(time.Now()).To(BeTemporally("<", end), "the controllers never finish")
+				if n := reconciles(); n != last {
+					quiet, last = time.Now(), n
+				}
+			}
+		}
 		newWatched("wshop", linkTo("wbank"), domainSpec{Name: "web"})
 		Eventually(policyNames, soon, often).WithArguments("wshop-web").Should(ConsistOf("default-deny", "allow-same-namespace"))
 

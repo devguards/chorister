@@ -407,9 +407,11 @@ var _ = Describe("Audit events", func() {
 			settle(r, m)
 			Expect(bindings()).To(Equal(2))
 			log.broken = true
+			now := time.Now()
+			r.now = func() time.Time { return now }
 
 			By("an end that is moved closer")
-			m.Spec.ExpiresAt = &metav1.Time{Time: time.Now().Add(3 * time.Second).Truncate(time.Second)}
+			m.Spec.ExpiresAt = &metav1.Time{Time: now.Add(3 * time.Second).Truncate(time.Second)}
 			Expect(k8sClient.Update(ctx, m)).To(Succeed())
 			for range 2 { // before and after the event is saved for later
 				result, err := run()
@@ -417,14 +419,14 @@ var _ = Describe("Audit events", func() {
 				Expect(result.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", 3*time.Second)))
 			}
 			Expect(bindings()).To(Equal(2))
-			time.Sleep(time.Until(m.Spec.ExpiresAt.Time) + 10*time.Millisecond)
+			now = m.Spec.ExpiresAt.Add(10 * time.Millisecond)
 			_, err := run()
 			Expect(err).To(MatchError(ContainSubstring("audit write failed")), "there is no end to be on time for any more")
 			Expect(bindings()).To(Equal(0))
 
 			By("an end that is far away")
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
-			m.Spec.ExpiresAt = &metav1.Time{Time: time.Now().Add(time.Hour)}
+			m.Spec.ExpiresAt = &metav1.Time{Time: now.Add(time.Hour)}
 			Expect(k8sClient.Update(ctx, m)).To(Succeed())
 			_, err = run()
 			Expect(err).To(HaveOccurred())
@@ -435,8 +437,10 @@ var _ = Describe("Audit events", func() {
 		})
 
 		It("gives a longer time once the log has it", func() {
+			now := time.Now()
+			r.now = func() time.Time { return now }
 			for _, later := range []*metav1.Time{{Time: time.Now().Add(time.Hour)}, nil} {
-				soon := &metav1.Time{Time: time.Now().Add(3 * time.Second).Truncate(time.Second)}
+				soon := &metav1.Time{Time: now.Add(3 * time.Second).Truncate(time.Second)}
 				m.Spec.ExpiresAt = soon
 				Expect(k8sClient.Update(ctx, m)).To(Succeed())
 				settle(r, m)
@@ -451,7 +455,7 @@ var _ = Describe("Audit events", func() {
 					Expect(result.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", 3*time.Second)))
 				}
 				Expect(bindings()).To(Equal(2), "it hasn't ended yet")
-				time.Sleep(time.Until(soon.Time) + 10*time.Millisecond)
+				now = soon.Add(10 * time.Millisecond)
 				refused(r, m)
 				Expect(bindings()).To(Equal(0), "the end that the log has")
 				settle(r, m)
@@ -459,7 +463,7 @@ var _ = Describe("Audit events", func() {
 			}
 
 			By("while an application that isn't on record holds up the change of the membership")
-			soon := &metav1.Time{Time: time.Now().Add(3 * time.Second).Truncate(time.Second)}
+			soon := &metav1.Time{Time: now.Add(3 * time.Second).Truncate(time.Second)}
 			m.Spec.ExpiresAt = soon
 			Expect(k8sClient.Update(ctx, m)).To(Succeed())
 			settle(r, m)
@@ -473,7 +477,7 @@ var _ = Describe("Audit events", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(bindings()).To(Equal(1), "production")
 			Expect(result.RequeueAfter).To(And(BeNumerically(">", 0), BeNumerically("<=", 3*time.Second)))
-			time.Sleep(time.Until(soon.Time) + 10*time.Millisecond)
+			now = soon.Add(10 * time.Millisecond)
 			settle(r, m)
 			Expect(bindings()).To(Equal(0))
 		})

@@ -600,11 +600,12 @@ var _ = Describe("The kinds of chorister", func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
 			return result.RequeueAfter
 		}
-		Expect(wait()).To(BeNumerically("~", servedAfter, time.Second), "it would drop the fields that are new")
+		settling := And(BeNumerically(">", 0), BeNumerically("<=", servedAfter))
+		Expect(wait()).To(settling, "it would drop the fields that are new")
 		Expect(cluster.Status.Audited.Revision).To(Equal(revision))
 		r.Schemas.updated = r.Schemas.updated.Add(-servedAfter)
 		tamper()
-		Expect(wait()).NotTo(BeNumerically("~", servedAfter, time.Second), "a change by somebody else doesn't hold it up")
+		Expect(wait()).NotTo(settling, "a change by somebody else doesn't hold it up")
 	})
 
 	It("are brought up to date by a new version, which is no part of a later gap", func() {

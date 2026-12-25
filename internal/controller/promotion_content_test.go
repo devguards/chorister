@@ -375,14 +375,17 @@ var _ = Describe("What was approved is what runs", func() {
 		app.Spec.Policy.ArchiveRetention = "90d"
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
 		putOnRecord(app)
+		before := time.Now().Truncate(time.Second)
 		settle()
 		Expect(pr.Status.Content.Removes).To(HaveLen(2))
-		shown := make([]string, 0, len(data))
-		for _, a := range pr.Status.Content.Archives {
+		shown, want := make([]string, 0, len(data)), []string{"ChoDatabase/ledger", "ChoQueue/events", "ChoCache/sessions", "ChoStorage/files"}
+		Expect(pr.Status.Content.Archives).To(HaveLen(len(want)))
+		for i, a := range pr.Status.Content.Archives {
 			shown = append(shown, a.String())
+			Expect(a.DeletableAfter.Time).To(And(BeTemporally(">=", before.Add(90*24*time.Hour)), BeTemporally("<=", time.Now().Add(90*24*time.Hour))))
+			want[i] += ", kept at least until " + a.DeletableAfter.UTC().Format(time.DateOnly)
 		}
-		until := ", kept at least until " + time.Now().Add(90*24*time.Hour).UTC().Format(time.DateOnly)
-		Expect(shown).To(Equal([]string{"ChoDatabase/ledger" + until, "ChoQueue/events" + until, "ChoCache/sessions" + until, "ChoStorage/files" + until}))
+		Expect(shown).To(Equal(want))
 		unseen := put(queue(), "unseen")
 		app.Spec.Policy.ArchiveRetention = "30d" // Less than what the approvers saw.
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
@@ -759,8 +762,11 @@ var _ = Describe("What was approved is what runs", func() {
 				shown = append(shown, a.String())
 			}
 			Expect(pr.Status.Content.Archives).To(BeEmpty(), "they are archived already")
-			until := ", kept at least until " + time.Now().UTC().Format(time.DateOnly)
-			Expect(shown).To(ConsistOf("ChoDatabase/my-database"+until, "ChoQueue/my-queue"+until, "ChoCache/my-cache"+until, "ChoStorage/my-storage"+until))
+			until := func(kind string) string {
+				return ", kept at least until " + (*lifecycleOf(kinds[kind]).deletableAfter).UTC().Format(time.DateOnly)
+			}
+			Expect(shown).To(ConsistOf("ChoDatabase/my-database"+until("ChoDatabase"), "ChoQueue/my-queue"+until("ChoQueue"),
+				"ChoCache/my-cache"+until("ChoCache"), "ChoStorage/my-storage"+until("ChoStorage")))
 			promote()
 			Expect(pr.Status.Phase).To(Equal("Completed"), "%v", pr.Status.Conditions)
 			Expect(states()).To(Equal(all("Archived")))
@@ -1409,7 +1415,7 @@ var _ = Describe("What was approved is what runs", func() {
 			Expect(message("DecisionsAdmitted")).To(HaveSuffix("because it had ended before, and chorister does not bring back one that ended"))
 
 			By("counting a new one")
-			time.Sleep(time.Second) // the time of an approval has no parts of a second
+			nextSecond() // the time of an approval has no parts of a second
 			approve("olga@example.com")
 			approve("bob@example.com")
 			settle()
