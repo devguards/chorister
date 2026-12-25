@@ -629,6 +629,7 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"ProductionVolumeLost", "ProductionVolumeSettled", ofClaim},
 	{"ProductionDatabaseLost", "ProductionDatabaseSettled", ofCluster},
 	{"DatabaseNotBackedUp", "DatabaseBackedUpAgain", ofDatabase},
+	{"DatabaseAway", "DatabaseAwayOver", ofAway},
 }
 
 // difference is something that the controller found when it compared declared and actual
@@ -697,6 +698,8 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 		name := e.Details[detail]
 		if detail == ofMissing {
 			name = e.Details["component"]
+		} else if detail == ofAway {
+			name = e.Details[ofDatabase]
 		}
 		key := e.Resource + "\x00" + name
 		now := open[key]
@@ -828,6 +831,11 @@ func (s *summary) foreignNow() map[string][]string {
 	}
 	app := &s.c.declared.Application
 	unedited("ChoApplication", app.Namespace, app.Name, app.Status.Audited)
+	for _, name := range slices.Sorted(maps.Keys(app.Status.Databases)) {
+		if app.Status.Databases[name].AwaySince != nil {
+			now[ofAway] = append(now[ofAway], name)
+		}
+	}
 	for i := range s.c.declared.Networks {
 		network := &s.c.declared.Networks[i]
 		unedited("ChoNetwork", network.Namespace, network.Name, network.Status.Audited)
@@ -927,6 +935,10 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 	defer s.findDifferences(f)
 	now := s.foreignNow()
 	for _, kind := range remarkable {
+		if kind.detail == ofAway {
+			s.findAway(f, events, s.episodesOf(events, kind.found, kind.gone, kind.detail, now))
+			continue
+		}
 		for _, e := range s.episodesOf(events, kind.found, kind.gone, kind.detail, now) {
 			name, where := e.name, ""
 			for _, r := range []*audit.Record{e.first, e.end} {

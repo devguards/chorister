@@ -400,7 +400,13 @@ means:
 
     For the first 50 seconds or so `Ready` still says that the database runs: Kubernetes takes that long to notice. Then `Ready` or `Applied`
     names the machine, and `AccessAsDeclared`, `admin access` and the report say that they can't check the rules there. The audit log says
-    that as well, but not that a database was away. `DataLinks` is only about the login, and stays `True`. Not tried: a machine or a volume that never comes back.
+    that as well. Not tried: a machine or a volume that never comes back.
+  - **A database that was away** is in the audit log, for production: `DatabaseAway` with since when and why, and `DatabaseAwayOver` with until when and
+    which instance takes writes now. Since when is when the primary instance last said that it is one (it does so every ten seconds). `DatabasePrimaryChanged`
+    is there when another instance took over, or the same one began anew, without chorister seeing the database away: it doesn't know for how long that was. If
+    chorister had it start again for another `size`, the event says so and names the promotion, and else the actor is "unknown": chorister doesn't see what made it go.
+    There is one event each, also if the log is away meanwhile. Part 1 of the evidence has one line for each database. While it is away, `DataLinks` is `False` (`DatabaseAway`)
+    in each application that has a way to it. A database that never ran, or in a sandbox, has no such events.
   - **Another `size`** starts the database again, in a sandbox at once and in production when it is promoted. It is away for 15 to 40 seconds,
     and approvers read that beforehand in `warnings`. While a backup runs, and for up to a minute after that, StackGres takes no change: the
     promotion waits, says so, and its time limit begins when that is over. The webhook and the promotion refuse a size whose volume is smaller than

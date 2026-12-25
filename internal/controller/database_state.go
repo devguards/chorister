@@ -81,15 +81,30 @@ type sgClusterState struct {
 // that PostgreSQL knows. lacks says what is missing of the other instance of one with ha: the database can be used
 // without that. restart tells that a change waits for a restart of the pods.
 func databaseProblem(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase) (problem, lacks string, restart bool, err error) {
+	if problem, lacks, err = awayProblem(ctx, c, db); problem != "" || err != nil {
+		return problem, "", false, err
+	}
+	cluster, script, err := scriptStates(ctx, c, db)
+	if err != nil {
+		return "", "", false, err
+	}
+	for _, condition := range cluster.Status.Conditions {
+		restart = restart || condition.Type == "PendingRestart" && condition.Status == "True"
+	}
+	return loginProblem(sgClusterName(db), cluster, script, false), lacks, restart, nil
+}
+
+// awayProblem is the part of databaseProblem that isn't about the login: no instance runs that takes writes.
+func awayProblem(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase) (problem, lacks string, err error) {
 	key := client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}
 	workload := &appsv1.StatefulSet{}
 	if err := c.Get(ctx, key, workload); errors.IsNotFound(err) {
 		problem = "StackGres hasn't made its pods yet"
 	} else if err != nil {
-		return "", "", false, err
+		return "", "", err
 	} else if ready, want := workload.Status.ReadyReplicas, max(ptr.Deref(workload.Spec.Replicas, 1), db.Status.Instances); ready < want {
 		if problem, err = podProblem(ctx, c, key.Namespace, workload.Spec.Template.Labels, ready, want); err != nil {
-			return "", "", false, err
+			return "", "", err
 		}
 		if ready > 0 {
 			lacks, problem = fmt.Sprintf("Only %d of %d instances runs, and while that is so, the database stops when this one does: %s", ready, want, problem), ""
@@ -100,19 +115,12 @@ func databaseProblem(ctx context.Context, c client.Client, db *choristerv1alpha1
 		if reported != "" {
 			problem += ". StackGres says: " + reported
 		}
-		return problem, "", false, err
+		return problem, "", err
 	}
 	if problem, err = primaryProblem(ctx, c, key); problem != "" || err != nil {
-		return problem, "", false, err
+		return problem, "", err
 	}
-	cluster, script, err := scriptStates(ctx, c, db)
-	if err != nil {
-		return "", "", false, err
-	}
-	for _, condition := range cluster.Status.Conditions {
-		restart = restart || condition.Type == "PendingRestart" && condition.Status == "True"
-	}
-	return loginProblem(key.Name, cluster, script, false), lacks, restart, nil
+	return "", lacks, nil
 }
 
 // scriptStates reads which scripts db shall run and which it ran.
@@ -136,12 +144,10 @@ func scriptStates(ctx context.Context, c client.Client, db *choristerv1alpha1.Ch
 // renews that every few seconds. The pods stay ready without one, and so does the status of
 // the SGCluster: who writes it can't, when the pods don't reach the API server.
 func primaryProblem(ctx context.Context, c client.Client, key client.ObjectKey) (string, error) {
-	lease := &unstructured.Unstructured{}
-	lease.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "Endpoints"})
-	if err := c.Get(ctx, key, lease); client.IgnoreNotFound(err) != nil {
+	noted, err := primaryNote(ctx, c, key)
+	if err != nil {
 		return "", err
 	}
-	noted := lease.GetAnnotations()
 	seconds, _ := strconv.Atoi(noted["ttl"])
 	renewed, err := time.Parse(time.RFC3339, noted["renewTime"])
 	if noted["leader"] == "" || seconds == 0 || err != nil {
@@ -152,6 +158,16 @@ func primaryProblem(ctx context.Context, c client.Client, key client.ObjectKey) 
 		return fmt.Sprintf("no instance takes writes. The last primary one was %s, until %s", noted["leader"], renewed.UTC().Format(time.RFC3339)), nil
 	}
 	return "", nil
+}
+
+// primaryNote returns what Patroni wrote down about which instance takes writes.
+func primaryNote(ctx context.Context, c client.Client, key client.ObjectKey) (map[string]string, error) {
+	lease := &unstructured.Unstructured{}
+	lease.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "Endpoints"})
+	if err := c.Get(ctx, key, lease); client.IgnoreNotFound(err) != nil {
+		return nil, err
+	}
+	return lease.GetAnnotations(), nil
 }
 
 // loginWaits begins what loginProblem says when nothing is wrong and StackGres only has to get to it.

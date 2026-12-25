@@ -422,6 +422,11 @@ type ChoApplicationStatus struct {
 	// +optional
 	Deletions []ProductionDeletion `json:"deletions,omitempty"`
 
+	// databases says which instance of each database in production takes writes, by "domain/name", from when
+	// one first did. The audit log has an event about each time when none did, and about each other one.
+	// +optional
+	Databases map[string]DatabaseState `json:"databases,omitempty"`
+
 	// goneDatabases are the archived databases that were deleted after their time, and whose backups are
 	// still there. What StackGres made for them doesn't stop at the same moment.
 	// +listType=atomic
@@ -446,6 +451,31 @@ type ChoApplicationStatus struct {
 	// Nobody fills it in yet.
 	// +optional
 	SandboxSummary map[string]DomainSandboxSummary `json:"sandboxSummary,omitempty"`
+}
+
+// DatabaseState is which instance of a database takes writes, or since when none does.
+type DatabaseState struct {
+	// uid is the UID of the ChoDatabase. Another one with its name begins anew.
+	UID string `json:"uid"`
+
+	// primary is the instance that takes writes, or did last.
+	Primary string `json:"primary"`
+
+	// primarySince is since when it does, as it says itself.
+	// +optional
+	PrimarySince *metav1.Time `json:"primarySince,omitempty"`
+
+	// awaySince is there while nobody can use the database. It is when the primary instance last said that it is one.
+	// +optional
+	AwaySince *metav1.Time `json:"awaySince,omitempty"`
+
+	// problem is why nobody can use it, as chorister saw it first.
+	// +optional
+	Problem string `json:"problem,omitempty"`
+
+	// restart is why chorister has it start again, while it does.
+	// +optional
+	Restart string `json:"restart,omitempty"`
 }
 
 // LastPromotion is what was promoted in a domain, as the last promotion left it.

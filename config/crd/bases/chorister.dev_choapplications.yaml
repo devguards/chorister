@@ -726,6 +726,45 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              databases:
+                additionalProperties:
+                  description: DatabaseState is which instance of a database takes
+                    writes, or since when none does.
+                  properties:
+                    awaySince:
+                      description: awaySince is there while nobody can use the database.
+                        It is when the primary instance last said that it is one.
+                      format: date-time
+                      type: string
+                    primary:
+                      description: primary is the instance that takes writes, or did
+                        last.
+                      type: string
+                    primarySince:
+                      description: primarySince is since when it does, as it says
+                        itself.
+                      format: date-time
+                      type: string
+                    problem:
+                      description: problem is why nobody can use it, as chorister
+                        saw it first.
+                      type: string
+                    restart:
+                      description: restart is why chorister has it start again, while
+                        it does.
+                      type: string
+                    uid:
+                      description: uid is the UID of the ChoDatabase. Another one
+                        with its name begins anew.
+                      type: string
+                  required:
+                  - primary
+                  - uid
+                  type: object
+                description: |-
+                  databases says which instance of each database in production takes writes, by "domain/name", from when
+                  one first did. The audit log has an event about each time when none did, and about each other one.
+                type: object
               deletions:
                 description: |-
                   deletions are notes of a webhook about who deletes a component or a volume claim in

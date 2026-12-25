@@ -423,6 +423,23 @@ var _ = Describe("Isolation in unusual states", func() {
 				"Secret web--from--dbbank-auth--main-credentials in %[1]s-web opens it as user %[1]s.web, who can only read", app.Name)))
 		}
 
+		By("the database being away for a while")
+		for _, away := range []bool{true, false} {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(bank), bank)).To(Succeed())
+			state := choristerv1alpha1.DatabaseState{UID: string(db.UID), Primary: "auth-main-0"}
+			if away {
+				state.AwaySince = &metav1.Time{Time: time.Date(2026, 12, 25, 1, 53, 30, 0, time.UTC)}
+			}
+			bank.Status.Databases = map[string]choristerv1alpha1.DatabaseState{"auth/main": state}
+			Expect(k8sClient.Status().Update(ctx, bank)).To(Succeed())
+			round()
+			for _, app := range []*application{bank, shop} {
+				needs := condition(app, conditionDataLinks)
+				Expect(needs.Status == metav1.ConditionFalse && needs.Reason == "DatabaseAway").To(Equal(away))
+				Expect(strings.Contains(needs.Message, "svc:5432. Nobody can use the database now, since 2026-12-25T01:53:30Z. Secret web--from")).To(Equal(away))
+			}
+		}
+
 		By("archiving it")
 		db.Status.Lifecycle = lifecycleArchived
 		Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())

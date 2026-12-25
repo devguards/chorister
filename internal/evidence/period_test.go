@@ -184,6 +184,14 @@ func TestFindingsOverThePeriod(t *testing.T) {
 			found: event("DatabaseNotBackedUp", "database", "web/main", "state", "It has no backups"),
 			gone:  event("DatabaseBackedUpAgain", "database", "web/main", "state", "It has no backups"),
 			holds: func(c *content) { c.compliance.Checks[1].Status = report.CheckFail }},
+		{name: "away", title: "the database web/main in production**: no instance takes writes",
+			found: event("DatabaseAway", "database", "web/main", "state", "no instance takes writes"),
+			gone:  event("DatabaseAwayOver", "database", "web/main", "state", "no instance takes writes"),
+			holds: func(c *content) {
+				foreign("")(c)
+				c.declared.Application.Status.Rules.Foreign = nil
+				c.declared.Application.Status.Databases = map[string]choristerv1alpha1.DatabaseState{"web/main": {AwaySince: &metav1.Time{Time: start}, Problem: "no instance takes writes"}}
+			}},
 		{name: "open path", title: notDeclaredTitle,
 			found: differs("AccessDifferenceFound", access.NotDeclared, cause), gone: differs("AccessDifferenceGone", access.NotDeclared, cause),
 			holds: func(c *content) {
@@ -288,6 +296,39 @@ func TestFindingsOverThePeriod(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A database that comes and goes is one line, and what chorister did itself isn't among what is wrong.
+func TestADatabaseThatWasAwayIsOneLine(t *testing.T) {
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	at := func(minutes int) string { return start.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339) }
+	var all []audit.Event
+	add := func(minutes int, action string, details ...string) {
+		e := audit.Event{Action: action, Application: shop, Resource: "ChoApplication/shop", Timestamp: start.Add(time.Duration(minutes) * time.Minute),
+			Details: map[string]string{"database": "web/main", "state": "no instance takes writes"}}
+		for i := 0; i < len(details); i += 2 {
+			e.Details[details[i]] = details[i+1]
+		}
+		all = append(all, e)
+	}
+	for _, began := range []int{10, 20, 30, 40} {
+		add(began+2, "DatabaseAway", "since", at(began))
+		add(began+4, "DatabaseAwayOver", "since", at(began), "until", at(began+3), "primary", "web-main-1", "previous.primary", "web-main-0")
+	}
+	why := "chorister has it start again to get the size large, which promotion req-7 brought"
+	add(50, "DatabaseAway", "since", at(50), "reason", why)
+	add(51, "DatabaseAwayOver", "since", at(50), "until", at(51), "reason", why)
+	add(60, "DatabasePrimaryChanged", "since", at(59), "primary", "web-main-0", "previous.primary", "web-main-1")
+	s := newSummary(&Manifest{Application: shop, CollectedAt: start.Add(2 * time.Hour), Period: Period{From: start, To: start.Add(2 * time.Hour)}},
+		&content{log: periodLog(start, start.Add(2*time.Hour), all)})
+	if len(s.f.ended) != 1 || !strings.Contains(s.f.ended[0].markdown(), "**Nobody could use the database web/main in production**: 4 times, the first at 2026-01-02 00:10:00, the last until 00:43:00, 12 minutes in all") {
+		t.Errorf("want one line, got %+v", s.f.ended)
+	}
+	want := []string{"Nobody could use the database web/main from 2026-01-02 00:50:00 to 00:51:00: no instance takes writes. The reason: " + why + " (see events 9 and 10)",
+		"In the database web/main, web-main-0 took over from web-main-1 at 2026-01-02 00:59:00. chorister didn't see it away, so nobody knows for how long it took no writes before that (see event 11)"}
+	if !slices.Equal(s.f.setup, want) {
+		t.Errorf("got %q, want %q", s.f.setup, want)
 	}
 }
 

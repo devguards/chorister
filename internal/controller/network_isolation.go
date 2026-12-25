@@ -847,7 +847,7 @@ const conditionDataLinks = "DataLinks"
 // the conditions Valid and LinksReady.
 func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, databases compiler.Databases, waiting map[string]bool, failed bool) {
 	condition := metav1.Condition{Type: conditionDataLinks, Status: metav1.ConditionTrue, Reason: "LoginReady", ObservedGeneration: app.Generation}
-	waits := false
+	waits, away := false, false
 	var messages []string
 	add := func(supplier *choristerv1alpha1.ChoApplication, consumer string, path compiler.Path) {
 		if path.Kind == "" {
@@ -874,6 +874,10 @@ func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map
 					needs = fmt.Sprintf("Its login isn't ready yet: ChoDatabase %s in %s says what it waits for", name, to)
 				} else {
 					needs = fmt.Sprintf("Secret %s in %s opens it as user %s, who can %s", login.Secret, from, login.User, rights[login.Access])
+				}
+				if state := supplier.Status.Databases[path.Supplier+"/"+name]; state.AwaySince != nil {
+					away = true
+					needs = fmt.Sprintf("Nobody can use the database now, since %s. %s", state.AwaySince.UTC().Format(time.RFC3339), needs)
 				}
 			}
 			who := "Domain " + consumer
@@ -906,6 +910,8 @@ func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map
 		return
 	case waits && !failed:
 		condition.Status, condition.Reason = metav1.ConditionFalse, "LoginNotReady"
+	case away && !failed:
+		condition.Status, condition.Reason = metav1.ConditionFalse, "DatabaseAway"
 	case failed:
 		condition.Status, condition.Reason = metav1.ConditionUnknown, reasonReconcileFailed
 		messages = append([]string{"The last reconcile failed, see Ready, so these ways may not be open"}, messages...)

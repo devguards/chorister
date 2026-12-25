@@ -253,6 +253,8 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 	plan.restarts = old
+	// Before StackGres is told to restart it. An error here must not keep the rest from being done.
+	awayErr := r.recordAway(ctx, production.app, db, old)
 	if clusterErr == nil {
 		clusterErr = r.ensureSGCluster(ctx, db, clusterName, clusterName, instances, where.class, plan)
 	}
@@ -385,6 +387,9 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
+	if awayErr != nil {
+		return ctrl.Result{}, fmt.Errorf("note whether the database is away: %w", awayErr)
+	}
 	log.Info("Reconciled ChoDatabase", "name", db.Name, "instances", instances)
 	return result, nil
 }

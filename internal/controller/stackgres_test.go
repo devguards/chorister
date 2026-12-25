@@ -59,6 +59,13 @@ func withStackGres(writes *int, objects ...client.Object) client.Client {
 	return fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(objects...).
 		WithStatusSubresource(&choristerv1alpha1.ChoDatabase{}, &choristerv1alpha1.ChoCompute{}).
 		WithInterceptorFuncs(interceptor.Funcs{
+			// The tests save the status of the application with the rest of it.
+			SubResourceUpdate: func(ctx context.Context, c client.Client, name string, o client.Object, opts ...client.SubResourceUpdateOption) error {
+				if _, ok := o.(*choristerv1alpha1.ChoApplication); ok {
+					return c.Update(ctx, o)
+				}
+				return c.SubResource(name).Update(ctx, o, opts...)
+			},
 			Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
 				u, ok := o.(*unstructured.Unstructured)
 				if ok && u.GetCreationTimestamp() == (metav1.Time{}) {
@@ -958,6 +965,92 @@ var _ = Describe("A database with StackGres", func() {
 			ran(w, done(0, 0), done(1, 0))
 			return w
 		}
+
+		It("and the audit log has once from when to when nobody could, and which instance took over", func() {
+			namespace, db := databaseAtWork()
+			db.UID = "db"
+			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "bank", UID: "app"}}
+			app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "pay"}}
+			app.Status.DomainNamespaces = map[string]string{"pay": namespace.Name}
+			app.Status.Audited = &choristerv1alpha1.AuditedState{Revision: 1}
+			app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{
+				{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "main"}, Request: "req-7"}}}}
+			sealRecord(app)
+			reads, goes := 0, false
+			c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(namespace, db, app).WithStatusSubresource(app, db).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+					err := c.Get(ctx, key, o, opts...)
+					if o.GetObjectKind().GroupVersionKind().Kind == "Endpoints" {
+						if reads++; goes && reads%2 == 0 {
+							o.SetAnnotations(map[string]string{"acquireTime": o.GetAnnotations()["acquireTime"], "ttl": "45"})
+						}
+					}
+					return err
+				}}).Build()
+			about := metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main"}
+			set := &appsv1.StatefulSet{ObjectMeta: about, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1))}}
+			lease := &corev1.Endpoints{ObjectMeta: about} //nolint:staticcheck
+			Expect(c.Create(ctx, set)).To(Succeed())
+			Expect(c.Create(ctx, lease)).To(Succeed())
+			start := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+			at := func(minutes int) string { return start.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339) }
+			databases, applications := &ChoDatabaseReconciler{Client: c}, &ChoApplicationReconciler{Client: c}
+			told := 0
+			// look returns the events of three looks: how many instances are ready, which one leads since when, and when it said so last.
+			look := func(ready int32, leader, since, renewed string, restarts bool) (all []string) {
+				GinkgoHelper()
+				set.Status.ReadyReplicas = ready
+				Expect(c.Status().Update(ctx, set)).To(Succeed())
+				lease.Annotations = map[string]string{"leader": leader, "ttl": "45", "acquireTime": since, "renewTime": renewed}
+				Expect(c.Update(ctx, lease)).To(Succeed())
+				for range 3 {
+					Expect(c.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+					Expect(databases.recordAway(ctx, app, db, restarts)).To(Succeed())
+					Expect(applications.forgetDatabases(ctx, app)).To(Succeed())
+				}
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+				for _, line := range app.Status.Audited.Pending[told:] {
+					e := eventIn(line)
+					Expect([]string{e.Application, e.Domain, e.Details["database"]}).To(Equal([]string{"bank", "pay", "pay/main"}))
+					all = append(all, strings.TrimSpace(strings.Join([]string{e.Action, e.Actor, e.Details["since"], e.Details["until"],
+						e.Details["previous.primary"], e.Details["primary"], e.Details["reason"], e.Details["ended"]}, " ")))
+				}
+				told = len(app.Status.Audited.Pending)
+				return all
+			}
+			now := time.Now().UTC().Format(time.RFC3339)
+			Expect(look(0, "", "", "", false)).To(BeEmpty(), "it never ran")
+			Expect(look(1, "pay-main-0", at(1), now, false)).To(BeEmpty())
+
+			By("its machine is lost, and another instance takes over")
+			Expect(look(1, "pay-main-0", at(1), at(10), false)).To(Equal([]string{"DatabaseAway unknown " + at(10) + "   pay-main-0"}))
+			Expect(app.Status.Databases["pay/main"].Problem).To(ContainSubstring("no instance takes writes"))
+			Expect(look(1, "pay-main-1", at(14), now, false)).To(Equal([]string{"DatabaseAwayOver unknown " + at(10) + " " + at(14) + " pay-main-0 pay-main-1"}))
+
+			By("another one takes over between two looks")
+			Expect(look(1, "pay-main-0", at(20), now, false)).To(Equal([]string{"DatabasePrimaryChanged unknown " + at(20) + "  pay-main-1 pay-main-0"}))
+
+			By("a restart for another size")
+			why := "chorister has it start again to get the size small, which promotion req-7 brought"
+			Expect(look(1, "pay-main-0", at(20), now, true)).To(BeEmpty())
+			Expect(look(0, "pay-main-0", at(20), at(30), false)).To(Equal([]string{"DatabaseAway " + auditActorController + " " + at(30) + "   pay-main-0 " + why}))
+			Expect(look(1, "pay-main-0", at(31), now, false)).To(Equal([]string{"DatabaseAwayOver " + auditActorController + " " + at(30) + " " + at(31) + " pay-main-0 pay-main-0 " + why}))
+
+			By("it stops while chorister looks")
+			goes = true
+			Expect(look(1, "pay-main-0", at(31), now, false)).To(HaveExactElements(And(HavePrefix("DatabaseAway unknown "), HaveSuffix("   pay-main-0"))))
+			goes = false
+			Expect(look(1, "pay-main-0", at(31), now, false)).To(HaveExactElements(HaveSuffix(" pay-main-0 pay-main-0")))
+
+			By("somebody archives it while it is away")
+			Expect(look(0, "pay-main-0", at(31), at(40), false)).To(HaveLen(1), "and that restart is over")
+			db.Status.Lifecycle = lifecycleArchived
+			Expect(c.Status().Update(ctx, db)).To(Succeed())
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			Expect(applications.forgetDatabases(ctx, app)).To(Succeed())
+			Expect(eventIn(app.Status.Audited.Pending[told]).Details).To(HaveKeyWithValue("ended", "it was archived"))
+			Expect(app.Status.Databases).To(BeEmpty())
+		})
 
 		It("and Applied only when it runs with its size, for which it starts again", func() {
 			namespace, db := databaseAtWork()
