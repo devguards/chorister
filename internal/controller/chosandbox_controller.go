@@ -20,6 +20,7 @@ import (
 	"context"
 	goerrors "errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -704,12 +705,17 @@ func (r *ChoSandboxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesOf)).
 		Watches(&choristerv1alpha1.ChoCluster{}, enqueueAll(r.Client, &choristerv1alpha1.ChoSandboxList{}), // for its DNS setting
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// For its budget and its idle days. Those count once the edit is on record.
+		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesOfApplication),
+			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, getsOnRecord))).
+		// One that goes leaves its part of the budget to the others.
+		Watches(&choristerv1alpha1.ChoSandbox{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesOfDomain), builder.WithPredicates(goes)).
 		Named("chosandbox")
 	// The audit log tells of every change of a component. The first database also brings a policy
-	// with it, and the last one takes it away.
+	// with it, and the last one takes it away. And what a component costs counts for the whole domain.
 	for _, object := range []client.Object{&choristerv1alpha1.ChoCompute{}, &choristerv1alpha1.ChoDatabase{},
 		&choristerv1alpha1.ChoQueue{}, &choristerv1alpha1.ChoCache{}, &choristerv1alpha1.ChoStorage{}} {
-		sandboxes.Watches(object, handler.EnqueueRequestsFromMapFunc(r.sandboxesOf), builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+		sandboxes.Watches(object, handler.EnqueueRequestsFromMapFunc(r.sandboxesOfComponent), builder.WithPredicates(predicate.GenerationChangedPredicate{}))
 	}
 	c, err := sandboxes.Build(r)
 	if err != nil {
@@ -726,16 +732,49 @@ func (r *ChoSandboxReconciler) sandboxesOf(ctx context.Context, object client.Ob
 	if _, ok := object.(*corev1.Namespace); ok {
 		namespace = object.GetName()
 	}
+	return requestsFor(r.sandboxesWhere(ctx, func(s *choristerv1alpha1.ChoSandbox) bool {
+		return namespace == "" || ownership.ForSandbox(s).Namespace == namespace
+	}))
+}
+
+// sandboxesOfComponent maps a component to its sandbox and the others that share its budget.
+func (r *ChoSandboxReconciler) sandboxesOfComponent(ctx context.Context, component client.Object) []reconcile.Request {
+	for _, s := range r.sandboxesWhere(ctx, func(s *choristerv1alpha1.ChoSandbox) bool {
+		return ownership.ForSandbox(s).Namespace == component.GetNamespace()
+	}) {
+		return r.sandboxesOfDomain(ctx, &s)
+	}
+	return nil
+}
+
+// sandboxesOfDomain maps a sandbox to all of its domain, which share a budget.
+func (r *ChoSandboxReconciler) sandboxesOfDomain(ctx context.Context, object client.Object) []reconcile.Request {
+	sandbox := object.(*choristerv1alpha1.ChoSandbox)
+	return requestsFor(r.sandboxesWhere(ctx, func(s *choristerv1alpha1.ChoSandbox) bool {
+		return s.Spec.Application == sandbox.Spec.Application && s.Spec.Domain == sandbox.Spec.Domain
+	}, client.InNamespace(sandbox.Namespace)))
+}
+
+// sandboxesOfApplication maps an application to its sandboxes.
+func (r *ChoSandboxReconciler) sandboxesOfApplication(ctx context.Context, app client.Object) []reconcile.Request {
+	return requestsFor(r.sandboxesWhere(ctx, func(s *choristerv1alpha1.ChoSandbox) bool {
+		return s.Spec.Application == app.GetName()
+	}, client.InNamespace(app.GetNamespace())))
+}
+
+func (r *ChoSandboxReconciler) sandboxesWhere(ctx context.Context, fits func(*choristerv1alpha1.ChoSandbox) bool, options ...client.ListOption) []choristerv1alpha1.ChoSandbox {
 	list := &choristerv1alpha1.ChoSandboxList{}
-	if err := r.List(ctx, list); err != nil {
-		logf.FromContext(ctx).Error(err, "Failed to list sandboxes for a namespace")
+	if err := r.List(ctx, list, options...); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list the sandboxes that depend on a changed object")
 		return nil
 	}
-	var requests []reconcile.Request
-	for i := range list.Items {
-		if namespace == "" || ownership.ForSandbox(&list.Items[i]).Namespace == namespace {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
-		}
+	return slices.DeleteFunc(list.Items, func(s choristerv1alpha1.ChoSandbox) bool { return !fits(&s) })
+}
+
+func requestsFor(sandboxes []choristerv1alpha1.ChoSandbox) []reconcile.Request {
+	requests := make([]reconcile.Request, 0, len(sandboxes))
+	for i := range sandboxes {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&sandboxes[i])})
 	}
 	return requests
 }

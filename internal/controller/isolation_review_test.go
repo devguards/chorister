@@ -32,6 +32,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
@@ -556,7 +557,7 @@ var _ = Describe("Isolation in unusual states", func() {
 		noName := true // Another test may have used the names of these controllers.
 		options := ctrl.Options{Scheme: k8sClient.Scheme(), Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0"}
 		options.Controller.SkipNameValidation = &noName
-		options.Cache = cache.Options{DefaultNamespaces: map[string]cache.Config{home: {}, "wshop-web": {}, "wbank-pricing": {}, "wshop-web-sandbox-al": {}}}
+		options.Cache = cache.Options{DefaultNamespaces: map[string]cache.Config{home: {}, "wshop-web": {}, "wbank-pricing": {}, "wshop-web-sandbox-al": {}, "wshop-web-sandbox-bo": {}}}
 		mgr, err := ctrl.NewManager(cfg, options)
 		Expect(err).NotTo(HaveOccurred())
 		Expect((&ChoApplicationReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), AuditLogger: audit.NewNoopLogger()}).SetupWithManager(mgr)).To(Succeed())
@@ -716,6 +717,55 @@ var _ = Describe("Isolation in unusual states", func() {
 		settle()
 		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
 		Eventually(rules, soon, often).Should(Equal(own))
+
+		By("looking at the sandboxes when their budget changes, or what is left of it")
+		// The controllers write to the application too, so these are patches.
+		editSandboxes := func(edit func(*choristerv1alpha1.SandboxPolicy)) {
+			GinkgoHelper()
+			settle()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(shop), shop)).To(Succeed())
+			before := shop.DeepCopy()
+			if shop.Spec.Policy.Sandbox == nil {
+				shop.Spec.Policy.Sandbox = &choristerv1alpha1.SandboxPolicy{}
+			}
+			edit(shop.Spec.Policy.Sandbox)
+			Expect(k8sClient.Patch(ctx, shop, client.MergeFrom(before))).To(Succeed())
+		}
+		phase := func(name string) string {
+			GinkgoHelper()
+			found := &choristerv1alpha1.ChoSandbox{}
+			Expect(k8sClient.Get(ctx, keyOf(home, name), found)).To(Succeed())
+			return found.Status.Phase
+		}
+		dear := func(name string) *choristerv1alpha1.ChoStorage {
+			return &choristerv1alpha1.ChoStorage{ObjectMeta: metav1.ObjectMeta{Name: "files", Namespace: "wshop-web-sandbox-" + name},
+				Spec: choristerv1alpha1.ChoStorageSpec{Application: "wshop", Domain: "web", Variant: "block", Size: ptr.To(resource.MustParse("100Gi"))}}
+		}
+		cluster.Spec.FinOps = &choristerv1alpha1.FinOpsSpec{Rates: &choristerv1alpha1.CostRates{StoragePerGBMonth: ptr.To(resource.MustParse("1"))}}
+		Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
+		Expect(k8sClient.Create(ctx, dear("al"))).To(Succeed())
+		editSandboxes(func(policy *choristerv1alpha1.SandboxPolicy) { policy.DefaultBudgetPerDomain = ptr.To(int64(50)) })
+		Eventually(phase, soon, often).WithArguments("al").Should(Equal("BudgetExceeded"))
+		other := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "bo", Namespace: home},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: "wshop", Domain: "web", Name: "bo", Owner: "a@example.com"}}
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		Eventually(phase, soon, often).WithArguments("bo").Should(Equal("BudgetExceeded"))
+		settle()
+		Expect(k8sClient.Delete(ctx, dear("al"))).To(Succeed())
+		Eventually(phase, soon, often).WithArguments("bo").Should(Equal("Active"))
+		settle()
+		Expect(k8sClient.Create(ctx, dear("bo"))).To(Succeed())
+		Eventually(phase, soon, often).WithArguments("al").Should(Equal("BudgetExceeded"))
+		settle()
+		Expect(k8sClient.Delete(ctx, other)).To(Succeed())
+		Eventually(phase, soon, often).WithArguments("al").Should(Equal("Active"))
+
+		By("looking at a sandbox when the days it may be idle change")
+		editSandboxes(func(policy *choristerv1alpha1.SandboxPolicy) { policy.MaxIdleDays = ptr.To(3) })
+		Eventually(func() *metav1.Condition {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox)).To(Succeed())
+			return meta.FindStatusCondition(sandbox.Status.Conditions, conditionIdleWarning)
+		}, soon, often).ShouldNot(BeNil())
 
 		By("closing what a ChoNetwork opens in a sandbox that is being deleted, before the audit log knows")
 		Eventually(func() error { // Its controller still writes that it has other policies now.

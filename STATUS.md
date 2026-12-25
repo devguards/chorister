@@ -551,6 +551,8 @@ means:
   doesn't count as idle: the days start again when the configurations of the webhooks were changed or
   taken away, also by a new version of chorister with other webhooks. Without webhooks or a
   ChoCluster, and on another cluster, no sandbox is removed, and `IdleWarning` is Unknown.
+  Another number of days, another budget and money that a sandbox of the same domain leaves count within seconds; for what
+  changes on another cluster it takes up to an hour.
   Running pods, `kubectl exec` and traffic don't count as use.
 - **Access that ends**: when a membership is deleted, expires, changes identity,
   role or domain, or stops being valid (its domain turned restricted or was

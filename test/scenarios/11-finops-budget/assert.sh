@@ -66,14 +66,6 @@ expect_sandbox() {
   until got="$(sandbox_of "$1" "$2")" && [[ "$got" == "$3" || $((SECONDS - start)) -ge 60 ]]; do sleep 1; done
   assert_eq "$3" "$got" "$4"
 }
-# look_at <name>: by itself chorister looks at a sandbox once an hour, not when the budget, the days or
-# another sandbox change. Any change of the sandbox makes it look.
-look_at() {
-  local object
-  object="$(kctl get chosandbox -n cho-system \
-    -o jsonpath="{range .items[?(@.spec.application==\"${APP}\")]}{.spec.name}{\"=\"}{.metadata.name}{\"\\n\"}{end}" | sed -n "s/^$1=//p")"
-  kctl annotate chosandbox "$object" -n cho-system --overwrite "scenario.test/look=${SECONDS}" >/dev/null
-}
 # calc <python expression of a, b, c> <a> [b] [c]
 calc() {
   python3 -c 'import math, sys; a, b, c = [float(v or 0) for v in (sys.argv[2:] + [0, 0])[:3]]; print(eval(sys.argv[1]))' "$@"
@@ -133,13 +125,11 @@ rc=0
 cho sandbox destroy --app "$APP" --domain "$DOMAIN" --name dear >/dev/null || rc=$?
 assert_exit_ok "$rc" "the dear one is destroyed"
 wait_for_namespace_gone "${APP}-${DOMAIN}-sandbox-dear" 120
-look_at late
-expect_sandbox late .status.phase Active "at the next look there is money for the third"
+expect_sandbox late .status.phase Active "now there is money for the third"
 
 # ── A sandbox that nobody uses ───────────────────────────────────────────────
 
-look_at cheap
-expect_sandbox cheap '.status.conditions[?(@.type=="IdleWarning")].status' True "with a limit of one day, the owner is warned at the next look"
+expect_sandbox cheap '.status.conditions[?(@.type=="IdleWarning")].status' True "with a limit of one day, the owner is warned"
 assert_contains "$(sandbox_of cheap '.status.conditions[?(@.type=="IdleWarning")].message')" \
   "removes this sandbox with everything in it after" "the warning says when it goes, and since when nobody used it"
 assert_eq Active "$(sandbox_of cheap .status.phase)" "until then it stays"

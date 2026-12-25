@@ -799,16 +799,19 @@ func applicationNamedBy(_ context.Context, object client.Object) []reconcile.Req
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: object.GetNamespace(), Name: auditSubjectOf(object).application}}}
 }
 
+// goes lets through only that an object is gone.
+var goes = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	UpdateFunc:  func(event.UpdateEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	specChanges := builder.WithPredicates(predicate.GenerationChangedPredicate{})
 	specOrAltered := builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, alteredChanges))
 	// An application that is being deleted waits until they are gone.
-	onlyGone := builder.WithPredicates(predicate.Funcs{
-		CreateFunc:  func(event.CreateEvent) bool { return false },
-		UpdateFunc:  func(event.UpdateEvent) bool { return false },
-		GenericFunc: func(event.GenericEvent) bool { return false },
-	})
+	onlyGone := builder.WithPredicates(goes)
 	specOrState := func(more ...predicate.Predicate) builder.Predicates {
 		return builder.WithPredicates(predicate.Or(append(more, predicate.GenerationChangedPredicate{}, archivedChanges)...))
 	}
