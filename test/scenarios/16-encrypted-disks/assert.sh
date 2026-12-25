@@ -10,6 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="${SCRIPT_DIR}/../lib"
 source "${LIB_DIR}/assert.sh"
 source "${LIB_DIR}/kubectl.sh"
+source "${LIB_DIR}/chorister.sh"
 
 OPEN=scen16-app-open SECRET=scen16-app-secret SANDBOX=scen16-app-secret-sandbox-alice
 MARK=storageclass.kubernetes.io/is-encrypted
@@ -28,6 +29,7 @@ if [[ -n "$(kctl get storageclass -o json | grep -E "\"(${MARK}|encrypted)\": \"
   exit 1
 fi
 cleanup() {
+  kctl delete choapplication --all -n scen16 --timeout=60s >/dev/null || true # with its sandboxes
   chorister_kctl delete namespace scen16 "$OPEN" "$SECRET" "$SANDBOX" --ignore-not-found --wait=false >/dev/null || true
   kctl delete storageclass scen16-plain scen16-safe --ignore-not-found >/dev/null || true
 }
@@ -54,29 +56,28 @@ metadata: {name: alice, namespace: scen16}
 spec: {application: scen16-app, domain: secret, name: alice, owner: alice@example.com}
 Y
 
-# components <namespace> <domain>: everything that keeps data. In production only chorister may.
+# components <domain> <class of the cache>: everything that keeps data
 components() {
-  wait_for_namespace "$1" 60
-  chorister_kctl apply -n "$1" -f - >/dev/null <<Y
+  cat <<Y
 apiVersion: chorister.dev/v1alpha1
 kind: ChoQueue
 metadata: {name: queue}
-spec: {application: scen16-app, domain: $2, type: nats, size: small}
+spec: {application: scen16-app, domain: $1, type: nats, size: small}
 ---
 apiVersion: chorister.dev/v1alpha1
 kind: ChoCache
 metadata: {name: cache}
-spec: {application: scen16-app, domain: $2, size: small, persistence: {enabled: true, storageClass: scen16-plain}}
+spec: {application: scen16-app, domain: $1, size: small, persistence: {enabled: true, storageClass: $2}}
 ---
 apiVersion: chorister.dev/v1alpha1
 kind: ChoStorage
 metadata: {name: files}
-spec: {application: scen16-app, domain: $2, variant: block, size: 1Gi}
+spec: {application: scen16-app, domain: $1, variant: block, size: 1Gi}
 ---
 apiVersion: chorister.dev/v1alpha1
 kind: ChoDatabase
 metadata: {name: db}
-spec: {application: scen16-app, domain: $2, engine: postgres, size: small}
+spec: {application: scen16-app, domain: $1, engine: postgres, size: small}
 Y
 }
 KINDS="chodatabase/db chocache/cache choqueue/queue chostorage/files"
@@ -95,9 +96,12 @@ expect() {
 four() { echo "$1 $1 $1 $1 "; }
 bound() { kctl get pvc -n "$1" "$2" --ignore-not-found -o jsonpath='{.status.phase} {.spec.storageClassName}'; }
 
-components "$OPEN" open
-components "$SECRET" secret
-components "$SANDBOX" secret
+# Into production by promotion. That isn't completed while something in it is refused.
+export PROMOTED=copied
+components open scen16-plain | into_production scen16 scen16-app open
+components secret scen16-plain | into_production scen16 scen16-app secret
+wait_for_namespace "$SANDBOX" 60
+components secret scen16-plain | kctl apply -n "$SANDBOX" -f - >/dev/null
 
 expect "$(four Unknown)" "an ordinary domain gets its disks, with a warning" conditions "$OPEN" DiskEncrypted status
 expect "Bound scen16-plain" "its cache has a volume" bound "$OPEN" data-cache-0
@@ -113,7 +117,7 @@ kctl annotate storageclass scen16-safe "$MARK=true" >/dev/null
 expect "Bound scen16-safe" "the queue, which asks for none, gets a volume of the encrypted class" bound "$SECRET" data-queue-0
 expect "DiskNotEncrypted" "an encrypted class doesn't help a cache that asks for another one" \
   kctl get chocache cache -n "$SECRET" -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}'
-chorister_kctl patch chocache cache -n "$SECRET" --type=merge -p '{"spec":{"persistence":{"storageClass":"scen16-safe"}}}' >/dev/null
+components secret scen16-safe | into_production scen16 scen16-app secret
 expect "Bound scen16-safe" "so does the cache once it asks for that" bound "$SECRET" data-cache-0
 expect "$(four True)" "all four say that their disk is encrypted" conditions "$SECRET" DiskEncrypted status
 
