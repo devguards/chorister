@@ -720,7 +720,14 @@ const (
 )
 
 func healthOfPod(pod *corev1.Pod) podHealth {
-	if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded {
+	if pod.Status.Phase == corev1.PodSucceeded {
+		return podDone
+	}
+	if pod.DeletionTimestamp != nil {
+		// A StatefulSet makes the next one only when this one is gone. On a lost machine that is never.
+		if owner := metav1.GetControllerOf(pod); owner != nil && owner.Kind == "StatefulSet" {
+			return podNotReady
+		}
 		return podDone
 	}
 	if slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {

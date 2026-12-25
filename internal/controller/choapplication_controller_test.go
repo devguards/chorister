@@ -675,6 +675,9 @@ var _ = Describe("ChoApplication Controller", func() {
 			failed := pod("failed", corev1.PodFailed, corev1.ConditionFalse)
 			goes := pod("goes", corev1.PodRunning, corev1.ConditionFalse)
 			goes.DeletionTimestamp = &metav1.Time{}
+			lost := *goes.DeepCopy() // Its machine is gone, so it stays, and nothing takes its place
+			lost.Name = "main-0"
+			lost.OwnerReferences = []metav1.OwnerReference{{Kind: "StatefulSet", Name: "main", Controller: ptr.To(true)}}
 
 			stopped := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web"}, Spec: appsv1.DeploymentSpec{Replicas: ptr.To(int32(2))}}
 			stopped.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue,
@@ -691,6 +694,7 @@ var _ = Describe("ChoApplication Controller", func() {
 				{[]corev1.Pod{runs}, metav1.ConditionTrue, "Domain api is healthy", nil},
 				{[]corev1.Pod{runs, crashes, noNode}, metav1.ConditionFalse, "2 of 3 pods of domain api aren't ready, such as a-no-node", nil},
 				{[]corev1.Pod{runs, finished, goes}, metav1.ConditionTrue, "Domain api is healthy", nil},
+				{[]corev1.Pod{runs, goes, lost}, metav1.ConditionFalse, "1 of 2 pods of domain api aren't ready, such as main-0", nil},
 				{[]corev1.Pod{runs, failed}, metav1.ConditionFalse, "1 of 2 pods of domain api aren't ready, such as failed", nil},
 				{[]corev1.Pod{finished}, metav1.ConditionUnknown, "Domain api runs no pods", nil},
 				{[]corev1.Pod{runs}, metav1.ConditionFalse, "Pods of domain api are missing: web has 0 of 2 pods. Kubernetes can't make more: a pod is forbidden: exceeded quota: mine", stopped},
