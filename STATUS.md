@@ -816,6 +816,8 @@ Status fields only claim what the controller verified:
 - **The scanner needs room**: trivy runs in the controller's container, one scan at
   a time, with up to 2 GiB of memory for both and an `emptyDir` for its database.
   It fetches images and its database over the internet.
+  The controller asks for 100m CPU, so that its webhooks go on answering while other pods use up the
+  node. If no node has that much left, an update waits, the old pod goes on, and `chorister setup` says why.
 - **Images in production are scanned every day** for `standard` and `regulated`
   applications: a new image within a minute, all of them again after 20 to 24
   hours, one domain after the other, by the controller but not in a reconcile.

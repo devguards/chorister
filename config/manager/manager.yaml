@@ -97,12 +97,14 @@ spec:
           value: /tmp/trivy
         # The controller runs trivy, one at a time. Scanning a large image takes 850 MiB,
         # and a pod that goes over its limit loses the controller too.
+        # The CPU request is its share of a node that other pods keep busy. The controller uses little,
+        # but nobody can write an object of chorister until its webhooks answer.
         resources:
           limits:
             cpu: "2"
             memory: 2Gi
           requests:
-            cpu: 10m
+            cpu: 100m
             memory: 256Mi
         # The root filesystem is read-only. trivy needs room for its database of
         # vulnerabilities (4 GiB with the one for Java) and for the layers it looks at.
