@@ -660,8 +660,11 @@ means:
 - **Access matrix**: `admin access --app X` compares declared with allowed
   paths, for NetworkPolicies and both kinds of Cilium policies, and fails on what
   is open and not declared or can't be judged. Compared with real traffic on
-  Cilium 1.18 for 21 hand-made policies. Not compared with traffic: hosts outside
-  the cluster by name, the gateway, more than one node. Whether Cilium enforces them at all is
+  Cilium 1.18 for 21 hand-made policies. Between two machines on 2026-12-25: 34 pods of three applications and
+  their sandboxes, on both, tried 3230 connections: to each other on a declared and another port, to services, the
+  Kubernetes API, the machines, and two hosts outside by name and by address. Open was what `admin access` calls declared and
+  nothing else. A link that only one of two applications declares was closed, whichever it was. Not compared with
+  traffic: the gateway. Whether Cilium enforces them at all is
   read from the logs of its agents (Cilium 1.18), which list the settings they started with. For
   that, chorister may read logs in `kube-system` and nowhere else. Logs get cut, so it keeps
   the settings that matter in `status.cilium` of the ChoCluster, sealed: under 10 kB for 200 nodes. What
