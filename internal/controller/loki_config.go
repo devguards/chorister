@@ -278,6 +278,12 @@ func lokiPod(image string) corev1.PodSpec {
 			Name:  "loki",
 			Image: image,
 			Args:  []string{"-config.file=" + lokiConfigDir + "/" + lokiConfigFile},
+			// Without a request a pod gets the CPU that nobody else on the node wants, which on a
+			// busy one is next to nothing. Loki then takes no events, and chorister stops.
+			Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("100m"),
+				corev1.ResourceMemory: resource.MustParse("256Mi"),
+			}},
 			// Running is not enough: Loki takes events only once it is ready.
 			ReadinessProbe: &corev1.Probe{
 				ProbeHandler: corev1.ProbeHandler{

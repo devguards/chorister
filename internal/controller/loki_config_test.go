@@ -218,6 +218,15 @@ func TestLokiRefusesRetentionItCannotStartWith(t *testing.T) {
 	}
 }
 
+// On a busy node a pod without a request for CPU stands still, and chorister with it.
+func TestLokiHasAShareOfTheNode(t *testing.T) {
+	r := deployStack(t, choristerv1alpha1.ChoClusterSpec{})
+	requests := lokiDeployment(t, r).Spec.Template.Spec.Containers[0].Resources.Requests
+	if requests.Cpu().IsZero() || requests.Memory().IsZero() {
+		t.Errorf("Loki asks for %v, want CPU and memory", requests)
+	}
+}
+
 func TestLokiStorage(t *testing.T) {
 	for provider, want := range map[string]string{"": "filesystem", "aws": "s3", "gcp": "gcs", "azure": "filesystem"} {
 		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}
