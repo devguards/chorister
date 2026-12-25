@@ -52,6 +52,8 @@ type unsavedLook struct {
 	// base is the version of the object when saving first failed. It is part of the IDs, and
 	// the API server gives it out, so an old status that somebody puts back has another one.
 	base string
+	// saved is what status.rules.written said in the cluster then.
+	saved map[string]string
 }
 
 const incidentPrefix = "incident-"
@@ -74,6 +76,19 @@ func (k *ruleKeeper) recall() {
 	}
 	// Somebody else has saved something. What isn't taken over is found again, with the same ID.
 	*k.rules() = *networkRulesOf(found)
+	// chorister may have done that itself: a write can arrive although its answer gets lost, and a later
+	// step of the same round can save. What it wrote since then is no change by others.
+	written := k.rules().Written
+	for key := range last.saved {
+		if _, still := k.saved[key]; !still {
+			delete(written, key)
+		}
+	}
+	for key, entry := range k.saved {
+		if was, known := last.saved[key]; !known || was != entry {
+			written[key] = entry
+		}
+	}
 	subject, pending := auditSubjectOf(k.obj), *auditSubjectOf(found).audited
 	if pending == nil {
 		return
@@ -95,7 +110,7 @@ func (k *ruleKeeper) remember(err error) error {
 	case err == nil:
 		unsaved.Delete(k.obj.GetUID())
 	case !errors.IsConflict(err): // What an old version finds may be on record already.
-		unsaved.Store(k.obj.GetUID(), unsavedLook{k.obj.DeepCopyObject().(client.Object), k.base})
+		unsaved.Store(k.obj.GetUID(), unsavedLook{k.obj.DeepCopyObject().(client.Object), k.base, k.saved})
 	}
 	return err
 }

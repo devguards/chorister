@@ -1240,6 +1240,53 @@ var _ = Describe("Changes by others", func() {
 			return said()
 		}
 
+		It("are not made up when it saved one and the answer got lost", func() {
+			app := newApp()
+			settle(app)
+			database := func(name string) {
+				Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Name + "-pay"},
+					Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "pay", Engine: "postgres", Size: "small"}})).To(Succeed())
+			}
+			database("main")
+			settle(app)
+			whole := c
+			lost := false
+			c = interceptor.NewClient(whole, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, o client.Object, options ...client.SubResourceUpdateOption) error {
+				err := c.SubResource(sub).Update(ctx, o.DeepCopyObject().(client.Object), options...)
+				if _, ok := o.(*choristerv1alpha1.ChoApplication); ok && !lost && err == nil {
+					lost = true
+					return apierrors.NewTimeoutError("the answer got lost", 0)
+				}
+				return err
+			}})
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			app.Status.CompleteAt = &metav1.Time{Time: time.Now().Add(-2 * completeSaveInterval)} // It saves this about once an hour.
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+			Expect(reconcileOnce(app)).To(MatchError(ContainSubstring("the answer got lost")))
+			settle(app)
+
+			By("a database that comes while it looks")
+			reads := 0
+			c = interceptor.NewClient(whole, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+				_, ok := list.(*choristerv1alpha1.ChoDatabaseList)
+				if ok && (&client.ListOptions{}).ApplyOptions(options).Namespace == "" {
+					if reads++; reads == 3 { // The first two are for what is there, and the third for what should be.
+						database("ledger")
+					}
+				}
+				return c.List(ctx, list, options...)
+			}})
+			_ = reconcileOnce(app)
+			Expect(reads).To(BeNumerically(">=", 3))
+			settle(app)
+			for _, e := range log.GetEvents() {
+				Expect(e.Action).NotTo(Equal(actionRulesChanged), "%v", e.Details)
+			}
+			policy := cilium("CiliumNetworkPolicy", app.Name+"-pay", "databases")
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+			Expect(fmt.Sprint(policy.Object["spec"])).To(ContainSubstring("pay-ledger-patroni"))
+		})
+
 		for _, dies := range []bool{false, true} {
 			for _, kind := range []string{"domain", "sandbox", "ChoNetwork"} {
 				It(fmt.Sprintf("are undone at once and have one event each in a %s, dies: %v", kind, dies), func() {
