@@ -355,6 +355,18 @@ var _ = Describe("A database with StackGres", func() {
 		running := func() map[string]any { return map[string]any{"status": "Running"} }
 		done, failed := func() map[string]any { return map[string]any{"status": "Completed"} }, func() map[string]any { return map[string]any{"status": "Failed", "failure": "no way\n"} }
 
+		It("doesn't count the backup of a database that had its name before", func() {
+			w := start(same, bucket, key, backup("old", time.Hour, done(), func(b *unstructured.Unstructured) {
+				b.SetLabels(map[string]string{labelManagedBy: databaseManager, labelDatabaseUID: "before"})
+			}))
+			w.db.UID = "now"
+			said, condition := round(w)
+			Expect(said).To(Equal("It has no backup yet"))
+			Expect(condition.Status).NotTo(Equal(metav1.ConditionTrue))
+			Expect(w.db.Status.LastBackup).To(BeNil())
+			Expect(list(w, sgBackupGVK)).To(ConsistOf(HaveField("GetName()", "old"), WithTransform(func(b unstructured.Unstructured) string { return b.GetLabels()[labelDatabaseUID] }, Equal("now"))))
+		})
+
 		It("is backed up to the bucket, at once and only once", func() {
 			w := start(same, bucket, key)
 			said, condition := round(w)
@@ -731,7 +743,7 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: beginsWith(c)}, backup)).To(Succeed())
 			folder, _, _ := unstructured.NestedString(backup.Object, "status", "backupPath")
 			Expect(folder).To(Equal(strings.TrimPrefix(of, "s3://safe/")))
-			have, err := readBackups(ctx, c, "bank-pay", "pay-main", "safe")
+			have, err := readBackups(ctx, c, "bank-pay", "pay-main", "safe", db.UID)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(have.last).To(BeNil(), "the new database has none of its own yet")
 

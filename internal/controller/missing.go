@@ -243,7 +243,7 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 		one := lost.losses[key]
 		if one.expired {
 			if one.volume == nil && one.component.Kind == kindDatabase {
-				if one.backup, err = lastBackupOf(ctx, r.Client, app, one.domain, one.component.Name); err != nil {
+				if one.backup, err = lastBackupOf(ctx, r.Client, app, one.domain, one.component.Name, types.UID(one.component.UID)); err != nil {
 					return nil, nil, nil, err
 				}
 			}

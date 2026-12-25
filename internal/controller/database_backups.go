@@ -32,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -284,6 +285,10 @@ type backups struct {
 	outdated   []sgBackup
 }
 
+// labelDatabaseUID is on an SGBackup, with the UID of the ChoDatabase that it is of. StackGres only
+// knows the name, and the next database with that has other data.
+const labelDatabaseUID = "chorister.dev/database-uid"
+
 // sgBackup is what chorister reads of an SGBackup.
 type sgBackup struct {
 	metav1.ObjectMeta `json:"metadata"`
@@ -313,7 +318,7 @@ type sgBackup struct {
 
 // readBackups returns the backups that chorister asked for of the SGCluster with this name, in the
 // bucket, or in any if bucket is empty. Others don't count: anybody could have written that one is complete.
-func readBackups(ctx context.Context, c client.Reader, namespace, cluster, bucket string) (*backups, error) {
+func readBackups(ctx context.Context, c client.Reader, namespace, cluster, bucket string, database types.UID) (*backups, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(sgBackupGVK)
 	if err := c.List(ctx, list, client.InNamespace(namespace), client.MatchingLabels{labelManagedBy: databaseManager}); err != nil {
@@ -338,6 +343,7 @@ func readBackups(ctx context.Context, c client.Reader, namespace, cluster, bucke
 			if found.unfinished == nil || found.unfinished.CreationTimestamp.Before(&one.CreationTimestamp) {
 				found.unfinished = &one
 			}
+		case one.Labels[labelDatabaseUID] != string(database): // Of one that had its name before, with other data.
 		case process.Timing.Start != nil && process.Timing.Stored != nil && (bucket == "" || in == bucket):
 			if found.last == nil || found.last.StartedAt.Before(process.Timing.Start) {
 				found.last = &choristerv1alpha1.DatabaseBackup{Name: one.Name, StartedAt: *process.Timing.Start, FinishedAt: *process.Timing.Stored,
@@ -363,8 +369,8 @@ func readBackups(ctx context.Context, c client.Reader, namespace, cluster, bucke
 }
 
 // lastBackupOf returns the last complete backup that there is of a database, in any bucket.
-func lastBackupOf(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication, domain, name string) (*choristerv1alpha1.DatabaseBackup, error) {
-	have, err := readBackups(ctx, c, app.Name+"-"+domain, domain+"-"+name, "")
+func lastBackupOf(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication, domain, name string, uid types.UID) (*choristerv1alpha1.DatabaseBackup, error) {
+	have, err := readBackups(ctx, c, app.Name+"-"+domain, domain+"-"+name, "", uid)
 	if err != nil {
 		return nil, err
 	}
@@ -404,6 +410,9 @@ func (r *ChoDatabaseReconciler) startBackup(ctx context.Context, db *choristerv1
 	// With managedLifecycle StackGres deletes the oldest one when there are more than it is told to keep.
 	// It doesn't try again by itself: each try takes the whole time, and chorister sees only the last.
 	backup := ofStackGres(db, sgBackupGVK, map[string]any{"sgCluster": sgClusterName(db), "managedLifecycle": true, "maxRetries": int64(0), "timeout": timeout})
+	labels := backup.GetLabels()
+	labels[labelDatabaseUID] = string(db.UID)
+	backup.SetLabels(labels)
 	backup.SetName(sgClusterName(db) + "-" + time.Now().UTC().Format("0601021504"))
 	if err := r.Create(ctx, backup); err != nil && !errors.IsAlreadyExists(err) {
 		return fmt.Errorf("ask StackGres for a backup: %w", err)
@@ -546,7 +555,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		db.Status.LastBackup = nil
 		return say(metav1.ConditionFalse, reasonNoBackups, "It has no backups: "+noBucket)
 	}
-	have, err := readBackups(ctx, r.Client, db.Namespace, sgClusterName(db), plan.bucket.Bucket)
+	have, err := readBackups(ctx, r.Client, db.Namespace, sgClusterName(db), plan.bucket.Bucket, db.UID)
 	if err != nil {
 		return "", err
 	}
