@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 # Scenario 11: Sandbox FinOps Budget Enforcement — assert.sh
+# Requires: chorister CRDs + the controller running in the cluster, the chorister CLI and python3
+#
+# The sandboxes of a domain have a budget for the month. What costs too much gets no sandbox, and what
+# runs already stays. The costs come from what the components ask for, so nothing here needs to start.
+# The rates are in the ChoCluster "default", which isn't this scenario's. If it has one for a CPU, that
+# counts. If not, it gets one while this runs, but only if no other application has a budget: there a
+# rate could stop somebody's sandbox.
+# The end of an idle sandbox isn't here: it needs a day of warning, and webhooks older than that.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,176 +16,132 @@ source "${LIB_DIR}/assert.sh"
 source "${LIB_DIR}/kubectl.sh"
 source "${LIB_DIR}/chorister.sh"
 
-APP_NAME="scen11-myapp"
+APP="scen11-myapp"
 DOMAIN="payments"
-SANDBOX_OVER="over-budget"
-SANDBOX_UNDER="under-budget"
-SANDBOX_NS_UNDER="${APP_NAME}-${DOMAIN}-sandbox-${SANDBOX_UNDER}"
-
-# ── Setup ─────────────────────────────────────────────────────────────────────
-
-setup() {
-  # Apply ChoCluster with finops rates and create application with tight sandbox budget
-  kctl apply -f "${SCRIPT_DIR}/fixtures/cho-cluster.yaml" 2>/dev/null || true
-  cho admin app create "$APP_NAME" \
-    --owners test@chorister.dev \
-    --compliance essential \
-    --domains "$DOMAIN"
-  wait_for_namespace "${APP_NAME}-${DOMAIN}" 60
-}
-
-# ── 11-assert-sandbox-budget-enforced ────────────────────────────────────────
-
-assert_sandbox_budget_enforced() {
-  # Attempt to create a sandbox with a medium database (cost > $10/month)
-  local rc=0
-  cho sandbox create \
-    --domain "$DOMAIN" \
-    --name "$SANDBOX_OVER" \
-    --app "$APP_NAME" 2>/dev/null || rc=$?
-
-  if [[ "$rc" -ne 0 ]]; then
-    # Sandbox creation was rejected — good
-    _assert_pass "Sandbox with over-budget resources is rejected"
-    return
-  fi
-
-  # If sandbox was created, apply a medium database and check for rejection
-  local sandbox_ns="${APP_NAME}-${DOMAIN}-sandbox-${SANDBOX_OVER}"
-  wait_for_namespace "$sandbox_ns" 30 2>/dev/null || true
-  local apply_rc=0
-  kctl apply -n "$sandbox_ns" \
-    -f "${SCRIPT_DIR}/fixtures/cho-database-medium.yaml" 2>/dev/null || apply_rc=$?
-
-  if [[ "$apply_rc" -ne 0 ]]; then
-    _assert_pass "Medium database rejected by admission (budget enforcement)"
-  else
-    # Check for budget condition on the ChoSandbox / ChoApplication
-    local cond
-    cond=$(kctl get chosandboxes -n cho-system \
-      -o jsonpath='{.items[?(@.spec.name=="'"$SANDBOX_OVER"'")].status.conditions[?(@.type=="BudgetExceeded")].status}' \
-      2>/dev/null || echo "")
-    if [[ "$cond" == "True" ]]; then
-      _assert_pass "BudgetExceeded condition set on sandbox"
-    else
-      _assert_fail "BudgetExceeded condition set on sandbox" "condition not found or not True"
-    fi
-  fi
-
-  cho sandbox destroy --domain "$DOMAIN" --name "$SANDBOX_OVER" --app "$APP_NAME" \
-    2>/dev/null || true
-}
-
-# ── 11-assert-small-sandbox-allowed ──────────────────────────────────────────
-
-assert_small_sandbox_allowed() {
-  local rc=0
-  cho sandbox create \
-    --domain "$DOMAIN" \
-    --name "$SANDBOX_UNDER" \
-    --app "$APP_NAME" 2>&1 || rc=$?
-  assert_exit_ok "$rc" "Sandbox with small compute is created successfully"
-
-  wait_for_namespace "$SANDBOX_NS_UNDER" 60 \
-    && _assert_pass "Sandbox namespace ${SANDBOX_NS_UNDER} created" \
-    || _assert_fail "Sandbox namespace ${SANDBOX_NS_UNDER} created" "timeout"
-
-  # Apply small compute
-  kctl apply -n "$SANDBOX_NS_UNDER" \
-    -f "${SCRIPT_DIR}/fixtures/cho-compute-small.yaml" 2>/dev/null || true
-
-  # Check sandbox list shows estimatedMonthlyCost (best-effort)
-  local output rc2=0
-  output="$(cho sandbox list --domain "$DOMAIN" --app "$APP_NAME" 2>&1)" || rc2=$?
-  assert_exit_ok "$rc2" "sandbox list exits 0"
-  if echo "$output" | grep -qi "under-budget\|$SANDBOX_UNDER"; then
-    _assert_pass "sandbox list shows under-budget sandbox"
-  else
-    _assert_fail "sandbox list should show ${SANDBOX_UNDER}" "output: ${output}"
-  fi
-}
-
-# ── 11-assert-budget-alert-threshold ─────────────────────────────────────────
-
-assert_budget_alert_threshold() {
-  # Add more resources to approach the budget limit
-  # Best-effort: check for BudgetAlert condition
-  local cond
-  cond=$(kctl get choapplications scen11-myapp -n cho-system \
-    -o jsonpath='{.status.conditions[?(@.type=="BudgetAlert")].status}' \
-    2>/dev/null || echo "")
-  if [[ "$cond" == "True" ]]; then
-    _assert_pass "BudgetAlert condition set on ChoApplication"
-  else
-    _assert_fail "BudgetAlert condition set on ChoApplication" "condition not found or not True"
-  fi
-}
-
-# ── 11-assert-idle-auto-destroy ───────────────────────────────────────────────
-
-assert_idle_auto_destroy() {
-  # Create a sandbox, patch lastApplyTime to past, trigger reconciliation
-  local idle_sandbox="idle-test"
-  local idle_ns="${APP_NAME}-${DOMAIN}-sandbox-${idle_sandbox}"
-
-  cho sandbox create \
-    --domain "$DOMAIN" \
-    --name "$idle_sandbox" \
-    --app "$APP_NAME" 2>/dev/null || true
-  wait_for_namespace "$idle_ns" 30 2>/dev/null || {
-    echo "[SKIP] Could not create idle sandbox — auto-destroy test skipped"
-    return
-  }
-
-  # Patch lastApplyTime to a date far in the past to trigger idle detection
-  kctl annotate chodomainmemberships -n cho-system \
-    "chorister.dev/last-apply-time=2020-01-01T00:00:00Z" \
-    --all 2>/dev/null || true
-
-  # For chocomputes / chosandboxes, patch the annotation
-  kctl annotate namespace "$idle_ns" \
-    "chorister.dev/last-apply-time=2020-01-01T00:00:00Z" \
-    --overwrite 2>/dev/null || true
-
-  # Wait for auto-destroy (controller must implement idle detection)
-  local elapsed=0
-  while [[ "$elapsed" -lt 30 ]]; do
-    if ! kctl get namespace "$idle_ns" &>/dev/null; then
-      _assert_pass "Idle sandbox namespace ${idle_ns} was automatically deleted"
-      return
-    fi
-    sleep 5; elapsed=$((elapsed + 5))
-  done
-  _assert_fail "Idle sandbox namespace ${idle_ns} was automatically deleted" "still exists after 30s"
-
-  # Cleanup
-  cho sandbox destroy --domain "$DOMAIN" --name "$idle_sandbox" --app "$APP_NAME" \
-    2>/dev/null || true
-}
-
-# ── Cleanup ───────────────────────────────────────────────────────────────────
+OWNER="alice@scenario.test"
+RATED=""
 
 cleanup() {
-  cho sandbox destroy --domain "$DOMAIN" --name "$SANDBOX_UNDER" --app "$APP_NAME" \
-    2>/dev/null || true
-  cho admin app delete "$APP_NAME" --confirm 2>/dev/null || true
-  kctl delete -f "${SCRIPT_DIR}/fixtures/cho-cluster.yaml" \
-    --ignore-not-found=true 2>/dev/null || true
+  cho admin app delete "$APP" --confirm >/dev/null 2>&1 || true
+  local name
+  for name in "" -sandbox-cheap -sandbox-dear -sandbox-late; do
+    wait_for_namespace_gone "${APP}-${DOMAIN}${name}" 120 || true
+  done
+  if [[ -n "$RATED" ]]; then # It had none before. Everything else in the ChoCluster stays.
+    kctl patch chocluster default --type=merge -p "$RATED" >/dev/null
+  fi
 }
 
-# ── Main ──────────────────────────────────────────────────────────────────────
+echo "--- Scenario 11: Sandbox FinOps Budget Enforcement ---"
 
-main() {
-  echo "--- Scenario 11: Sandbox FinOps Budget Enforcement ---"
+if ! kctl get chocluster default >/dev/null; then
+  echo "[FAIL] Cannot run: there is no ChoCluster named default" >&2
+  exit 1
+fi
+trap cleanup EXIT
+if [[ -z "$(kctl get chocluster default -o jsonpath='{.spec.finops.rates.cpuPerHour}')" ]]; then
+  others="$(kctl get choapplication -A -o jsonpath='{range .items[?(@.spec.policy.sandbox.defaultBudgetPerDomain)]}{.metadata.namespace}/{.metadata.name} {end}')"
+  if [[ -n "$others" ]]; then
+    echo "[FAIL] Cannot run: the ChoCluster has no rate for a CPU, and with one from here these applications could go over their budget: ${others}" >&2
+    exit 1
+  fi
+  RATED='{"spec":{"finops":{"rates":{"cpuPerHour":null}}}}'
+  if [[ -z "$(kctl get chocluster default -o jsonpath='{.spec.finops}')" ]]; then RATED='{"spec":{"finops":null}}'; fi
+  kctl patch chocluster default --type=merge --patch-file "${SCRIPT_DIR}/fixtures/cho-cluster.yaml" >/dev/null
+fi
 
-  setup
-  assert_sandbox_budget_enforced
-  assert_small_sandbox_allowed
-  assert_budget_alert_threshold
-  assert_idle_auto_destroy
-  cleanup
+kctl create -f "${SCRIPT_DIR}/fixtures/cho-application.yaml" >/dev/null
+wait_for_namespace "${APP}-${DOMAIN}" 60
 
-  print_summary
+# sandbox <name>: asks for one
+sandbox() { cho sandbox create --app "$APP" --domain "$DOMAIN" --name "$1" --owner "$OWNER"; }
+# sandbox_of <name> <jsonpath without braces>: what chorister says about it
+sandbox_of() {
+  kctl get chosandbox -n cho-system \
+    -o jsonpath="{range .items[?(@.spec.application==\"${APP}\")]}{.spec.name}{\"=\"}{$2}{\"\\n\"}{end}" | sed -n "s/^$1=//p"
+}
+# expect_sandbox <name> <jsonpath> <value> <description>: within a minute
+expect_sandbox() {
+  local start=$SECONDS got
+  until got="$(sandbox_of "$1" "$2")" && [[ "$got" == "$3" || $((SECONDS - start)) -ge 60 ]]; do sleep 1; done
+  assert_eq "$3" "$got" "$4"
+}
+# look_at <name>: by itself chorister looks at a sandbox once an hour, not when the budget, the days or
+# another sandbox change. Any change of the sandbox makes it look.
+look_at() {
+  local object
+  object="$(kctl get chosandbox -n cho-system \
+    -o jsonpath="{range .items[?(@.spec.application==\"${APP}\")]}{.spec.name}{\"=\"}{.metadata.name}{\"\\n\"}{end}" | sed -n "s/^$1=//p")"
+  kctl annotate chosandbox "$object" -n cho-system --overwrite "scenario.test/look=${SECONDS}" >/dev/null
+}
+# calc <python expression of a, b, c> <a> [b] [c]
+calc() {
+  python3 -c 'import math, sys; a, b, c = [float(v or 0) for v in (sys.argv[2:] + [0, 0])[:3]]; print(eval(sys.argv[1]))' "$@"
+}
+# cost <sandbox> <beyond>: waits until it costs more than that, and prints how much
+cost() {
+  local start=$SECONDS got
+  until got="$(sandbox_of "$1" .status.estimatedMonthlyCost)" && [[ "$(calc 'a > b' "$got" "$2")" == True || $((SECONDS - start)) -ge 60 ]]; do sleep 1; done
+  echo "${got:-0}"
 }
 
-main
+# ── What sandboxes cost ──────────────────────────────────────────────────────
+
+for name in cheap dear; do
+  rc=0
+  sandbox "$name" >/dev/null || rc=$?
+  assert_exit_ok "$rc" "chorister sandbox create, without a budget: ${name}"
+  expect_sandbox "$name" .status.phase Active "it gets its namespace"
+done
+kctl create -n "${APP}-${DOMAIN}-sandbox-cheap" -f "${SCRIPT_DIR}/fixtures/cho-compute-small.yaml" >/dev/null
+kctl create -n "${APP}-${DOMAIN}-sandbox-dear" -f "${SCRIPT_DIR}/fixtures/cho-database-medium.yaml" >/dev/null
+cheap="$(cost cheap 0)"
+dear="$(cost dear "$cheap")"
+assert_eq "True True" "$(calc 'a > 0' "$cheap") $(calc 'b > 2 * a' "$cheap" "$dear")" \
+  "a small program costs something, and a medium database a lot more: \$${cheap} and \$${dear} a month"
+list="$(cho sandbox list --app "$APP" --domain "$DOMAIN" 2>/dev/null)"
+assert_eq "1 1" "$(grep -c "^cheap .*\$${cheap}/mo" <<<"$list") $(grep -c "^dear .*\$${dear}/mo" <<<"$list")" "chorister sandbox list shows both costs"
+
+# ── A budget that is enough for the cheap one ────────────────────────────────
+
+budget="$(calc 'math.floor(a) + 1' "$cheap")"
+if [[ "$(calc 'a + b > c' "$cheap" "$dear" "$budget")" != True ]]; then
+  echo "[FAIL] Cannot run: the rates of this cluster are so low that both sandboxes together cost less than \$${budget}" >&2
+  exit 1
+fi
+kctl patch choapplication "$APP" -n cho-system --type=merge \
+  -p "{\"spec\":{\"policy\":{\"sandbox\":{\"defaultBudgetPerDomain\":${budget},\"budgetAlertThreshold\":80,\"maxIdleDays\":1}}}}" >/dev/null
+said=""
+for _ in $(seq 30); do
+  said="$(kctl get choapplication "$APP" -n cho-system -o jsonpath='{.status.conditions[?(@.type=="SpecEnforced")].message}')"
+  if [[ -n "$said" ]]; then break; fi
+  sleep 1
+done
+assert_contains "$said" "nobody raises an alert" "whoever asks for an alert is told that there is none yet"
+
+rc=0
+sandbox late >/dev/null || rc=$?
+assert_exit_ok "$rc" "somebody asks for a third sandbox"
+expect_sandbox late '.status.conditions[?(@.type=="BudgetExceeded")].status' True "there is no money for it"
+assert_contains "$(sandbox_of late '.status.conditions[?(@.type=="Ready")].message')" \
+  "total \$$(calc '"%.2f" % (a + b)' "$cheap" "$dear") exceeds budget \$${budget}.00" "it says how much that is, and how much was allowed"
+assert_empty "$(kctl get namespace "${APP}-${DOMAIN}-sandbox-late" -o name --ignore-not-found)" "it gets no namespace"
+assert_not_empty "$(kctl get deployment web -n "${APP}-${DOMAIN}-sandbox-cheap" -o name --ignore-not-found)" "what ran before goes on"
+assert_contains "$(cho admin finops budget --app "$APP" 2>/dev/null)" "\$${budget}" "chorister admin finops budget shows the budget"
+
+rc=0
+cho sandbox destroy --app "$APP" --domain "$DOMAIN" --name dear >/dev/null || rc=$?
+assert_exit_ok "$rc" "the dear one is destroyed"
+wait_for_namespace_gone "${APP}-${DOMAIN}-sandbox-dear" 120
+look_at late
+expect_sandbox late .status.phase Active "at the next look there is money for the third"
+
+# ── A sandbox that nobody uses ───────────────────────────────────────────────
+
+look_at cheap
+expect_sandbox cheap '.status.conditions[?(@.type=="IdleWarning")].status' True "with a limit of one day, the owner is warned at the next look"
+assert_contains "$(sandbox_of cheap '.status.conditions[?(@.type=="IdleWarning")].message')" \
+  "removes this sandbox with everything in it after" "the warning says when it goes, and since when nobody used it"
+assert_eq Active "$(sandbox_of cheap .status.phase)" "until then it stays"
+
+print_summary

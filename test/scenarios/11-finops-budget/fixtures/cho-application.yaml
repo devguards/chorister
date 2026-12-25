@@ -1,13 +1,11 @@
+# It gets its budget later, from assert.sh, because the rates of the cluster decide what costs too much
 apiVersion: chorister.dev/v1alpha1
 kind: ChoApplication
-metadata:
-  name: scen11-myapp
-  namespace: cho-system
+metadata: {name: scen11-myapp, namespace: cho-system}
 spec:
-  domains:
-    - name: payments
-      sensitivity: internal
+  owners: [platform-admin@example.com]
   policy:
-    sandbox:
-      defaultBudgetPerDomain: "$10/month"
-      maxIdleDays: 1
+    compliance: essential
+    promotion: {requiredApprovers: 1, allowedRoles: [org-admin]}
+  domains:
+  - {name: payments, sensitivity: internal}

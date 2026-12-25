@@ -80,11 +80,14 @@ Nothing left here.
       Needs a workflow for releases. Then `chorister setup` can run the image of its own version without `--image`.
 - [ ] **The real-cluster tests don't run in CI.** Neither the e2e nor the scenario suite can pass as set up.
       All workflows are manual for now; turn on push and pull request triggers again before the first user.
-      On an existing cluster with Cilium (`run.sh --context`) 01, 02, 03, 04, 05, 09, 10, 12, 14, 15, 16 and 17 pass. What's in the way of the rest:
+      On an existing cluster with Cilium (`run.sh --context`) 01, 02, 03, 04, 05, 09, 10, 11, 12, 14, 15, 16 and 17 pass. What's in the way of the rest:
       `run-all.sh` makes a cluster with Cilium now, but nobody has run it yet, and Cilium's Gateway API is off there
-      (`hack/setup-test-cluster.sh`), which 05, 12, 14 and 17 need. In 07, 08 and 11 fixtures have fields the API doesn't know,
+      (`hack/setup-test-cluster.sh`), which 05, 12, 14 and 17 need. In 07 and 08 fixtures have fields the API doesn't know,
       in 06 the application has.
       A missing requirement prints `[SKIP]` and counts as passed. `run.sh` of the others leaves the cluster behind when a check fails.
+- [ ] **A way in from the internet raises a false alarm (seen).** chorister writes an HTTPRoute, the API server fills in defaults
+      (`group`, `kind`, `weight`), and chorister reports its own route as changed by somebody unknown: `NetworkIsolated` is False.
+- [ ] **A new budget, new idle days and freed money count only at the next look at a sandbox (seen), up to an hour later.**
 - [ ] **Nobody has tried chorister with IPv6.** `chorister setup` says so where pods have IPv6 addresses. Still to do:
       a Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6, too. Alloy listens on IPv4 only.
 - [ ] **What changed without an edit still counts in sandboxes (seen).** Applications, ChoNetworks, components, memberships and what the

@@ -1,22 +1,5 @@
-apiVersion: chorister.dev/v1alpha1
-kind: ChoCluster
-metadata:
-  name: default
-  namespace: cho-system
+# Not an object of its own: assert.sh merges it into the ChoCluster "default" if that has no rate for a CPU
 spec:
   finops:
     rates:
-      compute:
-        small: "1.00"   # $/month
-        medium: "5.00"
-        large: "15.00"
-      database:
-        small: "3.00"
-        medium: "12.00"  # exceeds $10 budget alone
-        large: "30.00"
-      cache:
-        small: "2.00"
-        medium: "8.00"
-      queue:
-        small: "1.00"
-        medium: "4.00"
+      cpuPerHour: "100m" # dollars, so 0.10

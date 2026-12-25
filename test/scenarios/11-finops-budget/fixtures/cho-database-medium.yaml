@@ -1,7 +1,5 @@
+# Without StackGres it never runs. It costs what it asks for all the same.
 apiVersion: chorister.dev/v1alpha1
 kind: ChoDatabase
-metadata:
-  name: main
-spec:
-  engine: postgres
-  size: medium
+metadata: {name: main}
+spec: {application: scen11-myapp, domain: payments, engine: postgres, size: medium}

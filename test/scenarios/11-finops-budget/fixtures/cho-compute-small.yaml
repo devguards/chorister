@@ -1,9 +1,10 @@
 apiVersion: chorister.dev/v1alpha1
 kind: ChoCompute
-metadata:
-  name: echo-api
+metadata: {name: web}
 spec:
-  image: chorister-scenario/echo-api:latest
-  replicas: 1
-  size: small
-  port: 8080
+  application: scen11-myapp
+  domain: payments
+  image: busybox:1.36
+  runAsUser: 1000
+  command: [sleep, "3600"]
+  resources: {requests: {cpu: 100m, memory: 16Mi}, limits: {cpu: 100m, memory: 16Mi}}
