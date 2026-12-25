@@ -317,6 +317,8 @@ chorister uninstall --confirm
 
 chorister needs Kubernetes 1.33 or later. When a namespace is deleted there, its pods go first and its network policies last. Older versions have no such order, so a pod that takes long to stop could be open to everybody. `chorister setup` and the controller refuse to start on an older cluster. Leave the feature gate `OrderedNamespaceDeletion` on: chorister can't see whether somebody turned it off.
 
+Nobody has tried chorister with IPv6 yet. If the pods of your cluster have IPv6 addresses, `chorister setup` says so and goes on. Then try over IPv6 what should be closed, before you rely on it.
+
 ---
 
 ## Getting a database back

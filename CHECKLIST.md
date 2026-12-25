@@ -84,6 +84,8 @@ Nothing left here.
       `run-all.sh` makes a cluster without Cilium. In 07, 08, 10 and 11 fixtures have fields the API doesn't know,
       in 06 the application has.
       A missing requirement prints `[SKIP]` and counts as passed. `run.sh` of the others leaves the cluster behind when a check fails.
+- [ ] **Nobody has tried chorister with IPv6.** `chorister setup` says so where pods have IPv6 addresses. Still to do:
+      a Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6, too. Alloy listens on IPv4 only.
 - [ ] **What changed without an edit still counts in sandboxes (seen).** Applications, ChoNetworks, components, memberships and what the
       ChoCluster says about DNS, logs and backups are safe. Sandboxes aren't compared.
 - [ ] **A backup is restored only as a whole, and only into an empty place.** Whoever deleted rows by mistake needs the database as it was at

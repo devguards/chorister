@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -180,6 +181,9 @@ func (i *installer) setup(ctx context.Context) error {
 	if err := i.checkDNS(ctx); err != nil {
 		return err
 	}
+	if err := i.checkIPv6(ctx); err != nil {
+		return err
+	}
 	if err := i.prepareController(ctx); err != nil {
 		return err
 	}
@@ -276,6 +280,43 @@ func (i *installer) checkRequirements(ctx context.Context) error {
 	if stop {
 		return errors.New("the cluster doesn't have what chorister needs, see above. Nothing was changed")
 	}
+	return nil
+}
+
+// checkIPv6 says so if pods have IPv6 addresses, because chorister was only tried with IPv4.
+// It looks at the pods that run, because the network rules are about them. Pods on the network of
+// their node have its addresses, which say nothing about the others.
+func (i *installer) checkIPv6(ctx context.Context) error {
+	pods := &corev1.PodList{}
+	if err := i.List(ctx, pods); err != nil {
+		return fmt.Errorf("find out whether the cluster uses IPv6: %w", err)
+	}
+	var four, six bool
+	for _, pod := range pods.Items {
+		if pod.Spec.HostNetwork {
+			continue
+		}
+		for _, address := range pod.Status.PodIPs {
+			if ip, err := netip.ParseAddr(address.IP); err == nil {
+				four, six = four || ip.Is4(), six || ip.Is6()
+			}
+		}
+	}
+	has := "only IPv6"
+	switch {
+	case !four && !six:
+		i.say("IPv6: no pod has an address of its own yet, so setup can't tell whether pods get IPv6 addresses here. " +
+			"Nobody has tried chorister with those")
+		return nil
+	case !six:
+		return nil
+	case four:
+		has = "IPv4 and IPv6"
+	}
+	i.say("IPv6: pods have %s addresses here. Nobody has tried chorister with IPv6, so it isn't known whether only "+
+		"declared links are reachable over it. The network rules name pods, namespaces and hosts, and no IPv4 addresses, "+
+		"so they should hold for both. Of the monitoring stack, Alloy listens on IPv4 only. Before you rely on it, "+
+		"try over IPv6 what should be closed", has)
 	return nil
 }
 

@@ -840,7 +840,11 @@ ChoPromotionRequest only.
     build was broken and the lint gate could not run. They are style-level,
     not correctness issues — burn down in a dedicated pass so the lint CI
     job can be made blocking again.
-15. **What the network isolation doesn't cover** (all seen on a real cluster):
+15. **IPv6 was never tried.** Every test on a real cluster ran with IPv4. The network rules and the
+    admission rules name pods, namespaces and hosts, and no IPv4 addresses, so they should hold for both, but nobody
+    has seen it. Alloy of the monitoring stack listens on IPv4 only. `chorister setup` says so if
+    pods have IPv6 addresses, or if no pod has an address yet, and goes on.
+16. **What the network isolation doesn't cover** (all seen on a real cluster):
     - **Pods on the network of their node.** Cilium always lets a node reach the
       pods on it, so a `hostNetwork` pod reaches every port of every domain with
       pods on that node. chorister forbids such pods in its own namespaces only.
