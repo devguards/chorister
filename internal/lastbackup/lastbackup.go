@@ -15,12 +15,13 @@ limitations under the License.
 */
 
 // Package lastbackup finds the databases in production whose data would be gone for good with a
-// deletion. Nobody makes one then yet, so that is each one with data, unless an administrator
-// has named it in an annotation of its application.
+// deletion: those with data and without a complete backup that began after somebody asked for the
+// deletion, unless an administrator has named them in an annotation of their application.
 package lastbackup
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -35,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
@@ -47,11 +49,32 @@ func Name(domain, cluster string) string {
 	return domain + "/" + strings.TrimPrefix(cluster, domain+"-")
 }
 
-// WithData returns the names of the SGClusters that have data in a namespace: they are there, or a
+// Database is one with data in production.
+type Database struct {
+	Name string
+	// Backup is its last complete one, however old, or nil.
+	Backup *choristerv1alpha1.DatabaseBackup
+	// Saved says that Backup began after somebody asked for the deletion.
+	Saved bool
+}
+
+// found is what there is of a database.
+type found struct {
+	backedUp bool // Its SGCluster has a bucket.
+	db       *choristerv1alpha1.ChoDatabase
+}
+
+// WithData returns the names of the SGClusters that have data in a namespace, see look.
+func WithData(ctx context.Context, reader client.Reader, namespace string) ([]string, error) {
+	there, err := look(ctx, reader, namespace)
+	return slices.Sorted(maps.Keys(there)), err
+}
+
+// look finds the SGClusters that have data in a namespace: they are there, or a
 // volume claim of theirs is. It goes by those and not by the ChoDatabase, because the data can
 // outlive that. A sandbox has no production data, and a namespace that is being deleted
 // can't save any more.
-func WithData(ctx context.Context, reader client.Reader, namespace string) ([]string, error) {
+func look(ctx context.Context, reader client.Reader, namespace string) (map[string]*found, error) {
 	ns := &corev1.Namespace{}
 	if err := reader.Get(ctx, client.ObjectKey{Name: namespace}, ns); err != nil {
 		return nil, client.IgnoreNotFound(err)
@@ -59,30 +82,66 @@ func WithData(ctx context.Context, reader client.Reader, namespace string) ([]st
 	if _, sandbox := ns.Labels[ownership.LabelSandbox]; sandbox || !ns.DeletionTimestamp.IsZero() {
 		return nil, nil
 	}
-	found := map[string]bool{}
+	there := map[string]*found{}
 	clusters := &unstructured.UnstructuredList{}
 	clusters.SetGroupVersionKind(schema.GroupVersionKind{Group: "stackgres.io", Version: "v1", Kind: "SGClusterList"})
 	if err := reader.List(ctx, clusters, client.InNamespace(namespace)); err != nil && !meta.IsNoMatchError(err) && !errors.IsNotFound(err) {
 		return nil, fmt.Errorf("look for databases in %s: %w", namespace, err)
 	}
 	for i := range clusters.Items {
-		found[clusters.Items[i].GetName()] = true
+		cluster := &clusters.Items[i]
+		buckets, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "configurations", "backups")
+		there[cluster.GetName()] = &found{backedUp: len(buckets) > 0 && cluster.GetDeletionTimestamp() == nil}
 	}
 	claims := &corev1.PersistentVolumeClaimList{}
 	if err := reader.List(ctx, claims, client.InNamespace(namespace), client.HasLabels{clusterLabel}); err != nil {
 		return nil, fmt.Errorf("look for volumes of databases in %s: %w", namespace, err)
 	}
 	for i := range claims.Items {
-		found[claims.Items[i].Labels[clusterLabel]] = true
+		if name := claims.Items[i].Labels[clusterLabel]; there[name] == nil {
+			there[name] = &found{}
+		}
 	}
-	return slices.Sorted(maps.Keys(found)), nil
+	if len(there) == 0 {
+		return there, nil
+	}
+	list := &choristerv1alpha1.ChoDatabaseList{}
+	if err := reader.List(ctx, list, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("read the backups of the databases in %s: %w", namespace, err)
+	}
+	for i := range list.Items {
+		if one := there[compiler.StackGresName(&list.Items[i])]; one != nil {
+			one.db = &list.Items[i]
+		}
+	}
+	return there, nil
 }
 
-// Of returns the databases with data in these domains. If there are some that nobody has
-// allowed to delete without a last backup: then err is an *Error. A namespace that belongs to
+// unknownSince is how old a last backup can be if nobody noted when a domain was taken out.
+const unknownSince = time.Hour
+
+// AskedAt returns when somebody asked for the deletion of a domain, by taking it out of app or by
+// deleting that. It is zero if nobody did.
+func AskedAt(app *choristerv1alpha1.ChoApplication, domain string) time.Time {
+	if !app.DeletionTimestamp.IsZero() {
+		return app.DeletionTimestamp.Time
+	}
+	if slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == domain }) {
+		return time.Time{}
+	}
+	for _, e := range slices.Backward(edits.Of(app)) {
+		if e.What == edits.RemovedDomain+domain {
+			return e.At.Truncate(time.Second) // like the times in a status
+		}
+	}
+	return time.Now().Add(-unknownSince)
+}
+
+// Of returns the databases with data in these domains. If there are some whose data isn't saved, and
+// nobody has allowed to delete them like that, then err is an *Error. A namespace that belongs to
 // somebody else is left out.
-func Of(ctx context.Context, reader client.Reader, app *choristerv1alpha1.ChoApplication, domains ...string) (all []string, err error) {
-	var unsaved []string
+func Of(ctx context.Context, reader client.Reader, app *choristerv1alpha1.ChoApplication, domains ...string) (all []Database, err error) {
+	unsaved := &Error{Kind: "choapplication", Object: app}
 	for _, domain := range domains {
 		claim := ownership.ForDomain(app, domain)
 		if err := claim.Verify(ctx, reader); ownership.IsRefused(err) {
@@ -90,48 +149,69 @@ func Of(ctx context.Context, reader client.Reader, app *choristerv1alpha1.ChoApp
 		} else if err != nil {
 			return nil, err
 		}
-		clusters, err := WithData(ctx, reader, claim.Namespace)
+		there, err := look(ctx, reader, claim.Namespace)
 		if err != nil {
 			return nil, err
 		}
-		for _, cluster := range clusters {
-			name := Name(domain, cluster)
-			all = append(all, name)
-			if !slices.Contains(app.WithoutBackup(), name) {
-				unsaved = append(unsaved, name)
-			}
+		for _, cluster := range slices.Sorted(maps.Keys(there)) {
+			all = append(all, unsaved.check(Name(domain, cluster), there[cluster], AskedAt(app, domain)))
 		}
 	}
-	if len(unsaved) > 0 {
-		return all, &Error{Kind: "choapplication", Object: app, Unsaved: unsaved}
+	if len(unsaved.Unsaved)+len(unsaved.Waiting) > 0 {
+		return all, unsaved
 	}
 	return all, nil
 }
 
-// OfDatabase returns an *Error if db has production data that nobody has allowed to delete.
-// Without an application, that would be said on db itself.
+// OfDatabase returns an *Error if db has production data that isn't saved, and that nobody has
+// allowed to delete like that. Without an application, that would be said on db itself.
 func OfDatabase(ctx context.Context, reader client.Reader, db *choristerv1alpha1.ChoDatabase, cluster string) error {
-	clusters, err := WithData(ctx, reader, db.Namespace)
-	if err != nil || !slices.Contains(clusters, cluster) {
+	there, err := look(ctx, reader, db.Namespace)
+	if err != nil || there[cluster] == nil {
 		return err
 	}
 	ns := &corev1.Namespace{}
 	if err := reader.Get(ctx, client.ObjectKey{Name: db.Namespace}, ns); err != nil {
 		return err
 	}
-	kind, holder, name := "chodatabase", client.Object(db), Name(db.Spec.Domain, cluster)
+	unsaved, name := &Error{Kind: "chodatabase", Object: db}, Name(db.Spec.Domain, cluster)
 	if owner := strings.Split(ns.Annotations[ownership.Annotation], "/"); len(owner) == 3 && owner[0] == "ChoApplication" {
 		app := &choristerv1alpha1.ChoApplication{}
 		if err := reader.Get(ctx, client.ObjectKey{Namespace: owner[1], Name: owner[2]}, app); err == nil {
-			kind, holder, name = "choapplication", app, Name(strings.TrimPrefix(ns.Name, app.Name+"-"), cluster)
+			unsaved.Kind, unsaved.Object, name = "choapplication", app, Name(strings.TrimPrefix(ns.Name, app.Name+"-"), cluster)
 		} else if !errors.IsNotFound(err) {
 			return err
 		}
 	}
-	if slices.Contains(allowed(holder), name) {
-		return nil
+	var asked time.Time
+	if !db.DeletionTimestamp.IsZero() {
+		asked = db.DeletionTimestamp.Time
 	}
-	return &Error{Kind: kind, Object: holder, Unsaved: []string{name}}
+	unsaved.check(name, there[cluster], asked)
+	if len(unsaved.Unsaved)+len(unsaved.Waiting) > 0 {
+		return unsaved
+	}
+	return nil
+}
+
+// check adds to e the database with this name, if its data would be gone.
+func (e *Error) check(name string, there *found, asked time.Time) Database {
+	d := Database{Name: name}
+	if there.db != nil {
+		d.Backup = there.db.Status.LastBackup
+	}
+	d.Saved = d.Backup != nil && !asked.IsZero() && !d.Backup.StartedAt.Time.Before(asked)
+	switch {
+	case d.Saved || slices.Contains(allowed(e.Object), name):
+	case there.db == nil || !there.backedUp:
+		e.Unsaved = append(e.Unsaved, name)
+	default:
+		e.Waiting = append(e.Waiting, name)
+		if c := meta.FindStatusCondition(there.db.Status.Conditions, "BackedUp"); c != nil && !asked.IsZero() {
+			e.how = append(e.how, name+": "+c.Message)
+		}
+	}
+	return d
 }
 
 func allowed(holder client.Object) []string {
@@ -150,35 +230,62 @@ func Domains(app *choristerv1alpha1.ChoApplication) []string {
 
 // Error says that databases stay, and what to do. Object is where an administrator can allow it.
 type Error struct {
-	Kind    string
-	Object  client.Object
+	Kind   string
+	Object client.Object
+	// Unsaved are those that get no last backup.
 	Unsaved []string
+	// Waiting are those that chorister makes a last backup of once somebody asks for the deletion.
+	Waiting []string
+	how     []string // the backups of those are
+}
+
+// Refusal returns err unless that only says that chorister makes a last backup first. Then
+// somebody can ask for the deletion, and it goes on when the backup is complete.
+func Refusal(err error) error {
+	if unsaved := (*Error)(nil); stderrors.As(err, &unsaved) && len(unsaved.Unsaved) == 0 {
+		return nil
+	}
+	return err
 }
 
 func (e *Error) Error() string {
-	names := slices.Concat(allowed(e.Object), e.Unsaved)
+	names := slices.Concat(allowed(e.Object), e.Unsaved, e.Waiting)
 	slices.Sort(names)
-	return fmt.Sprintf("this would delete production data for good: there is no last backup of database %s. chorister makes none before a deletion yet, "+
-		"so save the data yourself if somebody needs it. To give it up, an administrator says so on record: "+
-		"kubectl annotate --overwrite %s %s -n %s %s=%s",
-		strings.Join(e.Unsaved, ", "), e.Kind, e.Object.GetName(), e.Object.GetNamespace(), choristerv1alpha1.WithoutBackupAnnotation, strings.Join(slices.Compact(names), ","))
+	var parts []string
+	if len(e.Unsaved) > 0 {
+		parts = append(parts, fmt.Sprintf("this would delete production data for good: there is no last backup of database %s. chorister can't make one, because it has no bucket for it "+
+			"or the database isn't complete any more, so save the data yourself if somebody needs it", strings.Join(e.Unsaved, ", ")))
+	}
+	if len(e.Waiting) > 0 {
+		parts = append(parts, strings.Join(append([]string{fmt.Sprintf("the last backup of database %s has to be complete first, and chorister makes it", strings.Join(e.Waiting, ", "))}, e.how...), ". "))
+	}
+	return fmt.Sprintf("%s. To give it up, an administrator says so on record: kubectl annotate --overwrite %s %s -n %s %s=%s",
+		strings.Join(parts, ". "), e.Kind, e.Object.GetName(), e.Object.GetNamespace(), choristerv1alpha1.WithoutBackupAnnotation, strings.Join(slices.Compact(names), ","))
 }
 
-// AllowedBy says for an event who allowed to delete these databases without a last backup, and when.
-func AllowedBy(app *choristerv1alpha1.ChoApplication, names ...string) string {
-	var lines []string
-	for _, name := range names {
-		if !slices.Contains(app.WithoutBackup(), name) {
-			lines = append(lines, name+", and nobody had allowed it")
-			continue
+// Note adds to the details of an event about a deletion where the last backups of these databases
+// are, and which went without one, who allowed that, and when.
+func Note(details map[string]string, app *choristerv1alpha1.ChoApplication, databases ...Database) {
+	add := func(key, text string) { details[key] = strings.TrimPrefix(details[key]+"; "+text, "; ") }
+	for _, d := range databases {
+		if d.Backup != nil {
+			add("lastBackup", fmt.Sprintf("%s of %s in %s", d.Name, d.Backup.StartedAt.UTC().Format(time.RFC3339), d.Backup.Path))
 		}
-		line := name + ", allowed by an unknown person: the webhook that notes who changes an object was not running"
-		for _, e := range edits.Of(app) {
-			if e.What == edits.WithoutBackup+name {
-				line = fmt.Sprintf("%s, allowed by %s at %s", name, e.User, e.At.UTC().Format(time.RFC3339))
-			}
+		if !d.Saved {
+			add("withoutBackup", allowedBy(app, d.Name))
 		}
-		lines = append(lines, line)
 	}
-	return strings.Join(lines, "; ")
+}
+
+// allowedBy says who allowed to delete a database without a last backup, and when.
+func allowedBy(app *choristerv1alpha1.ChoApplication, name string) string {
+	if !slices.Contains(app.WithoutBackup(), name) {
+		return name + ", and nobody had allowed it"
+	}
+	for _, e := range slices.Backward(edits.Of(app)) {
+		if e.What == edits.WithoutBackup+name {
+			return fmt.Sprintf("%s, allowed by %s at %s", name, e.User, e.At.UTC().Format(time.RFC3339))
+		}
+	}
+	return name + ", allowed by an unknown person: the webhook that notes who changes an object was not running"
 }

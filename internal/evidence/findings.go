@@ -981,12 +981,21 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			found.about, found.advice = []string{e.Details["namespace"]}, whoDidIt
 		case "DomainNamespaceDeleted", "ArchivedComponentDeleted":
 			databases := e.Details["withoutBackup"]
-			if databases == "" {
+			if databases == "" && e.Details["lastBackup"] == "" {
 				continue
 			}
 			found.rank = changeFailed // Data is lost, but nobody has more access by that.
+			went := ". What went is " + cmp.Or(e.Details["component"], "namespace "+e.Details["namespace"])
+			if databases == "" {
+				found.title = "Production data was deleted, and its last backup is in the bucket"
+				found.detail = "database " + e.Details["lastBackup"] + went
+				break
+			}
 			found.title = "Production data was deleted without a last backup"
-			found.detail = "database " + databases + ". What went is " + cmp.Or(e.Details["component"], "namespace "+e.Details["namespace"])
+			found.detail = "database " + databases + went
+			if last := e.Details["lastBackup"]; last != "" {
+				found.detail += ". These backups are in the bucket: database " + last
+			}
 		case "SandboxNamespaceGone":
 			found.rank = changeFailed // It is no production, and nobody has more access by that.
 			found.title = "The namespace of a sandbox was deleted, and not by chorister"

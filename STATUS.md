@@ -241,13 +241,16 @@ means:
   and database is taken, and never over data that is there: then the promotion fails and says so. With a path that isn't in the
   bucket the database doesn't start, and never begins empty. The events of the promotion name the path, who asked and who
   approved; `status.restored` says when it was done. A sandbox begins empty. StackGres is told to keep as many
-  as the archive time has days, which wasn't tried. The evidence and the promotion don't mention backups yet (`CHECKLIST.md`).
-  chorister makes no last backup before a deletion. So an application, a domain or an archived database isn't deleted while production data would go with
-  it. The webhooks refuse it, and if they were off, chorister waits: no namespace goes, and `Ready` is `False` with the reason
-  `NoLastBackup`, the names, and what to do. An administrator gives a database up by name, in the annotation
+  as the archive time has days, which wasn't tried. The evidence says nothing yet of the daily ones, and the promotion nothing of any (`CHECKLIST.md`).
+  **Before a deletion** of an application, a domain or an archived database, chorister makes a last backup of each database in production that
+  goes with it. Only one that began after somebody asked for the deletion counts, and only once it is complete in the bucket. Until then no
+  namespace goes, and `Ready` is `False` with the reason `NoLastBackup`, the names, how the backup is, and what to do. While it can't be
+  made (the bucket is away, the database doesn't run), it waits like that for as long as it takes, and starts again five minutes after one failed.
+  A database that can get none, for example without a bucket, isn't deleted: the webhooks refuse it, and if they were off, chorister waits.
+  An administrator gives a database up by name, in the annotation
   `chorister.dev/delete-without-backup` of the application (`<domain>/<database>`). The event of the deletion
-  (`DomainNamespaceDeleted`, `ArchivedComponentDeleted`) says who did that and when, in `withoutBackup`, and so does part 1
-  of the evidence. When the database is gone, chorister takes the name off again.
+  (`DomainNamespaceDeleted`, `ArchivedComponentDeleted`) names the last backup and its path in `lastBackup`, and says who gave one up and
+  when in `withoutBackup`, and so does part 1 of the evidence. Seen on 2026-12-25 for all three, and with the bucket away. When the database is gone, chorister takes the name off again.
   The Secret `<domain>--database--<name>-credentials` opens it, with the keys `uri`, `host`, `port`, `database`, `username`
   and `password`. A compute names it in `env` (`valueFrom.secretKeyRef`).
   Other Secrets it may name are those of its queue and cache, and what somebody made for the application. Refused are names that start

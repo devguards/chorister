@@ -34,6 +34,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/redact"
 )
 
@@ -48,8 +49,11 @@ const (
 	backupEvery = 24 * time.Hour
 	// backupTooOld is when a backup counts as missing.
 	backupTooOld = 2 * backupEvery
-	// backupRetry is how long after a failed one the next starts.
-	backupRetry = time.Hour
+	// backupRetry is how long after a failed one the next starts, and lastBackupRetry the same while a
+	// deletion waits for it.
+	backupRetry, lastBackupRetry = time.Hour, 5 * time.Minute
+	// lastBackupCheck is how often a database that a deletion waits for is looked at.
+	lastBackupCheck = 10 * time.Second
 
 	backupAccessKey, backupSecretKey = "accessKeyId", "secretAccessKey"
 )
@@ -197,7 +201,7 @@ type sgBackup struct {
 }
 
 // readBackups returns the backups that chorister asked for of the SGCluster with this name, in the
-// bucket. Others don't count: anybody could have written that one is complete.
+// bucket, or in any if bucket is empty. Others don't count: anybody could have written that one is complete.
 func readBackups(ctx context.Context, c client.Reader, namespace, cluster, bucket string) (*backups, error) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(sgBackupGVK)
@@ -214,7 +218,7 @@ func readBackups(ctx context.Context, c client.Reader, namespace, cluster, bucke
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, &one); err != nil {
 			return nil, fmt.Errorf("read backup %s: %w", list.Items[i].GetName(), err)
 		}
-		process := one.Status.Process
+		process, in := one.Status.Process, one.Status.Config.Storage.S3.Bucket
 		switch {
 		case one.Spec.SGCluster != cluster:
 		case process.Status == "Failed":
@@ -223,10 +227,10 @@ func readBackups(ctx context.Context, c client.Reader, namespace, cluster, bucke
 			if found.unfinished == nil || found.unfinished.CreationTimestamp.Before(&one.CreationTimestamp) {
 				found.unfinished = &one
 			}
-		case process.Timing.Start != nil && process.Timing.Stored != nil && one.Status.Config.Storage.S3.Bucket == bucket:
+		case process.Timing.Start != nil && process.Timing.Stored != nil && (bucket == "" || in == bucket):
 			if found.last == nil || found.last.StartedAt.Before(process.Timing.Start) {
 				found.last = &choristerv1alpha1.DatabaseBackup{Name: one.Name, StartedAt: *process.Timing.Start, FinishedAt: *process.Timing.Stored,
-					Path: "s3://" + bucket + "/" + strings.Trim(one.Status.BackupPath, "/")}
+					Path: "s3://" + in + "/" + strings.Trim(one.Status.BackupPath, "/")}
 			}
 		}
 	}
@@ -246,15 +250,24 @@ func readBackups(ctx context.Context, c client.Reader, namespace, cluster, bucke
 	return found, nil
 }
 
+// lastBackupOf returns the last complete backup that there is of a database, in any bucket.
+func lastBackupOf(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication, domain, name string) (*choristerv1alpha1.DatabaseBackup, error) {
+	have, err := readBackups(ctx, c, app.Name+"-"+domain, domain+"-"+name, "")
+	if err != nil {
+		return nil, err
+	}
+	return have.last, nil
+}
+
 // due says whether the next backup may start, if one is wanted that began after since.
-func (b *backups) due(since time.Time) bool {
+func (b *backups) due(since time.Time, retry time.Duration) bool {
 	switch {
 	case b.last != nil && !b.last.StartedAt.Time.Before(since):
 		return false
 	case b.unfinished != nil && time.Since(b.unfinished.CreationTimestamp.Time) < backupEvery:
 		return false
 	}
-	return b.failed == nil || time.Since(b.failed.CreationTimestamp.Time) >= backupRetry
+	return b.failed == nil || b.failed.CreationTimestamp.Time.Before(since) || time.Since(b.failed.CreationTimestamp.Time) >= retry
 }
 
 // startBackup asks StackGres for a backup, and forgets the failed ones but the last.
@@ -277,6 +290,33 @@ func (r *ChoDatabaseReconciler) startBackup(ctx context.Context, db *choristerv1
 	return nil
 }
 
+// leaves returns when somebody asked for the deletion of db or of its domain, or zero.
+func (p *backupPlan) leaves(db *choristerv1alpha1.ChoDatabase) time.Time {
+	if p.app == nil {
+		return time.Time{}
+	}
+	asked := lastbackup.AskedAt(p.app, strings.TrimPrefix(db.Namespace, p.app.Name+"-"))
+	if own := db.DeletionTimestamp; own != nil && own.After(asked) {
+		asked = own.Time
+	}
+	return asked
+}
+
+// backUpLast sees to the last backup of a database that is archived or being deleted, if somebody
+// wants it or its domain gone, and says in its status how that is. It returns whether there is one to see to.
+func (r *ChoDatabaseReconciler) backUpLast(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (bool, error) {
+	plan, err := r.planBackups(ctx, db)
+	if err != nil || plan.leaves(db).IsZero() {
+		return false, err
+	}
+	problem, _, err := databaseProblem(ctx, r.Client, db)
+	if err != nil {
+		return false, err
+	}
+	_, err = r.backUp(ctx, db, plan, problem == "")
+	return true, err
+}
+
 // backUp starts the next backup when it is time and the database runs, and says in the status of db
 // how things are. It returns a sentence for Ready.
 func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan, runs bool) (string, error) {
@@ -297,7 +337,12 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		return "", err
 	}
 	db.Status.LastBackup = have.last
-	if runs && plan.storage != "" && have.due(time.Now().Add(-backupEvery)) {
+	since, retry := time.Now().Add(-backupEvery), backupRetry
+	asked := plan.leaves(db)
+	if !asked.IsZero() {
+		since, retry = asked, lastBackupRetry
+	}
+	if runs && plan.storage != "" && have.due(since, retry) {
 		if err := r.startBackup(ctx, db, have); err != nil {
 			return "", err
 		}
@@ -305,6 +350,15 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	last := "It has no backup yet"
 	if have.last != nil {
 		last = fmt.Sprintf("Its last backup is of %s, in %s", have.last.StartedAt.UTC().Format(time.RFC3339), have.last.Path)
+	}
+	if !asked.IsZero() && (have.last == nil || have.last.StartedAt.Time.Before(asked)) {
+		if !runs {
+			return say(metav1.ConditionFalse, "NotRunning", last+". It can't get a last one while it doesn't run")
+		}
+		if have.failed == nil && have.unfinished != nil {
+			last += fmt.Sprintf(". StackGres was asked for a last one at %s, and it isn't complete. If that takes long, look at the database's way to the bucket and at SGBackup %s/%s",
+				have.unfinished.CreationTimestamp.UTC().Format(time.RFC3339), db.Namespace, have.unfinished.Name)
+		}
 	}
 	switch {
 	case plan.problem != "":

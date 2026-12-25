@@ -37,9 +37,11 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **Try the attacks on SGCluster, its Secrets and claims again with StackGres running.** Starting a database, a restart of
       its pod and a backup met no refusal by the admission rules.
 
-- [ ] **An administrator who has the data elsewhere can only give it up by name.** chorister makes no last backup before a
-      deletion, and knows none that others made. With backups (section 5): make one before the namespace goes, count it only once it
-      is complete, and decide who may delete it (an SGBackup without a label counts as somebody's own).
+- [ ] **An administrator who has the data elsewhere can only give it up by name.** chorister knows no backup that others made.
+      For about a minute after an archived database was deleted, its volume is still there. An application that is deleted
+      then is refused, as if its data weren't saved.
+- [ ] **While the last backup of a domain that was taken out is made, the access matrix doesn't know its ways** (found by reading). The
+      database still reaches the API server, the bucket and the name lookup for that time.
 
 - [ ] **A promotion can't get into a second cluster that has the admission rules** (found by reading). The chorister over
       there makes the namespaces of the domains, and `chorister setup` installs it together with the rules. The rule

@@ -68,7 +68,7 @@ func (v *ChoDatabaseCustomValidator) ValidateUpdate(_ context.Context, _, newObj
 
 func (v *ChoDatabaseCustomValidator) ValidateDelete(ctx context.Context, obj *choristerv1alpha1.ChoDatabase) (admission.Warnings, error) {
 	chodatabaselog.Info("Validation for ChoDatabase upon deletion", "name", obj.GetName())
-	return nil, lastbackup.OfDatabase(ctx, v.Reader, obj, compiler.StackGresName(obj))
+	return nil, lastbackup.Refusal(lastbackup.OfDatabase(ctx, v.Reader, obj, compiler.StackGresName(obj)))
 }
 
 func validateChoDatabase(db *choristerv1alpha1.ChoDatabase) error {

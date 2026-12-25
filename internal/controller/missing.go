@@ -72,6 +72,7 @@ type loss struct {
 	replaced  *metav1.Time
 	volume    *choristerv1alpha1.PromotedVolume // if it is about a volume of the component
 	claims    []string                          // that chorister deletes with it
+	backup    *choristerv1alpha1.DatabaseBackup // the last one of an expired database
 }
 
 // componentsLost is what a look at production found, by the keys of status.missing.
@@ -231,6 +232,11 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 	for _, key := range slices.Sorted(maps.Keys(lost.losses)) {
 		one := lost.losses[key]
 		if one.expired {
+			if one.volume == nil && one.component.Kind == kindDatabase {
+				if one.backup, err = lastBackupOf(ctx, r.Client, app, one.domain, one.component.Name); err != nil {
+					return nil, nil, nil, err
+				}
+			}
 			events = append(events, r.lossEvent(app, actionArchiveDeleted, key, &one))
 			if one.volume != nil {
 				delete(lost.volumes, key)
@@ -372,7 +378,9 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 		details["archivedUntil"] = until.UTC().Format(time.RFC3339)
 	}
 	if action == actionArchiveDeleted && one.volume == nil && one.component.Kind == kindDatabase {
-		details[withoutBackupDetail] = lastbackup.AllowedBy(app, one.domain+"/"+one.component.Name)
+		// It is let go only with a last backup, or if an administrator gave it up.
+		name := one.domain + "/" + one.component.Name
+		lastbackup.Note(details, app, lastbackup.Database{Name: name, Backup: one.backup, Saved: one.backup != nil && !slices.Contains(app.WithoutBackup(), name)})
 	}
 	event := newAuditEvent(app, action, auditActorUnknown, auditResultSuccess, details, key, details["uid"], one.state)
 	event.Domain = one.domain

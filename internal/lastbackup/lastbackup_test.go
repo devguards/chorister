@@ -1,0 +1,102 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package lastbackup
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/ownership"
+)
+
+// A deletion waits for a backup that began after somebody asked for it, and may only be asked for
+// if chorister can make one.
+func TestOf(t *testing.T) {
+	asked := time.Now().Add(-30 * time.Minute).Truncate(time.Second)
+	at := func(d time.Duration) *choristerv1alpha1.DatabaseBackup {
+		return &choristerv1alpha1.DatabaseBackup{StartedAt: metav1.NewTime(asked.Add(d)), Path: "s3://safe/folder"}
+	}
+	left := func(app *choristerv1alpha1.ChoApplication) { app.Spec.Domains = nil }
+	deleted := func(app *choristerv1alpha1.ChoApplication) {
+		app.DeletionTimestamp, app.Finalizers = &metav1.Time{Time: asked}, []string{"x/y"}
+	}
+	for name, tt := range map[string]struct {
+		change            func(app *choristerv1alpha1.ChoApplication)
+		backup            *choristerv1alpha1.DatabaseBackup
+		noBucket, noDB    bool
+		goes, mayBeAsked  bool
+		says, neverClaims string
+	}{
+		"nobody asked, and there is a new one":        {backup: at(time.Minute), mayBeAsked: true, says: "chorister makes it"},
+		"nobody asked, without a bucket":              {backup: at(time.Minute), noBucket: true, says: "chorister can't make one", neverClaims: "chorister makes it"},
+		"nobody asked, and the ChoDatabase is gone":   {noDB: true, says: "chorister can't make one"},
+		"the application is deleted, with an old one": {change: deleted, backup: at(-time.Second), mayBeAsked: true, says: "pay/main: how it is"},
+		"the application is deleted, with a new one":  {change: deleted, backup: at(0), goes: true, mayBeAsked: true},
+		"without a bucket by now, with a new one":     {change: deleted, backup: at(0), noBucket: true, goes: true, mayBeAsked: true},
+		"the domain left, and nobody noted when":      {change: left, backup: at(0), goes: true, mayBeAsked: true},
+		"the same, with one older than an hour":       {change: left, backup: at(-31 * time.Minute), mayBeAsked: true, says: "chorister makes it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			scheme := clientgoscheme.Scheme
+			if err := choristerv1alpha1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "x"},
+				Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{{Name: "pay"}}}}
+			claim := ownership.ForDomain(app, "pay")
+			if tt.change != nil {
+				tt.change(app)
+			}
+			cluster := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "stackgres.io/v1", "kind": "SGCluster", "spec": map[string]any{}}}
+			cluster.SetNamespace("shop-pay")
+			cluster.SetName("pay-main")
+			if !tt.noBucket {
+				_ = unstructured.SetNestedSlice(cluster.Object, []any{map[string]any{"sgObjectStorage": "pay-main"}}, "spec", "configurations", "backups")
+			}
+			objects := []client.Object{cluster, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay", Labels: claim.Labels,
+				Annotations: map[string]string{ownership.Annotation: claim.Owner}}}}
+			if !tt.noDB {
+				objects = append(objects, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "shop-pay"},
+					Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "shop", Domain: "pay"}, Status: choristerv1alpha1.ChoDatabaseStatus{LastBackup: tt.backup,
+						Conditions: []metav1.Condition{{Type: "BackedUp", Message: "how it is"}}}})
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+			all, err := Of(context.Background(), c, app, "pay")
+			if len(all) != 1 || (err == nil) != tt.goes || (Refusal(err) == nil) != tt.mayBeAsked {
+				t.Fatalf("%+v, %v", all, err)
+			}
+			if err != nil && (!strings.Contains(err.Error(), tt.says) || tt.neverClaims != "" && strings.Contains(err.Error(), tt.neverClaims)) {
+				t.Errorf("says %q", err)
+			}
+			details := map[string]string{}
+			Note(details, app, all...)
+			if (details["withoutBackup"] == "") != tt.goes || (details["lastBackup"] != "") != (all[0].Backup != nil) {
+				t.Errorf("the event says %v", details)
+			}
+		})
+	}
+}

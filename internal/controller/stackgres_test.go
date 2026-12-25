@@ -42,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -283,6 +284,8 @@ var _ = Describe("A database with StackGres", func() {
 			DatabaseBackups: &choristerv1alpha1.DatabaseBackupsSpec{Bucket: "safe", Endpoint: "https://s3.example.com", CredentialsSecret: "bucket"}}}
 		key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: "bucket"},
 			Data: map[string][]byte{"accessKeyId": []byte("id"), "secretAccessKey": []byte("secret"), "other": []byte("x")}}
+		var domains []choristerv1alpha1.DomainSpec
+		BeforeEach(func() { domains = []choristerv1alpha1.DomainSpec{{Name: "pay"}} })
 		start := func(change func(ns *corev1.Namespace), more ...client.Object) world {
 			GinkgoHelper()
 			namespace, db := databaseAtWork()
@@ -290,7 +293,8 @@ var _ = Describe("A database with StackGres", func() {
 			namespace.Annotations = map[string]string{ownership.Annotation: "ChoApplication/cho-system/bank"}
 			change(namespace)
 			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank"},
-				Spec:   choristerv1alpha1.ChoApplicationSpec{Policy: choristerv1alpha1.ApplicationPolicy{ArchiveRetention: "40d"}},
+				Spec: choristerv1alpha1.ChoApplicationSpec{Domains: domains,
+					Policy: choristerv1alpha1.ApplicationPolicy{ArchiveRetention: "40d"}},
 				Status: choristerv1alpha1.ChoApplicationStatus{DomainNamespaces: map[string]string{"pay": "bank-pay"}}}
 			writes := 0
 			another := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "shop"}}
@@ -414,6 +418,34 @@ var _ = Describe("A database with StackGres", func() {
 			})}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", true),
 		)
 
+		DescribeTable("gets a last one when its domain is taken out", func(there func() *unstructured.Unstructured, runs, starts bool, says string) {
+			domains = nil                          // Nobody noted when it was taken out, so one of the last hour counts.
+			w := start(same, there(), bucket, key) // Its times count from now, and not from when the suite began.
+			r := &ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme}
+			plan, err := r.planBackups(ctx, w.db)
+			Expect(err).NotTo(HaveOccurred())
+			before := len(list(w, sgBackupGVK))
+			said, err := r.backUp(ctx, w.db, plan, runs)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(said).To(ContainSubstring(says))
+			Expect(len(list(w, sgBackupGVK)) > before).To(Equal(starts))
+		},
+			Entry("although there is one of today", func() *unstructured.Unstructured { return backup("b", 2*time.Hour, done()) }, true, true, "in s3://safe/folder/b"),
+			Entry("once", func() *unstructured.Unstructured { return backup("b", time.Minute, done()) }, true, false, "in s3://safe/folder/b"),
+			Entry("and says that it can't", func() *unstructured.Unstructured { return backup("b", 2*time.Hour, done()) }, false, false, "can't get a last one while it doesn't run"),
+			Entry("and says since when it takes", func() *unstructured.Unstructured {
+				return backup("h", time.Minute, map[string]any{"status": "Running"})
+			}, true, false, "It has no backup yet. StackGres was asked for a last one at 20"),
+			Entry("soon after one failed", func() *unstructured.Unstructured { return backup("f", 6*time.Minute, failed()) }, true, true, "failed: no way"),
+			Entry("but not at once", func() *unstructured.Unstructured { return backup("f", 4*time.Minute, failed()) }, true, false, "failed: no way"),
+		)
+
+		It("doesn't wait after one that failed before somebody asked for the deletion", func() {
+			have := &backups{failed: &sgBackup{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(time.Now().Add(-2 * time.Minute))}}}
+			Expect(have.due(time.Now().Add(-time.Minute), lastBackupRetry)).To(BeTrue())
+			Expect(have.due(time.Now().Add(-3*time.Minute), lastBackupRetry)).To(BeFalse())
+		})
+
 		It("forgets failed ones but the last", func() {
 			w := start(same, bucket, key, backup("f1", 4*time.Hour, failed()), backup("f2", 3*time.Hour, failed()), backup("f3", 2*time.Hour, failed()))
 			round(w)
@@ -527,6 +559,21 @@ var _ = Describe("A database with StackGres", func() {
 				bucket.DeepCopy(), claim.DeepCopy()),
 			Entry("but not without a bucket", "names no bucket", nil),
 		)
+	})
+
+	It("can still be backed up when its domain was taken out, and nothing else gets a way out", func() {
+		_, db := databaseAtWork()
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank"},
+			Status: choristerv1alpha1.ChoApplicationStatus{DomainNamespaces: map[string]string{"pay": "bank-pay", "web": "bank-web"}}}
+		owners := ownership.Owners{"bank-pay": ownership.ApplicationOwner(app), "bank-web": ownership.ApplicationOwner(app)}
+		databases := compiler.Databases{List: []choristerv1alpha1.ChoDatabase{*db}, APIPort: 6443, Bucket: &compiler.BucketAddress{Host: "s3.example.com", Port: 443}}
+		rules := leftRules(app, owners, choristerv1alpha1.DNSSpec{}, databases)
+		names := make([]string, len(rules))
+		for i, rule := range rules {
+			names[i] = rule.GetNamespace() + "/" + rule.GetName()
+		}
+		Expect(names).To(ConsistOf("bank-pay/default-deny", "bank-web/default-deny",
+			"bank-pay/"+compiler.DatabasePolicy, "bank-pay/"+compiler.BackupPolicy, "bank-pay/allow-dns"))
 	})
 
 	It("puts no name into SQL that would end there", func() {

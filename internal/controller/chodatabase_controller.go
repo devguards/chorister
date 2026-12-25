@@ -134,6 +134,13 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	if lifecycleOf(db).archived() {
+		leaves, err := r.backUpLast(ctx, db)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if leaves {
+			return ctrl.Result{RequeueAfter: lastBackupCheck}, r.Status().Update(ctx, db)
+		}
 		return reconcileArchived(ctx, r.Client, db)
 	}
 	if wait, err := holdUnpromoted(ctx, r.Client, db); err != nil || !wait.IsZero() {
@@ -241,6 +248,9 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	db.Status.Ready = ready.Status == metav1.ConditionTrue
 	setCondition(&db.Status.Conditions, ready)
 	setCondition(&db.Status.Conditions, where.condition) // Read again above.
+	if !plan.leaves(db).IsZero() {
+		result.RequeueAfter = lastBackupCheck // The deletion of its domain waits.
+	}
 	reportNotEnforced(db, &db.Status.Conditions)
 
 	if err := r.Status().Update(ctx, db); err != nil {
@@ -269,13 +279,20 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		return ctrl.Result{}, r.Update(ctx, db)
 	}
 
-	// Nobody makes a last backup yet, so the data of production goes only if an administrator said so.
+	// The data of production goes only with a last backup, or if an administrator said so.
 	var unsaved *lastbackup.Error
 	if err := lastbackup.OfDatabase(ctx, liveReader{r.Client}, db, sgClusterName(db)); stderrors.As(err, &unsaved) {
+		wait := deletionCheckInterval
+		if len(unsaved.Waiting) > 0 {
+			wait = lastBackupCheck
+			if _, err := r.backUpLast(ctx, db); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		db.Status.Ready = false
 		setCondition(&db.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse,
 			Reason: reasonNoLastBackup, Message: "It is being deleted, and waits: " + err.Error(), ObservedGeneration: db.Generation})
-		return ctrl.Result{RequeueAfter: deletionCheckInterval}, r.Status().Update(ctx, db)
+		return ctrl.Result{RequeueAfter: wait}, r.Status().Update(ctx, db)
 	} else if err != nil {
 		return ctrl.Result{}, err
 	}

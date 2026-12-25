@@ -380,7 +380,8 @@ func (r *deletionRecorder) Handle(ctx context.Context, req admission.Request) ad
 			return admission.Errored(http.StatusBadRequest, err)
 		}
 		var unsaved *lastbackup.Error
-		if _, err := lastbackup.Of(ctx, r.reader, app, lastbackup.Domains(app)...); errors.As(err, &unsaved) {
+		_, err := lastbackup.Of(ctx, r.reader, app, lastbackup.Domains(app)...)
+		if err = lastbackup.Refusal(err); errors.As(err, &unsaved) {
 			return admission.Denied(err.Error())
 		} else if err != nil {
 			return admission.Errored(http.StatusInternalServerError, err)

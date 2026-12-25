@@ -120,6 +120,28 @@ func closingRules(app *choristerv1alpha1.ChoApplication, domains []choristerv1al
 	return rules
 }
 
+// leftRules returns the policies for the domains that left the spec and whose namespaces are still
+// there. They close all but what the databases in them need to run: chorister waits for a last
+// backup of those before it deletes the namespace.
+func leftRules(app *choristerv1alpha1.ChoApplication, owners ownership.Owners, dns choristerv1alpha1.DNSSpec, databases compiler.Databases) []*unstructured.Unstructured {
+	left := leftDomains(app)
+	rules := closingRules(app, left, owners)
+	for _, domain := range left {
+		namespace := app.Name + "-" + domain.Name
+		if !owners.HasDomain(app, domain.Name) || app.IsIsolated(domain.Name) || len(databases.AccountsIn(namespace)) == 0 {
+			continue
+		}
+		labels := map[string]string{labelApplication: app.Name}
+		open := append(compiler.CompileDatabaseAccess(namespace, labels, databases, dns), compiler.CompileAllowDNS(namespace, labels, dns))
+		for _, policy := range open {
+			rule := toUnstructured(policy)
+			setDomainLabels(app, domain.Name, rule)
+			rules = append(rules, rule)
+		}
+	}
+	return rules
+}
+
 // closePaths closes what the spec no longer declares and opens nothing, so it can go
 // ahead of the audit log. A domain that left the spec keeps its namespace for now,
 // because deleting that destroys data; only the paths in and out of it go.
@@ -268,7 +290,7 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 	}
 	keeper := r.keeper(app)
 	rules, others := wantedRules(app, neighbours, owners, dns, databases)
-	if err := keeper.prepare(ctx, append(slices.Clone(rules), closingRules(app, leftDomains(app), owners)...)); err != nil {
+	if err := keeper.prepare(ctx, append(slices.Clone(rules), leftRules(app, owners, dns, databases)...)); err != nil {
 		return owners, goerrors.Join(append(errs, err)...)
 	}
 	for _, domain := range app.Spec.Domains {
@@ -328,7 +350,7 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 		}
 	}
 	rules, _ := wantedRules(declared, neighbours, owners, dns, databases)
-	rules = append(rules, closingRules(declared, leftDomains(declared), owners)...)
+	rules = append(rules, leftRules(declared, owners, dns, databases)...)
 	keeper := r.keeper(app)
 	keeper.checks = []foreignCheck{
 		{onlyMemberships, func(ctx context.Context) ([]*unstructured.Unstructured, error) {

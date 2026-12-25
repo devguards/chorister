@@ -534,9 +534,6 @@ func (r *ChoApplicationReconciler) cleanupDomainNamespaces(ctx context.Context, 
 	return nil
 }
 
-// withoutBackupDetail names in an event the databases that went without a last backup, and who allowed it.
-const withoutBackupDetail = "withoutBackup"
-
 // forgetAllowed takes the databases that are gone out of the annotation that allows to delete them.
 // A new one with the same name must not go because somebody gave up the old one.
 func (r *ChoApplicationReconciler) forgetAllowed(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
@@ -559,7 +556,7 @@ func (r *ChoApplicationReconciler) forgetAllowed(ctx context.Context, app *chori
 				})
 			}
 		}
-		return !slices.Contains(there, name)
+		return !slices.ContainsFunc(there, func(d lastbackup.Database) bool { return d.Name == name })
 	})
 	if len(kept) == len(names) {
 		return nil
@@ -581,9 +578,7 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 			return err
 		}
 		details := map[string]string{"namespace": ns.Name, "reason": "domain removed from the application"}
-		if len(databases) > 0 {
-			details[withoutBackupDetail] = lastbackup.AllowedBy(app, databases...)
-		}
+		lastbackup.Note(details, app, databases...)
 		var actor string
 		if app.DeletionTimestamp.IsZero() {
 			actor = remover(app, domainName, details)

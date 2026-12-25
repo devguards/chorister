@@ -306,7 +306,7 @@ kill $!
 chorister admin compliance report --app shop
 ```
 
-**Take it away again.** Deleting an application takes its sandboxes, memberships and promotion requests along, also with `kubectl delete`. `--dry-run` lists them first. An application with a database in production is only deleted after an administrator gave up its data, because chorister makes no last backup: the refusal says how. `uninstall` refuses while anything is left, and keeps the audit log:
+**Take it away again.** Deleting an application takes its sandboxes, memberships and promotion requests along, also with `kubectl delete`. `--dry-run` lists them first. If it has a database in production, chorister first makes a last backup of that, which takes about half a minute for a small one. Without a bucket for backups an administrator has to give up the data first: the refusal says how. `uninstall` refuses while anything is left, and keeps the audit log:
 
 ```bash
 chorister admin app delete shop --confirm
@@ -315,7 +315,7 @@ kubectl wait --for=delete namespace/shop-pay namespace/shop-pay-sandbox-dana --t
 chorister uninstall --confirm
 ```
 
-**Get a database back.** A database in production that is gone, with its volume, namespace and application, can begin again with what is in the bucket (`spec.databaseBackups` of the ChoCluster). You need the path of its backup. While the database is there, its status has it, so write it down:
+**Get a database back.** A database in production that is gone, with its volume, namespace and application, can begin again with what is in the bucket (`spec.databaseBackups` of the ChoCluster). You need the path of its backup. After a deletion the audit log has it (`lastBackup` in the event `DomainNamespaceDeleted`), and so does part 1 of the evidence. While the database is there, its status has it, so write it down:
 
 ```bash
 path=$(kubectl get chodatabase main -n shop-pay -o jsonpath='{.status.lastBackup.path}')

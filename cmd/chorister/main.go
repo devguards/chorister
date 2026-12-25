@@ -1532,7 +1532,7 @@ says how. Use --dry-run to preview impact. Requires --confirm to proceed.`,
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  - %s (namespace: %s)\n", safeText(d.Name), safeText(ns))
 			}
 			_, _ = fmt.Fprint(cmd.OutOrStdout(), dependents)
-			if _, err := lastbackup.Of(cmd.Context(), c, app, lastbackup.Domains(app)...); err != nil {
+			if err := sayLastBackup(cmd, c, app, lastbackup.Domains(app)...); err != nil {
 				return err
 			}
 
@@ -1903,7 +1903,7 @@ namespace, with the data of its databases, queues, caches and storage. Use
 					}
 				}
 			}
-			if _, err := lastbackup.Of(cmd.Context(), c, app, domainName); err != nil {
+			if err := sayLastBackup(cmd, c, app, domainName); err != nil {
 				return err
 			}
 
@@ -2541,6 +2541,11 @@ func newAdminResourceCmd() *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "Deleting archived %s %q in namespace %q\n", resourceType, archived, namespace)
 			if err := c.Delete(cmd.Context(), obj); err != nil {
 				return fmt.Errorf("delete %s %q: %w", resourceType, archived, err)
+			}
+			if err := c.Get(cmd.Context(), client.ObjectKeyFromObject(obj), obj); err == nil {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(),
+					"It is being deleted. If that takes long, its condition Ready says what it waits for, such as a last backup.")
+				return nil
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Archived %s %q deleted successfully.\n", resourceType, archived)
 			return nil
@@ -3907,4 +3912,18 @@ func newDocsCmd(root *cobra.Command) *cobra.Command {
 	}
 	cmd.Flags().String("output-dir", "./docs/cli", "Directory to write Markdown files")
 	return cmd
+}
+
+// sayLastBackup returns an error if data of these domains can't be saved before it is deleted, and
+// says so if chorister makes a last backup first.
+func sayLastBackup(cmd *cobra.Command, c client.Reader, app *choristerv1alpha1.ChoApplication,
+	domains ...string) error {
+	_, err := lastbackup.Of(cmd.Context(), c, app, domains...)
+	if lastbackup.Refusal(err) != nil {
+		return err
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Not at once: %s\n", safeText(err.Error()))
+	}
+	return nil
 }
