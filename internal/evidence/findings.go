@@ -992,11 +992,15 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 			case ofClaim, ofCluster:
 				if component := e.detail("component"); component != "" {
 					where = ", with the data of " + component
+					if e.detail("dataStillOn") != "" {
+						where = " of " + component
+					}
 				}
 				text := name + where + lost(e.who(), e.detail)
 				if state := e.detail("state"); state != "" {
 					text += ". It " + state
 				}
+				text += stillOn(e.detail)
 				what := "The volume of a component"
 				if kind.detail == ofCluster {
 					what = "The SGCluster of a database"
@@ -1032,7 +1036,7 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				}
 				f.add(found)
 			case ofMissing:
-				found := e.finding(notPromoted, "Something is missing in production that no promotion took away", name+where+lost(e.who(), e.detail))
+				found := e.finding(notPromoted, "Something is missing in production that no promotion took away", name+where+lost(e.who(), e.detail)+stillOn(e.detail))
 				found.about, found.advice = []string{name}, whoDidIt
 				if e.who() != "" {
 					found.advice = ""
@@ -1067,6 +1071,14 @@ func lost(who string, detail func(string) string) string {
 		text += ". It went " + when
 	}
 	return text
+}
+
+// stillOn names the volume claims that kept the data of what is missing.
+func stillOn(detail func(string) string) string {
+	if claims := detail("dataStillOn"); claims != "" {
+		return ". Its data was still on " + claims + " when chorister noticed"
+	}
+	return ""
 }
 
 // whenGone says between which times something that disappeared went.

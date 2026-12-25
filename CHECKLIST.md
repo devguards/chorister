@@ -90,7 +90,9 @@ Nothing left here.
       ChoCluster says about DNS, logs and backups are safe. Sandboxes aren't compared.
 - [ ] **A backup is restored only as a whole, and only into an empty place.** Whoever deleted rows by mistake needs the database as it was at
       a certain time (StackGres can: `pointInTimeRecovery`), or beside the one that runs. After a wrong path in `spec.restoreFrom`, or when
-      only the volume was lost, the database has to be archived and deleted before the next try.
+      only the volume was lost, the database has to be archived and deleted before the next try. The same goes for one that somebody
+      deleted past the rules: its volume claim is still there, so it comes back with that data, and going back to the backup takes
+      the whole time in the archive. Never tried on a cluster: a promotion that brings such a database back with the data on the claim.
 - [ ] **Two instances of a database (`ha`) were tried on one node only.** Still to do: lose a whole node, a new size, a restore, and
       `ha` for a database that runs already. The last moment before a crash can be lost, because StackGres copies the changes
       `async`; `sync` would prevent that and make each write slower. Decide it.

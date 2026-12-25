@@ -799,6 +799,8 @@ var _ = Describe("A database with StackGres", func() {
 				Spec: choristerv1alpha1.ChoDatabaseSpec{RestoreFrom: of}}}}, bucket.DeepCopy(), claim.DeepCopy()),
 			Entry("but not over data", "has data in production", promotionContent{{"ChoDatabase", &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main"}}}},
 				bucket.DeepCopy(), claim.DeepCopy()),
+			Entry("nor over what somebody left who deleted the database", "ChoDatabase/main isn't in production any more, but its data is: on PersistentVolumeClaim "+claim.Name+". "+
+				"A backup is never put over that. Take spec.restoreFrom out and ask again: the database then starts with the data on that claim", nil, bucket.DeepCopy(), claim.DeepCopy()),
 			Entry("but not without a bucket", "names no bucket", nil),
 		)
 	})

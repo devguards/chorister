@@ -1060,6 +1060,30 @@ var _ = Describe("What promotions put into production", func() {
 		reconcileApp()
 		Expect(about()).To(Equal([]string{"ProductionDatabaseSettled promotion " + again + " put the component there since, with the SGCluster that is there now. chorister can't tell what is on it"}))
 		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+
+		By("the database too, past the rules, and its claim is still there")
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		claim := claimOf("api-main-data-api-main-0")
+		claim.Labels = map[string]string{"stackgres.io/cluster-name": "api-main"}
+		Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+		bound(claim.Name, corev1.ClaimBound)
+		log.Events = nil
+		letGo(&choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: production}})
+		delete(clusters, key)
+		reconcileApp()
+		still := "PersistentVolumeClaim " + production + "/" + claim.Name
+		Expect(log.GetEvents()).To(HaveLen(2))
+		for _, e := range log.GetEvents() {
+			Expect(e.Details).To(HaveKeyWithValue("dataStillOn", still))
+		}
+		Expect(condition().Message).To(And(
+			ContainSubstring("ChoDatabase "+production+"/main is gone (from promotion "+again+"), and its data is still on "+still),
+			ContainSubstring("SGCluster "+production+"/api-main of ChoDatabase "+production+"/main was deleted (from promotion "+again+"), and its data is still on "+still),
+			Not(ContainSubstring("without the data"))))
+		letGo(claim)
+		reconcileApp()
+		Expect(condition().Message).To(And(Not(ContainSubstring("still on "+still)), ContainSubstring(still+", with the data of ChoDatabase "+production+"/main, was deleted")))
 	})
 
 	It("isn't Ready while its data is lost, until a promotion puts it there again", func() {

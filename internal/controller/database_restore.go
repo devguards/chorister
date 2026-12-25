@@ -21,7 +21,9 @@ import (
 	"fmt"
 	"path"
 	"slices"
+	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -30,6 +32,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 // restoreError says why a database isn't made: without its backup it would begin empty.
@@ -159,8 +162,26 @@ func (content promotionContent) cantRestore(ctx context.Context, target client.C
 			return "", err
 		}
 		if slices.Contains(withData, sgClusterName(db)) {
-			return fmt.Sprintf("ChoDatabase/%s has data in production, and a backup is never put over that. Take spec.restoreFrom out, "+
-				"or have the one in production archived and deleted first", db.Name), nil
+			if production.get(r.kind, db.Name) != nil {
+				return fmt.Sprintf("ChoDatabase/%s has data in production, and a backup is never put over that. Take spec.restoreFrom out, "+
+					"or have the one in production archived and deleted first", db.Name), nil
+			}
+			claims := &corev1.PersistentVolumeClaimList{}
+			if err := (liveReader{target}).List(ctx, claims, client.InNamespace(namespace)); err != nil {
+				return "", fmt.Errorf("list volume claims: %w", err)
+			}
+			var left []string
+			for i, isIts := 0, validation.ClaimOfDatabase(db); i < len(claims.Items); i++ {
+				if isIts(&claims.Items[i]) {
+					left = append(left, claims.Items[i].Name)
+				}
+			}
+			if len(left) == 0 {
+				return fmt.Sprintf("ChoDatabase/%s isn't in production any more, but its SGCluster still is. Ask again when that is gone", db.Name), nil
+			}
+			return fmt.Sprintf("ChoDatabase/%s isn't in production any more, but its data is: on PersistentVolumeClaim %s. A backup is never put over that. "+
+				"Take spec.restoreFrom out and ask again: the database then starts with the data on that claim. If you want the backup instead, "+
+				"bring it back like that, have it archived, and deleted when its time in the archive is over. Then ask with spec.restoreFrom", db.Name, strings.Join(left, ", ")), nil
 		}
 	}
 	return "", nil

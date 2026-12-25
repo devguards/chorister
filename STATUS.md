@@ -91,8 +91,9 @@ means:
   | The controller killed in between | the same as without that: the way was closed before the kill took effect, the rest came afterwards, and no event was missing. While none runs, nobody can edit an application |
   | The database deleted alone | refused, for an administrator too. With the rule `chorister-promotions` taken away: Secrets gone at once, cut after 2 seconds, then a last backup, then the end |
 
-  After such a deletion past the rules the volume claim of the database stays, because the rule `chorister-volumes` keeps it, and a promotion with `restoreFrom` is refused
-  until somebody takes that away in the same manner. `AsPromoted` says wrongly that the data was deleted.
+  After such a deletion past the rules the volume claim of the database stays with the data, because the rule `chorister-volumes` keeps it. `AsPromoted` and
+  the events (`dataStillOn`) name it. A promotion without `restoreFrom` brings the database back with that data. One with `restoreFrom` is refused,
+  and says how to go on without taking a rule away.
   Tables that somebody other than the owner's login made aren't readable for consumers. A database in a second cluster gives nobody a login.
   Caches and queues ask for no login: every pod that is let in can read and change everything in them, and `DataLinks` says that too.
   Tried on a cluster on 2026-12-25 (Cilium 1.18.4, StackGres 1.19.8) with a database, a cache and a queue: the consumer got to
@@ -325,7 +326,8 @@ means:
   Who deleted a claim is noted in the same way, by a webhook that the API server asks only about claims in production. If chorister
   doesn't answer, the claim goes all the same, and the event says "unknown". Who took away the volume behind a claim, an SGCluster or a whole
   namespace is never known. Tried on a cluster, with queues and caches.
-  The same for the SGCluster of a database is `ProductionDatabaseLost` and `ProductionDatabaseSettled`.
+  The same for the SGCluster of a database is `ProductionDatabaseLost` and `ProductionDatabaseSettled`. If a claim with the data is still
+  there when something is found missing, the event names it as `dataStillOn`.
   Until a promotion has put the component there again, its own `Ready` is False too (`DataLost`) and names the claim or the SGCluster.
   Not so for a database that lost only its SGCluster: chorister makes the next one on the volume that is still there, with the rows and
   the login of before (tried with StackGres 1.19.8).
@@ -421,7 +423,7 @@ means:
     or approves it reads which database gets no backups, or has a problem with them.
   - **Restoring:** `spec.restoreFrom` takes the path that `status.lastBackup` names. A promotion brings it, and production begins with all changes that
     reached the bucket, also with everything else gone, the application too. Only a backup of the same application, domain and
-    database is taken, and never over data that is there: then the promotion fails and says so. With a path that isn't in the bucket the database doesn't
+    database is taken, and never over data that is there: then the promotion fails and says how to go on, also if only the volume claim is left. With a path that isn't in the bucket the database doesn't
     start, and never begins empty. Approvers see the path first, the events of the promotion and part 3 of the evidence name it, and `status.restored`
     says when it was done. A sandbox begins empty.
   - **Before a deletion** of an application, a domain or an archived database, chorister makes a last backup of each database in production that goes

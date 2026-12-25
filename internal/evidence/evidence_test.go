@@ -525,6 +525,14 @@ func TestFindingsFromEvents(t *testing.T) {
 				"It went between 2026-01-01 00:30:00 and 2026-01-01 02:00:00. chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 02:00:00 (see event 2)"},
 			ended: []string{"At 2026-01-01 01:00:00: **The namespace of a domain was deleted, and not by chorister**: shop-web, with everything in it. " +
 				"Somebody asked to delete it at 2026-01-01 00:59:00, and chorister noticed at 2026-01-01 01:00:00. chorister can't tell who did it, only the log of the Kubernetes API server can (see event 1)"}},
+		"a database that is missing, and its data isn't": {events: []audit.Event{
+			event("PromotedComponentMissing", "component", "ChoDatabase shop-web/main", "promotion", "p1", "dataStillOn", "PersistentVolumeClaim shop-web/data"),
+			event("ProductionDatabaseLost", "sgCluster", "SGCluster shop-web/web-main", "component", "ChoDatabase shop-web/main", "state", "was deleted", "dataStillOn", "PersistentVolumeClaim shop-web/data"),
+		}, holds: []string{
+			"**Something is missing in production that no promotion took away**: ChoDatabase shop-web/main in domain web, which promotion p1 had put there. " +
+				"Its data was still on PersistentVolumeClaim shop-web/data when chorister noticed. chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 01:00:00 (see event 1)",
+			"**The SGCluster of a database in production was deleted, or is another one**: SGCluster shop-web/web-main of ChoDatabase shop-web/main. It was deleted. " +
+				"Its data was still on PersistentVolumeClaim shop-web/data when chorister noticed. chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 02:00:00 (see event 2)"}},
 		"what somebody deleted, with a name": {events: []audit.Event{
 			{Action: "ProductionVolumeLost", Actor: "dana@x", Resource: "ChoApplication/shop", Domain: web, Details: map[string]string{
 				"claim": "PersistentVolumeClaim shop-web/data-jobs-0", "component": "ChoQueue shop-web/jobs", "deletionAskedAt": "2026-01-01T00:59:00Z", "noticedAt": "2026-01-01T01:00:00Z", "state": "was deleted"}},

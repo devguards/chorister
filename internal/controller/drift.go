@@ -777,8 +777,8 @@ func (k *ruleKeeper) setForeignCondition(what foreignKind, found, altered []*uns
 	var wrong []string
 	if len(missing) > 0 {
 		condition.Reason = "Missing"
-		wrong = append(wrong, "No promotion took these away, but they aren't there as it left them. The next promotion makes new ones, "+
-			"without the data, or leaves them out: "+joinMessages(missing))
+		wrong = append(wrong, "No promotion took these away, but they aren't there as it left them. The next promotion makes new ones or "+
+			"leaves them out. A new one has only the data that is still on a volume claim: "+joinMessages(missing))
 	}
 	if len(names) > 0 {
 		if len(missing) == 0 {

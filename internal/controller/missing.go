@@ -275,6 +275,11 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 			continue
 		}
 		next[key] = one.state
+		owner := key
+		if one.volume != nil {
+			owner = one.volume.Component
+		}
+		still := lost.claimsStill(owner)
 		if app.Status.Missing[key] != one.state {
 			action := actionMissing
 			if one.volume != nil {
@@ -283,14 +288,23 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 					action = actionDatabaseLost
 				}
 			}
-			events = append(events, r.lossEvent(app, action, key, &one))
+			event := r.lossEvent(app, action, key, &one)
+			if still != "" {
+				event.Details["dataStillOn"] = still
+			}
+			events = append(events, event)
 		}
 		name := ruleName(key) + " " + one.state
-		if one.volume != nil {
-			name = ruleName(key) + ", with the data of " + ruleName(one.volume.Component) + ", " + one.state
+		if one.volume != nil && still != "" {
+			name = ruleName(key) + " of " + ruleName(owner) + " " + one.state
+		} else if one.volume != nil {
+			name = ruleName(key) + ", with the data of " + ruleName(owner) + ", " + one.state
 		}
 		if one.component.Request != "" {
 			name += " (from promotion " + one.component.Request + ")"
+		}
+		if still != "" {
+			name += ", and its data is still on " + still
 		}
 		missing = append(missing, name)
 	}
@@ -372,6 +386,18 @@ func goneDetails(after, deleted, replaced *metav1.Time) map[string]string {
 		details["goneAfter"] = text(after)
 	}
 	return details
+}
+
+// claimsStill names the volume claims on record of a component, by its key, that are still there
+// with their volume. The rule "volumes" keeps them when somebody deletes only the component.
+func (l *componentsLost) claimsStill(owner string) string {
+	var names []string
+	for _, key := range slices.Sorted(maps.Keys(l.volumes)) {
+		if _, gone := l.losses[key]; !gone && l.volumes[key].Component == owner && strings.HasPrefix(key, kindClaim+"/") {
+			names = append(names, ruleName(key))
+		}
+	}
+	return strings.Join(names, ", ")
 }
 
 func (r *ChoApplicationReconciler) lossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one *loss) audit.Event {
