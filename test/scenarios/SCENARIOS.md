@@ -33,15 +33,15 @@ The existing make targets need new names to distinguish the two Go-based test la
 ## Which Ones Pass
 
 On a Kind cluster with Cilium 1.18, chorister running in it under its own account with the webhooks and all admission
-rules on, 02, 03, 04, 05, 09, 10, 12, 14, 15, 16 and 17 pass, all but 02, 10 and 17 also several at the same time. The others don't yet: section 5 of
-`CHECKLIST.md` says why. A tick below means that the check is written, for those eleven also that it passes.
+rules on, 01, 02, 03, 04, 05, 09, 10, 12, 14, 15, 16 and 17 pass, all but 01, 02, 10 and 17 also several at the same time. The others don't yet: section 5 of
+`CHECKLIST.md` says why. A tick below means that the check is written, for those twelve also that it passes.
 
 Last run on 2026-12-25 on a new cluster, one scenario at a time. Cilium 1.18.4 with its defaults, the Gateway API and
 chorister were installed with the commands of the README and of `chorister setup`:
 
-| 02 | 03 | 04 | 05 | 09 | 10 | 12 | 14 | 15 | 16 | 17 |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 18 of 18 | 16 of 16 | 8 of 8 | 8 of 8 | 7 of 7 | 20 of 20 | 15 of 15 | 19 of 19 | 9 of 9 | 12 of 12 | 15 of 15 |
+| 01 | 02 | 03 | 04 | 05 | 09 | 10 | 12 | 14 | 15 | 16 | 17 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 26 of 26 | 18 of 18 | 16 of 16 | 8 of 8 | 8 of 8 | 7 of 7 | 20 of 20 | 15 of 15 | 19 of 19 | 9 of 9 | 12 of 12 | 15 of 15 |
 
 With other work on the same machine, one round of probes can take longer than the 20 seconds a path has to
 open or close. The checks then wait for one more round. Answers get slow too, through Envoy and past it alike: the
@@ -177,22 +177,17 @@ Each task is self-contained. Work one task at a time. Mark `[x]` when done.
 
 **Location:** `test/scenarios/01-platform-bootstrap/`
 
-- [x] **01-run** — `run.sh` orchestrates the scenario:
-  1. Spin up cluster (Cilium, no operators yet)
-  2. Run through all assertions
-  3. Tear down cluster
+- [x] **01-run** — `run.sh` setup + all assertions. On an existing cluster: `run.sh --context NAME`. Setup keeps the
+  image that runs there. `SCENARIO_IMAGE` names another one that the nodes can get.
 
-- [x] **01-assert-setup** — Verify `chorister setup --dry-run` completes without error.
+- [x] **01-assert-setup** — `chorister setup` with the image, and once more without:
+  - The controller runs that image, and the second setup changes nothing
+  - Somebody deletes an admission rule: `--dry-run` says so and changes nothing, `setup` brings it back
+  - The `ChoCluster` says that chorister, its kinds, webhooks and rules are ready
 
-- [x] **01-assert-cluster-bootstrap** — Create a `ChoCluster` CR and verify:
-  - Controller pod is Running in `cho-system`
-  - CRDs are registered (all 12)
-  - `chorister admin app list` returns empty list (not an error)
-
-- [x] **01-assert-app-create** — Create a `ChoApplication` via `chorister admin app create`:
-  - Assert domain namespaces are created: `myapp-payments`, `myapp-auth`
-  - Assert default-deny NetworkPolicy exists in each namespace
-  - Assert `chorister status --app myapp` shows both domains
+- [x] **01-assert-app-create** — `chorister admin app create`:
+  - The application gets ready, and `chorister admin app list` and `chorister status` show it with both domains
+  - In each domain a policy closes both directions for every pod, and an administrator can't delete it
 
 - [x] **01-assert-cli-version** — `chorister version` prints version string, non-empty.
 
