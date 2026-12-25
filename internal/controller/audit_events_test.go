@@ -1248,6 +1248,130 @@ var _ = Describe("Audit events", func() {
 		Expect(said).To(Equal([]string{"ApplicationCreated", "ApplicationGone", "ApplicationCreated"}))
 	})
 
+	// Whoever has the token of chorister's pod can give somebody access with it. chorister never edits
+	// these objects and never makes one, and deletes them for two reasons only.
+	It("tells what somebody did with chorister's own account from what chorister does itself", func() {
+		meta := func(n string) metav1.ObjectMeta {
+			list, err := edits.Add(nil, 0, edits.Edit{User: auditActorController, What: edits.Spec, At: time.Now(), Generation: 1})
+			Expect(err).NotTo(HaveOccurred())
+			return metav1.ObjectMeta{Name: n, Namespace: ns, Annotations: map[string]string{edits.Annotation: edits.Encode(list)}}
+		}
+		// said returns the events, with a star for the note that somebody used the account.
+		said := func() []string {
+			list := make([]string, 0, len(log.Events))
+			for _, e := range log.GetEvents() {
+				entry := e.Action + " by " + e.Actor
+				if e.Details["account"] == edits.OwnAccount {
+					entry += " *"
+				}
+				Expect(e.Details["note"]).NotTo(ContainSubstring("on record already"), entry)
+				list = append(list, entry)
+			}
+			log.Events = nil
+			return list
+		}
+		const used = byController + " *"
+		app := newApp("api", "web")
+		ar := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		mr := &ChoDomainMembershipReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		sr := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		pr := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		cr := &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(ar, app)
+		log.Events = nil
+
+		member := func(n string) *choristerv1alpha1.ChoDomainMembership {
+			return &choristerv1alpha1.ChoDomainMembership{ObjectMeta: meta(name + n),
+				Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: name, Domain: "api", Identity: "mallory", Role: "viewer"}}
+		}
+		sandbox := func(n string) *choristerv1alpha1.ChoSandbox {
+			return &choristerv1alpha1.ChoSandbox{ObjectMeta: meta(name + n),
+				Spec: choristerv1alpha1.ChoSandboxSpec{Application: name, Domain: "api", Name: "x" + n, Owner: "mallory"}}
+		}
+		m, sb := member(""), sandbox("")
+		request := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: meta(name),
+			Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: name, Domain: "api", Sandbox: "x", RequestedBy: "system:serviceaccount:cho-system:x"}}
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		create := func(obj client.Object) func() {
+			return func() { ExpectWithOffset(1, k8sClient.Create(ctx, obj)).To(Succeed()) }
+		}
+		change := func(obj client.Object, what string, how func()) func() {
+			return func() { edit(obj, auditActorController, what, how) }
+		}
+		isolate := func(value string) func() {
+			return func() { app.Annotations["chorister.dev/isolate-api"] = value }
+		}
+		for _, step := range []struct {
+			what string
+			r    reconcile.Reconciler
+			obj  client.Object
+			do   func()
+			said []string
+		}{
+			{"gives access", mr, m, create(m), []string{"MembershipGranted" + used}},
+			{"gives more of it", mr, m, change(m, edits.Spec, func() { m.Spec.Role = "org-admin" }), []string{"MembershipChanged" + used}},
+			{"ends it: the end itself is chorister's", mr, m, change(m, edits.Spec, func() { m.Spec.ExpiresAt = &metav1.Time{Time: time.Now().Add(-time.Hour)} }),
+				[]string{"MembershipEdited" + used, "MembershipExpired" + byController}},
+			{"deletes the membership", mr, m, change(m, edits.Deletion, func() {}), []string{"MembershipRemoved" + used}},
+			{"asks for fewer approvals", ar, app, change(app, edits.Spec, func() { app.Spec.Policy.Promotion.RequiredApprovers = 2 }), []string{"ApplicationChanged" + used}},
+			{"isolates", ar, app, change(app, edits.Isolated+"api", isolate("true")), []string{"DomainIsolated" + used}},
+			{"lifts that", ar, app, change(app, edits.Restored+"api", isolate("false")), []string{"DomainRestored" + used}},
+			{"removes a domain", ar, app, change(app, edits.RemovedDomain+"web", func() { app.Spec.Domains = app.Spec.Domains[:1] }),
+				[]string{"ApplicationChanged" + used, "DomainNamespaceDeleted" + used}},
+			{"makes a sandbox", sr, sb, create(sb), []string{"SandboxCreated" + used}},
+			{"gives it to somebody", sr, sb, change(sb, edits.Spec, func() { sb.Spec.Owner = "carl" }), []string{"SandboxChanged" + used}},
+			{"asks for a promotion", pr, request, create(request), []string{"PromotionRequested by system:serviceaccount:cho-system:x *"}},
+			{"deletes the request", pr, request, change(request, edits.Deletion, func() {}), []string{"PromotionDeleted" + used}},
+			{"deletes the sandbox", sr, sb, change(sb, edits.Deletion, func() {}), []string{"SandboxDestroyed" + used}},
+			{"makes a cluster", cr, cluster, func() { cluster.Annotations = meta("").Annotations; create(cluster)() }, nil},
+			{"changes it", cr, cluster, change(cluster, edits.Spec, func() { cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{Enabled: new(bool)} }), []string{"ClusterChanged" + used}},
+			{"deletes it", cr, cluster, change(cluster, edits.Deletion, func() {}), []string{"ClusterDeleted" + used}},
+		} {
+			By("somebody " + step.what)
+			step.do()
+			settle(step.r, step.obj)
+			got := said()
+			if step.said == nil {
+				Expect(got).To(ContainElement("ClusterCreated" + used)) // among those about the rules
+				continue
+			}
+			Expect(got).To(Equal(step.said), step.what)
+		}
+
+		By("chorister deletes an idle sandbox itself")
+		days := 1
+		edit(app, "alice", edits.Spec, func() { app.Spec.Policy.Sandbox = &choristerv1alpha1.SandboxPolicy{MaxIdleDays: &days} })
+		settle(ar, app)
+		idle := sandbox("-idle")
+		Expect(k8sClient.Create(ctx, idle)).To(Succeed())
+		settle(sr, idle)
+		webhooksSeen(48 * time.Hour)
+		longIdle(idle)
+		Expect(k8sClient.Status().Update(ctx, idle)).To(Succeed())
+		log.Events = nil
+		settle(noting{sr, sr.Client, func(c client.Client) { sr.Client = c }}, idle)
+		Expect(said()).To(Equal([]string{"SandboxAutoDestroyed" + byController}))
+
+		By("chorister deletes what names an application that somebody else deletes")
+		m, sb, request = member("-last"), sandbox("-last"), request.DeepCopy()
+		request.ObjectMeta = meta(name + "-last")
+		for _, obj := range []client.Object{m, sb, request} {
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+		}
+		settle(mr, m)
+		settle(sr, sb)
+		settle(pr, request)
+		log.Events = nil
+		edit(app, "frank", edits.Deletion, func() {})
+		settle(noting{ar, ar.Client, func(c client.Client) { ar.Client = c }}, app)
+		settle(mr, m)
+		settle(sr, sb)
+		settle(pr, request)
+		settle(ar, app)
+		Expect(said()).To(Equal([]string{"DomainNamespaceDeleted by frank", "MembershipRemoved by frank", "SandboxDestroyed by frank",
+			"PromotionDeleted by frank", "ApplicationDeleted by frank"}))
+	})
+
 	It("records sandboxes from creation to their end", func() {
 		app := newApp("api")
 		days := 1
@@ -1365,6 +1489,39 @@ var _ = Describe("Audit events", func() {
 })
 
 // freshCopy returns a copy that can be created even if obj came from the API server.
+// noting reconciles with a client that leaves the note of the webhook when chorister deletes.
+type noting struct {
+	reconcile.Reconciler
+	c   client.Client
+	set func(client.Client)
+}
+
+func (n noting) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+	n.set(notingClient{n.c})
+	defer n.set(n.c)
+	return n.Reconciler.Reconcile(ctx, req)
+}
+
+type notingClient struct{ client.Client }
+
+func (c notingClient) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	if len(obj.GetFinalizers()) > 0 {
+		there := obj.DeepCopyObject().(client.Object)
+		if err := c.Get(ctx, client.ObjectKeyFromObject(obj), there); err != nil {
+			return err
+		}
+		list, err := edits.Add(edits.Of(there), 0, edits.Edit{User: auditActorController, What: edits.Deletion, At: time.Now()})
+		if err != nil {
+			return err
+		}
+		there.SetAnnotations(map[string]string{edits.Annotation: edits.Encode(list)})
+		if err := c.Update(ctx, there); err != nil {
+			return err
+		}
+	}
+	return c.Client.Delete(ctx, obj, opts...)
+}
+
 func freshCopy(obj runtime.Object) client.Object {
 	c := obj.DeepCopyObject().(client.Object)
 	c.SetResourceVersion("")

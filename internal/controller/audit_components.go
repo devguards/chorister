@@ -55,9 +55,6 @@ const (
 	actionComponentChanged = "SandboxComponentChanged"
 	actionComponentDeleted = "SandboxComponentDeleted"
 
-	// ownAccountNote is about whoever has the token of chorister's pod.
-	ownAccountNote = "chorister never changes a component in a sandbox by itself: somebody used its account"
-
 	notSeenNote = "the controller did not see the component as this person left it"
 
 	// componentInterval is how long several edits of one component are collected for one event
@@ -366,7 +363,7 @@ func newComponentEvent(sandbox *choristerv1alpha1.ChoSandbox, namespace, compone
 	event.Resource, event.Namespace = component, namespace
 	details["sandbox"] = sandbox.Spec.Name
 	if actor == auditActorController {
-		details["account"] = ownAccountNote
+		details["account"] = edits.OwnAccount
 	}
 	return event
 }

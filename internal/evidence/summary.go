@@ -31,6 +31,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/report"
 )
@@ -382,18 +383,22 @@ func (s *summary) membershipSection() {
 	slices.SortStableFunc(s.c.memberships, func(a, b choristerv1alpha1.ChoDomainMembership) int {
 		return cmp.Or(cmp.Compare(a.Spec.Domain, b.Spec.Domain), cmp.Compare(a.Spec.Identity, b.Spec.Identity))
 	})
-	rows := [][]string{}
+	rows, own := [][]string{}, false
 	for i := range s.c.memberships {
 		m := &s.c.memberships[i]
 		last := none
 		if said := about[membershipKey(m)]; len(said) > 0 {
 			e := &said[len(said)-1]
+			own = own || e.Details["account"] == edits.OwnAccount
 			last = text(fmt.Sprintf("%s, %s (event %d)", words(strings.TrimPrefix(e.Action, "Membership")), e.Actor, e.Seq))
 		}
 		rows = append(rows, []string{text(m.Spec.Identity), text(m.Spec.Domain), text(m.Spec.Role), text(m.Status.Phase),
 			at(m.CreationTimestamp.Time), when(m.Spec.ExpiresAt), last})
 	}
 	s.table([]string{"Who", "Domain", "Role", "State", "Since", "Until", "Last event"}, rows)
+	if own {
+		s.line(ownAccountLine)
+	}
 }
 
 func (s *summary) scanSection() {

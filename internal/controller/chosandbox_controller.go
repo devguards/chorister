@@ -143,8 +143,7 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			}
 			log.Info("Cleaned up sandbox namespace", "namespace", nsName)
 
-			controllerutil.RemoveFinalizer(sandbox, sandboxFinalizerName)
-			if err := r.Update(ctx, sandbox); err != nil {
+			if err := patchFinalizer(ctx, r.Client, sandbox, sandboxFinalizerName, controllerutil.RemoveFinalizer); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -153,8 +152,7 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	// Add finalizer if not present
 	if !controllerutil.ContainsFinalizer(sandbox, sandboxFinalizerName) {
-		controllerutil.AddFinalizer(sandbox, sandboxFinalizerName)
-		if err := r.Update(ctx, sandbox); err != nil {
+		if err := patchFinalizer(ctx, r.Client, sandbox, sandboxFinalizerName, controllerutil.AddFinalizer); err != nil {
 			return ctrl.Result{}, err
 		}
 		if err := r.Get(ctx, req.NamespacedName, sandbox); err != nil {

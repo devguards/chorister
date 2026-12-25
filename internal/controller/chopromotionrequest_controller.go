@@ -96,10 +96,8 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 	// Before the content is there, nobody can approve. So whatever was approved
 	// can't disappear without an event.
-	if controllerutil.AddFinalizer(pr, choristerv1alpha1.PromotionFinalizer) {
-		if err := r.Update(ctx, pr); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := patchFinalizer(ctx, r.Client, pr, choristerv1alpha1.PromotionFinalizer, controllerutil.AddFinalizer); err != nil {
+		return ctrl.Result{}, err
 	}
 	production, cluster, unconnected := r.resolveProductionClient(ctx, pr)
 	var content promotionContent

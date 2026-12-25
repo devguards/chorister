@@ -148,8 +148,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			if err := auditEnd(ctx, r.Client, r.AuditLogger, app, audit.ActionApplicationDeleted, map[string]string{}); err != nil {
 				return ctrl.Result{}, err
 			}
-			controllerutil.RemoveFinalizer(app, applicationFinalizerName)
-			if err := r.Update(ctx, app); err != nil {
+			if err := patchFinalizer(ctx, r.Client, app, applicationFinalizerName, controllerutil.RemoveFinalizer); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -158,8 +157,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// Add finalizer if not present
 	if !controllerutil.ContainsFinalizer(app, applicationFinalizerName) {
-		controllerutil.AddFinalizer(app, applicationFinalizerName)
-		if err := r.Update(ctx, app); err != nil {
+		if err := patchFinalizer(ctx, r.Client, app, applicationFinalizerName, controllerutil.AddFinalizer); err != nil {
 			return ctrl.Result{}, err
 		}
 		// Re-fetch after update to avoid conflicts
@@ -591,6 +589,7 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 		} else {
 			details["reason"] = reasonOfApplication
 			actor = deleter(app, details)
+			byOwnAccount(app, actor, details)
 		}
 		event := newAuditEvent(app, "DomainNamespaceDeleted", actor, auditResultStarted, details,
 			string(ns.UID), strconv.FormatInt(app.Generation, 10)) // The domain can come back before the namespace goes.

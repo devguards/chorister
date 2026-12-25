@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/redact"
 )
@@ -507,8 +508,9 @@ func (s *summary) loggedMemberships() {
 	s.line("Access that was given through chorister in the period or before, and when it ended. Where it was changed in between, each time has a line. " +
 		"Administrators of the cluster can do everything and are not in this list.\n")
 	all := s.accessGiven()
-	rows := make([][]string, 0, len(all))
+	rows, own := make([][]string, 0, len(all)), false
 	for _, a := range all {
+		own = own || a.Details["account"] == edits.OwnAccount || a.end != nil && a.end.Details["account"] == edits.OwnAccount
 		until, ending := "**no event says**", none
 		if a.end != nil {
 			until, ending = at(a.end.Timestamp), fmt.Sprintf("%s, %s (event %d)", text(words(strings.TrimPrefix(a.end.Action, "Membership"))), text(a.end.Actor), a.end.Seq)
@@ -521,4 +523,7 @@ func (s *summary) loggedMemberships() {
 		return
 	}
 	s.table([]string{"Who", "Domain", "Role", "From", "Given by", "To", "What ended it"}, rows)
+	if own {
+		s.line(ownAccountLine)
+	}
 }

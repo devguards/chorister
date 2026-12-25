@@ -47,6 +47,10 @@ const (
 // Controller is the name for what the controller does by itself.
 const Controller = "system:chorister-controller"
 
+// OwnAccount is in the detail "account" of an event about something that has Controller as its
+// author and that chorister never does by itself: somebody used the token of its pod.
+const OwnAccount = "chorister never does this by itself: somebody used its account"
+
 // maxNotes limits the notes that no audit event tells of yet. One is one person
 // and one kind of change, so this only matters when the controller can't write
 // events for long.

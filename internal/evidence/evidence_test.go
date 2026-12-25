@@ -41,6 +41,7 @@ import (
 	"github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/report"
 )
 
@@ -354,6 +355,9 @@ func TestFindingsFromEvents(t *testing.T) {
 		policy  = "NetworkPolicy shop-web/emergency"
 		missing = "ValidatingAdmissionPolicy chorister-rights is missing; ValidatingAdmissionPolicyBinding chorister-rights is missing"
 	)
+	const never = ". chorister never does this by itself. It takes the token of chorister's pod. " + whoDidIt
+	granted := audit.Event{Action: "MembershipGranted", Actor: edits.Controller, Resource: "ChoDomainMembership/m", Domain: web,
+		Details: map[string]string{"identity": "mallory@x", "role": "org-admin", "account": edits.OwnAccount}}
 	const (
 		meanwhile = ". An administrator could change things in that time without a record. Look at "
 		ofShop    = "the application shop, its memberships, sandboxes, ChoNetworks and promotion requests, with their status"
@@ -457,6 +461,19 @@ func TestFindingsFromEvents(t *testing.T) {
 		"a sandbox without its namespace": {events: []audit.Event{event("SandboxNamespaceGone", "namespace", "shop-web-sandbox-dana", "name", "dana", "owner", "dana@x", "goneAfter", "2026-01-01T00:30:00Z", "goneBefore", "2026-01-01T01:00:00Z")}, ended: []string{
 			"At 2026-01-01 01:00:00: **The namespace of a sandbox was deleted, and not by chorister**: shop-web-sandbox-dana of dana@x, with everything in it. " +
 				"It went between 2026-01-01 00:30:00 and 2026-01-01 01:00:00. chorister can't tell who did it, only the log of the Kubernetes API server can (see event 1)"}},
+		"access by chorister's own account": {events: []audit.Event{granted, {Action: "MembershipExpired", Actor: edits.Controller, Resource: "ChoDomainMembership/m", Domain: web},
+			{Action: "SandboxAutoDestroyed", Actor: edits.Controller, Resource: "ChoSandbox/old", Domain: web, Details: map[string]string{"owner": "dana@x"}}}, ended: []string{
+			"At 2026-01-01 01:00:00: **Somebody used chorister's own account**: ChoDomainMembership/m (membership granted, mallory@x as org-admin) in domain web" + never + " (see event 1)"}},
+		"much by chorister's own account": {events: []audit.Event{granted,
+			{Action: "ApplicationChanged", Resource: "ChoApplication/shop", Details: map[string]string{"changed": "policy", "account": edits.OwnAccount}},
+			{Action: "SandboxCreated", Resource: "ChoSandbox/try", Domain: web, Details: map[string]string{"owner": "mallory@x", "account": edits.OwnAccount}},
+			{Action: "PromotionDeleted", Resource: "ChoPromotionRequest/p", Domain: web, Details: map[string]string{"account": edits.OwnAccount}},
+			event("DomainNamespaceDeleted", "namespace", "shop-web", "lastBackup", "web/main", "account", edits.OwnAccount),
+		}, ended: []string{
+			"**Somebody used chorister's own account**: 5 times, the first at 2026-01-01 01:00:00, the last until 05:00:00. It was about ChoDomainMembership/m (membership granted, mallory@x as org-admin) in domain web, " +
+				"ChoApplication/shop (application changed, policy), ChoSandbox/try (sandbox created, owner mallory@x) in domain web, ChoPromotionRequest/p (promotion deleted) in domain web " +
+				"and ChoApplication/shop (domain namespace deleted) in domain web" + never + " (see part 8)",
+			"At 2026-01-01 05:00:00: **Production data was deleted, and its last backup is in the bucket**: database web/main. What went is namespace shop-web (see event 5)"}},
 		"what has no seal": {events: []audit.Event{event("PromotionApprovalRefused", "named", "olga@x", "reason", "no seal fits"),
 			event("AuditEventsRefused", "claimed", "PromotionApprovalGiven by olga@x", "reason", "no seal fits")}, ended: []string{
 			"At 2026-01-01 01:00:00: **An approval that chorister did not count**: in the name of olga@x in request shop. The reason: no seal fits (see event 1)",

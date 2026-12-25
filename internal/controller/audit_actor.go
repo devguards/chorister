@@ -44,6 +44,16 @@ const (
 	undoneReason = "it was changed and changed back before the controller looked, so nothing differs from the last event"
 )
 
+// byOwnAccount notes in the details of an event about obj that somebody used chorister's own
+// account, if the actor says so. chorister itself makes and edits only the ChoNetworks of
+// production. What it deletes itself, the callers know.
+func byOwnAccount(obj client.Object, actor string, details map[string]string) {
+	s := auditSubjectOf(obj)
+	if actor == auditActorController && (s.kind != "ChoNetwork" || obj.GetNamespace() != s.application+"-"+s.domain) {
+		details["account"] = edits.OwnAccount
+	}
+}
+
 // unrecordedEdits returns the notes about edits that no event tells of yet, oldest
 // first.
 func unrecordedEdits(obj client.Object) []edits.Edit {
@@ -81,6 +91,7 @@ func editEvents(obj client.Object, list []edits.Edit) []audit.Event {
 		} else if e.What != edits.Spec || e.Generation != obj.GetGeneration() {
 			details["note"] = "the controller did not see the object as this person left it"
 		}
+		byOwnAccount(obj, e.User, details)
 		events = append(events, newAuditEvent(obj, action, e.User, auditResultSuccess, details, strconv.FormatInt(e.Seq, 10)))
 	}
 	return events
@@ -104,6 +115,7 @@ func editor(obj client.Object, details map[string]string) (actor string, others 
 	}
 	last := list[len(list)-1]
 	maps.Copy(details, editDetails(last))
+	byOwnAccount(obj, last.User, details)
 	if known == recordRefused { // Nobody knows how many edits the log doesn't have.
 		return last.User, editEvents(obj, list[:len(list)-1])
 	}
@@ -146,14 +158,15 @@ func withoutAsker(obj client.Object) []string {
 // giver returns who gave what obj asks for, now that chorister can make it. That is who made
 // the last edit, also if chorister said no to that at first.
 func giver(obj client.Object, details map[string]string) (actor string, others []audit.Event) {
-	if actor, others = editor(obj, details); actor != auditActorController {
-		return actor, others
+	if audited := *auditSubjectOf(obj).audited; audited == nil || audited.Generation != obj.GetGeneration() {
+		return editor(obj, details)
 	}
 	if actor = asker(obj); actor == auditActorUnknown {
 		details[actorUnknownDetail] = actorUnknownReason
 	}
 	details["note"] = "the edit that asked for this is on record already: chorister could not give it then, or took it away in between"
-	return actor, others
+	byOwnAccount(obj, actor, details)
+	return actor, nil
 }
 
 // remover returns who took a domain out of the application, and adds when to the
@@ -162,6 +175,7 @@ func remover(app *choristerv1alpha1.ChoApplication, domain string, details map[s
 	for _, e := range slices.Backward(edits.Of(app)) {
 		if e.What == edits.RemovedDomain+domain {
 			details["editedAt"] = e.At.UTC().Format(time.RFC3339)
+			byOwnAccount(app, e.User, details)
 			return e.User
 		}
 	}
@@ -173,7 +187,8 @@ func remover(app *choristerv1alpha1.ChoApplication, domain string, details map[s
 // apart. An older note is about one that failed. Clocks may differ a little.
 const maxDeletionTime = 5 * time.Minute
 
-// deleter returns who deleted obj, and adds when to the details.
+// deleter returns who deleted obj, and adds when to the details. chorister deletes some of
+// these itself, so the callers say when it is somebody who used its account.
 func deleter(obj client.Object, details map[string]string) string {
 	actor := ""
 	var others []string
@@ -203,15 +218,20 @@ func deleter(obj client.Object, details map[string]string) string {
 // there until everything that names it is gone.
 func endedBy(ctx context.Context, c client.Client, obj client.Object, details map[string]string) (string, error) {
 	actor := deleter(obj, details)
-	if _, isApp := obj.(*choristerv1alpha1.ChoApplication); isApp || actor != auditActorController && actor != auditActorUnknown {
+	s := auditSubjectOf(obj)
+	if s.kind == "ChoApplication" || s.kind == "ChoCluster" {
+		byOwnAccount(obj, actor, details)
+		return actor, nil
+	} else if actor != auditActorController && actor != auditActorUnknown {
 		return actor, nil
 	}
 	app := &choristerv1alpha1.ChoApplication{}
-	key := client.ObjectKey{Namespace: obj.GetNamespace(), Name: auditSubjectOf(obj).application}
-	if err := c.Get(ctx, key, app); err != nil {
-		return actor, client.IgnoreNotFound(err)
+	key := client.ObjectKey{Namespace: obj.GetNamespace(), Name: s.application}
+	if err := c.Get(ctx, key, app); client.IgnoreNotFound(err) != nil {
+		return actor, err
 	}
 	if app.DeletionTimestamp.IsZero() || obj.GetDeletionTimestamp().Before(app.DeletionTimestamp) {
+		byOwnAccount(obj, actor, details)
 		return actor, nil
 	}
 	details["reason"] = reasonOfApplication

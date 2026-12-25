@@ -62,8 +62,7 @@ func (r *ChoPromotionRequestReconciler) finalizePromotion(ctx context.Context, p
 		newAuditEvent(pr, "PromotionDeleted", actor, auditResultSuccess, details)); err != nil {
 		return err
 	}
-	controllerutil.RemoveFinalizer(pr, choristerv1alpha1.PromotionFinalizer)
-	return r.Update(ctx, pr)
+	return patchFinalizer(ctx, r.Client, pr, choristerv1alpha1.PromotionFinalizer, controllerutil.RemoveFinalizer)
 }
 
 // failWithApplication ends a promotion that is being carried out while its application is

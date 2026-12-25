@@ -1145,12 +1145,12 @@ var _ = Describe("The namespace of a sandbox", func() {
 		Expect(err).NotTo(HaveOccurred())
 		sandboxes := &ChoSandboxReconciler{Scheme: k8sClient.Scheme(), AuditLogger: log, Client: interceptor.NewClient(base, interceptor.Funcs{
 			// Letting the sandbox go fails once, so chorister looks again at what it deletes.
-			Update: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.UpdateOption) error {
+			Patch: func(ctx context.Context, c client.WithWatch, o client.Object, patch client.Patch, options ...client.PatchOption) error {
 				if _, ok := o.(*choristerv1alpha1.ChoSandbox); ok && o.GetDeletionTimestamp() != nil && refusals > 0 {
 					refusals--
 					return errors.New("not now")
 				}
-				return c.Update(ctx, o, options...)
+				return c.Patch(ctx, o, patch, options...)
 			},
 		})}
 		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},

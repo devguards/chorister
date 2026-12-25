@@ -966,6 +966,8 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 	return strays
 }
 
+const ownAccountLine = "\"" + edits.Controller + "\" is somebody who used chorister's own account: chorister changes nothing in a sandbox and gives nobody access by itself.\n"
+
 const whoDidIt = "chorister can't tell who did it, only the log of the Kubernetes API server can"
 
 // lost says which promotion brought what is missing, and when it can have gone.
@@ -1010,6 +1012,13 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 	for i := range events {
 		e := &events[i]
 		found := finding{rank: notApproved, from: e.Timestamp, until: e.Timestamp, events: []uint64{e.Seq}}
+		if e.Details["account"] == edits.OwnAccount {
+			own := found
+			own.title = "Somebody used chorister's own account"
+			own.detail = usedFor(e)
+			own.about, own.advice = []string{own.detail}, "chorister never does this by itself. It takes the token of chorister's pod. "+whoDidIt
+			f.add(own)
+		}
 		_, name, _ := strings.Cut(e.Resource, "/")
 		switch e.Action {
 		case "PromotionApprovalRefused":
@@ -1066,14 +1075,6 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			}
 			found.detail += lost(func(name string) string { return e.Details[name] })
 			found.about, found.advice = []string{e.Details["namespace"]}, whoDidIt
-		case "SandboxComponentCreated", "SandboxComponentChanged", "SandboxComponentDeleted", "NetworkCreated", "NetworkChanged", "NetworkEdited", "NetworkDeleted":
-			if e.Actor != edits.Controller || e.Namespace == e.Application+"-"+e.Domain {
-				continue // In production chorister does what a promotion says.
-			}
-			found.title = "Somebody used chorister's own account to change a sandbox"
-			found.detail = fmt.Sprintf("%s %s in %s. chorister changes nothing there by itself, so nobody can tell who this was. It takes the token of chorister's pod",
-				componentVerbs[e.Action], e.Resource, e.Namespace)
-			found.about, found.advice = []string{e.Namespace + "/" + name}, whoDidIt
 		case "CiliumSettingsRefused":
 			found.rank = pathOpen // Without policies in force everything is open.
 			found.title = "A note about the settings of Cilium that chorister did not go by"
@@ -1117,6 +1118,27 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 		}
 		f.add(found)
 	}
+}
+
+// usedFor says what somebody did with chorister's own account.
+func usedFor(e *audit.Record) string {
+	if verb := componentVerbs[e.Action]; verb != "" {
+		return fmt.Sprintf("%s %s in %s", verb, e.Resource, e.Namespace)
+	}
+	what := strings.ToLower(words(e.Action))
+	switch d := e.Details; {
+	case d["identity"] != "":
+		what += fmt.Sprintf(", %s as %s", d["identity"], d["role"])
+	case d["owner"] != "":
+		what += ", owner " + d["owner"]
+	case d["changed"] != "":
+		what += ", " + d["changed"]
+	}
+	what = fmt.Sprintf("%s (%s)", e.Resource, what)
+	if e.Domain != "" {
+		what += " in domain " + e.Domain
+	}
+	return what
 }
 
 // clusterDeletedBefore returns the deletion of the ChoCluster if that is why a new one has no

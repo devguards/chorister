@@ -555,9 +555,11 @@ func isolationChanges(app *choristerv1alpha1.ChoApplication) (facts []string, ev
 		if !isolate {
 			domain, action = strings.TrimPrefix(e.What, edits.Restored), "DomainRestored"
 		}
-		event := newAuditEvent(app, action, e.User, auditResultSuccess, editDetails(e), domain, strconv.FormatInt(e.Seq, 10))
-		event.Domain = domain
-		events = append(events, event)
+		details := editDetails(e)
+		byOwnAccount(app, e.User, details)
+		isolation := newAuditEvent(app, action, e.User, auditResultSuccess, details, domain, strconv.FormatInt(e.Seq, 10))
+		isolation.Domain = domain
+		events = append(events, isolation)
 		noted[domain] = isolate
 	}
 	unnoted := func(action string, domains, unless []string) {
@@ -707,6 +709,7 @@ func auditSandboxEnd(ctx context.Context, c client.Client, logger audit.Logger, 
 	}
 	if idle := meta.FindStatusCondition(sb.Status.Conditions, "IdleAutoDestroy"); idle != nil {
 		action, actor = "SandboxAutoDestroyed", auditActorController
+		delete(details, "account")
 		details["reason"] = idle.Message
 	}
 	return writeAudit(ctx, c, logger, sb, newAuditEvent(sb, action, actor, auditResultStarted, details))
@@ -735,6 +738,9 @@ func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.
 	})
 	if pr.Spec.ExternalRef != "" {
 		requested["externalRef"] = pr.Spec.ExternalRef
+	}
+	if slices.ContainsFunc(edits.Of(pr), func(e edits.Edit) bool { return e.What == edits.Spec && e.User == auditActorController }) {
+		requested["account"] = edits.OwnAccount // chorister asks for no promotion.
 	}
 	record("requested", newAuditEvent(pr, "PromotionRequested", pr.Spec.RequestedBy, auditResultSuccess, requested))
 

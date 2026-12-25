@@ -112,10 +112,8 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	// The finalizer has to be there before any access is given out.
-	if controllerutil.AddFinalizer(membership, membershipFinalizerName) {
-		if err := r.Update(ctx, membership); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := patchFinalizer(ctx, r.Client, membership, membershipFinalizerName, controllerutil.AddFinalizer); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// Check membership expiry
@@ -524,8 +522,7 @@ func (r *ChoDomainMembershipReconciler) finalizeMembership(ctx context.Context, 
 	if err := auditEnd(ctx, r.Client, r.AuditLogger, membership, "MembershipRemoved", factDetails(nil, membershipFacts(membership))); err != nil {
 		return err
 	}
-	controllerutil.RemoveFinalizer(membership, membershipFinalizerName)
-	if err := r.Update(ctx, membership); err != nil {
+	if err := patchFinalizer(ctx, r.Client, membership, membershipFinalizerName, controllerutil.RemoveFinalizer); err != nil {
 		return err
 	}
 	logf.FromContext(ctx).Info("Removed access of deleted ChoDomainMembership",

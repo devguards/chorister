@@ -124,8 +124,8 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if deleting && !controllerutil.ContainsFinalizer(cluster, clusterFinalizerName) {
 		return ctrl.Result{}, nil
 	}
-	if !deleting && controllerutil.AddFinalizer(cluster, clusterFinalizerName) {
-		if err := r.Update(ctx, cluster); err != nil {
+	if !deleting {
+		if err := patchFinalizer(ctx, r.Client, cluster, clusterFinalizerName, controllerutil.AddFinalizer); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -179,8 +179,7 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	if deleting {
-		controllerutil.RemoveFinalizer(cluster, clusterFinalizerName)
-		return ctrl.Result{}, r.Update(ctx, cluster)
+		return ctrl.Result{}, patchFinalizer(ctx, r.Client, cluster, clusterFinalizerName, controllerutil.RemoveFinalizer)
 	}
 
 	if isNew {

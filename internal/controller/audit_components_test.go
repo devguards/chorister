@@ -173,7 +173,7 @@ var _ = Describe("Who changes what in a sandbox", func() {
 		later()
 		see()
 		Expect(events()[3:]).To(Equal([]string{"SandboxComponentChanged by " + edits.Controller}))
-		Expect(last()).To(HaveKeyWithValue("account", ownAccountNote))
+		Expect(last()).To(HaveKeyWithValue("account", edits.OwnAccount))
 
 		By("deleting it and making another one before anybody looks")
 		edit("dave", "x:6")
@@ -199,8 +199,20 @@ var _ = Describe("Who changes what in a sandbox", func() {
 			"ChoQueue":    {&ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, map[string]any{"type": "nats", "resources": half}},
 			"ChoStorage":  {&ChoStorageReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, map[string]any{"variant": "block", "size": "0.5Gi"}},
 			"ChoDatabase": {&ChoDatabaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, map[string]any{"engine": "postgres", "resources": half}},
+			"ChoDomainMembership": {&ChoDomainMembershipReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log},
+				map[string]any{"identity": "a", "role": "viewer", "oidcGroup": ""}},
+			"ChoPromotionRequest": {&ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log},
+				map[string]any{"sandbox": "half", "requestedBy": "a", "externalRef": ""}},
+			"ChoApplication": {&ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log},
+				map[string]any{"owners": []any{"a"}, "domains": []any{map[string]any{"name": "d"}},
+					"policy": map[string]any{"compliance": "essential", "promotion": map[string]any{"requiredApprovers": 1, "allowedRoles": []any{"developer"}},
+						"quotas": map[string]any{"defaultPerDomain": map[string]any{"cpu": "0.5"}}}}},
+			"ChoCluster": {&ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log},
+				map[string]any{"observability": map[string]any{"enabled": false}, "finops": map[string]any{"rates": map[string]any{"cpuPerHour": "0.5"}}}},
 		} {
-			part.spec["application"], part.spec["domain"] = sandbox.Spec.Application, "d"
+			if kind != "ChoApplication" && kind != "ChoCluster" {
+				part.spec["application"], part.spec["domain"] = sandbox.Spec.Application, "d"
+			}
 			obj := &unstructured.Unstructured{Object: map[string]any{"spec": part.spec}}
 			obj.SetGroupVersionKind(choristerv1alpha1.GroupVersion.WithKind(kind))
 			obj.SetName("half")

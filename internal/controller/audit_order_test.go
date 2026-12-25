@@ -70,6 +70,9 @@ func (k *killSwitch) client() client.Client {
 		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 			return k.step(func() error { return c.Update(ctx, obj, opts...) })
 		},
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			return k.step(func() error { return c.Patch(ctx, obj, patch, opts...) })
+		},
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			return k.step(func() error { return c.Delete(ctx, obj, opts...) })
 		},

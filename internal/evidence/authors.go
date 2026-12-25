@@ -221,7 +221,7 @@ func (s *summary) authorSection() {
 		if slices.ContainsFunc(all, func(a *authorship) bool {
 			return slices.ContainsFunc(a.authors, func(w author) bool { return w.name == edits.Controller })
 		}) {
-			s.line("\"" + edits.Controller + "\" is somebody who used chorister's own account: chorister changes nothing in a sandbox by itself.\n")
+			s.line(ownAccountLine)
 		}
 		s.list(items)
 	}
