@@ -1150,6 +1150,7 @@ var _ = Describe("A database with StackGres", func() {
 			By("the database being deleted before another one is made")
 			askFor(12, 12)
 			app.Annotations[choristerv1alpha1.WithoutBackupAnnotation] = "pay/main"
+			app.Annotations[edits.Annotation] = edits.Encode(append(edits.Of(app), edits.Edit{Seq: 1, User: "dana", What: edits.WithoutBackup + "pay/main", UIDs: []string{string(db.UID)}}))
 			Expect(c.Update(ctx, app)).To(Succeed())
 			Expect(c.Delete(ctx, db)).To(Succeed())
 			_, err = databases.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})

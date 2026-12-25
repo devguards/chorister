@@ -656,8 +656,8 @@ func (a *ChoApplication) IsIsolated(domain string) bool {
 
 // WithoutBackupAnnotation names the databases in production that may be deleted although there
 // is no last backup of them, as "domain/name", with commas between them. Whoever writes a name there
-// gives up what is in that database. chorister puts on record who did it, and takes the
-// name off when the database is gone.
+// gives up what is in the database that has it at that moment, and not in a later one. chorister puts
+// on record who did it, and takes the name off when the database is gone.
 const WithoutBackupAnnotation = "chorister.dev/delete-without-backup"
 
 // WithoutBackup returns the names in the WithoutBackupAnnotation, sorted.

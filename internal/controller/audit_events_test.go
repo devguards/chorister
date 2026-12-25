@@ -47,6 +47,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -547,7 +548,13 @@ var _ = Describe("Audit events", func() {
 				// As the webhook does, which keeps these two until what they are about is gone.
 				return e.Seq <= recorded && !strings.HasPrefix(e.What, edits.WithoutBackup) && !strings.HasPrefix(e.What, edits.RemovedDomain)
 			})
-			list, err := edits.Add(list, recorded, edits.Edit{User: user, What: what, At: time.Now(), Generation: generation})
+			note := edits.Edit{User: user, What: what, At: time.Now(), Generation: generation}
+			var err error
+			if database, ok := strings.CutPrefix(what, edits.WithoutBackup); ok {
+				note.UIDs, err = lastbackup.UIDs(ctx, k8sClient, obj.(*choristerv1alpha1.ChoApplication), database)
+				ExpectWithOffset(2, err).NotTo(HaveOccurred())
+			}
+			list, err = edits.Add(list, recorded, note)
 			ExpectWithOffset(2, err).NotTo(HaveOccurred())
 			annotations := map[string]string{}
 			maps.Copy(annotations, obj.GetAnnotations())
@@ -690,15 +697,20 @@ var _ = Describe("Audit events", func() {
 		settle(r, app)
 		Expect(app.Annotations).NotTo(HaveKey(choristerv1alpha1.WithoutBackupAnnotation), "the next one with this name isn't given up")
 
-		By("a promotion puts a database there again before the old one is gone")
-		for _, seen := range []time.Duration{-time.Hour, time.Hour} { // In this order: the second one takes the name off.
-			giveUp("erin", "db/main")
-			at := metav1.NewTime(time.Now().Add(seen))
+		By("a database gets there again before the volume of the old one is gone")
+		giveUp("erin", "db/main")
+		given := edits.Of(app)[len(edits.Of(app))-1].UIDs
+		Expect(given).To(HaveLen(1))
+		next := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: name + "-db"},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: name, Domain: "db", Engine: "postgres", Size: "small"}}
+		Expect(k8sClient.Create(ctx, next)).To(Succeed())
+		for _, uid := range []string{given[0], string(next.UID)} { // In this order: the second one takes the name off.
 			app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"db": {Resources: []choristerv1alpha1.PromotedComponent{
-				{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "main"}, SeenAt: &at}}}}
+				{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "main"}, UID: uid}}}}
 			Expect(r.forgetAllowed(ctx, app)).To(Succeed())
-			Expect(app.WithoutBackup()).To(HaveLen(map[bool]int{true: 1}[seen < 0]), "seen %s after it was given up", seen)
+			Expect(app.WithoutBackup()).To(HaveLen(map[bool]int{true: 1}[uid == given[0]]), "the event about the old one needs the name until it is written")
 		}
+		Expect(k8sClient.Delete(ctx, next)).To(Succeed())
 
 		By("the application is deleted")
 		log.Events = nil
@@ -719,6 +731,56 @@ var _ = Describe("Audit events", func() {
 			}
 		}
 		log.Events = nil
+	})
+
+	It("lets no new database go because somebody gave up the one before it with the same name", func() {
+		app := newApp("web", "db")
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		data := func(domain string) *corev1.PersistentVolumeClaim {
+			return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: name + "-" + domain,
+				Labels: map[string]string{"stackgres.io/cluster-name": domain + "-main"}},
+				Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}}}}
+		}
+		database := func() *choristerv1alpha1.ChoDatabase {
+			return &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: name + "-db"},
+				Spec: choristerv1alpha1.ChoDatabaseSpec{Application: name, Domain: "db", Engine: "postgres", Size: "small"}}
+		}
+		mayGo := func(db *choristerv1alpha1.ChoDatabase) error {
+			return lastbackup.OfDatabase(ctx, k8sClient, db, "db-main")
+		}
+		Expect(k8sClient.Create(ctx, data("web"))).To(Succeed())
+		claim, db := data("db"), database()
+		Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+		Expect(k8sClient.Create(ctx, db)).To(Succeed())
+
+		By("another domain waits for somebody to decide, so chorister doesn't get to the end of its work")
+		edit(app, "dave", edits.RemovedDomain+"web", func() { app.Spec.Domains = app.Spec.Domains[1:] })
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(err).To(MatchError(ContainSubstring("web/main")))
+
+		By("the database is given up and goes")
+		Expect(mayGo(db)).NotTo(Succeed())
+		edit(app, "erin", edits.WithoutBackup+"db/main", func() {
+			app.Annotations[choristerv1alpha1.WithoutBackupAnnotation] = "db/main"
+		})
+		Expect(mayGo(db)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, db)).To(Succeed())
+		Expect(mayGo(db)).To(Succeed(), "its volume is still there")
+
+		By("a new one with the same name")
+		claim.Finalizers = nil // No controller takes that of Kubernetes off here.
+		Expect(k8sClient.Update(ctx, claim)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, claim)).To(Succeed())
+		Expect(k8sClient.Create(ctx, data("db"))).To(Succeed())
+		next := database()
+		Expect(k8sClient.Create(ctx, next)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(err).To(MatchError(ContainSubstring("web/main")))
+		Expect(mayGo(next)).To(MatchError(ContainSubstring("no last backup of database db/main")))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		Expect(app.Annotations).NotTo(HaveKey(choristerv1alpha1.WithoutBackupAnnotation))
 	})
 
 	It("records the end of the logins of other domains before that of the application", func() {

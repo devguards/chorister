@@ -445,8 +445,8 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 	}
 	if action == actionArchiveDeleted && one.volume == nil && one.component.Kind == kindDatabase {
 		// It is let go only with a last backup, or if an administrator gave it up.
-		name := one.domain + "/" + one.component.Name
-		lastbackup.Note(details, app, lastbackup.Database{Name: name, Backup: one.backup, Saved: one.backup != nil && !slices.Contains(app.WithoutBackup(), name)})
+		name, uid := one.domain+"/"+one.component.Name, types.UID(one.component.UID)
+		lastbackup.Note(details, app, lastbackup.Database{Name: name, UID: uid, Backup: one.backup, Saved: one.backup != nil && !lastbackup.Allowed(app, name, uid)})
 	}
 	actor := auditActorUnknown
 	if one.state == missingGone || one.state == missingReplaced || one.state == volumeDeleted {

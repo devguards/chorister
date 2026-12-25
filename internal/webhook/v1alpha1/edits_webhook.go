@@ -69,7 +69,7 @@ func SetupEditsWebhookWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 	server := mgr.GetWebhookServer()
-	server.Register(mutateEditsPath, &webhook.Admission{Handler: &editRecorder{controllerUser: self, client: mgr.GetClient()}})
+	server.Register(mutateEditsPath, &webhook.Admission{Handler: &editRecorder{controllerUser: self, client: mgr.GetClient(), reader: mgr.GetAPIReader()}})
 	server.Register(validateDeletionPath, &webhook.Admission{Handler: &deletionRecorder{
 		controllerUser: self, reader: mgr.GetAPIReader(), writer: mgr.GetClient()}})
 	server.Register(mutateBackupJobPath, &webhook.Admission{Handler: backupJobs{}})
@@ -119,6 +119,7 @@ func byController(self string, user authenticationv1.UserInfo) bool {
 type editRecorder struct {
 	controllerUser string
 	client         client.Client
+	reader         client.Reader // asks the API server, for what the cache doesn't have
 }
 
 // Handle implements admission.Handler.
@@ -203,7 +204,17 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 		generation++ // The API server does this after admission.
 	}
 	for _, what := range changes {
-		if notes, err = edits.Add(notes, recorded, edits.Edit{User: user, What: what, At: time.Now(), Generation: generation, Webhooks: others}); err != nil {
+		edit := edits.Edit{User: user, What: what, At: time.Now(), Generation: generation, Webhooks: others}
+		if name, ok := strings.CutPrefix(what, edits.WithoutBackup); ok {
+			app := &choristerv1alpha1.ChoApplication{}
+			if err := json.Unmarshal(req.Object.Raw, app); err != nil {
+				return admission.Errored(http.StatusBadRequest, err)
+			}
+			if edit.UIDs, err = lastbackup.UIDs(ctx, r.reader, app, name); err != nil {
+				return admission.Errored(http.StatusInternalServerError, err)
+			}
+		}
+		if notes, err = edits.Add(notes, recorded, edit); err != nil {
 			return admission.Denied(err.Error())
 		}
 	}

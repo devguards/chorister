@@ -92,6 +92,9 @@ type Edit struct {
 	// They can have made something else of what the person sent. Nothing tells chorister whether
 	// they did: some are asked before it, and it doesn't know what the object was before them.
 	Webhooks []string `json:"webhooks,omitempty"`
+	// UIDs are of the ChoDatabase that WithoutBackup is about, of its SGCluster and of its volume claims.
+	// Another database that gets its name later isn't given up.
+	UIDs []string `json:"uids,omitempty"`
 }
 
 // maxSingly is how many notes about a component there can be before those of one person

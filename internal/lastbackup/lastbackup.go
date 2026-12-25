@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -56,12 +57,23 @@ type Database struct {
 	Backup *choristerv1alpha1.DatabaseBackup
 	// Saved says that Backup began after somebody asked for the deletion.
 	Saved bool
+	// UID is that of the ChoDatabase. If that is gone, it is that of its SGCluster, and after that of a volume claim.
+	UID types.UID
 }
 
 // found is what there is of a database.
 type found struct {
 	backedUp bool // Its SGCluster has a bucket.
 	db       *choristerv1alpha1.ChoDatabase
+	uids     []string // of its SGCluster and its volume claims, in this order
+}
+
+// all returns the UIDs of everything there is of it, with that of Database.UID as the first.
+func (f *found) all() []string {
+	if f.db == nil {
+		return f.uids
+	}
+	return append([]string{string(f.db.UID)}, f.uids...)
 }
 
 // WithData returns the names of the SGClusters that have data in a namespace, see look.
@@ -91,16 +103,18 @@ func look(ctx context.Context, reader client.Reader, namespace string) (map[stri
 	for i := range clusters.Items {
 		cluster := &clusters.Items[i]
 		buckets, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "configurations", "backups")
-		there[cluster.GetName()] = &found{backedUp: len(buckets) > 0 && cluster.GetDeletionTimestamp() == nil}
+		there[cluster.GetName()] = &found{backedUp: len(buckets) > 0 && cluster.GetDeletionTimestamp() == nil, uids: []string{string(cluster.GetUID())}}
 	}
 	claims := &corev1.PersistentVolumeClaimList{}
 	if err := reader.List(ctx, claims, client.InNamespace(namespace), client.HasLabels{clusterLabel}); err != nil {
 		return nil, fmt.Errorf("look for volumes of databases in %s: %w", namespace, err)
 	}
 	for i := range claims.Items {
-		if name := claims.Items[i].Labels[clusterLabel]; there[name] == nil {
+		name := claims.Items[i].Labels[clusterLabel]
+		if there[name] == nil {
 			there[name] = &found{}
 		}
+		there[name].uids = append(there[name].uids, string(claims.Items[i].UID))
 	}
 	if len(there) == 0 {
 		return there, nil
@@ -196,13 +210,13 @@ func OfDatabase(ctx context.Context, reader client.Reader, db *choristerv1alpha1
 
 // check adds to e the database with this name, if its data would be gone.
 func (e *Error) check(name string, there *found, asked time.Time) Database {
-	d := Database{Name: name}
+	d := Database{Name: name, UID: types.UID(there.all()[0])}
 	if there.db != nil {
 		d.Backup = there.db.Status.LastBackup
 	}
 	d.Saved = d.Backup != nil && !asked.IsZero() && !d.Backup.StartedAt.Time.Before(asked)
 	switch {
-	case d.Saved || slices.Contains(allowed(e.Object), name):
+	case d.Saved || Allowed(e.Object, name, d.UID):
 	case there.db == nil || !there.backedUp:
 		e.Unsaved = append(e.Unsaved, name)
 	default:
@@ -212,6 +226,49 @@ func (e *Error) check(name string, there *found, asked time.Time) Database {
 		}
 	}
 	return d
+}
+
+// Allowed tells whether somebody gave up the database with this name and UID, see Database.UID. A
+// permission for one that had the name before doesn't count, and neither does one without a note about who gave it.
+func Allowed(holder client.Object, name string, uid types.UID) bool {
+	if _, itself := holder.(*choristerv1alpha1.ChoDatabase); itself {
+		return slices.Contains(allowed(holder), name) // It goes with the database.
+	}
+	return permission(holder, name, uid) != nil
+}
+
+// permission returns the last note about who gave up this database, or nil.
+func permission(holder client.Object, name string, uid types.UID) *edits.Edit {
+	if !slices.Contains(allowed(holder), name) {
+		return nil
+	}
+	for _, e := range slices.Backward(edits.Of(holder)) {
+		if e.What == edits.WithoutBackup+name && slices.Contains(e.UIDs, string(uid)) {
+			return &e
+		}
+	}
+	return nil
+}
+
+// UIDs returns those of the database in production that app calls name, for a note that somebody gave it up.
+func UIDs(ctx context.Context, reader client.Reader, app *choristerv1alpha1.ChoApplication, name string) ([]string, error) {
+	domain, _, _ := strings.Cut(name, "/")
+	claim := ownership.ForDomain(app, domain)
+	if err := claim.Verify(ctx, reader); ownership.IsRefused(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	there, err := look(ctx, reader, claim.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	for cluster, one := range there {
+		if Name(domain, cluster) == name {
+			return one.all(), nil
+		}
+	}
+	return nil, nil
 }
 
 func allowed(holder client.Object) []string {
@@ -272,20 +329,15 @@ func Note(details map[string]string, app *choristerv1alpha1.ChoApplication, data
 			add("lastBackup", fmt.Sprintf("%s of %s in %s", d.Name, d.Backup.StartedAt.UTC().Format(time.RFC3339), d.Backup.Path))
 		}
 		if !d.Saved {
-			add("withoutBackup", allowedBy(app, d.Name))
+			add("withoutBackup", allowedBy(app, d))
 		}
 	}
 }
 
 // allowedBy says who allowed to delete a database without a last backup, and when.
-func allowedBy(app *choristerv1alpha1.ChoApplication, name string) string {
-	if !slices.Contains(app.WithoutBackup(), name) {
-		return name + ", and nobody had allowed it"
+func allowedBy(app *choristerv1alpha1.ChoApplication, d Database) string {
+	if e := permission(app, d.Name, d.UID); e != nil {
+		return fmt.Sprintf("%s, allowed by %s at %s", d.Name, e.User, e.At.UTC().Format(time.RFC3339))
 	}
-	for _, e := range slices.Backward(edits.Of(app)) {
-		if e.What == edits.WithoutBackup+name {
-			return fmt.Sprintf("%s, allowed by %s at %s", name, e.User, e.At.UTC().Format(time.RFC3339))
-		}
-	}
-	return name + ", allowed by an unknown person: chorister has no note about who it was"
+	return d.Name + ", and nobody had allowed it"
 }

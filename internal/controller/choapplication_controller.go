@@ -53,7 +53,6 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
-	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
@@ -124,6 +123,11 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// Without this, Ready would keep the value of an earlier generation.
 	defer func() { r.reportFailure(ctx, app, err) }()
+
+	// First, because all that comes later can fail, for as long as nobody decides about another database.
+	if err := r.forgetAllowed(ctx, app); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
 
 	// Handle deletion via finalizer
 	if !app.DeletionTimestamp.IsZero() {
@@ -308,15 +312,15 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err := r.Status().Update(ctx, app); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.forgetAllowed(ctx, app); err != nil {
-		return ctrl.Result{}, err
-	}
 
 	again := ctrl.Result{}
 	if len(waiting) > 0 {
 		again.RequeueAfter = linkCheckInterval // Nothing wakes us when the target writes its policy.
 	} else if encrypted != nil {
 		again.RequeueAfter = encryptionCheckInterval
+	}
+	if len(app.WithoutBackup()) > 0 && (again.RequeueAfter == 0 || again.RequeueAfter > retryAtMost) {
+		again.RequeueAfter = retryAtMost // Nor when the last volume of a database is gone.
 	}
 	return lookAgain(app, again), nil
 }
@@ -575,16 +579,12 @@ func (r *ChoApplicationReconciler) forgetAllowed(ctx context.Context, app *chori
 	}
 	kept := slices.DeleteFunc(slices.Clone(names), func(name string) bool {
 		domain, database, _ := strings.Cut(name, "/")
-		for _, c := range app.Status.Promoted[domain].Resources {
-			if c.Kind == kindDatabase && c.Name == database {
-				// A promotion after that put it there, perhaps while the old one was still going. Otherwise
-				// the event that it is gone needs the name of who allowed it.
-				return slices.ContainsFunc(edits.Of(app), func(e edits.Edit) bool {
-					return e.What == edits.WithoutBackup+name && c.SeenAt != nil && e.At.Before(c.SeenAt.Time)
-				})
-			}
-		}
-		return !slices.ContainsFunc(there, func(d lastbackup.Database) bool { return d.Name == name })
+		// The event that it is gone needs the name of who allowed it.
+		return !slices.ContainsFunc(app.Status.Promoted[domain].Resources, func(c choristerv1alpha1.PromotedComponent) bool {
+			return c.Kind == kindDatabase && c.Name == database && lastbackup.Allowed(app, name, types.UID(c.UID))
+		}) && !slices.ContainsFunc(there, func(d lastbackup.Database) bool {
+			return d.Name == name && lastbackup.Allowed(app, name, d.UID)
+		})
 	})
 	if len(kept) == len(names) {
 		return nil

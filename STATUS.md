@@ -433,7 +433,9 @@ means:
     goes, and `Ready` is `False` (`NoLastBackup`) with the names, how the backup is, and what to do. While it can't be made, because the bucket is away or the
     database doesn't run, it waits for as long as it takes, and starts again five minutes after one failed. A database that can get none, for example without a
     bucket, isn't deleted: the webhooks refuse it, and if they were off, chorister waits. An administrator gives a database up by name, in the
-    annotation `chorister.dev/delete-without-backup` of the application (`<domain>/<database>`), and chorister takes the name off when it is gone. For about a minute after
+    annotation `chorister.dev/delete-without-backup` of the application (`<domain>/<database>`), and chorister takes the name off when it is gone. That
+    counts for the database that is there at that moment, and never for a later one with the same name. It takes the webhooks: without their note of who it was
+    and of the UIDs, nobody has given up anything. For about a minute after
     an archived database was deleted, its volume is still there, and deleting the application is refused as if the data weren't saved. The event
     of the deletion (`DomainNamespaceDeleted`, `ArchivedComponentDeleted`) and part 1 of the evidence name the last backup, or who gave one up and when.
     That is one event with the person: the SGCluster that chorister deletes with the database and the claims that Kubernetes collects after that have none

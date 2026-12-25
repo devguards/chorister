@@ -532,15 +532,18 @@ func TestNobodyDeletesProductionDataUnsaid(t *testing.T) {
 	namespace := func(name string) *corev1.Namespace {
 		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{ownership.Annotation: ownership.ApplicationOwner(app)}}}
 	}
-	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "shop-pay", Labels: map[string]string{"stackgres.io/cluster-name": "pay-main"}}}
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "shop-pay", UID: "volume", Labels: map[string]string{"stackgres.io/cluster-name": "pay-main"}}}
 	dry := true
 	for _, tt := range []struct {
 		name    string
 		allowed string
+		uid     string
 		refused bool
-	}{{"nobody gave it up", "", true}, {"somebody gave up another one", "web/main,pay/other", true}, {"somebody gave it up", "web/main, pay/main", false}} {
+	}{{"nobody gave it up", "", "volume", true}, {"somebody gave up another one", "web/main,pay/other", "volume", true}, {"somebody gave it up", "web/main, pay/main", "volume", false},
+		{"somebody gave up the one before it", "pay/main", "before", true}} {
 		app := app.DeepCopy()
-		app.Annotations = map[string]string{choristerv1alpha1.WithoutBackupAnnotation: tt.allowed}
+		app.Annotations = map[string]string{choristerv1alpha1.WithoutBackupAnnotation: tt.allowed,
+			edits.Annotation: edits.Encode([]edits.Edit{{User: "dana", What: edits.WithoutBackup + "pay/main", UIDs: []string{tt.uid}}})}
 		c := fake.NewClientBuilder().WithScheme(known).WithObjects(app, namespace("shop-pay"), namespace("shop-web"), claim).Build()
 		raw, err := json.Marshal(app)
 		if err != nil {
@@ -603,8 +606,16 @@ func TestANewPasswordIsForADatabaseInProduction(t *testing.T) {
 
 func TestWhoGaveUpADatabaseIsNoted(t *testing.T) {
 	const recorded = `"status":{"audited":{"edits":9}}`
+	known := runtime.NewScheme()
+	if err := errors.Join(choristerv1alpha1.AddToScheme(known), corev1.AddToScheme(known)); err != nil {
+		t.Fatal(err)
+	}
+	reader := fake.NewClientBuilder().WithScheme(known).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop-pay", Annotations: map[string]string{ownership.Annotation: "ChoApplication/cho-system/shop"}}},
+		&choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "shop-pay", UID: "database"}, Spec: choristerv1alpha1.ChoDatabaseSpec{Domain: "pay"}},
+		&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "shop-pay", UID: "volume", Labels: map[string]string{"stackgres.io/cluster-name": "pay-main"}}}).Build()
 	update := func(user, before, after string) string {
-		got := (&editRecorder{client: fake.NewClientBuilder().Build()}).Handle(t.Context(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Update,
+		got := (&editRecorder{client: fake.NewClientBuilder().Build(), reader: reader}).Handle(t.Context(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Update,
 			UserInfo: authenticationv1.UserInfo{Username: user}, OldObject: runtime.RawExtension{Raw: []byte(before)}, Object: runtime.RawExtension{Raw: []byte(after)}}})
 		text, err := json.Marshal(got.Patches)
 		if err != nil || !got.Allowed {
@@ -613,10 +624,12 @@ func TestWhoGaveUpADatabaseIsNoted(t *testing.T) {
 		return string(text)
 	}
 	object := func(given, notes string) string {
-		return fmt.Sprintf(`{"metadata":{"annotations":{%q:%q,%q:%q}},%s}`, choristerv1alpha1.WithoutBackupAnnotation, given, edits.Annotation, notes, recorded)
+		return fmt.Sprintf(`{"metadata":{"name":"shop","namespace":"cho-system","annotations":{%q:%q,%q:%q}},%s}`, choristerv1alpha1.WithoutBackupAnnotation, given, edits.Annotation, notes, recorded)
 	}
 	if got := update("dana", object("", "[]"), object("pay/main", "[]")); !strings.Contains(got, "dana") || !strings.Contains(got, "without-backup:pay/main") {
 		t.Errorf("no note: %s", got)
+	} else if !strings.Contains(got, `\"uids\":[\"database\",\"volume\"]`) {
+		t.Errorf("nobody can tell it from the next one with this name: %s", got)
 	}
 	note := `[{"seq":9,"user":"dana","what":"without-backup:pay/main","at":"2026-01-01T00:00:00Z","count":1}]`
 	if got := update("erin", object("pay/main", note), object("pay/main", "[]")); !strings.Contains(got, "dana") {
