@@ -1086,6 +1086,37 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(condition().Message).To(And(Not(ContainSubstring("still on "+still)), ContainSubstring(still+", with the data of ChoDatabase "+production+"/main, was deleted")))
 	})
 
+	// Kubernetes collects the claim of a deleted database a while after it. A new one of that name can be there by then.
+	It("isn't without its volume when that of the database before it goes", func() {
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		const name = "api-main-data-api-main-0"
+		ofDatabase := func(annotations map[string]string) *corev1.PersistentVolumeClaim {
+			claim := claimOf(name)
+			claim.Labels, claim.Annotations = map[string]string{"stackgres.io/cluster-name": "api-main"}, annotations
+			return claim
+		}
+		Expect(k8sClient.Create(ctx, ofDatabase(map[string]string{expiredAnnotation: "true"}))).To(Succeed())
+		bound(name, corev1.ClaimBound)
+		nextSecond() // The API keeps whole seconds.
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}})).To(Succeed())
+		promote()
+		reconcileApp()
+		log.Events = nil
+		letGo(claimOf(name))
+		reconcileApp()
+		Expect(log.GetEvents()).To(BeEmpty())
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue), condition().Message)
+
+		By("but its own is missed")
+		Expect(k8sClient.Create(ctx, ofDatabase(nil))).To(Succeed())
+		bound(name, corev1.ClaimBound)
+		letGo(claimOf(name))
+		reconcileApp()
+		Expect(log.GetEvents()).To(ConsistOf(HaveField("Action", actionVolumeLost)))
+	})
+
 	It("isn't Ready while its data is lost, until a promotion puts it there again", func() {
 		named := metav1.ObjectMeta{Name: "keep", Namespace: production}
 		one := resource.MustParse("1Gi")

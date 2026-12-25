@@ -125,6 +125,9 @@ func (l *componentsLost) findVolumes(ctx context.Context, c client.Reader, app *
 			if claim != nil && obj != nil && !usesClaim(obj, key) && content.uses(claim) {
 				continue // It belongs to another component with the same name now.
 			}
+			if db, ok := obj.(*choristerv1alpha1.ChoDatabase); ok && claim != nil && isEarlier(db, claim, false) {
+				continue // It belongs to a database that had this name before, and goes with it.
+			}
 			if name, ok := strings.CutPrefix(key, sgClusterGVK.Kind+"/"+namespace+"/"); ok {
 				cluster, err := clusterNow(ctx, c, client.ObjectKey{Namespace: namespace, Name: name})
 				if err != nil {
