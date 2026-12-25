@@ -352,11 +352,9 @@ func (r *ChoDatabaseReconciler) isInSandbox(ctx context.Context, namespace strin
 func (r *ChoDatabaseReconciler) ensureSGCluster(ctx context.Context, db *choristerv1alpha1.ChoDatabase, name string, profileName string, instances int32, storageClassName string, plan *backupPlan) error {
 	own := buildSGCluster(db, name, profileName, instances, storageClassName)
 	if plan.storage != "" {
-		// One a day, for as many days as an archived database is kept.
+		// One a day, for as many days as an archived database is kept. Their time comes from startBackup.
 		keep := int64((archiveRetention(plan.app) + backupEvery - 1) / backupEvery)
-		// The field with the same name of an SGBackup does nothing (StackGres 1.19.8).
-		timeout := int64(backupTimeout(db) / time.Second)
-		if err := unstructured.SetNestedSlice(own.Object, []any{map[string]any{"sgObjectStorage": plan.storage, "retention": keep, "timeout": timeout}},
+		if err := unstructured.SetNestedSlice(own.Object, []any{map[string]any{"sgObjectStorage": plan.storage, "retention": keep}},
 			"spec", "configurations", "backups"); err != nil {
 			return err
 		}

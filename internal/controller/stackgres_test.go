@@ -367,11 +367,11 @@ var _ = Describe("A database with StackGres", func() {
 
 			By("keeping what StackGres filled in")
 			cluster := list(w, sgClusterGVK)[0]
-			Expect(unstructured.SetNestedSlice(cluster.Object, []any{map[string]any{"sgObjectStorage": "pay-main", "retention": int64(3), "path": "p"}},
+			Expect(unstructured.SetNestedSlice(cluster.Object, []any{map[string]any{"sgObjectStorage": "pay-main", "retention": int64(3), "timeout": int64(3000), "path": "p"}},
 				"spec", "configurations", "backups")).To(Succeed())
 			Expect(w.client.Update(ctx, &cluster)).To(Succeed())
 			round(w)
-			Expect(settings(w)).To(Equal([]any{map[string]any{"sgObjectStorage": "pay-main", "retention": int64(40), "timeout": int64(1500), "path": "p"}}))
+			Expect(settings(w)).To(Equal([]any{map[string]any{"sgObjectStorage": "pay-main", "retention": int64(40), "timeout": int64(3000), "path": "p"}}))
 
 			By("a key that is gone, which leaves what is there")
 			Expect(w.client.Delete(ctx, key.DeepCopy())).To(Succeed())
@@ -474,6 +474,70 @@ var _ = Describe("A database with StackGres", func() {
 			_, condition := round(w)
 			Expect(condition.Reason).To(Equal("BackupFailed"), "until one is complete")
 			Expect(list(w, sgBackupGVK)).To(HaveLen(2), "one at a time")
+		})
+
+		It("gets twice the time after one that ran out of it, an hour later", func() {
+			gave := func(minutes int64) func(*unstructured.Unstructured) {
+				return func(b *unstructured.Unstructured) {
+					_ = unstructured.SetNestedField(b.Object, minutes*60, "spec", "timeout")
+				}
+			}
+			ranOut := func() map[string]any {
+				return map[string]any{"status": "Failed", "failure": "a long log\ncommand terminated with exit code 124\n"}
+			}
+			// next returns how many minutes the next backup and the SGCluster have, or 0 if none starts.
+			next := func(w world) []any {
+				GinkgoHelper()
+				round(w)
+				for _, b := range list(w, sgBackupGVK) {
+					if strings.HasPrefix(b.GetName(), "pay-main-") {
+						seconds, _, _ := unstructured.NestedInt64(b.Object, "spec", "timeout")
+						return []any{seconds / 60, settings(w)[0].(map[string]any)["timeout"].(int64) / 60}
+					}
+				}
+				return nil
+			}
+			both := func(minutes int64) []any { return []any{minutes, minutes} }
+			yesterday := func(minutes int64) *unstructured.Unstructured {
+				return backup("b", 25*time.Hour, done(), gave(minutes))
+			}
+			Expect(next(start(same, bucket, key))).To(Equal(both(25)))
+			Expect(next(start(same, bucket, key, backup("f", 84*time.Minute, ranOut(), gave(25))))).To(BeNil(), "the hour begins when its time was over")
+			Expect(next(start(same, bucket, key, backup("f", 86*time.Minute, ranOut(), gave(25))))).To(Equal(both(50)))
+			Expect(next(start(same, bucket, key, backup("f", 111*time.Minute, ranOut(), gave(50)), yesterday(25)))).To(Equal(both(100)))
+			Expect(next(start(same, bucket, key, backup("f", 26*time.Hour, ranOut(), gave(20*60))))).To(Equal(both(24 * 60)))
+			Expect(next(start(same, bucket, key, yesterday(50)))).To(Equal(both(50)), "less would be too little again")
+			Expect(next(start(same, bucket, key, backup("f", 2*time.Hour, failed(), gave(50)), yesterday(25)))).To(Equal(both(50)))
+
+			By("giving up one that StackGres doesn't stop only after the time that it has")
+			w := start(same, bucket, key, backup("h", 54*time.Minute, running(), gave(50)))
+			round(w)
+			_, condition := round(w)
+			Expect(condition.Reason).To(Equal("FirstBackup"))
+
+			By("not waiting while a deletion does, but for StackGres, which takes no change just after a backup")
+			domains = nil
+			w = start(same, bucket, key, backup("f", 26*time.Minute, ranOut(), gave(25)))
+			locked := true
+			cluster := ofStackGres(w.db, sgClusterGVK, map[string]any{"configurations": map[string]any{
+				"sgPostgresConfig": "x", "backups": []any{map[string]any{"sgObjectStorage": "pay-main", "timeout": int64(1500)}}}})
+			Expect(w.client.Create(ctx, cluster)).To(Succeed())
+			r := &ChoDatabaseReconciler{Scheme: scheme.Scheme, AuditLogger: log, Client: interceptor.NewClient(w.client.(client.WithWatch), interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.UpdateOption) error {
+					if locked && o.GetObjectKind().GroupVersionKind() == sgClusterGVK {
+						return errors.New("SGCluster update is forbidden. It is locked by some SGBackup or SGDbOps that is currently running")
+					}
+					return c.Update(ctx, o, opts...)
+				}})}
+			for _, starts := range []bool{false, true} {
+				plan, err := r.planBackups(ctx, w.db)
+				Expect(err).NotTo(HaveOccurred())
+				_, err = r.backUp(ctx, w.db, plan, true)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(list(w, sgBackupGVK)).To(HaveLen(map[bool]int{false: 1, true: 2}[starts]))
+				locked = false
+			}
+			Expect(settings(w)[0]).To(HaveKeyWithValue("timeout", int64(3000)))
 		})
 
 		It("has it in the audit log from when it has no backup until it has one", func() {

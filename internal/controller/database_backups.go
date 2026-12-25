@@ -65,6 +65,8 @@ const (
 	// backupPatience is how long after its time a backup counts as failed that StackGres didn't stop:
 	// its pod never ran, or its node is gone.
 	backupPatience = 5 * time.Minute
+	// longestBackup is the most time that a backup gets.
+	longestBackup = 24 * time.Hour
 	// lastBackupCheck is how often a database that a deletion waits for is looked at.
 	lastBackupCheck = 10 * time.Second
 
@@ -74,9 +76,10 @@ const (
 	backupAccessKey, backupSecretKey = "accessKeyId", "secretAccessKey"
 )
 
-// backupTimeout is how long a backup may take. wal-g gives up by itself only when nothing listens where
-// the bucket was (after 16 tries, about ten minutes), and says nothing about how far it is. So this goes by
-// the size of the volume: a full one has to get out with about 17 MB/s before it is compressed.
+// backupTimeout is how long the first backup may take. For the next ones see backups.timeout. wal-g gives
+// up by itself only when nothing listens where the bucket was (after 16 tries, about ten minutes), and says
+// nothing about how far it is. So this goes by the size of the volume: a full one has to get out with about
+// 17 MB/s before it is compressed.
 func backupTimeout(db *choristerv1alpha1.ChoDatabase) time.Duration {
 	volume := resource.MustParse(dbVolumeSize(db.Spec.Size))
 	return 15*time.Minute + time.Duration(volume.Value()>>30)*time.Minute
@@ -199,9 +202,37 @@ func keepBackupSettings(there, own *unstructured.Unstructured) {
 	_ = unstructured.SetNestedSlice(own.Object, []any{merged}, field...) // It came from there.
 }
 
+// ranOut says whether StackGres stopped a backup because its time was over.
+func (b *sgBackup) ranOut() bool {
+	return b.Status.Process.Status == "Failed" && strings.HasSuffix(strings.TrimSpace(b.Status.Process.Failure), timedOut)
+}
+
+// given returns how long a backup may take, or atLeast if nobody noted that.
+func (b *sgBackup) given(atLeast time.Duration) time.Duration {
+	if b.Spec.Timeout == 0 {
+		return atLeast
+	}
+	return time.Duration(b.Spec.Timeout) * time.Second
+}
+
+// timeout is how long the next backup may take: as long as the last one, and twice as long if that
+// wasn't enough. Nobody can tell beforehand how fast the way to a bucket is.
+func (b *backups) timeout(atLeast time.Duration) time.Duration {
+	timeout := max(atLeast, b.lastGiven)
+	if b.failed != nil {
+		given := b.failed.given(atLeast)
+		if b.failed.ranOut() {
+			given *= 2
+		}
+		timeout = max(timeout, given)
+	}
+	return min(timeout, longestBackup)
+}
+
 // backups is what there is of the backups of a database.
 type backups struct {
 	last       *choristerv1alpha1.DatabaseBackup
+	lastGiven  time.Duration // How long the last one could have taken.
 	unfinished *sgBackup
 	failed     *sgBackup // after the last complete one
 	outdated   []sgBackup
@@ -212,6 +243,7 @@ type sgBackup struct {
 	metav1.ObjectMeta `json:"metadata"`
 	Spec              struct {
 		SGCluster string `json:"sgCluster"`
+		Timeout   int64  `json:"timeout"` // How many seconds it was given. See startBackup.
 	} `json:"spec"`
 	Status struct {
 		BackupPath string `json:"backupPath"`
@@ -264,6 +296,7 @@ func readBackups(ctx context.Context, c client.Reader, namespace, cluster, bucke
 			if found.last == nil || found.last.StartedAt.Before(process.Timing.Start) {
 				found.last = &choristerv1alpha1.DatabaseBackup{Name: one.Name, StartedAt: *process.Timing.Start, FinishedAt: *process.Timing.Stored,
 					Path: "s3://" + in + "/" + strings.Trim(one.Status.BackupPath, "/")}
+				found.lastGiven = one.given(0)
 			}
 		}
 	}
@@ -305,6 +338,14 @@ func (b *backups) due(since time.Time, retry time.Duration) bool {
 
 // startBackup asks StackGres for a backup, and forgets the failed ones but the last.
 func (r *ChoDatabaseReconciler) startBackup(ctx context.Context, db *choristerv1alpha1.ChoDatabase, have *backups) error {
+	// StackGres 1.19.8 reads the time from the SGCluster. In the SGBackup it is a note for chorister.
+	timeout := int64(have.timeout(backupTimeout(db)) / time.Second)
+	if err := r.ensureOwnFields(ctx, ofStackGres(db, sgClusterGVK, map[string]any{"configurations": map[string]any{
+		"backups": []any{map[string]any{"timeout": timeout}}}}), keepBackupSettings); isLocked(err) {
+		return nil // The next round tries again.
+	} else if err != nil {
+		return fmt.Errorf("give the backup its time: %w", err)
+	}
 	for i := range have.outdated {
 		old := &unstructured.Unstructured{}
 		old.SetGroupVersionKind(sgBackupGVK)
@@ -316,12 +357,18 @@ func (r *ChoDatabaseReconciler) startBackup(ctx context.Context, db *choristerv1
 	}
 	// With managedLifecycle StackGres deletes the oldest one when there are more than it is told to keep.
 	// It doesn't try again by itself: each try takes the whole time, and chorister sees only the last.
-	backup := ofStackGres(db, sgBackupGVK, map[string]any{"sgCluster": sgClusterName(db), "managedLifecycle": true, "maxRetries": int64(0)})
+	backup := ofStackGres(db, sgBackupGVK, map[string]any{"sgCluster": sgClusterName(db), "managedLifecycle": true, "maxRetries": int64(0), "timeout": timeout})
 	backup.SetName(sgClusterName(db) + "-" + time.Now().UTC().Format("0601021504"))
 	if err := r.Create(ctx, backup); err != nil && !errors.IsAlreadyExists(err) {
 		return fmt.Errorf("ask StackGres for a backup: %w", err)
 	}
 	return nil
+}
+
+// isLocked says whether StackGres refused a change of an SGCluster because it works on it: while a
+// backup runs, and for a minute after that.
+func isLocked(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "locked by some SGBackup")
 }
 
 // giveUp ends a backup that StackGres doesn't: it would stay "Running" for ever, and as long as it does,
@@ -454,13 +501,15 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	}
 	db.Status.LastBackup = have.last
 	timeout := backupTimeout(db)
-	if one := have.unfinished; one != nil && time.Since(one.CreationTimestamp.Time) >= timeout+backupPatience {
-		if err := r.giveUp(ctx, have, timeout+backupPatience); err != nil {
+	if one := have.unfinished; one != nil && time.Since(one.CreationTimestamp.Time) >= one.given(timeout)+backupPatience {
+		if err := r.giveUp(ctx, have, one.given(timeout)+backupPatience); err != nil {
 			return "", err
 		}
 	}
 	since, retry := time.Now().Add(-backupEvery), backupRetry
-	if have.last == nil {
+	if have.failed != nil && have.failed.ranOut() {
+		retry += have.failed.given(timeout) // It counts from when the time was over.
+	} else if have.last == nil {
 		retry = lastBackupRetry
 	}
 	asked := plan.leaves(db)
@@ -490,9 +539,9 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		return say(metav1.ConditionFalse, "NoAccess", last+", and gets no new one: "+plan.problem)
 	case have.failed != nil:
 		why := redact.Text(strings.TrimSpace(have.failed.Status.Process.Failure))
-		if strings.HasSuffix(why, timedOut) {
+		if have.failed.ranOut() {
 			why = "it wasn't complete in the time that chorister gives it, so StackGres stopped it. Look at the database's way to the bucket. " +
-				"chorister tries again, and SGBackup " + have.failed.Name + " has what was logged"
+				"chorister tries again with twice the time, but at most a day, and SGBackup " + have.failed.Name + " has what was logged"
 		}
 		if why == "" {
 			why = "StackGres doesn't say why. That happens when its pod is lost, for example with its node"
