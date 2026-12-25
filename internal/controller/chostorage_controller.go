@@ -80,7 +80,7 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	// Handle deletion via finalizer
 	if !storage.DeletionTimestamp.IsZero() {
-		return r.handleStorageDeletion(ctx, storage)
+		return finishDeletion(ctx, r.Client, storage, storageFinalizerName)
 	}
 
 	// Add finalizer if not present
@@ -202,27 +202,6 @@ func (r *ChoStorageReconciler) reconcilePVC(ctx context.Context, storage *choris
 		return r.Create(ctx, pvc)
 	}
 	return err
-}
-
-// handleStorageDeletion processes the finalizer on deletion.
-func (r *ChoStorageReconciler) handleStorageDeletion(ctx context.Context, storage *choristerv1alpha1.ChoStorage) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
-
-	if !controllerutil.ContainsFinalizer(storage, storageFinalizerName) {
-		return ctrl.Result{}, nil
-	}
-
-	ns := &corev1.Namespace{}
-	if err := r.Get(ctx, types.NamespacedName{Name: storage.Namespace}, ns); err == nil {
-		if _, ok := ns.Labels[labelSandbox]; ok {
-			log.Info("Deleting sandbox ChoStorage immediately", "name", storage.Name)
-			controllerutil.RemoveFinalizer(storage, storageFinalizerName)
-			return ctrl.Result{}, r.Update(ctx, storage)
-		}
-	}
-
-	controllerutil.RemoveFinalizer(storage, storageFinalizerName)
-	return ctrl.Result{}, r.Update(ctx, storage)
 }
 
 // SetupWithManager sets up the controller with the Manager.

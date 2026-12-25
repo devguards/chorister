@@ -52,7 +52,8 @@ const (
 	volumeLost    = "has no volume behind it any more"
 	volumeOther   = "has another volume behind it"
 
-	kindClaim = "PersistentVolumeClaim"
+	kindClaim    = "PersistentVolumeClaim"
+	kindDatabase = "ChoDatabase"
 
 	// expiredAnnotation is on the volume claims of a component that is Deletable, and on those
 	// that a promotion left behind when their own time is over. The rule "volumes" lets others
@@ -234,8 +235,8 @@ func (content promotionContent) uses(claim *corev1.PersistentVolumeClaim) bool {
 }
 
 // claimChanges says which volume claims in production the promotion of content leaves behind,
-// and which ones that are there already get used again. What becomes of the claims of a database
-// is up to StackGres. app says whose data that is; without it, nobody is named.
+// and with the data on which ones that are there already something starts. What becomes of the claims
+// of a database is up to StackGres. app says whose data that is; without it, nobody is named.
 func (content promotionContent) claimChanges(ctx context.Context, target client.Reader, app *choristerv1alpha1.ChoApplication, namespace string, production promotionContent) (leaves []choristerv1alpha1.LeftClaim, starts []choristerv1alpha1.FoundClaim, err error) {
 	claims := &corev1.PersistentVolumeClaimList{}
 	if err := target.List(ctx, claims, client.InNamespace(namespace)); err != nil {
@@ -248,7 +249,7 @@ func (content promotionContent) claimChanges(ctx context.Context, target client.
 	}
 	for _, r := range content {
 		l, there := lifecycleOf(r.object), production.get(r.kind, r.object.GetName())
-		if l == nil || r.kind == "ChoDatabase" || there == nil {
+		if l == nil || r.kind == kindDatabase {
 			continue
 		}
 		component := r.kind + "/" + r.object.GetName()
@@ -257,11 +258,11 @@ func (content promotionContent) claimChanges(ctx context.Context, target client.
 			if !l.isVolume(claim) || claim.DeletionTimestamp != nil {
 				continue
 			}
-			before, after := usesClaim(there, claim.Name), usesClaim(r.object, claim.Name)
+			before, after := there != nil && usesClaim(there, claim.Name), usesClaim(r.object, claim.Name)
 			switch {
 			case before && !after && !content.uses(claim) && claim.Spec.VolumeName != "":
 				leaves = append(leaves, choristerv1alpha1.LeftClaim{Component: component, Claim: claim.Name, DeletableAfter: until})
-			case after && !before:
+			case after && (!before || lifecycleOf(there).archived()):
 				found := choristerv1alpha1.FoundClaim{Component: component, Claim: claim.Name, UID: string(claim.UID), CreatedAt: claim.CreationTimestamp}
 				if volume, ok := known[kindClaim+"/"+namespace+"/"+claim.Name]; ok && volume.UID == found.UID {
 					found.DataOf = strings.Replace(volume.Component, "/"+namespace+"/", "/", 1)
@@ -334,6 +335,38 @@ func volumeLoss(component choristerv1alpha1.PromotedComponent, was *choristerv1a
 	return one
 }
 
+// recordOf returns the application that the namespace of obj is a domain of, and what it has on
+// record about obj. Both can be nil: nothing in a sandbox is on record.
+func recordOf(ctx context.Context, c client.Reader, ns *corev1.Namespace, obj client.Object) (*choristerv1alpha1.ChoApplication, *choristerv1alpha1.PromotedComponent, error) {
+	owner := strings.Split(ns.Annotations[ownership.Annotation], "/")
+	if len(owner) != 3 || owner[0] != "ChoApplication" {
+		return nil, nil, nil
+	}
+	app := &choristerv1alpha1.ChoApplication{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: owner[1], Name: owner[2]}, app); err != nil {
+		return nil, nil, client.IgnoreNotFound(err)
+	}
+	kind := lifecycleOf(obj).kind
+	last := app.Status.Promoted[strings.TrimPrefix(ns.Name, app.Name+"-")]
+	at := slices.IndexFunc(last.Resources, func(r choristerv1alpha1.PromotedComponent) bool { return r.Kind == kind && r.Name == obj.GetName() })
+	if at < 0 {
+		return app, nil, nil
+	}
+	return app, &last.Resources[at], nil
+}
+
+// claimsOf returns the volume claims with the data of obj, also those that it doesn't use any
+// more. What another component in content, which is what the namespace has, uses isn't among them.
+func (content promotionContent) claimsOf(ctx context.Context, c client.Reader, obj client.Object) ([]corev1.PersistentVolumeClaim, error) {
+	l := lifecycleOf(obj)
+	others := slices.DeleteFunc(slices.Clone(content), func(r promotedResource) bool { return r.kind == l.kind && r.object.GetName() == obj.GetName() })
+	claims := &corev1.PersistentVolumeClaimList{}
+	if err := c.List(ctx, claims, client.InNamespace(obj.GetNamespace())); err != nil {
+		return nil, fmt.Errorf("list volume claims: %w", err)
+	}
+	return slices.DeleteFunc(claims.Items, func(claim corev1.PersistentVolumeClaim) bool { return !l.isVolume(&claim) || others.uses(&claim) }), nil
+}
+
 // lostData names what obj, a component in production, had its data on, if that isn't there any
 // more as the last promotion of it left it. It goes by what the application has on record. A
 // later promotion takes what is there then, so the loss counts until that has copied obj.
@@ -342,25 +375,16 @@ func lostData(ctx context.Context, c client.Reader, obj client.Object) (string, 
 	if err := c.Get(ctx, client.ObjectKey{Name: obj.GetNamespace()}, ns); err != nil {
 		return "", client.IgnoreNotFound(err)
 	}
-	owner := strings.Split(ns.Annotations[ownership.Annotation], "/")
-	if len(owner) != 3 || owner[0] != "ChoApplication" {
-		return "", nil // Nothing in a sandbox is on record.
-	}
-	app := &choristerv1alpha1.ChoApplication{}
-	if err := c.Get(ctx, client.ObjectKey{Namespace: owner[1], Name: owner[2]}, app); err != nil {
-		return "", client.IgnoreNotFound(err)
+	app, component, err := recordOf(ctx, c, ns, obj)
+	if err != nil || component == nil {
+		return "", err
 	}
 	kind := lifecycleOf(obj).kind
-	last := app.Status.Promoted[strings.TrimPrefix(obj.GetNamespace(), app.Name+"-")]
-	at := slices.IndexFunc(last.Resources, func(r choristerv1alpha1.PromotedComponent) bool { return r.Kind == kind && r.Name == obj.GetName() })
-	if at < 0 {
-		return "", nil
-	}
 	var lost []string
 	for _, key := range slices.Sorted(maps.Keys(app.Status.Missing)) {
 		volume, ok := app.Status.Volumes[key]
 		// What the component doesn't use any more doesn't keep it from running.
-		if ok && volume.DeletableAfter == nil && volume.Component == kind+"/"+obj.GetNamespace()+"/"+obj.GetName() && volume.Request == last.Resources[at].Request {
+		if ok && volume.DeletableAfter == nil && volume.Component == kind+"/"+obj.GetNamespace()+"/"+obj.GetName() && volume.Request == component.Request {
 			lost = append(lost, ruleName(key)+" "+app.Status.Missing[key])
 		}
 	}

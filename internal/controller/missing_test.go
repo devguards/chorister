@@ -690,6 +690,175 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(inUse.Status.DeletableAfter.Equal(&later)).To(BeTrue())
 	})
 
+	It("goes with its data once its time in the archive is over, and the log has that first", func() {
+		one := resource.MustParse("1Gi")
+		cacheSpec := choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api", Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true}}
+		inSandbox := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: sandbox} }
+		kinds := []struct {
+			obj        client.Object
+			reconciler reconcile.Reconciler
+			claims     []string
+		}{
+			{queue("jobs"), &ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, []string{"data-jobs-0"}},
+			// Of two instances, one was left behind before.
+			{&choristerv1alpha1.ChoCache{ObjectMeta: inSandbox("hot"), Spec: cacheSpec}, &ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, []string{"data-hot-0", "data-hot-1"}},
+			{&choristerv1alpha1.ChoStorage{ObjectMeta: inSandbox("files"), Spec: choristerv1alpha1.ChoStorageSpec{Application: app.Name, Domain: "api", Variant: "block", Size: &one}},
+				&ChoStorageReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, []string{"files"}},
+		}
+		Expect(k8sClient.Create(ctx, kinds[1].obj)).To(Succeed())
+		Expect(k8sClient.Create(ctx, kinds[2].obj)).To(Succeed())
+		promote()
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		bound("data-mail-0", corev1.ClaimBound)
+		// there returns which claims nobody has deleted.
+		there := func() (names []string) {
+			GinkgoHelper()
+			claims := &corev1.PersistentVolumeClaimList{}
+			Expect(k8sClient.List(ctx, claims, client.InNamespace(production))).To(Succeed())
+			for _, claim := range claims.Items {
+				if claim.DeletionTimestamp == nil {
+					names = append(names, claim.Name)
+				}
+			}
+			return names
+		}
+		for _, tt := range kinds {
+			name := tt.obj.GetName()
+			key := client.ObjectKey{Namespace: production, Name: name}
+			l := lifecycleOf(tt.obj)
+			By(l.kind)
+			for _, claim := range tt.claims {
+				bound(claim, corev1.ClaimBound)
+			}
+			// look is one look of its controller, which returns whether it is still there.
+			look := func() bool {
+				GinkgoHelper()
+				_, err := tt.reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				Expect(err).NotTo(HaveOccurred())
+				err = k8sClient.Get(ctx, key, tt.obj)
+				Expect(client.IgnoreNotFound(err)).To(Succeed())
+				return err == nil
+			}
+			Expect(k8sClient.Delete(ctx, tt.obj)).To(Succeed())
+			Expect(look()).To(BeTrue()) // It makes what runs.
+			promote()
+			Expect(look()).To(BeTrue())
+			past := metav1.NewTime(time.Now().Add(-time.Hour))
+			Expect(*l.state).To(Equal(lifecycleArchived))
+			*l.deletableAfter = &past
+			Expect(k8sClient.Status().Update(ctx, tt.obj)).To(Succeed())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			for i := range app.Status.Promoted["api"].Resources {
+				if r := &app.Status.Promoted["api"].Resources[i]; r.Kind == l.kind && r.Name == name {
+					r.DeletableAfter = &past
+				}
+			}
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+			log.Events = nil
+
+			Expect(k8sClient.Delete(ctx, tt.obj)).To(Succeed())
+			Expect(look()).To(BeTrue(), "nobody has written it down")
+			log.broken = true
+			_, err := apps.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+			Expect(err).To(HaveOccurred())
+			Expect(look()).To(BeTrue(), "the log doesn't have it")
+			Expect(there()).To(ContainElements(tt.claims))
+			log.broken = false
+			reconcileApp()
+			Expect(log.GetEvents()).To(HaveLen(1))
+			Expect(log.GetEvents()[0].Action).To(Equal(actionArchiveDeleted))
+			Expect(log.GetEvents()[0].Details).To(And(HaveKeyWithValue("component", l.kind+" "+production+"/"+name),
+				HaveKeyWithValue("claimsDeleted", strings.Join(tt.claims, ", ")), HaveKey("deletedAt")))
+			log.Events = nil
+			Expect(look()).To(BeFalse())
+			for _, claim := range tt.claims {
+				Expect(there()).NotTo(ContainElement(claim))
+			}
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key, &appsv1.StatefulSet{}))).To(BeTrue(), "or it would make new claims")
+			reconcileApp()
+			Expect(log.GetEvents()).To(BeEmpty(), "it was said")
+			for _, volume := range app.Status.Volumes {
+				Expect(volume.Component).NotTo(HaveSuffix("/" + name))
+			}
+			Expect(condition().Status).To(Equal(metav1.ConditionTrue), condition().Message)
+		}
+		Expect(there()).To(Equal([]string{"data-mail-0"}))
+	})
+
+	DescribeTable("goes without its data, and at once, if", func(state string, until time.Duration, change func(cache *choristerv1alpha1.ChoCache)) {
+		cache := &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "hot", Namespace: production, Finalizers: []string{cacheFinalizerName}},
+			Spec: choristerv1alpha1.ChoCacheSpec{Application: app.Name, Domain: "api", Persistence: &choristerv1alpha1.CachePersistenceSpec{Enabled: true}}}
+		Expect(k8sClient.Create(ctx, cache)).To(Succeed())
+		cache.Status.Lifecycle, cache.Status.DeletableAfter = state, &metav1.Time{Time: time.Now().Add(until)}
+		Expect(k8sClient.Status().Update(ctx, cache)).To(Succeed())
+		Expect(k8sClient.Create(ctx, claimOf("data-hot-0"))).To(Succeed())
+		change(cache)
+		Expect(k8sClient.Delete(ctx, cache)).To(Succeed())
+		_, err := (&ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cache)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(cache), cache))).To(BeTrue())
+		claim := claimOf("data-hot-0")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim)).To(Succeed())
+		Expect(claim.DeletionTimestamp).To(BeNil())
+	},
+		Entry("it is in use", lifecycleActive, -time.Hour, func(*choristerv1alpha1.ChoCache) {}),
+		Entry("its time isn't over", lifecycleArchived, time.Hour, func(*choristerv1alpha1.ChoCache) {}),
+		Entry("the application has another time on record", lifecycleDeletable, -time.Hour, func(cache *choristerv1alpha1.ChoCache) {
+			app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"api": {Request: "first", Resources: []choristerv1alpha1.PromotedComponent{
+				{PromotedResource: choristerv1alpha1.PromotedResource{Kind: "ChoCache", Name: "hot"}, UID: string(cache.UID), DeletableAfter: &metav1.Time{Time: time.Now().Add(time.Hour)}}}}}
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		}),
+		Entry("a queue with the same name uses that", lifecycleDeletable, -time.Hour, func(*choristerv1alpha1.ChoCache) {
+			other := queue("hot")
+			other.Namespace = production
+			Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		}),
+		Entry("the application goes too", lifecycleDeletable, -time.Hour, func(*choristerv1alpha1.ChoCache) {
+			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		}),
+		Entry("the namespace goes too", lifecycleDeletable, -time.Hour, func(*choristerv1alpha1.ChoCache) {
+			Expect(k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: production}})).To(Succeed())
+		}))
+
+	It("says before the approval that it starts with old data", func() {
+		promote()
+		Expect(k8sClient.Create(ctx, disk())).To(Succeed())
+		DeferCleanup(func() { letGo(disk()) })
+		bound("data-jobs-0", corev1.ClaimBound)
+		today := " of " + time.Now().UTC().Format(time.DateOnly)
+		// starts promotes, and returns what the approvers saw.
+		starts := func() (all []string) {
+			GinkgoHelper()
+			pr := promoteAfter(func(pr *choristerv1alpha1.ChoPromotionRequest) {
+				for _, found := range pr.Status.Content.StartsWith {
+					all = append(all, found.String())
+				}
+			})
+			Expect(pr.Status.Phase).To(Equal("Completed"), fmt.Sprint(pr.Status.Conditions))
+			reconcileApp()
+			return all
+		}
+		Expect(starts()).To(BeEmpty(), "it is in use")
+
+		By("of itself, from the archive")
+		Expect(k8sClient.Delete(ctx, queue("jobs"))).To(Succeed())
+		Expect(starts()).To(BeEmpty())
+		Expect(k8sClient.Create(ctx, queue("jobs"))).To(Succeed())
+		Expect(starts()).To(Equal([]string{"ChoQueue/jobs starts with the data of ChoQueue/jobs on volume claim data-jobs-0" + today}))
+		Expect(starts()).To(BeEmpty())
+
+		By("of one that somebody deleted past the rules")
+		Expect(k8sClient.Delete(ctx, inProduction("jobs"))).To(Succeed())
+		reconcileApp()
+		Expect(starts()).To(Equal([]string{"ChoQueue/jobs starts with the data of ChoQueue/jobs on volume claim data-jobs-0" + today}))
+
+		By("of nobody knows whom")
+		Expect(k8sClient.Create(ctx, claimOf("data-new-0"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, queue("new"))).To(Succeed())
+		Expect(starts()).To(Equal([]string{"ChoQueue/new starts with what is on volume claim data-new-0" + today + " (chorister has no record of whose data that is)"}))
+	})
+
 	It("lets others delete its volume only when its time in the archive is over", func() {
 		storage := &choristerv1alpha1.ChoStorage{ObjectMeta: metav1.ObjectMeta{Name: "files", Namespace: production},
 			Spec: choristerv1alpha1.ChoStorageSpec{Application: app.Name, Domain: "api", Variant: "block", Size: ptr.To(resource.MustParse("1Gi"))}}

@@ -70,6 +70,7 @@ type loss struct {
 	deleted   *metav1.Time
 	replaced  *metav1.Time
 	volume    *choristerv1alpha1.PromotedVolume // if it is about a volume of the component
+	claims    []string                          // that chorister deletes with it
 }
 
 // componentsLost is what a look at production found, by the keys of status.missing.
@@ -157,8 +158,19 @@ func lookForLost(ctx context.Context, c client.Reader, app *choristerv1alpha1.Ch
 			if lost.changing[key] || !slices.ContainsFunc(before[domain].Resources, component.Same) {
 				continue
 			}
-			if one := lossOf(component, content[domain].get(component.Kind, component.Name)); one != nil {
+			obj := content[domain].get(component.Kind, component.Name)
+			if one := lossOf(component, obj); one != nil {
 				one.domain = domain
+				if one.expired && one.deleted != nil {
+					claims, err := content[domain].claimsOf(ctx, c, obj)
+					if err != nil {
+						return nil, err
+					}
+					for _, claim := range claims {
+						one.claims = append(one.claims, claim.Name)
+					}
+					slices.Sort(one.claims)
+				}
 				lost.losses[key] = *one
 			}
 		}
@@ -178,7 +190,9 @@ func lossOf(component choristerv1alpha1.PromotedComponent, obj client.Object) *l
 	case component.UID != "" && component.UID != string(obj.GetUID()):
 		created := obj.GetCreationTimestamp()
 		one.state, one.replaced = missingReplaced, &created
-	case obj.GetDeletionTimestamp() != nil && !one.expired:
+	// If its time is over, its controller waits for the event, and deletes the data then. That
+	// of a database does that differently.
+	case obj.GetDeletionTimestamp() != nil && (!one.expired || component.Kind != kindDatabase):
 		one.deleted = obj.GetDeletionTimestamp()
 	default:
 		return nil
@@ -224,6 +238,7 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 			last := app.Status.Promoted[one.domain]
 			last.Resources = slices.DeleteFunc(slices.Clone(last.Resources), one.component.Same)
 			app.Status.Promoted[one.domain] = last
+			maps.DeleteFunc(lost.volumes, func(_ string, volume choristerv1alpha1.PromotedVolume) bool { return volume.Component == key })
 			continue
 		}
 		next[key] = one.state
@@ -337,6 +352,9 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 		if value != "" {
 			details[name] = value
 		}
+	}
+	if len(one.claims) > 0 {
+		details["claimsDeleted"] = strings.Join(one.claims, ", ")
 	}
 	if one.volume != nil {
 		details[holderDetail(key)], details["component"] = ruleName(key), ruleName(one.volume.Component)

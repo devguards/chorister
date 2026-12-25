@@ -21,11 +21,13 @@ import (
 	"fmt"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -151,4 +153,77 @@ func reconcileArchived(ctx context.Context, c client.Client, obj client.Object) 
 		return ctrl.Result{}, nil
 	}
 	return ctrl.Result{RequeueAfter: left}, c.Status().Update(ctx, obj)
+}
+
+// deletionCheckInterval is how often a component that is being deleted looks whether the audit log has
+// that. The change of the application wakes it earlier.
+const deletionCheckInterval = time.Minute
+
+// finishDeletion lets a queue, cache or storage go that is being deleted. If its time in the archive is over,
+// its data goes with it, and before that the event that says so into the audit log.
+func finishDeletion(ctx context.Context, c client.Client, obj client.Object, finalizer string) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(obj, finalizer) {
+		return ctrl.Result{}, nil
+	}
+	if waits, err := deleteData(ctx, c, obj); err != nil {
+		return ctrl.Result{}, err
+	} else if waits {
+		return ctrl.Result{RequeueAfter: deletionCheckInterval}, nil
+	}
+	controllerutil.RemoveFinalizer(obj, finalizer)
+	return ctrl.Result{}, client.IgnoreNotFound(c.Update(ctx, obj))
+}
+
+// deleteData deletes the volume claims of obj in production if its time in the archive is over. It
+// returns whether that has to wait until its application has noticed and the audit log has it.
+// It doesn't wait for the claims to go: Kubernetes keeps them until no pod uses them.
+func deleteData(ctx context.Context, c client.Client, obj client.Object) (waits bool, err error) {
+	l := lifecycleOf(obj)
+	if !l.archived() || !over(*l.deletableAfter) {
+		return false, nil // Somebody got past the rules, or it is in a sandbox. That is no reason to lose data.
+	}
+	ns := &corev1.Namespace{}
+	if err := c.Get(ctx, client.ObjectKey{Name: obj.GetNamespace()}, ns); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if _, sandbox := ns.Labels[labelSandbox]; sandbox || !ns.DeletionTimestamp.IsZero() {
+		return false, nil // The claims go with the namespace.
+	}
+	app, component, err := recordOf(ctx, c, ns, obj)
+	switch {
+	case err != nil:
+		return false, err
+	case app == nil: // Nobody is there to wait for.
+	case !app.DeletionTimestamp.IsZero():
+		return false, nil // The namespace goes next.
+	case component != nil && component.UID == string(obj.GetUID()) && !over(component.DeletableAfter):
+		return false, nil // The two don't agree, so the data stays.
+	case component != nil && component.UID == string(obj.GetUID()) || !onRecord(app):
+		return true, nil
+	}
+	// What runs goes first, or it would make new claims in place of the old ones.
+	workload := &appsv1.StatefulSet{}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), workload); err == nil && metav1.IsControlledBy(workload, obj) {
+		err = c.Delete(ctx, workload)
+		if client.IgnoreNotFound(err) != nil {
+			return false, err
+		}
+	} else if client.IgnoreNotFound(err) != nil {
+		return false, err
+	}
+	content, err := readPromotionContent(ctx, c, ns.Name)
+	if err != nil {
+		return false, err
+	}
+	claims, err := content.claimsOf(ctx, c, obj)
+	if err != nil {
+		return false, err
+	}
+	for i := range claims {
+		if err := c.Delete(ctx, &claims[i], client.Preconditions{UID: &claims[i].UID}); client.IgnoreNotFound(err) != nil {
+			return false, fmt.Errorf("delete volume claim %s: %w", claims[i].Name, err)
+		}
+		logf.FromContext(ctx).Info("Deleted the volume claim of an archived component", "kind", l.kind, "name", obj.GetName(), "claim", claims[i].Name)
+	}
+	return false, nil
 }

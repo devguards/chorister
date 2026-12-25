@@ -127,7 +127,7 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	// Handle deletion via finalizer
 	if !queue.DeletionTimestamp.IsZero() {
-		return r.handleQueueDeletion(ctx, queue)
+		return finishDeletion(ctx, r.Client, queue, queueFinalizerName)
 	}
 
 	// Add finalizer if not present
@@ -245,29 +245,6 @@ func (r *ChoQueueReconciler) reconcileStreamingQueue(ctx context.Context, queue 
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, fmt.Errorf("streaming queue variant not supported")
-}
-
-// handleQueueDeletion processes the finalizer on deletion.
-func (r *ChoQueueReconciler) handleQueueDeletion(ctx context.Context, queue *choristerv1alpha1.ChoQueue) (ctrl.Result, error) {
-	log := logf.FromContext(ctx)
-
-	if !controllerutil.ContainsFinalizer(queue, queueFinalizerName) {
-		return ctrl.Result{}, nil
-	}
-
-	// Check if in sandbox namespace — immediate deletion
-	ns := &corev1.Namespace{}
-	if err := r.Get(ctx, types.NamespacedName{Name: queue.Namespace}, ns); err == nil {
-		if _, ok := ns.Labels[labelSandbox]; ok {
-			log.Info("Deleting sandbox ChoQueue immediately", "name", queue.Name)
-			controllerutil.RemoveFinalizer(queue, queueFinalizerName)
-			return ctrl.Result{}, r.Update(ctx, queue)
-		}
-	}
-
-	// Production: remove finalizer to allow deletion
-	controllerutil.RemoveFinalizer(queue, queueFinalizerName)
-	return ctrl.Result{}, r.Update(ctx, queue)
 }
 
 // configHashAnnotation, on the pod template, is a hash of the file that NATS reads.

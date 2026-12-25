@@ -42,6 +42,8 @@ import (
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
+const cacheFinalizerName = "chorister.dev/cache-archive"
+
 // dragonflyUser is the user "dfly" of the image. As root, the image starts and then
 // switches to it, but the namespace refuses root.
 const dragonflyUser = int64(999)
@@ -122,6 +124,15 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	if err := markVolumes(ctx, r.Client, cache); err != nil {
 		return ctrl.Result{}, err
+	}
+
+	if !cache.DeletionTimestamp.IsZero() {
+		return finishDeletion(ctx, r.Client, cache, cacheFinalizerName)
+	}
+	if controllerutil.AddFinalizer(cache, cacheFinalizerName) {
+		if err := r.Update(ctx, cache); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	if lifecycleOf(cache).archived() {

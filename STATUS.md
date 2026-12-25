@@ -175,7 +175,9 @@ means:
   `PromotedComponentSettled`). An event about a missing one has the promotion that brought it and says between which times it went (never before the promotion that brought it), but not who
   took it: only the audit log of the Kubernetes API server says that. One that was deleted and made again counts as missing,
   because its UID differs and its data is gone. An archived component counts until its time is over; after that its deletion
-  is `ArchivedComponentDeleted`. If somebody else deletes the namespace of a domain, that is `DomainNamespaceGone`,
+  is `ArchivedComponentDeleted`. With a queue, cache or storage chorister then deletes its volume claims too, and the event names
+  them (`claimsDeleted`); the component goes only when the audit log has that. The claims of a database are left to StackGres. If
+  production is in a cluster of its own, there is no such event, because nobody keeps a record of volumes there. If somebody else deletes the namespace of a domain, that is `DomainNamespaceGone`,
   and for the namespace of a sandbox `SandboxNamespaceGone`. Part 1 of the evidence has both. All of
   this shows also if chorister wasn't running or the rules were off. What promotions put there, with the UIDs, is in
   `status.promoted` of the application, so a request can be deleted. Whoever may write there while the webhooks are off can hide a loss. If production is in a cluster of its own, `AsPromoted` is Unknown, because nobody looks there.
@@ -224,7 +226,9 @@ means:
   A cache that gets fewer instances, or keeps nothing on a disk any more, leaves volume claims behind. They are kept like something
   archived, for the same time from that promotion. The request (`leaves`) says so, and `status.volumes` of the application has the
   time (`deletableAfter`). After it, chorister marks the claim and anybody with the rights may delete it. If the instances come back
-  before somebody does, they find their data, and the request says that before the approval (`startsWith`), like the events about it. If that
+  before somebody does, they find their data, and the request says that before the approval (`startsWith`), like the events about it. The
+  same goes for anything that starts with data that is there already: something that comes back from the archive, or something new
+  with the name of an earlier one ("ChoQueue/jobs starts with the data of ..."), but not for databases. If that
   changes before the promotion starts, it fails (`OldDataChanged`). If production is in a cluster of its own, nobody keeps a record
   of volumes there: the request shows both all the same, but such a claim gets no mark.
   A promotion that archives something while a compute in production goes on using it fails before anybody approves
