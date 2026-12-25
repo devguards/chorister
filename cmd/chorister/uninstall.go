@@ -133,7 +133,14 @@ func (i *installer) uninstall(ctx context.Context, confirm bool) error {
 	if err := i.deleteCluster(ctx, cluster); err != nil {
 		return err
 	}
+	ended := false
 	for _, object := range installed {
+		if !ended && object.GetObjectKind().GroupVersionKind().Kind != "Deployment" {
+			if err := i.controllerEnds(ctx); err != nil {
+				return err
+			}
+			ended = true
+		}
 		err := until(ctx, waitForUninstall, func(ctx context.Context) (string, error) {
 			err := i.Delete(ctx, object)
 			// The rule that protects the kinds is gone, but holds for a moment longer.
@@ -161,6 +168,24 @@ func (i *installer) uninstall(ctx context.Context, confirm bool) error {
 
 	i.say("chorister is gone.")
 	i.say("If nobody needs the audit log any more: kubectl delete namespace %s", strings.Join(i.sayEvidence(cluster), " "))
+	return nil
+}
+
+// controllerEnds waits until no pod of the controller is left. A pod goes on for some seconds
+// after it was told to end, and puts back the rules and webhooks that somebody deletes meanwhile.
+func (i *installer) controllerEnds(ctx context.Context) error {
+	err := until(ctx, waitForUninstall, func(ctx context.Context) (string, error) {
+		pods := &corev1.PodList{}
+		err := i.List(ctx, pods, client.InNamespace(controlPlaneNamespace),
+			client.MatchingLabels{"control-plane": "controller-manager", "app.kubernetes.io/name": "chorister"})
+		if err != nil || len(pods.Items) == 0 {
+			return "", err
+		}
+		return "its pod " + pods.Items[0].Name + " is still there", nil
+	})
+	if err != nil {
+		return fmt.Errorf("the controller doesn't end, %w. When it is gone: chorister uninstall --confirm", err)
+	}
 	return nil
 }
 

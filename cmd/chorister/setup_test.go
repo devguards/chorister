@@ -439,8 +439,10 @@ func pretendCilium(t *testing.T, cfg *rest.Config, c client.Client) {
 
 // pretendController says that the Deployment runs and that Loki takes events, writes a
 // certificate into the webhooks as the controller does, and has the API server not call them.
+// When the Deployment is deleted it goes on for a second, and puts back what somebody deletes.
 func pretendController(ctx context.Context, c client.Client, server []byte) {
 	off := []admissionregistrationv1.MatchCondition{{Name: "off", Expression: "false"}}
+	webhooks := &admissionregistrationv1.ValidatingWebhookConfiguration{}
 	for ctx.Err() == nil {
 		time.Sleep(50 * time.Millisecond)
 		validating := &admissionregistrationv1.ValidatingWebhookConfiguration{}
@@ -449,7 +451,9 @@ func pretendController(ctx context.Context, c client.Client, server []byte) {
 				validating.Webhooks[i].ClientConfig.CABundle = server
 				validating.Webhooks[i].MatchConditions = off
 			}
-			_ = c.Update(ctx, validating)
+			if c.Update(ctx, validating) == nil {
+				webhooks = validating
+			}
 		}
 		mutating := &admissionregistrationv1.MutatingWebhookConfiguration{}
 		if c.Get(ctx, client.ObjectKey{Name: "chorister-mutating-webhook-configuration"}, mutating) == nil {
@@ -459,7 +463,17 @@ func pretendController(ctx context.Context, c client.Client, server []byte) {
 			_ = c.Update(ctx, mutating)
 		}
 		d := &appsv1.Deployment{}
-		if c.Get(ctx, client.ObjectKey{Namespace: controlPlaneNamespace, Name: controllerName}, d) == nil {
+		err := c.Get(ctx, client.ObjectKey{Namespace: controlPlaneNamespace, Name: controllerName}, d)
+		if apierrors.IsNotFound(err) && webhooks.Name != "" {
+			for range 20 {
+				time.Sleep(50 * time.Millisecond)
+				webhooks.ResourceVersion, webhooks.UID = "", ""
+				_ = c.Create(ctx, webhooks)
+			}
+			_ = c.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: controlPlaneNamespace, Name: "manager"}})
+			webhooks = &admissionregistrationv1.ValidatingWebhookConfiguration{}
+		}
+		if err == nil {
 			n := *d.Spec.Replicas
 			d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation,
 				Replicas: n, UpdatedReplicas: n, ReadyReplicas: n, AvailableReplicas: n}
