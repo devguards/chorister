@@ -19,8 +19,10 @@ package access
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"maps"
+	"net"
 	"regexp"
 	"slices"
 	"strconv"
@@ -97,8 +99,9 @@ type agentSettings struct {
 func NewAgentLogs(clientset kubernetes.Interface) *AgentLogs {
 	return &AgentLogs{Read: func(ctx context.Context, namespace, pod, container string) (string, error) {
 		limit := int64(agentLogHead)
-		text, err := clientset.CoreV1().Pods(namespace).GetLogs(pod, &corev1.PodLogOptions{Container: container, LimitBytes: &limit}).DoRaw(ctx)
-		return string(text), err
+		answer := clientset.CoreV1().Pods(namespace).GetLogs(pod, &corev1.PodLogOptions{Container: container, LimitBytes: &limit}).Do(ctx)
+		text, _ := answer.Raw() // whose error lacks what the server said
+		return string(text), answer.Error()
 	}}
 }
 
@@ -126,6 +129,7 @@ func loggedSettings(log string) map[string]string {
 
 const (
 	whyNoLog   = "the log of its agent can't be read"
+	whyAway    = "the node doesn't answer"
 	whyChanged = "its settings may have been others when its agent started, and the beginning of the agent's log is gone. Restart the agent"
 )
 
@@ -141,7 +145,10 @@ func (l *AgentLogs) of(ctx context.Context, pod *corev1.Pod, config *unstructure
 		return known.settings, ""
 	}
 	log, err := l.Read(ctx, pod.Namespace, pod.Name, agentContainer)
-	if err != nil && !unsure {
+	switch {
+	case err != nil && unanswered(err):
+		return nil, whyAway
+	case err != nil && !unsure:
 		return nil, whyNoLog
 	}
 	if settings = loggedSettings(log); settings != nil {
@@ -158,6 +165,18 @@ func (l *AgentLogs) of(ctx context.Context, pod *corev1.Pod, config *unstructure
 	}
 	settings, _, _ = unstructured.NestedStringMap(config.Object, "data")
 	return settings, ""
+}
+
+// unanswered reports whether err means that nobody hears from the node. Kubernetes calls its
+// pods ready for up to a minute after it is gone.
+func unanswered(err error) bool {
+	var network net.Error
+	if stderrors.As(err, &network) && network.Timeout() || errors.IsTimeout(err) || errors.IsServerTimeout(err) {
+		return true
+	}
+	// What the API server says about its own attempt.
+	said := err.Error()
+	return strings.Contains(said, "dial tcp") || strings.Contains(said, "timeout")
 }
 
 // recall drops what is known about agents that don't run any more, and adds what the

@@ -21,16 +21,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -224,6 +229,27 @@ func TestAgentsAreRememberedInTheCluster(t *testing.T) {
 	if _, problem, notes = look(true); problem != "" || len(notes) != 1 || !strings.Contains(notes[0], "For 200 node(s)") {
 		t.Errorf("for the command line: %q %q", problem, notes)
 	}
+
+	// Kubernetes calls a lost node ready for another 40 seconds. Whoever hears nothing from it knows better.
+	for said, away := range map[string]bool{
+		`Get "https://172.18.0.5:10250/containerLogs/a/b/c": dial tcp 172.18.0.5:10250: i/o timeout`: true,
+		`Get "https://172.18.0.5:10250/containerLogs/a/b/c": net/http: TLS handshake timeout`:        true,
+		`the log is gone`: false,
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			status := apierrors.NewInternalError(errors.New(said)).Status()
+			status.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}
+			_ = json.NewEncoder(w).Encode(status)
+		}))
+		_, log.err = NewAgentLogs(kubernetes.NewForConfigOrDie(&rest.Config{Host: server.URL})).Read(ctx, "a", "b", "c")
+		server.Close()
+		if _, problem, _ = look(true); strings.Contains(problem, "doesn't answer: n0, n1, ") != away {
+			t.Errorf("after %q: %.200q", said, problem)
+		}
+	}
+	log.err = nil
 
 	// While the log is there, nobody has to take the word of the status.
 	log.agent = newLogs(map[string]string{"enable-policy": "default", "policy-audit-mode": "true", "kube-proxy-replacement": "true"}).agent

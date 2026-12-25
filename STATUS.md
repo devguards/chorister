@@ -401,8 +401,10 @@ means:
     | Loki with the audit log (1 run) | taking a way to a database away and `admin isolate` worked within two and seven seconds. A new way, a sandbox and a membership waited, and came by themselves within two minutes after the machine was back. The log was complete, without a gap |
 
     For the first 50 seconds or so `Ready` still says that the database runs: Kubernetes takes that long to notice. Then `Ready` or `Applied`
-    names the machine, and `AccessAsDeclared`, `admin access` and the report say that they can't check the rules there. The audit log says
-    that as well. Not tried: a machine or a volume that never comes back.
+    names the machine, and `AccessAsDeclared` says that chorister can't check the rules there, and the audit log as well. `admin access` and the evidence
+    say it from the first second, because they ask each machine (tried with one that was off and with one that was frozen). Evidence that was
+    collected 5, 80 and 350 seconds after the loss passes `evidence verify`. If the audit log is on the lost machine, the evidence isn't
+    complete, says so and doesn't pass. Not tried: a machine or a volume that never comes back.
   - **A database that was away** is in the audit log, for production: `DatabaseAway` with since when and why, and `DatabaseAwayOver` with until when and
     which instance takes writes now. Since when is when the primary instance last said that it is one (it does so every ten seconds). `DatabasePrimaryChanged`
     is there when another instance took over, or the same one began anew, without chorister seeing the database away: it doesn't know for how long that was. If
