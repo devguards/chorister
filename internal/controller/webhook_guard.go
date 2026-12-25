@@ -68,7 +68,6 @@ func (g *WebhookGuard) Start(ctx context.Context) error {
 
 // keepRight calls putBack whenever something happens to an object of these kinds, and every minute.
 func keepRight(ctx context.Context, from cache.Cache, what string, putBack func(context.Context) error, kinds ...schema.GroupVersionKind) error {
-	log := logf.FromContext(ctx).WithName("guard")
 	wake := make(chan struct{}, 1)
 	poke := func() {
 		select {
@@ -91,6 +90,12 @@ func keepRight(ctx context.Context, from cache.Cache, what string, putBack func(
 			return fmt.Errorf("watch the %s: %w", what, err)
 		}
 	}
+	return whenever(ctx, wake, what, putBack)
+}
+
+// whenever calls putBack at the start, whenever something is in wake, and every minute.
+func whenever(ctx context.Context, wake <-chan struct{}, what string, putBack func(context.Context) error) error {
+	log := logf.FromContext(ctx).WithName("guard")
 	for {
 		again := time.Minute
 		if err := putBack(ctx); err != nil {
@@ -308,16 +313,10 @@ type changesSeen struct {
 // note keeps who changed an object last, before chorister writes over that. It says what
 // somebody used, not who it was.
 func (c *changesSeen) note(shipped, object *unstructured.Unstructured) {
-	var last metav1.ManagedFieldsEntry
-	for _, field := range object.GetManagedFields() {
-		if field.Time != nil && field.Subresource == "" && (last.Time == nil || field.Time.After(last.Time.Time)) {
-			last = field
-		}
-	}
-	if last.Time == nil {
+	text := writtenWith(object)
+	if text == "" {
 		return
 	}
-	text := fmt.Sprintf("%s at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
 	if !slices.Contains(admission.WebhookKinds, shipped.GroupVersionKind()) {
 		text += fmt.Sprintf(" in %s: %s", shipped.GetName(), admission.Differences(shipped, object))
 	}
@@ -326,6 +325,20 @@ func (c *changesSeen) note(shipped, object *unstructured.Unstructured) {
 	if len(c.list) < 10 {
 		c.list = append(c.list, text)
 	}
+}
+
+// writtenWith says which program changed the content of an object last and when, or nothing if the object doesn't.
+func writtenWith(object client.Object) string {
+	var last metav1.ManagedFieldsEntry
+	for _, field := range object.GetManagedFields() {
+		if field.Time != nil && field.Subresource == "" && (last.Time == nil || field.Time.After(last.Time.Time)) {
+			last = field
+		}
+	}
+	if last.Time == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
 }
 
 // take returns the changes since the last time, if known.

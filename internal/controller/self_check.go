@@ -41,6 +41,12 @@ var (
 		good: "chorister has all rights in the cluster that it was installed with",
 		bad:  `Somebody took rights from chorister's own account. No link opens because of that. "chorister setup" gives them back: `,
 	}
+	webhookService = ruleGroup{
+		condition: "WebhookServiceInstalled", fact: "service=", events: "WebhookService",
+		good: "What the API server asks the webhooks of chorister goes to the pods of chorister",
+		bad: "What the API server asks the webhooks of chorister may go elsewhere. Nothing gets through because of that: the API server trusts only the certificate of chorister. " +
+			"But changes of applications, memberships and requests can fail. chorister puts the Service back. An EndpointSlice of somebody else it leaves, so delete that: ",
+	}
 )
 
 // selfWatch is what this process saw of one of these. The checks run by themselves, on a timer or
@@ -111,9 +117,15 @@ func (w *selfWatch) saw(problems []string, err error, clients ...string) {
 // checkSelf says in the status whether chorister has what it needs for its own work, and puts on record when it hadn't.
 func (r *ChoClusterReconciler) checkSelf(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) (settling bool, err error) {
 	if r.Rights != nil {
-		settling, err = r.recordSelf(ctx, cluster, &ownRights, &r.Rights.watch)
+		if settling, err = r.recordSelf(ctx, cluster, &ownRights, &r.Rights.watch); err != nil {
+			return false, err
+		}
 	}
-	return settling, err
+	if r.Service != nil {
+		more, err := r.recordSelf(ctx, cluster, &webhookService, &r.Service.watch)
+		return settling || more, err
+	}
+	return settling, nil
 }
 
 // recordSelf says in the status what a check found, and puts on record from when to when something was

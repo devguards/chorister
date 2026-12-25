@@ -30,6 +30,7 @@ import (
 	"strings"
 	"sync"
 
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -155,6 +156,23 @@ func Schemas() ([]*unstructured.Unstructured, error) {
 		return nil, errors.New("found no kinds of chorister in this program")
 	}
 	return objects, nil
+}
+
+// WebhookService returns the Service that the API server asks the webhooks of a controller in namespace through.
+func WebhookService(namespace string) (*corev1.Service, error) {
+	all, err := shipped()
+	if err != nil {
+		return nil, fmt.Errorf("read the Service of the webhooks: %w", err)
+	}
+	for _, object := range all {
+		if object.GetKind() == "Service" && object.GetName() == namePrefix+"webhook-service" {
+			service := &corev1.Service{}
+			err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, service)
+			service.Namespace = namespace
+			return service, err
+		}
+	}
+	return nil, errors.New("this program has no Service of the webhooks")
 }
 
 // Rights returns the ClusterRole that chorister is installed with. It is made from what the code says it needs.

@@ -168,7 +168,7 @@ var purposes = []struct {
 	{"see who has access", "give people access, or take it away",
 		[]string{"roles.rbac.authorization.k8s.io", "rolebindings.rbac.authorization.k8s.io", "clusterroles.rbac.authorization.k8s.io"}},
 	{"see whether the rules and webhooks that keep others out are in force", "put back the rules and webhooks that keep others out",
-		[]string{"*.admissionregistration.k8s.io", "customresourcedefinitions.apiextensions.k8s.io"}},
+		[]string{"*.admissionregistration.k8s.io", "customresourcedefinitions.apiextensions.k8s.io", "endpointslices.discovery.k8s.io"}},
 	{"see the namespaces of applications", "make or mark the namespaces of applications", []string{"namespaces"}},
 	{"read passwords and certificates", "make passwords, and renew certificates", []string{"secrets"}},
 	{"read settings and the end of the audit log", "write settings and the end of the audit log", []string{"configmaps"}},

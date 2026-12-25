@@ -94,6 +94,8 @@ type ChoClusterReconciler struct {
 
 	// Rights knows whether chorister has all of its own rights. Without it nobody looks at them.
 	Rights *RightsMonitor
+	// Service puts back the Service of the webhooks. Without it nobody looks at that.
+	Service *ServiceGuard
 
 	// woken is when something first happened to the rules since the last look, in Unix
 	// nanoseconds. seen is what this process saw of them, by cluster and condition.
@@ -841,8 +843,15 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		r.woken.CompareAndSwap(0, time.Now().UnixNano())
 		return r.allClusters(ctx, obj)
 	}
+	var own []*selfWatch
 	if r.Rights != nil {
-		if err := c.Watch(source.Channel(r.Rights.watch.changed, handler.EnqueueRequestsFromMapFunc(r.allClusters))); err != nil {
+		own = append(own, &r.Rights.watch)
+	}
+	if r.Service != nil {
+		own = append(own, &r.Service.watch)
+	}
+	for _, watch := range own {
+		if err := c.Watch(source.Channel(watch.changed, handler.EnqueueRequestsFromMapFunc(r.allClusters))); err != nil {
 			return err
 		}
 	}

@@ -27,6 +27,7 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/discovery"
@@ -34,6 +35,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -198,6 +200,10 @@ func main() {
 		// The next one takes over at once, not after 15 seconds in which nobody does the work.
 		// That is safe because the program ends when the manager does.
 		LeaderElectionReleaseOnCancel: true,
+		// Only those of the webhooks matter. Every start and end of a pod in the cluster changes another one.
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&discoveryv1.EndpointSlice{}: {Namespaces: map[string]cache.Config{controller.Namespace(): {}}},
+		}},
 		NewClient: func(config *rest.Config, options client.Options) (client.Client, error) {
 			c, err := client.New(config, options)
 			return controller.SavesStatus(c), err
@@ -378,6 +384,14 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	var serviceGuard *controller.ServiceGuard
+	if !webhooksOff {
+		serviceGuard = controller.NewServiceGuard(directClient, mgr.GetCache())
+		if err := mgr.Add(serviceGuard); err != nil {
+			setupLog.Error(err, "Failed to set up the watch on the Service of the webhooks")
+			os.Exit(1)
+		}
+	}
 	schemaGuard := &controller.SchemaGuard{Client: directClient, Cache: mgr.GetCache()}
 	if err := mgr.Add(schemaGuard); err != nil {
 		setupLog.Error(err, "Failed to set up the watch on the kinds of chorister")
@@ -395,6 +409,7 @@ func main() {
 	}
 	if err := (&controller.ChoClusterReconciler{
 		Rights:         rights,
+		Service:        serviceGuard,
 		Client:         mgr.GetClient(),
 		APIReader:      mgr.GetAPIReader(),
 		Webhooks:       webhookGuard,
