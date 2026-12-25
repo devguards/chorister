@@ -130,11 +130,8 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	// Add finalizer if not present
-	if !controllerutil.ContainsFinalizer(queue, queueFinalizerName) {
-		controllerutil.AddFinalizer(queue, queueFinalizerName)
-		if err := r.Update(ctx, queue); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := patchFinalizer(ctx, r.Client, queue, queueFinalizerName, controllerutil.AddFinalizer); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	if lifecycleOf(queue).archived() {

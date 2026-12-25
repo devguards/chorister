@@ -170,8 +170,18 @@ func finishDeletion(ctx context.Context, c client.Client, obj client.Object, fin
 	} else if waits {
 		return ctrl.Result{RequeueAfter: deletionCheckInterval}, nil
 	}
-	controllerutil.RemoveFinalizer(obj, finalizer)
-	return ctrl.Result{}, client.IgnoreNotFound(c.Update(ctx, obj))
+	return ctrl.Result{}, client.IgnoreNotFound(patchFinalizer(ctx, c, obj, finalizer, controllerutil.RemoveFinalizer))
+}
+
+// patchFinalizer adds or removes a finalizer and saves that, if there is a difference. It
+// doesn't send the whole object: writing back a spec can change how it is written, and
+// that would count as an edit by chorister.
+func patchFinalizer(ctx context.Context, c client.Client, obj client.Object, finalizer string, change func(client.Object, string) bool) error {
+	before := obj.DeepCopyObject().(client.Object)
+	if !change(obj, finalizer) {
+		return nil
+	}
+	return c.Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 
 // deleteData deletes the volume claims of obj in production if its time in the archive is over. It

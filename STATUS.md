@@ -539,7 +539,8 @@ means:
   Labels and annotations of the component aren't content. Nothing in the sandbox waits for this: while the log is
   down, the names wait on the objects and in the status of the ChoSandbox. Only the namespace
   of a sandbox that somebody deletes stays until the log has everything. In production a promotion makes
-  these changes, and its event has them. What happened while the webhooks were off has the actor `unknown`, and so
+  these changes, and its event has them. chorister changes no component in a sandbox by itself, so a change with its own account
+  is an event too (`account`): somebody has the token of its pod. Part 1 of the evidence has it as wrong. What happened while the webhooks were off has the actor `unknown`, and so
   does a deletion in a sandbox on a second cluster. Tested with an API server, not on a real cluster.
 - **The network in production**: only promotions change a ChoNetwork, so its events also name the promotion and
   who requested and approved it (`promotion`, `requestedBy`, `approvedBy`).

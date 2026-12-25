@@ -126,11 +126,8 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	// Add finalizer if not present
-	if !controllerutil.ContainsFinalizer(db, dbFinalizerName) {
-		controllerutil.AddFinalizer(db, dbFinalizerName)
-		if err := r.Update(ctx, db); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := patchFinalizer(ctx, r.Client, db, dbFinalizerName, controllerutil.AddFinalizer); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	if lifecycleOf(db).archived() {
@@ -275,8 +272,7 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		if err := r.deleteCluster(ctx, db); err != nil {
 			return ctrl.Result{}, err
 		}
-		controllerutil.RemoveFinalizer(db, dbFinalizerName)
-		return ctrl.Result{}, r.Update(ctx, db)
+		return ctrl.Result{}, patchFinalizer(ctx, r.Client, db, dbFinalizerName, controllerutil.RemoveFinalizer)
 	}
 
 	// The data of production goes only with a last backup, or if an administrator said so.
@@ -299,8 +295,7 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 	if err := r.deleteCluster(ctx, db); err != nil {
 		return ctrl.Result{}, err
 	}
-	controllerutil.RemoveFinalizer(db, dbFinalizerName)
-	return ctrl.Result{}, r.Update(ctx, db)
+	return ctrl.Result{}, patchFinalizer(ctx, r.Client, db, dbFinalizerName, controllerutil.RemoveFinalizer)
 }
 
 // sgClusterName is the name of the SGCluster of db, of its SGInstanceProfile and SGScript, and

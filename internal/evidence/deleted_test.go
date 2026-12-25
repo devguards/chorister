@@ -484,7 +484,7 @@ func TestWhoMadeWhatWasPromoted(t *testing.T) {
 		in(bob, "SandboxComponentChanged", api, "changedFields", `image, env["MODE"]`),
 		in(late, "SandboxComponentChanged", api), // after the first request, but the log had it before that
 	}, first, []audit.Event{
-		in("system:chorister-controller", "NetworkChanged", net),
+		in("system:chorister-controller", "SandboxComponentChanged", api, "changedFields", "args"),
 		in(olga, "NetworkCreated", net),
 		in("unknown", "SandboxComponentDeleted", cache),
 		logged(ada, "ApplicationChanged", appShop, "spec", policy("2")),
@@ -498,7 +498,7 @@ func TestWhoMadeWhatWasPromoted(t *testing.T) {
 	expectText(t, summary, []string{
 		`first: bob@example.com made ChoCompute/api, changed ChoCompute/api (image, env`,
 		`the audit log of the period doesn't say who made ChoCache/hot; approved by bob@example.com, who changed it too, and by nobody else`,
-		`second: late@example.com changed ChoCompute/api (event 7); olga@example.com made ChoNetwork/in`,
+		`; olga@example.com made ChoNetwork/in`,
 		`unknown deleted ChoCache/hot`,
 		`third: nobody changed anything`,
 		`fourth: olga@example.com changed ChoCompute/api`,
@@ -506,5 +506,8 @@ func TestWhoMadeWhatWasPromoted(t *testing.T) {
 		`fifth: bob@example.com changed ChoCompute/api`,
 		`sixth: bob@example.com changed ChoCompute/api`,
 		`the application asks for 2 approvals. Request second for domain web has 1 approval by somebody who changed nothing of it in the sandbox. olga@example.com changed it and approved it`,
-	}, []string{erin, "system:chorister-controller made", "second: bob", "Request first for", "Request third for", "Request fourth for"})
+		`second: late@example.com changed ChoCompute/api (event 7); system:chorister-controller changed ChoCompute/api (args) (event 12)`,
+		`"system:chorister-controller" is somebody who used chorister's own account`,
+		`Somebody used chorister's own account to change a sandbox**: changed ChoCompute/api in shop-web-sandbox-try`,
+	}, []string{erin, "second: bob", "Request first for", "Request third for", "Request fourth for"})
 }

@@ -104,7 +104,7 @@ func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest) *author
 	made := map[string]bool{}
 	for _, e := range s.history() {
 		verb := componentVerbs[e.Action]
-		if verb == "" || e.Namespace != namespace || e.Actor == edits.Controller || !r.has(&e) ||
+		if verb == "" || e.Namespace != namespace || !r.has(&e) ||
 			last != nil && last.has(&e) || start != nil && e.Seq < start.Seq {
 			continue
 		}
@@ -218,6 +218,11 @@ func (s *summary) authorSection() {
 	if len(items) > 0 {
 		s.line("Who changed what these requests copy, in the sandbox, since it was made or since the last promotion from it that was complete when they were asked for. " +
 			"\"unknown\" is somebody whom chorister didn't see, because its webhooks were off.\n")
+		if slices.ContainsFunc(all, func(a *authorship) bool {
+			return slices.ContainsFunc(a.authors, func(w author) bool { return w.name == edits.Controller })
+		}) {
+			s.line("\"" + edits.Controller + "\" is somebody who used chorister's own account: chorister changes nothing in a sandbox by itself.\n")
+		}
 		s.list(items)
 	}
 }

@@ -128,10 +128,8 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if !cache.DeletionTimestamp.IsZero() {
 		return finishDeletion(ctx, r.Client, cache, cacheFinalizerName)
 	}
-	if controllerutil.AddFinalizer(cache, cacheFinalizerName) {
-		if err := r.Update(ctx, cache); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := patchFinalizer(ctx, r.Client, cache, cacheFinalizerName, controllerutil.AddFinalizer); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	if lifecycleOf(cache).archived() {

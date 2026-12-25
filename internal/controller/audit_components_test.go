@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -166,12 +167,13 @@ var _ = Describe("Who changes what in a sandbox", func() {
 		see()
 		Expect(events()).To(HaveLen(3))
 
-		By("a write of chorister itself")
+		By("a write with chorister's own account, which chorister never makes")
 		edit(edits.Controller, "x:5")
 		see()
 		later()
 		see()
-		Expect(events()).To(HaveLen(3))
+		Expect(events()[3:]).To(Equal([]string{"SandboxComponentChanged by " + edits.Controller}))
+		Expect(last()).To(HaveKeyWithValue("account", ownAccountNote))
 
 		By("deleting it and making another one before anybody looks")
 		edit("dave", "x:6")
@@ -179,9 +181,39 @@ var _ = Describe("Who changes what in a sandbox", func() {
 		create("frank")
 		see()
 		see()
-		Expect(events()[3:]).To(Equal([]string{"SandboxComponentChanged by dave", "SandboxComponentDeleted by erin", "SandboxComponentCreated by frank"}))
+		Expect(events()[4:]).To(Equal([]string{"SandboxComponentChanged by dave", "SandboxComponentDeleted by erin", "SandboxComponentCreated by frank"}))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox)).To(Succeed())
 		Expect(sandbox.Status.Deletions).To(BeEmpty())
+	})
+
+	// Else chorister would accuse somebody of what it did itself: "0.5" and "500m" are the same,
+	// but writing the one for the other is an edit.
+	It("has no edits by chorister's own account that come from its finalizers", func() {
+		web = &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "none", Namespace: "default"}}
+		half := map[string]any{"requests": map[string]any{"cpu": "0.5"}}
+		for kind, part := range map[string]struct {
+			reconcile.Reconciler
+			spec map[string]any
+		}{
+			"ChoCache":    {&ChoCacheReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, map[string]any{"resources": half}},
+			"ChoQueue":    {&ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, map[string]any{"type": "nats", "resources": half}},
+			"ChoStorage":  {&ChoStorageReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, map[string]any{"variant": "block", "size": "0.5Gi"}},
+			"ChoDatabase": {&ChoDatabaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}, map[string]any{"engine": "postgres", "resources": half}},
+		} {
+			part.spec["application"], part.spec["domain"] = sandbox.Spec.Application, "d"
+			obj := &unstructured.Unstructured{Object: map[string]any{"spec": part.spec}}
+			obj.SetGroupVersionKind(choristerv1alpha1.GroupVersion.WithKind(kind))
+			obj.SetName("half")
+			obj.SetNamespace(sandbox.Status.Namespace)
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)}
+			_, _ = part.Reconcile(ctx, request) // What it needs may not be there. The finalizer comes first.
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+			Expect(obj.GetFinalizers()).NotTo(BeEmpty(), kind)
+			Expect(obj.GetGeneration()).To(BeEquivalentTo(1), kind)
+			Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
+			_, _ = part.Reconcile(ctx, request)
+		}
 	})
 
 	It("names nobody who wasn't seen, or whose deletion was refused", func() {

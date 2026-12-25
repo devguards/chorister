@@ -55,6 +55,9 @@ const (
 	actionComponentChanged = "SandboxComponentChanged"
 	actionComponentDeleted = "SandboxComponentDeleted"
 
+	// ownAccountNote is about whoever has the token of chorister's pod.
+	ownAccountNote = "chorister never changes a component in a sandbox by itself: somebody used its account"
+
 	notSeenNote = "the controller did not see the component as this person left it"
 
 	// componentInterval is how long several edits of one component are collected for one event
@@ -260,9 +263,6 @@ func editsOfComponent(sandbox *choristerv1alpha1.ChoSandbox, component string, o
 	}
 	change.events = unseenEdits(sandbox, obj.GetNamespace(), component, list)
 	noteMissing(details, missing)
-	if last.User == auditActorController && missing <= 0 {
-		return change, nil // Its own writes aren't news.
-	}
 	shown, err := shownSpec(obj)
 	if err != nil {
 		return change, err
@@ -337,9 +337,6 @@ func noteMissing(details map[string]string, missing int64) {
 func unseenEdits(sandbox *choristerv1alpha1.ChoSandbox, namespace, component string, list []edits.Edit) []audit.Event {
 	var events []audit.Event
 	for _, e := range list {
-		if e.User == auditActorController {
-			continue
-		}
 		events = append(events, componentEvent(sandbox, namespace, component, e,
 			map[string]string{"generation": strconv.FormatInt(e.Generation, 10), "note": notSeenNote}))
 	}
@@ -368,6 +365,9 @@ func newComponentEvent(sandbox *choristerv1alpha1.ChoSandbox, namespace, compone
 	event := newAuditEvent(sandbox, action, actor, auditResultSuccess, details)
 	event.Resource, event.Namespace = component, namespace
 	details["sandbox"] = sandbox.Spec.Name
+	if actor == auditActorController {
+		details["account"] = ownAccountNote
+	}
 	return event
 }
 

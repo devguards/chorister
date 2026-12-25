@@ -90,7 +90,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if err := auditNetworkEnd(ctx, r, network); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, r.patchFinalizers(ctx, network, controllerutil.RemoveFinalizer)
+		return ctrl.Result{}, patchFinalizer(ctx, r.Client, network, networkFinalizerName, controllerutil.RemoveFinalizer)
 	}
 
 	// Controller revision labeling — skip if namespace revision doesn't match
@@ -104,7 +104,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	// It has to be there before any path opens, or a deletion could leave no trace.
-	if err := r.patchFinalizers(ctx, network, controllerutil.AddFinalizer); err != nil {
+	if err := patchFinalizer(ctx, r.Client, network, networkFinalizerName, controllerutil.AddFinalizer); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -255,17 +255,6 @@ const managedByNetwork = "chonetwork-controller"
 
 // networkFinalizerName keeps a deleted ChoNetwork until that is in the audit log.
 const networkFinalizerName = "chorister.dev/network-audit"
-
-// patchFinalizers changes the finalizers and saves that, if there is a difference. It
-// doesn't send the whole object: writing back a spec can change how it is written, and
-// that would count as an edit.
-func (r *ChoNetworkReconciler) patchFinalizers(ctx context.Context, network *choristerv1alpha1.ChoNetwork, change func(client.Object, string) bool) error {
-	before := network.DeepCopy()
-	if !change(network, networkFinalizerName) {
-		return nil
-	}
-	return r.Patch(ctx, network, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-}
 
 // reconcileRules makes the rules of the ChoNetwork in the cluster the wanted ones, which
 // open these paths. It first closes everything but what is left of the paths on record,

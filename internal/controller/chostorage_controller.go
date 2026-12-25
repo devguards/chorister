@@ -83,11 +83,8 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	// Add finalizer if not present
-	if !controllerutil.ContainsFinalizer(storage, storageFinalizerName) {
-		controllerutil.AddFinalizer(storage, storageFinalizerName)
-		if err := r.Update(ctx, storage); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := patchFinalizer(ctx, r.Client, storage, storageFinalizerName, controllerutil.AddFinalizer); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	if lifecycleOf(storage).archived() {

@@ -31,6 +31,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/report"
 )
 
@@ -1052,6 +1053,14 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			}
 			found.detail += lost(func(name string) string { return e.Details[name] })
 			found.about, found.advice = []string{e.Details["namespace"]}, whoDidIt
+		case "SandboxComponentCreated", "SandboxComponentChanged", "SandboxComponentDeleted", "NetworkCreated", "NetworkChanged", "NetworkEdited", "NetworkDeleted":
+			if e.Actor != edits.Controller || e.Namespace == e.Application+"-"+e.Domain {
+				continue // In production chorister does what a promotion says.
+			}
+			found.title = "Somebody used chorister's own account to change a sandbox"
+			found.detail = fmt.Sprintf("%s %s in %s. chorister changes nothing there by itself, so nobody can tell who this was. It takes the token of chorister's pod",
+				componentVerbs[e.Action], e.Resource, e.Namespace)
+			found.about, found.advice = []string{e.Namespace + "/" + name}, whoDidIt
 		case "CiliumSettingsRefused":
 			found.rank = pathOpen // Without policies in force everything is open.
 			found.title = "A note about the settings of Cilium that chorister did not go by"
