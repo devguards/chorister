@@ -133,3 +133,11 @@ func TestACauseDoesNotDependOnOtherPolicies(t *testing.T) {
 		t.Error("the test needs a policy that changes the names")
 	}
 }
+
+// A policy of chorister that something widened on its way into the cluster still counts as its own.
+func TestCauseIsOnlyThePolicy(t *testing.T) {
+	row := Row{Verdict: NotDeclared, AllowedBy: []string{"NetworkPolicy web/allow"}}
+	if got := row.Cause(func(string) bool { return true }); got != "NetworkPolicy web/allow" {
+		t.Errorf("cause %q", got)
+	}
+}

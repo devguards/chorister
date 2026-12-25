@@ -26,7 +26,7 @@ import (
 
 // CauseFormat has to go up when the words of a Cause change: they tell one from another,
 // and other words for the same thing would look like something new.
-const CauseFormat = 1
+const CauseFormat = 2
 
 // Cause is one reason why access isn't as declared, with all paths it is the reason for.
 // The names of the ends of a path say what the policies of the whole cluster can tell
@@ -140,7 +140,7 @@ func (r *Row) Cause(byChorister func(policy string) bool) string {
 	} else if r.Verdict == NotDeclared {
 		return strings.Join(policies, " and ")
 	}
-	reason := strings.TrimPrefix(strings.Join(policies, " and ")+", "+r.Why, ", ")
+	reason := strings.Trim(strings.Join(policies, " and ")+", "+r.Why, ", ")
 	if r.To == anywhere {
 		reason = r.From + ": " + reason
 	}
