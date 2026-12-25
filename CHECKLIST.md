@@ -97,8 +97,9 @@ Nothing left here.
 - [ ] **What the backups of databases still need:** try on a cluster that a bucket outside
       the cluster works over https, and a bucket that is away for long: PostgreSQL then keeps its changes on its own volume until that is full. Nobody
       deletes the files of a database that is gone, and they are encrypted only if the bucket does that.
-- [ ] **Metrics of components were collected in Docker only.** Try it on a cluster: that Alloy gets the declared path and
-      nothing else on that port, also in a restricted domain, and that nobody else gets it.
+- [ ] **Metrics on a cluster: what wasn't tried yet.** Isolate a domain with metrics, and take `metrics` away by a promotion: the
+      way in, the Service and the line in the access report have to go. An application "cho" with a domain "monitoring" that is
+      there before the ChoCluster. Look at the dashboard in a browser.
 - [ ] **Metrics don't survive a restart.** Mimir has no volume, so without a bucket it loses all metrics when its pod
       starts again. Grafana loses users and dashboards that people added.
 - [ ] **A domain that uses the database of another one gets no login.** The way opens when both sides declare it (not

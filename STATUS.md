@@ -677,18 +677,19 @@ means:
   bucket. Loki doesn't move its data, so the next events would go to an empty log.
 - **Who reaches the audit log**: only the controller, by NetworkPolicy, no longer Grafana;
   the other parts of the monitoring stack are open to their own namespace only.
-  Tried with real requests in scenario 15, but not yet since Grafana is kept out. Whoever may write network policies in the monitoring
+  Tried with real requests in scenario 15. Whoever may write network policies in the monitoring
   namespace can still let somebody in. `audit-log-access` in the compliance report reads the policies
   and asks the Cilium agents whether they enforce them.
 - **Grafana asks for a login**: chorister makes the password (Secret `grafana-login`, README says how to read it).
-  Tested with the real image: its default login admin/admin is refused, as is everybody without one.
+  Tested with the real image and in a cluster: its default login admin/admin is refused, as is everybody without one.
 - **Metrics**: Alloy asks every pod of a ChoCompute with `metrics` once a minute, in production only, and sends what
   it gets to Mimir, with the labels `application`, `domain` and `component`. chorister writes the list
   (ConfigMap `alloy-config`), so Alloy needs no rights in the Kubernetes API and has no token for it. It finds the pods by
   the DNS name of the headless Service `<name>--metrics`, so with `metrics` the name of a ChoCompute has at most 54 characters.
   Grafana shows them in one dashboard, "Components", for an application and a domain that one chooses: how many pods answer,
   and each metric as reported. Whoever can log in sees all domains. There is no CPU, memory or network traffic, because nobody collects it.
-  A change of the list starts Alloy again. Tested with the real images of Alloy, Mimir and Grafana in Docker, not in a cluster.
+  A change of the list starts Alloy again. Tested in a cluster, also with a restricted domain: the collector gets the declared path and
+  nothing else on that port, and nobody else gets it. Isolating such a domain and taking `metrics` away weren't tried there.
 - **Mimir, Alloy, Grafana**: start and answer, in fixed versions tested the same way.
 - **Traces: not built.** They would show the way of one request through several components. Nothing sends or takes them, so
   chorister runs no program for them (it did run Tempo, which nothing could reach).

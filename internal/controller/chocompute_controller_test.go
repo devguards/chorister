@@ -114,6 +114,7 @@ var _ = Describe("ChoCompute Controller", func() {
 			Expect(service.Spec.Selector).To(HaveKeyWithValue("app", "measured"))
 
 			Expect(k8sClient.Get(ctx, key, compute)).To(Succeed())
+			Expect(compute.Status.Altered).To(BeEmpty(), "nobody else changed the Service, Kubernetes only filled it in")
 			compute.Spec.Metrics = nil
 			Expect(k8sClient.Update(ctx, compute)).To(Succeed())
 			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})

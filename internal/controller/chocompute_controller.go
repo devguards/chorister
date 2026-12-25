@@ -358,6 +358,7 @@ func (r *ChoComputeReconciler) reconcileMetricsService(ctx context.Context, made
 	desired := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: compute.Namespace, Labels: labels},
 		Spec: corev1.ServiceSpec{
+			Type:                     corev1.ServiceTypeClusterIP,
 			ClusterIP:                corev1.ClusterIPNone,
 			Selector:                 labels,
 			PublishNotReadyAddresses: true,
