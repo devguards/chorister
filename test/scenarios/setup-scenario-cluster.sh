@@ -145,6 +145,18 @@ build_and_load_apps() {
 
 # ── Optional operators ────────────────────────────────────────────────────────
 
+# The version that chorister setup names
+install_stackgres() {
+  if [[ "$WITH_STACKGRES" -eq 1 ]]; then
+    log "Installing StackGres"
+    run helm upgrade --install stackgres-operator \
+      https://stackgres.io/downloads/stackgres-k8s/stackgres/1.19.8/helm/stackgres-operator.tgz \
+      --kube-context "$(kind_context)" \
+      --namespace stackgres --create-namespace \
+      --wait --timeout 10m
+  fi
+}
+
 install_nats() {
   if [[ "$WITH_NATS" -eq 1 ]]; then
     log "Installing NATS operator"
@@ -172,6 +184,7 @@ install_tetragon() {
 
 main() {
   create_cluster
+  install_stackgres
   deploy_controller
   build_and_load_apps
   install_nats

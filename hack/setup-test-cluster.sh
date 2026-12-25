@@ -4,7 +4,7 @@ set -euo pipefail
 
 CLUSTER_NAME="${KIND_CLUSTER:-chorister-test}"
 KIND_IMAGE="${KIND_IMAGE:-}"
-CILIUM_VERSION="${CILIUM_VERSION:-1.17.6}"
+CILIUM_VERSION="${CILIUM_VERSION:-1.18.4}"
 GATEWAY_API_VERSION="${GATEWAY_API_VERSION:-v1.3.0}"
 
 DRY_RUN=0
@@ -15,8 +15,8 @@ usage() {
 Usage: hack/setup-test-cluster.sh [options]
 
 Creates or updates a multi-node Kind cluster for chorister e2e work, disables the
-default CNI, installs Cilium with Hubble enabled, waits for Cilium readiness, and
-installs the Gateway API CRDs.
+default CNI, installs the Gateway API CRDs and Cilium with its Gateway API and Hubble
+enabled, and waits for Cilium readiness.
 
 Options:
   --cluster-name NAME   Override Kind cluster name (default: $KIND_CLUSTER or chorister-test)
@@ -142,7 +142,11 @@ install_cilium() {
 		--set hubble.relay.enabled=true \
 		--set operator.replicas=1 \
 		--set ipam.mode=kubernetes \
-		--set kubeProxyReplacement=false
+		--set gatewayAPI.enabled=true \
+		--set envoyConfig.enabled=true \
+		--set kubeProxyReplacement=true \
+		--set k8sServiceHost="${CLUSTER_NAME}-control-plane" \
+		--set k8sServicePort=6443
 
 	run kubectl_ctx -n kube-system rollout status daemonset/cilium --timeout=10m
 	run kubectl_ctx -n kube-system rollout status deployment/cilium-operator --timeout=10m
@@ -208,9 +212,9 @@ main() {
 	fi
 
 	create_kind_cluster
+	install_gateway_api_crds # before Cilium, which only looks for them when it starts
 	install_cilium
 	wait_for_nodes_ready
-	install_gateway_api_crds
 	install_nats_operator
 	print_summary
 }
