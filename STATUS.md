@@ -44,7 +44,11 @@ means:
   after each new password. Whoever has it can do there what the owner's computes can. Caches and queues ask for no
   login: every pod of the consumer can read and change everything in them, and `DataLinks` says that too.
   As with every link, the whole domain is let in: no field names one compute of the consumer.
-  Tested against the rules that chorister writes and its own reading of them. Not tried on a cluster yet.
+  Tried on a cluster on 2026-12-25 (Cilium 1.18.4, StackGres 1.19.8) with a database, a cache and a queue: the consumer got to
+  exactly the declared ports. Closed stayed PostgreSQL past the pooler, the other ports of all three, a second database beside it,
+  another domain, a sandbox of the consumer, and the way back. A connection that was open ended within a second after `consumes` was gone.
+  A link from another application opened when `supplies.consumers` agreed. A database that comes back from the archive is
+  open again after up to half a minute. While a domain consumes a database, no promotion can archive it.
 - **Links between applications** → direct traffic from one domain to the supplied
   services of another application in the same namespace, open only while the
   target names the consumer in `supplies.consumers`. `LinksReady` says what is
