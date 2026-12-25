@@ -359,11 +359,25 @@ func (s *summary) changes() {
 		if left > 0 {
 			items = append(items, text(fmt.Sprintf("%s: and %s, see %s", s.c.promotions[i].Name, number(left, "more field", "more fields"), promotionsFile)))
 		}
+		items = append(items, besides(s.c.promotions[i].Name, content.Details())...)
 	}
 	if len(items) > 0 {
 		s.line("What these requests change in production, as the approvers saw it. They also saw the values of variables, commands and labels, which are left out here.\n")
 		s.list(items)
 	}
+}
+
+// besides says what a request does in production apart from changing components, going by
+// the details that its events have.
+func besides(request string, details map[string]string) (items []string) {
+	for _, what := range []struct{ detail, does string }{
+		{"archives", " archives "}, {"removes", " removes "}, {"leaves", " doesn't use any more: "}, {"startsWith", ": "},
+	} {
+		if value := details[what.detail]; value != "" {
+			items = append(items, text(request+what.does+short(value)))
+		}
+	}
+	return items
 }
 
 func (s *summary) membershipSection() {

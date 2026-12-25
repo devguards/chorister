@@ -515,6 +515,7 @@ means:
   the auditor got in another way, and says what it doesn't prove. Without either it
   fails as `Unverified`. Both compare who
   asked, who approved, role, checksum and images in the requests with the audit log.
+  Part 3 says what each request changes, archives and removes in production, which volume claims it leaves behind and which old data it starts with.
   Part 3 also names, from the audit log, who changed in the sandbox what each request copies, since the last promotion
   from it. It says so when an approver is one of them. That is wrong (part 1) only if the application asked for two or more approvals
   and too few are left without theirs.

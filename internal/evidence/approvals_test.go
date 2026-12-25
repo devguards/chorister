@@ -173,3 +173,33 @@ func TestReplacedPromotion(t *testing.T) {
 	s.promotionSection()
 	expectText(t, s.String(), []string{"| Replaced. " + message + " |"}, nil)
 }
+
+// An approver sees what a request takes out of production, and the evidence says it too, also when
+// it does nothing else, and after the application is gone.
+func TestWhatARequestTakesAway(t *testing.T) {
+	until := metav1.NewTime(time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC))
+	takes := &choristerv1alpha1.PromotionContent{Hash: "h",
+		Archives:   []choristerv1alpha1.ArchivedResource{{Kind: "ChoCache", Name: "hot", DeletableAfter: &until}, {Kind: "ChoStorage", Name: "files", DeletableAfter: &until}},
+		Removes:    []choristerv1alpha1.PromotedResource{{Kind: "ChoCompute", Name: "old"}},
+		Leaves:     []choristerv1alpha1.LeftClaim{{Component: "ChoCache/shards", Claim: "data-shards-1", DeletableAfter: until}},
+		StartsWith: []choristerv1alpha1.FoundClaim{{Component: "ChoQueue/jobs", Claim: "data-jobs-0", CreatedAt: until, DataOf: "ChoQueue/jobs"}}}
+	want := []string{
+		"- first archives ChoCache/hot, kept at least until 2027-01-02; ChoStorage/files, kept at least until 2027-01-02\n",
+		"- first removes ChoCompute/old\n",
+		"- first doesn't use any more: ChoCache/shards: volume claim data-shards-1, kept at least until 2027-01-02\n",
+		"- first: ChoQueue/jobs starts with the data of ChoQueue/jobs on volume claim data-jobs-0 of 2027-01-02\n",
+	}
+	s := newSummary(&Manifest{}, &content{promotions: []choristerv1alpha1.ChoPromotionRequest{{ObjectMeta: metav1.ObjectMeta{Name: "first"},
+		Status: choristerv1alpha1.ChoPromotionRequestStatus{Content: takes}}}})
+	s.promotionSection()
+	expectText(t, s.String(), append([]string{"What these requests change in production, as the approvers saw it."}, want...), nil)
+
+	life := aLife()
+	for i := range life {
+		if life[i].Action == approved {
+			life[i].Details = takes.Details()
+		}
+	}
+	expectText(t, string(mustCollectDeleted(t, chainOf(t, 120, founded(life)...), 0).Files[SummaryFile]),
+		append([]string{"What these requests took out of production or left there, as the approvers saw it."}, want...), nil)
+}

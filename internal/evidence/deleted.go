@@ -421,7 +421,9 @@ func (s *summary) loggedPromotions() {
 		"These are all requests that the audit log of the period has events about. Images are named with the beginning of their checksum.\n")
 	requests := s.requests()
 	rows := make([][]string, 0, len(requests))
+	took := make([]string, 0, len(requests))
 	for _, r := range requests {
+		content := map[string]string{}
 		asked, by, state, what := "before the period", "", "waited", ""
 		if r.asked != nil {
 			asked, by = at(r.asked.Timestamp), fmt.Sprintf("%s (event %d)", text(r.asked.Actor), r.asked.Seq)
@@ -462,12 +464,16 @@ func (s *summary) loggedPromotions() {
 			if resources := e.Details["resources"]; resources != "" {
 				what = strings.ReplaceAll(short(resources), ", ", "; ")
 			}
+			if e.Details["contentHash"] != "" {
+				content = e.Details
+			}
 		}
 		if r.asked != nil && r.began != nil && !r.approved {
 			decided = append(decided, "**no approval before it was carried out**")
 		}
 		e := &r.events[0]
 		rows = append(rows, []string{asked, text(e.Domain), by, strings.Join(decided, "; "), text(state), text(what), text(nameIn(e))})
+		took = append(took, besides(nameIn(e), content)...)
 	}
 	if len(rows) == 0 {
 		s.line("The audit log of the period has none.\n")
@@ -475,6 +481,10 @@ func (s *summary) loggedPromotions() {
 	}
 	s.table([]string{"Asked at", "Domain", "Asked by", "Decided", "Last state", "What", "Request"}, rows)
 	s.authorSection()
+	if len(took) > 0 {
+		s.line("What these requests took out of production or left there, as the approvers saw it.\n")
+		s.list(took)
+	}
 }
 
 // given is an event that gave access, and the next one about the same membership. That ends
