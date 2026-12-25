@@ -101,7 +101,7 @@ type ChoClusterReconciler struct {
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups=chorister.dev,resources=choapplications,verbs=get;list;watch
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update
@@ -457,6 +457,11 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		return err
 	}
 
+	grafanaPassword, err := r.ensureGrafanaLogin(ctx, monNs)
+	if err != nil {
+		return err
+	}
+
 	components := []observabilityComponent{
 		// Stop the old pod first: two can't use the volume at the same time.
 		{name: "loki", port: 3100, config: lokiConf, pod: lokiPod(inVersion(lokiImage, versions.Loki)),
@@ -466,7 +471,8 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		{name: "tempo", port: 3200, pod: componentPod("tempo", inVersion(tempoImage, versions.Tempo),
 			tempoArgs(objectStorageFor(cluster, "traces"), tracesRetention)...)},
 		{name: "alloy", port: 12345, config: alloyConf, pod: alloyPod(inVersion(alloyImage, versions.Alloy))},
-		{name: "grafana", port: 3000, pod: componentPod("grafana", inVersion(grafanaImage, versions.Grafana))},
+		// The Deployment gets a hash over the pod and the password. Nobody can guess 24 random characters from that.
+		{name: "grafana", port: 3000, config: grafanaPassword, pod: grafanaPod(inVersion(grafanaImage, versions.Grafana))},
 	}
 
 	allAvailable := true

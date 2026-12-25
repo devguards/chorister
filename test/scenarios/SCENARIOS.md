@@ -521,7 +521,8 @@ test/scenarios/15-audit-log-access/run.sh --context kind-NAME [--image busybox:1
 
 - [x] **15-outside** — A pod outside reaches no part of the monitoring stack, and can't read or write the audit log
 - [x] **15-neighbour** — A pod in the monitoring namespace reaches the other parts, not Loki
-- [x] **15-allowed** — Grafana, the controller and `admin audit verify` through `kubectl port-forward` still get in
+- [ ] **15-grafana** — Grafana can't read or write the audit log, and refuses the login of its image
+- [x] **15-allowed** — The controller and `admin audit verify` through `kubectl port-forward` still get in
 - [x] **15-repaired** — A policy that somebody changed is closed again
 
 ---

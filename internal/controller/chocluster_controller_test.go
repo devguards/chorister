@@ -140,14 +140,15 @@ var _ = Describe("ChoCluster Controller", func() {
 				}, deploy)).To(Succeed(), "expected Deployment %q", name)
 			}
 
-			// Loki has no login: nobody but Grafana and the controller may reach the audit log,
-			// also after somebody has changed that.
+			// Loki has no login: nobody but the controller may reach the audit log, also after
+			// somebody has changed that.
 			loki := &networkingv1.NetworkPolicy{}
 			key := types.NamespacedName{Name: "loki", Namespace: "cho-monitoring"}
 			Expect(k8sClient.Get(ctx, key, loki)).To(Succeed())
 			Expect(loki.Spec.PodSelector.String()).To(ContainSubstring("loki"))
 			Expect(loki.Spec.Ingress).To(HaveLen(1))
-			Expect(loki.Spec.Ingress[0].From).To(HaveLen(2))
+			Expect(loki.Spec.Ingress[0].From).To(HaveLen(1))
+			Expect(loki.Spec.Ingress[0].From[0].NamespaceSelector.String()).To(ContainSubstring("cho-system"))
 			wanted := loki.Spec.DeepCopy()
 			loki.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{}}
 			Expect(k8sClient.Update(ctx, loki)).To(Succeed())

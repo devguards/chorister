@@ -124,6 +124,18 @@ func startPod(t *testing.T, r *ChoClusterReconciler, deploy *appsv1.Deployment, 
 				}
 			}
 			args = append(args, "-v", dir+":"+mounts[v.Name]+":ro")
+		case v.Secret != nil:
+			secret := &corev1.Secret{}
+			if err := r.Get(ctx, types.NamespacedName{Name: v.Secret.SecretName, Namespace: monitoringNS}, secret); err != nil {
+				t.Fatal(err)
+			}
+			dir := sharedDir(t, 0o755, 0)
+			for file, content := range secret.Data {
+				if err := os.WriteFile(filepath.Join(dir, file), content, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args = append(args, "-v", dir+":"+mounts[v.Name]+":ro")
 		case v.EmptyDir != nil:
 			args = append(args, "--tmpfs", mounts[v.Name]+":mode=0777")
 		case v.PersistentVolumeClaim != nil:
@@ -190,16 +202,6 @@ func answers(url string) func() bool {
 		_ = resp.Body.Close()
 		return resp.StatusCode == http.StatusOK
 	}
-}
-
-func deployStack(t *testing.T, spec choristerv1alpha1.ChoClusterSpec) *ChoClusterReconciler {
-	t.Helper()
-	r := newLokiReconciler(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "test"}})
-	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}, Spec: spec}
-	if err := r.reconcileObservability(context.Background(), cluster, false); err != nil {
-		t.Fatal(err)
-	}
-	return r
 }
 
 func writeEvents(t *testing.T, r *ChoClusterReconciler, url string, actions ...string) {
@@ -431,4 +433,49 @@ func checkMetrics(t *testing.T, url string) {
 	eventually(t, 10*time.Second, "the metric read back", func() bool {
 		return bodyHas(url+"/prometheus/api/v1/query?query=up_test", `"7"`)
 	})
+}
+
+// Grafana lets nobody in but with the password of its Secret.
+func TestGrafanaImageAsksForItsOwnPassword(t *testing.T) {
+	r := deployStack(t, choristerv1alpha1.ChoClusterSpec{})
+	url := startPod(t, r, deployment(t, r, "grafana"), 13251, podVolumes{}, nil, nil)
+	eventually(t, 90*time.Second, "Grafana ready", answers(url+"/api/health"))
+	status := func(method, path, user, password string) int {
+		t.Helper()
+		request, err := http.NewRequest(method, url+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if user != "" {
+			request.SetBasicAuth(user, password)
+		}
+		resp, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	for _, path := range []string{"/api/user", "/api/datasources", "/api/search"} {
+		if got := status(http.MethodGet, path, "admin", "admin"); got != http.StatusUnauthorized {
+			t.Errorf("GET %s with the login of the image: %d", path, got)
+		}
+		if got := status(http.MethodGet, path, "", ""); got != http.StatusUnauthorized {
+			t.Errorf("GET %s without a login: %d", path, got)
+		}
+	}
+	if got := status(http.MethodPost, "/api/user/signup", "", ""); got == http.StatusOK {
+		t.Error("anybody can sign up")
+	}
+
+	secret := &corev1.Secret{}
+	if err := r.Get(context.Background(), types.NamespacedName{Name: "grafana-login", Namespace: monitoringNS}, secret); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(http.MethodGet, "/api/datasources", string(secret.Data["username"]), string(secret.Data["password"])); got != http.StatusOK {
+		t.Errorf("with the password of the Secret: %d", got)
+	}
+	if logs := docker(t, "logs", containerPrefix+"grafana"); strings.Contains(logs, string(secret.Data["password"])) {
+		t.Error("the password stands in the log of Grafana")
+	}
 }

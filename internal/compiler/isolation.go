@@ -417,8 +417,9 @@ func CompileIsolated(app *choristerv1alpha1.ChoApplication, domain string) clien
 const LokiPolicy = "loki"
 
 // CompileMonitoringPolicies closes the monitoring stack. None of its parts asks for a
-// login, and Loki holds the audit log: only Grafana, which reads it, and the controller,
-// which writes it, reach that one. The other parts are open to their own namespace.
+// login but Grafana, and Loki holds the audit log: only the controller, which writes it,
+// reaches that one. Grafana doesn't, because whoever may use it could read the log
+// through it. The other parts are open to their own namespace.
 //
 // They select chorister's pods by name, because the namespace can hold others. The node
 // a pod runs on always gets in, for health checks. kubectl port-forward isn't affected
@@ -431,13 +432,10 @@ func CompileMonitoringPolicies(namespace string, labels map[string]string) []*ne
 			PolicyTypes: ingress,
 			Ingress: []networkingv1.NetworkPolicyIngressRule{{
 				Ports: tcpPort(3100),
-				From: []networkingv1.NetworkPolicyPeer{
-					{PodSelector: podsOf([]string{"grafana"})},
-					{
-						NamespaceSelector: ExactNamespace("cho-system"),
-						PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"control-plane": "controller-manager"}},
-					},
-				},
+				From: []networkingv1.NetworkPolicyPeer{{
+					NamespaceSelector: ExactNamespace("cho-system"),
+					PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"control-plane": "controller-manager"}},
+				}},
 			}},
 		}),
 		networkPolicy(namespace, "monitoring", labels, networkingv1.NetworkPolicySpec{

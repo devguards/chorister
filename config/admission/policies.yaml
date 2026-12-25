@@ -769,9 +769,9 @@ spec:
   validationActions: [Deny]
 ---
 # The components of production let the collector in, by the namespace of the monitoring stack and
-# its label "app". Loki, with the audit log, lets Grafana in the same way. So in that namespace,
-# only chorister runs or changes what has the label of a part of the stack, says what the collector
-# and Grafana read, or gets into the collector. Pods with other labels are none of its business.
+# its label "app". People give their password to what runs as Grafana. So in that namespace, only
+# chorister runs or changes what has the label of a part of the stack, says what the collector and
+# Grafana read, or gets into the collector. Pods with other labels are none of its business.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -785,7 +785,7 @@ spec:
     - apiGroups: [""]
       apiVersions: ["*"]
       operations: [CREATE, UPDATE]
-      resources: [pods, pods/status, pods/ephemeralcontainers, replicationcontrollers, configmaps]
+      resources: [pods, pods/status, pods/ephemeralcontainers, replicationcontrollers, configmaps, secrets]
     - apiGroups: [""]
       apiVersions: ["*"]
       operations: [CONNECT]
@@ -820,7 +820,7 @@ spec:
       request.userInfo.username == "system:kube-controller-manager"
   - name: apps # before and after
     expression: >-
-      request.operation == "CONNECT" || request.resource.resource == "configmaps" ? [] :
+      request.operation == "CONNECT" || request.resource.resource in ["configmaps", "secrets"] ? [] :
       (request.operation == "CREATE" ? [object] : [oldObject, object]).map(o,
       (request.kind.kind == "Pod" ? o : request.kind.kind == "CronJob" ? o.spec.jobTemplate.spec.template :
       o.spec.template).?metadata.?labels[?"app"].orValue(""))
@@ -831,12 +831,12 @@ spec:
     reason: Forbidden
     message: >-
       only chorister runs or changes pods here with the label "app" of its monitoring stack, because
-      metrics and the audit log are open to that label. Give other pods another label
+      the metrics of production are open to that label. Give other pods another label
   - expression: >-
-      variables.chorister || request.resource.resource != "configmaps" ||
-      !(object.metadata.?name.orValue("") in ["alloy-config", "grafana-config"])
+      variables.chorister || !(request.resource.resource + "/" + object.?metadata.?name.orValue("") in
+      ["configmaps/alloy-config", "configmaps/grafana-config", "secrets/grafana-login"])
     reason: Forbidden
-    message: only chorister changes what its collector and Grafana read, because they get to the metrics and the audit log
+    message: only chorister changes what its collector and Grafana read, because they get to the metrics of production
   - expression: >-
       variables.chorister || request.operation != "CONNECT" || !request.name.startsWith("alloy-")
     reason: Forbidden

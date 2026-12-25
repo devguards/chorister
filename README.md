@@ -416,9 +416,20 @@ What it can't tell: whether someone who can change both Loki and the ConfigMap r
 
 ### Who reaches it
 
-Loki has no login, so the network decides. chorister writes the NetworkPolicy `loki` in the monitoring namespace: only Grafana and the controller get in. People read the log with `kubectl port-forward`, for which they need rights in that namespace. The policy `monitoring` opens Grafana, Mimir, Tempo and Alloy to their own namespace only. To let somebody else in, for example an ingress to Grafana, add a policy of your own next to them. Changes to these two are undone. A controller that runs elsewhere than in `cho-system`, or without the label `control-plane: controller-manager`, needs a policy of its own too.
+Loki has no login, so the network decides. chorister writes the NetworkPolicy `loki` in the monitoring namespace: only the controller gets in. Grafana doesn't, because whoever may use Grafana could read the log through it. People read the log with `chorister admin audit` through `kubectl port-forward`, for which they need rights in that namespace. The policy `monitoring` opens Grafana, Mimir, Tempo and Alloy to their own namespace only. To let somebody else in, for example an ingress to Grafana, add a policy of your own next to them. Changes to these two are undone. A controller that runs elsewhere than in `cho-system`, or without the label `control-plane: controller-manager`, needs a policy of its own too.
 
-The admission rule `chorister-monitoring` keeps others from running a pod there under the label of Grafana or of another part. This still leaves a way in for whoever may create policies in the monitoring namespace, and for pods on the network of the node Loki runs on. `admin audit verify` finds events they add. The check `audit-log-access` in `chorister admin compliance report` reads the policies: it fails when chorister's is missing or changed, and is Unknown when another one might open Loki too. It also asks the Cilium agents, like `chorister admin access`: it fails when they enforce nothing, and is Unknown when nobody can tell.
+The admission rule `chorister-monitoring` keeps others from running a pod there under the label of a part of the stack. This still leaves a way in for whoever may create policies in the monitoring namespace, and for pods on the network of the node Loki runs on. `admin audit verify` finds events they add. The check `audit-log-access` in `chorister admin compliance report` reads the policies: it fails when chorister's is missing or changed, and is Unknown when another one might open Loki too. It also asks the Cilium agents, like `chorister admin access`: it fails when they enforce nothing, and is Unknown when nobody can tell.
+
+### The login of Grafana
+
+Grafana asks for a login, and nobody can sign up. chorister makes the password of its administrator and keeps it in the Secret `grafana-login` of the monitoring namespace. Nobody gets rights to that Secret from chorister, so only those can read it who may read Secrets there, such as cluster administrators:
+
+```bash
+kubectl get secret grafana-login -n cho-monitoring -o jsonpath='{.data.password}' | base64 -d
+kubectl port-forward -n cho-monitoring svc/grafana 3000   # then http://localhost:3000, user admin
+```
+
+For a new password, delete the Secret. Within five minutes chorister makes another one and starts Grafana again. What people changed in Grafana, also users they added, is gone after each start, because it has no volume.
 
 ### Examples
 

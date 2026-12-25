@@ -168,6 +168,16 @@ chorister sees what was changed, not by whom. Only the audit log of the Kubernet
 
 **Switching the audit log off** (`--audit-sink=none` on chorister's Deployment, or the address of another Loki) gives nobody a time without a record. In a cluster that had a log, chorister then only closes things, and everything else waits. An administrator can allow it in the ChoCluster (`spec.withoutAuditLog`): what happens then is nowhere on record, but the log says from when to when, and who allowed it. Part 1 of the evidence shows that time as something that couldn't be checked. Who deletes both the ConfigMap `chorister-audit-head` and the ChoCluster, or puts an old copy of its status back, can still pass for a new cluster; the old events in Loki then show as a conflict, unless Loki was replaced too.
 
+**Who can read the audit log.** Loki, which keeps it, has no login. A network policy lets only chorister's controller connect to it. Grafana can't, so nobody reads the log through a login of Grafana. These still get to it, and can also add lines, which `chorister admin audit verify` finds:
+
+- whoever may use `kubectl port-forward` or `exec`, start pods with the volume of Loki, or write network policies in the monitoring namespace
+- whoever may run pods on the network of the node that Loki runs on, and administrators of that node
+- whoever has the bucket or the disk that Loki keeps it in
+
+chorister gives nobody rights in the monitoring namespace, so without rights from elsewhere these are the administrators of the cluster. The check `audit-log-access` reads the network policies, not who has these rights.
+
+**Who can use Grafana.** chorister makes the password of its administrator, in the Secret `grafana-login`, and the login that the image comes with doesn't work. The password can be read by whoever may read Secrets, start pods or use `kubectl exec` in the monitoring namespace, and by whoever may read all Secrets of the cluster. It stands in no log, event or Deployment. The rule `chorister-monitoring` lets only chorister write that Secret; an administrator who deletes it gets a new password.
+
 **Whether two people saw a change:** nobody can approve their own request, but the one who approves can be the one who wrote the change in the sandbox, if somebody else asked. chorister allows that. Part 3 of the evidence names who changed what in the sandbox, and says when an approver is among them. chorister writes these names into the audit log before it takes the checksum that people approve, so an edit right after the request can't cover up one from before it. A change that was undone again still counts, so part 3 can name somebody whose change the request no longer has. If the application asks for two or more approvals and fewer are left without those of the authors, part 1 has it as wrong. The names come from the webhook: after a change while the webhooks were off it says "unknown". Whoever gets into chorister's pod, or makes a token for it, can change a sandbox with chorister's own account, or give somebody access with it. chorister does nothing of that kind by itself, so part 1 has it as wrong, and parts 3 and 4 name the account. Which person it was, only the log of the Kubernetes API server can say.
 
 **What an approval in the evidence proves:** chorister's webhook saw a request to the API server by the person named, who held the role then and until the promotion was carried out, and sealed the approval with a key that only chorister has. An administrator who switches the webhooks off can still write an approval in somebody else's name into a request, but it has no seal: it doesn't count, the audit log has `PromotionApprovalRefused` with that name, and the request says so. If the Secret `chorister-seal-key` is lost, real approvals that weren't carried out yet look the same and have to be given again; the event says when the key was made. The seal doesn't hold against an administrator who reads the Secret `chorister-seal-key`, who impersonates the approver, or who gets the webhook to seal an approval by sending it a request that looks like one of the API server. The audit log of the Kubernetes API server shows the first two, and the calls through its proxy.
@@ -192,7 +202,7 @@ This section follows the code (`internal/report/controls.go`); a test fails when
 | `spec-enforced` | No setting in use that chorister doesn't act on | all profiles | — | — | — |
 | `images-scanned` | Images in production scanned every day, without critical vulnerabilities | `standard`, `regulated` | CC7.1 | A.8.8 | — |
 | `audit-log-stored` | Audit events stored in Loki, with a retention set | `standard`, `regulated` | CC7.2 | A.8.15 | — |
-| `audit-log-access` | Only the controller and Grafana reach the audit log | `standard`, `regulated` | CC6.1 | A.8.3, A.8.15 | — |
+| `audit-log-access` | Only the controller reaches the audit log | `standard`, `regulated` | CC6.1 | A.8.3, A.8.15 | — |
 | `runtime-monitoring` | Runtime security monitoring via Tetragon | `regulated` | CC7.2 | A.8.16 | — |
 | `restricted-access-expires` | Time-limited membership for restricted domains | `regulated` | CC6.2, CC6.3 | A.5.18 | — |
 

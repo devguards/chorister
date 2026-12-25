@@ -166,7 +166,7 @@ means:
   It ends with the pod.
 - **Nobody poses as the collector of the metrics**: in the monitoring namespace only chorister and Kubernetes
   run or change pods with the label `app` of a part of the stack, change the ConfigMaps `alloy-config`
-  and `grafana-config`, or get into the collector with `kubectl exec` or `attach` (admission rule `chorister-monitoring`).
+  and `grafana-config` or write the Secret `grafana-login`, or get into the collector with `kubectl exec` or `attach` (admission rule `chorister-monitoring`).
   The stack doesn't start in a namespace that belongs to an application: "cho" with a domain
   "monitoring" could have that name. Not covered: pods on the network of the node.
 - **Changes by others are noticed**, if somebody gets round or switches off the
@@ -675,11 +675,13 @@ means:
   and a real cluster are untested.
 - **The log stays where it is**: `monitoringNamespace` can't change, nor a `cloudProvider` with a
   bucket. Loki doesn't move its data, so the next events would go to an empty log.
-- **Who reaches the audit log**: only the controller and Grafana, by NetworkPolicy;
+- **Who reaches the audit log**: only the controller, by NetworkPolicy, no longer Grafana;
   the other parts of the monitoring stack are open to their own namespace only.
-  Tried with real requests in scenario 15. Whoever may write network policies in the monitoring
+  Tried with real requests in scenario 15, but not yet since Grafana is kept out. Whoever may write network policies in the monitoring
   namespace can still let somebody in. `audit-log-access` in the compliance report reads the policies
   and asks the Cilium agents whether they enforce them.
+- **Grafana asks for a login**: chorister makes the password (Secret `grafana-login`, README says how to read it).
+  Tested with the real image: its default login admin/admin is refused, as is everybody without one.
 - **Metrics**: Alloy asks every pod of a ChoCompute with `metrics` once a minute, in production only, and sends what
   it gets to Mimir, with the labels `application`, `domain` and `component`. chorister writes the list
   (ConfigMap `alloy-config`), so Alloy needs no rights in the Kubernetes API and has no token for it. It finds the pods by

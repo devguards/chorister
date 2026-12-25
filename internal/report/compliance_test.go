@@ -688,6 +688,13 @@ func TestComplianceReport_AuditLogAccess(t *testing.T) {
 	}
 	closed := policy("loki", func(*networkingv1.NetworkPolicySpec) {})
 	everybody := func(s *networkingv1.NetworkPolicySpec) { s.Ingress[0].From = nil }
+	// Everybody who got to Grafana could read the log through it.
+	withGrafana := policy("loki", func(s *networkingv1.NetworkPolicySpec) {
+		controller := s.Ingress[0].From[len(s.Ingress[0].From)-1]
+		grafana := networkingv1.NetworkPolicyPeer{PodSelector: s.PodSelector.DeepCopy()}
+		grafana.PodSelector.MatchExpressions[0].Values = []string{"grafana"}
+		s.Ingress[0].From = []networkingv1.NetworkPolicyPeer{grafana, controller}
+	})
 	cilium := func(kind, namespace string, selector map[string]any) client.Object {
 		p := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"endpointSelector": selector}}}
 		p.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: kind})
@@ -703,6 +710,7 @@ func TestComplianceReport_AuditLogAccess(t *testing.T) {
 		"closed":                {[]client.Object{cluster, ns, loki, closed}, CheckPass, "admin audit verify"},
 		"no policy":             {[]client.Object{cluster, ns, loki}, CheckFail, "no policy limits"},
 		"changed":               {[]client.Object{cluster, ns, loki, policy("loki", everybody)}, CheckFail, "no policy limits"},
+		"Grafana gets in too":   {[]client.Object{cluster, ns, loki, withGrafana}, CheckFail, "no policy limits"},
 		"a second one opens it": {[]client.Object{cluster, ns, loki, closed, policy("mine", everybody)}, CheckUnknown, "cho-monitoring/mine"},
 		"a second one for others": {[]client.Object{cluster, ns, loki, closed, policy("mine", func(s *networkingv1.NetworkPolicySpec) {
 			everybody(s)

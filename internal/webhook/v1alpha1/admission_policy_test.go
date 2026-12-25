@@ -1009,6 +1009,14 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(person.Create(ctx, config("alloy-config"))).To(beRefused("only chorister changes what its collector"))
 		Expect(controller.Create(ctx, config("alloy-config"))).To(Succeed())
 		Expect(person.Create(ctx, config("loki-config"))).To(Succeed(), "README says when to change it by hand")
+		login := func(name string) *corev1.Secret {
+			return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: monitoring, Name: name}, StringData: map[string]string{"password": "admin"}}
+		}
+		Expect(person.Create(ctx, login("grafana-login"))).To(beRefused("only chorister changes what its collector"), "chorister would use it")
+		Expect(controller.Create(ctx, login("grafana-login"))).To(Succeed())
+		Expect(person.Update(ctx, login("grafana-login"))).To(beRefused("only chorister changes what its collector"))
+		Expect(person.Delete(ctx, login("grafana-login"))).To(Succeed(), "this is how an administrator gets a new password")
+		Expect(person.Create(ctx, login("mine"))).To(Succeed())
 
 		c := rest.CopyConfig(cfg)
 		c.Impersonate = rest.ImpersonationConfig{UserName: "dana@example.com", Groups: []string{"system:masters"}}

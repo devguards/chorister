@@ -52,6 +52,16 @@ func newLokiReconciler(t *testing.T, objects ...client.Object) *ChoClusterReconc
 	}
 }
 
+func deployStack(t *testing.T, spec choristerv1alpha1.ChoClusterSpec) *ChoClusterReconciler {
+	t.Helper()
+	r := newLokiReconciler(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "test"}})
+	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}, Spec: spec}
+	if err := r.reconcileObservability(context.Background(), cluster, false); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
 func appKeeping(name, auditRetention string) *choristerv1alpha1.ChoApplication {
 	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
 	app.Spec.Policy.AuditRetention = auditRetention

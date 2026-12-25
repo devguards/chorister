@@ -3,7 +3,7 @@
 # Requires: Cilium, the controller running in the cluster, a ChoCluster whose monitoring stack is up,
 # and the chorister CLI
 #
-# Loki, Mimir, Tempo, Alloy and Grafana have no login. This tries them from a pod outside, from a
+# Loki, Mimir, Tempo and Alloy have no login, and Grafana could show others what it reads. This tries them from a pod outside, from a
 # pod next to them and from the pod of Grafana, and checks that the controller and the CLI still get in.
 set -euo pipefail
 
@@ -75,7 +75,11 @@ for _ in 1 2; do
   assert_eq "alloy grafana mimir tempo " "$(knock "$MON" "$STRANGER")" "a pod next to the stack reaches all of it but the audit log"
 done
 grafana="$(kctl get pod -n "$MON" -l app=grafana -o jsonpath='{.items[0].metadata.name}')"
-assert_contains "$(knock "$MON" "$grafana")" "read" "Grafana can read the audit log"
+assert_eq "alloy grafana mimir tempo " "$(knock "$MON" "$grafana")" "Grafana can't read or write the audit log"
+# shellcheck disable=SC2016 # expands in the pod
+refusal="$(operator_kctl exec -n "$MON" "$STRANGER" -- sh -c 'wget -q -T 5 -O- --header "Authorization: Basic $(printf admin:admin | base64)" "http://$0:3000/api/user" 2>&1 || true' \
+  "$(kctl get pod -n "$MON" "$grafana" -o jsonpath='{.status.podIP}')")"
+assert_contains "$refusal" "401" "Grafana refuses the login that its image comes with"
 
 # The controller writes a line every minute and keeps the time of the last one Loki took
 checked() { kctl get configmap -n cho-system chorister-audit-head -o jsonpath='{.data.head}' | sed 's/.*"checked":"\([^"]*\)".*/\1/'; }

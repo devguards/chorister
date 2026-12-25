@@ -379,7 +379,7 @@ func checkAuditLogging(ctx context.Context, c client.Client, app *choristerv1alp
 func checkAuditLogAccess(ctx context.Context, c client.Client, cluster *choristerv1alpha1.ChoCluster, clusterErr error, network *access.Cluster, networkErr error) ComplianceCheck {
 	check := ComplianceCheck{
 		ControlID:   "audit-log-access",
-		Description: "Only the controller and Grafana reach the audit log",
+		Description: "Only the controller reaches the audit log",
 	}
 	var f findings
 	const looked = "Read the network policies of the Loki that the ChoCluster runs, and whether the Cilium agents enforce them. No traffic was sent. " +
@@ -426,7 +426,7 @@ func checkAuditLogAccess(ctx context.Context, c client.Client, cluster *choriste
 		}
 	}
 	if !closed {
-		f.failed = append(f.failed, namespace+" (no policy limits who reaches Loki to these two)")
+		f.failed = append(f.failed, namespace+" (no policy limits who reaches Loki to the controller)")
 	}
 	for _, kind := range []string{kindCiliumPolicy, kindCiliumClusterPolicy} {
 		var opts []client.ListOption
