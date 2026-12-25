@@ -107,12 +107,19 @@ func podProblem(ctx context.Context, c client.Client, namespace string, labels m
 	if err := c.List(ctx, pods, client.InNamespace(namespace), client.MatchingLabels(labels)); err != nil {
 		return "", err
 	}
+	lost := ""
 	for i := range pods.Items {
 		pod := &pods.Items[i]
+		is := map[corev1.PodConditionType]corev1.ConditionStatus{}
 		for _, cond := range pod.Status.Conditions {
+			is[cond.Type] = cond.Status
 			if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse {
 				return fmt.Sprintf("pod %s has no node: %s", pod.Name, cond.Message), nil
 			}
+		}
+		// The node says both. When it stops answering, Kubernetes changes only the first.
+		if is[corev1.PodReady] == corev1.ConditionFalse && is[corev1.ContainersReady] == corev1.ConditionTrue && len(pod.Spec.ReadinessGates) == 0 {
+			lost = fmt.Sprintf(". The node %s of pod %s doesn't answer", pod.Spec.NodeName, pod.Name)
 		}
 		for _, cs := range pod.Status.ContainerStatuses {
 			if w := cs.State.Waiting; w != nil && w.Reason != "ContainerCreating" {
@@ -120,7 +127,7 @@ func podProblem(ctx context.Context, c client.Client, namespace string, labels m
 			}
 		}
 	}
-	return fmt.Sprintf("%d of %d pods of this version are ready", ready, want), nil
+	return fmt.Sprintf("%d of %d pods of this version are ready", ready, want) + lost, nil
 }
 
 const reasonNotRunning = "NotRunning"

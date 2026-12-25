@@ -104,7 +104,7 @@ func TestWorkloadProblem(t *testing.T) {
 		return &batchv1.Job{ObjectMeta: meta, Spec: batchv1.JobSpec{Template: template}, Status: s}
 	}
 	pod := func(s corev1.PodStatus) client.Object {
-		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "n", Labels: labels}, Status: s}
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "n", Labels: labels}, Spec: corev1.PodSpec{NodeName: "n1"}, Status: s}
 	}
 	for name, c := range map[string]struct {
 		workload, pod client.Object
@@ -121,6 +121,9 @@ func TestWorkloadProblem(t *testing.T) {
 		"no node": {deploy(appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, UnavailableReplicas: 1}),
 			pod(corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Message: "not enough memory"}}}),
 			"pod p has no node: not enough memory"},
+		"node lost": {set(appsv1.StatefulSetStatus{ObservedGeneration: 2, Replicas: 1, CurrentRevision: "b", UpdateRevision: "b"}),
+			pod(corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}, {Type: corev1.ContainersReady, Status: corev1.ConditionTrue}}}),
+			"0 of 1 pods of this version are ready. The node n1 of pod p doesn't answer"},
 		"set runs":        {set(appsv1.StatefulSetStatus{ObservedGeneration: 2, ReadyReplicas: 1, CurrentRevision: "b", UpdateRevision: "b"}), nil, ""},
 		"set still moves": {set(appsv1.StatefulSetStatus{ObservedGeneration: 2, ReadyReplicas: 1, CurrentRevision: "a", UpdateRevision: "b"}), nil, "1 of 1 pods of this version are ready"},
 		"job runs":        {job(batchv1.JobStatus{Ready: ptr.To(int32(1))}), nil, ""},
