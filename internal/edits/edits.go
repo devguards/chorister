@@ -33,7 +33,8 @@ import (
 const Annotation = "chorister.dev/edits"
 
 // What was changed. Isolated and RemovedDomain are followed by the name of a domain, and
-// WithoutBackup by that of a database that may be deleted without a last backup.
+// WithoutBackup and NewPassword by that of a database: one that may be deleted without a last
+// backup, and one that gets a new password.
 const (
 	Spec          = "spec"
 	Creation      = "creation" // of a component in a sandbox
@@ -42,6 +43,7 @@ const (
 	Restored      = "restored:"
 	RemovedDomain = "removed-domain:"
 	WithoutBackup = "without-backup:"
+	NewPassword   = "new-password:"
 )
 
 // Controller is the name for what the controller does by itself.

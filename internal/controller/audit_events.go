@@ -418,7 +418,7 @@ func auditSpec(ctx context.Context, c client.Client, logger audit.Logger, obj cl
 	if app, ok := obj.(*choristerv1alpha1.ChoApplication); ok {
 		var changes []audit.Event
 		next.Facts, changes = isolationChanges(app)
-		events = append(events, changes...)
+		events = append(append(events, changes...), passwordRequests(app)...)
 	}
 	if len(events) == 0 && next.SpecParts == nil {
 		return nil
@@ -594,6 +594,23 @@ func isolationChanges(app *choristerv1alpha1.ChoApplication) (facts []string, ev
 	unnoted("DomainRestored", known, isolated)
 	unnoted("DomainIsolated", isolated, known)
 	return append(isolated, others...), events
+}
+
+// passwordRequests returns an event for each new password of a database that somebody asked for.
+func passwordRequests(app *choristerv1alpha1.ChoApplication) (events []audit.Event) {
+	for _, e := range unrecordedEdits(app) {
+		name, ok := strings.CutPrefix(e.What, edits.NewPassword)
+		if !ok {
+			continue
+		}
+		details := editDetails(e)
+		details["database"] = name
+		byOwnAccount(app, e.User, details)
+		asked := newAuditEvent(app, "DatabasePasswordRequested", e.User, auditResultSuccess, details, name, strconv.FormatInt(e.Seq, 10))
+		asked.Domain, _, _ = strings.Cut(name, "/")
+		events = append(events, asked)
+	}
+	return events
 }
 
 // reasonNamespaceRefused says that a namespace belongs to somebody else.

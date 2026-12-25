@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/pbkdf2"
@@ -26,38 +27,44 @@ import (
 	"maps"
 	"net/url"
 	"regexp"
+	"slices"
+	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
-// ensureLogin writes the Secret that opens the database, and returns the password in it. The
-// password that is there stays, also one that somebody chose. All else follows from the
+// ensureLogin writes the Secret that opens the database, and returns it. The
+// password that is there stays, also one that somebody chose, unless there is a new one. All else follows from the
 // ChoDatabase, so nobody can send a compute to another address with it.
 //
 // The user and the database in PostgreSQL have the name of the SGCluster. With its "-", it is
 // never one that PostgreSQL or StackGres uses itself ("postgres", "pgbouncer_admin", "pg_...").
-func (r *ChoDatabaseReconciler) ensureLogin(ctx context.Context, db *choristerv1alpha1.ChoDatabase, secretName string) (string, error) {
+func (r *ChoDatabaseReconciler) ensureLogin(ctx context.Context, db *choristerv1alpha1.ChoDatabase, secretName, password string) (*corev1.Secret, error) {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: db.Namespace}}
-	err := r.Get(ctx, client.ObjectKeyFromObject(secret), secret)
+	// Not from the cache: that can still have the password from before.
+	err := liveGet(ctx, r.Client, client.ObjectKeyFromObject(secret), secret)
 	if client.IgnoreNotFound(err) != nil {
-		return "", err
+		return nil, err
 	}
 	isNew := errors.IsNotFound(err)
 	before := secret.DeepCopy()
 
-	password := string(secret.Data["password"])
+	password = cmp.Or(password, string(secret.Data["password"]))
 	if !usablePassword.MatchString(password) {
 		if password, err = generatePassword(24); err != nil {
-			return "", fmt.Errorf("generating password: %w", err)
+			return nil, fmt.Errorf("generating password: %w", err)
 		}
 	}
 	name, host := sgClusterName(db), fmt.Sprintf("%s.%s.svc", sgClusterName(db), db.Namespace)
@@ -76,15 +83,15 @@ func (r *ChoDatabaseReconciler) ensureLogin(ctx context.Context, db *choristerv1
 	}
 	maps.Copy(secret.Labels, map[string]string{labelApplication: db.Spec.Application, labelDomain: db.Spec.Domain})
 	if err := controllerutil.SetControllerReference(db, secret, r.Scheme); err != nil {
-		return "", err
+		return nil, err
 	}
 	if isNew {
-		return password, r.Create(ctx, secret)
+		return secret, r.Create(ctx, secret)
 	}
 	if equality.Semantic.DeepEqual(before, secret) {
-		return password, nil
+		return secret, nil
 	}
-	return password, r.Update(ctx, secret)
+	return secret, r.Update(ctx, secret)
 }
 
 // usablePassword is what every client sends the same way: visible ASCII.
@@ -96,21 +103,115 @@ var usablePassword = regexp.MustCompile(`^[!-~]{1,128}$`)
 // The SQL is in the SGScript itself. From a Secret, it would be whatever somebody writes there
 // between chorister and StackGres. So the SGScript has no password, only what PostgreSQL keeps
 // to check one.
-func (r *ChoDatabaseReconciler) ensureSGScript(ctx context.Context, db *choristerv1alpha1.ChoDatabase, password string) error {
+//
+// It returns since when that is the password. This is on the SGScript, because only there it
+// can't differ from the password, whoever changed that and whenever chorister stopped.
+func (r *ChoDatabaseReconciler) ensureSGScript(ctx context.Context, db *choristerv1alpha1.ChoDatabase, password string) (changed string, err error) {
 	// The salt follows from the password, so that the text is the same at each round.
 	salt := hmac.New(sha256.New, []byte(password))
 	salt.Write([]byte(db.UID))
 	verifier, err := scramVerifier(password, salt.Sum(nil)[:16])
 	if err != nil {
-		return err
+		return "", err
 	}
 	scripts, err := loginScripts(sgClusterName(db), verifier)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return r.ensureOwnFields(ctx, ofStackGres(db, sgScriptGVK, map[string]any{
+	script := ofStackGres(db, sgScriptGVK, map[string]any{
 		"managedVersions": true, "continueOnError": false, "scripts": scripts,
-	}), keepIDs)
+	})
+	changed = time.Now().UTC().Format(time.RFC3339)
+	script.SetAnnotations(map[string]string{passwordChangedAnnotation: changed})
+	return changed, r.ensureOwnFields(ctx, script, func(there, own *unstructured.Unstructured) {
+		keepIDs(there, own)
+		before, _, _ := unstructured.NestedSlice(there.Object, "spec", "scripts")
+		since := there.GetAnnotations()[passwordChangedAnnotation]
+		if since != "" && slices.ContainsFunc(before, func(entry any) bool { return strings.Contains(fmt.Sprint(entry), verifier) }) {
+			changed = since
+			own.SetAnnotations(map[string]string{passwordChangedAnnotation: changed})
+		}
+	})
+}
+
+// How a Secret of a database says when its password changed. The programs that have it start again
+// only when the new one works, see ChoComputeReconciler.passwordTimes. No hash of the password is needed for
+// that: whoever reads one could try passwords against it.
+const (
+	// passwordChangedAnnotation is the time of the password in the Secret. It is on the SGScript too.
+	passwordChangedAnnotation = "chorister.dev/password-changed"
+	// passwordWorksAnnotation is the time of the password that opens the database.
+	passwordWorksAnnotation = "chorister.dev/password-works"
+	// passwordCheck is how often chorister looks whether a new password works. Until the programs
+	// start again after that, the database refuses their new connections.
+	passwordCheck = 2 * time.Second
+)
+
+// notePassword says on the Secret when its password changed, and if it works already.
+func (r *ChoDatabaseReconciler) notePassword(ctx context.Context, secret *corev1.Secret, changed string, works bool) error {
+	before := secret.DeepCopy()
+	metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordChangedAnnotation, changed)
+	if works {
+		metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordWorksAnnotation, changed)
+	}
+	if maps.Equal(before.Annotations, secret.Annotations) {
+		return nil
+	}
+	return r.Patch(ctx, secret, client.MergeFrom(before))
+}
+
+// passwordWaits tells whether a database that ran doesn't take its new password yet.
+func passwordWaits(secret *corev1.Secret) bool {
+	works := secret.Annotations[passwordWorksAnnotation]
+	return works != "" && works != secret.Annotations[passwordChangedAnnotation]
+}
+
+// getsPassword begins what a database says while a request for a new password waits.
+const getsPassword = "It gets the new password that somebody asked for "
+
+// passwordAsked tells whether somebody asked for a new password of db, a database in production, and
+// whether it gets one now. waits says why not yet.
+func (r *ChoDatabaseReconciler) passwordAsked(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (app *choristerv1alpha1.ChoApplication, waits string, err error) {
+	name := db.Spec.Domain + "/" + db.Name
+	asked := func(app *choristerv1alpha1.ChoApplication) bool {
+		return slices.Contains(choristerv1alpha1.DatabaseNames(app.Annotations[choristerv1alpha1.NewPasswordAnnotation]), name)
+	}
+	plan, err := r.planOf(ctx, db)
+	if err != nil || plan.app == nil || !asked(plan.app) {
+		return nil, "", err
+	}
+	app = &choristerv1alpha1.ChoApplication{} // Not from the cache, or it could get two.
+	if err := liveGet(ctx, r.Client, client.ObjectKeyFromObject(plan.app), app); err != nil || !asked(app) {
+		return nil, "", client.IgnoreNotFound(err)
+	}
+	notes := edits.Of(app)
+	at := slices.IndexFunc(notes, func(e edits.Edit) bool { return e.What == edits.NewPassword+name })
+	switch {
+	case at < 0:
+		return nil, getsPassword + "only when chorister knows who that was: take its name out of the annotation " + choristerv1alpha1.NewPasswordAnnotation + " and write it again", nil
+	case app.Status.Audited == nil || notes[at].Seq > app.Status.Audited.Edits:
+		return nil, getsPassword + "when that is in the audit log", nil
+	case !db.Status.Ready:
+		return nil, getsPassword + "when it runs", nil
+	}
+	return app, "", nil
+}
+
+// passwordMade takes db out of the annotation that asks for a new password.
+func (r *ChoDatabaseReconciler) passwordMade(ctx context.Context, db *choristerv1alpha1.ChoDatabase, app *choristerv1alpha1.ChoApplication) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := liveGet(ctx, r.Client, client.ObjectKeyFromObject(app), app); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		before := app.DeepCopy()
+		names := slices.DeleteFunc(choristerv1alpha1.DatabaseNames(app.Annotations[choristerv1alpha1.NewPasswordAnnotation]),
+			func(name string) bool { return name == db.Spec.Domain+"/"+db.Name })
+		metav1.SetMetaDataAnnotation(&app.ObjectMeta, choristerv1alpha1.NewPasswordAnnotation, strings.Join(names, ","))
+		if len(names) == 0 {
+			delete(app.Annotations, choristerv1alpha1.NewPasswordAnnotation)
+		}
+		return r.Patch(ctx, app, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	})
 }
 
 // loginScripts returns the entries of an SGScript that make the user and the database called
@@ -164,7 +265,9 @@ func scramVerifier(password string, salt []byte) (string, error) {
 }
 
 // keepIDs takes the numbers that StackGres gave the scripts over from there into own.
-// Everything else in the list is what chorister wrote, or goes.
+// Everything else in the list is what chorister wrote, or goes. A script that changes gets the next
+// version. StackGres does that too, but only a moment later, and until then loginProblem
+// would think that it ran.
 func keepIDs(there, own *unstructured.Unstructured) {
 	scripts, _, _ := unstructured.NestedSlice(there.Object, "spec", "scripts")
 	mine, _, _ := unstructured.NestedFieldNoCopy(own.Object, "spec", "scripts")
@@ -176,6 +279,9 @@ func keepIDs(there, own *unstructured.Unstructured) {
 					if value, ok := old[key]; ok {
 						entry[key] = value
 					}
+				}
+				if version, _ := old["version"].(int64); old["script"] != entry["script"] {
+					entry["version"] = version + 1
 				}
 			}
 		}

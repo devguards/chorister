@@ -108,9 +108,6 @@ Nothing left here.
 - [ ] **What is published to the internet isn't encrypted, under a name that nobody can look up.** The gateway listens on
       port 80 for `<application>-<domain>.chorister.internal`. HTTPS needs a decision: which public host names, and who
       issues the certificates. Before that, a path with a login may not be published.
-- [ ] **A compute goes on with an old password (seen).** When the password of a database changes, the pods that run keep the one
-      they started with, and their new connections are refused until somebody starts them again. The same is to be expected
-      of a queue or cache. chorister could start them again when a Secret that they name changes.
 - [ ] **People removed from an OIDC group keep access.** The group check is never configured.
 
 ## Needs a decision

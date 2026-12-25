@@ -171,7 +171,22 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	secretName := fmt.Sprintf("%s--database--%s-credentials", db.Spec.Domain, db.Name)
-	password, err := r.ensureLogin(ctx, db, secretName)
+	asked, waits, err := r.passwordAsked(ctx, db)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	password := ""
+	if asked != nil {
+		if password, err = generatePassword(24); err != nil {
+			return ctrl.Result{}, err
+		}
+		// StackGres first. If it doesn't take the password, the Secret still opens the database.
+		if _, err := r.ensureSGScript(ctx, db, password); err != nil {
+			log.Error(err, "Failed to give StackGres a new password", "name", db.Name)
+			asked, waits, password = nil, getsPassword+"when StackGres takes it", ""
+		}
+	}
+	secret, err := r.ensureLogin(ctx, db, secretName, password)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -180,12 +195,23 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// starts nothing while an object that it names is missing.
 	clusterName := sgClusterName(db)
 	clusterErr := r.ensureSGInstanceProfile(ctx, db, clusterName)
-	plan := &backupPlan{}
+	plan, changed := &backupPlan{}, ""
 	if clusterErr == nil {
 		plan, clusterErr = r.planBackups(ctx, db)
 	}
 	if clusterErr == nil {
-		clusterErr = r.ensureSGScript(ctx, db, password)
+		changed, clusterErr = r.ensureSGScript(ctx, db, string(secret.Data["password"]))
+	}
+	if clusterErr == nil {
+		if err := r.notePassword(ctx, secret, changed, false); err != nil {
+			return ctrl.Result{}, err
+		}
+		if asked != nil {
+			if err := r.passwordMade(ctx, db, asked); err != nil {
+				return ctrl.Result{}, err
+			}
+			log.Info("Made a new password", "name", db.Name)
+		}
 	}
 	old, hasPods, err := hasOldSize(ctx, r.Client, db)
 	if err != nil {
@@ -224,7 +250,13 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		}
 		if ready, result = workloadCondition(db, problem); problem != "" {
 			ready.Message = "Can't be used: " + redact.Text(problem)
+			if at, err := time.Parse(time.RFC3339, changed); err == nil && time.Since(at) < 5*time.Minute && passwordWaits(secret) {
+				result.RequeueAfter = passwordCheck
+			}
 		} else {
+			if err := r.notePassword(ctx, secret, changed, true); err != nil {
+				return ctrl.Result{}, err
+			}
 			result.RequeueAfter = databaseCheck
 			ready.Message = "Runs, and the Secret " + secretName + " opens it"
 		}
@@ -266,6 +298,10 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		ready, result = workloadCondition(db, said)
 		ready.Reason = "NotCreated"
 		result.RequeueAfter = time.Minute // StackGres can be installed later.
+	}
+	if waits != "" {
+		ready.Message += ". " + waits
+		result.RequeueAfter = min(result.RequeueAfter, appliedCheck)
 	}
 	lost, err := lostData(ctx, r.Client, db)
 	if err != nil {

@@ -109,6 +109,14 @@ chorister also sees no change in the storage behind the cluster, such as a disk 
 
 **Who is what inside a database.** A compute logs in as a user of its own, with the Secret that chorister makes, and never as a superuser: a superuser can run programs in the pod of the database, which has an account at the Kubernetes API server. StackGres makes that user from an SGScript, whose SQL runs as superuser. So chorister writes the SQL into the SGScript itself and takes nothing for it from a Secret. In the place of the password is only what PostgreSQL stores to check it (SCRAM-SHA-256). A password that looks like SQL stays a password (tried). Names can't end the SQL either: the domain and the name of the ChoDatabase have to be a-z, 0-9 and "-", which the webhook checks and the controller again. The user doesn't own its database: an owner can set its `search_path`, and the pooler of StackGres logs in there as a superuser. With an owner, that made a superuser of it in one second; now PostgreSQL refuses the first step (both tried).
 
+**A new password for a database** needs no break-glass. Whoever may change the ChoApplication asks for it by name:
+
+```bash
+kubectl annotate --overwrite choapplication shop -n cho-system chorister.dev/new-password=pay/main
+```
+
+chorister makes the password itself, so nobody has to know it, and only after the audit log has who asked (`DatabasePasswordRequested`). It then starts the programs again that use the database. When a password changed stands on the Secret as a time (`chorister.dev/password-changed`, and `chorister.dev/password-works` once the database took it), never as a hash, which somebody could try passwords against. There is no event for the moment when the new password works. The password of StackGres' superuser doesn't change with it. What the programs notice of it is in [STATUS.md](STATUS.md).
+
 StackGres keeps the password of its own superuser in the Secret `<domain>-<name>` next to it. No compute may name it, in production or a sandbox. In production no member reads Secrets. In a sandbox whoever may read Secrets there can be superuser of the database in that sandbox.
 
 **Backups of databases.** If the ChoCluster names a bucket (`spec.databaseBackups`), each database in production is backed up there once a day, and says so in its condition `BackedUp`. Restoring one (`spec.restoreFrom`) was tried with a bucket in the test cluster only, not with one of a cloud provider ([CHECKLIST.md](CHECKLIST.md)). Three things keep the bucket apart:

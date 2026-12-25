@@ -587,6 +587,14 @@ var _ = Describe("Audit events", func() {
 		Expect(events()).To(Equal([]string{"ApplicationEdited by alice", "ApplicationChanged by bob",
 			"ApplicationChanged by carol", "DomainIsolated by bob", "DomainRestored by carol"}))
 
+		By("a new password")
+		edit(app, "erin", edits.NewPassword+"api/main", func() { app.Annotations[choristerv1alpha1.NewPasswordAnnotation] = "api/main" })
+		settle(r, app)
+		Expect(log.Events[0].Details).To(HaveKeyWithValue("database", "api/main"))
+		Expect(events()).To(Equal([]string{"DatabasePasswordRequested by erin"}))
+		settle(r, app)
+		Expect(events()).To(BeEmpty())
+
 		By("one with the webhook, one without")
 		edit(app, "alice", edits.Spec, owners("e@x"))
 		app.Spec.Owners = []string{"f@x"}

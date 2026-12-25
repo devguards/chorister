@@ -27,8 +27,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -595,13 +593,8 @@ func noteSandboxNamespace(ctx context.Context, target client.Client, sandbox *ch
 
 // liveNamespace reads a namespace past the cache, see liveReader. It is empty if there is none.
 func liveNamespace(ctx context.Context, c client.Client, name string) (*corev1.Namespace, error) {
-	live := &unstructured.Unstructured{}
-	live.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Namespace"))
 	ns := &corev1.Namespace{}
-	if err := c.Get(ctx, client.ObjectKey{Name: name}, live); err != nil {
-		return ns, client.IgnoreNotFound(err)
-	}
-	return ns, runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, ns)
+	return ns, client.IgnoreNotFound(liveGet(ctx, c, client.ObjectKey{Name: name}, ns))
 }
 
 // live reads past the cache.

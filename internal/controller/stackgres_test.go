@@ -47,6 +47,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -54,7 +55,7 @@ import (
 // real cluster: it fills in what is left out, and refuses an update without that.
 func withStackGres(writes *int, objects ...client.Object) client.Client {
 	return fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(objects...).
-		WithStatusSubresource(&choristerv1alpha1.ChoDatabase{}).
+		WithStatusSubresource(&choristerv1alpha1.ChoDatabase{}, &choristerv1alpha1.ChoCompute{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
 				u, ok := o.(*unstructured.Unstructured)
@@ -212,7 +213,7 @@ var _ = Describe("A database with StackGres", func() {
 		keepIDs(there, own)
 		setFields(there.Object, own.Object)
 		Expect(there.Object["spec"].(map[string]any)["scripts"]).To(Equal([]any{
-			map[string]any{"id": int64(4), "version": int64(2), "name": "user", "script": "z"}}))
+			map[string]any{"id": int64(4), "version": int64(3), "name": "user", "script": "z"}}))
 	})
 
 	It("adds its SGScript to those that an SGCluster runs already", func() {
@@ -837,6 +838,139 @@ var _ = Describe("A database with StackGres", func() {
 			claim.Status.Capacity[corev1.ResourceStorage] = resource.MustParse("50Gi")
 			Expect(c.Status().Update(ctx, claim)).To(Succeed())
 			Expect(says()).To(Equal([]any{true, "AsAsked", "OnlyDbOps", false, false}))
+		})
+
+		It("and a new password reaches the programs once it works", func() {
+			namespace, db := databaseAtWork()
+			namespace.Annotations = map[string]string{ownership.Annotation: "ChoApplication/cho-system/bank"}
+			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank"}, Status: choristerv1alpha1.ChoApplicationStatus{
+				DomainNamespaces: map[string]string{"pay": "bank-pay"}, Audited: &choristerv1alpha1.AuditedState{Edits: 6}}}
+			ask := func(notes ...edits.Edit) {
+				app.Annotations = map[string]string{choristerv1alpha1.NewPasswordAnnotation: "web/main,pay/main", edits.Annotation: edits.Encode(notes)}
+			}
+			credentials := []corev1.EnvVar{{Name: "DB", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "pay--database--main-credentials"}, Key: "uri"}}}}
+			compute := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "api"},
+				Spec: choristerv1alpha1.ChoComputeSpec{Application: "bank", Domain: "pay", Image: "api:1", Replicas: ptr.To(int32(3)), Env: credentials}}
+			other := compute.DeepCopy()
+			other.Name, other.Spec.Env = "other", nil
+			promoted, err := promotionContent{{kindDatabase, db}, {"ChoCompute", compute}, {"ChoCompute", other}}.summary()
+			Expect(err).NotTo(HaveOccurred())
+			last := choristerv1alpha1.LastPromotion{}
+			for _, one := range promoted.Resources {
+				last.Resources = append(last.Resources, choristerv1alpha1.PromotedComponent{PromotedResource: one})
+			}
+			app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": last}
+			writes := 0
+			away := false
+			inner := withStackGres(&writes, namespace, db, app, compute, other)
+			c := interceptor.NewClient(inner.(client.WithWatch), interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.UpdateOption) error {
+				if away && o.GetObjectKind().GroupVersionKind() == sgScriptGVK {
+					return errors.New("failed calling webhook")
+				}
+				return c.Update(ctx, o, opts...)
+			}})
+			databases := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: &switchLogger{}}
+			computes := &ChoComputeReconciler{Client: c, Scheme: scheme.Scheme}
+
+			reconcileBoth := func() {
+				GinkgoHelper()
+				_, err := databases.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+				Expect(err).NotTo(HaveOccurred())
+				for _, name := range []string{"api", "other"} {
+					_, err = computes.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: "bank-pay", Name: name}})
+					Expect(err).NotTo(HaveOccurred())
+				}
+			}
+			// look returns since when the pods of api have their password, that of the Secret, and whether the database takes that.
+			look := func() (pods, password, took string) {
+				GinkgoHelper()
+				reconcileBoth()
+				secret := &corev1.Secret{}
+				Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: "pay--database--main-credentials"}, secret)).To(Succeed())
+				Expect(computes.usersOf(ctx, secret)).To(HaveExactElements(HaveField("Name", "api")))
+				deployment := &appsv1.Deployment{}
+				Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: "other"}, deployment)).To(Succeed())
+				Expect(deployment.Spec.Template.Annotations).To(BeEmpty())
+				Expect(deployment.Spec.Strategy.RollingUpdate).To(BeNil())
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(compute), deployment)).To(Succeed())
+				if secret.Annotations[passwordWorksAnnotation] == secret.Annotations[passwordChangedAnnotation] {
+					took = "works"
+				}
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+				rolling := deployment.Spec.Strategy.RollingUpdate
+				Expect([]int{rolling.MaxSurge.IntValue(), rolling.MaxUnavailable.IntValue()}).To(Equal([]int{1, 0}))
+				return deployment.Spec.Template.Annotations["chorister.dev/passwords"], string(secret.Data["password"]), took
+			}
+			// earlier lets the password that is there be older, because the times have no fractions of a second.
+			earlier := func(by string) {
+				GinkgoHelper()
+				script := &unstructured.Unstructured{}
+				script.SetGroupVersionKind(sgScriptGVK)
+				Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: "pay-main"}, script)).To(Succeed())
+				script.SetAnnotations(map[string]string{passwordChangedAnnotation: by})
+				Expect(c.Update(ctx, script)).To(Succeed())
+			}
+			const secret = "pay--database--main-credentials="
+
+			By("the first one, with which the programs start before the database does")
+			_, err = computes.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(compute)})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = databases.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+			Expect(err).NotTo(HaveOccurred())
+			earlier("2026-01-01T00:00:00Z")
+			first, password, _ := look()
+			Expect(first).To(Equal(secret + "2026-01-01T00:00:00Z"))
+			w := atWork(c, db)
+			for _, o := range []client.Object{w.set, w.lease} {
+				Expect(c.Create(ctx, o)).To(Succeed())
+			}
+			Expect(c.Update(ctx, w.cluster)).To(Succeed())
+			pods, _, took := look()
+			Expect([]string{pods, took}).To(Equal([]string{first, "works"}), "no pod starts twice")
+
+			By("somebody who isn't known yet asks for another")
+			for _, notes := range [][]edits.Edit{nil, {{Seq: 7, User: "dana", What: edits.NewPassword + "pay/main"}}} {
+				ask(notes...)
+				Expect(c.Update(ctx, app)).To(Succeed())
+				pods, same, _ := look()
+				Expect([]string{pods, same}).To(Equal([]string{first, password}))
+				Expect(meta.FindStatusCondition(db.Status.Conditions, "Ready").Message).To(ContainSubstring("It gets the new password that somebody asked for "))
+			}
+
+			By("that person being on record, but StackGres being away")
+			app.Status.Audited.Edits, away = 7, true
+			Expect(c.Update(ctx, app)).To(Succeed())
+			pods, same, took := look()
+			Expect([]string{pods, same, took}).To(Equal([]string{first, password, "works"}))
+			Expect(db.Status.Ready).To(BeTrue())
+			Expect(app.Annotations).To(HaveKeyWithValue(choristerv1alpha1.NewPasswordAnnotation, "web/main,pay/main"))
+			Expect(meta.FindStatusCondition(db.Status.Conditions, "Ready").Message).To(ContainSubstring("when StackGres takes it"))
+
+			By("StackGres being back")
+			away = false
+			pods, second, took := look()
+			Expect([]string{pods, took}).To(Equal([]string{first, ""}), "it doesn't work yet")
+			Expect(second).NotTo(Equal(password))
+			Expect(db.Status.Ready).To(BeFalse())
+			Expect(app.Annotations).To(HaveKeyWithValue(choristerv1alpha1.NewPasswordAnnotation, "web/main"))
+			pods, same, _ = look()
+			Expect([]string{pods, same}).To(Equal([]string{first, second}))
+
+			By("the database taking it")
+			w = atWork(c, db)
+			ran(w, done(0, 1), done(1, 0))
+			Expect(c.Update(ctx, w.cluster)).To(Succeed())
+			pods, same, took = look()
+			Expect([]string{same, took}).To(Equal([]string{second, "works"}))
+			Expect(pods).To(And(HavePrefix(secret), Not(Equal(first))))
+			later, _, _ := look()
+			Expect(later).To(Equal(pods))
+
+			By("the Secret being gone for a moment")
+			Expect(c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay--database--main-credentials"}})).To(Succeed())
+			Expect(computes.passwordTimes(ctx, compute, pods)).To(Equal(pods))
 		})
 
 		It("which approvers of a new size know beforehand, and one that the volume can't have is refused", func() {

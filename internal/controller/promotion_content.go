@@ -623,6 +623,20 @@ func (r liveReader) List(ctx context.Context, list client.ObjectList, opts ...cl
 	return runtime.DefaultUnstructuredConverter.FromUnstructured(live.UnstructuredContent(), list)
 }
 
+// liveGet reads object from the API server, in the same way.
+func liveGet(ctx context.Context, c client.Client, key client.ObjectKey, object client.Object) error {
+	gvk, err := apiutil.GVKForObject(object, c.Scheme())
+	if err != nil {
+		return err
+	}
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(gvk)
+	if err := c.Get(ctx, key, live); err != nil {
+		return err
+	}
+	return runtime.DefaultUnstructuredConverter.FromUnstructured(live.UnstructuredContent(), object)
+}
+
 func findUnpromoted(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication, namespaces []string) ([]*unstructured.Unstructured, error) {
 	// Read before and after the components, so that those of a promotion that copies right
 	// now are known in both states.

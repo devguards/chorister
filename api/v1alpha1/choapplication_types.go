@@ -590,7 +590,11 @@ func (a *ChoApplication) WithoutBackup() []string {
 	return DatabaseNames(a.Annotations[WithoutBackupAnnotation])
 }
 
-// DatabaseNames reads the value of the WithoutBackupAnnotation.
+// NewPasswordAnnotation names the databases in production that get a new password, as "domain/name",
+// with commas between them. chorister puts on record who asked, and takes the name off when it has made one.
+const NewPasswordAnnotation = "chorister.dev/new-password"
+
+// DatabaseNames reads the value of an annotation that names databases.
 func DatabaseNames(value string) []string {
 	names := strings.FieldsFunc(value, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 	slices.Sort(names)

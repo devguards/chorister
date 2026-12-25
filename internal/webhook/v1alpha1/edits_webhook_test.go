@@ -515,6 +515,17 @@ func TestWhoGaveUpADatabaseIsNoted(t *testing.T) {
 	if got := update("erin", object("pay/main", note), object("", note)); strings.Contains(got, "dana") {
 		t.Errorf("the note outlives what it is about: %s", got)
 	}
+
+	asked := func(names string) string {
+		return fmt.Sprintf(`{"metadata":{"annotations":{%q:%q,%q:%q}},%s}`, choristerv1alpha1.NewPasswordAnnotation, names, edits.Annotation,
+			`[{"seq":9,"user":"dana","what":"new-password:pay/main","at":"2026-01-01T00:00:00Z","count":1}]`, recorded)
+	}
+	if got := update("erin", asked("pay/main"), asked("pay/main, web/main")); !strings.Contains(got, "dana") || !strings.Contains(got, "new-password:web/main") || strings.Count(got, "erin") != 1 {
+		t.Errorf("nobody knows who asked for a new password: %s", got)
+	}
+	if got := update("erin", asked("pay/main"), asked("")); strings.Contains(got, "dana") {
+		t.Errorf("the note outlives the request: %s", got)
+	}
 }
 
 // Whoever has the role "edit" may impersonate chorister's account, but not add a pod to it.

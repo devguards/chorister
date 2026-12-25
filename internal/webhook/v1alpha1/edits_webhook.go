@@ -180,7 +180,11 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 		}
 		// Who gave up a database is needed until that is gone.
 		if name, ok := strings.CutPrefix(e.What, edits.WithoutBackup); ok {
-			return !slices.Contains(after.withoutBackup(), name)
+			return !slices.Contains(after.databases(choristerv1alpha1.WithoutBackupAnnotation), name)
+		}
+		// chorister makes a new password only if it knows who asked.
+		if name, ok := strings.CutPrefix(e.What, edits.NewPassword); ok && slices.Contains(after.databases(choristerv1alpha1.NewPasswordAnnotation), name) {
+			return false
 		}
 		return e.Seq <= recorded && (e.What != edits.Deletion || after.Metadata.DeletionTimestamp.IsZero())
 	})
@@ -278,9 +282,11 @@ func changedBetween(before, after *auditedObject) []string {
 			changes = append(changes, edits.RemovedDomain+domain)
 		}
 	}
-	for _, name := range after.withoutBackup() {
-		if !slices.Contains(before.withoutBackup(), name) {
-			changes = append(changes, edits.WithoutBackup+name)
+	for annotation, what := range map[string]string{choristerv1alpha1.WithoutBackupAnnotation: edits.WithoutBackup, choristerv1alpha1.NewPasswordAnnotation: edits.NewPassword} {
+		for _, name := range after.databases(annotation) {
+			if !slices.Contains(before.databases(annotation), name) {
+				changes = append(changes, what+name)
+			}
 		}
 	}
 	keys := maps.Clone(before.Metadata.Annotations)
@@ -327,8 +333,9 @@ func (o *auditedObject) parse(raw []byte) error {
 	return nil
 }
 
-func (o *auditedObject) withoutBackup() []string {
-	return choristerv1alpha1.DatabaseNames(o.Metadata.Annotations[choristerv1alpha1.WithoutBackupAnnotation])
+// databases returns those that an annotation names.
+func (o *auditedObject) databases(annotation string) []string {
+	return choristerv1alpha1.DatabaseNames(o.Metadata.Annotations[annotation])
 }
 
 func (o *auditedObject) recordedEdits() int64 {

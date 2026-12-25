@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -38,7 +39,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/validation"
@@ -184,6 +187,51 @@ func (r *ChoComputeReconciler) refusedSecrets(ctx context.Context, compute *chor
 	return joinMessages(refused), nil
 }
 
+// passwordsAnnotation is on the pods of a Deployment and says of which time the passwords are that they
+// started with. A pod reads its Secrets only when it starts, so a new time starts new pods.
+const passwordsAnnotation = "chorister.dev/passwords"
+
+// passwordTimes returns the passwordsAnnotation for compute. has is the one that its Deployment has. The
+// time of a Secret there stays until the database takes the new password: a pod that starts
+// before that couldn't log in.
+func (r *ChoComputeReconciler) passwordTimes(ctx context.Context, compute *choristerv1alpha1.ChoCompute, has string) (string, error) {
+	before := map[string]string{}
+	for entry := range strings.SplitSeq(has, ",") {
+		name, at, _ := strings.Cut(entry, "=")
+		before[name] = at
+	}
+	var times []string
+	for _, name := range slices.Sorted(maps.Keys(validation.SecretsOf(compute))) {
+		secret := &corev1.Secret{}
+		if err := r.Get(ctx, client.ObjectKey{Namespace: compute.Namespace, Name: name}, secret); client.IgnoreNotFound(err) != nil {
+			return "", err
+		}
+		at := secret.Annotations[passwordChangedAnnotation]
+		if had := before[name]; had != "" && (at == "" || at != secret.Annotations[passwordWorksAnnotation]) {
+			at = had
+		}
+		if at != "" {
+			times = append(times, name+"="+at)
+		}
+	}
+	return strings.Join(times, ","), nil
+}
+
+// usersOf maps a Secret to the computes that name it.
+func (r *ChoComputeReconciler) usersOf(ctx context.Context, secret client.Object) (requests []reconcile.Request) {
+	list := &choristerv1alpha1.ChoComputeList{}
+	if err := r.List(ctx, list, client.InNamespace(secret.GetNamespace())); err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to list the computes that name a Secret")
+		return nil
+	}
+	for i := range list.Items {
+		if _, ok := validation.SecretsOf(&list.Items[i])[secret.GetName()]; ok {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])})
+		}
+	}
+	return requests
+}
+
 func (r *ChoComputeReconciler) reconcileDeployment(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
 	labels := computeLabels(compute)
 	replicas := int32(1)
@@ -243,14 +291,24 @@ func (r *ChoComputeReconciler) reconcileDeployment(ctx context.Context, made *ma
 	if err := controllerutil.SetControllerReference(compute, desired, r.Scheme); err != nil {
 		return err
 	}
+	existing := &appsv1.Deployment{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(desired), existing); client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	times, err := r.passwordTimes(ctx, compute, existing.Spec.Template.Annotations[passwordsAnnotation])
+	if err != nil {
+		return err
+	}
+	if times != "" {
+		desired.Spec.Template.Annotations = map[string]string{passwordsAnnotation: times}
+		// One pod after the other, and never fewer than there should be.
+		desired.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType,
+			RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: ptr.To(intstr.FromInt32(1)), MaxUnavailable: ptr.To(intstr.FromInt32(0))}}
+	}
 
 	// The autoscaler decides how many run, once there is one. It leaves a Deployment
 	// with none alone.
 	if compute.Spec.Autoscaling != nil {
-		existing := &appsv1.Deployment{}
-		if err := r.Get(ctx, client.ObjectKeyFromObject(desired), existing); client.IgnoreNotFound(err) != nil {
-			return err
-		}
 		if ptr.Deref(existing.Spec.Replicas, 0) > 0 {
 			desired.Spec.Replicas = existing.Spec.Replicas
 		}
@@ -570,6 +628,7 @@ func (r *ChoComputeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&batchv1.CronJob{}).
 		Owns(&autoscalingv2.HorizontalPodAutoscaler{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.usersOf)). // It can have a new password.
 		Named("chocompute").
 		Complete(r)
 }
