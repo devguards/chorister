@@ -31,7 +31,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -178,6 +180,35 @@ func TestAlteredFields(t *testing.T) {
 		}
 		if want == "" && len(got) > 0 || want != "" && (len(got) != 1 || got[0] != want) {
 			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+func TestAlteredFieldsOfEmptySelectors(t *testing.T) {
+	policy := func(kind schema.GroupVersionKind, rule map[string]any) *unstructured.Unstructured {
+		o := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"ingress": []any{rule}}}}
+		o.SetGroupVersionKind(kind)
+		return o
+	}
+	pod := map[string]any{"matchLabels": map[string]any{"app": "web"}}
+	kubernetes, cilium := schema.GroupVersionKind{Group: "networking.k8s.io", Version: "v1", Kind: "NetworkPolicy"}, clusterPolicyKind
+	for name, c := range map[string]struct {
+		kind           schema.GroupVersionKind
+		declared, kept map[string]any
+		altered        bool
+	}{
+		"the same": {kubernetes, map[string]any{"from": []any{map[string]any{"podSelector": pod}}}, map[string]any{"from": []any{map[string]any{"podSelector": pod}}}, false},
+		"from every namespace": {kubernetes, map[string]any{"from": []any{map[string]any{"podSelector": pod}}},
+			map[string]any{"from": []any{map[string]any{"podSelector": pod, "namespaceSelector": map[string]any{}}}}, true},
+		"no longer from every namespace": {kubernetes, map[string]any{"from": []any{map[string]any{"podSelector": pod, "namespaceSelector": map[string]any{}}}},
+			map[string]any{"from": []any{map[string]any{"podSelector": pod}}}, true},
+		"nobody became everybody":  {cilium, map[string]any{"fromEndpoints": []any{}}, map[string]any{}, true},
+		"nobody is still nobody":   {cilium, map[string]any{"fromEndpoints": []any{}}, map[string]any{"fromEndpoints": []any{}}, false},
+		"one became all endpoints": {cilium, map[string]any{"fromEndpoints": []any{pod}}, map[string]any{"fromEndpoints": []any{map[string]any{}}}, true},
+	} {
+		fields, err := alteredFields(policy(c.kind, c.declared), policy(c.kind, c.kept))
+		if err != nil || len(fields) > 0 != c.altered {
+			t.Errorf("%s: altered %v, %v", name, fields, err)
 		}
 	}
 }

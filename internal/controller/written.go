@@ -159,12 +159,18 @@ func alteredFields(declared, there client.Object) ([]string, error) {
 		}
 	}
 	compareValues("", want, got, func(field string) { fields = append(fields, field) })
+	// For Cilium an empty list allows nobody, and one that isn't there everybody. The API server
+	// adds nothing to its policies.
+	if len(fields) == 0 && declared.GetObjectKind().GroupVersionKind().Group == clusterPolicyKind.Group && !equality.Semantic.DeepEqual(want, got) {
+		fields = append(fields, "spec")
+	}
 	slices.Sort(fields)
 	return slices.Compact(fields), nil
 }
 
 // isEmpty is for what means the same as a field that isn't there. That is not so for 0 and
 // false: a container that says that it runs as user 0 differs from one that says nothing.
+// compareValues and alteredFields know where an empty one says something in a network rule.
 func isEmpty(value any) bool {
 	switch v := value.(type) {
 	case nil:
@@ -205,6 +211,10 @@ func compareValues(path string, want, got any, report func(field string)) {
 			wanted, there := w[name], g[name]
 			switch {
 			case isEmpty(wanted) && isEmpty(there):
+				// A selector without conditions selects everything. Empty ones of these say nothing.
+				if isObject(wanted) != isObject(there) && !slices.Contains([]string{"securityContext", "annotations", "labels"}, name) {
+					report(child)
+				}
 			case isEmpty(wanted):
 				if !isServerDefault(name, there) {
 					report(child)
