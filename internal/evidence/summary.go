@@ -484,7 +484,7 @@ func (s *summary) logSection() {
 		s.line("The table has the newest %d of %d events.\n", maxEvents, len(events))
 	}
 	earlier := slices.DeleteFunc(s.earlier(), func(r audit.Record) bool {
-		return slices.Contains(membershipEvents, r.Action) || about(&r, s.m.Application) && slices.Contains([]string{actionApplicationCreated, actionApplicationDeleted}, r.Action)
+		return slices.Contains(membershipEvents, r.Action) || about(&r, s.m.Application) && (r.Action == actionApplicationCreated || isEnd(r.Action))
 	})
 	if len(earlier) > 0 {
 		s.line("The first %s from before the period, and about what was still wrong when it began.\n", number(len(earlier), "event is", "events are"))

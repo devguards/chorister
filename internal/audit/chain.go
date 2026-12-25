@@ -41,12 +41,14 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/redact"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 const (
 	headNamespace = "cho-system"
-	headName      = "chorister-audit-head"
-	headKey       = "head"
+	// HeadName is the ConfigMap with the end of the chain.
+	HeadName = "chorister-audit-head"
+	headKey  = "head"
 
 	// Loki refuses lines above 256KB by default. One refused event would block
 	// all later ones, so what goes into an event is cut well below that.
@@ -95,6 +97,12 @@ type Head struct {
 	// StdoutOnly is the last event that was dropped from Pending because no Loki
 	// came up in time. It and those before it are in the controller's output only.
 	StdoutOnly uint64 `json:"stdoutOnly,omitempty"`
+	// Applications are those that have no end in the log yet, see CheckApplications. Seal
+	// shows that chorister wrote this.
+	Applications []Application `json:"applications,omitempty"`
+	Seal         string        `json:"seal,omitempty"`
+	// forged says that the seal didn't fit when this was read. It stays so until it is on record.
+	forged bool
 }
 
 // ChainLogger numbers the events and ties each to the one before by hash, so
@@ -242,7 +250,7 @@ func (l *ChainLogger) log(ctx context.Context, event *Event) error {
 		}
 		head.Pending = nil
 	}
-	if event != nil && (event.ID == "" || !slices.Contains(head.RecentIDs, event.ID)) {
+	if event != nil && (event.ID == "" || !slices.Contains(head.RecentIDs, event.ID)) && head.end(event) {
 		line, err := head.add(*event)
 		if err != nil {
 			return err
@@ -412,25 +420,31 @@ func unseal(line string) (hash string, ok bool) {
 // ReadHead returns the end of the audit chain, or nil if there is none.
 func ReadHead(ctx context.Context, c client.Reader) (*Head, error) {
 	cm := &corev1.ConfigMap{}
-	err := c.Get(ctx, types.NamespacedName{Namespace: headNamespace, Name: headName}, cm)
+	err := c.Get(ctx, types.NamespacedName{Namespace: headNamespace, Name: HeadName}, cm)
 	if apierrors.IsNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read end of audit chain: %w", err)
 	}
-	return parseHead(cm)
+	head, err := parseHead(cm)
+	if err != nil {
+		return nil, err
+	}
+	head.Applications, head.Seal = nil, "" // Only for CheckApplications. Evidence has the rest.
+	return head, nil
 }
 
 func parseHead(cm *corev1.ConfigMap) (*Head, error) {
 	head := &Head{}
 	if err := json.Unmarshal([]byte(cm.Data[headKey]), head); err != nil {
-		return nil, fmt.Errorf("ConfigMap %s/%s holds the end of the audit chain and is damaged: %w", headNamespace, headName, err)
+		return nil, fmt.Errorf("ConfigMap %s/%s holds the end of the audit chain and is damaged: %w", headNamespace, HeadName, err)
 	}
 	// It is created with event 1. An emptied one must not pass for a new chain.
 	if head.Chain == "" || head.Seq == 0 || head.Hash == "" || head.Began.IsZero() {
-		return nil, fmt.Errorf("ConfigMap %s/%s holds the end of the audit chain and is damaged: it is incomplete", headNamespace, headName)
+		return nil, fmt.Errorf("ConfigMap %s/%s holds the end of the audit chain and is damaged: it is incomplete", headNamespace, HeadName)
 	}
+	head.forged = !vouch.Good(head.Seal, head.sealParts()...)
 	return head, nil
 }
 
@@ -438,7 +452,7 @@ func parseHead(cm *corev1.ConfigMap) (*Head, error) {
 // cluster gets an empty one that is not stored yet.
 func (l *ChainLogger) load(ctx context.Context) (*corev1.ConfigMap, *Head, error) {
 	cm := &corev1.ConfigMap{}
-	err := l.client.Get(ctx, types.NamespacedName{Namespace: headNamespace, Name: headName}, cm)
+	err := l.client.Get(ctx, types.NamespacedName{Namespace: headNamespace, Name: HeadName}, cm)
 	if err == nil {
 		head, err := parseHead(cm)
 		return cm, head, err
@@ -453,11 +467,14 @@ func (l *ChainLogger) load(ctx context.Context) (*corev1.ConfigMap, *Head, error
 	if err := l.client.Get(ctx, types.NamespacedName{Name: metav1.NamespaceSystem}, system); err != nil {
 		return nil, nil, fmt.Errorf("identify cluster for audit log: %w", err)
 	}
-	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: headNamespace, Name: headName}},
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: headNamespace, Name: HeadName}},
 		&Head{Chain: string(system.UID)}, nil
 }
 
 func (l *ChainLogger) save(ctx context.Context, cm *corev1.ConfigMap, head *Head) error {
+	if !head.forged {
+		head.Seal = vouch.Seal(head.sealParts()...)
+	}
 	data, err := json.Marshal(head)
 	if err != nil {
 		return fmt.Errorf("marshal end of audit chain: %w", err)
@@ -473,7 +490,7 @@ func (l *ChainLogger) save(ctx context.Context, cm *corev1.ConfigMap, head *Head
 	}
 	err = l.client.Create(ctx, cm)
 	if apierrors.IsAlreadyExists(err) { // someone else was first: start over from theirs
-		return apierrors.NewConflict(corev1.Resource("configmaps"), headName, err)
+		return apierrors.NewConflict(corev1.Resource("configmaps"), HeadName, err)
 	}
 	return err
 }

@@ -250,7 +250,7 @@ func VerifyChain(lines []Line, head, after *Head, from, now time.Time, whole boo
 
 	if head == nil {
 		r.problem("missing", "the cluster has no ConfigMap %s/%s, so nothing shows which events belong in the log",
-			headNamespace, headName)
+			headNamespace, HeadName)
 		for _, id := range sortedKeys(chains) {
 			r.checkLinks(chains[id], changed[id])
 		}
@@ -279,7 +279,7 @@ func VerifyChain(lines []Line, head, after *Head, from, now time.Time, whole boo
 // nothing shows yet whether they are the ones the cluster wrote.
 func (r *ChainReport) checkNewer(events map[uint64][]link, head, after *Head) {
 	if after == nil || after.Chain != head.Chain || after.Seq < head.Seq {
-		r.problem("conflict", "ConfigMap %s/%s was removed or set back while the log was being read", headNamespace, headName)
+		r.problem("conflict", "ConfigMap %s/%s was removed or set back while the log was being read", headNamespace, HeadName)
 		after = head
 	}
 	var meanwhile, added []uint64

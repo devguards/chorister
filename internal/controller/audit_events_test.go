@@ -1176,6 +1176,40 @@ var _ = Describe("Audit events", func() {
 		Expect(loki.Texts()).To(HaveLen(1), "a check adds no events")
 	})
 
+	It("says that an application is gone before another one gets its name", func() {
+		loki := lokitest.New(GinkgoTB())
+		defer func() {
+			head := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: audit.HeadName}}
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, head))).To(Succeed())
+		}()
+		logger := audit.NewChainLogger(k8sClient, audit.NewLokiLogger(loki.URL))
+		Expect(logger.Log(ctx, audit.Event{ID: "first", Action: "First"})).To(Succeed())
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: logger}
+		spec := newApp("api").Spec
+		newOne := func() *choristerv1alpha1.ChoApplication { // Only those in this namespace count.
+			return &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: name + "-gone", Namespace: "cho-system"}, Spec: spec}
+		}
+		app, again := newOne(), newOne()
+		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		settle(r, app)
+
+		app.Finalizers = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		Expect(k8sClient.Create(ctx, again)).To(Succeed())
+		settle(r, again)
+		again.Finalizers = nil
+		Expect(k8sClient.Update(ctx, again)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, again)).To(Succeed())
+		var said []string
+		for _, text := range loki.Texts() {
+			if e := eventIn(text); e.Resource == "ChoApplication/"+app.Name {
+				said = append(said, e.Action)
+			}
+		}
+		Expect(said).To(Equal([]string{"ApplicationCreated", "ApplicationGone", "ApplicationCreated"}))
+	})
+
 	It("records sandboxes from creation to their end", func() {
 		app := newApp("api")
 		days := 1

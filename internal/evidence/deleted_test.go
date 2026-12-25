@@ -314,6 +314,44 @@ func TestSameNameTwice(t *testing.T) {
 	})
 }
 
+// takenAway is an application that somebody took away past chorister on day 12: the
+// membership of olga goes on, and a right that somebody else made.
+func takenAway() []audit.Event {
+	return append(aLife()[:11], logged("unknown", actionApplicationGone, appShop, "goneAfter", "2025-03-12T11:58:00Z", "goneBefore", "2025-03-12T11:59:00Z", "uid", "one", "state", "is gone"))
+}
+
+func TestApplicationTakenAwayPastChorister(t *testing.T) {
+	const gone = "deleted past chorister between 2025-03-12 11:58:00 and 2025-03-12 11:59:00, nobody knows by whom (event 13)"
+	b := mustCollectDeleted(t, chainOf(t, 120, founded(takenAway())...), 0)
+	text := string(b.Files[SummaryFile])
+	expectText(t, text, []string{"The application was " + gone, "An application with this name was deleted, and not by chorister",
+		"It went between 2025-03-12 11:58:00 and 2025-03-12 11:59:00", "only the log of the Kubernetes API server can", "Nobody knows whether it ended"},
+		[]string{"when the application was deleted", "by unknown"})
+	// chorister took no rights away, so nothing may say that they ended.
+	holds, _, _ := strings.Cut(text[strings.Index(text, "Not over, as far"):], "Wrong for a while")
+	if !strings.Contains(holds, "Rights that no membership gives") {
+		t.Errorf("the right has to be among what isn't over, got %q", holds)
+	}
+	r := Verify(b.Files, Trust{})
+	if len(r.Problems) > 0 || !strings.Contains(strings.Join(r.Shown, "\n"), gone) {
+		t.Errorf("got %q, shown %q", r.Problems, r.Shown)
+	}
+	b.Manifest.Deleted.Gone = ""
+	reseal(t, b)
+	expectRefused(t, b.Files, Trust{AllowPartial: true}, "but the audit log says past chorister")
+
+	b = mustCollectDeleted(t, chainOf(t, 120, founded(takenAway(), aLife())...), 0)
+	expectText(t, string(b.Files[SummaryFile]), []string{"Another application with this name was " + gone}, nil)
+}
+
+func TestChangedListOfApplications(t *testing.T) {
+	refused := logged("unknown", "ApplicationRecordRefused", "ConfigMap/chorister-audit-head", "claimed", "blog", "reason", "no seal")
+	refused.Application = ""
+	s := newSummary(&Manifest{Application: shop}, &content{log: chainOf(t, 120, founded(aLife()[:3], []audit.Event{refused})...), declared: &declared{}})
+	s.findingsSection()
+	expectText(t, s.String(), []string{"The list of applications that chorister keeps was changed, and not by chorister", "it named blog", "The reason: no seal"}, nil)
+}
+
 // Whoever may make applications in a namespace of their own can't end what is wrong here.
 func TestDeletionElsewhereEndsNothing(t *testing.T) {
 	elsewhere := logged("eve", actionApplicationDeleted, appShop)

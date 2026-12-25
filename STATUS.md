@@ -186,6 +186,10 @@ means:
   This record is in `status.audited` of the ChoCluster and has a seal, `status.seal`. If somebody changes it, the audit log
   gets `ClusterRecordRefused`, or `ClusterRecordMissing` if it is gone, and chorister starts a new one.
   After `chorister uninstall` and `setup` the evidence says who deleted the ChoCluster and from when to when there was no record.
+  The applications that have no end in the audit log yet are in ConfigMap `cho-system/chorister-audit-head`, with a seal and
+  the time each was last there. Every minute the controller compares them with the cluster. One that somebody took away past
+  chorister is `ApplicationGone`, with the times between which it went, also if it was made again with the same name. If somebody
+  changes the list, the log gets `ApplicationRecordRefused`, and chorister makes a new one of those that are there.
   `WebhooksRecorded` and `AdmissionRulesRecorded` say when chorister first had them on record. Part 1 of the evidence names the objects that
   could have been changed during a gap, see `SECURITY_COMPLIANCE.md`. The records of other objects have no seal.
   An Ingress or route that somebody made while the admission policies were off isn't

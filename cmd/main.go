@@ -229,7 +229,9 @@ func main() {
 		setupLog.Error(err, "Failed to set up the audit log")
 		os.Exit(1)
 	}
-	if err := mgr.Add(&controller.AuditMonitor{Client: mgr.GetClient(), AuditLogger: auditLogger}); err != nil {
+	if err := mgr.Add(&controller.AuditMonitor{
+		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), AuditLogger: auditLogger,
+	}); err != nil {
 		setupLog.Error(err, "Failed to set up the check of the audit log")
 		os.Exit(1)
 	}

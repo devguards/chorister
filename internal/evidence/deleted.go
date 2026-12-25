@@ -34,10 +34,13 @@ import (
 
 // Of an application that was deleted, only the audit log is left. A bundle about it says
 // so in its manifest, and is worth no more than the event in its log that shows the deletion.
+// That is the last thing chorister did about it, or what it wrote when it found it gone.
 
 const (
 	actionApplicationCreated = "ApplicationCreated"
-	actionApplicationDeleted = "ApplicationDeleted"
+	actionApplicationDeleted = audit.ActionApplicationDeleted
+	// actionApplicationGone is about one that somebody took away without chorister.
+	actionApplicationGone = audit.ActionApplicationGone
 
 	// goneReason is why everything but the audit log is missing.
 	goneReason = "the application was deleted, and only the cluster could show this while it was there"
@@ -49,9 +52,15 @@ type Deletion struct {
 	Event uint64    `json:"event"`
 	At    time.Time `json:"at"`
 	By    string    `json:"by"`
+	// Gone is there if somebody took it away past chorister. It says when, as far as that is
+	// known, and At is when chorister noticed.
+	Gone string `json:"gone,omitempty"`
 }
 
 func (d *Deletion) String() string {
+	if d.Gone != "" {
+		return fmt.Sprintf("past chorister %s, nobody knows by whom (event %d)", d.Gone, d.Event)
+	}
 	return fmt.Sprintf("at %s by %s (event %d)", at(d.At), d.By, d.Event)
 }
 
@@ -72,7 +81,16 @@ type life struct {
 }
 
 func (l *life) deletion() *Deletion {
-	return &Deletion{Event: l.deleted.Seq, At: l.deleted.Timestamp, By: l.deleted.Actor}
+	d := &Deletion{Event: l.deleted.Seq, At: l.deleted.Timestamp, By: l.deleted.Actor}
+	if l.deleted.Action == actionApplicationGone {
+		d.Gone = cmp.Or(whenGone(func(key string) string { return l.deleted.Details[key] }), "before "+at(d.At))
+	}
+	return d
+}
+
+// isEnd says whether an application was gone when such an event was written about it.
+func isEnd(action string) bool {
+	return action == actionApplicationDeleted || action == actionApplicationGone
 }
 
 // about says whether an event is about the application itself. One in another namespace can
@@ -96,7 +114,7 @@ func lives(events []audit.Record, application string) (all []*life) {
 		switch e.Action {
 		case actionApplicationCreated:
 			now.created = e
-		case actionApplicationDeleted:
+		case actionApplicationDeleted, actionApplicationGone:
 			now.deleted = e
 		}
 	}
@@ -130,7 +148,7 @@ func findDeletion(log *audit.Excerpt, application string, event uint64) (all []*
 	case all[found].deleted == nil:
 		last := all[found].last
 		return nil, 0, fmt.Errorf("there is no application %s now, but the audit log has no deletion of it either. The last event about it is event %d at %s, %s. "+
-			"Somebody may have taken it away past chorister", application, last.Seq, at(last.Timestamp), last.Action)
+			"Somebody may have taken it away past chorister. If chorister runs, it notices that within a minute and writes %s. Collect again then", application, last.Seq, at(last.Timestamp), last.Action, actionApplicationGone)
 	}
 	l := all[found]
 	if !slices.ContainsFunc(log.Records(), func(r audit.Record) bool { return r.Seq == l.deleted.Seq }) {
@@ -330,6 +348,18 @@ func (s *summary) findDeleted(f *findings) {
 // endWithApplication ends what the log doesn't say was over when the application was deleted.
 func (s *summary) endWithApplication(f *findings) {
 	gone := s.m.Deleted
+	if gone.Gone != "" {
+		// chorister took nothing away, so what was wrong may still be there.
+		f.ended = slices.DeleteFunc(f.ended, func(found finding) bool {
+			open := len(found.events) > 1 && slices.Contains(found.events, gone.Event)
+			if open {
+				found.until = time.Time{}
+				f.holds = append(f.holds, found)
+			}
+			return open
+		})
+		return
+	}
 	f.holds = slices.DeleteFunc(f.holds, func(found finding) bool {
 		if found.rank == logBroken || found.from.After(gone.At) {
 			return false

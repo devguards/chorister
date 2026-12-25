@@ -63,8 +63,10 @@ are never read, and *** stands in the place of other values that may be secret, 
 
 For an application that was deleted, the bundle is made from the audit log alone: who deleted it, what happened, who
 approved changes and who had access. Nothing else can be shown any more, and the bundle says so. The period has to
-begin before the deletion. If there is a new application with the same name, --deletion with the number of the
-event ApplicationDeleted collects the old one. The summary of the new one has that number.
+begin before the deletion. If somebody took the application away past chorister, the bundle says between which times;
+chorister notices that itself within a minute, as long as it runs. If there is a new application with the same name,
+--deletion with the number of the event ApplicationDeleted or ApplicationGone collects the old one. The summary of the
+new one has that number.
 
 --sign-key signs the manifest with an Ed25519 key, so that an auditor who has the public key can tell who made
 it.
@@ -162,7 +164,8 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 	cmd.Flags().String("app", "", "Application name (required)")
 	cmd.Flags().String("since", "90d", "How far back the audit log goes (e.g. 90d, 1y)")
 	cmd.Flags().Uint64("deletion", 0,
-		"Number of the event ApplicationDeleted of an application with this name, to collect what the audit log has about it")
+		"Number of the event ApplicationDeleted or ApplicationGone of an application with this name, "+
+			"to collect what the audit log has about it")
 	cmd.Flags().StringP("output", "o", "", "New file (.tar.gz) or directory (default evidence-APP-TIME.tar.gz)")
 	cmd.Flags().String("sign-key", "", "File with an Ed25519 private key (PEM) to sign the bundle with")
 	cmd.Flags().Bool("allow-partial", false, "Don't fail if something could not be collected")

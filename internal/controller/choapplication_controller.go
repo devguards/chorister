@@ -145,7 +145,7 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 				log.Info("Application waits for what goes with it", "left", left)
 				return ctrl.Result{RequeueAfter: retryAtMost}, nil // The last one to go wakes us earlier.
 			}
-			if err := auditEnd(ctx, r.Client, r.AuditLogger, app, "ApplicationDeleted", map[string]string{}); err != nil {
+			if err := auditEnd(ctx, r.Client, r.AuditLogger, app, audit.ActionApplicationDeleted, map[string]string{}); err != nil {
 				return ctrl.Result{}, err
 			}
 			controllerutil.RemoveFinalizer(app, applicationFinalizerName)
@@ -204,6 +204,12 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, inspectErr
 	}
 	closeErr := goerrors.Join(inspectErr, r.closePaths(ctx, app, neighbours, owners))
+	if app.Status.Audited == nil {
+		// Another one can have had the name until a moment ago, and its end has to come first.
+		if err := checkApplications(ctx, r.live(), r.AuditLogger); err != nil {
+			return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
+		}
+	}
 	if err := auditSpec(ctx, r.Client, r.AuditLogger, app, app.Spec); err != nil {
 		return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 	}

@@ -44,12 +44,20 @@ const auditCheckInterval = time.Minute
 // repairs Loki.
 type AuditMonitor struct {
 	client.Client
+	// APIReader reads past the cache, so that no application counts as gone that is only
+	// too new for it.
+	APIReader   client.Reader
 	AuditLogger audit.Logger
 }
 
 // Start runs until ctx ends. The manager runs it on the leader only.
 func (m *AuditMonitor) Start(ctx context.Context) error {
-	wait.UntilWithContext(ctx, m.check, auditCheckInterval)
+	wait.UntilWithContext(ctx, func(ctx context.Context) {
+		if err := checkApplications(ctx, m.APIReader, m.AuditLogger); err != nil {
+			logf.FromContext(ctx).Error(err, "Failed to look for applications that are gone, trying again at the next check")
+		}
+		m.check(ctx)
+	}, auditCheckInterval)
 	return nil
 }
 

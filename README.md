@@ -475,7 +475,8 @@ writes one bundle for somebody who has no access to the cluster. `SUMMARY.md` sa
 
 The same command makes a bundle about an application that is gone, from the audit log alone. The summary says at the top who deleted it and when. It has what happened, what was wrong as far as chorister recorded it, who asked for and approved changes to production, and who had access from when to when. Who could reach what, the scans and the checks can't be shown any more, and the summary says that in each of these parts instead of calling them fine.
 
-- Only the event `ApplicationDeleted` in a log without a gap shows a deletion. A name that nobody had, or an application that went without an event, is an error and gives no bundle.
+- Only the event `ApplicationDeleted` or `ApplicationGone` in a log without a gap shows a deletion. A name that nobody had is an error and gives no bundle.
+- `ApplicationGone` means that somebody took the application away past chorister, for example by removing its finalizer while the webhooks were off. chorister notices that within a minute, or when it runs again. The summary says between which times it went and that nobody knows who did it. What was wrong then isn't called over, because the namespaces may still be there.
 - `--since` has to reach back to before the deletion. The error says how many days that takes. The summary says so if the application is older than the period.
 - `verify` looks for the deletion in the log of the bundle: the application, the person, the time and the number of the event. Exactly the files that need the live application may be missing.
 - If a new application has the name, you get the bundle of the new one, and its summary names the old one with the number of the event. `--deletion NUMBER` collects the old one. `verify` fails on that bundle without `--allow-partial`, so that nobody takes it for evidence about the application that is there now.

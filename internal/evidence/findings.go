@@ -496,8 +496,11 @@ func (e *episode) finding(rank rank, title, detail string) finding {
 	switch {
 	case e.end != nil:
 		f.until = e.end.Timestamp
-		if e.end.Action == actionApplicationDeleted {
+		switch e.end.Action {
+		case actionApplicationDeleted:
 			f.detail += ". It ended when the application was deleted"
+		case actionApplicationGone:
+			f.detail += ". Nobody knows whether it ended: chorister noticed then that somebody had taken the application away, and looked no further"
 		}
 	case !e.over.IsZero():
 		f.until, f.noEnd = e.over, true
@@ -637,7 +640,7 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 		}
 		key := e.Resource + "\x00" + name
 		now := open[key]
-		if e.Action == actionApplicationDeleted && about(e, e.Application) {
+		if isEnd(e.Action) && about(e, e.Application) {
 			// Another application with its name begins anew.
 			for key, now := range open {
 				if now.first.Application != "" {
@@ -683,7 +686,7 @@ func (e *episode) addProblems(problems string) {
 // is over, and those that say that, and the events about access. The ones from before the
 // period are needed to know what was wrong when it began, and who had access.
 func Beginnings() []string {
-	actions := append([]string{actionDiffers, actionNoDiffers, "ClusterCreated", actionApplicationCreated, actionApplicationDeleted}, membershipEvents...)
+	actions := append([]string{actionDiffers, actionNoDiffers, "ClusterCreated", actionApplicationCreated, actionApplicationDeleted, actionApplicationGone}, membershipEvents...)
 	for _, kind := range remarkable {
 		actions = append(actions, kind.found, kind.gone)
 	}
@@ -938,22 +941,33 @@ func lost(detail func(string) string) string {
 	if promotion := detail("promotion"); promotion != "" {
 		text = ", which promotion " + promotion + " had put there"
 	}
-	when := func(name string) string {
-		t, err := time.Parse(time.RFC3339, detail(name))
-		if err != nil {
-			return ""
-		}
-		return at(t)
+	if deleted := timeIn(detail("deletedAt")); deleted != "" {
+		return text + ". Somebody deleted it at " + deleted
 	}
-	switch deleted, after, before := when("deletedAt"), when("goneAfter"), when("goneBefore"); {
-	case deleted != "":
-		text += ". Somebody deleted it at " + deleted
-	case after != "":
-		text += ". It went between " + after + " and " + before
-	case before != "":
-		text += ". It went before " + before
+	if when := whenGone(detail); when != "" {
+		text += ". It went " + when
 	}
 	return text
+}
+
+// whenGone says between which times something that disappeared went.
+func whenGone(detail func(string) string) string {
+	switch after, before := timeIn(detail("goneAfter")), timeIn(detail("goneBefore")); {
+	case after != "":
+		return "between " + after + " and " + before
+	case before != "":
+		return "before " + before
+	}
+	return ""
+}
+
+// timeIn returns the time in the detail of an event, or "" if there is none.
+func timeIn(detail string) string {
+	t, err := time.Parse(time.RFC3339, detail)
+	if err != nil {
+		return ""
+	}
+	return at(t)
 }
 
 // findRefused adds what chorister didn't recognise as its own. It counted none of that. The
@@ -979,6 +993,20 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			found.title = "The namespace of a domain was deleted, and not by chorister"
 			found.detail = e.Details["namespace"] + ", with everything in it" + lost(func(name string) string { return e.Details[name] })
 			found.about, found.advice = []string{e.Details["namespace"]}, whoDidIt
+		case actionApplicationGone:
+			if !about(e, e.Application) {
+				continue
+			}
+			found.rank = notPromoted
+			found.title = "An application with this name was deleted, and not by chorister"
+			found.detail = e.Resource + lost(func(name string) string { return e.Details[name] }) +
+				". What it had in the cluster, such as its namespaces, may still be there, and chorister didn't look after it any more"
+			found.about, found.advice = []string{e.Resource}, whoDidIt
+		case "ApplicationRecordRefused":
+			found.title = "The list of applications that chorister keeps was changed, and not by chorister"
+			found.detail = fmt.Sprintf("it named %s. chorister made a new one of those that were there. One that somebody took away before that can be missing in the log. The reason: %s",
+				cmp.Or(e.Details["claimed"], "none"), e.Details["reason"])
+			found.about, found.advice = []string{e.Resource}, whoDidIt
 		case "DomainNamespaceDeleted", "ArchivedComponentDeleted":
 			databases := e.Details["withoutBackup"]
 			if databases == "" && e.Details["lastBackup"] == "" {

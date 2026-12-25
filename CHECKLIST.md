@@ -67,9 +67,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 
 ## 4. Evidence that is easy to hand over
 
-- [ ] **An application that somebody took away past chorister leaves no evidence.** Whoever removes its finalizer while the
-      webhooks are off makes it disappear without `ApplicationDeleted`. Then `admin evidence collect` only says that the log
-      has no deletion, and gives no bundle.
 - [ ] **After `chorister uninstall` nobody can collect evidence**, though the audit log is still there: the command looks for the
       application first, and the cluster doesn't know that kind any more.
 
