@@ -59,6 +59,8 @@ kubectl delete validatingadmissionpolicybinding chorister-network-policies
 kubectl create -f binding.yaml   # remove resourceVersion and uid from the file first; or run "chorister setup" again
 ```
 
+If chorister doesn't answer and a way has to close, this works without it (tried on 2026-12-25 with the controller gone): delete the binding, then create a CiliumNetworkPolicy of your own with `egressDeny` or `ingressDeny`. A deny counts more than anything that chorister allows. Take it away again when chorister has closed the way itself.
+
 The binding takes a few seconds to start and to stop working. Delete it, don't change it: a policy or a binding that is there with another content, also one set to `[Audit]`, chorister puts back at once, and the audit log says what was changed, with which program and when. A deleted one it leaves away until somebody installs it again, for example with `chorister setup`. The rules of a new version are put in place by its controller when it starts; until then those of the old one hold. While a binding is gone:
 
 - the ChoCluster has the condition `AdmissionRulesInstalled=False` that names it, the audit log has `AdmissionRulesMissing` and later `AdmissionRulesRestored`, and the compliance report fails `admission-rules-installed`.
@@ -153,7 +155,7 @@ kubectl scale -n cho-system deployment/chorister-controller-manager --replicas=0
 kubectl delete validatingwebhookconfiguration chorister-validating-webhook-configuration
 kubectl delete mutatingwebhookconfiguration chorister-mutating-webhook-configuration
 # ... the emergency change ...
-kubectl scale -n cho-system deployment/chorister-controller-manager --replicas=1
+kubectl scale -n cho-system deployment/chorister-controller-manager --replicas=2
 ```
 
 Until then nobody checks who changes applications, memberships and requests. Afterwards the audit log has `WebhooksMissing` and `WebhooksRestored`, and part 1 of the evidence says that the webhooks were off.

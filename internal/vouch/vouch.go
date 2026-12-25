@@ -38,6 +38,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
@@ -85,6 +86,51 @@ func Load(ctx context.Context, c client.Client, namespace string) error {
 	}
 	Use(secret.Data[secretKey])
 	made.Store(&secret.CreationTimestamp.Time)
+	return nil
+}
+
+// Watch ends a controller whose key isn't the one in the Secret any more. Two controllers run, and
+// only a start makes a key: if the Secret is lost and one of them starts again, the other one would
+// go on sealing with the old key, and each would refuse what the other one sealed.
+type Watch struct {
+	// Client must not read from a cache.
+	Client    client.Client
+	Namespace string
+}
+
+// NeedLeaderElection says that every controller does this, because the webhooks of each seal too.
+func (w *Watch) NeedLeaderElection() bool { return false }
+
+// Start looks every minute, until ctx ends or the key is another one.
+func (w *Watch) Start(ctx context.Context) error {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if err := w.check(ctx); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// check returns an error if the Secret has another key. If it can't be read or is gone, the
+// key in memory stays the right one.
+func (w *Watch) check(ctx context.Context) error {
+	secret := &corev1.Secret{}
+	if err := w.Client.Get(ctx, client.ObjectKey{Namespace: w.Namespace, Name: SecretName}, secret); err != nil {
+		if !errors.IsNotFound(err) {
+			logf.FromContext(ctx).Error(err, "Failed to look at the key that approvals are sealed with")
+		}
+		return nil
+	}
+	if k := key.Load(); k == nil || !hmac.Equal(*k, secret.Data[secretKey]) {
+		return fmt.Errorf("secret %s/%s has another key than at the start, so chorister starts again with that one",
+			w.Namespace, SecretName)
+	}
 	return nil
 }
 

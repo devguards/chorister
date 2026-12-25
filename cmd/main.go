@@ -229,6 +229,10 @@ func main() {
 		setupLog.Error(err, "Failed to get the key that approvals are sealed with")
 		os.Exit(1)
 	}
+	if err := mgr.Add(&vouch.Watch{Client: directClient, Namespace: controller.Namespace()}); err != nil {
+		setupLog.Error(err, "Failed to set up the watch on the key that approvals are sealed with")
+		os.Exit(1)
+	}
 	auditLogger, err := audit.NewLogger(auditSink, lokiURL, directClient)
 	if err != nil {
 		setupLog.Error(err, "Failed to set up the audit log")

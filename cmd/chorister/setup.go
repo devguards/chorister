@@ -750,8 +750,9 @@ func (i *installer) waitForAuditLog(ctx context.Context) error {
 	})
 	const look = "To look again: chorister admin cluster status"
 	if err != nil && !leads {
-		return fmt.Errorf("the new version doesn't do its work, %w. See: kubectl -n %s logs deployment/%s",
-			err, controlPlaneNamespace, controllerName)
+		return fmt.Errorf("the new version doesn't do its work, %w. "+
+			"See: kubectl -n %s logs -l control-plane=controller-manager --prefix --tail=100",
+			err, controlPlaneNamespace)
 	}
 	if err != nil {
 		// Without a disk Loki never comes, and chorister works with less. Setup has said so.

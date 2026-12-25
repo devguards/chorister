@@ -54,6 +54,35 @@ func TestKey(t *testing.T) {
 	}
 }
 
+// Only a start makes a key. When the Secret is lost and one of the two controllers starts again, the
+// other one must not go on with the old key.
+func TestWatch(t *testing.T) {
+	ctx := context.Background()
+	c := fake.NewClientBuilder().Build()
+	if err := Load(ctx, c, "home"); err != nil {
+		t.Fatal(err)
+	}
+	w := &Watch{Client: c, Namespace: "home"}
+	if err := w.check(ctx); err != nil {
+		t.Errorf("the key is the same: %v", err)
+	}
+	mine := *key.Load()
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "home", Name: SecretName}}
+	if err := c.Delete(ctx, secret); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.check(ctx); err != nil {
+		t.Errorf("without the Secret, the key in memory is the only one: %v", err)
+	}
+	if err := Load(ctx, c, "home"); err != nil { // the other controller starts
+		t.Fatal(err)
+	}
+	Use(mine)
+	if err := w.check(ctx); err == nil {
+		t.Error("goes on sealing with a key that the other controller doesn't have")
+	}
+}
+
 func TestNoSeal(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)

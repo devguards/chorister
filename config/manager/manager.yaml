@@ -21,7 +21,9 @@ spec:
     matchLabels:
       control-plane: controller-manager
       app.kubernetes.io/name: chorister
-  replicas: 1
+  # One does the work. The other one is there for when its machine is lost: it takes over after
+  # about 15 seconds, and Kubernetes alone would start a new one after about six minutes.
+  replicas: 2
   template:
     metadata:
       annotations:
@@ -30,26 +32,17 @@ spec:
         control-plane: controller-manager
         app.kubernetes.io/name: chorister
     spec:
-      # TODO(user): Uncomment the following code to configure the nodeAffinity expression
-      # according to the platforms which are supported by your solution.
-      # It is considered best practice to support multiple architectures. You can
-      # build your manager image using the makefile target docker-buildx.
-      # affinity:
-      #   nodeAffinity:
-      #     requiredDuringSchedulingIgnoredDuringExecution:
-      #       nodeSelectorTerms:
-      #         - matchExpressions:
-      #           - key: kubernetes.io/arch
-      #             operator: In
-      #             values:
-      #               - amd64
-      #               - arm64
-      #               - ppc64le
-      #               - s390x
-      #           - key: kubernetes.io/os
-      #             operator: In
-      #             values:
-      #               - linux
+      # On two machines, if there are two. A cluster with one runs both there.
+      topologySpreadConstraints:
+      - topologyKey: kubernetes.io/hostname
+        maxSkew: 1
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            control-plane: controller-manager
+            app.kubernetes.io/name: chorister
+        # During an update, the pods of the old version don't count.
+        matchLabelKeys: [pod-template-hash]
       securityContext:
         # Projects are configured by default to adhere to the "restricted" Pod Security Standards.
         # This ensures that deployments meet the highest security requirements for Kubernetes.
@@ -117,3 +110,20 @@ spec:
           sizeLimit: 10Gi
       serviceAccountName: controller-manager
       terminationGracePeriodSeconds: 15
+---
+# Whoever empties a machine waits until the other one runs elsewhere. With a single one, nothing waits.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: controller-manager
+  namespace: system
+  labels:
+    control-plane: controller-manager
+    app.kubernetes.io/name: chorister
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      control-plane: controller-manager
+      app.kubernetes.io/name: chorister

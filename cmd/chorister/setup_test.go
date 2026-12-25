@@ -191,7 +191,7 @@ func TestSetup(t *testing.T) {
 	}
 	change(cluster, func() { cluster.Spec.GatewayClassName = "ours" })
 	d := controller()
-	replicas := int32(2)
+	replicas := int32(3)
 	change(d, func() {
 		d.Spec.Replicas = &replicas
 		d.Spec.Template.Spec.Containers[0].Args = append(d.Spec.Template.Spec.Containers[0].Args, "--loki-url=http://ours")
@@ -200,7 +200,7 @@ func TestSetup(t *testing.T) {
 	says(out, "Somebody set the replicas", "Somebody set the args", "Objects: 0 created, 0 updated")
 	d = controller()
 	args := strings.Join(d.Spec.Template.Spec.Containers[0].Args, " ")
-	if *d.Spec.Replicas != 2 || !strings.Contains(args, "http://ours") {
+	if *d.Spec.Replicas != 3 || !strings.Contains(args, "http://ours") {
 		t.Errorf("setup changed what somebody set: %d replicas, %s", *d.Spec.Replicas, args)
 	}
 	must(c.Get(ctx, client.ObjectKey{Name: "default"}, cluster))
@@ -265,7 +265,7 @@ func TestSetup(t *testing.T) {
 	says(run("setup", "--force", "--image", "example.com/chorister:v2"), "1 created, 1 updated",
 		"ClusterRole chorister-old")
 	d = controller()
-	if got := d.Spec.Template.Spec; *d.Spec.Replicas != 1 || got.ServiceAccountName != controllerName ||
+	if got := d.Spec.Template.Spec; *d.Spec.Replicas != 2 || got.ServiceAccountName != controllerName ||
 		len(got.Containers[0].Args) != 3 || got.Containers[0].Image != "example.com/chorister:v2" {
 		t.Errorf("--force left the Deployment as it was: %+v", d.Spec)
 	}

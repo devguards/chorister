@@ -400,8 +400,7 @@ means:
 
     For the first 50 seconds or so `Ready` still says that the database runs: Kubernetes takes that long to notice. Then `Ready` or `Applied`
     names the machine, and `AccessAsDeclared`, `admin access` and the report say that they can't check the rules there. The audit log says
-    that as well, but not that a database was away. `DataLinks` is only about the login, and stays `True`. Not tried: the machine with the controller,
-    and a machine or a volume that never comes back.
+    that as well, but not that a database was away. `DataLinks` is only about the login, and stays `True`. Not tried: a machine or a volume that never comes back.
   - **Another `size`** starts the database again, in a sandbox at once and in production when it is promoted. It is away for 15 to 40 seconds,
     and approvers read that beforehand in `warnings`. While a backup runs, and for up to a minute after that, StackGres takes no change: the
     promotion waits, says so, and its time limit begins when that is over. The webhook and the promotion refuse a size whose volume is smaller than
@@ -1019,6 +1018,21 @@ ChoPromotionRequest only.
       Any other label still did:
       `!io\.cilium\.k8s\.namespace\.labels\.(chorister\.dev|pod-security\.kubernetes\.io)/`.
       Other people's policies that select namespaces by these labels stop matching.
+17. **A lost machine stops chorister for a moment.** Two controllers run, on two machines if there are two: one does the work, and the webhooks
+    of both answer. Tried on 2026-12-25 with two worker machines, the one with the working controller stopped by `docker stop -t 0`,
+    on a busy computer, so the times are no limits:
+
+    | | one controller, as it was before (1 run) | two (3 runs) |
+    |---|---|---|
+    | Nobody can change an object of chorister | for 417 seconds | not at all in two runs, 16 seconds in one |
+    | A way that somebody takes out is closed | after 437 seconds | after 17 to 20 seconds |
+    | `admin isolate` has closed the domain | after 447 seconds | after 18 to 20 seconds |
+
+    In all runs what was closed stayed closed, and what was open stayed open. For about 50 seconds the API server can still ask the lost
+    machine: then a change is refused after 10 seconds with `failed calling webhook`, and has to be made again. `admin isolate` does that by
+    itself for a minute. Without any controller, the way under "Break-glass" in SECURITY_COMPLIANCE.md closed a way in 5 seconds.
+    Limits: with a single worker machine both are on it. After a lost machine is back both can be on the same one, and nothing moves
+    them or says so (read, not tried): delete one of the pods then. The audit log doesn't say that chorister was away.
 
 ## Open product decisions (not engineering tasks)
 

@@ -2309,7 +2309,27 @@ domain have namespaces of their own and are not affected.`,
 				choApp.Annotations = make(map[string]string)
 			}
 			choApp.Annotations[annotationKey] = "true"
-			if err := c.Patch(cmd.Context(), choApp, patch); err != nil {
+			// When the machine of one controller is lost, the API server goes on asking that one for
+			// up to a minute, and the other one in between. Who isolates a domain can't wait.
+			said := false
+			err = until(cmd.Context(), waitForWebhooks, func(ctx context.Context) (string, error) {
+				err := c.Patch(ctx, choApp, patch)
+				if !apierrors.IsInternalError(err) {
+					return "", err
+				}
+				if !said {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "chorister doesn't answer. Trying again for", waitForWebhooks)
+					said = true
+				}
+				return err.Error(), nil
+			})
+			if err != nil && said {
+				return fmt.Errorf("domain %s is NOT isolated, because chorister didn't answer, %w. "+
+					"See: kubectl -n %s get pods -l control-plane=controller-manager. "+
+					"To close the network without chorister, see \"Break-glass\" in SECURITY_COMPLIANCE.md",
+					domainName, err, controlPlaneNamespace)
+			}
+			if err != nil {
 				return fmt.Errorf("patch ChoApplication %s: %w", app, err)
 			}
 

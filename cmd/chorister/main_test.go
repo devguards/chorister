@@ -3033,6 +3033,41 @@ func TestCLI_AdminIsolate(t *testing.T) {
 	}
 }
 
+// When one of two machines is lost, every other question to the webhooks gets no answer for a while.
+func TestCLI_AdminIsolateAsksAgain(t *testing.T) {
+	poll, limit := setupPoll, waitForWebhooks
+	defer func() { setupPoll, waitForWebhooks = poll, limit }()
+	setupPoll, waitForWebhooks = 10*time.Millisecond, 100*time.Millisecond
+	for name, lost := range map[string]int{"answers the second time": 1, "never answers": 1000} {
+		t.Run(name, func(t *testing.T) {
+			policy := &unstructured.Unstructured{}
+			policy.SetAPIVersion("cilium.io/v2")
+			policy.SetKind("CiliumNetworkPolicy")
+			policy.SetNamespace("shop-pay")
+			policy.SetName("isolated")
+			app := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay"}}, "Active", "essential")
+			asked := 0
+			patch := func(ctx context.Context, c client.WithWatch, o client.Object,
+				p client.Patch, opts ...client.PatchOption) error {
+				if asked++; asked <= lost {
+					return apierrors.NewInternalError(errors.New("failed calling webhook"))
+				}
+				return c.Patch(ctx, o, p, opts...)
+			}
+			fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(app, policy).
+				WithInterceptorFuncs(interceptor.Funcs{Patch: patch}).Build()
+			out, err := executeCmdWithClient(fc, "admin", "isolate", "--app", "shop", "--domain", "pay")
+			if lost == 1 && (err != nil || !strings.Contains(out, "is isolated.")) {
+				t.Errorf("gave up after the first try: %v, %q", err, out)
+			}
+			if lost > 1 && (err == nil || !strings.Contains(err.Error(), "NOT isolated") ||
+				!strings.Contains(err.Error(), "failed calling webhook")) {
+				t.Errorf("says %v", err)
+			}
+		})
+	}
+}
+
 func TestApply_RefusesPathsWithoutLogin(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "infra.yaml")
 	if err := os.WriteFile(file, []byte(`apiVersion: chorister.dev/v1alpha1
