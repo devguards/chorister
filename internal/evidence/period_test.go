@@ -158,6 +158,10 @@ func TestFindingsOverThePeriod(t *testing.T) {
 			found: audit.Event{Action: "WebhooksMissing", Resource: "ChoCluster/cluster", Details: map[string]string{"problems": "ValidatingWebhookConfiguration chorister-validating-webhook-configuration is missing"}},
 			gone:  audit.Event{Action: "WebhooksRestored", Resource: "ChoCluster/cluster", Details: map[string]string{"previous.problems": "ValidatingWebhookConfiguration chorister-validating-webhook-configuration is missing"}},
 			holds: func(c *content) { c.compliance.Checks[0].Status = report.CheckFail }},
+		{name: "backups", title: "A database in production had no backups, or they had a problem**: web/main. It has no backups",
+			found: event("DatabaseNotBackedUp", "database", "web/main", "state", "It has no backups"),
+			gone:  event("DatabaseBackedUpAgain", "database", "web/main", "state", "It has no backups"),
+			holds: func(c *content) { c.compliance.Checks[1].Status = report.CheckFail }},
 		{name: "open path", title: notDeclaredTitle,
 			found: differs("AccessDifferenceFound", access.NotDeclared, cause), gone: differs("AccessDifferenceGone", access.NotDeclared, cause),
 			holds: func(c *content) {
@@ -219,8 +223,9 @@ func TestFindingsOverThePeriod(t *testing.T) {
 				}
 				log := periodLog(start, collected, all)
 				state := &content{access: &access.Matrix{}, policies: []unstructured.Unstructured{}, log: log,
-					compliance: &report.ComplianceResult{Checks: []report.ComplianceCheck{{ControlID: "admission-rules-installed", Status: report.CheckPass}}},
-					declared:   &declared{Application: choristerv1alpha1.ChoApplication{Status: choristerv1alpha1.ChoApplicationStatus{Rules: &choristerv1alpha1.NetworkRules{}, Access: &choristerv1alpha1.AccessStatus{CheckedAt: metav1.Time{Time: collected}}}}}}
+					compliance: &report.ComplianceResult{Checks: []report.ComplianceCheck{{ControlID: "admission-rules-installed", Status: report.CheckPass},
+						{ControlID: "databases-backed-up", Status: report.CheckPass}}},
+					declared: &declared{Application: choristerv1alpha1.ChoApplication{Status: choristerv1alpha1.ChoApplicationStatus{Rules: &choristerv1alpha1.NetworkRules{}, Access: &choristerv1alpha1.AccessStatus{CheckedAt: metav1.Time{Time: collected}}}}}}
 				if c.ended == notEnded {
 					k.holds(state)
 				}
@@ -241,7 +246,7 @@ func TestFindingsOverThePeriod(t *testing.T) {
 					}
 					return
 				}
-				if (k.name == "admission rules" || k.name == "webhooks") && c.holds && c.began == forgot {
+				if (k.name == "admission rules" || k.name == "webhooks" || k.name == "backups") && c.holds && c.began == forgot {
 					if !slices.ContainsFunc(s.f.holds, func(f finding) bool { return strings.HasPrefix(f.title, "Check failed") }) {
 						t.Error("the check that failed isn't there")
 					}

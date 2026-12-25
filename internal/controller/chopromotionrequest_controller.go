@@ -478,6 +478,9 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 			return nil, err
 		}
 	}
+	if summary.Warnings, err = content.withoutBackups(ctx, target, production); err != nil {
+		return nil, err
+	}
 	pr.Status.Content, pr.Status.TargetCluster = summary, cluster
 	return content, r.Status().Update(ctx, pr)
 }

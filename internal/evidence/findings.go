@@ -544,6 +544,8 @@ const (
 	ofClaim = "claim"
 	// ofCluster is the detail that names the SGCluster of a database in production.
 	ofCluster = "sgCluster"
+	// ofDatabase is the detail that names a database in production.
+	ofDatabase = "database"
 	// ofPods is the detail that names pods in production that no component explains.
 	ofPods = "pods"
 	// ofAltered is the detail that names what chorister made in production and somebody changed.
@@ -573,6 +575,7 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"SpecChangedWithoutEdit", "SpecChangedWithoutEditOver", ofObject},
 	{"ProductionVolumeLost", "ProductionVolumeSettled", ofClaim},
 	{"ProductionDatabaseLost", "ProductionDatabaseSettled", ofCluster},
+	{"DatabaseNotBackedUp", "DatabaseBackedUpAgain", ofDatabase},
 }
 
 // difference is something that the controller found when it compared declared and actual
@@ -813,10 +816,10 @@ func (s *summary) policyGone(name string) bool {
 	})
 }
 
-// rulesInForce says whether the check that reads the admission rules found them in order.
-func (s *summary) rulesInForce() bool {
+// passed says whether the check with this name found everything in order.
+func (s *summary) passed(check string) bool {
 	return s.c.compliance != nil && slices.ContainsFunc(s.c.compliance.Checks, func(c report.ComplianceCheck) bool {
-		return c.ControlID == report.AdmissionRulesControl && c.Status == report.CheckPass
+		return c.ControlID == check && c.Status == report.CheckPass
 	})
 }
 
@@ -827,7 +830,9 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 	isGone := func(name string) bool {
 		switch detail {
 		case "":
-			return s.rulesInForce()
+			return s.passed(report.AdmissionRulesControl)
+		case ofDatabase:
+			return s.passed(report.BackupsControl)
 		case ofPolicy:
 			return s.policyGone(name)
 		case ofObject:
@@ -926,6 +931,14 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				}
 				found := e.finding(notPromoted, what+" in production was deleted, or is another one", text)
 				found.about, found.advice = []string{name}, whoDidIt
+				f.add(found)
+			case ofDatabase:
+				text := name
+				if state := e.detail("state"); state != "" {
+					text += ". " + state
+				}
+				found := e.finding(changeFailed, "A database in production had no backups, or they had a problem", text)
+				found.about = []string{name}
 				f.add(found)
 			case ofObject:
 				text := name + where

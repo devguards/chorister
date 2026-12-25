@@ -45,6 +45,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/redact"
@@ -76,6 +77,7 @@ type ChoDatabaseReconciler struct {
 	client.Client
 	Scheme             *runtime.Scheme
 	ControllerRevision string
+	AuditLogger        audit.Logger
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=chodatabases,verbs=get;list;watch;create;update;patch;delete
@@ -294,6 +296,13 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 	}
 	if err := r.deleteCluster(ctx, db); err != nil {
 		return ctrl.Result{}, err
+	}
+	if plan, err := r.planOf(ctx, db); err != nil {
+		return ctrl.Result{}, err
+	} else if plan.app != nil && plan.app.DeletionTimestamp.IsZero() {
+		if err := r.recordBackedUp(ctx, plan.app, db, metav1.ConditionUnknown, reasonDatabaseDeleted, "The database was deleted"); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	return ctrl.Result{}, patchFinalizer(ctx, r.Client, db, dbFinalizerName, controllerutil.RemoveFinalizer)
 }

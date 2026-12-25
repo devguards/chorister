@@ -497,6 +497,7 @@ func TestPrintPromotionContent_ShowsArchives(t *testing.T) {
 	until := metav1.Date(2027, 1, 23, 12, 0, 0, 0, time.UTC)
 	pr := &choristerv1alpha1.ChoPromotionRequest{}
 	pr.Status.Content = &choristerv1alpha1.PromotionContent{
+		Warnings: []string{"ChoDatabase main gets no backups"},
 		Archives: []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "orders", DeletableAfter: &until}},
 		Resources: []choristerv1alpha1.PromotedResource{
 			{Kind: "ChoCompute", Name: "web"}, {Kind: "ChoCompute", Name: "new"}, {Kind: "ChoCache", Name: "hot"}},
@@ -512,7 +513,8 @@ func TestPrintPromotionContent_ShowsArchives(t *testing.T) {
 	if err := printPromotionContent(&out, pr); err != nil {
 		t.Fatal(err)
 	}
-	want := ":\n  archives in production: ChoDatabase/orders, kept at least until 2027-01-23\n" +
+	want := ":\n  note: ChoDatabase main gets no backups\n" +
+		"  archives in production: ChoDatabase/orders, kept at least until 2027-01-23\n" +
 		"  old data: ChoCache/hot starts with the data of ChoCache/hot on volume claim data-hot-1 of 2027-01-23\n" +
 		"  doesn't use any more in production: ChoCache/warm: volume claim data-warm-1, kept at least until 2027-01-23\n" +
 		"  adds ChoCompute/new\n    image: \"new:1\"\n" +

@@ -276,6 +276,7 @@ func (c *comparison) compareContent() {
 		c.same(e, "as what it removes", says["removes"], e.Details["removes"])
 		c.same(e, "as the volume claims that it leaves behind", says["leaves"], e.Details["leaves"])
 		c.same(e, "as the data that is there already", says["startsWith"], e.Details["startsWith"])
+		c.same(e, "as what approvers were warned of", says["warnings"], e.Details["warnings"])
 		if len(c.wrong) > before {
 			return // It is the same for the other events.
 		}

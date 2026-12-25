@@ -509,6 +509,14 @@ spec:
                       type: object
                     type: array
                     x-kubernetes-list-type: atomic
+                  warnings:
+                    description: |-
+                      warnings are what else somebody who approves should know, for example that a database in
+                      production gets no backups.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
                 required:
                 - hash
                 type: object

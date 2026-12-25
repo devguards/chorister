@@ -259,7 +259,10 @@ means:
   and database is taken, and never over data that is there: then the promotion fails and says so. With a path that isn't in the
   bucket the database doesn't start, and never begins empty. The events of the promotion name the path, who asked and who
   approved; `status.restored` says when it was done. A sandbox begins empty. StackGres is told to keep as many
-  as the archive time has days, which wasn't tried. The evidence says nothing yet of the daily ones, and the promotion nothing of any (`CHECKLIST.md`).
+  as the archive time has days, which wasn't tried. **On record:** the audit log has `DatabaseNotBackedUp` with the reason when a database in production has no backups, when one failed, or when the last
+  one is older than two days, and `DatabaseBackedUpAgain` when that is over. Part 1 of the evidence says from when to when. The check
+  `databases-backed-up` names the last complete backup of each database, and fails without a recent one or when a later one failed. Who asks for a promotion or approves it reads
+  which database gets no backups, or has a problem with them.
   **Before a deletion** of an application, a domain or an archived database, chorister makes a last backup of each database in production that
   goes with it. Only one that began after somebody asked for the deletion counts, and only once it is complete in the bucket. Until then no
   namespace goes, and `Ready` is `False` with the reason `NoLastBackup`, the names, how the backup is, and what to do. While it can't be

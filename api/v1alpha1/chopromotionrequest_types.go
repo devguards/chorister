@@ -166,6 +166,12 @@ type PromotionContent struct {
 	// +optional
 	StartsWith []FoundClaim `json:"startsWith,omitempty"`
 
+	// warnings are what else somebody who approves should know, for example that a database in
+	// production gets no backups.
+	// +listType=atomic
+	// +optional
+	Warnings []string `json:"warnings,omitempty"`
+
 	// archived lists what was archived in production when the controller first saw the
 	// request. It only stops a promotion with a compute that still uses one of them.
 	// +listType=atomic
@@ -201,6 +207,7 @@ func (c *PromotionContent) Details() map[string]string {
 		"removes":    texts(c.Removes, ", "),
 		"leaves":     texts(c.Leaves, "; "),
 		"startsWith": texts(c.StartsWith, "; "),
+		"warnings":   strings.Join(c.Warnings, "; "),
 	} {
 		if text != "" {
 			details[name] = text

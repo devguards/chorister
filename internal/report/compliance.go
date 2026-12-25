@@ -151,6 +151,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, logs *access.AgentL
 		checkAdmissionRules(ctx, q.Client()),
 		checkBypass(ctx, q.Client(), app),
 		checkEncryptionAtRest(ctx, q.Client(), app),
+		checkBackups(ctx, q.Client(), app),
 		checkCISBenchmark(cluster, clusterErr),
 		checkEncryptionInTransit(ctx, q.Client(), app),
 		checkSpecEnforced(ctx, q.Client(), app),
@@ -749,6 +750,53 @@ func checkEncryptionAtRest(ctx context.Context, c client.Client, app *choristerv
 	f.apply(&check, "Read the volume claims in each domain namespace, the volume bound to each and the StorageClass it was made from, "+
 		"and whether every database, queue, cache and storage that keeps data has a volume. If an administrator declared with the annotation "+validation.EncryptedAnnotation+
 		" that a class encrypts, that was believed. Backups, buckets and the disks themselves were not looked at")
+	return check
+}
+
+// BackupsControl is the check of the backups of databases.
+const BackupsControl = "databases-backed-up"
+
+// backupTooOld is how old the last backup of a database can be.
+const backupTooOld = 48 * time.Hour
+
+// checkBackups reads what chorister noted on each database in production about its last backup. It goes
+// by the time of that too: a controller that stopped would leave a condition from better days.
+func checkBackups(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) ComplianceCheck {
+	check := ComplianceCheck{ControlID: BackupsControl, Description: "Backups of each database in production work, with a complete one of the last two days"}
+	var f findings
+	for _, d := range app.Spec.Domains {
+		ns := domainNamespace(app, d.Name)
+		if _, err := namespaceOf(ctx, c, app, d.Name); err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("%s (%v)", ns, err))
+			continue
+		}
+		databases := &choristerv1alpha1.ChoDatabaseList{}
+		if err := c.List(ctx, databases, client.InNamespace(ns)); err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("databases in %s (%v)", ns, err))
+			continue
+		}
+		for i := range databases.Items {
+			db := &databases.Items[i]
+			name := ns + "/" + db.Name
+			last, said := db.Status.LastBackup, meta.FindStatusCondition(db.Status.Conditions, "BackedUp")
+			switch {
+			case db.Status.ArchivedAt != nil:
+				f.passed = append(f.passed, name+" (archived, gets a last backup before it is deleted)")
+			case said == nil:
+				f.unknown = append(f.unknown, name+" (chorister hasn't said anything about its backups yet)")
+			case said.Status == metav1.ConditionFalse:
+				f.failed = append(f.failed, name+" ("+said.Message+")")
+			case last == nil:
+				f.unknown = append(f.unknown, name+" ("+said.Message+")")
+			case time.Since(last.StartedAt.Time) >= backupTooOld:
+				f.failed = append(f.failed, fmt.Sprintf("%s (its last backup is of %s, in %s)", name, last.StartedAt.UTC().Format(time.RFC3339), last.Path))
+			default:
+				f.passed = append(f.passed, fmt.Sprintf("%s (of %s, in %s)", name, last.StartedAt.UTC().Format(time.RFC3339), last.Path))
+			}
+		}
+	}
+	f.apply(&check, "Read what chorister noted in the status of each database in the domain namespaces when StackGres reported a backup as complete. "+
+		"The bucket wasn't looked at, and no backup was restored for this")
 	return check
 }
 

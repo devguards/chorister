@@ -95,6 +95,9 @@ templ promotionRow(pr query.PromotionInfo) {
 		<td class="px-4 py-3 text-gray-600 text-xs">
 			{ pr.Sandbox }
 			if pr.Content != nil {
+				for _, warning := range pr.Content.Warnings {
+					<div class="text-xs text-red-600">{ warning }</div>
+				}
 				for _, r := range pr.Content.Archives {
 					<div class="text-xs text-red-600">Archives { r.String() }</div>
 				}

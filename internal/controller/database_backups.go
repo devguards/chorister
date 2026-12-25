@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -45,6 +46,13 @@ const (
 	conditionBackedUp = "BackedUp"
 
 	reasonNoBackups = "NoBackups" // Nobody said where to.
+	noBucket        = "spec.databaseBackups of the ChoCluster doesn't say where to"
+
+	// The events about a database in production from when BackedUp gets False until it isn't any more.
+	actionNotBackedUp     = "DatabaseNotBackedUp"
+	actionBackedUpAgain   = "DatabaseBackedUpAgain"
+	databaseDetail        = "database"
+	reasonDatabaseDeleted = "Deleted"
 
 	// backupEvery is how old a backup gets before the next one. chorister starts each itself:
 	// StackGres would do it by a CronJob, which only runs with weaker rules for the namespace.
@@ -86,9 +94,8 @@ type backupPlan struct {
 	problem string
 }
 
-// planBackups makes what StackGres needs to know about the bucket. The key of the bucket opens the
-// backups of all databases, so it gets into no namespace but that of a domain.
-func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (*backupPlan, error) {
+// planOf returns a plan that says so far whether db is in production.
+func (r *ChoDatabaseReconciler) planOf(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (*backupPlan, error) {
 	ns := &corev1.Namespace{}
 	if err := r.Get(ctx, client.ObjectKey{Name: db.Namespace}, ns); err != nil {
 		return nil, err
@@ -105,6 +112,16 @@ func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1
 		return plan, nil
 	}
 	plan.app = app
+	return plan, nil
+}
+
+// planBackups makes what StackGres needs to know about the bucket. The key of the bucket opens the
+// backups of all databases, so it gets into no namespace but that of a domain.
+func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (*backupPlan, error) {
+	plan, err := r.planOf(ctx, db)
+	if err != nil || plan.app == nil {
+		return plan, err
+	}
 	if plan.bucket, err = compiler.DatabaseBucket(ctx, r.Client); err != nil || plan.bucket == nil {
 		return plan, err
 	}
@@ -334,6 +351,55 @@ func (r *ChoDatabaseReconciler) giveUp(ctx context.Context, have *backups, after
 	return nil
 }
 
+// recordBackedUp writes to the audit log when BackedUp of db is about to become False, for another reason
+// too, and when it is about to stop being that. The condition is saved after that, so a try that fails is made again.
+func (r *ChoDatabaseReconciler) recordBackedUp(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase,
+	status metav1.ConditionStatus, reason, message string) error {
+	was := metav1.Condition{}
+	if there := meta.FindStatusCondition(db.Status.Conditions, conditionBackedUp); there != nil {
+		was = *there
+	}
+	action, result := actionNotBackedUp, auditResultFailure
+	switch {
+	case status == metav1.ConditionFalse && (was.Status != status || was.Reason != reason):
+	case status != metav1.ConditionFalse && was.Status == metav1.ConditionFalse:
+		action, result = actionBackedUpAgain, auditResultSuccess
+	default:
+		return nil
+	}
+	domain := strings.TrimPrefix(db.Namespace, app.Name+"-")
+	details := map[string]string{databaseDetail: domain + "/" + db.Name, "reason": reason, "state": message}
+	event := newAuditEvent(app, action, auditActorController, result, details, string(db.UID), reason, was.LastTransitionTime.UTC().Format(time.RFC3339))
+	event.Domain = domain
+	return writeAudit(ctx, r.Client, r.AuditLogger, app, event)
+}
+
+// withoutBackups says which databases of a promotion get no backups in production, or have a problem with them there now.
+func (content promotionContent) withoutBackups(ctx context.Context, target client.Reader, production promotionContent) (says []string, err error) {
+	bucket, err := compiler.DatabaseBucket(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	for _, one := range content {
+		if one.kind != kindDatabase {
+			continue
+		}
+		name := one.kind + " " + one.object.GetName()
+		if bucket == nil {
+			says = append(says, name+" gets no backups: "+noBucket)
+			continue
+		}
+		there, ok := production.get(one.kind, one.object.GetName()).(*choristerv1alpha1.ChoDatabase)
+		if !ok {
+			continue
+		}
+		if c := meta.FindStatusCondition(there.Status.Conditions, conditionBackedUp); c != nil && c.Status == metav1.ConditionFalse {
+			says = append(says, name+" has a problem with its backups. "+c.Message)
+		}
+	}
+	return says, nil
+}
+
 // leaves returns when somebody asked for the deletion of db or of its domain, or zero.
 func (p *backupPlan) leaves(db *choristerv1alpha1.ChoDatabase) time.Time {
 	if p.app == nil {
@@ -368,13 +434,19 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		return "It has no backups, because only production has", nil
 	}
 	say := func(status metav1.ConditionStatus, reason, message string) (string, error) {
+		if was := meta.FindStatusCondition(db.Status.Conditions, conditionBackedUp); was != nil && was.Status == metav1.ConditionFalse && status == metav1.ConditionUnknown {
+			status = was.Status // It had no backups, and until the first is complete that stays so.
+		}
+		if err := r.recordBackedUp(ctx, plan.app, db, status, reason, message); err != nil {
+			return "", err
+		}
 		setCondition(&db.Status.Conditions, metav1.Condition{Type: conditionBackedUp, Status: status, Reason: reason,
 			Message: message, ObservedGeneration: db.Generation})
 		return message, nil
 	}
 	if plan.bucket == nil {
 		db.Status.LastBackup = nil
-		return say(metav1.ConditionFalse, reasonNoBackups, "It has no backups: spec.databaseBackups of the ChoCluster doesn't say where to")
+		return say(metav1.ConditionFalse, reasonNoBackups, "It has no backups: "+noBucket)
 	}
 	have, err := readBackups(ctx, r.Client, db.Namespace, sgClusterName(db), plan.bucket.Bucket)
 	if err != nil {

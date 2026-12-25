@@ -171,6 +171,7 @@ This section follows the code (`internal/report/controls.go`); a test fails when
 | `admission-rules-installed` | Rules and webhooks installed that let only chorister change network policies, people's access and production components | all profiles | CC6.1, CC6.3, CC8.1 | A.5.18, A.8.9, A.8.32 | — |
 | `only-admins-bypass-rules` | Only cluster administrators have rights that lead past the admission rules, no other people | all profiles | CC6.1, CC6.3 | A.5.18, A.8.3 | — |
 | `volumes-encrypted` | Encryption at rest for persistent storage | all profiles | CC6.1 | A.8.24 | — |
+| `databases-backed-up` | Backups of each database in production work, with a complete one of the last two days | all profiles | A1.2 | A.8.13 | — |
 | `kube-bench-result` | CIS Kubernetes Benchmark (kube-bench) | all profiles | CC7.1 | A.8.9 | — |
 | `traffic-encrypted` | Encryption between nodes for confidential and restricted domains | all profiles | CC6.7 | A.8.20, A.8.24 | — |
 | `spec-enforced` | No setting in use that chorister doesn't act on | all profiles | — | — | — |
@@ -189,6 +190,7 @@ This section follows the code (`internal/report/controls.go`); a test fails when
 | CC6.6 | Logical and Physical Access Controls |
 | CC6.3 | Logical and Physical Access Controls |
 | CC8.1 | Change Management |
+| A1.2 | Additional Criteria for Availability |
 | CC6.7 | Logical and Physical Access Controls |
 | CC7.2 | System Operations |
 | CC6.2 | Logical and Physical Access Controls |
@@ -204,6 +206,7 @@ This section follows the code (`internal/report/controls.go`); a test fails when
 | A.8.32 | Change management |
 | A.8.3 | Information access restriction |
 | A.8.24 | Use of cryptography |
+| A.8.13 | Information backup |
 | A.8.8 | Management of technical vulnerabilities |
 | A.8.15 | Logging |
 | A.8.16 | Monitoring activities |

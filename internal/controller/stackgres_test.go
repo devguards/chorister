@@ -306,10 +306,12 @@ var _ = Describe("A database with StackGres", func() {
 			return world{withStackGres(&writes, append(more, namespace, db, app, another)...), db}
 		}
 		same := func(*corev1.Namespace) {}
+		var log *switchLogger
+		BeforeEach(func() { log = &switchLogger{} })
 		// round is what a reconcile does about the backups of a database that runs.
 		round := func(w world) (string, *metav1.Condition) {
 			GinkgoHelper()
-			r := &ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme}
+			r := &ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme, AuditLogger: log}
 			plan, err := r.planBackups(ctx, w.db)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(r.ensureSGCluster(ctx, w.db, "pay-main", "pay-main", 1, "", plan)).To(Succeed())
@@ -437,7 +439,7 @@ var _ = Describe("A database with StackGres", func() {
 		DescribeTable("gets a last one when its domain is taken out", func(there func() *unstructured.Unstructured, runs, starts bool, says string) {
 			domains = nil                          // Nobody noted when it was taken out, so one of the last hour counts.
 			w := start(same, there(), bucket, key) // Its times count from now, and not from when the suite began.
-			r := &ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme}
+			r := &ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme, AuditLogger: log}
 			plan, err := r.planBackups(ctx, w.db)
 			Expect(err).NotTo(HaveOccurred())
 			before := len(list(w, sgBackupGVK))
@@ -468,6 +470,55 @@ var _ = Describe("A database with StackGres", func() {
 			_, condition := round(w)
 			Expect(condition.Reason).To(Equal("BackupFailed"), "until one is complete")
 			Expect(list(w, sgBackupGVK)).To(HaveLen(2), "one at a time")
+		})
+
+		It("has it in the audit log from when it has no backup until it has one", func() {
+			said := func() (all []string) {
+				for _, e := range log.GetEvents() {
+					Expect([]string{e.Application, e.Domain, e.Details["database"]}).To(Equal([]string{"bank", "pay", "pay/main"}))
+					all = append(all, e.Action+" "+e.Details["reason"])
+				}
+				return all
+			}
+			w := start(same, key)
+			round(w)
+			round(w)
+			Expect(said()).To(Equal([]string{"DatabaseNotBackedUp NoBackups"}), "once")
+
+			By("a bucket, but no complete backup in it yet")
+			named := bucket.DeepCopy()
+			named.ResourceVersion = ""
+			Expect(w.client.Create(ctx, named)).To(Succeed())
+			_, condition := round(w)
+			Expect([]any{condition.Status, condition.Reason}).To(Equal([]any{metav1.ConditionFalse, "FirstBackup"}))
+
+			By("a complete one, while the log can't be written")
+			Expect(w.client.Create(ctx, backup("b", time.Minute, done()))).To(Succeed())
+			r := &ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme, AuditLogger: &switchLogger{broken: true}}
+			plan, err := r.planBackups(ctx, w.db)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = r.backUp(ctx, w.db, plan, true)
+			Expect(err).To(MatchError(ContainSubstring("loki is down")))
+			Expect(meta.FindStatusCondition(w.db.Status.Conditions, conditionBackedUp).Reason).To(Equal("FirstBackup"), "the next round tries again")
+			round(w)
+			Expect(said()).To(Equal([]string{"DatabaseNotBackedUp NoBackups", "DatabaseNotBackedUp FirstBackup", "DatabaseBackedUpAgain Recent"}))
+		})
+
+		It("is what approvers see of a database that gets none, or has a problem with them", func() {
+			_, db := databaseAtWork()
+			content := promotionContent{{kindDatabase, db}}
+			failing := db.DeepCopy()
+			failing.Status.Conditions = []metav1.Condition{{Type: conditionBackedUp, Status: metav1.ConditionFalse, Message: "The one of today failed"}}
+			warned := func(production promotionContent, objects ...client.Object) []string {
+				GinkgoHelper()
+				says, err := content.withoutBackups(ctx, fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(objects...).Build(), production)
+				Expect(err).NotTo(HaveOccurred())
+				return says
+			}
+			Expect(warned(nil)).To(Equal([]string{"ChoDatabase main gets no backups: spec.databaseBackups of the ChoCluster doesn't say where to"}))
+			Expect(warned(nil, bucket.DeepCopy())).To(BeEmpty())
+			Expect(warned(promotionContent{{kindDatabase, db}}, bucket.DeepCopy())).To(BeEmpty())
+			Expect(warned(promotionContent{{kindDatabase, failing}}, bucket.DeepCopy())).To(Equal([]string{"ChoDatabase main has a problem with its backups. The one of today failed"}))
 		})
 
 		It("doesn't wait after one that failed before somebody asked for the deletion", func() {

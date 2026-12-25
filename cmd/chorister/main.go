@@ -1177,6 +1177,9 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 	var b strings.Builder
 	fmt.Fprintf(&b, "Promotion of sandbox %q to production, application %q domain %q, requested by %s:\n",
 		pr.Spec.Sandbox, pr.Spec.Application, pr.Spec.Domain, pr.Spec.RequestedBy)
+	for _, warning := range pr.Status.Content.Warnings {
+		fmt.Fprintf(&b, "  note: %s\n", warning)
+	}
 	for _, r := range pr.Status.Content.Archives {
 		fmt.Fprintf(&b, "  archives in production: %s\n", r)
 	}

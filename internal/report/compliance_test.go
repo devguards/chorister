@@ -307,6 +307,20 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		return &choristerv1alpha1.ChoStorage{ObjectMeta: inNamespace, Spec: choristerv1alpha1.ChoStorageSpec{Variant: variant}}
 	}
 	// claimed is the encrypted volume of a claim with this name.
+	// backedUp is a database whose last backup is that old, if it has one.
+	backedUp := func(status metav1.ConditionStatus, ago time.Duration, archived bool) client.Object {
+		db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: "myproduct-payments"}}
+		if archived {
+			db.Status.ArchivedAt = &metav1.Time{Time: time.Now()}
+		}
+		if status != "" {
+			db.Status.Conditions = []metav1.Condition{{Type: "BackedUp", Status: status, Message: "chorister says how it is"}}
+		}
+		if ago > 0 {
+			db.Status.LastBackup = &choristerv1alpha1.DatabaseBackup{StartedAt: metav1.NewTime(time.Now().Add(-ago)), Path: "s3://safe/x"}
+		}
+		return db
+	}
 	claimed := func(name string, more ...client.Object) []client.Object {
 		c := claim.DeepCopy()
 		c.Name = name
@@ -444,6 +458,13 @@ func TestComplianceReport_LooksAtTheCluster(t *testing.T) {
 		{"file storage without volume", "volumes-encrypted", claimed("data", storage("file")), CheckUnknown, "file storage myproduct-payments/x (no volume found)"},
 		{"block storage", "volumes-encrypted", claimed("x", storage("block")), CheckPass, "myproduct-payments/x"},
 		{"object storage", "volumes-encrypted", claimed("x", storage("object")), CheckUnknown, "object storage myproduct-payments/x (chorister doesn't look at buckets)"},
+		{"backup of today", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionTrue, time.Hour, false)}, CheckPass, "ok: myproduct-payments/main (of 20"},
+		{"backup that failed", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionFalse, time.Hour, false)}, CheckFail, "myproduct-payments/main (chorister says how it is)"},
+		{"old backup of a controller that stopped", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionTrue, 49*time.Hour, false)}, CheckFail, "its last backup is of"},
+		{"no backup yet", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionUnknown, 0, false)}, CheckUnknown, "chorister says how it is"},
+		{"nobody looked at the backups", "databases-backed-up", []client.Object{ns, backedUp("", 0, false)}, CheckUnknown, "hasn't said anything"},
+		{"archived database", "databases-backed-up", []client.Object{ns, backedUp(metav1.ConditionFalse, 0, true)}, CheckPass, "archived"},
+		{"no database to back up", "databases-backed-up", []client.Object{ns}, CheckNotApplicable, ""},
 		{"no storage", "volumes-encrypted", []client.Object{ns}, CheckNotApplicable, ""},
 		{"storage without namespace", "volumes-encrypted", nil, CheckUnknown, "not found"},
 		{"benchmark only scheduled", "kube-bench-result", []client.Object{clusterWith("kube-bench scheduled weekly", "")}, CheckUnknown, "No benchmark result"},
@@ -1043,7 +1064,7 @@ func TestComplianceReport_ErrorIsUnknown(t *testing.T) {
 			return denied
 		},
 	}).Build()
-	for _, control := range []string{"pod-security-restricted", "network-default-deny", "volumes-encrypted", "kube-bench-result", "traffic-encrypted", "audit-log-access", "images-scanned", "runtime-monitoring", "restricted-access-expires", "spec-enforced"} {
+	for _, control := range []string{"pod-security-restricted", "network-default-deny", "volumes-encrypted", "databases-backed-up", "kube-bench-result", "traffic-encrypted", "audit-log-access", "images-scanned", "runtime-monitoring", "restricted-access-expires", "spec-enforced"} {
 		got := complianceCheck(t, fc, control)
 		if got.Status != CheckUnknown || !strings.Contains(got.Evidence, "access denied") {
 			t.Errorf("%s: got %s %q, want Unknown with the error", control, got.Status, got.Evidence)
@@ -1059,7 +1080,7 @@ func TestComplianceReport_NamespaceOfSomebodyElse(t *testing.T) {
 		ns := testNamespace("restricted")
 		ns.Annotations[ownership.Annotation] = owner
 		c := testCluster(ns, testPolicy("default-deny", networkingv1.NetworkPolicySpec{PolicyTypes: both})).Build()
-		for _, control := range []string{"pod-security-restricted", "network-default-deny", "volumes-encrypted", "spec-enforced", "restricted-access-expires", "images-scanned"} {
+		for _, control := range []string{"pod-security-restricted", "network-default-deny", "volumes-encrypted", "databases-backed-up", "spec-enforced", "restricted-access-expires", "images-scanned"} {
 			got := complianceCheck(t, c, control)
 			if got.Status != CheckUnknown || !strings.Contains(got.Evidence, reason) {
 				t.Errorf("%s, owner %q: got %s %q, want Unknown with %q", control, owner, got.Status, got.Evidence, reason)

@@ -85,10 +85,8 @@ Nothing left here.
 - [ ] **A backup is restored only as a whole, and only into an empty place.** Whoever deleted rows by mistake needs the database as it was at
       a certain time (StackGres can: `pointInTimeRecovery`), or beside the one that runs. After a wrong path in `spec.restoreFrom`, or when
       only the volume was lost, the database has to be archived and deleted before the next try.
-- [ ] **What the backups of databases still need:** the evidence (when the last good one was; a finding for a failed or an old
-      one; "no backups" without a bucket), and the promotion, whose approvers don't see that a database gets no backups. Try on a
-      cluster that StackGres deletes the oldest ones, that a bucket outside the cluster works over https, two instances
-      (`ha`), and a bucket that is away for long: PostgreSQL then keeps its changes on its own volume until that is full. Nobody
+- [ ] **What the backups of databases still need:** try on a cluster that StackGres deletes the oldest ones, that a bucket outside
+      the cluster works over https, two instances (`ha`), and a bucket that is away for long: PostgreSQL then keeps its changes on its own volume until that is full. Nobody
       deletes the files of a database that is gone, and they are encrypted only if the bucket does that.
 - [ ] **The key of the bucket stays behind.** When an administrator takes `databaseBackups` out of the ChoCluster, the copied
       Secret and the SGObjectStorage stay beside each database until that is deleted.

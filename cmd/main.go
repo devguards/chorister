@@ -286,6 +286,7 @@ func main() {
 		Client:             mgr.GetClient(),
 		Scheme:             mgr.GetScheme(),
 		ControllerRevision: controllerRevision,
+		AuditLogger:        auditLogger,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "ChoDatabase")
 		os.Exit(1)

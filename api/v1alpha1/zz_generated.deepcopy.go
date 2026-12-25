@@ -2872,6 +2872,11 @@ func (in *PromotionContent) DeepCopyInto(out *PromotionContent) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.Warnings != nil {
+		in, out := &in.Warnings, &out.Warnings
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Archived != nil {
 		in, out := &in.Archived, &out.Archived
 		*out = make([]ArchivedResource, len(*in))

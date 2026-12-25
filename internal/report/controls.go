@@ -42,6 +42,7 @@ const (
 	seriesAccess     = "Logical and Physical Access Controls"
 	seriesOperations = "System Operations"
 	seriesChange     = "Change Management"
+	seriesAvailable  = "Additional Criteria for Availability"
 )
 
 var (
@@ -53,11 +54,13 @@ var (
 	soc2CC71 = Control{frameworkSOC2, "CC7.1", seriesOperations}
 	soc2CC72 = Control{frameworkSOC2, "CC7.2", seriesOperations}
 	soc2CC81 = Control{frameworkSOC2, "CC8.1", seriesChange}
+	soc2A12  = Control{frameworkSOC2, "A1.2", seriesAvailable}
 
 	isoAccessRights     = Control{frameworkISO, "A.5.18", "Access rights"}
 	isoAccessRestricted = Control{frameworkISO, "A.8.3", "Information access restriction"}
 	isoVulnerabilities  = Control{frameworkISO, "A.8.8", "Management of technical vulnerabilities"}
 	isoConfiguration    = Control{frameworkISO, "A.8.9", "Configuration management"}
+	isoBackup           = Control{frameworkISO, "A.8.13", "Information backup"}
 	isoLogging          = Control{frameworkISO, "A.8.15", "Logging"}
 	isoMonitoring       = Control{frameworkISO, "A.8.16", "Monitoring activities"}
 	isoNetworks         = Control{frameworkISO, "A.8.20", "Networks security"}
@@ -97,6 +100,8 @@ var supportedControls = map[string][]Control{
 	"only-admins-bypass-rules":  {soc2CC61, soc2CC63, isoAccessRights, isoAccessRestricted},
 	// The benchmark's own controls on encryption at rest are about etcd, not volumes.
 	"volumes-encrypted": {soc2CC61, isoCryptography},
+	// That one can be restored isn't tried.
+	BackupsControl: {soc2A12, isoBackup},
 	// Its result would be about the benchmark as a whole, which has no number.
 	"kube-bench-result": {soc2CC71, isoConfiguration},
 	"traffic-encrypted": {soc2CC67, isoNetworks, isoCryptography},
