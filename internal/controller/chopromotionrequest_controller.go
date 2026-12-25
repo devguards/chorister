@@ -485,6 +485,9 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 		return nil, err
 	}
 	summary.Warnings = append(summary.Warnings, content.resizes(production)...)
+	if problem := approval.ImagesProblem(pr); problem != "" {
+		summary.Warnings = append(summary.Warnings, problem)
+	}
 	pr.Status.Content, pr.Status.TargetCluster = summary, cluster
 	return content, r.Status().Update(ctx, pr)
 }

@@ -482,7 +482,7 @@ func (s *summary) loggedPromotions() {
 	s.table([]string{"Asked at", "Domain", "Asked by", "Decided", "Last state", "What", "Request"}, rows)
 	s.authorSection()
 	if len(took) > 0 {
-		s.line("What these requests took out of production or left there, as the approvers saw it.\n")
+		s.line("What these requests took out of production or left there, and what their approvers were warned of.\n")
 		s.list(took)
 	}
 }

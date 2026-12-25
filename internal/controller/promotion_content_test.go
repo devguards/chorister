@@ -1086,6 +1086,8 @@ var _ = Describe("What was approved is what runs", func() {
 		useRegistry(down)
 		settle()
 		Expect(meta.FindStatusCondition(pr.Status.Conditions, "ImagesResolved").Message).To(HavePrefix("Production will run whatever"))
+		Expect(log.Events).To(HaveLen(1))
+		Expect(log.Events[0].Details).To(HaveKeyWithValue("warnings", HavePrefix("Production will run whatever")), "it is on record what the approvers see")
 		approve("bob@example.com")
 		approve("carol@example.com")
 		settle()

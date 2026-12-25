@@ -1229,9 +1229,6 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 	for _, r := range pr.Status.Content.Archived {
 		fmt.Fprintf(&b, "  archived in production before: %s\n", r)
 	}
-	if problem := approval.ImagesProblem(pr); problem != "" {
-		fmt.Fprintf(&b, "Warning: %s\n", problem)
-	}
 	fmt.Fprintf(&b, "Content hash: %s\n", pr.Status.Content.Hash)
 	_, err := io.WriteString(w, b.String())
 	return err

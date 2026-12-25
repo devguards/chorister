@@ -122,8 +122,7 @@ templ promotionRow(pr query.PromotionInfo) {
 					<div class="text-xs text-gray-400">Archived in production before: { r.String() }</div>
 				}
 				<div class="text-xs text-gray-400" title={ pr.Content.Hash }>Hash: { shortName(pr.Content.Hash, 12) }</div>
-			}
-			if pr.ImagesProblem != "" {
+			} else if pr.ImagesProblem != "" {
 				<div class="text-xs text-amber-700">{ pr.ImagesProblem }</div>
 			}
 		</td>

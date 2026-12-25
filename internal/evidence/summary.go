@@ -367,7 +367,7 @@ func (s *summary) changes() {
 	}
 }
 
-// besides says what a request does in production apart from changing components, going by
+// besides says what a request does in production apart from changing components, and what its approvers were warned of, going by
 // the details that its events have.
 func besides(request string, details map[string]string) (items []string) {
 	for _, what := range []struct{ detail, does string }{
@@ -376,6 +376,9 @@ func besides(request string, details map[string]string) (items []string) {
 		if value := details[what.detail]; value != "" {
 			items = append(items, text(request+what.does+short(value)))
 		}
+	}
+	if warnings := details["warnings"]; warnings != "" {
+		items = append(items, text("the approvers of "+request+" were warned: "+short(warnings)))
 	}
 	return items
 }

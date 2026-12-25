@@ -182,12 +182,14 @@ func TestWhatARequestTakesAway(t *testing.T) {
 		Archives:   []choristerv1alpha1.ArchivedResource{{Kind: "ChoCache", Name: "hot", DeletableAfter: &until}, {Kind: "ChoStorage", Name: "files", DeletableAfter: &until}},
 		Removes:    []choristerv1alpha1.PromotedResource{{Kind: "ChoCompute", Name: "old"}},
 		Leaves:     []choristerv1alpha1.LeftClaim{{Component: "ChoCache/shards", Claim: "data-shards-1", DeletableAfter: until}},
-		StartsWith: []choristerv1alpha1.FoundClaim{{Component: "ChoQueue/jobs", Claim: "data-jobs-0", CreatedAt: until, DataOf: "ChoQueue/jobs"}}}
+		StartsWith: []choristerv1alpha1.FoundClaim{{Component: "ChoQueue/jobs", Claim: "data-jobs-0", CreatedAt: until, DataOf: "ChoQueue/jobs"}},
+		Warnings:   []string{"ChoDatabase/ledger gets no backups", "Production will run whatever these tags stand for"}}
 	want := []string{
 		"- first archives ChoCache/hot, kept at least until 2027-01-02; ChoStorage/files, kept at least until 2027-01-02\n",
 		"- first removes ChoCompute/old\n",
 		"- first doesn't use any more: ChoCache/shards: volume claim data-shards-1, kept at least until 2027-01-02\n",
 		"- first: ChoQueue/jobs starts with the data of ChoQueue/jobs on volume claim data-jobs-0 of 2027-01-02\n",
+		"- the approvers of first were warned: ChoDatabase/ledger gets no backups; Production will run whatever these tags stand for\n",
 	}
 	s := newSummary(&Manifest{}, &content{promotions: []choristerv1alpha1.ChoPromotionRequest{{ObjectMeta: metav1.ObjectMeta{Name: "first"},
 		Status: choristerv1alpha1.ChoPromotionRequestStatus{Content: takes}}}})
@@ -201,7 +203,7 @@ func TestWhatARequestTakesAway(t *testing.T) {
 		}
 	}
 	expectText(t, string(mustCollectDeleted(t, chainOf(t, 120, founded(life)...), 0).Files[SummaryFile]),
-		append([]string{"What these requests took out of production or left there, as the approvers saw it."}, want...), nil)
+		append([]string{"What these requests took out of production or left there, and what their approvers were warned of."}, want...), nil)
 }
 
 // What changed in a membership without an edit goes on as long as its record says so.
