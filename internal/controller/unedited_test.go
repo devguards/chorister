@@ -457,11 +457,11 @@ var _ = Describe("Content that changed without an edit", func() {
 		By("a DNS server that nobody named, another period, and no need for a log")
 		evil := map[string]any{"servers": []map[string]any{{"namespace": "evil", "podLabels": map[string]string{"a": "b"}, "port": 53}}}
 		cure := addDefault("choclusters", evil, "dns")
-		cureLogs := addDefault("choclusters", "1d", "observability", "retention", "traces")
+		cureMetrics := addDefault("choclusters", "1d", "observability", "retention", "metrics")
 		cureNone := addDefault("choclusters", true, "withoutAuditLog")
 		Eventually(func() bool {
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
-			return cluster.Spec.WithoutAuditLog && cluster.Spec.DNS != nil && cluster.Spec.Observability.Retention.Traces == "1d"
+			return cluster.Spec.WithoutAuditLog && cluster.Spec.DNS != nil && cluster.Spec.Observability.Retention.Metrics == "1d"
 		}).Should(BeTrue())
 		Expect(dns()).To(Equal(compiler.UsualDNS()), "also before chorister has looked at the ChoCluster")
 		Expect(cluster.Written().Observability.Retention).To(Equal(&choristerv1alpha1.RetentionSpec{Logs: "20d"}))
@@ -475,7 +475,7 @@ var _ = Describe("Content that changed without an edit", func() {
 		By("an edit of something else, while the ChoCluster keeps what was put in")
 		Expect(k8sClient.Update(ctx, cluster)).To(Succeed()) // This stores it.
 		cure()
-		cureLogs()
+		cureMetrics()
 		cureNone()
 		cluster.Spec.GatewayClassName = "ours"
 		Expect(k8sClient.Update(ctx, cluster)).To(Succeed())

@@ -705,7 +705,7 @@ Grafana LGTM on object storage. Not a chorister resource type — users interact
 | Grafana Alloy | Collection agent | Stateless |
 | Mimir | Metrics (Prometheus-compatible) | Object storage |
 | Loki | Logs + audit events | Object storage |
-| Tempo | Distributed tracing | Object storage |
+| Tempo | Distributed tracing. Not built: nothing sends traces, so chorister doesn't run it | Object storage |
 | Grafana | Dashboards + alerting | ConfigMap |
 
 All backends share one object storage bucket. Default retention: 30d metrics, 14d logs, 7d traces (configurable).

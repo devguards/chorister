@@ -439,7 +439,7 @@ func CompileMonitoringPolicies(namespace string, labels map[string]string) []*ne
 			}},
 		}),
 		networkPolicy(namespace, "monitoring", labels, networkingv1.NetworkPolicySpec{
-			PodSelector: *podsOf([]string{"alloy", "grafana", "mimir", "tempo"}),
+			PodSelector: *podsOf([]string{"alloy", "grafana", "mimir"}),
 			PolicyTypes: ingress,
 			Ingress: []networkingv1.NetworkPolicyIngressRule{{
 				From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}},

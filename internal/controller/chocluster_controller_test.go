@@ -133,12 +133,16 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "cho-monitoring"}, ns)).To(Succeed())
 
 			// Assert LGTM Deployments exist
-			for _, name := range []string{"loki", "mimir", "tempo", "alloy", "grafana"} {
+			for _, name := range []string{"loki", "mimir", "alloy", "grafana"} {
 				deploy := &appsv1.Deployment{}
 				Expect(k8sClient.Get(ctx, types.NamespacedName{
 					Name: name, Namespace: "cho-monitoring",
 				}, deploy)).To(Succeed(), "expected Deployment %q", name)
 			}
+
+			// Nothing sends traces, so nothing runs that waits for them.
+			err = k8sClient.Get(ctx, types.NamespacedName{Name: "tempo", Namespace: "cho-monitoring"}, &appsv1.Deployment{})
+			Expect(errors.IsNotFound(err)).To(BeTrue(), "%v", err)
 
 			// Loki has no login: nobody but the controller may reach the audit log, also after
 			// somebody has changed that.
@@ -158,7 +162,7 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(loki.Spec).To(Equal(*wanted))
 
 			// Assert Services exist
-			for _, name := range []string{"loki", "mimir", "tempo", "alloy", "grafana"} {
+			for _, name := range []string{"loki", "mimir", "alloy", "grafana"} {
 				svc := &corev1.Service{}
 				Expect(k8sClient.Get(ctx, types.NamespacedName{
 					Name: name, Namespace: "cho-monitoring",
@@ -357,12 +361,6 @@ var _ = Describe("ChoCluster Controller", func() {
 			mimirArgs := mimirDeploy.Spec.Template.Spec.Containers[0].Args
 			Expect(mimirArgs).To(ContainElement("-compactor.blocks-retention-period=30d"))
 
-			// Tempo should have default traces retention (7d)
-			tempoDeploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "tempo", Namespace: "cho-monitoring"}, tempoDeploy)).To(Succeed())
-			tempoArgs := tempoDeploy.Spec.Template.Spec.Containers[0].Args
-			Expect(tempoArgs).To(ContainElement("-backend-scheduler.provider.work.compaction.block-retention=168h0m0s"))
-
 			// Alloy has to listen where its Service can reach it; Grafana needs no args
 			alloyDeploy := &appsv1.Deployment{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "alloy", Namespace: "cho-monitoring"}, alloyDeploy)).To(Succeed())
@@ -375,7 +373,7 @@ var _ = Describe("ChoCluster Controller", func() {
 
 		It("should honor custom retention overrides (11.5)", func() {
 			// Clean up LGTM deployments from earlier tests so fresh ones are created
-			for _, name := range []string{"loki", "mimir", "tempo", "alloy", "grafana"} {
+			for _, name := range []string{"loki", "mimir", "alloy", "grafana"} {
 				deploy := &appsv1.Deployment{}
 				if err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: "cho-monitoring"}, deploy); err == nil {
 					_ = k8sClient.Delete(ctx, deploy)
@@ -390,7 +388,6 @@ var _ = Describe("ChoCluster Controller", func() {
 						Retention: &choristerv1alpha1.RetentionSpec{
 							Metrics: "90d",
 							Logs:    "60d",
-							Traces:  "30d",
 						},
 					},
 				},
@@ -413,10 +410,6 @@ var _ = Describe("ChoCluster Controller", func() {
 			mimirDeploy := &appsv1.Deployment{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "mimir", Namespace: "cho-monitoring"}, mimirDeploy)).To(Succeed())
 			Expect(mimirDeploy.Spec.Template.Spec.Containers[0].Args).To(ContainElement("-compactor.blocks-retention-period=90d"))
-
-			tempoDeploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "tempo", Namespace: "cho-monitoring"}, tempoDeploy)).To(Succeed())
-			Expect(tempoDeploy.Spec.Template.Spec.Containers[0].Args).To(ContainElement("-backend-scheduler.provider.work.compaction.block-retention=720h0m0s"))
 		})
 
 		It("takes no region that would send the audit log to another host", func() {
@@ -429,7 +422,7 @@ var _ = Describe("ChoCluster Controller", func() {
 
 		It("should wire S3 storage backend when cloud provider is set (11.6)", func() {
 			// Clean up LGTM deployments from earlier tests so fresh ones are created
-			for _, name := range []string{"loki", "mimir", "tempo", "alloy", "grafana"} {
+			for _, name := range []string{"loki", "mimir", "alloy", "grafana"} {
 				deploy := &appsv1.Deployment{}
 				if err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: "cho-monitoring"}, deploy); err == nil {
 					_ = k8sClient.Delete(ctx, deploy)
@@ -475,14 +468,6 @@ var _ = Describe("ChoCluster Controller", func() {
 			Expect(mimirContainer.Args).To(ContainElement("-blocks-storage.s3.bucket-name=" + expectedBucket + "-metrics"))
 			Expect(mimirContainer.Args).To(ContainElement("-blocks-storage.s3.endpoint=s3.eu-west-1.amazonaws.com"))
 
-			// Tempo: S3 storage backend args
-			tempoDeploy := &appsv1.Deployment{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "tempo", Namespace: "cho-monitoring"}, tempoDeploy)).To(Succeed())
-			tempoContainer := tempoDeploy.Spec.Template.Spec.Containers[0]
-			Expect(tempoContainer.Args).To(ContainElement("-storage.trace.backend=s3"))
-			Expect(tempoContainer.Args).To(ContainElement("-storage.trace.s3.bucket=" + expectedBucket + "-traces"))
-			Expect(tempoContainer.Args).To(ContainElement("-storage.trace.s3.endpoint=s3.eu-west-1.amazonaws.com"))
-
 			// Alloy and Grafana should NOT have S3 env
 			alloyDeploy := &appsv1.Deployment{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "alloy", Namespace: "cho-monitoring"}, alloyDeploy)).To(Succeed())
@@ -491,7 +476,7 @@ var _ = Describe("ChoCluster Controller", func() {
 
 		It("should not wire S3 storage backend when cloud provider is absent (11.7)", func() {
 			// Clean up LGTM deployments from earlier tests so fresh ones are created
-			for _, name := range []string{"loki", "mimir", "tempo", "alloy", "grafana"} {
+			for _, name := range []string{"loki", "mimir", "alloy", "grafana"} {
 				deploy := &appsv1.Deployment{}
 				if err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: "cho-monitoring"}, deploy); err == nil {
 					_ = k8sClient.Delete(ctx, deploy)

@@ -375,7 +375,7 @@ func TestOtherImages(t *testing.T) {
 	r := deployStack(t, choristerv1alpha1.ChoClusterSpec{})
 	port := 13220
 	for name, ready := range map[string]string{
-		"mimir": "/ready", "tempo": "/ready", "alloy": "/-/ready", "grafana": "/api/health",
+		"mimir": "/ready", "alloy": "/-/ready", "grafana": "/api/health",
 	} {
 		port++
 		url := startPod(t, r, deployment(t, r, name), port, podVolumes{}, nil, nil)
@@ -477,8 +477,7 @@ func checkDashboard(t *testing.T, r *ChoClusterReconciler, grafana string) {
 	}
 }
 
-// Mimir's metrics go to a stand-in for S3 here. Tempo has no option for one
-// without encryption, so for Tempo a bucket is not tested.
+// Mimir's metrics go to a stand-in for S3 here.
 func TestMimirImageWithBucket(t *testing.T) {
 	r := deployStack(t, choristerv1alpha1.ChoClusterSpec{
 		CloudProvider: &choristerv1alpha1.CloudProviderSpec{Provider: "aws", Region: "eu-west-1"},

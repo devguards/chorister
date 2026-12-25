@@ -54,8 +54,8 @@ func TestImagesAreExact(t *testing.T) {
 					t.Errorf("%q has no whole version or no digest", image)
 				}
 			}
-			if filepath.Base(path) == "images.go" && found != 8 {
-				t.Errorf("images.go names %d images, 8 were expected: does this test still recognize them?", found)
+			if filepath.Base(path) == "images.go" && found != 7 {
+				t.Errorf("images.go names %d images, 7 were expected: does this test still recognize them?", found)
 			}
 			return nil
 		}); err != nil {

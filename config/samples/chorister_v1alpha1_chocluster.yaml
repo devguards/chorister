@@ -11,4 +11,3 @@ spec:
     retention:
       metrics: "30d"
       logs: "14d"
-      traces: "7d"

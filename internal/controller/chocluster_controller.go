@@ -414,7 +414,6 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 	retention := resolvedRetention{
 		Metrics: "30d",
 		Logs:    "14d",
-		Traces:  "7d",
 	}
 	if written != nil && written.Retention != nil {
 		ret := written.Retention
@@ -424,18 +423,11 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		if ret.Logs != "" {
 			retention.Logs = ret.Logs
 		}
-		if ret.Traces != "" {
-			retention.Traces = ret.Traces
-		}
 	}
 
 	metricsRetention, err := validation.ParseStackRetention(retention.Metrics)
 	if err != nil {
 		return fmt.Errorf("observability.retention.metrics %w", err)
-	}
-	tracesRetention, err := validation.ParseStackRetention(retention.Traces)
-	if err != nil {
-		return fmt.Errorf("observability.retention.traces %w", err)
 	}
 
 	lokiConf, err := r.reconcileLokiConfig(ctx, monNs, objectStorageFor(cluster, "logs"), retention.Logs)
@@ -467,8 +459,6 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 			strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}},
 		{name: "mimir", port: 9009, pod: componentPod("mimir", inVersion(mimirImage, versions.Mimir),
 			mimirArgs(objectStorageFor(cluster, "metrics"), metricsRetention)...)},
-		{name: "tempo", port: 3200, pod: componentPod("tempo", inVersion(tempoImage, versions.Tempo),
-			tempoArgs(objectStorageFor(cluster, "traces"), tracesRetention)...)},
 		{name: "alloy", port: 12345, config: alloyConf, pod: alloyPod(inVersion(alloyImage, versions.Alloy))},
 		// The Deployment gets a hash over the files and the password. Nobody can guess 24 random characters from that.
 		{name: "grafana", port: 3000, config: grafanaConf + grafanaPassword, pod: grafanaPod(inVersion(grafanaImage, versions.Grafana))},
@@ -498,7 +488,7 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 }
 
 type resolvedRetention struct {
-	Metrics, Logs, Traces string
+	Metrics, Logs string
 }
 
 func mimirArgs(storage objectStorage, metricsRetention time.Duration) []string {
@@ -523,24 +513,6 @@ func mimirArgs(storage objectStorage, metricsRetention time.Duration) []string {
 		)
 	}
 	return args
-}
-
-func tempoArgs(storage objectStorage, tracesRetention time.Duration) []string {
-	args := []string{"-backend-scheduler.provider.work.compaction.block-retention=" + tracesRetention.String()}
-	switch storage.provider {
-	case providerAWS:
-		return append(args,
-			"-storage.trace.backend=s3",
-			"-storage.trace.s3.bucket="+storage.bucket,
-			"-storage.trace.s3.endpoint="+storage.s3Endpoint(),
-		)
-	case providerGCP:
-		return append(args,
-			"-storage.trace.backend=gcs",
-			"-storage.trace.gcs.bucket="+storage.bucket,
-		)
-	}
-	return append(args, "-storage.trace.backend=local", "-storage.trace.local.path=/var/tempo/blocks")
 }
 
 // observabilityComponent is one Deployment of the monitoring stack.

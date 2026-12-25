@@ -129,7 +129,7 @@ func validateChoCluster(cluster *choristerv1alpha1.ChoCluster) error {
 	}
 
 	if o := cluster.Spec.Observability; o != nil && o.Retention != nil {
-		for _, r := range []struct{ name, period string }{{"metrics", o.Retention.Metrics}, {"logs", o.Retention.Logs}, {"traces", o.Retention.Traces}} {
+		for _, r := range []struct{ name, period string }{{"metrics", o.Retention.Metrics}, {"logs", o.Retention.Logs}} {
 			if r.period == "" {
 				continue
 			}

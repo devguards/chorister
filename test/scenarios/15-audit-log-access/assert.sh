@@ -3,7 +3,7 @@
 # Requires: Cilium, the controller running in the cluster, a ChoCluster whose monitoring stack is up,
 # and the chorister CLI
 #
-# Loki, Mimir, Tempo and Alloy have no login, and Grafana could show others what it reads. This tries them from a pod outside, from a
+# Loki, Mimir and Alloy have no login, and Grafana could show others what it reads. This tries them from a pod outside, from a
 # pod next to them and from the pod of Grafana, and checks that the controller and the CLI still get in.
 set -euo pipefail
 
@@ -30,7 +30,7 @@ stop() {
 trap stop EXIT
 kctl config view --minify --flatten > "${TRAFFIC_DIR}/kubeconfig"
 
-for part in loki mimir tempo alloy grafana; do
+for part in loki mimir alloy grafana; do
   kctl rollout status deployment "$part" -n "$MON" --timeout=60s >/dev/null
 done
 kctl create namespace "$OUT" >/dev/null
@@ -46,7 +46,7 @@ spec:
 Y
 kctl wait pod "$STRANGER" -n "$MON" --for=condition=Ready --timeout=60s >/dev/null
 
-TARGETS="$(for part in loki:3100 mimir:9009 tempo:3200 alloy:12345 grafana:3000; do
+TARGETS="$(for part in loki:3100 mimir:9009 alloy:12345 grafana:3000; do
   name="${part%:*}" port="${part#*:}"
   echo "${name}=$(kctl get pod -n "$MON" -l "app=${name}" -o jsonpath='{.items[0].status.podIP}'):${port}"
 done)"
@@ -72,10 +72,10 @@ assert_eq ok "$(operator_kctl exec -n "$OUT" api -- wget -q -T 2 -O- "http://$(t
 # Twice: the first answer could be a lost packet
 for _ in 1 2; do
   assert_eq "" "$(knock "$OUT" api)" "a pod outside reaches no part of the monitoring stack and can't read or write the audit log"
-  assert_eq "alloy grafana mimir tempo " "$(knock "$MON" "$STRANGER")" "a pod next to the stack reaches all of it but the audit log"
+  assert_eq "alloy grafana mimir " "$(knock "$MON" "$STRANGER")" "a pod next to the stack reaches all of it but the audit log"
 done
 grafana="$(kctl get pod -n "$MON" -l app=grafana -o jsonpath='{.items[0].metadata.name}')"
-assert_eq "alloy grafana mimir tempo " "$(knock "$MON" "$grafana")" "Grafana can't read or write the audit log"
+assert_eq "alloy grafana mimir " "$(knock "$MON" "$grafana")" "Grafana can't read or write the audit log"
 # shellcheck disable=SC2016 # expands in the pod
 refusal="$(operator_kctl exec -n "$MON" "$STRANGER" -- sh -c 'wget -q -T 5 -O- --header "Authorization: Basic $(printf admin:admin | base64)" "http://$0:3000/api/user" 2>&1 || true' \
   "$(kctl get pod -n "$MON" "$grafana" -o jsonpath='{.status.podIP}')")"

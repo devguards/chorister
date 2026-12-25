@@ -827,7 +827,7 @@ spec:
   validations:
   - expression: >-
       variables.chorister || variables.kubernetes || variables.kubelet || variables.scheduler ||
-      !variables.apps.exists(a, a in ["alloy", "grafana", "loki", "mimir", "tempo"])
+      !variables.apps.exists(a, a in ["alloy", "grafana", "loki", "mimir"])
     reason: Forbidden
     message: >-
       only chorister runs or changes pods here with the label "app" of its monitoring stack, because

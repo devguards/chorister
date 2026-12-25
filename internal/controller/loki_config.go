@@ -66,13 +66,13 @@ const (
 	providerGCP = "gcp"
 )
 
-// objectStorage says where Loki, Mimir or Tempo keeps its data. The zero value
+// objectStorage says where Loki or Mimir keeps its data. The zero value
 // is its own disk.
 type objectStorage struct {
 	provider, bucket, region string
 }
 
-// objectStorageFor returns the cluster's bucket for logs, metrics or traces. On
+// objectStorageFor returns the cluster's bucket for logs or metrics. On
 // Azure that needs a storage account, which the ChoCluster doesn't name, so
 // there they use their disk.
 func objectStorageFor(cluster *choristerv1alpha1.ChoCluster, data string) objectStorage {
@@ -87,7 +87,7 @@ func objectStorageFor(cluster *choristerv1alpha1.ChoCluster, data string) object
 	}
 }
 
-// s3Endpoint returns the address of Amazon S3. Mimir and Tempo have no default.
+// s3Endpoint returns the address of Amazon S3. Mimir has no default.
 func (s objectStorage) s3Endpoint() string {
 	if s.region == "" {
 		return "s3.amazonaws.com"

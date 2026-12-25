@@ -72,11 +72,12 @@ var _ = Describe("ChoCluster Webhook", func() {
 					Observability: &choristerv1alpha1.ObservabilitySpec{Retention: &r}}})
 				return err
 			}
-			Expect(check(choristerv1alpha1.RetentionSpec{Metrics: "30d", Traces: "36h"})).To(Succeed())
-			err := check(choristerv1alpha1.RetentionSpec{Metrics: "30 days", Logs: "-14d", Traces: "1h"})
-			for _, field := range []string{"metrics", "logs", "traces"} {
+			Expect(check(choristerv1alpha1.RetentionSpec{Metrics: "30d", Logs: "36h"})).To(Succeed())
+			err := check(choristerv1alpha1.RetentionSpec{Metrics: "30 days", Logs: "-14d"})
+			for _, field := range []string{"metrics", "logs"} {
 				Expect(err).To(MatchError(ContainSubstring("spec.observability.retention." + field)))
 			}
+			Expect(check(choristerv1alpha1.RetentionSpec{Metrics: "1h"})).To(MatchError(ContainSubstring("spec.observability.retention.metrics")))
 		})
 
 		It("Should admit a cluster with valid external secret backend", func() {

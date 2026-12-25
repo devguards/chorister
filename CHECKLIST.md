@@ -99,7 +99,6 @@ Nothing left here.
       deletes the files of a database that is gone, and they are encrypted only if the bucket does that.
 - [ ] **Metrics of components were collected in Docker only.** Try it on a cluster: that Alloy gets the declared path and
       nothing else on that port, also in a restricted domain, and that nobody else gets it.
-- [ ] **There are no traces (seen).** Tempo takes them only from inside its own pod (127.0.0.1:4317).
 - [ ] **Metrics don't survive a restart.** Mimir has no volume, so without a bucket it loses all metrics when its pod
       starts again. Grafana loses users and dashboards that people added.
 - [ ] **A domain that uses the database of another one gets no login.** The way opens when both sides declare it (not
@@ -130,6 +129,8 @@ Nothing left here.
       and a declared path from production to the namespace where its server runs. Without the path the helper starts and reaches nothing.
       A mesh also needs its CNI plugin, because production lets no container change the network of its pod.
 
+- Traces, the way of one request through several components. That takes Tempo in the monitoring stack, a data source in Grafana,
+  and a declared way out of each domain to it (metrics only have a way in).
 - Rollback of a promotion.
 - The NATS and Dragonfly operators instead of plain StatefulSets.
 - Clearing the ~130 style warnings from the linter.

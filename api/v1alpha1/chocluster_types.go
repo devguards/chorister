@@ -58,8 +58,8 @@ type ChoClusterSpec struct {
 	// +optional
 	ExternalSecretBackend *ExternalSecretBackendSpec `json:"externalSecretBackend,omitempty"`
 
-	// cloudProvider says where the monitoring stack finds its buckets for logs, metrics and
-	// traces. chorister doesn't make them. Without it the data is on disks of the cluster.
+	// cloudProvider says where the monitoring stack finds its buckets for logs and
+	// metrics. chorister doesn't make them. Without it the data is on disks of the cluster.
 	// +optional
 	CloudProvider *CloudProviderSpec `json:"cloudProvider,omitempty"`
 
@@ -257,8 +257,6 @@ type ObservabilityVersions struct {
 	// +optional
 	Loki string `json:"loki,omitempty"`
 	// +optional
-	Tempo string `json:"tempo,omitempty"`
-	// +optional
 	Grafana string `json:"grafana,omitempty"`
 }
 
@@ -270,9 +268,6 @@ type RetentionSpec struct {
 	// logs retention period (e.g. "14d"), at least a day. Defaults to 14d.
 	// +optional
 	Logs string `json:"logs,omitempty"`
-	// traces retention period (e.g. "7d"), at least a day. Defaults to 7d.
-	// +optional
-	Traces string `json:"traces,omitempty"`
 }
 
 // ChoClusterStatus defines the observed state of ChoCluster.

@@ -153,7 +153,7 @@ Each check in `chorister admin compliance report` names the controls of SOC 2, I
 
 ### 4. It says what is missing
 
-The controller reads `ChoCluster` and runs Loki, Mimir, Tempo, Alloy and Grafana. It installs no other operators, but looks every few minutes whether what it uses is there and works. `chorister admin cluster requirements` shows it, with `--output yaml` also the commands that install it:
+The controller reads `ChoCluster` and runs Loki, Mimir, Alloy and Grafana. It installs no other operators, but looks every few minutes whether what it uses is there and works. `chorister admin cluster requirements` shows it, with `--output yaml` also the commands that install it:
 
 | | Without it |
 |---|---|
@@ -209,7 +209,7 @@ Cloud-native exceptions are limited to object storage (S3/GCS/Azure Blob) and co
 │  NATS        → queues (JetStream)                        │
 │  Dragonfly   → cache (Redis-compatible)                  │
 │  Cilium      → networking (CNI + Gateway API)            │
-│  Grafana LGTM → observability (Mimir + Loki + Tempo)    │
+│  Grafana      → observability (Mimir + Loki + Alloy)    │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -395,7 +395,7 @@ Loki deletes logs after `observability.retention.logs` (14 days by default). Aud
 
 ### Where Loki keeps its data
 
-- With `cloudProvider: aws` or `gcp`, in the bucket `cho-observability-<cluster>-logs`. chorister creates neither the bucket nor the access to it: create it, and `-metrics` and `-traces` for Mimir and Tempo, and let the `default` service account of the monitoring namespace use it (IRSA, EKS Pod Identity or GKE Workload Identity). Without access Loki and Tempo don't start.
+- With `cloudProvider: aws` or `gcp`, in the bucket `cho-observability-<cluster>-logs`. chorister creates neither the bucket nor the access to it: create it, and `-metrics` for Mimir, and let the `default` service account of the monitoring namespace use it (IRSA, EKS Pod Identity or GKE Workload Identity). Without access Loki doesn't start.
 - Otherwise, and on Azure, on its disk: PersistentVolumeClaim `loki-data`, 10 GiB from the cluster's default StorageClass. Without a default one, Loki waits. chorister never changes or deletes the claim, so enlarge it there if you need more.
 
 With a bucket Loki still uses the claim, because events stay on the disk for up to two hours first. There is one Loki. While it restarts, reconciliation waits for it.
@@ -416,7 +416,7 @@ What it can't tell: whether someone who can change both Loki and the ConfigMap r
 
 ### Who reaches it
 
-Loki has no login, so the network decides. chorister writes the NetworkPolicy `loki` in the monitoring namespace: only the controller gets in. Grafana doesn't, because whoever may use Grafana could read the log through it. People read the log with `chorister admin audit` through `kubectl port-forward`, for which they need rights in that namespace. The policy `monitoring` opens Grafana, Mimir, Tempo and Alloy to their own namespace only. To let somebody else in, for example an ingress to Grafana, add a policy of your own next to them. Changes to these two are undone. A controller that runs elsewhere than in `cho-system`, or without the label `control-plane: controller-manager`, needs a policy of its own too.
+Loki has no login, so the network decides. chorister writes the NetworkPolicy `loki` in the monitoring namespace: only the controller gets in. Grafana doesn't, because whoever may use Grafana could read the log through it. People read the log with `chorister admin audit` through `kubectl port-forward`, for which they need rights in that namespace. The policy `monitoring` opens Grafana, Mimir and Alloy to their own namespace only. To let somebody else in, for example an ingress to Grafana, add a policy of your own next to them. Changes to these two are undone. A controller that runs elsewhere than in `cho-system`, or without the label `control-plane: controller-manager`, needs a policy of its own too.
 
 The admission rule `chorister-monitoring` keeps others from running a pod there under the label of a part of the stack. This still leaves a way in for whoever may create policies in the monitoring namespace, and for pods on the network of the node Loki runs on. `admin audit verify` finds events they add. The check `audit-log-access` in `chorister admin compliance report` reads the policies: it fails when chorister's is missing or changed, and is Unknown when another one might open Loki too. It also asks the Cilium agents, like `chorister admin access`: it fails when they enforce nothing, and is Unknown when nobody can tell.
 

@@ -50,8 +50,8 @@ spec:
             properties:
               cloudProvider:
                 description: |-
-                  cloudProvider says where the monitoring stack finds its buckets for logs, metrics and
-                  traces. chorister doesn't make them. Without it the data is on disks of the cluster.
+                  cloudProvider says where the monitoring stack finds its buckets for logs and
+                  metrics. chorister doesn't make them. Without it the data is on disks of the cluster.
                 properties:
                   provider:
                     description: provider is the cloud provider.
@@ -297,10 +297,6 @@ spec:
                         description: metrics retention period (e.g. "30d"), at least
                           a day. Defaults to 30d.
                         type: string
-                      traces:
-                        description: traces retention period (e.g. "7d"), at least
-                          a day. Defaults to 7d.
-                        type: string
                     type: object
                   versions:
                     description: |-
@@ -315,8 +311,6 @@ spec:
                       loki:
                         type: string
                       mimir:
-                        type: string
-                      tempo:
                         type: string
                     type: object
                 type: object
