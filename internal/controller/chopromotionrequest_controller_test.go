@@ -190,6 +190,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
 			putOnRecord(app)
 
+			Expect(ensureNamespaceExists(ctx, "promo-approval-app-auth-sandbox-bob")).To(Succeed())
 			pr := &choristerv1alpha1.ChoPromotionRequest{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "promo-insufficient",
@@ -262,6 +263,7 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
 			putOnRecord(app)
 
+			Expect(ensureNamespaceExists(ctx, "promo-role-app-billing-sandbox-carol")).To(Succeed())
 			pr := &choristerv1alpha1.ChoPromotionRequest{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      "promo-wrong-role",
@@ -679,6 +681,52 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 		})
 	})
 
+	Context("A sandbox that isn't there", func() {
+		It("should be refused, and not take everything out of production", func() {
+			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "promo-typo", Namespace: "default"}}
+			app.Spec.Owners = []string{"a@example.com"}
+			app.Spec.Policy = choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}}
+			app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "pay"}}
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			putOnRecord(app)
+			for namespace, owner := range map[string]string{
+				"promo-typo-pay":              "ChoApplication/default/promo-typo",
+				"promo-typo-pay-sandbox-gone": "ChoSandbox/default/promo-typo-gone",
+			} {
+				Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+					Name: namespace, Annotations: map[string]string{ownership.Annotation: owner},
+				}})).To(Succeed())
+			}
+			sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "promo-typo-gone", Namespace: "default"}}
+			sandbox.Spec = choristerv1alpha1.ChoSandboxSpec{Application: app.Name, Domain: "pay", Name: "gone", Owner: "a@example.com"}
+			Expect(k8sClient.Create(ctx, sandbox)).To(Succeed())
+			// envtest never ends the deletion of a namespace, so it stays like that.
+			Expect(k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "promo-typo-pay-sandbox-gone"}})).To(Succeed())
+			web := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "promo-typo-pay"}}
+			web.Spec = choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "pay", Image: "nginx@sha256:" + strings.Repeat("a", 64)}
+			Expect(k8sClient.Create(ctx, web)).To(Succeed())
+
+			reconciler := &ChoPromotionRequestReconciler{AuditLogger: &audit.MemoryLogger{}, Client: k8sClient, Scheme: k8sClient.Scheme()}
+			for name, problem := range map[string]string{"alcie": "doesn't exist", "gone": "is being deleted"} {
+				for _, phase := range []string{"", choristerv1alpha1.PromotionApproved, choristerv1alpha1.PromotionExecuting} {
+					pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "promo-typo-" + name + "-" + strings.ToLower(phase) + "x", Namespace: "default"}}
+					pr.Spec = choristerv1alpha1.ChoPromotionRequestSpec{Application: app.Name, Domain: "pay", Sandbox: name, RequestedBy: "a@example.com"}
+					Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+					pr.Status.Phase = phase
+					Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+					for range 3 {
+						_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+						Expect(err).NotTo(HaveOccurred())
+					}
+					Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(web), web)).To(Succeed(), "production is gone")
+					Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+					Expect(pr.Status.Phase).To(Equal("Failed"), name)
+					Expect(pr.Status.Conditions[0].Message).To(ContainSubstring(problem))
+				}
+			}
+		})
+	})
+
 	Context("Another application of the same name", func() {
 		It("should neither fill nor be filled from namespaces that belong to somebody else", func() {
 			for namespace, owner := range map[string]string{
@@ -689,6 +737,9 @@ var _ = Describe("ChoPromotionRequest Controller", func() {
 				Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 					Name: namespace, Annotations: map[string]string{ownership.Annotation: owner},
 				}})).To(Succeed())
+			}
+			for _, domain := range []string{"pay", "gone"} {
+				Expect(ensureNamespaceExists(ctx, "promo-same-"+domain+"-sandbox-x")).To(Succeed())
 			}
 			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "promo-same", Namespace: "default"}}
 			app.Spec.Owners = []string{"a@example.com"}

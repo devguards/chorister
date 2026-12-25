@@ -161,6 +161,7 @@ var _ = Describe("Audit events", func() {
 		BeforeEach(func() {
 			putOnRecord(newApp("api"))
 			newNamespace(name + "-api")
+			newNamespace(name + "-api-sandbox-alice")
 			r = &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
 			pr = &choristerv1alpha1.ChoPromotionRequest{
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},

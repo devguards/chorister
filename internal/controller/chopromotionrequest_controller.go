@@ -563,9 +563,19 @@ func isTerminalPromotion(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 // names. It is found by name, and another sandbox can have the same one: that of
 // another team, or that of domain "b-c" of application "a" for "c" of "a-b".
 func (r *ChoPromotionRequestReconciler) checkSandbox(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, sandboxNs string) error {
+	// What isn't there would read like an empty sandbox, and that takes everything out of production.
+	missing := func(state string) error {
+		return &ownership.RefusedError{Namespace: sandboxNs, Missing: true, Reason: fmt.Sprintf(
+			"sandbox %q of domain %q of application %q %s", pr.Spec.Sandbox, pr.Spec.Domain, pr.Spec.Application, state)}
+	}
 	ns := &corev1.Namespace{}
-	if err := r.Get(ctx, types.NamespacedName{Name: sandboxNs}, ns); err != nil {
-		return client.IgnoreNotFound(err) // Nothing to copy.
+	if err := r.Get(ctx, types.NamespacedName{Name: sandboxNs}, ns); errors.IsNotFound(err) {
+		return missing("doesn't exist")
+	} else if err != nil {
+		return err
+	}
+	if !ns.DeletionTimestamp.IsZero() {
+		return missing("is being deleted")
 	}
 	owner := ns.Annotations[ownership.Annotation]
 	name, sameTeam := strings.CutPrefix(owner, "ChoSandbox/"+pr.Namespace+"/")
@@ -579,6 +589,9 @@ func (r *ChoPromotionRequestReconciler) checkSandbox(ctx context.Context, pr *ch
 	if spec := sandbox.Spec; spec.Application != pr.Spec.Application || spec.Domain != pr.Spec.Domain || spec.Name != pr.Spec.Sandbox {
 		return &ownership.RefusedError{Namespace: sandboxNs, Reason: fmt.Sprintf("it belongs to %q, which is not sandbox %q of domain %q of application %q",
 			owner, pr.Spec.Sandbox, pr.Spec.Domain, pr.Spec.Application)}
+	}
+	if !sandbox.DeletionTimestamp.IsZero() {
+		return missing("is being deleted")
 	}
 	return nil
 }
