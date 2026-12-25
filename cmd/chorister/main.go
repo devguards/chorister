@@ -52,6 +52,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/loader"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/report"
 	"github.com/chorister-dev/chorister/internal/scanning"
@@ -370,7 +371,9 @@ func newApplyCmd() *cobra.Command {
 			if appName == "" {
 				q := query.NewQuerier(c)
 				apps, listErr := q.ListApplications(cmd.Context())
-				if listErr != nil {
+				if apierrors.IsForbidden(listErr) {
+					return fmt.Errorf("--app is required, because you may not list the applications: %w", listErr)
+				} else if listErr != nil {
 					return fmt.Errorf("listing applications: %w", listErr)
 				}
 				if len(apps) == 1 {
@@ -394,7 +397,18 @@ func newApplyCmd() *cobra.Command {
 			var created, updated int
 
 			// Before anything is written, so that a refusal doesn't leave half of the file behind.
-			if err := checkIngress(cmd.Context(), c, appName, domain, res.Networks); err != nil {
+			err = checkIngress(cmd.Context(), c, appName, domain, res.Networks)
+			if apierrors.IsForbidden(err) {
+				// A developer may not read the application. The webhook may, and is asked without writing.
+				for i := range res.Networks {
+					obj := res.Networks[i].DeepCopy()
+					obj.Namespace, obj.Spec.Application, obj.Spec.Domain = ns, appName, domain
+					if _, _, err = applyResource(cmd, client.NewDryRunClient(c), obj, obj.Name, ns); err != nil {
+						return fmt.Errorf("nothing was applied: %w", err)
+					}
+				}
+			}
+			if err != nil {
 				return err
 			}
 
@@ -3441,7 +3455,7 @@ func newEventsCmd() *cobra.Command {
 					}
 				}
 				if sandbox != "" && domain != "" {
-					namespace = app + "-" + domain + "-sbx-" + sandbox
+					namespace = ownership.SandboxNamespace(app, domain, sandbox)
 				} else if domain != "" {
 					namespace = app + "-" + domain
 				}
@@ -3814,10 +3828,13 @@ func newGetCmd() *cobra.Command {
 
 Resource types: compute, database, queue, cache, storage, network, sandbox, promotion
 
-Use --app and --domain to resolve the namespace automatically, or pass --namespace directly.`,
+Components need a namespace: use --app and --domain for production, or pass --namespace directly.
+A sandbox and a promotion are found by their name.`,
 		Example: `  chorister get database ledger --domain payments --app myproduct
   chorister get compute api --domain payments --app myproduct --output yaml
-  chorister get sandbox alice --namespace myproduct-payments-sbx-alice`,
+  chorister get compute api --namespace myproduct-payments-sandbox-alice
+  chorister get sandbox alice
+  chorister get promotion myproduct-payments-abc123`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			kind := args[0]
@@ -3833,7 +3850,7 @@ Use --app and --domain to resolve the namespace automatically, or pass --namespa
 			q := query.NewQuerier(c)
 
 			// Resolve namespace from domain if not given directly
-			if namespace == "" && appName != "" && domainName != "" {
+			if namespace == "" && appName != "" && domainName != "" && !strings.EqualFold(kind, "promotion") {
 				domains, err := q.ListDomainsByApp(cmd.Context(), appName)
 				if err != nil {
 					return fmt.Errorf("list domains: %w", err)
@@ -3872,11 +3889,13 @@ func newWaitCmd() *cobra.Command {
 		Use:   "wait",
 		Short: "Wait for a chorister resource to reach a condition",
 		Long: `Blocks until a chorister resource reaches the specified condition, then exits 0.
-Exits 1 if the timeout is reached before the condition is met.
+Exits 1 if the timeout is reached before the condition is met, and says how things are. Exits 1 at once
+if waiting can't help: you may not read the resource, or the promotion ended in another way.
 
 Conditions: Ready, Completed, Approved, Failed
-Resource types: compute, database, queue, cache, storage, sandbox, promotion`,
-		Example: `  chorister wait --for Ready --type sandbox --name alice --namespace myproduct-payments-sbx-alice
+Resource types: compute, database, queue, cache, storage, network, sandbox, promotion`,
+		Example: `  chorister wait --for Ready --type sandbox --name alice
+  chorister wait --for Ready --type database --name ledger --namespace myproduct-payments-sandbox-alice
   chorister wait --for Approved --type promotion --name myproduct-payments-abc123 --timeout 10m
   chorister wait --for Completed --type promotion --name myproduct-payments-abc123`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -3921,9 +3940,9 @@ Resource types: compute, database, queue, cache, storage, sandbox, promotion`,
 		},
 	}
 	cmd.Flags().String("for", "", "Condition to wait for (e.g. Ready, Completed, Approved, Failed)")
-	cmd.Flags().String("type", "", "Resource type (compute, database, queue, cache, storage, sandbox, promotion)")
+	cmd.Flags().String("type", "", "Resource type (compute, database, queue, cache, storage, network, sandbox, promotion)")
 	cmd.Flags().String("name", "", "Resource name")
-	cmd.Flags().String("namespace", "", "Kubernetes namespace")
+	cmd.Flags().String("namespace", "", "Namespace of a component (a sandbox and a promotion are found by name)")
 	cmd.Flags().String("timeout", "5m", "Maximum wait duration")
 	return cmd
 }

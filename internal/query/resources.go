@@ -17,13 +17,20 @@ limitations under the License.
 package query
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -86,11 +93,19 @@ func (q *Querier) ListDomainResources(ctx context.Context, namespace string) (*D
 	return r, nil
 }
 
-// GetResource fetches a single chorister resource by kind and name.
+// errNeverThere is for a question that no object can answer.
+var errNeverThere = errors.New("can't look")
+
+// GetResource fetches a single chorister resource by kind and name. A promotion is in the
+// namespace of chorister if none is given.
 // Supported kinds: compute, database, queue, cache, storage, network, sandbox, promotion.
 func (q *Querier) GetResource(ctx context.Context, kind, name, namespace string) (client.Object, error) {
 	key := client.ObjectKey{Name: name, Namespace: namespace}
-	switch strings.ToLower(kind) {
+	kind = strings.ToLower(kind)
+	if namespace == "" && slices.Contains([]string{"compute", "database", "queue", "cache", "storage", "network"}, kind) {
+		return nil, fmt.Errorf("%w: which namespace is %s %s in? Production is in APP-DOMAIN, a sandbox in APP-DOMAIN-sandbox-NAME", errNeverThere, kind, name)
+	}
+	switch kind {
 	case "compute":
 		obj := &choristerv1alpha1.ChoCompute{}
 		return obj, q.get(ctx, key, obj)
@@ -111,7 +126,7 @@ func (q *Querier) GetResource(ctx context.Context, kind, name, namespace string)
 		return obj, q.get(ctx, key, obj)
 	case "sandbox":
 		var list choristerv1alpha1.ChoSandboxList
-		if err := q.list(ctx, &list); err != nil {
+		if err := q.listSandboxes(ctx, &list); err != nil {
 			return nil, wrapError("ChoSandbox", name, "", err)
 		}
 		for i := range list.Items {
@@ -119,98 +134,82 @@ func (q *Querier) GetResource(ctx context.Context, kind, name, namespace string)
 				return &list.Items[i], nil
 			}
 		}
-		return nil, fmt.Errorf("ChoSandbox %q not found", name)
+		return nil, apierrors.NewNotFound(schema.GroupResource{Group: choristerv1alpha1.GroupVersion.Group, Resource: "chosandboxes"}, name)
 	case "promotion":
 		obj := &choristerv1alpha1.ChoPromotionRequest{}
-		if err := q.get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, obj); err != nil {
-			return nil, wrapError("ChoPromotionRequest", name, namespace, err)
+		key.Namespace = cmp.Or(namespace, ControlPlaneNamespace)
+		if err := q.get(ctx, key, obj); err != nil {
+			return nil, wrapError("ChoPromotionRequest", name, key.Namespace, err)
 		}
 		return obj, nil
 	default:
-		return nil, fmt.Errorf("unknown resource type %q: supported types are compute, database, queue, cache, storage, network, sandbox, promotion", kind)
+		return nil, fmt.Errorf("%w: unknown resource type %q: supported types are compute, database, queue, cache, storage, network, sandbox, promotion", errNeverThere, kind)
 	}
 }
 
-// WaitForCondition polls until the named resource has the specified condition type
-// set to True, or until the timeout is reached.
-// Returns nil when the condition is met, or an error on timeout or failure.
+// WaitForCondition waits until the named resource has the condition type set to True, or is in the
+// phase of that name. It gives up at once if waiting can't help, and at the timeout it says how
+// things are.
 func (q *Querier) WaitForCondition(ctx context.Context, kind, name, namespace, conditionType string, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	waiting, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 
+	state := "the cluster didn't answer"
 	for {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("timeout waiting for %s %s/%s condition %q after %s", kind, namespace, name, conditionType, timeout)
-		case <-ticker.C:
-			met, err := q.checkCondition(ctx, kind, name, namespace, conditionType)
-			if err != nil {
-				return err
-			}
-			if met {
+		obj, err := q.GetResource(waiting, kind, name, namespace)
+		switch {
+		case err == nil:
+			var met, over bool
+			if met, over, state = isIn(obj, conditionType); met {
 				return nil
+			} else if over {
+				return fmt.Errorf("%s %s will not be %s any more: %s", kind, name, conditionType, state)
 			}
+		case errors.Is(err, errNeverThere), apierrors.IsForbidden(err), apierrors.IsUnauthorized(err), meta.IsNoMatchError(err):
+			return err
+		case waiting.Err() == nil:
+			state = err.Error()
+		}
+		select {
+		case <-waiting.Done():
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("timeout waiting for %s %s to be %s after %s: %s", kind, name, conditionType, timeout, state)
+		case <-ticker.C:
 		}
 	}
 }
 
-// checkCondition checks whether a named condition is True on the given resource.
-func (q *Querier) checkCondition(ctx context.Context, kind, name, namespace, conditionType string) (bool, error) {
-	key := client.ObjectKey{Name: name, Namespace: namespace}
-
-	switch strings.ToLower(kind) {
-	case "compute":
-		var obj choristerv1alpha1.ChoCompute
-		if err := q.get(ctx, key, &obj); err != nil {
-			return false, nil // not found yet, keep waiting
-		}
-		return conditionMetav1(obj.Status.Conditions, conditionType), nil
-	case "database":
-		var obj choristerv1alpha1.ChoDatabase
-		if err := q.get(ctx, key, &obj); err != nil {
-			return false, nil
-		}
-		return conditionMetav1(obj.Status.Conditions, conditionType), nil
-	case "queue":
-		var obj choristerv1alpha1.ChoQueue
-		if err := q.get(ctx, key, &obj); err != nil {
-			return false, nil
-		}
-		return conditionMetav1(obj.Status.Conditions, conditionType), nil
-	case "sandbox":
-		var list choristerv1alpha1.ChoSandboxList
-		if err := q.list(ctx, &list); err != nil {
-			return false, nil
-		}
-		for _, sb := range list.Items {
-			if sb.Name == name || sb.Spec.Name == name {
-				if strings.EqualFold(sb.Status.Phase, conditionType) {
-					return true, nil
-				}
-				return conditionMetav1(sb.Status.Conditions, conditionType), nil
-			}
-		}
-		return false, nil
-	case "promotion":
-		var obj choristerv1alpha1.ChoPromotionRequest
-		if err := q.get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, &obj); err != nil {
-			return false, nil
-		}
-		return strings.EqualFold(obj.Status.Phase, conditionType), nil
-	default:
-		return false, fmt.Errorf("unknown resource type %q for condition check", kind)
+// isIn tells whether an object has a condition set to True or is in the phase of that name, or
+// never will be, and how things are.
+func isIn(obj client.Object, conditionType string) (met, over bool, state string) {
+	status := reflect.ValueOf(obj).Elem().FieldByName("Status")
+	phase := ""
+	if field := status.FieldByName("Phase"); field.IsValid() {
+		phase = field.String()
+		state = "it is " + cmp.Or(phase, "new, and chorister hasn't looked at it yet")
 	}
-}
-
-// conditionMetav1 returns true if a metav1.Condition of the given type has Status=True.
-func conditionMetav1(conditions []metav1.Condition, condType string) bool {
-	for _, c := range conditions {
-		if c.Type == condType && c.Status == metav1.ConditionTrue {
-			return true
-		}
+	if _, ok := obj.(*choristerv1alpha1.ChoPromotionRequest); ok {
+		order := []string{choristerv1alpha1.PromotionApproved, choristerv1alpha1.PromotionExecuting, choristerv1alpha1.PromotionCompleted}
+		wanted := slices.IndexFunc(order, func(p string) bool { return strings.EqualFold(p, conditionType) })
+		met = strings.EqualFold(phase, conditionType) || wanted >= 0 && slices.Index(order, phase) > wanted
+		over = slices.Contains([]string{choristerv1alpha1.PromotionCompleted, choristerv1alpha1.PromotionFailed,
+			choristerv1alpha1.PromotionRejected, choristerv1alpha1.PromotionReplaced}, phase)
+		return met, over, state
 	}
-	return false
+	if strings.EqualFold(phase, conditionType) {
+		return true, false, state
+	}
+	conditions, _ := status.FieldByName("Conditions").Interface().([]metav1.Condition)
+	switch c := meta.FindStatusCondition(conditions, conditionType); {
+	case c != nil:
+		return c.Status == metav1.ConditionTrue, false, fmt.Sprintf("%s is %s: %s", c.Type, c.Status, cmp.Or(c.Message, c.Reason))
+	case state == "":
+		state = "nothing says yet whether it is " + conditionType
+	}
+	return false, false, state
 }

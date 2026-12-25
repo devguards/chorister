@@ -1163,7 +1163,7 @@ func TestCLI_Status_SingleDomain(t *testing.T) {
 	sb := &choristerv1alpha1.ChoSandbox{
 		ObjectMeta: metav1.ObjectMeta{Name: "myproduct-payments-alice", Namespace: "cho-system", CreationTimestamp: metav1.Now()},
 		Spec:       choristerv1alpha1.ChoSandboxSpec{Application: "myproduct", Domain: "payments", Name: "alice", Owner: "alice@co.com"},
-		Status:     choristerv1alpha1.ChoSandboxStatus{Phase: "Active", Namespace: "myproduct-payments-sbx-alice"},
+		Status:     choristerv1alpha1.ChoSandboxStatus{Phase: "Active", Namespace: "myproduct-payments-sandbox-alice"},
 	}
 	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app, sb).Build()
 
@@ -1198,7 +1198,7 @@ func TestCLI_Logs_RequiresSandbox(t *testing.T) {
 
 func TestCLI_Logs_NoComponent(t *testing.T) {
 	s := testScheme()
-	sbNs := "myproduct-payments-sbx-alice"
+	sbNs := "myproduct-payments-sandbox-alice"
 	app := testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments"}}, "Ready", "essential")
 	sb := &choristerv1alpha1.ChoSandbox{
 		ObjectMeta: metav1.ObjectMeta{Name: "myproduct-payments-alice", Namespace: "cho-system"},
@@ -1230,7 +1230,7 @@ func TestCLI_SandboxStatus(t *testing.T) {
 		Spec:       choristerv1alpha1.ChoSandboxSpec{Application: "myproduct", Domain: "payments", Name: "alice", Owner: "alice@co.com"},
 		Status: choristerv1alpha1.ChoSandboxStatus{
 			Phase:                "Active",
-			Namespace:            "myproduct-payments-sbx-alice",
+			Namespace:            "myproduct-payments-sandbox-alice",
 			EstimatedMonthlyCost: "15.00",
 		},
 	}
@@ -1298,6 +1298,15 @@ func TestCLI_Events(t *testing.T) {
 	fc := fake.NewClientBuilder().WithScheme(s).WithObjects(app).Build()
 
 	// Events command with empty namespace should work (shows empty table)
+	event := &corev1.Event{
+		ObjectMeta: metav1.ObjectMeta{Name: "seen", Namespace: "myproduct-payments-sandbox-alice"}, Reason: "SeenInSandbox",
+		LastTimestamp: metav1.Now(), InvolvedObject: corev1.ObjectReference{Kind: "ChoCompute", Name: "api"}}
+	box := fake.NewClientBuilder().WithScheme(s).WithObjects(event).Build()
+	inBox, err := executeCmdWithClient(box, "events", "--domain", "payments", "--app", "myproduct", "--sandbox", "alice")
+	if err != nil || !strings.Contains(inBox, "SeenInSandbox") {
+		t.Errorf("events of a sandbox: got %v, %s", err, inBox)
+	}
+
 	out, err := executeCmdWithClient(fc, "events", "--domain", "payments", "--app", "myproduct")
 	if err != nil {
 		t.Fatalf("events error: %v", err)
@@ -2932,7 +2941,8 @@ spec:
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, allowed := range []bool{false, true} {
+	for _, tt := range []struct{ allowed, developer bool }{{}, {true, false}, {false, true}, {true, true}} {
+		allowed := tt.allowed
 		app := testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments"}}, "Active", "essential")
 		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{
 			Ingress: &choristerv1alpha1.IngressPolicy{
@@ -2940,17 +2950,41 @@ spec:
 				AllowedIdPs:          []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}},
 			},
 		}
-		fc := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(app).Build()
-		out, err := executeCmdWithClient(fc, "apply", "-d", "payments", "-s", "alice", "-f", file)
+		box := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:        "myproduct-payments-sandbox-alice",
+			Annotations: map[string]string{ownership.Annotation: "ChoSandbox/" + controlPlaneNamespace + "/x"},
+			Labels:      map[string]string{ownership.LabelApplication: "myproduct", ownership.LabelDomain: "payments"}}}
+		server := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(app, box).Build()
+		hook := &webhookv1alpha1.ChoNetworkCustomValidator{Reader: server}
+		fc := interceptor.NewClient(server, interceptor.Funcs{
+			Get: func(
+				ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption,
+			) error {
+				if _, isApp := obj.(*choristerv1alpha1.ChoApplication); isApp && tt.developer {
+					return apierrors.NewForbidden(schema.GroupResource{Resource: "choapplications"}, key.Name, errors.New("no access"))
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if network, ok := obj.(*choristerv1alpha1.ChoNetwork); ok {
+					if _, err := hook.ValidateCreate(ctx, network); err != nil {
+						return err
+					}
+				}
+				return c.Create(ctx, obj, opts...)
+			}})
+		out, err := executeCmdWithClient(fc, "apply", "--app", "myproduct", "-d", "payments", "-s", "alice", "-f", file)
 		computes := &choristerv1alpha1.ChoComputeList{}
 		if listErr := fc.List(context.Background(), computes); listErr != nil {
 			t.Fatal(listErr)
 		}
 		switch {
 		case allowed && (err != nil || len(computes.Items) != 1):
-			t.Errorf("allowed: got %v, %s", err, out)
-		case !allowed && (err == nil || !strings.Contains(err.Error(), `path "/healthz"`) || len(computes.Items) != 0):
-			t.Errorf("not allowed: want /healthz refused and nothing written, got %v and %d objects", err, len(computes.Items))
+			t.Errorf("allowed, developer %v: got %v, %s", tt.developer, err, out)
+		case !allowed && (err == nil || !strings.Contains(err.Error(), "nothing was applied") ||
+			!strings.Contains(err.Error(), "/healthz") || len(computes.Items) != 0):
+			t.Errorf("not allowed, developer %v: want /healthz refused and nothing written, got %v and %d objects",
+				tt.developer, err, len(computes.Items))
 		}
 	}
 }

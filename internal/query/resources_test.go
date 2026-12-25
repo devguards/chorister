@@ -18,11 +18,18 @@ package query
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func TestListDomainResources(t *testing.T) {
@@ -71,5 +78,49 @@ func TestListDomainResources_Empty(t *testing.T) {
 	}
 	if resources.TotalCount() != 0 {
 		t.Fatalf("Expected 0 resources, got %d", resources.TotalCount())
+	}
+}
+
+func TestWaitForCondition(t *testing.T) {
+	promotion := func(name, phase string) *choristerv1alpha1.ChoPromotionRequest {
+		return &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ControlPlaneNamespace},
+			Status: choristerv1alpha1.ChoPromotionRequestStatus{Phase: phase}}
+	}
+	cache := &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: "hot", Namespace: "ns"}}
+	cache.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Message: "no pod yet"}}
+	c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(cache, promotion("done", "Completed"),
+		promotion("failed", "Failed"), promotion("open", "Pending"), &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: "x"},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Name: "dana"}, Status: choristerv1alpha1.ChoSandboxStatus{Phase: "Ready"}}).Build(), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if key.Name == "secret" {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "choqueues"}, key.Name, errors.New("no access"))
+			}
+			return c.Get(ctx, key, obj, opts...)
+		}})
+	for _, tt := range []struct{ kind, name, namespace, condition, want string }{
+		{"sandbox", "dana", "", "Ready", ""},
+		{"promotion", "done", "", "Completed", ""},
+		{"promotion", "done", "", "approved", ""}, // it was, or it would not be there
+		{"promotion", "failed", "", "Failed", ""},
+		{"promotion", "failed", "", "Completed", "will not be Completed any more: it is Failed"},
+		{"promotion", "done", "", "Failed", "it is Completed"},
+		{"queue", "secret", "ns", "Ready", "no access"},
+		{"compute", "api", "", "Ready", "which namespace"},
+		{"wardrobe", "api", "ns", "Ready", "unknown resource type"},
+		{"promotion", "open", "", "Completed", "timeout: it is Pending"},
+		{"cache", "hot", "ns", "Ready", "timeout: Ready is False: no pod yet"},
+		{"cache", "cold", "ns", "Ready", `timeout: chocaches.chorister.dev "cold" not found`},
+		{"sandbox", "erin", "", "Ready", `timeout: chosandboxes.chorister.dev "erin" not found`},
+	} {
+		want, late := strings.CutPrefix(tt.want, "timeout: ")
+		limit := time.Minute
+		if late {
+			limit = 300 * time.Millisecond
+		}
+		began := time.Now()
+		err := NewQuerier(c).WaitForCondition(t.Context(), tt.kind, tt.name, tt.namespace, tt.condition, limit)
+		if (err == nil) != (want == "") || err != nil && (!strings.Contains(err.Error(), want) || strings.HasPrefix(err.Error(), "timeout") != late) || time.Since(began) > 10*time.Second {
+			t.Errorf("%s %s %s: want %q, got %v after %s", tt.kind, tt.name, tt.condition, tt.want, err, time.Since(began))
+		}
 	}
 }
