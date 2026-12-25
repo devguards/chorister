@@ -306,26 +306,17 @@ a JWT, a path that asks for one has to answer 401 without a token and with a wro
 
 **Location:** `test/scenarios/06-archive-safety/`
 
-- [x] **06-run** — `run.sh`
+**Requires:** StackGres, and 1 CPU on a node that no other pod asked for (a database asks for that much). On an existing cluster:
+`run.sh --context NAME [--image busybox:1.36]`.
 
-- [x] **06-setup** — Promote a `ChoDatabase` (`ledger`) to production via a ChoPromotionRequest.
-  - Also promote a `ChoCompute` (`api`) that references the database credentials.
+- [x] **06-sandbox-delete** — A database taken out of a sandbox goes with its data. Nothing is archived there.
+- [x] **06-production** — A promotion brings the database and a program that uses it. The Secret with the login is there, and it takes data.
+- [x] **06-dependent-refused** — A promotion without the database, but with the program that uses it, is refused and changes nothing.
+- [x] **06-archived** — A promotion without both keeps the database: `Archived`, for 30 days at least, with its data.
+- [x] **06-archived-blocks** — A program that uses the archived database can't be promoted.
+- [x] **06-delete-refused** — Neither `chorister admin resource delete` nor `kubectl delete` removes it before its time.
 
-- [x] **06-assert-database-in-production** — Verify database credentials Secret exists in production namespace.
-
-- [x] **06-assert-remove-triggers-archive** — Remove `database "ledger"` from the domain and promote.
-  - Assert `ChoDatabase` status transitions to `lifecycle: Archived` (not deleted)
-  - Assert actual database resources (StatefulSet / Secret) still exist
-
-- [x] **06-assert-archived-blocks-dependent-promotion** — Try to promote `ChoCompute` that still references the archived database credentials.
-  - Assert the promotion is rejected with an error mentioning the archived resource
-
-- [x] **06-assert-sandbox-delete-immediate** — In a sandbox, remove a database and apply.
-  - Assert sandbox database is immediately deleted (no archive lifecycle in sandboxes)
-
-- [x] **06-assert-explicit-delete-required** — `chorister admin resource delete --archived ledger --domain payments`
-  - Assert only works after the retention period has passed (or with `--force` for testing)
-  - Assert final backup snapshot reference is recorded in status
+Not tried here: that it can be deleted after its time, with a last backup.
 
 ---
 

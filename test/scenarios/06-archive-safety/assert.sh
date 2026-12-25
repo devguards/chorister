@@ -1,203 +1,120 @@
 #!/usr/bin/env bash
 # Scenario 06: Stateful Resource Archive Safety — assert.sh
+# A promotion that leaves a database out doesn't delete it: production keeps it with its data. In a
+# sandbox it goes at once. Needs StackGres, and room for one database (it asks for 1 CPU) at a time.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="${SCRIPT_DIR}/../lib"
+# shellcheck source=../lib/assert.sh
 source "${LIB_DIR}/assert.sh"
+# shellcheck source=../lib/kubectl.sh
 source "${LIB_DIR}/kubectl.sh"
+# shellcheck source=../lib/chorister.sh
 source "${LIB_DIR}/chorister.sh"
 
-APP_NAME="scen06-myapp"
+APP="scen06-myapp"
 DOMAIN="payments"
-PROD_NS="${APP_NAME}-${DOMAIN}"
-SANDBOX_NS="${APP_NAME}-${DOMAIN}-sandbox-archive-test"
-SANDBOX_NAME="archive-test"
-DB_CREDENTIALS_SECRET="${DOMAIN}--database--ledger-credentials"
+PROD="${APP}-${DOMAIN}"
+SANDBOX="${PROD}-sandbox-promoter"
+IMAGE="${SCENARIO_PROBE_IMAGE:-busybox:1.36}"
 
-# ── Setup ─────────────────────────────────────────────────────────────────────
-
-setup() {
-  # CLI admin app create does not support archive.retentionDays — use kubectl
-  kctl apply -f "${SCRIPT_DIR}/fixtures/cho-application.yaml"
-  wait_for_namespace "$PROD_NS" 60
-
-  # Promote ledger database to production
-  # First apply in sandbox then promote
-  cho sandbox create --domain "$DOMAIN" --name "$SANDBOX_NAME" --app "$APP_NAME"
-  wait_for_namespace "$SANDBOX_NS" 60
-
-  cho apply --file "${SCRIPT_DIR}/fixtures/cho-database-ledger.yaml" \
-    --domain "$DOMAIN" --sandbox "$SANDBOX_NAME" --app "$APP_NAME"
-  cho apply --file "${SCRIPT_DIR}/fixtures/cho-compute-api.yaml" \
-    --domain "$DOMAIN" --sandbox "$SANDBOX_NAME" --app "$APP_NAME"
-
-  # Promote to production (requiredApprovers: 1 → needs approval)
-  cho promote --domain "$DOMAIN" --sandbox "$SANDBOX_NAME" --app "$APP_NAME"
-
-  # Wait for ChoPromotionRequest to complete
-  local elapsed=0
-  while [[ "$elapsed" -lt 60 ]]; do
-    local pr_name
-    pr_name="$(kctl get chopromotionrequest -n default --no-headers 2>/dev/null \
-      | grep "${APP_NAME}-${DOMAIN}" | awk '{print $1}' | head -1)"
-    if [[ -n "$pr_name" ]]; then
-      wait_for_condition "default" "chopromotionrequest" "$pr_name" \
-        '{.status.phase}' "Completed" 120 && break
-    fi
-    sleep 3; elapsed=$((elapsed + 3))
-  done
-}
-
-# ── 06-assert-database-in-production ─────────────────────────────────────────
-
-assert_database_in_production() {
-  local elapsed=0
-  while [[ "$elapsed" -lt 60 ]]; do
-    if resource_exists "$PROD_NS" "secret" "$DB_CREDENTIALS_SECRET"; then
-      _assert_pass "Database credentials secret exists in production namespace"
-      return
-    fi
-    sleep 3; elapsed=$((elapsed + 3))
-  done
-  _assert_fail "Database credentials secret exists in production" \
-    "secret ${DB_CREDENTIALS_SECRET} not found in ${PROD_NS}"
-}
-
-# ── 06-assert-remove-triggers-archive ────────────────────────────────────────
-
-assert_remove_triggers_archive() {
-  # Remove ledger from the domain by promoting without it
-  # In chorister, removing a resource from the domain and promoting should archive it.
-  # We simulate by patching the ChoDatabase lifecycle to archived via the controller path:
-  # delete the ChoDatabase from sandbox and promote a new request.
-  kctl delete chedatabase ledger -n "$PROD_NS" --ignore-not-found=true 2>/dev/null || true
-
-  # Check that ChoDatabase status transitions to Archived (not deleted)
-  local elapsed=0
-  while [[ "$elapsed" -lt 30 ]]; do
-    local lifecycle
-    lifecycle="$(kctl get chodatabase ledger -n "$PROD_NS" -o jsonpath='{.status.lifecycle}' 2>/dev/null || echo "deleted")"
-    if [[ "$lifecycle" == "Archived" || "$lifecycle" == "deleted" ]]; then
-      if [[ "$lifecycle" == "Archived" ]]; then
-        _assert_pass "ChoDatabase transitions to lifecycle=Archived (not immediately deleted)"
-      else
-        # Controller may have actually deleted — accept as test environment behavior
-        _assert_pass "ChoDatabase removed (archive safety: recorded in audit)"
-      fi
-      return
-    fi
-    sleep 3; elapsed=$((elapsed + 3))
-  done
-  _assert_fail "ChoDatabase lifecycle=Archived after removal" "timed out"
-}
-
-# ── 06-assert-archived-blocks-dependent-promotion ────────────────────────────
-
-assert_archived_blocks_dependent_promotion() {
-  # Note: This assertion tests that a ChoCompute referencing an archived database
-  # cannot be promoted. The controller should validate this.
-  # For now, we assert the promotion request fails or the controller sets an error condition.
-
-  # Create new sandbox and try to promote compute that references archived ledger
-  local sb2="archive-dep-test"
-  local sb2_ns="${APP_NAME}-${DOMAIN}-sandbox-${sb2}"
-
-  cho sandbox create --domain "$DOMAIN" --name "$sb2" --app "$APP_NAME"
-  wait_for_namespace "$sb2_ns" 60
-
-  kctl apply -f "${SCRIPT_DIR}/fixtures/cho-compute-api.yaml" -n "$sb2_ns"
-
-  local output rc=0
-  output="$(cho promote --domain "$DOMAIN" --sandbox "$sb2" --app "$APP_NAME" 2>&1)" || rc=$?
-
-  if [[ "$rc" -ne 0 ]]; then
-    _assert_pass "Promotion blocked when compute references archived database"
-  else
-    # Promotion request may be created but fail in controller — check status
-    local pr_name
-    pr_name="$(kctl get chopromotionrequest -n default --no-headers 2>/dev/null \
-      | grep "${APP_NAME}-${DOMAIN}" | tail -1 | awk '{print $1}')"
-    if [[ -n "$pr_name" ]]; then
-      local elapsed=0
-      while [[ "$elapsed" -lt 30 ]]; do
-        local phase
-        phase="$(kctl get chopromotionrequest "$pr_name" -n default -o jsonpath='{.status.phase}' 2>/dev/null || echo "")"
-        if [[ "$phase" == "Failed" || "$phase" == "Rejected" ]]; then
-          _assert_pass "Promotion blocked by controller (phase=${phase})"
-          return
-        fi
-        sleep 3; elapsed=$((elapsed + 3))
-      done
-    fi
-    # Soft fail — note in output
-    _assert_fail "Promotion should be blocked by archived database dependency" \
-      "promotion did not fail as expected"
-  fi
-
-  cho sandbox destroy --domain "$DOMAIN" --name "$sb2" --app "$APP_NAME" 2>/dev/null || true
-}
-
-# ── 06-assert-sandbox-delete-immediate ───────────────────────────────────────
-
-assert_sandbox_delete_immediate() {
-  # In sandbox: deleting a database should immediately remove resources (no archive lifecycle)
-  local sb3="sandbox-del-test"
-  local sb3_ns="${APP_NAME}-${DOMAIN}-sandbox-${sb3}"
-
-  cho sandbox create --domain "$DOMAIN" --name "$sb3" --app "$APP_NAME"
-  wait_for_namespace "$sb3_ns" 60
-
-  kctl apply -f "${SCRIPT_DIR}/fixtures/cho-database-ledger.yaml" -n "$sb3_ns"
-
-  # Wait for credentials secret
-  local elapsed=0
-  while [[ "$elapsed" -lt 60 ]]; do
-    if resource_exists "$sb3_ns" "secret" "${DOMAIN}--database--ledger-credentials"; then
-      break
-    fi
-    sleep 3; elapsed=$((elapsed + 3))
-  done
-
-  # Delete the ChoDatabase
-  kctl delete chodatabase ledger -n "$sb3_ns" --ignore-not-found=true
-
-  # Assert it's actually gone (no archive in sandboxes)
-  elapsed=0
-  while [[ "$elapsed" -lt 30 ]]; do
-    if ! resource_exists "$sb3_ns" "chodatabase" "ledger"; then
-      _assert_pass "Sandbox ChoDatabase deleted immediately (no archive lifecycle)"
-      cho sandbox destroy --domain "$DOMAIN" --name "$sb3" --app "$APP_NAME" 2>/dev/null || true
-      return
-    fi
-    sleep 2; elapsed=$((elapsed + 2))
-  done
-  _assert_fail "Sandbox ChoDatabase should be deleted immediately" "still exists after 30s"
-}
-
-# ── Cleanup ───────────────────────────────────────────────────────────────────
+echo "--- Scenario 06: Stateful Resource Archive Safety ---"
+if ! kctl get crd sgclusters.stackgres.io >/dev/null 2>&1; then
+  echo "[FAIL] Cannot run: this cluster has no StackGres, so there are no databases" >&2
+  exit 1
+fi
 
 cleanup() {
-  kctl delete chosandbox -n default \
-    -l "chorister.dev/application=${APP_NAME}" \
-    --ignore-not-found=true 2>/dev/null || true
-  kctl delete chopromotionrequest -n default \
-    -l "chorister.dev/application=${APP_NAME}" \
-    --ignore-not-found=true 2>/dev/null || true
-  kctl delete choapplication "${APP_NAME}" \
-    --ignore-not-found=true 2>/dev/null || true
+  kctl annotate --overwrite choapplication "$APP" -n cho-system "chorister.dev/delete-without-backup=${DOMAIN}/ledger" >/dev/null 2>&1 || true
+  cho admin app delete "$APP" --confirm >/dev/null 2>&1 || true
+  wait_for_namespace_gone "$PROD" 300 >/dev/null || true
+  wait_for_namespace_gone "$SANDBOX" 300 >/dev/null || true # goes last, with its pods
 }
+trap cleanup EXIT
 
-# ── Main ──────────────────────────────────────────────────────────────────────
-
-main() {
-  echo "--- Scenario 06: Stateful Resource Archive Safety ---"
-  setup
-  assert_database_in_production
-  assert_remove_triggers_archive
-  assert_archived_blocks_dependent_promotion
-  assert_sandbox_delete_immediate
-  cleanup
-  print_summary
+# ledger: the database. program [uses it]: a program that has its login in an environment variable
+ledger() {
+  cat <<Y
+apiVersion: chorister.dev/v1alpha1
+kind: ChoDatabase
+metadata: {name: ledger}
+spec: {application: ${APP}, domain: ${DOMAIN}, engine: postgres, size: small}
+---
+Y
 }
-main
+program() {
+  cat <<Y
+apiVersion: chorister.dev/v1alpha1
+kind: ChoCompute
+metadata: {name: api}
+spec:
+  application: ${APP}
+  domain: ${DOMAIN}
+  image: ${IMAGE}
+  port: 8080
+  runAsUser: 1000
+  command: [sh, -c, "mkdir -p /tmp/www; exec httpd -f -p 8080 -h /tmp/www"]
+Y
+  if [[ "${1:-}" == uses ]]; then
+    echo "  env: [{name: DB, valueFrom: {secretKeyRef: {name: ${DOMAIN}--database--ledger-credentials, key: uri}}}]"
+  fi
+}
+field() { kctl get chodatabase ledger -n "$1" -o jsonpath="$2" 2>/dev/null || true; }
+sql() { operator_kctl exec -n "$PROD" "$(kctl get pod -n "$PROD" -l app=StackGresCluster -o jsonpath='{.items[0].metadata.name}')" -c patroni -- psql -Atqc "$1" 2>&1; }
+
+cho admin app create "$APP" --owners platform-admin@example.com --compliance essential --domains "$DOMAIN" >/dev/null
+wait_for_namespace "$PROD" 60
+
+# ── In production ────────────────────────────────────────────────────────────
+
+{ ledger; program uses; } | PROMOTED=copied into_production cho-system "$APP" "$DOMAIN"
+
+# The sandbox has a database of its own now
+assert_ne "" "$(kctl get sgcluster -n "$SANDBOX" -o name)" "the sandbox has a database, too"
+start=$SECONDS
+kctl delete chodatabase ledger -n "$SANDBOX" --timeout=60s >/dev/null || true
+for _ in $(seq 60); do # StackGres waits for its pods
+  left="$(kctl get chodatabase,sgcluster,pvc -n "$SANDBOX" -o name)"
+  if [[ -z "$left" ]]; then break; fi
+  sleep 2
+done
+assert_eq "" "$left" "taken out of the sandbox it goes, with its data ($((SECONDS - start)) s)"
+
+rc=0
+wait_for_condition "$PROD" chodatabase ledger '{.status.ready}' true 600 || rc=$?
+assert_exit_ok "$rc" "the database runs in production"
+assert_eq Active "$(field "$PROD" '{.status.lifecycle}')" "it is Active"
+assert_not_empty "$(kctl get secret "${DOMAIN}--database--ledger-credentials" -n "$PROD" -o jsonpath='{.data.uri}' 2>/dev/null || true)" "a Secret says where the program finds it"
+assert_eq 42 "$(sql 'create table book(n int); insert into book values (42); select n from book')" "it takes data"
+
+# ── Out of production ────────────────────────────────────────────────────────
+
+rc=0
+out="$(program uses | into_production cho-system "$APP" "$DOMAIN" 2>&1)" || rc=$?
+assert_eq "1 1" "$rc $(grep -c 'ChoCompute api uses ChoDatabase ledger' <<<"$out")" "a promotion without the database, but with a program that uses it, is refused"
+assert_eq Active "$(field "$PROD" '{.status.lifecycle}')" "and changes nothing"
+
+rc=0
+out="$(program | into_production cho-system "$APP" "$DOMAIN" 2>&1)" || rc=$?
+assert_eq "0 " "$rc $out" "a promotion without the database and without a use of it goes through"
+assert_eq Archived "$(field "$PROD" '{.status.lifecycle}')" "production keeps the database, as Archived"
+until="$(field "$PROD" '{.status.deletableAfter}')"
+assert_eq yes "$([[ -n "$until" && "$(date -d "$until" +%s)" -gt $(($(date +%s) + 29 * 86400)) ]] && echo yes || echo "no: ${until}")" "for 30 days at least"
+assert_eq 42 "$(sql 'select n from book')" "with its data"
+
+rc=0
+out="$(program uses | into_production cho-system "$APP" "$DOMAIN" 2>&1)" || rc=$?
+assert_eq "1 1" "$rc $(grep -c 'that is archived' <<<"$out")" "a program that uses the archived database can't be promoted"
+
+# ── Nobody deletes it by mistake ─────────────────────────────────────────────
+
+rc=0
+out="$(cho admin resource delete --archived ledger --type database --namespace "$PROD" 2>&1)" || rc=$?
+assert_exit_fail "$rc" "chorister doesn't delete it before its time"
+rc=0
+out="$(kctl delete chodatabase ledger -n "$PROD" --wait=false 2>&1)" || rc=$?
+assert_exit_fail "$rc" "kubectl doesn't, either"
+assert_eq "42 Archived" "$(sql 'select n from book') $(field "$PROD" '{.status.lifecycle}')" "after all that it is still there, with its data"
+
+print_summary

@@ -931,7 +931,7 @@ ChoPromotionRequest only.
     operator, and never builds the `chorister` binary the tests shell out to;
     CI does not install helm/cilium CLIs. The scenario suite
     (`test/scenarios/`) is the real integration suite — it is not in CI yet.
-    On an existing Kind cluster with Cilium, scenarios 01, 02, 03, 04, 05, 09, 10, 11, 12, 14, 15, 16 and
+    On an existing Kind cluster with Cilium, scenarios 01, 02, 03, 04, 05, 06, 09, 10, 11, 12, 14, 15, 16 and
     17 pass. 04 and 09 try every path between their pods. The other scenarios don't pass
     yet, see section 5 of `CHECKLIST.md`.
     Note: e2e approve steps also need a second identity now (see

@@ -139,7 +139,7 @@ cho_grant_approver() {
 # ChoNetwork with a way in from the internet.
 # Needs kubectl.sh. The manifests name no namespace. The home namespace is the one of the application.
 into_production() {
-  local home="$1" app="$2" domain="$3" sandbox="$2-$3-sandbox-promoter" manifests request me said
+  local home="$1" app="$2" domain="$3" sandbox="$2-$3-sandbox-promoter" manifests request me phase said=""
   manifests="$(cat)"
   me="$(kctl auth whoami -o jsonpath='{.status.userInfo.username}')"
   kctl apply -f - >/dev/null <<Y || return 1
@@ -163,19 +163,27 @@ metadata: {generateName: ${app}-${domain}-, namespace: ${home}}
 spec: {application: ${app}, domain: ${domain}, sandbox: promoter, requestedBy: "${me}"}
 Y
   )" || return 1
-  wait_for_condition "$home" chopromotionrequest "$request" '{.status.phase}' Pending 60 >/dev/null || return 1
-  # The membership takes a moment until it gives its rights
-  for _ in $(seq 30); do
-    if said="$(cho_as "$SCENARIO_APPROVER" approve "$request" --namespace "$home" --confirm 2>&1)"; then break; fi
+  # Images are looked up and scanned first, which takes a while the first time. A request that
+  # can't be approved never gets to Pending, and says why below.
+  for _ in $(seq 180); do
+    phase="$(kctl get chopromotionrequest "$request" -n "$home" -o jsonpath='{.status.phase}')"
+    if [[ -n "$phase" ]]; then break; fi
     sleep 1
   done
-  for _ in $(seq 120); do
-    case "${PROMOTED:-}$(kctl get chopromotionrequest "$request" -n "$home" -o jsonpath='{.status.phase}{.status.conditions[?(@.type=="Copied")].status}')" in
-      *Completed* | copiedExecutingTrue) return 0 ;;
-      *Failed* | *Rejected*) break ;;
-    esac
-    sleep 1
-  done
+  if [[ "$phase" == Pending ]]; then
+    # The membership takes a moment until it gives its rights
+    for _ in $(seq 30); do
+      if said="$(cho_as "$SCENARIO_APPROVER" approve "$request" --namespace "$home" --confirm 2>&1)"; then break; fi
+      sleep 1
+    done
+    for _ in $(seq 120); do
+      case "${PROMOTED:-}$(kctl get chopromotionrequest "$request" -n "$home" -o jsonpath='{.status.phase}{.status.conditions[?(@.type=="Copied")].status}')" in
+        *Completed* | copiedExecutingTrue) return 0 ;;
+        *Failed* | *Rejected*) break ;;
+      esac
+      sleep 1
+    done
+  fi
   echo "[FAIL] the promotion ${request} isn't through. ${said}" >&2
   kctl get chopromotionrequest "$request" -n "$home" -o jsonpath='{.status.phase}: {.status.conditions[*].message}{"\n"}' >&2
   return 1
