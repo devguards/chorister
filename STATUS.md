@@ -418,7 +418,8 @@ means:
     A single instance gets its backup back by a promotion with `spec.restoreFrom` (tried three times), because its data can't come back: its machine isn't in the
     cluster any more, or its volume is gone. The approvers see the time of the backup and what is given up, `DatabaseBeginsAgain` in the audit log has it, and
     chorister deletes only the claims that they gave up. With a machine that was only off, and with one that came back before the approval, the promotion failed
-    and the data stayed (tried). A machine that somebody took out of the cluster while it runs counts as gone.
+    and the data stayed (tried). A machine that somebody took out of the cluster while it runs counts as gone, so the
+    promotion is refused until its volume is on `Retain`: then the data stays on that disk (tried with `Retain`; the refusal only in tests).
   - **A database that was away** is in the audit log, for production: `DatabaseAway` with since when and why, and `DatabaseAwayOver` with until when and
     which instance takes writes now. Since when is when the primary instance last said that it is one (it does so every ten seconds). `DatabasePrimaryChanged`
     is there when another instance took over, or the same one began anew, without chorister seeing the database away: it doesn't know for how long that was. If

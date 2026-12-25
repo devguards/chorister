@@ -42,14 +42,14 @@ The new instance copies the data from the other one. The audit log has that the 
 
 If it was the only instance, what it had is gone, but for what is in the bucket (tried). Don't delete its claim by hand: the database would begin empty.
 
-1. Try to get the machine back first. If there is any hope for its disk, keep the volume. Else the data on it is deleted when the machine comes back later (seen):
+1. Try to get the machine back first. If you can't, tell Kubernetes to keep the data on its disk. Else it is deleted when the machine comes back later (seen), and nobody can be sure that it doesn't. A promotion is refused until you have done this:
 
    ```bash
    volume=$(kubectl get pvc a-main-data-a-main-0 -n nx-a -o jsonpath='{.spec.volumeName}')
    kubectl patch pv $volume -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'
    ```
 
-2. If the machine is still listed, take it out: `kubectl delete node <name>`. That is how you say that it never comes back. **Do this only if it is off for good.** chorister can't see whether a machine that isn't listed still runs.
+2. If the machine is still listed, take it out: `kubectl delete node <name>`. That is how you say that it never comes back. **Do this only if it is off for good.** chorister can't see whether a machine that isn't listed still runs. If that was a mistake, the data is still on its disk, but not in the database any more: an administrator has to get it from there.
 3. Put the path of the last backup into `spec.restoreFrom` in a sandbox, and promote it as above. Another path is refused. The approvers read of when the backup is, which machine is gone, and that all other changes are given up.
 4. After the approval chorister deletes what is left of the database, with those volume claims and no others, and makes it again with the backup. It took about a minute, on another machine with enough room. The audit log has it as `DatabaseBeginsAgain`, with the request, the backup and what was given up.
 

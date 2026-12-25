@@ -42,9 +42,7 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **The bucket can lack up to a day of changes** (seen). PostgreSQL sends them in pieces of 16 MB, and no `archive_timeout` sends one that isn't
       full. A database with two rows a second sent nothing in 15 minutes, and after its machine was lost it lacked all since its last backup.
       `archive_timeout` of a minute would do. It needs an SGPostgresConfig of our own, or a script of its own in the SGScript (`ALTER SYSTEM`).
-- [ ] **A machine taken out of the cluster by mistake counts as gone for good.** If it still runs, or its disk is fine, only the approvers of the promotion
-      keep the backup from replacing its data. And if a database loses its machine before the first backup since it was restored, it can't begin with
-      the earlier one again.
+- [ ] **A database that loses its machine before the first backup since it was restored** can't begin with the earlier one again.
 - [ ] **Events of a sandbox say "con/use" like those of production.** They should name the sandbox. And that a way was opened while the
       sandbox is being deleted isn't said. How does the evidence word it?
 - [ ] **A backup is restored only as a whole, and only into an empty place.** Whoever deleted rows by mistake needs the database as it was at

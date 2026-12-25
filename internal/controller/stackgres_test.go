@@ -1071,11 +1071,16 @@ var _ = Describe("A database with StackGres", func() {
 				one := claim.DeepCopy()
 				one.Name, one.UID, one.Spec.VolumeName, one.Status.Phase = name, types.UID(uid), "pv-"+name, corev1.ClaimBound
 				volume := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "pv-" + name}}
+				volume.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimRetain
 				if len(machines) > 0 {
 					volume.Spec.NodeAffinity = &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
 						MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: machines}}}}}}
 				}
 				return []client.Object{one, volume}
+			}
+			unsafe := func(objects []client.Object) []client.Object {
+				objects[1].(*corev1.PersistentVolume).Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimDelete
+				return objects
 			}
 			lost := func() client.Object {
 				one := on("data", "u1")[0].(*corev1.PersistentVolumeClaim)
@@ -1132,6 +1137,7 @@ var _ = Describe("A database with StackGres", func() {
 				Entry("when its volume is gone", "the volume of claim data is gone", "", of, []client.Object{lost(), node("m1")}),
 				Entry("when both machines are gone", "machine m3", "", of, append(append(on("data", "u1", "m2"), on("more", "u2", "m3")...), node("m1"))),
 				Entry("but not with another backup than the last", "", "its last backup is another one", "s3://safe/later", append(on("data", "u1", "m2"), node("m1"))),
+				Entry("but not if Kubernetes deletes the data when that machine comes back", "", "kubectl patch pv pv-data -p", of, append(unsafe(on("data", "u1", "m2")), node("m1"))),
 				Entry("but not while its machine is there", "", "has data in production", of, append(on("data", "u1", "m2"), node("m1"), node("m2"))),
 				Entry("but not while one of its machines is there", "", "has data in production", of, append(append(on("data", "u1", "m2"), on("more", "u2", "m1")...), node("m1"))),
 				Entry("but not while another machine has the volume too", "", "has data in production", of, append(on("data", "u1", "m2", "m1"), node("m1"))),
@@ -1200,6 +1206,7 @@ var _ = Describe("A database with StackGres", func() {
 			},
 				Entry("when its machine is gone", true, append(on("data", "u1", "m2"), node("m1"))),
 				Entry("not when its machine is there again", false, append(on("data", "u1", "m2"), node("m1"), node("m2"))),
+				Entry("not when Kubernetes would delete the data too", false, append(unsafe(on("data", "u1", "m2")), node("m1"))),
 				Entry("not another claim", false, append(on("data", "u2", "m2"), node("m1"))),
 				Entry("not with one more that nobody gave up", false, append(append(on("data", "u1", "m2"), on("more", "u2", "m2")...), node("m1"))),
 			)

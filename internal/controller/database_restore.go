@@ -202,32 +202,36 @@ func gaveUp(obj client.Object, uid string) bool {
 }
 
 // lostForGood returns the volume claims of an SGCluster and what became of their volumes, if not one of them can have data any
-// more: the machine with it isn't in the cluster, or the volume is gone. If there is any doubt it returns none.
-func lostForGood(ctx context.Context, c client.Client, namespace, cluster string) ([]corev1.PersistentVolumeClaim, string, error) {
+// more: the machine with it isn't in the cluster, or the volume is gone. If there is any doubt it returns none. A machine can be taken
+// out of the cluster by mistake, so it also returns the volumes whose data Kubernetes would delete after their claim, if the machine comes back.
+func lostForGood(ctx context.Context, c client.Client, namespace, cluster string) (all []corev1.PersistentVolumeClaim, what string, loose []string, err error) {
 	claims := &corev1.PersistentVolumeClaimList{}
 	if err := (liveReader{c}).List(ctx, claims, client.InNamespace(namespace), client.MatchingLabels{"stackgres.io/cluster-name": cluster}); err != nil {
-		return nil, "", fmt.Errorf("look for volumes of %s: %w", cluster, err)
+		return nil, "", nil, fmt.Errorf("look for volumes of %s: %w", cluster, err)
 	}
-	var what []string
+	var why []string
 	for i := range claims.Items {
 		claim, volume := &claims.Items[i], &corev1.PersistentVolume{}
 		if claim.Spec.VolumeName == "" {
-			return nil, "", nil
+			return nil, "", nil, nil
 		}
 		err := liveGet(ctx, c, client.ObjectKey{Name: claim.Spec.VolumeName}, volume)
 		if errors.IsNotFound(err) && claim.Status.Phase == corev1.ClaimLost {
-			what = append(what, "the volume of claim "+claim.Name+" is gone")
+			why = append(why, "the volume of claim "+claim.Name+" is gone")
 			continue
 		} else if err != nil {
-			return nil, "", client.IgnoreNotFound(err)
+			return nil, "", nil, client.IgnoreNotFound(err)
 		}
 		machine, err := goneMachine(ctx, c, volume)
 		if err != nil || machine == "" {
-			return nil, "", err
+			return nil, "", nil, err
 		}
-		what = append(what, "claim "+claim.Name+" is on the disk of the machine "+machine+", which isn't in the cluster any more")
+		if volume.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimRetain {
+			loose = append(loose, volume.Name)
+		}
+		why = append(why, "claim "+claim.Name+" is on the disk of the machine "+machine+", which isn't in the cluster any more")
 	}
-	return claims.Items, strings.Join(what, ", and "), nil
+	return claims.Items, strings.Join(why, ", and "), loose, nil
 }
 
 // makeRoom deletes what is left of db, so that it can begin again with its backup. It does so only with the volume claims that
@@ -239,11 +243,11 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 	if err != nil || db.Annotations[givesUpAnnotation] == "" || cluster != nil && !gaveUp(db, string(cluster.GetUID())) {
 		return err
 	}
-	claims, what, err := lostForGood(ctx, r.Client, name.Namespace, name.Name)
+	claims, what, loose, err := lostForGood(ctx, r.Client, name.Namespace, name.Name)
 	if err != nil {
 		return err
 	}
-	if len(claims) == 0 || slices.ContainsFunc(claims, func(c corev1.PersistentVolumeClaim) bool { return !gaveUp(db, string(c.UID)) }) {
+	if len(claims) == 0 || len(loose) > 0 || slices.ContainsFunc(claims, func(c corev1.PersistentVolumeClaim) bool { return !gaveUp(db, string(c.UID)) }) {
 		if cluster != nil && cluster.GetDeletionTimestamp() != nil {
 			return nil
 		}
@@ -313,11 +317,11 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 			there.Status.LastBackup == nil || there.Status.LastBackup.Path != db.Spec.RestoreFrom {
 			continue
 		}
-		claims, what, err := lostForGood(ctx, target, namespace, sgClusterName(db))
+		claims, what, loose, err := lostForGood(ctx, target, namespace, sgClusterName(db))
 		if err != nil {
 			return nil, err
 		}
-		if len(claims) == 0 {
+		if len(claims) == 0 || len(loose) > 0 {
 			continue
 		}
 		cluster, err := clusterNow(ctx, target, client.ObjectKey{Namespace: namespace, Name: sgClusterName(db)})
@@ -325,7 +329,7 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 			return nil, err
 		}
 		one := givenUp{says: fmt.Sprintf("ChoDatabase %s begins again with its backup of %s, and with the changes after that which reached the bucket. "+
-			"All others are given up for good, also if the machine comes back: %s", db.Name, there.Status.LastBackup.StartedAt.UTC().Format(time.RFC3339), what)}
+			"All others are given up. If the machine comes back, its disk still has them, but the database doesn't: %s", db.Name, there.Status.LastBackup.StartedAt.UTC().Format(time.RFC3339), what)}
 		for i := range claims {
 			one.uids = append(one.uids, string(claims[i].UID))
 		}
@@ -368,8 +372,11 @@ func (content promotionContent) cantRestore(ctx context.Context, target client.C
 				continue
 			}
 			if there, ok := production.get(r.kind, db.Name).(*choristerv1alpha1.ChoDatabase); ok {
-				if claims, what, err := lostForGood(ctx, target, namespace, sgClusterName(db)); err != nil {
+				if claims, what, loose, err := lostForGood(ctx, target, namespace, sgClusterName(db)); err != nil {
 					return "", err
+				} else if len(loose) > 0 && there.Status.LastBackup != nil && there.Status.LastBackup.Path == db.Spec.RestoreFrom {
+					return fmt.Sprintf("ChoDatabase/%s can begin again with its backup (%s), but Kubernetes would delete the data on that disk if the machine comes back. "+
+						`First keep it: kubectl patch pv %s -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'. Then make a new request`, db.Name, what, strings.Join(loose, " ")), nil
 				} else if len(claims) > 0 && there.Status.LastBackup != nil {
 					return fmt.Sprintf("the data of ChoDatabase/%s can't come back (%s), but its last backup is another one than in spec.restoreFrom: %s of %s. Name that one",
 						db.Name, what, there.Status.LastBackup.Path, there.Status.LastBackup.StartedAt.UTC().Format(time.RFC3339)), nil
