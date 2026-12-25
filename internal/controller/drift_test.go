@@ -1282,6 +1282,35 @@ var _ = Describe("Changes by others", func() {
 		_, err = memberships.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(member)})
 		Expect(err).NotTo(HaveOccurred())
 
+		By("accusing nobody while a role changes, or when a sandbox gets another owner")
+		check(sandbox) // The membership has its binding there by now.
+		role := func(role string) {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(member), member)).To(Succeed())
+			member.Spec.Role = role
+			Expect(k8sClient.Update(ctx, member)).To(Succeed())
+			check(app)
+			check(sandbox)
+			_, err = memberships.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(member)})
+			Expect(err).NotTo(HaveOccurred())
+			check(sandbox)
+		}
+		role("viewer")
+		role("developer")
+		given := &rbacv1.RoleBinding{}
+		inSandbox := client.ObjectKey{Namespace: own, Name: "membership-" + member.Name}
+		Expect(k8sClient.Get(ctx, inSandbox, given)).To(Succeed())
+		sandbox.Spec.Owner = "new-owner@example.com"
+		Expect(k8sClient.Update(ctx, sandbox)).To(Succeed())
+		check(sandbox)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, inSandbox, given))).To(BeTrue(), "the old owner has no rights there any more")
+		given.ObjectMeta = metav1.ObjectMeta{Namespace: own, Name: given.Name, Labels: given.Labels}
+		Expect(k8sClient.Create(ctx, given)).To(Succeed()) // by somebody, now that the change is on record
+		check(sandbox, own+"/"+given.Name)
+		_, err = memberships.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(member)})
+		Expect(err).NotTo(HaveOccurred())
+		settle(sandbox)
+		Expect(said()).To(Equal([]string{"pay: ForeignRoleBindingGone RoleBinding " + own + "/" + given.Name}))
+
 		By("finding what somebody made while the rules were off")
 		bindings := &rbacv1.RoleBindingList{}
 		Expect(k8sClient.List(ctx, bindings, client.InNamespace(production))).To(Succeed())

@@ -95,12 +95,12 @@ func (k *ruleKeeper) wasBehind(ctx context.Context, binding *rbacv1.RoleBinding,
 	return errors.IsNotFound(err) || err == nil && now.GetUID() != binding.UID, client.IgnoreNotFound(err)
 }
 
-// fromMembership follows the labels of a binding to its membership: anybody can copy a label.
-// With latest it asks the API server and not the cache.
-func (k *ruleKeeper) fromMembership(ctx context.Context, binding *rbacv1.RoleBinding, roleOf func(*choristerv1alpha1.ChoDomainMembership, string) string, latest bool) (bool, error) {
+// membershipOf follows the labels of a binding to its membership, or returns nil: anybody can
+// copy a label. With latest it asks the API server and not the cache.
+func (k *ruleKeeper) membershipOf(ctx context.Context, binding *rbacv1.RoleBinding, latest bool) (*choristerv1alpha1.ChoDomainMembership, error) {
 	name := binding.Labels[labelMembership]
 	if name == "" {
-		return false, nil
+		return nil, nil
 	}
 	m := &choristerv1alpha1.ChoDomainMembership{}
 	key := client.ObjectKey{Namespace: binding.Labels[labelMembershipNamespace], Name: name}
@@ -108,16 +108,25 @@ func (k *ruleKeeper) fromMembership(ctx context.Context, binding *rbacv1.RoleBin
 		o := &unstructured.Unstructured{} // see readRule
 		o.SetGroupVersionKind(choristerv1alpha1.GroupVersion.WithKind("ChoDomainMembership"))
 		if err := k.home.Get(ctx, key, o); err != nil {
-			return false, client.IgnoreNotFound(err)
+			return nil, client.IgnoreNotFound(err)
 		}
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(o.Object, m); err != nil {
-			return false, err
+			return nil, err
 		}
 	} else if err := k.home.Get(ctx, key, m); err != nil {
-		return false, client.IgnoreNotFound(err)
+		return nil, client.IgnoreNotFound(err)
 	}
 	if string(m.UID) != binding.Labels[labelMembershipUID] {
-		return false, nil
+		return nil, nil
+	}
+	return m, nil
+}
+
+// fromMembership tells whether a binding gives what its membership says.
+func (k *ruleKeeper) fromMembership(ctx context.Context, binding *rbacv1.RoleBinding, roleOf func(*choristerv1alpha1.ChoDomainMembership, string) string, latest bool) (bool, error) {
+	m, err := k.membershipOf(ctx, binding, latest)
+	if m == nil || err != nil {
+		return false, err
 	}
 	ready := meta.FindStatusCondition(m.Status.Conditions, "Ready")
 	if !m.DeletionTimestamp.IsZero() || ready == nil || ready.ObservedGeneration != m.Generation {
@@ -128,6 +137,38 @@ func (k *ruleKeeper) fromMembership(ctx context.Context, binding *rbacv1.RoleBin
 	role := roleOf(m, binding.Namespace)
 	return given && role != "" &&
 		sameBinding(binding, membershipRoleBinding(m, binding.Name, binding.Namespace, role)), nil
+}
+
+// endOldOwner takes away what the membership of the owner on record gave them in a sandbox that
+// has another owner now. The controller of the memberships does the same, but perhaps only after
+// the new owner is on record. From then on nothing explains such a binding.
+func (k *ruleKeeper) endOldOwner(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, namespace string) error {
+	if sandbox.Status.Audited == nil || slices.Contains(sandbox.Status.Audited.Facts, "owner="+sandbox.Spec.Owner) {
+		return nil
+	}
+	items, err := k.list(ctx, roleBindingKind, namespace)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		binding := &rbacv1.RoleBinding{}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(items[i].Object, binding); err != nil {
+			return err
+		}
+		m, err := k.membershipOf(ctx, binding, true)
+		if err != nil {
+			return err
+		}
+		if m == nil || m.Namespace != sandbox.Namespace || m.Spec.Application != sandbox.Spec.Application || m.Spec.Domain != sandbox.Spec.Domain ||
+			!slices.Contains(sandbox.Status.Audited.Facts, "owner="+m.Spec.Identity) ||
+			!sameBinding(binding, membershipRoleBinding(m, binding.Name, namespace, roleToClusterRole(m.Spec.Role))) {
+			continue
+		}
+		if err := k.target.Delete(ctx, binding, client.Preconditions{UID: &binding.UID}); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ofDatabase tells whether a binding is one that StackGres makes for the pods of a database.

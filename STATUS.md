@@ -435,7 +435,8 @@ means:
   removed, its application is deleted), its RoleBindings are deleted in every namespace. A
   finalizer keeps a deleted membership visible until that has happened.
   None of it waits for the audit log, and an end is kept to the second also when the last try
-  failed. Rights in an idle sandbox end the same way; its namespace goes once that is on record.
+  failed. When a sandbox gets another owner, the rights of the old one in it end before the new owner is on record.
+  Rights in an idle sandbox end the same way; its namespace goes once that is on record.
   Each RoleBinding carries the namespace, name and UID of its membership, so one
   of the same name in another namespace isn't touched. New access waits until the audit log
   has the change it comes from, also one of the application (a role that counts, a domain that

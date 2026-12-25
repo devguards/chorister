@@ -472,6 +472,7 @@ func (r *ChoSandboxReconciler) keepSandboxClosed(ctx context.Context, sandbox *c
 		wanted = append(wanted, toUnstructured(policy))
 	}
 	keeper := &ruleKeeper{home: r.Client, target: targetClient, obj: sandbox}
+	oldErr := keeper.endOldOwner(ctx, sandbox, nsName) // Until that works, the new owner isn't put on record.
 	keeper.checks = []foreignCheck{{onlyMemberships, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
 		return keeper.foreignRights(ctx, []string{nsName}, func(m *choristerv1alpha1.ChoDomainMembership, _ string) string {
 			if m.Namespace == sandbox.Namespace && m.Spec.Application == sandbox.Spec.Application &&
@@ -488,7 +489,7 @@ func (r *ChoSandboxReconciler) keepSandboxClosed(ctx context.Context, sandbox *c
 	if inspectErr == nil {
 		inspectErr = keeper.remove(ctx, wanted)
 	}
-	return goerrors.Join(inspectErr, keeper.write(ctx, wanted))
+	return goerrors.Join(oldErr, inspectErr, keeper.write(ctx, wanted))
 }
 
 // readyCondition reports the sandbox as ready unless something in it gets around
