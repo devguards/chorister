@@ -27,15 +27,19 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -876,6 +880,30 @@ var _ = Describe("Changes by others", func() {
 		Expect(c.Update(ctx, first)).To(Succeed())
 		Expect(pods()).To(Equal([]string{"UnexplainedPodsGone Pod api-1-a"}))
 
+		By("naming a pod that got other CPU or memory than its component says, but not what a LimitRange added")
+		sized := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "api-1-s"}, Spec: running("good:1")}
+		has := func(cpu string) {
+			sized.Spec.Containers[0].Resources = corev1.ResourceRequirements{
+				Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse("1Gi")},
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1m"), corev1.ResourceMemory: resource.MustParse("1Mi")}}
+		}
+		resize := func(cpu string) {
+			GinkgoHelper()
+			has(cpu)
+			Expect(c.SubResource("resize").Update(ctx, sized)).To(Succeed())
+		}
+		has("50m")
+		put(sized, replicas)
+		Expect(pods()).To(BeEmpty(), "the component says nothing about it")
+		replicas.Spec.Template.Spec.Containers[0].Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0.05")}
+		Expect(c.Update(ctx, replicas)).To(Succeed())
+		resize("2m")
+		Expect(pods()).To(ContainElement("UnexplainedPodsFound Pod api-1-s"))
+		Expect(condition().Message).To(ContainSubstring("its CPU or memory isn't what ReplicaSet api-1 gives it"))
+		resize("50m")
+		Expect(pods()).To(ContainElement("UnexplainedPodsGone Pod api-1-s"))
+		gone(sized)
+
 		By("not blaming anybody for the pods of a component that a promotion took away, and not naming the others again")
 		gone(bare)
 		gone(miner)
@@ -883,6 +911,91 @@ var _ = Describe("Changes by others", func() {
 		gone(queue)
 		gone(set)
 		Expect(pods()).To(Equal([]string{"UnexplainedPodsGone Pod bare"}))
+	})
+
+	It("show what scales or limits production and isn't from chorister", func() {
+		app := newApp()
+		app.Spec.Policy.Quotas = &choristerv1alpha1.QuotaPolicy{DefaultPerDomain: &choristerv1alpha1.DomainQuota{CPU: resource.MustParse("4")}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(app)
+		log.Events = nil
+		namespace := app.Name + "-auth"
+		named := func(name string, owner ...metav1.OwnerReference) metav1.ObjectMeta {
+			return metav1.ObjectMeta{Namespace: namespace, Name: name, OwnerReferences: owner}
+		}
+		scaler := func(meta metav1.ObjectMeta) client.Object {
+			return &autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: meta, Spec: autoscalingv2.HorizontalPodAutoscalerSpec{MaxReplicas: 9,
+				ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "api"}}}
+		}
+		budget := func(meta metav1.ObjectMeta) client.Object {
+			return &policyv1.PodDisruptionBudget{ObjectMeta: meta, Spec: policyv1.PodDisruptionBudgetSpec{MaxUnavailable: ptr.To(intstr.FromInt32(0))}}
+		}
+		check := func(events ...string) string {
+			GinkgoHelper()
+			settle(app)
+			out := []string{}
+			for _, e := range log.GetEvents() {
+				if e.Action == onlyLimits.found || e.Action == onlyLimits.gone {
+					Expect(e.Domain).To(Equal("auth"))
+					out = append(out, e.Action+" "+strings.ReplaceAll(e.Details["limit"], namespace+"/", ""))
+				}
+			}
+			log.Events = nil
+			Expect(out).To(ConsistOf(events))
+			return meta.FindStatusCondition(app.Status.Conditions, onlyLimits.condition).Message
+		}
+
+		By("explaining what chorister and StackGres make")
+		compute := &choristerv1alpha1.ChoCompute{ObjectMeta: named("api"), Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "auth", Image: "good:1"}}
+		once := &choristerv1alpha1.ChoCompute{ObjectMeta: named("once"), Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "auth", Image: "good:1", Variant: "job"}}
+		Expect(k8sClient.Create(ctx, compute)).To(Succeed())
+		Expect(k8sClient.Create(ctx, once)).To(Succeed())
+		of := func(c *choristerv1alpha1.ChoCompute) metav1.OwnerReference {
+			return *metav1.NewControllerRef(c, choristerv1alpha1.GroupVersion.WithKind("ChoCompute"))
+		}
+		database := metav1.OwnerReference{APIVersion: "stackgres.io/v1", Kind: "SGCluster", Name: "auth-main", UID: "1", Controller: ptr.To(true)}
+		second := metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "stays", UID: "3"}
+		gone := of(compute)
+		gone.Name, gone.UID = "gone", "2"
+		for _, o := range []client.Object{scaler(named("api-hpa", of(compute))), budget(named("api-pdb", of(compute))), budget(named("auth-main", database)), budget(named("gone-pdb", gone))} {
+			Expect(k8sClient.Create(ctx, o)).To(Succeed())
+		}
+		Expect(check()).To(Equal(onlyLimits.ok))
+
+		By("naming what others made, and what only looks as if chorister looked after it")
+		quota := &corev1.ResourceQuota{ObjectMeta: named("mine"), Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("10")}}}
+		others := []client.Object{quota, &corev1.LimitRange{ObjectMeta: named("mine")}, scaler(named("mine", of(compute))), scaler(named("once-hpa", of(once))),
+			budget(named("mine")), scaler(named("gone-hpa", gone, second)), scaler(named("auth-main", database))}
+		for _, o := range others {
+			Expect(k8sClient.Create(ctx, o)).To(Succeed())
+		}
+		Expect(check("ForeignLimitFound ResourceQuota mine", "ForeignLimitFound LimitRange mine", "ForeignLimitFound HorizontalPodAutoscaler mine",
+			"ForeignLimitFound HorizontalPodAutoscaler once-hpa", "ForeignLimitFound PodDisruptionBudget mine", "ForeignLimitFound HorizontalPodAutoscaler gone-hpa",
+			"ForeignLimitFound HorizontalPodAutoscaler auth-main")).To(ContainSubstring("ResourceQuota " + namespace + "/mine"))
+		Expect(check()).NotTo(BeEmpty())
+
+		By("noticing a change of one, although a quota has no generation")
+		quota.Spec.Hard[corev1.ResourcePods] = resource.MustParse("0")
+		Expect(k8sClient.Update(ctx, quota)).To(Succeed())
+		check("ForeignLimitFound ResourceQuota mine")
+		for _, o := range others[1:] {
+			Expect(k8sClient.Delete(ctx, o)).To(Succeed())
+		}
+		Expect(k8sClient.Delete(ctx, quota)).To(Succeed())
+		Expect(check("ForeignLimitGone ResourceQuota mine", "ForeignLimitGone LimitRange mine", "ForeignLimitGone HorizontalPodAutoscaler mine",
+			"ForeignLimitGone HorizontalPodAutoscaler once-hpa", "ForeignLimitGone PodDisruptionBudget mine", "ForeignLimitGone HorizontalPodAutoscaler gone-hpa",
+			"ForeignLimitGone HorizontalPodAutoscaler auth-main")).To(Equal(onlyLimits.ok))
+
+		By("removing the own quota when nobody declares it any more")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		app.Spec.Policy.Quotas = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		check()
+		quotas, ranges := &corev1.ResourceQuotaList{}, &corev1.LimitRangeList{}
+		Expect(k8sClient.List(ctx, quotas, client.InNamespace(namespace))).To(Succeed())
+		Expect(k8sClient.List(ctx, ranges, client.InNamespace(namespace))).To(Succeed())
+		Expect(quotas.Items).To(BeEmpty())
+		Expect(ranges.Items).To(BeEmpty())
 	})
 
 	Describe("while the API server refuses to save any status", func() {

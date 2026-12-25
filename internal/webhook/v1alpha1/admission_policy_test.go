@@ -28,15 +28,18 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -144,6 +147,14 @@ var _ = Describe("Admission policies", Ordered, func() {
 					Names: apiextensionsv1.CustomResourceDefinitionNames{Kind: "GatewayClass", Plural: "gatewayclasses"},
 					Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{Name: "v1", Served: true, Storage: true,
 						Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object"}}}},
+				}}, {
+				ObjectMeta: metav1.ObjectMeta{Name: "verticalpodautoscalers.autoscaling.k8s.io",
+					Annotations: map[string]string{"api-approved.kubernetes.io": "unapproved, a stub"}},
+				Spec: apiextensionsv1.CustomResourceDefinitionSpec{
+					Group: "autoscaling.k8s.io", Scope: apiextensionsv1.NamespaceScoped,
+					Names: apiextensionsv1.CustomResourceDefinitionNames{Kind: "VerticalPodAutoscaler", Plural: "verticalpodautoscalers"},
+					Versions: []apiextensionsv1.CustomResourceDefinitionVersion{{Name: "v1", Served: true, Storage: true,
+						Schema: &apiextensionsv1.CustomResourceValidation{OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{Type: "object", XPreserveUnknownFields: ptr.To(true)}}}},
 				}}, {
 				ObjectMeta: metav1.ObjectMeta{Name: "sgclusters.stackgres.io"},
 				Spec: apiextensionsv1.CustomResourceDefinitionSpec{
@@ -613,6 +624,62 @@ var _ = Describe("Admission policies", Ordered, func() {
 		Expect(stackGres.SubResource("ephemeralcontainers").Patch(ctx, copyOf(web), debug)).To(refusedPod)
 		autoscaler := as("system:serviceaccount:kube-system:horizontal-pod-autoscaler", "system:serviceaccounts:kube-system")
 		Expect(autoscaler.SubResource("scale").Patch(ctx, copyOf(running), scale)).To(Succeed())
+	})
+
+	It("let nobody but chorister scale or limit what runs in production", func() {
+		refused := beRefused("only chorister scales and limits what runs in production")
+		merge := func(text string) client.Patch { return client.RawPatch("application/merge-patch+json", []byte(text)) }
+		operator := withPod("system:serviceaccount:stackgres:stackgres-operator", "system:serviceaccounts", "system:serviceaccounts:stackgres")
+		vpa := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "autoscaling.k8s.io/v1", "kind": "VerticalPodAutoscaler", "spec": map[string]any{}}}
+		for _, kind := range []client.Object{
+			&corev1.ResourceQuota{Spec: corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourceConfigMaps: resource.MustParse("999")}}},
+			&corev1.LimitRange{},
+			&autoscalingv2.HorizontalPodAutoscaler{Spec: autoscalingv2.HorizontalPodAutoscalerSpec{MaxReplicas: 9,
+				ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{APIVersion: "apps/v1", Kind: "Deployment", Name: "web"}}},
+			&policyv1.PodDisruptionBudget{Spec: policyv1.PodDisruptionBudgetSpec{MaxUnavailable: ptr.To(intstr.FromInt32(1))}}, vpa,
+		} {
+			what := fmt.Sprintf("%T", kind)
+			in := func(namespace string, owners ...metav1.OwnerReference) client.Object {
+				o := kind.DeepCopyObject().(client.Object)
+				o.SetNamespace(namespace)
+				o.SetName("limit")
+				o.SetOwnerReferences(owners)
+				return o
+			}
+			for who, someone := range map[string]client.Client{"a person": person, "an impostor": impostor, "an operator": operator} {
+				Expect(someone.Create(ctx, in(production))).To(refused, what+", "+who)
+			}
+			Expect(person.Create(ctx, in(sandbox))).To(Succeed(), what)
+			Expect(person.Delete(ctx, in(sandbox))).To(Succeed(), what)
+
+			Expect(controller.Create(ctx, in(production))).To(Succeed(), what)
+			Expect(person.Delete(ctx, in(production))).To(Succeed(), "from before the rule: "+what)
+			owner := metav1.OwnerReference{APIVersion: "chorister.dev/v1alpha1", Kind: "ChoCompute", Name: "web", UID: "1"}
+			Expect(controller.Create(ctx, in(production, owner))).To(Succeed(), what)
+			change := merge(`{"spec":{"hard":{"configmaps":"0"},"limits":[{"type":"Pod","max":{"cpu":"1m"}}],"maxReplicas":10,"maxUnavailable":0,"updatePolicy":{}},"metadata":{"finalizers":["foregroundDeletion"]}}`)
+			Expect(person.Patch(ctx, in(production), change)).To(beRefused("only chorister "), what)
+			Expect(cleanup.Patch(ctx, in(production), change)).To(beRefused("only chorister "), what)
+			Expect(person.Delete(ctx, in(production))).To(beRefused("only chorister "), what)
+
+			By("Kubernetes ending a deletion of " + what)
+			Expect(controller.Delete(ctx, in(production), client.PropagationPolicy(metav1.DeletePropagationForeground))).To(Succeed(), what)
+			Expect(cleanup.Patch(ctx, in(production), merge(`{"metadata":{"finalizers":null},"spec":{"hard":{"configmaps":"0"},"limits":[{"type":"Pod","max":{"cpu":"1m"}}],"maxReplicas":10,"maxUnavailable":0,"updatePolicy":{}}}`))).To(beRefused("only chorister "), what)
+			Expect(cleanup.Patch(ctx, in(production), merge(`{"metadata":{"finalizers":null}}`))).To(Succeed(), what)
+		}
+		budget := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Namespace: production, Name: "pay-main", Labels: map[string]string{"stackgres.io/cluster-name": "pay-main"}}}
+		Expect(operator.Create(ctx, budget.DeepCopy())).To(Succeed())
+		Expect(operator.Delete(ctx, budget)).To(Succeed())
+
+		small := client.RawPatch("application/strategic-merge-patch+json", []byte(`{"spec":{"containers":[{"name":"c","resources":{"limits":{"cpu":"2m"}}}]}}`))
+		resized := pod(production, "resized", "web")
+		resized.Spec.Containers[0].Resources = corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")},
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1m")}}
+		Expect(controller.Create(ctx, resized)).To(Succeed())
+		for who, someone := range map[string]client.Client{"a person": person, "an operator": operator, "Kubernetes": replicaSets} {
+			Expect(someone.SubResource("resize").Patch(ctx, resized.DeepCopy(), small)).To(beRefused("changes"), who)
+		}
+		Expect(operator.SubResource("resize").Patch(ctx, resized.DeepCopy(), small)).To(beRefused("only chorister changes how much CPU and memory"))
+		Expect(controller.Delete(ctx, resized)).To(Succeed())
 	})
 
 	It("let components into production only by promotion", func() {

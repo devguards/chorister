@@ -407,7 +407,7 @@ func TestFindingsFromEvents(t *testing.T) {
 			"**Something in production that no promotion put there like this**: ChoCompute shop-web/api in domain web. Since 2026-01-01 01:00:00 (see event 1)"}},
 		"a pod without a component": {events: []audit.Event{
 			event("UnexplainedPodsFound", "pods", "Pod shop-web/miner", "found", `{"spec":{"account":"default","image":"busybox:1","since":"2026-01-01T00:59:00Z","why":"Pod miner has no owner"}}`),
-		}, holds: []string{"**Something runs in production that belongs to no component**: Pod shop-web/miner in domain web runs busybox:1 as account default since 2026-01-01 00:59:00: " +
+		}, holds: []string{"**Something runs in production that no component explains**: Pod shop-web/miner in domain web runs busybox:1 as account default since 2026-01-01 00:59:00: " +
 			"Pod miner has no owner. Since 2026-01-01 01:00:00 (see event 1)"}},
 		"what is missing": {events: []audit.Event{
 			event("DomainNamespaceGone", "namespace", "shop-web", "deletedAt", "2026-01-01T00:59:00Z"),

@@ -609,7 +609,10 @@ var _ = Describe("What promotions put into production", func() {
 		reconcileApp()
 		Expect(left(time.Now())).To(Equal([]string{"data-shards-1"}))
 		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+		had := meta.FindStatusCondition(app.Status.Conditions, "DomainHealthy-api").Message
 		Expect(marked()).To(BeEmpty())
+		reconcileApp() // The cache asks for one pod less now, and DomainHealthy counts what is missing.
+		Expect(meta.FindStatusCondition(app.Status.Conditions, "DomainHealthy-api").Message).NotTo(Equal(had))
 		settled()
 
 		By("when the time is over")

@@ -175,6 +175,9 @@ func ruleState(o *unstructured.Unstructured) string {
 	if programs := o.Object[programsField]; programs != nil {
 		parts = append(parts, programs)
 	}
+	if isLimit(o.GetKind()) { // Most of them have no generation.
+		parts = append(parts, o.Object["spec"])
+	}
 	if note := o.GetAnnotations()[putBackAnnotation]; note != "" {
 		parts = append(parts, note) // Or a rule whose labels were put back would be as before.
 	}
@@ -261,7 +264,7 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 			switch check.what {
 			case onlyPromoted:
 				k.setForeignCondition(check.what, objects, missing, elsewhere, goerrors.Join(checkErr, completeErr))
-			case onlyComponents:
+			case onlyComponents, onlyLimits:
 				k.setForeignCondition(check.what, objects, nil, elsewhere, checkErr)
 			default:
 				k.setForeignCondition(check.what, objects, nil, nil, checkErr)
@@ -618,7 +621,10 @@ var (
 )
 
 func foreignOf(key string) foreignKind {
+	kind, _, _ := strings.Cut(key, "/")
 	switch {
+	case isLimit(kind):
+		return onlyLimits
 	case strings.HasPrefix(key, "Cho"):
 		return onlyPromoted
 	case strings.HasPrefix(key, roleBindingKind.Kind+"/"):

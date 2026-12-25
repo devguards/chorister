@@ -22,6 +22,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -29,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -674,18 +676,31 @@ var _ = Describe("ChoApplication Controller", func() {
 			goes := pod("goes", corev1.PodRunning, corev1.ConditionFalse)
 			goes.DeletionTimestamp = &metav1.Time{}
 
+			stopped := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web"}, Spec: appsv1.DeploymentSpec{Replicas: ptr.To(int32(2))}}
+			stopped.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue,
+				Message: `pods "web-5d-x7k2p" is forbidden: exceeded quota: mine`}}
+			full := stopped.DeepCopy()
+			full.Status = appsv1.DeploymentStatus{Replicas: 2}
+			Expect(missingPods(full)).To(BeEmpty())
 			for _, c := range []struct {
 				pods   []corev1.Pod
 				status metav1.ConditionStatus
 				says   string
+				lacks  client.Object
 			}{
-				{[]corev1.Pod{runs}, metav1.ConditionTrue, "Domain api is healthy"},
-				{[]corev1.Pod{runs, crashes, noNode}, metav1.ConditionFalse, "2 of 3 pods of domain api aren't ready, such as a-no-node"},
-				{[]corev1.Pod{runs, finished, goes}, metav1.ConditionTrue, "Domain api is healthy"},
-				{[]corev1.Pod{runs, failed}, metav1.ConditionFalse, "1 of 2 pods of domain api aren't ready, such as failed"},
-				{[]corev1.Pod{finished}, metav1.ConditionUnknown, "Domain api runs no pods"},
+				{[]corev1.Pod{runs}, metav1.ConditionTrue, "Domain api is healthy", nil},
+				{[]corev1.Pod{runs, crashes, noNode}, metav1.ConditionFalse, "2 of 3 pods of domain api aren't ready, such as a-no-node", nil},
+				{[]corev1.Pod{runs, finished, goes}, metav1.ConditionTrue, "Domain api is healthy", nil},
+				{[]corev1.Pod{runs, failed}, metav1.ConditionFalse, "1 of 2 pods of domain api aren't ready, such as failed", nil},
+				{[]corev1.Pod{finished}, metav1.ConditionUnknown, "Domain api runs no pods", nil},
+				{[]corev1.Pod{runs}, metav1.ConditionFalse, "Pods of domain api are missing: web has 0 of 2 pods. Kubernetes can't make more: a pod is forbidden: exceeded quota: mine", stopped},
+				{nil, metav1.ConditionFalse, "Pods of domain api are missing: jobs has 0 of 1 pods", &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "jobs"}}},
 			} {
-				condition := healthOf("api", c.pods)
+				var lacking []string
+				if c.lacks != nil {
+					lacking = []string{missingPods(c.lacks)}
+				}
+				condition := healthOf("api", c.pods, lacking)
 				Expect(condition.Message).To(Equal(c.says))
 				Expect(condition.Status).To(Equal(c.status), c.says)
 			}

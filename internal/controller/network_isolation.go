@@ -357,6 +357,9 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 			}},
 			foreignCheck{onlyComponents, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
 				return r.strangers(ctx, app, staying(ctx))
+			}},
+			foreignCheck{onlyLimits, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+				return keeper.foreignLimits(ctx, app.Name, staying(ctx))
 			}})
 	}
 	return keeper.inspect(ctx, rules, namespaces)

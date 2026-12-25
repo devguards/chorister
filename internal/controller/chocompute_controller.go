@@ -426,7 +426,7 @@ func (r *ChoComputeReconciler) reconcileCronJob(ctx context.Context, compute *ch
 }
 
 func (r *ChoComputeReconciler) reconcileHPA(ctx context.Context, compute *choristerv1alpha1.ChoCompute) error {
-	hpaName := fmt.Sprintf("%s-hpa", compute.Name)
+	hpaName := compute.Name + hpaSuffix
 	if compute.Spec.Autoscaling == nil {
 		return r.deleteOwned(ctx, compute, hpaName, &autoscalingv2.HorizontalPodAutoscaler{})
 	}
@@ -516,7 +516,7 @@ func (r *ChoComputeReconciler) reconcilePDB(ctx context.Context, compute *choris
 	}
 
 	// Only create PDB when replicas > 1
-	pdbName := fmt.Sprintf("%s-pdb", compute.Name)
+	pdbName := compute.Name + pdbSuffix
 	if replicas <= 1 {
 		return r.deleteOwned(ctx, compute, pdbName, &policyv1.PodDisruptionBudget{})
 	}
@@ -548,8 +548,8 @@ func (r *ChoComputeReconciler) reconcilePDB(ctx context.Context, compute *choris
 		return err
 	}
 
-	if !equality.Semantic.DeepEqual(existing.Spec.MinAvailable, desired.Spec.MinAvailable) {
-		existing.Spec.MinAvailable = desired.Spec.MinAvailable
+	if !equality.Semantic.DeepEqual(existing.Spec, desired.Spec) {
+		existing.Spec = desired.Spec
 		return r.Update(ctx, existing)
 	}
 	return nil

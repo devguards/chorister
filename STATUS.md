@@ -112,7 +112,9 @@ means:
   than `default`. Operators may give rights to service accounts of the same namespace, as StackGres
   does for each database; and into production things come only by promotion. There only chorister
   creates, changes or deletes chorister's own kinds, and no person starts a pod, changes or
-  scales what makes pods, or adds a container to one. Operators (service accounts) may run
+  scales what makes pods, or adds a container to one. Only chorister makes or changes what does that by itself or
+  limits it: HorizontalPodAutoscalers, VerticalPodAutoscalers, ResourceQuotas, LimitRanges and PodDisruptionBudgets
+  (StackGres makes one of those for each database). Nobody gives a running pod other CPU or memory (`pods/resize`). Operators (service accounts) may run
   pods there, but not with the label `app` of a component, because declared paths lead to
   that label, and they can't take it off one. No person changes a Service, Endpoints, EndpointSlice,
   CiliumEnvoyConfig or CiliumLocalRedirectPolicy there, because these say where a name leads. No person gets into a pod there with `kubectl exec`, `attach`, `port-forward` or the
@@ -210,9 +212,13 @@ means:
   `PodsFromComponents` names pods in production that no component explains, with image, account, how long they are there
   and why nothing explains them (audit log: `UnexplainedPodsFound`, `UnexplainedPodsGone`; those of one Deployment or the like together).
   chorister follows the owners of each pod to its ChoCompute, ChoQueue, ChoCache or ChoDatabase, and compares name, image, command,
-  arguments and account of its containers with what the owner says. It doesn't compare environment and volumes. A pod that a webhook
+  arguments, account, CPU and memory of its containers with what the owner says. It doesn't compare environment and volumes, nor
+  CPU and memory that the component doesn't set. A pod that a webhook
   of the cluster gives another container or image counts too. A pod that is gone before chorister looks isn't named. If chorister restarts in the seconds
   after a component was removed, it can name pods that Kubernetes is about to delete.
+  `LimitsFromChorister` names quotas, LimitRanges, autoscalers and PodDisruptionBudgets in production that chorister didn't make, from
+  before the rules or while they were off (audit log: `ForeignLimitFound` with the content, `ForeignLimitGone`; part 1 of the evidence).
+  Anybody with the rights may delete those. Scaling objects of other operators, such as KEDA's ScaledObject, aren't looked for.
   A pod on the network of its node reaches every pod there, whatever the policies say. chorister doesn't refuse those,
   because every cluster has some: `chorister admin access` and the evidence list them, and the ChoCluster puts each new one on record
   (`NodeNetworkPodsFound`), once for each DaemonSet, Deployment or static pod with the same programs, not for each pod or node.
@@ -637,7 +643,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | Kind | Works | Partly | Not built |
 |---|---|---|---|
 | **ChoApplication** | `domains` (`name`, `sensitivity`, `consumes`, `supplies`), `links` (`name`, `target`, `targetDomain`, `port`, `consumers`), `policy`: `auditRetention`, `archiveRetention`, `quotas`, `promotion` (`requiredApprovers`, `allowedRoles`, `requireSecurityScan`), `network.egress.allowlist` (`host`, `port`), `network.ingress.allowAnonymousRoutes`, `sandbox.maxIdleDays` | `owners`, `domains[].owners`: shown, give no access. `policy.compliance`: `standard` and `regulated` ask for scans, `regulated` also makes Tetragon policies; the rest is the same in all. `policy.network.ingress.allowedIdPs`*: limits what a ChoNetwork can name (none listed, none allowed), but nobody checks a login. `policy.sandbox.defaultBudgetPerDomain`: only with rates in the ChoCluster. Over budget no new sandbox is made; those that are there keep running | `policy.ha`*, `policy.promotion.requireTicketRef`*, `policy.network.egress.allowlist[]`: `criticality`*, `expectedLatency`*, `alertOnErrorRate`*, `policy.sandbox.budgetAlertThreshold`*, `domains[].sandbox`*, `links[]`: `auth`* (the link stays closed), `rateLimit`*, `circuitBreaker`* |
-| its status | `domainNamespaces`, `audited`, `rules`, `access`, conditions `Ready`, `Valid`, `LinksReady`, `TrafficEncrypted`, `NetworkIsolated`, `PodsFromComponents`, `AccessAsDeclared`, `AuditReady`, `VulnerabilityScanningReady`, `NoCriticalVulnerabilities`, `SpecEnforced` | `phase`: always `Active`. `DomainHealthy-*`: whether the pods are ready, at any time; Unknown without pods. A pod that failed counts until it is deleted, also if its job went well at the second try | `egressHealth`: always Unknown. `sandboxSummary`: always empty |
+| its status | `domainNamespaces`, `audited`, `rules`, `access`, conditions `Ready`, `Valid`, `LinksReady`, `TrafficEncrypted`, `NetworkIsolated`, `PodsFromComponents`, `LimitsFromChorister`, `AccessAsDeclared`, `AuditReady`, `VulnerabilityScanningReady`, `NoCriticalVulnerabilities`, `SpecEnforced` | `phase`: always `Active`. `DomainHealthy-*`: whether the pods are ready, at any time, and False if a Deployment or StatefulSet has fewer than it should, with the reason if Kubernetes says one, such as a quota (not for jobs); Unknown if none should run. A pod that failed counts until it is deleted, also if its job went well at the second try | `egressHealth`: always Unknown. `sandboxSummary`: always empty |
 | **ChoCluster** | `gatewayClassName`, `dns`, `databaseBackups`, `observability` (`enabled`, `monitoringNamespace`, `versions`, `retention`), `finops.rates`: `cpuPerHour`, `memoryPerGBHour`, `storagePerGBMonth` | `cloudProvider`: says where the buckets for logs, metrics and traces are; chorister doesn't make them. `clusters`: see gap 5. `controllerRevision`: other controllers leave namespaces alone, but nobody starts one | `externalSecretBackend`*, `revisions`*, `finops.rates.postgres*`* |
 | its status | `audited`, `observabilityReady`, `requirements`, conditions `AuditReady`, `RequirementsMet`, `AdmissionRulesInstalled`, `WebhooksInstalled`, `SchemasInstalled`, `EncryptedStorageAvailable`, `SpecEnforced` | `Ready`, `phase`: chorister's objects are applied and what it requires is there; the message says if the monitoring stack doesn't run. `clusterConnectivity`, `ClustersReady`: whether the kubeconfig can be read, not whether the cluster answers | `cisBenchmark`: kube-bench is scheduled, nobody collects its results |
 | **ChoDatabase** | `application`, `domain` | `engine` (only postgres), `size` small, medium or large, `ha`: StackGres is asked for it (only one instance was tried) | `resources`*, any other `size`* |

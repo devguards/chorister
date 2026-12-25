@@ -28,7 +28,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -92,6 +95,7 @@ type ChoApplicationReconciler struct {
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=resourcequotas,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=limitranges,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=autoscaling.k8s.io,resources=verticalpodautoscalers,verbs=get;list;watch
 // +kubebuilder:rbac:groups=chorister.dev,resources=chovulnerabilityreports,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=chorister.dev,resources=chovulnerabilityreports/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies;tracingpoliciesnamespaced,verbs=get;list;watch;create;update;patch;delete
@@ -364,11 +368,10 @@ func psaLevelForCompliance(compliance string) string {
 // ensureResourceQuota creates a ResourceQuota in the domain namespace if quotas are configured.
 func (r *ChoApplicationReconciler) ensureResourceQuota(ctx context.Context, app *choristerv1alpha1.ChoApplication, nsName string) error {
 	if app.Spec.Policy.Quotas == nil || app.Spec.Policy.Quotas.DefaultPerDomain == nil {
-		return nil
+		return r.dropLimit(ctx, app, nsName, domainQuotaName, &corev1.ResourceQuota{})
 	}
 
 	quota := app.Spec.Policy.Quotas.DefaultPerDomain
-	quotaName := "domain-quota"
 
 	hard := corev1.ResourceList{}
 	if !quota.CPU.IsZero() {
@@ -385,7 +388,7 @@ func (r *ChoApplicationReconciler) ensureResourceQuota(ctx context.Context, app 
 
 	desired := &corev1.ResourceQuota{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      quotaName,
+			Name:      domainQuotaName,
 			Namespace: nsName,
 			Labels: map[string]string{
 				labelApplication: app.Name,
@@ -397,7 +400,7 @@ func (r *ChoApplicationReconciler) ensureResourceQuota(ctx context.Context, app 
 	}
 
 	existing := &corev1.ResourceQuota{}
-	err := r.Get(ctx, types.NamespacedName{Name: quotaName, Namespace: nsName}, existing)
+	err := r.Get(ctx, types.NamespacedName{Name: domainQuotaName, Namespace: nsName}, existing)
 	if errors.IsNotFound(err) {
 		return r.Create(ctx, desired)
 	}
@@ -413,14 +416,22 @@ func (r *ChoApplicationReconciler) ensureResourceQuota(ctx context.Context, app 
 	return nil
 }
 
+// dropLimit deletes what a quota that isn't declared any more left behind.
+func (r *ChoApplicationReconciler) dropLimit(ctx context.Context, app *choristerv1alpha1.ChoApplication, nsName, name string, limit client.Object) error {
+	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: nsName}, limit)
+	if err != nil || limit.GetLabels()[labelApplication] != app.Name {
+		return client.IgnoreNotFound(err)
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, limit))
+}
+
 // ensureLimitRange creates a LimitRange in the domain namespace if quotas are configured.
 func (r *ChoApplicationReconciler) ensureLimitRange(ctx context.Context, app *choristerv1alpha1.ChoApplication, nsName string) error {
 	if app.Spec.Policy.Quotas == nil || app.Spec.Policy.Quotas.DefaultPerDomain == nil {
-		return nil
+		return r.dropLimit(ctx, app, nsName, domainLimitRangeName, &corev1.LimitRange{})
 	}
 
 	quota := app.Spec.Policy.Quotas.DefaultPerDomain
-	limitRangeName := "domain-limit-range"
 
 	defaultLimit := corev1.ResourceList{}
 	defaultRequest := corev1.ResourceList{}
@@ -439,7 +450,7 @@ func (r *ChoApplicationReconciler) ensureLimitRange(ctx context.Context, app *ch
 
 	desired := &corev1.LimitRange{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      limitRangeName,
+			Name:      domainLimitRangeName,
 			Namespace: nsName,
 			Labels: map[string]string{
 				labelApplication: app.Name,
@@ -457,7 +468,7 @@ func (r *ChoApplicationReconciler) ensureLimitRange(ctx context.Context, app *ch
 	}
 
 	existing := &corev1.LimitRange{}
-	err := r.Get(ctx, types.NamespacedName{Name: limitRangeName, Namespace: nsName}, existing)
+	err := r.Get(ctx, types.NamespacedName{Name: domainLimitRangeName, Namespace: nsName}, existing)
 	if errors.IsNotFound(err) {
 		return r.Create(ctx, desired)
 	}
@@ -661,12 +672,17 @@ func setCondition(conditions *[]metav1.Condition, condition metav1.Condition) {
 func (r *ChoApplicationReconciler) updateDomainHealthStatus(ctx context.Context, app *choristerv1alpha1.ChoApplication, domain choristerv1alpha1.DomainSpec, nsName string) {
 	log := logf.FromContext(ctx)
 
+	lacking, err := r.lacking(ctx, nsName)
+	if err != nil {
+		log.Error(err, "Failed to list workloads for health check", "namespace", nsName)
+		return
+	}
 	var podList corev1.PodList
 	if err := r.List(ctx, &podList, client.InNamespace(nsName)); err != nil {
 		log.Error(err, "Failed to list pods for health check", "namespace", nsName)
 		return
 	}
-	condition := healthOf(domain.Name, podList.Items)
+	condition := healthOf(domain.Name, podList.Items, lacking)
 	condition.ObservedGeneration = app.Generation
 	setCondition(&app.Status.Conditions, condition)
 }
@@ -691,8 +707,9 @@ func healthOfPod(pod *corev1.Pod) podHealth {
 	return podNotReady
 }
 
-// healthOf returns the condition DomainHealthy for a domain with these pods.
-func healthOf(domain string, pods []corev1.Pod) metav1.Condition {
+// healthOf returns the condition DomainHealthy for a domain with these pods. lacking says
+// which others should be there.
+func healthOf(domain string, pods []corev1.Pod, lacking []string) metav1.Condition {
 	condition := metav1.Condition{Type: "DomainHealthy-" + domain}
 	var waiting []string
 	running := 0
@@ -707,6 +724,9 @@ func healthOf(domain string, pods []corev1.Pod) metav1.Condition {
 	}
 	slices.Sort(waiting) // A list from the cache has no order.
 	switch {
+	case len(lacking) > 0:
+		condition.Status, condition.Reason = metav1.ConditionFalse, "PodsMissing"
+		condition.Message = fmt.Sprintf("Pods of domain %s are missing: %s", domain, joinMessages(lacking))
 	case running == 0:
 		condition.Status, condition.Reason = metav1.ConditionUnknown, "NoPods"
 		condition.Message = fmt.Sprintf("Domain %s runs no pods", domain)
@@ -782,6 +802,12 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&choristerv1alpha1.ChoNetwork{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoStorage{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), volumeChanges).
+		Watches(&appsv1.Deployment{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), builder.WithPredicates(missingPodsChange)).
+		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), builder.WithPredicates(missingPodsChange)).
+		Watches(&corev1.ResourceQuota{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), builder.WithPredicates(limitChanges)).
+		Watches(&corev1.LimitRange{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), builder.WithPredicates(limitChanges)).
+		Watches(&autoscalingv2.HorizontalPodAutoscaler{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), builder.WithPredicates(limitChanges)).
+		Watches(&policyv1.PodDisruptionBudget{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), builder.WithPredicates(limitChanges)).
 		// Which components belong in production changes when one has copied its own.
 		Watches(&choristerv1alpha1.ChoPromotionRequest{}, handler.EnqueueRequestsFromMapFunc(applicationNamedBy)).
 		Watches(&choristerv1alpha1.ChoDomainMembership{}, handler.EnqueueRequestsFromMapFunc(applicationNamedBy), onlyGone).
@@ -792,5 +818,5 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return err
 	}
-	return watchRules(mgr, c, r.applicationsOfRule, append([]schema.GroupVersionKind{clusterPolicyKind, roleBindingKind, sgClusterGVK}, pathKinds...)...)
+	return watchRules(mgr, c, r.applicationsOfRule, append([]schema.GroupVersionKind{clusterPolicyKind, roleBindingKind, sgClusterGVK, vpaKind}, pathKinds...)...)
 }

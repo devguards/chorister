@@ -50,8 +50,8 @@ var onlyComponents = foreignKind{
 	detail: "pods", found: "UnexplainedPodsFound", gone: "UnexplainedPodsGone",
 	condition: "PodsFromComponents", reason: "UnexplainedPods",
 	ok: "Every pod in production comes from a component",
-	wrong: "No component explains these pods. Somebody with the rights of an operator or of Kubernetes itself started them, " +
-		"or they were there before the domain. Delete them, or promote a component that does the same: ",
+	wrong: "No component explains these pods as they are. Somebody with the rights of an operator or of Kubernetes itself started " +
+		"or changed them, or they were there before the domain. Delete them, or promote a component that does the same: ",
 	elsewhere: "chorister doesn't look for pods in another cluster: ",
 }
 
@@ -110,6 +110,31 @@ func runsOnly(pod, template *corev1.PodSpec) bool {
 		!slices.ContainsFunc(programsOf(pod), func(p program) bool {
 			return !slices.ContainsFunc(declared, func(d program) bool { return equality.Semantic.DeepEqual(p, d) })
 		})
+}
+
+// resourcesOf returns the CPU, memory and so on of each container.
+func resourcesOf(spec *corev1.PodSpec) map[string]corev1.ResourceRequirements {
+	all := map[string]corev1.ResourceRequirements{}
+	for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
+		all[c.Name] = c.Resources
+	}
+	return all
+}
+
+// resized tells whether a pod has other CPU or memory than the template says. For what the
+// template doesn't say, Kubernetes takes the defaults of the LimitRange.
+func resized(pod, template *corev1.PodSpec) bool {
+	now := resourcesOf(pod)
+	for name, declared := range resourcesOf(template) {
+		for _, l := range [][2]corev1.ResourceList{{declared.Limits, now[name].Limits}, {declared.Requests, now[name].Requests}} {
+			for resource, quantity := range l[0] {
+				if has, ok := l[1][resource]; !ok || has.Cmp(quantity) != 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // podOrigins finds out where the pods of one namespace come from.
@@ -246,6 +271,9 @@ func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why stri
 			if (!known || earlier.why != "") && !runsOnly(&pod.Spec, template) || kind == kindPods && maker.Kind == "StatefulSet" && notNumbered != nil {
 				return "it isn't what " + owner.Kind + " " + owner.Name + ", which it names as its owner, starts", nil, nil
 			}
+			if (!known || earlier.why != "") && resized(&pod.Spec, template) {
+				return "its CPU or memory isn't what " + owner.Kind + " " + owner.Name + " gives it", nil, nil
+			}
 		}
 		object, kind = next, maker.Kind
 	}
@@ -271,9 +299,9 @@ func makes(component client.Object) []string {
 	return nil
 }
 
-// podState changes when a pod runs something else than before, or for somebody else.
+// podState changes when a pod runs something else than before, with more or less, or for somebody else.
 func podState(pod *corev1.Pod) string {
-	return shortHash(programsOf(&pod.Spec), pod.OwnerReferences)
+	return shortHash(programsOf(&pod.Spec), pod.OwnerReferences, resourcesOf(&pod.Spec))
 }
 
 // strangers returns the pods in the namespaces that no component explains, those from the same
@@ -384,7 +412,7 @@ func (s *strangerPods) object(namespace string) *unstructured.Unstructured {
 // foundName is what a condition calls something that chorister didn't make.
 func foundName(o *unstructured.Unstructured) string {
 	name := ruleName(ruleKey(o))
-	if !strings.HasPrefix(o.GetKind(), kindPods) {
+	if !strings.HasPrefix(o.GetKind(), kindPods) || isLimit(o.GetKind()) {
 		return name
 	}
 	detail := func(field string) string {

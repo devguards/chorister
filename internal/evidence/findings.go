@@ -542,9 +542,14 @@ const (
 	ofCluster = "sgCluster"
 	// ofPods is the detail that names pods in production that no component explains.
 	ofPods = "pods"
+	// ofLimit is the detail that names a quota, an autoscaler or the like that isn't from chorister.
+	ofLimit = "limit"
 	// ofObject is the detail that names an object of chorister.
 	ofObject = "object"
 )
+
+// limitKinds are the kinds that scale or limit what runs.
+var limitKinds = []string{"ResourceQuota", "LimitRange", "HorizontalPodAutoscaler", "VerticalPodAutoscaler", "PodDisruptionBudget"}
 
 // remarkable are the events that say that something is there that chorister didn't make, or
 // isn't there although it made it, by the detail that names it, and the events that say that it is gone.
@@ -556,6 +561,7 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"ForeignRoleBindingFound", "ForeignRoleBindingGone", "binding"},
 	{"UnpromotedComponentFound", "UnpromotedComponentGone", "component"},
 	{"UnexplainedPodsFound", "UnexplainedPodsGone", ofPods},
+	{"ForeignLimitFound", "ForeignLimitGone", ofLimit},
 	{"PromotedComponentMissing", "PromotedComponentSettled", ofMissing},
 	{"SpecChangedWithoutEdit", "SpecChangedWithoutEditOver", ofObject},
 	{"ProductionVolumeLost", "ProductionVolumeSettled", ofClaim},
@@ -778,6 +784,8 @@ func (s *summary) foreignNow() map[string][]string {
 				detail = "component"
 			} else if kind == "RoleBinding" {
 				detail = "binding"
+			} else if slices.Contains(limitKinds, kind) {
+				detail = ofLimit
 			} else if strings.HasPrefix(kind, "Pod") {
 				detail = ofPods
 			}
@@ -874,7 +882,11 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				found.about = []string{name}
 				f.add(found)
 			case ofPods:
-				found := e.finding(notPromoted, "Something runs in production that belongs to no component", name+where+runs(e.detail("found")))
+				found := e.finding(notPromoted, "Something runs in production that no component explains", name+where+runs(e.detail("found")))
+				found.about = []string{name}
+				f.add(found)
+			case ofLimit:
+				found := e.finding(notPromoted, "Something that is not from chorister scales or limits production", name+where)
 				found.about = []string{name}
 				f.add(found)
 			case ofClaim, ofCluster:
@@ -1070,7 +1082,7 @@ func (s *summary) findUnsure(f *findings) {
 		conditions = append(conditions, s.c.declared.Sandboxes[i].Status.Conditions...)
 	}
 	for _, c := range conditions {
-		if c.Status == metav1.ConditionUnknown && slices.Contains([]string{"RightsFromMemberships", "AsPromoted", "PodsFromComponents", "NetworkIsolated"}, c.Type) {
+		if c.Status == metav1.ConditionUnknown && slices.Contains([]string{"RightsFromMemberships", "AsPromoted", "PodsFromComponents", "LimitsFromChorister", "NetworkIsolated"}, c.Type) {
 			f.doubt("Whether there is something that did not come from chorister", c.Message)
 		}
 	}

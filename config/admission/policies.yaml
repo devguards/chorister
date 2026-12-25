@@ -314,7 +314,7 @@ spec:
       apiVersions: ["*"]
       operations: [CREATE, UPDATE]
       # A change of the status can change the labels too.
-      resources: [pods, pods/status, pods/ephemeralcontainers, replicationcontrollers, replicationcontrollers/scale]
+      resources: [pods, pods/status, pods/resize, pods/ephemeralcontainers, replicationcontrollers, replicationcontrollers/scale]
     - apiGroups: [apps]
       apiVersions: ["*"]
       operations: [CREATE, UPDATE]
@@ -356,6 +356,12 @@ spec:
     message: >-
       nobody runs or changes pods in production by hand. Declare a ChoCompute in a sandbox and
       promote it
+  # Also operators: one for VerticalPodAutoscalers resizes pods in place.
+  - expression: request.?subResource.orValue("") != "resize" || variables.chorister
+    reason: Forbidden
+    message: >-
+      only chorister changes how much CPU and memory a pod in production has. Change the resources of
+      the component in a sandbox and promote it
   # Names of components start with a small letter or a digit. The databases have
   # app=StackGresCluster, which their own operator writes.
   - expression: >-
@@ -435,7 +441,8 @@ spec:
 # What a component is made of besides its pods and volumes: the Secret with its password, its
 # settings, and the database cluster itself, which StackGres makes from the SGCluster. Whoever changes
 # one changes production without a promotion. Only what chorister or an operator made is meant
-# here. What people put into the namespace themselves stays theirs.
+# here. What people put into the namespace themselves stays theirs, except what scales or limits
+# everything there: an autoscaler, a quota, a budget. A quota of no pods stops a whole domain.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -457,6 +464,18 @@ spec:
       operations: [CREATE, UPDATE, DELETE]
       resources: ["*/*"]
       scope: Namespaced
+    - apiGroups: [""]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [resourcequotas, limitranges]
+    - apiGroups: [autoscaling, autoscaling.k8s.io]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [horizontalpodautoscalers, verticalpodautoscalers]
+    - apiGroups: [policy]
+      apiVersions: ["*"]
+      operations: [CREATE, UPDATE, DELETE]
+      resources: [poddisruptionbudgets]
   variables:
   - name: chorister
     expression: >-
@@ -477,6 +496,10 @@ spec:
       o.metadata.?ownerReferences.orValue([]).exists(r, r.apiVersion.startsWith("chorister.dev/") || r.apiVersion.startsWith("stackgres.io/"))))
   - name: cluster
     expression: request.resource.resource == "sgclusters"
+  - name: limit
+    expression: >-
+      request.resource.resource in ["resourcequotas", "limitranges", "horizontalpodautoscalers",
+      "verticalpodautoscalers", "poddisruptionbudgets"]
   # Kubernetes, when a namespace or an owner goes. An administrator may act under these names, so
   # they count only for an object that such a deletion can be about. An SGCluster never has an owner.
   - name: cleanup
@@ -488,12 +511,12 @@ spec:
       !variables.cluster && oldObject.metadata.?ownerReferences.orValue([]).size() > 0)
   # The garbage collector ends a deletion with --cascade=foreground or orphan: it takes off the
   # finalizer for that, and owners that went, but not the last sign of who made it: then people
-  # could change it. Secrets and ConfigMaps have no generation.
+  # could change it. Secrets, ConfigMaps, quotas and autoscalers have no generation.
   - name: unhook
     expression: >-
       request.operation == "UPDATE" && request.?subResource.orValue("") == "" && variables.made[1] &&
       request.userInfo.username in ["system:serviceaccount:kube-system:generic-garbage-collector", "system:kube-controller-manager"] &&
-      object.metadata.?generation == oldObject.metadata.?generation &&
+      object.metadata.?generation == oldObject.metadata.?generation && object.?spec == oldObject.?spec &&
       object.?data == oldObject.?data && object.?binaryData == oldObject.?binaryData && object.?immutable == oldObject.?immutable &&
       object.metadata.?labels.orValue({}) == oldObject.metadata.?labels.orValue({}) &&
       object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
@@ -508,6 +531,17 @@ spec:
       only chorister and operators change or delete what they made for a component in production, such as
       its password, its settings or its SGCluster. Change the component in a sandbox and promote it. In an
       emergency, see "Break-glass" in SECURITY_COMPLIANCE.md
+  # StackGres makes a PodDisruptionBudget for each database. What got there while this rule was
+  # off, anybody with the rights may take away.
+  - expression: >-
+      !variables.limit || variables.chorister || variables.cleanup || variables.unhook ||
+      request.operation == "DELETE" && !variables.made.exists(m, m) ||
+      variables.operator && request.resource.resource == "poddisruptionbudgets" && variables.made.exists(m, m)
+    reason: Forbidden
+    message: >-
+      only chorister scales and limits what runs in production. Set replicas, autoscaling or resources of
+      the component in a sandbox and promote it, or the quotas in the ChoApplication. In an emergency, see
+      "Break-glass" in SECURITY_COMPLIANCE.md
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
