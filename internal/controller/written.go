@@ -45,6 +45,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -454,8 +455,14 @@ func (m *maker) put(ctx context.Context, declared client.Object) error {
 			return err
 		}
 	case ours:
-		if recent {
-			last.PutBack = true
+		if last == nil {
+			return nil
+		}
+		last.PutBack = true
+		if last.Left, err = m.replacePods(ctx, there); err != nil {
+			return err
+		}
+		if recent || last.Left != "" {
 			m.found = append(m.found, *last)
 		}
 		return nil
@@ -465,10 +472,81 @@ func (m *maker) put(ctx context.Context, declared client.Object) error {
 		return err
 	}
 	altered, err := m.compareWritten(ctx, declared, written)
-	if err == nil && !altered && foreign {
+	switch {
+	case err != nil || altered:
+	case foreign:
 		m.found[len(m.found)-1].PutBack = true
+	case last != nil: // Something else is declared now. The next look sees which pods are left.
+		last.PutBack = true
+		m.found = append(m.found, *last)
 	}
 	return err
+}
+
+// replacePods returns which pods of an object that is right again still run what it said
+// before, or nothing. Kubernetes replaces the pods of a StatefulSet one after the other, and
+// stops at one that isn't ready. If that one is of before, it stays for good, so chorister
+// deletes it: one at a time, and never one that runs what the StatefulSet says now.
+func (m *maker) replacePods(ctx context.Context, there client.Object) (left string, err error) {
+	switch o := there.(type) {
+	case *appsv1.Deployment: // It replaces also those that aren't ready.
+		if o.Status.Replicas == 0 {
+			return "", nil
+		}
+		if o.Status.ObservedGeneration != o.Generation {
+			return "some of its pods", nil
+		}
+		if old := o.Status.Replicas - o.Status.UpdatedReplicas; old > 0 {
+			return fmt.Sprintf("%d of its pods", old), nil
+		}
+	case *appsv1.StatefulSet:
+		pods, err := m.podsOf(ctx, o)
+		if err != nil || len(pods) == 0 {
+			return "", err
+		}
+		// Not from the cache: with an old revision, the right pod would look like the wrong one.
+		now := &unstructured.Unstructured{}
+		now.SetGroupVersionKind(appsv1.SchemeGroupVersion.WithKind("StatefulSet"))
+		if err := m.Get(ctx, client.ObjectKeyFromObject(o), now); err != nil {
+			return "", err
+		}
+		observed, _, _ := unstructured.NestedInt64(now.Object, "status", "observedGeneration")
+		revision, _, _ := unstructured.NestedString(now.Object, "status", "updateRevision")
+		if now.GetGeneration() != o.Generation || observed != o.Generation || revision == "" {
+			return "some of its pods", nil // Kubernetes hasn't said yet which are the right ones.
+		}
+		var names []string
+		var next *corev1.Pod
+		goes := false
+		for i := range pods {
+			pod := &pods[i]
+			goes = goes || !pod.DeletionTimestamp.IsZero()
+			if pod.Labels[revisionLabel] == revision {
+				continue
+			}
+			names = append(names, pod.Name)
+			if next == nil && healthOfPod(pod) == podNotReady {
+				next = pod
+			}
+		}
+		if next != nil && !goes {
+			if err := m.Delete(ctx, next, client.Preconditions{UID: &next.UID, ResourceVersion: &next.ResourceVersion}); client.IgnoreNotFound(err) != nil {
+				return "", err
+			}
+			logf.FromContext(ctx).Info("Deleted Pod that ran what somebody else had changed", "namespace", next.Namespace, "name", next.Name)
+		}
+		return strings.Join(names, ", "), nil
+	}
+	return "", nil
+}
+
+// podsOf returns the pods of a StatefulSet.
+func (m *maker) podsOf(ctx context.Context, set *appsv1.StatefulSet) ([]corev1.Pod, error) {
+	list := &corev1.PodList{}
+	if err := m.List(ctx, list, client.InNamespace(set.Namespace), client.MatchingLabels(set.Spec.Selector.MatchLabels)); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(list.Items, func(pod corev1.Pod) bool { return !metav1.IsControlledBy(&pod, set) }), nil
 }
 
 // compareWritten compares what the API server answered with what chorister sent.
@@ -574,6 +652,8 @@ func describeAltered(all []choristerv1alpha1.AlteredObject) string {
 func describeOne(one choristerv1alpha1.AlteredObject) string {
 	state := ""
 	switch {
+	case one.Left != "":
+		state = ", put right, but " + one.Left + " still runs what it said before"
 	case one.PutBack:
 		state = ", put right, and chorister looks whether it stays that way"
 	case one.Kind == "Job" || one.Kind == "PersistentVolumeClaim":

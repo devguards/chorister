@@ -402,6 +402,10 @@ spec:
                       type: array
                     kind:
                       type: string
+                    left:
+                      description: left are the pods that still run what it said before
+                        it was right again.
+                      type: string
                     name:
                       type: string
                     putBack:

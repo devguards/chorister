@@ -39,4 +39,8 @@ type AlteredObject struct {
 	// putBack says that it is right again. It stays here for a while, in case it comes back.
 	// +optional
 	PutBack bool `json:"putBack,omitempty"`
+
+	// left are the pods that still run what it said before it was right again.
+	// +optional
+	Left string `json:"left,omitempty"`
 }

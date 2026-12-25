@@ -222,7 +222,10 @@ means:
   else that gives production another command shows, also after the webhook is gone. The component has `AsWritten=False` and
   `status.altered` with the names of the fields (not their values), since when, and who wrote last as far as Kubernetes knows; in
   production the audit log has `AlteredObjectFound` and `AlteredObjectGone`, and part 1 of the evidence names it. chorister puts it
-  right at once, and then once a minute until it stays that way. In between, what others made of it runs. A Job and a claim can't be changed any more: delete
+  right at once, and then once a minute until it stays that way. In between, what others made of it runs. After that, `AlteredObjectGone` waits until
+  no pod of a Deployment or StatefulSet runs what others made of it (`status.altered.left` names them). Kubernetes stops replacing the pods of a
+  StatefulSet at one that isn't ready; if that one still runs the altered version, chorister deletes it, one at a time. One that is ready while another pod
+  with the right version isn't stays, and stays on record. The runs of a CronJob that began before aren't looked at. A Job and a claim can't be changed any more: delete
   them, and chorister makes new ones. The defaults of Kubernetes don't count; they are a list in `written.go`, and a new version
   of Kubernetes with another default would be reported until the list has it. Not compared: the size and class of claims, the Secrets with
   logins, the SGCluster of a database and what else chorister writes for one, fields that this version of chorister doesn't know, and annotations

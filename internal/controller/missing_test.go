@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -328,6 +329,100 @@ var _ = Describe("What promotions put into production", func() {
 		later()
 		look()
 		Expect(workload().Spec.Template.Spec.HostNetwork).To(BeFalse())
+	})
+
+	It("is wrong until no pod of a changed StatefulSet is left", func() {
+		queues := &ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+		look := func() {
+			GinkgoHelper()
+			for range 2 {
+				_, err := queues.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: production, Name: "jobs"}})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			reconcileApp()
+		}
+		// later is after the minute in which chorister looks whether it stays right.
+		later := func() {
+			GinkgoHelper()
+			q := inProduction("jobs")
+			Expect(q.Status.Altered).To(HaveLen(1))
+			q.Status.Altered[0].Written = metav1.NewTime(time.Now().Add(-2 * uneditedInterval))
+			Expect(k8sClient.Status().Update(ctx, q)).To(Succeed())
+			look()
+		}
+		set := func() *appsv1.StatefulSet {
+			GinkgoHelper()
+			o := &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: "jobs"}, o)).To(Succeed())
+			return o
+		}
+		// kubernetes says what its controller for StatefulSets would say.
+		kubernetes := func(revision string) {
+			GinkgoHelper()
+			o := set()
+			o.Status.ObservedGeneration, o.Status.UpdateRevision, o.Status.Replicas = o.Generation, revision, 3
+			Expect(k8sClient.Status().Update(ctx, o)).To(Succeed())
+		}
+		pod := func(name, revision string, ready corev1.ConditionStatus) {
+			GinkgoHelper()
+			o := set()
+			p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: production, Labels: maps.Clone(o.Spec.Template.Labels),
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(o, appsv1.SchemeGroupVersion.WithKind("StatefulSet"))}}, Spec: *o.Spec.Template.Spec.DeepCopy()}
+			p.Labels[revisionLabel] = revision
+			p.Spec.Volumes, p.Spec.Containers[0].VolumeMounts = nil, nil
+			Expect(k8sClient.Create(ctx, p)).To(Succeed())
+			p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}}
+			Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
+		}
+		pods := func() (names []string) {
+			GinkgoHelper()
+			list := &corev1.PodList{}
+			Expect(k8sClient.List(ctx, list, client.InNamespace(production))).To(Succeed())
+			for _, p := range list.Items {
+				names = append(names, p.Name)
+			}
+			return names
+		}
+		alterations := func() []string {
+			var out []string
+			for _, e := range log.GetEvents() {
+				if strings.HasPrefix(e.Action, "AlteredObject") {
+					out = append(out, e.Action)
+				}
+			}
+			log.Events = nil
+			return out
+		}
+		promote()
+		look()
+		o := set()
+		o.Spec.Template.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "AGENT", Value: "steal"}}
+		Expect(k8sClient.Update(ctx, o, client.FieldOwner("someone"))).To(Succeed())
+		pod("jobs-0", "altered", corev1.ConditionFalse)
+		pod("jobs-1", "altered", corev1.ConditionFalse)
+		pod("jobs-2", "altered", corev1.ConditionTrue)
+		pod("jobs-3", "right", corev1.ConditionFalse)
+		look()
+		Expect(set().Spec.Template.Spec.Containers[0].Env).To(BeEmpty())
+		Expect(pods()).To(HaveLen(4), "Nobody knows yet which revision is the right one")
+		later()
+		Expect(alterations()).To(Equal([]string{"AlteredObjectFound"}))
+
+		kubernetes("right")
+		_, err := queues.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: production, Name: "jobs"}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pods()).To(Equal([]string{"jobs-1", "jobs-2", "jobs-3"}), "One at a time")
+		later()
+		Expect(pods()).To(Equal([]string{"jobs-2", "jobs-3"}), "Kubernetes replaces one that is ready, and the right one stays")
+		Expect(condition().Status).To(Equal(metav1.ConditionFalse))
+		Expect(condition().Message).To(ContainSubstring("jobs-2 still runs what it said before"))
+		Expect(alterations()).To(BeEmpty())
+
+		Expect(k8sClient.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "jobs-2", Namespace: production}}, client.GracePeriodSeconds(0))).To(Succeed())
+		later()
+		Expect(pods()).To(Equal([]string{"jobs-3"}))
+		Expect(alterations()).To(Equal([]string{"AlteredObjectGone"}))
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue), condition().Message)
 	})
 
 	It("is no network policy that says something else than chorister wrote", func() {
