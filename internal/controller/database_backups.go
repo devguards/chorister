@@ -23,9 +23,11 @@ import (
 	"strings"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -50,13 +52,27 @@ const (
 	// backupTooOld is when a backup counts as missing.
 	backupTooOld = 2 * backupEvery
 	// backupRetry is how long after a failed one the next starts, and lastBackupRetry the same while a
-	// deletion waits for it.
+	// deletion waits for it or there is none at all.
 	backupRetry, lastBackupRetry = time.Hour, 5 * time.Minute
+	// backupPatience is how long after its time a backup counts as failed that StackGres didn't stop:
+	// its pod never ran, or its node is gone.
+	backupPatience = 5 * time.Minute
 	// lastBackupCheck is how often a database that a deletion waits for is looked at.
 	lastBackupCheck = 10 * time.Second
 
+	// timedOut is how the log of a backup ends that took too long.
+	timedOut = "command terminated with exit code 124"
+
 	backupAccessKey, backupSecretKey = "accessKeyId", "secretAccessKey"
 )
+
+// backupTimeout is how long a backup may take. wal-g gives up by itself only when nothing listens where
+// the bucket was (after 16 tries, about ten minutes), and says nothing about how far it is. So this goes by
+// the size of the volume: a full one has to get out with about 17 MB/s before it is compressed.
+func backupTimeout(db *choristerv1alpha1.ChoDatabase) time.Duration {
+	volume := resource.MustParse(dbVolumeSize(db.Spec.Size))
+	return 15*time.Minute + time.Duration(volume.Value()>>30)*time.Minute
+}
 
 // backupPlan is what chorister does about the backups of a database.
 type backupPlan struct {
@@ -264,7 +280,7 @@ func (b *backups) due(since time.Time, retry time.Duration) bool {
 	switch {
 	case b.last != nil && !b.last.StartedAt.Time.Before(since):
 		return false
-	case b.unfinished != nil && time.Since(b.unfinished.CreationTimestamp.Time) < backupEvery:
+	case b.unfinished != nil: // See giveUp.
 		return false
 	}
 	return b.failed == nil || b.failed.CreationTimestamp.Time.Before(since) || time.Since(b.failed.CreationTimestamp.Time) >= retry
@@ -282,11 +298,39 @@ func (r *ChoDatabaseReconciler) startBackup(ctx context.Context, db *choristerv1
 		}
 	}
 	// With managedLifecycle StackGres deletes the oldest one when there are more than it is told to keep.
-	backup := ofStackGres(db, sgBackupGVK, map[string]any{"sgCluster": sgClusterName(db), "managedLifecycle": true})
+	// It doesn't try again by itself: each try takes the whole time, and chorister sees only the last.
+	backup := ofStackGres(db, sgBackupGVK, map[string]any{"sgCluster": sgClusterName(db), "managedLifecycle": true, "maxRetries": int64(0)})
 	backup.SetName(sgClusterName(db) + "-" + time.Now().UTC().Format("0601021504"))
 	if err := r.Create(ctx, backup); err != nil && !errors.IsAlreadyExists(err) {
 		return fmt.Errorf("ask StackGres for a backup: %w", err)
 	}
+	return nil
+}
+
+// giveUp ends a backup that StackGres doesn't: it would stay "Running" for ever, and as long as it does,
+// StackGres also refuses each change of the database.
+func (r *ChoDatabaseReconciler) giveUp(ctx context.Context, have *backups, after time.Duration) error {
+	one := have.unfinished
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: one.Namespace, Name: one.Name + "-backup"}}
+	if err := r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("stop the backup %s: %w", one.Name, err)
+	}
+	one.Status.Process.Status = "Failed"
+	one.Status.Process.Failure = fmt.Sprintf("it wasn't complete after %s, so chorister gave it up. Its pod didn't run, or was lost", after)
+	backup := &unstructured.Unstructured{}
+	backup.SetGroupVersionKind(sgBackupGVK)
+	if err := r.Get(ctx, client.ObjectKey{Namespace: one.Namespace, Name: one.Name}, backup); err != nil {
+		return fmt.Errorf("read the backup %s: %w", one.Name, err)
+	}
+	setFields(backup.Object, map[string]any{"status": map[string]any{"process": map[string]any{
+		"status": one.Status.Process.Status, "failure": one.Status.Process.Failure}}})
+	if err := r.Update(ctx, backup); err != nil {
+		return fmt.Errorf("say that the backup %s failed: %w", one.Name, err)
+	}
+	if have.failed != nil {
+		have.outdated = append(have.outdated, *have.failed)
+	}
+	have.failed, have.unfinished = one, nil
 	return nil
 }
 
@@ -337,7 +381,16 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		return "", err
 	}
 	db.Status.LastBackup = have.last
+	timeout := backupTimeout(db)
+	if one := have.unfinished; one != nil && time.Since(one.CreationTimestamp.Time) >= timeout+backupPatience {
+		if err := r.giveUp(ctx, have, timeout+backupPatience); err != nil {
+			return "", err
+		}
+	}
 	since, retry := time.Now().Add(-backupEvery), backupRetry
+	if have.last == nil {
+		retry = lastBackupRetry
+	}
 	asked := plan.leaves(db)
 	if !asked.IsZero() {
 		since, retry = asked, lastBackupRetry
@@ -364,8 +417,20 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	case plan.problem != "":
 		return say(metav1.ConditionFalse, "NoAccess", last+", and gets no new one: "+plan.problem)
 	case have.failed != nil:
+		why := redact.Text(strings.TrimSpace(have.failed.Status.Process.Failure))
+		if strings.HasSuffix(why, timedOut) {
+			why = "it wasn't complete in the time that chorister gives it, so StackGres stopped it. Look at the database's way to the bucket. " +
+				"chorister tries again, and SGBackup " + have.failed.Name + " has what was logged"
+		}
+		if why == "" {
+			why = "StackGres doesn't say why. That happens when its pod is lost, for example with its node"
+		}
+		// The rest is the log of wal-g, and stays in the SGBackup.
+		if at := strings.LastIndex(why, "\nERROR: "); at >= 0 {
+			why, _, _ = strings.Cut(why[at+1:], "\n")
+		}
 		return say(metav1.ConditionFalse, "BackupFailed", fmt.Sprintf("%s. The one of %s failed: %s", last,
-			have.failed.CreationTimestamp.UTC().Format(time.RFC3339), redact.Text(strings.TrimSpace(have.failed.Status.Process.Failure))))
+			have.failed.CreationTimestamp.UTC().Format(time.RFC3339), why))
 	case have.last == nil && time.Since(db.CreationTimestamp.Time) < backupTooOld:
 		return say(metav1.ConditionUnknown, "FirstBackup", last)
 	case have.last == nil || time.Since(have.last.StartedAt.Time) >= backupTooOld:

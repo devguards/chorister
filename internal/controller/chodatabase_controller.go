@@ -88,7 +88,7 @@ type ChoDatabaseReconciler struct {
 // +kubebuilder:rbac:groups=stackgres.io,resources=sginstanceprofiles,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgscripts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
-// +kubebuilder:rbac:groups=stackgres.io,resources=sgbackups,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=stackgres.io,resources=sgbackups,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgobjectstorages,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=endpoints,verbs=get
@@ -345,7 +345,9 @@ func (r *ChoDatabaseReconciler) ensureSGCluster(ctx context.Context, db *chorist
 	if plan.storage != "" {
 		// One a day, for as many days as an archived database is kept.
 		keep := int64((archiveRetention(plan.app) + backupEvery - 1) / backupEvery)
-		if err := unstructured.SetNestedSlice(own.Object, []any{map[string]any{"sgObjectStorage": plan.storage, "retention": keep}},
+		// The field with the same name of an SGBackup does nothing (StackGres 1.19.8).
+		timeout := int64(backupTimeout(db) / time.Second)
+		if err := unstructured.SetNestedSlice(own.Object, []any{map[string]any{"sgObjectStorage": plan.storage, "retention": keep, "timeout": timeout}},
 			"spec", "configurations", "backups"); err != nil {
 			return err
 		}

@@ -248,7 +248,9 @@ means:
   and an `SGScript`; StackGres does the rest.
   **Backups, in production only:** `spec.databaseBackups` of the ChoCluster names a bucket that speaks the protocol of S3, and a
   Secret in the namespace of chorister with the keys `accessKeyId` and `secretAccessKey`. chorister then starts a backup of each
-  database once a day, the first as soon as it runs, and again an hour after one failed. The changes in between go to the
+  database once a day, the first as soon as it runs, and again an hour after one failed (five minutes, if there is none at all). A backup may
+  take 15 minutes and one more for each GiB of the volume. Then StackGres stops it, and it counts as failed. While nothing listens at the
+  address of the bucket, it fails by itself after about ten minutes (seen). If its pod never runs or is lost, chorister ends it five minutes later. Until then no other starts. The changes in between go to the
   bucket all the time. The condition `BackedUp` and `Ready` say of when the last complete one is and where it lies, that one failed and
   why, or that it is older than two days. Without that field they say that there are no backups. A sandbox never has any. Tried
   with a bucket in the cluster (s3mock). **Restoring:** `spec.restoreFrom` of a ChoDatabase takes the path that `status.lastBackup` names. A

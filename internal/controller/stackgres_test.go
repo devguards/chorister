@@ -28,7 +28,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -54,6 +56,9 @@ func withStackGres(writes *int, objects ...client.Object) client.Client {
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
 				u, ok := o.(*unstructured.Unstructured)
+				if ok && u.GetCreationTimestamp() == (metav1.Time{}) {
+					u.SetCreationTimestamp(metav1.Now()) // as an API server does
+				}
 				if !ok || u.GroupVersionKind() != sgClusterGVK && u.GroupVersionKind() != sgScriptGVK {
 					return c.Create(ctx, o, opts...)
 				}
@@ -340,6 +345,7 @@ var _ = Describe("A database with StackGres", func() {
 			}
 			return b
 		}
+		running := func() map[string]any { return map[string]any{"status": "Running"} }
 		done, failed := func() map[string]any { return map[string]any{"status": "Completed"} }, func() map[string]any { return map[string]any{"status": "Failed", "failure": "no way\n"} }
 
 		It("is backed up to the bucket, at once and only once", func() {
@@ -347,7 +353,7 @@ var _ = Describe("A database with StackGres", func() {
 			said, condition := round(w)
 			Expect(said).To(Equal("It has no backup yet"))
 			Expect(condition.Status).To(Equal(metav1.ConditionUnknown))
-			Expect(settings(w)).To(Equal([]any{map[string]any{"sgObjectStorage": "pay-main", "retention": int64(40)}}))
+			Expect(settings(w)).To(Equal([]any{map[string]any{"sgObjectStorage": "pay-main", "retention": int64(40), "timeout": int64(1500)}}))
 			copied := &corev1.Secret{}
 			Expect(w.client.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: "pay--database--main-backups"}, copied)).To(Succeed())
 			Expect(copied.Data).To(Equal(map[string][]byte{"accessKeyId": []byte("id"), "secretAccessKey": []byte("secret")}))
@@ -363,7 +369,7 @@ var _ = Describe("A database with StackGres", func() {
 				"spec", "configurations", "backups")).To(Succeed())
 			Expect(w.client.Update(ctx, &cluster)).To(Succeed())
 			round(w)
-			Expect(settings(w)).To(Equal([]any{map[string]any{"sgObjectStorage": "pay-main", "retention": int64(40), "path": "p"}}))
+			Expect(settings(w)).To(Equal([]any{map[string]any{"sgObjectStorage": "pay-main", "retention": int64(40), "timeout": int64(1500), "path": "p"}}))
 
 			By("a key that is gone, which leaves what is there")
 			Expect(w.client.Delete(ctx, key.DeepCopy())).To(Succeed())
@@ -408,7 +414,17 @@ var _ = Describe("A database with StackGres", func() {
 			Entry("a failed one after it", []client.Object{backup("b", 25*time.Hour, done()), backup("f", time.Minute, failed())}, metav1.ConditionFalse, "BackupFailed", "failed: no way", false),
 			Entry("one that failed a while ago", []client.Object{backup("f", 2*time.Hour, failed())}, metav1.ConditionFalse, "BackupFailed", "It has no backup yet. The one of", true),
 			Entry("a failed one before it", []client.Object{backup("b", time.Hour, done()), backup("f", 2*time.Hour, failed())}, metav1.ConditionTrue, "Recent", "folder/b", false),
-			Entry("one that hangs", []client.Object{backup("h", 25*time.Hour, map[string]any{"status": "Running"})}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", true),
+			Entry("one that takes its time", []client.Object{backup("h", 5*time.Minute, running())}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", false),
+			Entry("one that StackGres stopped", []client.Object{backup("b", 25*time.Hour, done()), backup("h", 26*time.Minute, map[string]any{"status": "Failed",
+				"failure": "a long log\ncommand terminated with exit code 124\n"})}, metav1.ConditionFalse, "BackupFailed", "failed: it wasn't complete in the time that chorister gives it", false),
+			Entry("one whose pod was lost", []client.Object{backup("b", 25*time.Hour, done()), backup("h", 26*time.Minute, map[string]any{"status": "Failed"})},
+				metav1.ConditionFalse, "BackupFailed", "failed: StackGres doesn't say why. That happens when its pod is lost", false),
+			Entry("one that failed with a long log", []client.Object{backup("b", 25*time.Hour, done()), backup("h", 26*time.Minute, map[string]any{"status": "Failed",
+				"failure": "INFO: one\nERROR: two\nERROR: the bucket is away\ncommand terminated with exit code 1\n"})}, metav1.ConditionFalse, "BackupFailed",
+				"failed: ERROR: the bucket is away", false),
+			Entry("one that nobody stops, although one failed before", []client.Object{backup("b", 25*time.Hour, done()), backup("f", 2*time.Hour, failed()),
+				backup("h", 31*time.Minute, running())}, metav1.ConditionFalse, "BackupFailed", "failed: it wasn't complete after 30m0s, so chorister gave it up", false),
+			Entry("one that failed soon after it was asked for the first time", []client.Object{backup("f", 6*time.Minute, failed())}, metav1.ConditionFalse, "BackupFailed", "failed: no way", true),
 			Entry("one that somebody else wrote", []client.Object{backup("b", time.Hour, done(), func(b *unstructured.Unstructured) { b.SetLabels(nil) })}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", true),
 			Entry("one in another bucket", []client.Object{backup("b", time.Hour, done(), func(b *unstructured.Unstructured) {
 				_ = unstructured.SetNestedField(b.Object, "old", "status", "sgBackupConfig", "storage", "s3Compatible", "bucket")
@@ -439,6 +455,20 @@ var _ = Describe("A database with StackGres", func() {
 			Entry("soon after one failed", func() *unstructured.Unstructured { return backup("f", 6*time.Minute, failed()) }, true, true, "failed: no way"),
 			Entry("but not at once", func() *unstructured.Unstructured { return backup("f", 4*time.Minute, failed()) }, true, false, "failed: no way"),
 		)
+
+		It("ends a backup that hangs before the next one starts", func() {
+			job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "h-backup"}}
+			w := start(same, bucket, key, job, backup("h", 61*time.Minute, running()))
+			round(w)
+			Expect(apierrors.IsNotFound(w.client.Get(ctx, client.ObjectKeyFromObject(job), job))).To(BeTrue(), "its pod could still start")
+			there := list(w, sgBackupGVK)
+			Expect(there).To(HaveLen(2))
+			state, _, _ := unstructured.NestedString(there[0].Object, "status", "process", "status")
+			Expect([]string{there[0].GetName(), state}).To(Equal([]string{"h", "Failed"}))
+			_, condition := round(w)
+			Expect(condition.Reason).To(Equal("BackupFailed"), "until one is complete")
+			Expect(list(w, sgBackupGVK)).To(HaveLen(2), "one at a time")
+		})
 
 		It("doesn't wait after one that failed before somebody asked for the deletion", func() {
 			have := &backups{failed: &sgBackup{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(time.Now().Add(-2 * time.Minute))}}}
