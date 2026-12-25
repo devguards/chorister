@@ -41,7 +41,7 @@ chorister were installed with the commands of the README and of `chorister setup
 
 | 01 | 02 | 03 | 04 | 05 | 09 | 10 | 12 | 14 | 15 | 16 | 17 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 26 of 26 | 18 of 18 | 16 of 16 | 8 of 8 | 8 of 8 | 7 of 7 | 20 of 20 | 15 of 15 | 19 of 19 | 9 of 9 | 12 of 12 | 15 of 15 |
+| 26 of 26 | 18 of 18 | 16 of 16 | 8 of 8 | 8 of 8 | 7 of 7 | 20 of 20 | 17 of 17 | 19 of 19 | 9 of 9 | 12 of 12 | 15 of 15 |
 
 With other work on the same machine, one round of probes can take longer than the 20 seconds a path has to
 open or close. The checks then wait for one more round. Answers get slow too, through Envoy and past it alike: the
@@ -469,6 +469,8 @@ Everything is tried with real requests.
 - [x] `chorister admin isolate --domain payments`: every path in and out is closed, DNS included. Connections that were
   open carry nothing any more. The pods of the domain still reach each other. A promotion is refused.
 - [x] `chorister admin unisolate --domain payments`: exactly the declared paths are open again, and promotions can be requested.
+- [x] No false alarm: the audit log has no `ForeignNetworkPolicyFound`, and `NetworkIsolated` is True for production and for
+  the sandbox. Needs the monitoring stack of a ChoCluster.
 
 ---
 

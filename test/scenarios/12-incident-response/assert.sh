@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Scenario 12: Incident Response — Isolate and Recover — assert.sh
-# Requires: Cilium with its Gateway API, the chorister CLI and python3 on this machine
+# Requires: Cilium with its Gateway API, a ChoCluster whose monitoring stack is up, the chorister CLI
+# and python3 on this machine
 #
 # SCENARIO_OUTSIDE_IP is the address at which pods reach this machine; the default fits Kind
 # on Linux. A server here stands in for a partner on the internet.
@@ -16,12 +17,13 @@ source "${LIB_DIR}/traffic.sh"
 APP=scen12-shop
 PAY="${APP}-payments"
 NAMESPACES=("$PAY" "${APP}-web" scen12-bank-office scen12-outside)
-SERVER=""
+SERVER="" LOKI="" START=$SECONDS
 
 echo "--- Scenario 12: Incident Response — Isolate and Recover ---"
 traffic_require_cluster "${NAMESPACES[@]}"
 stop() {
-  if [[ -n "$SERVER" ]]; then kill "$SERVER" 2>/dev/null || true; fi
+  local pid
+  for pid in $SERVER $LOKI; do kill "$pid" 2>/dev/null || true; done
   # The CLI finds applications only in cho-system, which isn't this scenario's to delete
   kctl delete choapplication -n cho-system "$APP" scen12-bank --ignore-not-found --timeout=60s >/dev/null || true
   kctl get chopromotionrequest -n cho-system -o name | { grep "/${PAY}-" || true; } |
@@ -141,5 +143,25 @@ assert_eq True "$(health)" "the domain is healthy again"
 rc=0
 cli promote --app "$APP" --domain payments --sandbox promoter || rc=$?
 assert_eq 0 "$rc" "promotions can be requested again"
+
+# ── No false alarm ───────────────────────────────────────────────────────────
+
+# Everything above was done by chorister, so it may not report a rule as somebody else's. It looks
+# after each change, so an alarm that came and went is in the log only.
+# Not kctl: a function in the background is a shell of its own, and killing that leaves kubectl running
+MON="$(kctl get chocluster -o jsonpath='{.items[0].spec.observability.monitoringNamespace}')"
+kubectl ${KUBECTL_CONTEXT:+--context "$KUBECTL_CONTEXT"} port-forward -n "${MON:-cho-monitoring}" svc/loki 13112:3100 >/dev/null 2>&1 &
+LOKI=$!
+for _ in $(seq 20); do
+  rc=0
+  log="$(cho admin audit --loki-url http://localhost:13112 --since "$((SECONDS - START))s" --limit 1000 -o json 2>/dev/null)" || rc=$?
+  if [[ "$rc" == 0 && "$log" == *DomainRestored*"$APP"* ]]; then break; fi
+  sleep 1
+done
+assert_eq "yes 0" "$(grep -q "$APP" <<<"$log" && echo yes || echo no) $(grep -c ForeignNetworkPolicyFound <<<"$log" || true)" \
+  "the audit log has what happened, and no network rule of somebody else in it"
+assert_eq "True True" "$(kctl get choapplication "$APP" -n cho-system -o jsonpath='{.status.conditions[?(@.type=="NetworkIsolated")].status}') $(
+  kctl get chosandbox "${PAY}-promoter" -n cho-system -o jsonpath='{.status.conditions[?(@.type=="NetworkIsolated")].status}')" \
+  "NetworkIsolated is True for production and for the sandbox"
 
 print_summary
