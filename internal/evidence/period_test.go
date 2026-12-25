@@ -55,6 +55,28 @@ func linesAbout(title string, found []finding) (lines []string) {
 	return lines
 }
 
+// The bundle doesn't have the policies next to the audit log, so it can't tell by them that one is right again.
+func TestAlteredPolicyOfTheMonitoringStack(t *testing.T) {
+	began := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	altered := func(action string) audit.Event {
+		return audit.Event{Action: action, Resource: "ChoCluster/cluster", Details: map[string]string{"policy": "NetworkPolicy cho-monitoring/loki",
+			"altered": "spec.ingress", "found": `{"spec":{"podSelector":{},"ingress":[{"from":[{"namespaceSelector":{}}]}]}}`}}
+	}
+	const says = "**A network policy of chorister that something changed on its way into the cluster**: NetworkPolicy cho-monitoring/loki lets in every namespace, any port. " +
+		"Changed: spec.ingress. It is there to keep others out of the audit log and the metrics. The check audit-log-access says whether the network is open now"
+	c := &content{access: &access.Matrix{}, policies: []unstructured.Unstructured{}, log: events(began, altered("ForeignNetworkPolicyFound"))}
+	m := &Manifest{Application: shop, CollectedAt: began.Add(24 * time.Hour)}
+	f := newSummary(m, c).f
+	if want := says + ". Since 2026-01-01 01:00:00 (see event 1)"; !slices.ContainsFunc(f.holds, func(f finding) bool { return f.markdown() == want }) {
+		t.Errorf("want %s\namong %+v\nended %+v", want, f.holds, f.ended)
+	}
+	c.log = events(began, altered("ForeignNetworkPolicyFound"), altered("ForeignNetworkPolicyGone"))
+	f = newSummary(m, c).f
+	if want := "From 2026-01-01 01:00:00 to 02:00:00: " + says + " (see events 1 and 2)"; !slices.ContainsFunc(f.ended, func(f finding) bool { return f.markdown() == want }) {
+		t.Errorf("want %s\namong %+v", want, f.ended)
+	}
+}
+
 // Part 1 has what is wrong when the bundle is collected, however long ago it began, and
 // what was wrong at any time in the period. That holds for every kind of finding.
 func TestFindingsOverThePeriod(t *testing.T) {

@@ -530,6 +530,12 @@ func (e *episode) finding(rank rank, title, detail string) finding {
 	return f
 }
 
+// ofTheCluster says whether it is about a ChoCluster, so about what all applications share.
+func (e *episode) ofTheCluster() bool {
+	r := cmp.Or(e.last, e.end)
+	return r != nil && strings.HasPrefix(r.Resource, "ChoCluster/")
+}
+
 func (e *episode) ended() bool { return e.end != nil || !e.over.IsZero() }
 
 // detail returns what the events say about one detail, the newest first.
@@ -867,7 +873,11 @@ func (s *summary) passed(check string) bool {
 // remarkable things: the log can lack how something began, or that it is over.
 func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, now map[string][]string) []*episode {
 	all := episodes(events, found, gone, detail)
-	isGone := func(name string) bool {
+	isGone := func(e *episode) bool {
+		name := e.name
+		if e.ofTheCluster() && (detail == ofPolicy || detail == ofGuest || detail == ofObject) {
+			return false // The bundle doesn't have it.
+		}
 		switch detail {
 		case "":
 			return s.passed(report.AdmissionRulesControl)
@@ -875,12 +885,6 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 			return s.passed(report.BackupsControl)
 		case ofPolicy:
 			return s.policyGone(name)
-		case ofGuest:
-			return false // The bundle doesn't have it.
-		case ofObject:
-			if strings.HasPrefix(name, "ChoCluster ") {
-				return false // The bundle doesn't have it.
-			}
 		}
 		return now != nil && !slices.Contains(now[detail], name)
 	}
@@ -890,7 +894,7 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 		}
 	}
 	for _, e := range all {
-		if isGone(e.name) {
+		if isGone(e) {
 			s.notThere(e)
 		}
 	}
@@ -928,7 +932,10 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 					found.detail += ". Changed: " + fields
 				}
 				found.about = []string{name}
-				if e.ended() {
+				if e.ofTheCluster() {
+					found.advice = "It is there to keep others out of the audit log and the metrics. The check audit-log-access says whether the network is open now"
+				}
+				if e.ended() || e.ofTheCluster() {
 					f.add(found)
 				} else {
 					strays = append(strays, stray{found, name, opened})
