@@ -777,6 +777,39 @@ var _ = Describe("Audit events", func() {
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app))).To(BeTrue())
 	})
 
+	// README, "Cleaning up after an application that is gone".
+	It("takes away what an application left behind, when somebody makes it again and deletes it", func() {
+		app := newApp("api", "web")
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		goingAway := func(domain string) bool {
+			namespace := &corev1.Namespace{}
+			ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKey{Name: name + "-" + domain}, namespace)).To(Succeed())
+			return !namespace.DeletionTimestamp.IsZero()
+		}
+		app.Finalizers = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		Expect(goingAway("api")).To(BeFalse())
+
+		By("a domain that the new one doesn't have keeps its namespace")
+		app = newApp("api")
+		settle(r, app)
+		edit(app, "frank", edits.Deletion, func() {})
+		settle(r, app)
+		Expect(goingAway("api")).To(BeTrue())
+		Expect(goingAway("web")).To(BeFalse())
+
+		By("with all of its domains, nothing stays")
+		log.Events = nil
+		app = newApp("web")
+		settle(r, app)
+		edit(app, "frank", edits.Deletion, func() {})
+		settle(r, app)
+		Expect(goingAway("web")).To(BeTrue())
+		Expect(events()).To(ContainElements("DomainNamespaceDeleted by frank", "ApplicationDeleted by frank"))
+	})
+
 	It("takes no note of an earlier deletion that failed for the one that happened", func() {
 		now := metav1.Now()
 		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &now, Annotations: map[string]string{}}}

@@ -336,8 +336,7 @@ func TestSetup(t *testing.T) {
 	c = connect(cfg)
 	bundle := filepath.Join(t.TempDir(), "bundle")
 	collect := []string{"admin", "evidence", "collect", "--app", "shop", "--output", bundle}
-	refused(c, "or its namespace with --loki-namespace (cho-monitoring", collect...)
-	refused(c, "kubectl port-forward -n mon svc/loki", append(collect, "--loki-namespace", "mon")...)
+	refused(c, "kubectl port-forward -n cho-monitoring svc/loki 3100:3100, then --loki-url", collect...)
 	says(run(append(collect, "--loki-url", loki.URL)...), "The application was deleted at", "by ada@example.com (event 1)")
 	says(run("admin", "evidence", "verify", bundle, "--allow-unknown-origin"), "the bundle of a deleted application")
 	says(run("admin", "audit", "verify", "--loki-url", loki.URL), "2")

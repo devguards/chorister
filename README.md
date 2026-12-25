@@ -492,11 +492,24 @@ The same command makes a bundle about an application that is gone, from the audi
 - Only the event `ApplicationDeleted` or `ApplicationGone` in a log without a gap shows a deletion. A name that nobody had is an error and gives no bundle.
 - `ApplicationGone` means that somebody took the application away past chorister, for example by removing its finalizer while the webhooks were off. chorister notices that within a minute, or when it runs again. The summary says between which times it went and that nobody knows who did it. What was wrong then isn't called over, because the namespaces may still be there.
 - `--since` has to reach back to before the deletion. The error says how many days that takes. The summary says so if the application is older than the period.
-- It also works after `chorister uninstall`, while nobody deletes the namespaces `cho-system` and `cho-monitoring`. Nothing in the cluster says then where the log is, so say it: `--loki-url http://localhost:3100` with the port-forward above, or `--loki-namespace cho-monitoring` for a command that runs in the cluster. `uninstall` prints the commands, also without `--confirm`. `admin audit` and `admin audit verify` have the same flags.
+- It also works after `chorister uninstall`, while nobody deletes the namespaces `cho-system` and `cho-monitoring`. Nothing in the cluster says then where the log is, so say it: `--loki-url http://localhost:3100` with the port-forward above. `uninstall` prints the commands, also without `--confirm`. `admin audit` and `admin audit verify` have the same flag.
 - `verify` looks for the deletion in the log of the bundle: the application, the person, the time and the number of the event. Exactly the files that need the live application may be missing.
 - If a new application has the name, you get the bundle of the new one, and its summary names the old one with the number of the event. `--deletion NUMBER` collects the old one. `verify` fails on that bundle without `--allow-partial`, so that nobody takes it for evidence about the application that is there now.
 
 You need the rights that `admin access` needs, and must be able to read chorister's own resources and ConfigMap `chorister-audit-head` in `cho-system`.
+
+#### Cleaning up after an application that is gone
+
+After `ApplicationGone` the namespaces of the application are still there, with everything in them, and chorister looks after them no more. To clean up, make the ChoApplication again under the same name, with all the domains it had. chorister takes the namespaces back. Then delete it in the ordinary way:
+
+```bash
+kubectl get namespace -o custom-columns='NAME:.metadata.name,OWNER:.metadata.annotations.chorister\.dev/owner' | grep 'ChoApplication/cho-system/shop$'
+kubectl apply -f shop.yaml
+kubectl wait --for=jsonpath='{.status.domainNamespaces.pay}' choapplication/shop -n cho-system --timeout=2m
+chorister admin app delete shop --confirm
+```
+
+The first command lists what is left: `shop-pay` is the domain `pay`. A domain that the new application doesn't have keeps its namespace; then do it again with that domain. Don't delete the namespaces by hand: this way chorister makes a last backup of a database first, if there is a bucket, and the audit log says who deleted what.
 
 ### Checking a bundle
 

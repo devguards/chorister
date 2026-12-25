@@ -71,7 +71,7 @@ new one has that number.
 it.
 
 This also works after "chorister uninstall", as long as nobody deletes the namespaces with the audit log and its
-end. Nothing in the cluster says then where Loki is, so give --loki-url or --loki-namespace.
+end. Nothing in the cluster says then where Loki is, so give --loki-url.
 
 The audit log is read from Loki. See "chorister admin audit" for how to say where that is.`,
 		Example: `  chorister admin evidence collect --app myproduct
@@ -171,7 +171,7 @@ The audit log is read from Loki. See "chorister admin audit" for how to say wher
 	cmd.Flags().StringP("output", "o", "", "New file (.tar.gz) or directory (default evidence-APP-TIME.tar.gz)")
 	cmd.Flags().String("sign-key", "", "File with an Ed25519 private key (PEM) to sign the bundle with")
 	cmd.Flags().Bool("allow-partial", false, "Don't fail if something could not be collected")
-	addLokiFlags(cmd)
+	addLokiFlag(cmd)
 	return cmd
 }
 

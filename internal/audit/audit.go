@@ -146,11 +146,6 @@ func ClusterLokiURL(cluster *choristerv1alpha1.ChoCluster) string {
 	if namespace == "" {
 		return ""
 	}
-	return LokiURLIn(namespace)
-}
-
-// LokiURLIn returns the address of the Loki that chorister runs in a namespace.
-func LokiURLIn(namespace string) string {
 	return fmt.Sprintf("http://loki.%s.svc:3100", namespace)
 }
 
