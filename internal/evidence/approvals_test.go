@@ -189,12 +189,20 @@ func TestWhatARequestTakesAway(t *testing.T) {
 		"- first removes ChoCompute/old\n",
 		"- first doesn't use any more: ChoCache/shards: volume claim data-shards-1, kept at least until 2027-01-02\n",
 		"- first: ChoQueue/jobs starts with the data of ChoQueue/jobs on volume claim data-jobs-0 of 2027-01-02\n",
-		"- the approvers of first were warned: ChoDatabase/ledger gets no backups; Production will run whatever these tags stand for\n",
 	}
-	s := newSummary(&Manifest{}, &content{promotions: []choristerv1alpha1.ChoPromotionRequest{{ObjectMeta: metav1.ObjectMeta{Name: "first"},
-		Status: choristerv1alpha1.ChoPromotionRequestStatus{Content: takes}}}})
-	s.promotionSection()
-	expectText(t, s.String(), append([]string{"What these requests change in production, as the approvers saw it."}, want...), nil)
+	const warnings = ": ChoDatabase/ledger gets no backups; Production will run whatever these tags stand for\n"
+	approvers, nobody := append(want, "- the approvers of first were warned"+warnings), append(want[:len(want):len(want)], "- the request first warned"+warnings)
+	content := &content{promotions: []choristerv1alpha1.ChoPromotionRequest{{ObjectMeta: metav1.ObjectMeta{Name: "first"},
+		Status: choristerv1alpha1.ChoPromotionRequestStatus{Content: takes}}}}
+	live := func() string {
+		s := newSummary(&Manifest{}, content)
+		s.promotionSection()
+		return s.String()
+	}
+	const heading = "What these requests change in production if they are carried out, as they show it to those who decide."
+	expectText(t, live(), append(nobody, heading), []string{"approvers"})
+	content.promotions[0].Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: "bea"}}
+	expectText(t, live(), append(approvers, heading), nil)
 
 	life := aLife()
 	for i := range life {
@@ -202,8 +210,17 @@ func TestWhatARequestTakesAway(t *testing.T) {
 			life[i].Details = takes.Details()
 		}
 	}
-	expectText(t, string(mustCollectDeleted(t, chainOf(t, 120, founded(life)...), 0).Files[SummaryFile]),
-		append([]string{"What these requests took out of production or left there, and what their approvers were warned of."}, want...), nil)
+	gone := func() string {
+		return string(mustCollectDeleted(t, chainOf(t, 120, founded(life)...), 0).Files[SummaryFile])
+	}
+	const loggedHeading = "What these requests take out of production or leave there if they are carried out, and what they warned of."
+	expectText(t, gone(), append(approvers, loggedHeading), nil)
+	for i := range life {
+		if life[i].Action == approved {
+			life[i].Action = requested
+		}
+	}
+	expectText(t, gone(), append(nobody, loggedHeading), []string{"the approvers of"})
 }
 
 // What changed in a membership without an edit goes on as long as its record says so.

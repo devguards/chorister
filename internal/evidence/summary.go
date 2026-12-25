@@ -334,7 +334,7 @@ func (s *summary) promotionSection() {
 // maxShownChanges is how many fields of one request the summary has room for.
 const maxShownChanges = 20
 
-// changes lists what the approvers saw that each request changes in production.
+// changes lists what each request says that it changes in production.
 func (s *summary) changes() {
 	var items []string
 	for i := range s.c.promotions {
@@ -359,17 +359,17 @@ func (s *summary) changes() {
 		if left > 0 {
 			items = append(items, text(fmt.Sprintf("%s: and %s, see %s", s.c.promotions[i].Name, number(left, "more field", "more fields"), promotionsFile)))
 		}
-		items = append(items, besides(s.c.promotions[i].Name, content.Details())...)
+		items = append(items, besides(s.c.promotions[i].Name, content.Details(), len(s.c.promotions[i].Status.Approvals) > 0)...)
 	}
 	if len(items) > 0 {
-		s.line("What these requests change in production, as the approvers saw it. They also saw the values of variables, commands and labels, which are left out here.\n")
+		s.line("What these requests change in production if they are carried out, as they show it to those who decide. They also show the values of variables, commands and labels, which are left out here.\n")
 		s.list(items)
 	}
 }
 
-// besides says what a request does in production apart from changing components, and what its approvers were warned of, going by
-// the details that its events have.
-func besides(request string, details map[string]string) (items []string) {
+// besides says what a request does in production apart from changing components, and what it warned of, going by the
+// details that its events have. Only somebody who approved it is known to have been warned.
+func besides(request string, details map[string]string, approved bool) (items []string) {
 	for _, what := range []struct{ detail, does string }{
 		{"archives", " archives "}, {"removes", " removes "}, {"leaves", " doesn't use any more: "}, {"startsWith", ": "},
 	} {
@@ -378,7 +378,11 @@ func besides(request string, details map[string]string) (items []string) {
 		}
 	}
 	if warnings := details["warnings"]; warnings != "" {
-		items = append(items, text("the approvers of "+request+" were warned: "+short(warnings)))
+		who := "the request " + request + " warned: "
+		if approved {
+			who = "the approvers of " + request + " were warned: "
+		}
+		items = append(items, text(who+short(warnings)))
 	}
 	return items
 }
