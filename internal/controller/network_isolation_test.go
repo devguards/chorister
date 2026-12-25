@@ -363,6 +363,39 @@ var _ = Describe("Application isolation", func() {
 		Expect(network.Status.Conditions[0].Message).To(ContainSubstring("use another port for ingress"))
 	})
 
+	It("closes a way that an edit took out before it looks at anything else, unless somebody changed its policy", func() {
+		app := newApp("swift",
+			choristerv1alpha1.DomainSpec{Name: "pay", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "auth", Services: []string{"api"}, Port: 8080}}},
+			choristerv1alpha1.DomainSpec{Name: "auth", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"api"}, Port: 8080}})
+		Expect(reconcileApp(app)).To(Succeed())
+		const out, in = "allow-egress-to-auth-8080", "allow-ingress-from-pay-8080"
+		changed := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, keyOf("swift-auth", in), changed)).To(Succeed())
+		changed.Spec.Ingress = []networkingv1.NetworkPolicyIngressRule{{}}
+		Expect(k8sClient.Update(ctx, changed)).To(Succeed())
+
+		// What is there when the inspection reads the policies of a domain.
+		seen := map[string][]string{}
+		base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		slow := interceptor.NewClient(base, interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+			of := (&client.ListOptions{}).ApplyOptions(options).Namespace
+			if _, plain := list.(*unstructured.UnstructuredList); plain && list.GetObjectKind().GroupVersionKind().Kind == "NetworkPolicyList" && seen[of] == nil {
+				seen[of] = policyNames(of)
+			}
+			return c.List(ctx, list, options...)
+		}})
+		log := &switchLogger{}
+		app.Spec.Domains[0].Consumes = nil
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		_, err = (&ChoApplicationReconciler{Client: slow, Scheme: k8sClient.Scheme(), AuditLogger: log}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(seen["swift-pay"]).To(And(ContainElement("default-deny"), Not(ContainElement(out))))
+		Expect(seen["swift-auth"]).To(ContainElement(in), "the audit log has to get the change first")
+		Expect(policyNames("swift-auth")).NotTo(ContainElement(in))
+		Expect(log.GetEvents()).To(ContainElement(HaveField("Action", actionRulesChanged)))
+	})
+
 	It("closes paths in one domain when another domain fails, and says so", func() {
 		app := newApp("joint",
 			choristerv1alpha1.DomainSpec{Name: "a-b"},

@@ -92,6 +92,8 @@ means:
   come from Git with its names. Until the ChoCompute is in production its way is closed, and `Valid` or `LinksReady` lists every name that waits. A promotion that would remove a compute that is named fails (`ArchivedDependency`).
   Who approves a promotion sees every way of the domain and for whom it is (`status.content.ways`), and has to be asked again if one
   opens after the request (`WaysChanged`). Taking a name out closes at once, also while the audit log is down. Adding one waits for the log.
+  An open connection of the program ended within a second after the edit (measured eight times on a cluster on 2026-12-25, with the machine half
+  busy). It takes longer when the machine is overloaded, or when chorister is still at work on the edit before.
   Taking out the last one with `computes` itself opens the way to the whole domain, so an empty list is refused.
   Two limits: a domain is open inside, so a neighbour can still ask the program that has the way. And the login to a database is
   one for the whole domain: any ChoCompute there can name its Secret, but only those with the way get to the database.

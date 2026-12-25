@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -141,6 +142,66 @@ func leftRules(app *choristerv1alpha1.ChoApplication, owners ownership.Owners, d
 	}
 	return rules
 }
+
+// closeRemoved closes the ways that an edit took out, before anything else: inspectRules looks at all that
+// is in the namespaces, which takes seconds on a busy cluster. It only deletes policies that still are as chorister
+// wrote them. One that somebody changed waits for inspectRules, which puts that on record, and one that is
+// handed over or gets narrower waits for closePaths.
+func (r *ChoApplicationReconciler) closeRemoved(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners) error {
+	dns, err := compiler.ClusterDNS(ctx, r.Client)
+	if err != nil {
+		return err
+	}
+	databases, err := compiler.ReadDatabases(ctx, r.Client)
+	if err != nil {
+		return err
+	}
+	declared := stillDeclared(app)
+	wanted, handed := map[string]bool{}, map[string]bool{}
+	for _, domain := range append(slices.Clone(declared.Spec.Domains), leftDomains(declared)...) {
+		for _, object := range domainObjects(declared, domain, neighbours, owners, dns, databases, compiler.Metrics{}) {
+			wanted[ruleKey(object)] = true
+			handed[compiler.WholeDomain(ruleKey(object))] = true
+		}
+	}
+	keeper := r.keeper(app)
+	keeper.recall()
+	written := keeper.rules().Written
+	var gone []*unstructured.Unstructured
+	for key, entry := range written {
+		_, state, known := strings.Cut(entry, "/")
+		if !known || wanted[key] || handed[key] || wanted[compiler.WholeDomain(key)] {
+			continue
+		}
+		found, err := keeper.readRule(ctx, key)
+		if err != nil {
+			return err
+		}
+		if found != nil && slices.Contains(waysOpen, found.GetLabels()[compiler.LabelNetpolType]) && sameState(state, ruleState(found)) {
+			written[key] = "" // chorister is about to remove it.
+			gone = append(gone, found)
+		}
+	}
+	if len(gone) == 0 {
+		return nil
+	}
+	if err := r.Status().Update(ctx, app); err != nil {
+		return err
+	}
+	var errs []error
+	for _, policy := range gone {
+		err := r.Delete(ctx, policy, client.Preconditions{ResourceVersion: ptr.To(policy.GetResourceVersion())})
+		if err == nil {
+			logf.FromContext(ctx).Info("Deleted what is no longer declared", "kind", policy.GetKind(), "namespace", policy.GetNamespace(), "name", policy.GetName())
+		} else if !errors.IsConflict(err) {
+			errs = append(errs, client.IgnoreNotFound(err))
+		}
+	}
+	return goerrors.Join(errs...)
+}
+
+// waysOpen are the policies that open a way from one domain to another one.
+var waysOpen = []string{"consumes-egress", "supplies-ingress", "link"}
 
 // closePaths closes what the spec no longer declares and opens nothing, so it can go
 // ahead of the audit log. A domain that left the spec keeps its namespace for now,

@@ -205,7 +205,10 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// on record. Closing doesn't wait: a path nobody declares any more would stay
 	// open for as long as the audit log is down. Putting back what is on record already
 	// doesn't wait either.
-	inspectErr := r.inspectRules(ctx, app, neighbours, owners)
+	inspectErr := r.closeRemoved(ctx, app, neighbours, owners)
+	if !errors.IsConflict(inspectErr) {
+		inspectErr = goerrors.Join(inspectErr, r.inspectRules(ctx, app, neighbours, owners))
+	}
 	if errors.IsConflict(inspectErr) {
 		return ctrl.Result{}, inspectErr
 	}
