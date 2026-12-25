@@ -48,7 +48,6 @@ setup_cluster() {
   fi
   bash "${SCRIPT_DIR}/setup-scenario-cluster.sh" \
     --cluster-name "$CLUSTER_NAME" \
-    --plain-kind \
     --skip-apps
 }
 
@@ -148,8 +147,7 @@ run_parallel() {
     (
       bash "${SCRIPT_DIR}/setup-scenario-cluster.sh" \
         --cluster-name "$cluster_name" \
-        --plain-kind \
-        --skip-apps \
+            --skip-apps \
         >"$log_file" 2>&1
 
       rc=0

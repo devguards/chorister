@@ -10,7 +10,6 @@
 #   --with-stackgres         Install StackGres operator (for real DB scenarios)
 #   --with-nats              Install NATS operator
 #   --with-tetragon          Install Tetragon (for security scenarios)
-#   --plain-kind             Skip Cilium — use plain Kind (faster, no network tests)
 #   --skip-apps              Skip building and loading stub apps
 #   --skip-controller        Skip deploying chorister controller
 #   --dry-run                Print what would happen without doing it
@@ -25,7 +24,6 @@ CLUSTER_NAME="${SCENARIO_CLUSTER:-chorister-scenario}"
 WITH_STACKGRES=0
 WITH_NATS=0
 WITH_TETRAGON=0
-PLAIN_KIND=0
 SKIP_APPS=0
 SKIP_CONTROLLER=0
 DRY_RUN=0
@@ -34,15 +32,14 @@ usage() {
   cat <<'EOF'
 Usage: test/scenarios/setup-scenario-cluster.sh [options]
 
-Creates or updates a Kind cluster for scenario tests. Installs chorister CRDs
-and controller, then optionally loads stub apps and extra operators.
+Creates a Kind cluster with Cilium for scenario tests, installs chorister, then
+optionally loads stub apps and extra operators.
 
 Options:
   --cluster-name NAME      Kind cluster name (default: chorister-scenario)
   --with-stackgres         Install StackGres operator
   --with-nats              Install NATS operator
   --with-tetragon          Install Tetragon
-  --plain-kind             Use plain Kind (no Cilium)
   --skip-apps              Skip building stub apps
   --skip-controller        Skip deploying chorister controller
   --dry-run                Dry run
@@ -66,7 +63,9 @@ while [[ $# -gt 0 ]]; do
     --with-stackgres) WITH_STACKGRES=1; shift ;;
     --with-nats) WITH_NATS=1; shift ;;
     --with-tetragon) WITH_TETRAGON=1; shift ;;
-    --plain-kind) PLAIN_KIND=1; shift ;;
+    --plain-kind)
+      echo "There is no scenario for a cluster without Cilium: chorister refuses to be installed there, because nothing would hold its network rules." >&2
+      exit 1 ;;
     --skip-apps) SKIP_APPS=1; shift ;;
     --skip-controller) SKIP_CONTROLLER=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -83,14 +82,9 @@ create_cluster() {
     return 0
   fi
 
-  if [[ "$PLAIN_KIND" -eq 1 ]]; then
-    log "Creating plain Kind cluster '${CLUSTER_NAME}'"
-    run kind create cluster --name "$CLUSTER_NAME"
-  else
-    log "Creating Cilium-backed Kind cluster '${CLUSTER_NAME}'"
-    run bash "${PROJECT_ROOT}/hack/setup-test-cluster.sh" \
-      --cluster-name "$CLUSTER_NAME"
-  fi
+  log "Creating Cilium-backed Kind cluster '${CLUSTER_NAME}'"
+  run bash "${PROJECT_ROOT}/hack/setup-test-cluster.sh" \
+    --cluster-name "$CLUSTER_NAME"
 }
 
 # ── Controller + CRDs ─────────────────────────────────────────────────────────
@@ -104,7 +98,7 @@ deploy_controller() {
   log "Building chorister binaries"
   run make -C "$PROJECT_ROOT" build
 
-  local IMG="${CONTROLLER_IMG:-controller:latest}"
+  local IMG="${CONTROLLER_IMG:-chorister:dev}"
 
   log "Building controller image: ${IMG}"
   run make -C "$PROJECT_ROOT" docker-build IMG="$IMG"
@@ -112,38 +106,15 @@ deploy_controller() {
   log "Loading controller image into Kind cluster ${CLUSTER_NAME}"
   run kind load docker-image "$IMG" --name "$CLUSTER_NAME"
 
-  log "Installing CRDs into cluster"
-  run kubectl --context "$(kind_context)" apply \
-    -k "${PROJECT_ROOT}/config/crd"
-
-  log "Deploying chorister controller manager"
-  run kubectl --context "$(kind_context)" apply \
-    -k "${PROJECT_ROOT}/config/default" || {
-    # config/default may need an image — fall back to just CRDs and a simple manager pod
-    log "Warning: config/default deploy failed — CRDs are still installed"
-  }
-
-  # Wait for CRDs to be established
-  local crds=(
-    choapplications.chorister.dev
-    chosandboxes.chorister.dev
-    chocomputes.chorister.dev
-    chodatabases.chorister.dev
-    choqueues.chorister.dev
-    chocaches.chorister.dev
-    chonetworks.chorister.dev
-    chostorages.chorister.dev
-    chodomainmemberships.chorister.dev
-    chopromotionrequests.chorister.dev
-    chovulnerabilityreports.chorister.dev
-    choclusters.chorister.dev
-  )
-  for crd in "${crds[@]}"; do
-    run kubectl --context "$(kind_context)" wait crd/"${crd}" \
-      --for=condition=Established --timeout=60s || {
-      log "Warning: CRD ${crd} not ready (may not exist yet)"
-    }
-  done
+  # As README.md says. setup looks at the cluster first, and waits until the controller runs.
+  log "Installing chorister"
+  local kubeconfig
+  kubeconfig="$(mktemp)" # The CLI takes no context
+  run kind export kubeconfig --name "$CLUSTER_NAME" --kubeconfig "$kubeconfig"
+  local rc=0
+  run "${PROJECT_ROOT}/bin/chorister" --kubeconfig "$kubeconfig" setup --image "$IMG" || rc=$?
+  rm -f "$kubeconfig" # It has the rights of a cluster administrator
+  return "$rc"
 }
 
 # ── Stub apps ────────────────────────────────────────────────────────────────

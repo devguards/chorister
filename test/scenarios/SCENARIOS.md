@@ -106,21 +106,21 @@ They should be kept < 10 MB and statically linked.
 
 | # | Scenario | Parallelizable | Cilium required | Personas exercised |
 |---|---|---|---|---|
-| [01](#01-platform-bootstrap) | Platform Bootstrap | ✅ | No | Platform admin |
-| [02](#02-developer-sandbox-workflow) | Developer Sandbox Workflow | ✅ | No | Developer |
-| [03](#03-sandbox-to-production-promotion) | Sandbox → Production Promotion | ✅ | No | Developer + Domain admin |
+| [01](#01-platform-bootstrap) | Platform Bootstrap | ✅ | **Yes** | Platform admin |
+| [02](#02-developer-sandbox-workflow) | Developer Sandbox Workflow | ✅ | **Yes** | Developer |
+| [03](#03-sandbox-to-production-promotion) | Sandbox → Production Promotion | ✅ | **Yes** | Developer + Domain admin |
 | [04](#04-network-isolation-and-cross-domain-traffic) | Network Isolation | ✅ | **Yes** | Platform admin + Developer |
 | [05](#05-internet-ingress-with-jwt-auth) | Internet Ingress with JWT Auth | ✅ | **Yes** | Developer + Platform admin |
-| [06](#06-stateful-resource-archive-safety) | Stateful Resource Archive Safety | ✅ | No | Developer + Platform admin |
-| [07](#07-full-stack-stub-app-health-check) | Full Stack Stub App Health Check | ✅ | No | Developer |
+| [06](#06-stateful-resource-archive-safety) | Stateful Resource Archive Safety | ✅ | **Yes** | Developer + Platform admin |
+| [07](#07-full-stack-stub-app-health-check) | Full Stack Stub App Health Check | ✅ | **Yes** | Developer |
 | [08](#08-security-events-and-vulnerability-reports) | Security Events & Vuln Reports | ✅ | **Yes** | Platform admin |
 | [09](#09-cross-application-link) | Cross-Application Link | ✅ | **Yes** | Developer + Platform admin |
-| [10](#10-domain-membership-rbac-and-expiry) | Domain Membership & RBAC | ✅ | No | Platform admin + Developer |
-| [11](#11-sandbox-finops-budget-enforcement) | Sandbox FinOps Budget Enforcement | ✅ | No | Platform admin + Developer |
+| [10](#10-domain-membership-rbac-and-expiry) | Domain Membership & RBAC | ✅ | **Yes** | Platform admin + Developer |
+| [11](#11-sandbox-finops-budget-enforcement) | Sandbox FinOps Budget Enforcement | ✅ | **Yes** | Platform admin + Developer |
 | [12](#12-incident-response-isolate-and-recover) | Incident Response: Isolate & Recover | ✅ | **Yes** | Platform admin |
 | [14](#14-the-ways-in-and-out-of-the-cluster) | The Ways In and Out of the Cluster | ✅ | **Yes** | Developer + Platform admin |
 | [15](#15-who-reaches-the-audit-log) | Who Reaches the Audit Log | ✅ | **Yes** | Auditor |
-| [16](#16-sensitive-data-only-on-encrypted-disks) | Sensitive Data Only on Encrypted Disks | ✅ | No | Platform admin |
+| [16](#16-sensitive-data-only-on-encrypted-disks) | Sensitive Data Only on Encrypted Disks | ✅ | **Yes** | Platform admin |
 
 ---
 

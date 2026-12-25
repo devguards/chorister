@@ -30,7 +30,6 @@ export KUBECTL_CONTEXT="${CONTEXT:-kind-${CLUSTER_NAME}}"
 if [[ "$SKIP_SETUP" -eq 0 ]]; then
   bash "${SCENARIOS_DIR}/setup-scenario-cluster.sh" \
     --cluster-name "$CLUSTER_NAME" \
-    --plain-kind \
     --skip-apps
 fi
 
