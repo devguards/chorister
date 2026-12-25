@@ -701,7 +701,9 @@ means:
   notes what the log has, which network rules it wrote and who holds a role: an
   administrator could otherwise change a network policy and then the note about it.
   The exceptions are approvals and rejections. A `ChoVulnerabilityReport` is the controller's altogether. The controller makes the notes the
-  actors of its events, with the time of the edit (`editedAt`, `deletedAt`; `firstEditedAt` if one event has several). When
+  actors of its events, with the time of the edit (`editedAt`, `deletedAt`; `firstEditedAt` if one event has several). An event about something
+  that went from production has two times: when somebody asked to delete it (`deletionAskedAt`) and when chorister noticed (`noticedAt`).
+  The evidence says both. When
   several people edit before it looks, the last one is the actor of the change
   and each of the others gets an event of their own, such as `ApplicationEdited`.
   After 100 people and kinds of change without a chance to write an event, the

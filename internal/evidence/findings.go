@@ -1031,8 +1031,12 @@ func lost(who string, detail func(string) string) string {
 	if promotion := detail("promotion"); promotion != "" {
 		text = ", which promotion " + promotion + " had put there"
 	}
-	if deleted := timeIn(detail("deletedAt")); deleted != "" {
-		return text + ". " + cmp.Or(who, "Somebody") + " deleted it at " + deleted
+	if asked := timeIn(detail("deletionAskedAt")); asked != "" {
+		text += ". " + cmp.Or(who, "Somebody") + " asked to delete it at " + asked
+		if noticed := timeIn(detail("noticedAt")); noticed != "" {
+			text += ", and chorister noticed at " + noticed
+		}
+		return text
 	}
 	if when := whenGone(detail); when != "" {
 		text += ". It went " + when
@@ -1111,8 +1115,15 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			}
 			found.rank = changeFailed // Data is lost, but nobody has more access by that.
 			went := ". What went is " + cmp.Or(e.Details["component"], "namespace "+e.Details["namespace"])
-			if e.Actor != "" && e.Details[actorUnknown] == "" {
-				went += ", deleted by " + e.Actor
+			who := ""
+			if e.Details[actorUnknown] == "" {
+				who = e.Actor
+			}
+			if asked, err := time.Parse(time.RFC3339, e.Details["deletionAskedAt"]); err == nil {
+				found.from = asked // It went between that and the event.
+				went += lost(who, func(name string) string { return e.Details[name] })
+			} else if who != "" {
+				went += ", deleted by " + who
 			}
 			if databases == "" {
 				found.title = "Production data was deleted, and its last backup is in the bucket"

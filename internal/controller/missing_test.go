@@ -90,7 +90,7 @@ var _ = Describe("What promotions put into production", func() {
 				Expect(e.Actor).To(Equal(auditActorUnknown))
 				Expect(e.Domain).To(Equal("api"))
 				Expect(e.Details).To(HaveKey(actorUnknownDetail))
-				if e.Details["deletedAt"] == "" {
+				if e.Details[askedDetail] == "" {
 					Expect(e.Details).To(HaveKey("goneBefore"))
 				}
 				out = append(out, e.Action+" "+e.Details["component"]+e.Details["namespace"]+": "+e.Details["state"])
@@ -251,7 +251,7 @@ var _ = Describe("What promotions put into production", func() {
 				if e.Actor == auditActorUnknown {
 					Expect(e.Details).To(HaveKey(actorUnknownDetail))
 				} else {
-					Expect(e.Details).To(And(HaveKey("deletedAt"), Not(HaveKey(actorUnknownDetail))))
+					Expect(e.Details).To(And(HaveKey(askedDetail), Not(HaveKey(actorUnknownDetail))))
 				}
 				out = append(out, e.Action+" by "+e.Actor+", also "+e.Details["alsoAskedToDelete"])
 			}
@@ -335,7 +335,12 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(log.GetEvents()).To(HaveLen(1))
 		e := log.GetEvents()[0]
 		Expect(e.Action + " by " + e.Actor).To(Equal("ArchivedComponentDeleted by paula@example.com"))
-		Expect(e.Details).To(And(HaveKey("deletedAt"), Not(HaveKey(actorUnknownDetail)), Not(HaveKey("goneAfter")), Not(HaveKey("alsoAskedToDelete"))))
+		Expect(e.Details).To(And(HaveKey(askedDetail), Not(HaveKey(actorUnknownDetail)), Not(HaveKey("goneAfter")), Not(HaveKey("alsoAskedToDelete"))))
+		var asked, noticed metav1.Time
+		Expect(asked.UnmarshalQueryParameter(e.Details[askedDetail])).To(Succeed())
+		Expect(noticed.UnmarshalQueryParameter(e.Details[noticedDetail])).To(Succeed())
+		Expect(asked.Time).To(BeTemporally("~", time.Now().Add(-long), time.Minute))
+		Expect(noticed.Time).To(BeTemporally("~", time.Now(), 20*time.Second), "that is another time")
 	})
 
 	DescribeTable("raises no alarm about what StackGres leaves of a database whose deletion is on record, but about all else", func(hangs, byHand bool) {
@@ -954,7 +959,7 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(k8sClient.Patch(ctx, claim(), client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":["example.com/pod"]}}`)))).To(Succeed())
 		Expect(k8sClient.Delete(ctx, claim())).To(Succeed())
 		reconcileApp()
-		Expect(log.GetEvents()[0].Details).To(And(HaveKey("deletedAt"), HaveKeyWithValue("promotion", first), HaveKeyWithValue("volume", production+"-disk"), HaveKey(actorUnknownDetail)))
+		Expect(log.GetEvents()[0].Details).To(And(HaveKey(askedDetail), HaveKeyWithValue("promotion", first), HaveKeyWithValue("volume", production+"-disk"), HaveKey(actorUnknownDetail)))
 		Expect(about()).To(Equal([]string{"ProductionVolumeLost was deleted"}))
 		Expect(condition().Status).To(Equal(metav1.ConditionFalse))
 		Expect(condition().Message).To(ContainSubstring(name + ", with the data of ChoQueue " + production + "/jobs, was deleted (from promotion " + first + ")"))
@@ -1412,7 +1417,7 @@ var _ = Describe("What promotions put into production", func() {
 			Expect(log.GetEvents()).To(HaveLen(1))
 			Expect(log.GetEvents()[0].Action).To(Equal(actionArchiveDeleted))
 			Expect(log.GetEvents()[0].Details).To(And(HaveKeyWithValue("component", l.kind+" "+production+"/"+name),
-				HaveKeyWithValue("claimsDeleted", strings.Join(tt.claims, ", ")), HaveKey("deletedAt")))
+				HaveKeyWithValue("claimsDeleted", strings.Join(tt.claims, ", ")), HaveKey(askedDetail)))
 			log.Events = nil
 			Expect(look()).To(BeFalse())
 			for _, claim := range tt.claims {

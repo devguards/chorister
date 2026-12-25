@@ -344,16 +344,25 @@ func (r *ChoApplicationReconciler) lastComplete(app *choristerv1alpha1.ChoApplic
 	return last
 }
 
-// goneDetails says between which times something disappeared, and when exactly if the object
-// says so.
+const (
+	// askedDetail is when somebody asked to delete something. It goes later than that, for a
+	// database once its last backup is ready.
+	askedDetail = "deletionAskedAt"
+	// noticedDetail is when chorister saw it, which is later still if it wasn't running.
+	noticedDetail = "noticedAt"
+)
+
+// goneDetails says when chorister noticed that something disappeared, and when somebody asked
+// for that if the object says so, or else between which times it went.
 func goneDetails(after, deleted, replaced *metav1.Time) map[string]string {
 	details := map[string]string{actorUnknownDetail: actorNotSeenReason}
 	text := func(at *metav1.Time) string { return at.UTC().Format(time.RFC3339) }
+	now := metav1.Now()
+	details[noticedDetail] = text(&now)
 	if deleted != nil {
-		details["deletedAt"] = text(deleted)
+		details[askedDetail] = text(deleted)
 		return details
 	}
-	now := metav1.Now()
 	before := &now
 	if replaced != nil {
 		before = replaced
@@ -450,7 +459,7 @@ func destroyer(app *choristerv1alpha1.ChoApplication, uid types.UID, deleted, af
 	for _, name := range []string{actorUnknownDetail, "goneBefore", "goneAfter"} {
 		delete(details, name)
 	}
-	details["deletedAt"] = last.At.UTC().Format(time.RFC3339)
+	details[askedDetail] = last.At.UTC().Format(time.RFC3339)
 	var others []string
 	for _, d := range notes[:len(notes)-1] {
 		others = append(others, d.User)

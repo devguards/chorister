@@ -506,22 +506,26 @@ func TestFindingsFromEvents(t *testing.T) {
 			ended: []string{"At 2026-01-01 02:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/default-deny in domain web. " +
 				"chorister put this right at once. It came again and again: 90 times since 2026-01-01T00:50:00Z (see event 2)"}},
 		"what is missing": {events: []audit.Event{
-			event("DomainNamespaceGone", "namespace", "shop-web", "deletedAt", "2026-01-01T00:59:00Z"),
+			event("DomainNamespaceGone", "namespace", "shop-web", "deletionAskedAt", "2026-01-01T00:59:00Z", "noticedAt", "2026-01-01T01:00:00Z"),
 			event("PromotedComponentMissing", "component", "ChoDatabase shop-web/main", "promotion", "p1", "goneAfter", "2026-01-01T00:30:00Z", "goneBefore", "2026-01-01T02:00:00Z"),
 		}, holds: []string{
 			"**Something is missing in production that no promotion took away**: ChoDatabase shop-web/main in domain web, which promotion p1 had put there. " +
 				"It went between 2026-01-01 00:30:00 and 2026-01-01 02:00:00. chorister can't tell who did it, only the log of the Kubernetes API server can. Since 2026-01-01 02:00:00 (see event 2)"},
 			ended: []string{"At 2026-01-01 01:00:00: **The namespace of a domain was deleted, and not by chorister**: shop-web, with everything in it. " +
-				"Somebody deleted it at 2026-01-01 00:59:00. chorister can't tell who did it, only the log of the Kubernetes API server can (see event 1)"}},
+				"Somebody asked to delete it at 2026-01-01 00:59:00, and chorister noticed at 2026-01-01 01:00:00. chorister can't tell who did it, only the log of the Kubernetes API server can (see event 1)"}},
 		"what somebody deleted, with a name": {events: []audit.Event{
 			{Action: "ProductionVolumeLost", Actor: "dana@x", Resource: "ChoApplication/shop", Domain: web, Details: map[string]string{
-				"claim": "PersistentVolumeClaim shop-web/data-jobs-0", "component": "ChoQueue shop-web/jobs", "deletedAt": "2026-01-01T00:59:00Z", "state": "was deleted"}},
+				"claim": "PersistentVolumeClaim shop-web/data-jobs-0", "component": "ChoQueue shop-web/jobs", "deletionAskedAt": "2026-01-01T00:59:00Z", "noticedAt": "2026-01-01T01:00:00Z", "state": "was deleted"}},
 			{Action: "ArchivedComponentDeleted", Actor: "erin@x", Resource: "ChoApplication/shop", Domain: web, Details: map[string]string{
 				"component": "ChoDatabase shop-web/old", "lastBackup": "web/old of 2026-01-01T00:59:00Z in s3://safe/web"}},
+			{Action: "ArchivedComponentDeleted", Actor: "erin@x", Resource: "ChoApplication/shop", Domain: web, Details: map[string]string{
+				"component": "ChoDatabase shop-web/older", "withoutBackup": "web/older", "deletionAskedAt": "2026-01-01T02:52:00Z", "noticedAt": "2026-01-01T03:00:00Z"}},
 		}, holds: []string{"**The volume of a component in production was deleted, or is another one**: PersistentVolumeClaim shop-web/data-jobs-0, with the data of ChoQueue shop-web/jobs. " +
-			"dana@x deleted it at 2026-01-01 00:59:00. It was deleted. Since 2026-01-01 01:00:00 (see event 1)"},
+			"dana@x asked to delete it at 2026-01-01 00:59:00, and chorister noticed at 2026-01-01 01:00:00. It was deleted. Since 2026-01-01 01:00:00 (see event 1)"},
 			ended: []string{"At 2026-01-01 02:00:00: **Production data was deleted, and its last backup is in the bucket**: database web/old of 2026-01-01T00:59:00Z in s3://safe/web. " +
-				"What went is ChoDatabase shop-web/old, deleted by erin@x (see event 2)"}},
+				"What went is ChoDatabase shop-web/old, deleted by erin@x (see event 2)",
+				"From 2026-01-01 02:52:00 to 03:00:00: **Production data was deleted without a last backup**: database web/older. " +
+					"What went is ChoDatabase shop-web/older. erin@x asked to delete it at 2026-01-01 02:52:00, and chorister noticed at 2026-01-01 03:00:00 (see event 3)"}},
 		"data with a last backup": {events: []audit.Event{event("DomainNamespaceDeleted", "namespace", "shop-web", "lastBackup", "web/main of 2026-01-01T00:59:00Z in s3://safe/web")}, ended: []string{
 			"At 2026-01-01 01:00:00: **Production data was deleted, and its last backup is in the bucket**: database web/main of 2026-01-01T00:59:00Z in s3://safe/web. " +
 				"What went is namespace shop-web (see event 1)"}},
