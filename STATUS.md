@@ -275,8 +275,11 @@ means:
   else gone, the application too: the same rows, and a compute logs in and writes. Only a backup of the same application, domain
   and database is taken, and never over data that is there: then the promotion fails and says so. With a path that isn't in the
   bucket the database doesn't start, and never begins empty. The events of the promotion name the path, who asked and who
-  approved; `status.restored` says when it was done. A sandbox begins empty. StackGres is told to keep as many
-  as the archive time has days, which wasn't tried. **On record:** the audit log has `DatabaseNotBackedUp` with the reason when a database in production has no backups, when one failed, or when the last
+  approved; `status.restored` says when it was done. A sandbox begins empty. StackGres keeps as many
+  as the archive time has days, and after each new one deletes the oldest, in the bucket and as SGBackup (seen on 2026-12-25 with two to keep and one every
+  four minutes). The changes between a deleted one and the next go one backup later. **Without a bucket again:** when `databaseBackups`
+  is taken out of the ChoCluster, the database goes on without a restart, and the key of the bucket goes from its namespace, StackGres' copy too (seen, half a minute
+  after a backup). What is in the bucket stays there, and nobody deletes the oldest any more. **On record:** the audit log has `DatabaseNotBackedUp` with the reason when a database in production has no backups, when one failed, or when the last
   one is older than two days, and `DatabaseBackedUpAgain` when that is over. Part 1 of the evidence says from when to when. The check
   `databases-backed-up` names the last complete backup of each database, and fails without a recent one or when a later one failed. Who asks for a promotion or approves it reads
   which database gets no backups, or has a problem with them.

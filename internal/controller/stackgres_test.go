@@ -389,6 +389,19 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(condition.Status).To(Equal(metav1.ConditionFalse))
 			Expect(said).To(HavePrefix("It has no backups: spec.databaseBackups"))
 			Expect(settings(w)).To(BeEmpty())
+			Expect(list(w, sgObjectStorageGVK)).To(BeEmpty())
+			Expect(apierrors.IsNotFound(w.client.Get(ctx, client.ObjectKeyFromObject(copied), copied))).To(BeTrue(), "the key of the bucket")
+			Expect(list(w, sgBackupGVK)).NotTo(BeEmpty(), "they say where the backups are")
+
+			By("no bucket any more for an archived database either")
+			w = start(same, bucket, key)
+			round(w)
+			w.db.Status.Lifecycle, w.db.Finalizers = "Archived", []string{dbFinalizerName}
+			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+			Expect(w.client.Delete(ctx, bucket.DeepCopy())).To(Succeed())
+			_, err := (&ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme, AuditLogger: log}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(w.db)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(append(settings(w), list(w, sgObjectStorageGVK), list(w, schema.GroupVersionKind{Version: "v1", Kind: "Secret"}))).To(HaveExactElements(BeEmpty(), BeEmpty()))
 		})
 
 		DescribeTable("gets the key of the bucket nowhere else", func(change func(*corev1.Namespace)) {

@@ -128,8 +128,11 @@ func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1
 	if err != nil || plan.app == nil {
 		return plan, err
 	}
-	if plan.bucket, err = compiler.DatabaseBucket(ctx, r.Client); err != nil || plan.bucket == nil {
+	if plan.bucket, err = compiler.DatabaseBucket(ctx, r.Client); err != nil {
 		return plan, err
+	}
+	if plan.bucket == nil {
+		return plan, r.forgetBucket(ctx, db)
 	}
 
 	name := sgClusterName(db)
@@ -182,6 +185,44 @@ func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1
 	}
 	plan.storage = name
 	return plan, nil
+}
+
+// forgetBucket takes away what planBackups made, when the ChoCluster names no bucket any more: the key opens
+// the backups of all databases. What is in the bucket stays, and so do the SGBackups that say where.
+func (r *ChoDatabaseReconciler) forgetBucket(ctx context.Context, db *choristerv1alpha1.ChoDatabase) error {
+	storage := ofStackGres(db, sgObjectStorageGVK, nil)
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: compiler.BackupSecretName(db)}}
+	var there []client.Object
+	for _, one := range []client.Object{storage, secret} {
+		if err := r.Get(ctx, client.ObjectKeyFromObject(one), one); err == nil {
+			there = append(there, one)
+		} else if !errors.IsNotFound(err) && !isNoMatchError(err) {
+			return fmt.Errorf("look for what is left of the bucket: %w", err)
+		}
+	}
+	if len(there) == 0 {
+		return nil
+	}
+	// First the database, or StackGres couldn't archive its changes and would keep them all.
+	cluster := ofStackGres(db, sgClusterGVK, nil)
+	if err := r.Get(ctx, client.ObjectKeyFromObject(cluster), cluster); err == nil {
+		if _, ok, _ := unstructured.NestedSlice(cluster.Object, "spec", "configurations", "backups"); ok {
+			unstructured.RemoveNestedField(cluster.Object, "spec", "configurations", "backups")
+			if err := r.Update(ctx, cluster); isLocked(err) {
+				return nil // The next round tries again.
+			} else if err != nil {
+				return fmt.Errorf("take the bucket from the database: %w", err)
+			}
+		}
+	} else if !errors.IsNotFound(err) && !isNoMatchError(err) {
+		return fmt.Errorf("read the database: %w", err)
+	}
+	for _, one := range there {
+		if err := r.Delete(ctx, one); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("delete what is left of the bucket: %w", err)
+		}
+	}
+	return nil
 }
 
 // keepBackupSettings keeps what StackGres filled in about the backups: it refuses an SGCluster

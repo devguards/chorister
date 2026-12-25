@@ -589,6 +589,9 @@ func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Somebody may have allowed to delete one without a last backup.
 		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{}),
 			builder.WithPredicates(predicate.AnnotationChangedPredicate{})).
+		// It names the bucket of the backups.
+		Watches(&choristerv1alpha1.ChoCluster{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{}),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("chodatabase").
 		Build(r)
 	if err != nil {
