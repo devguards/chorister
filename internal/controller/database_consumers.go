@@ -65,7 +65,7 @@ type consumerLogin struct {
 // each consumer whose way is gone, before anything that could hold up the rest. app is nil for a
 // database in a sandbox, which nobody else uses.
 func (r *ChoDatabaseReconciler) closeLogins(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase) (open []compiler.Login, err error) {
-	if app != nil && db.DeletionTimestamp.IsZero() && !lifecycleOf(db).archived() {
+	if app != nil && db.DeletionTimestamp.IsZero() { // LoginsOf knows of no way to an archived one.
 		owners, err := ownership.ListOwners(ctx, r.Client)
 		if err != nil {
 			return nil, err
@@ -348,7 +348,7 @@ const consumersEntry = "consumers"
 //
 // They read what the owner made and what it will make. That isn't the role pg_read_all_data: it reads
 // the passwords of all users too (pg_authid). Everybody may make temporary tables and large objects in PostgreSQL,
-// which would fill the volume. Here only the owner may.
+// in each database that takes connections (template1 is one), which would fill the volume. Here only the owner may.
 func consumersScript(name string, logins []*consumerLogin, verifiers []string) (string, error) {
 	var names, stored, writes []string
 	for i, login := range logins {
@@ -379,7 +379,7 @@ BEGIN
     PERFORM dblink_exec('dbname=postgres', format('DROP ROLE %I', gone));
   END LOOP;
   IF cardinality(@names@) = 0 THEN RETURN; END IF;
-  FOREACH db IN ARRAY ARRAY['postgres', '@db@'] LOOP
+  FOR db IN SELECT datname FROM pg_database WHERE datallowconn LOOP
     PERFORM dblink_exec(format('dbname=%L', db), format($all$
 REVOKE TEMPORARY ON DATABASE %1$I FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION pg_catalog.lo_creat(int), pg_catalog.lo_create(oid), pg_catalog.lo_from_bytea(oid, bytea) FROM PUBLIC;

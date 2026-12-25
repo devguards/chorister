@@ -42,7 +42,9 @@ means:
   **The login:** chorister makes a PostgreSQL user for each consumer, called `<application>.<domain>`, in production only. Its Secret
   `<domain>--from--<namespace of the database>--<database>-credentials` is in the consumer's namespace, with the same keys as the owner's, and a
   ChoCompute names it in `env`. In a sandbox it isn't there, so a compute that needs it doesn't start there; it can be promoted.
-  The user reads everything that the owner's programs made and will make, and nothing more. It writes only if the supplier says so:
+  The user reads everything that the owner's programs made and will make, and nothing more: no temporary tables and no large objects, in no
+  database of that PostgreSQL. A test runs the SQL in a real PostgreSQL 16.16 and tries each of these as the consumer
+  (`go test -tags docker -run ImageLogins ./internal/controller`, not in CI). It writes only if the supplier says so:
 
   ```yaml
   supplies:
