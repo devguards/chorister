@@ -235,7 +235,12 @@ means:
   database once a day, the first as soon as it runs, and again an hour after one failed. The changes in between go to the
   bucket all the time. The condition `BackedUp` and `Ready` say of when the last complete one is and where it lies, that one failed and
   why, or that it is older than two days. Without that field they say that there are no backups. A sandbox never has any. Tried
-  with a bucket in the cluster (s3mock): **a backup got there, but nobody has restored one yet**. StackGres is told to keep as many
+  with a bucket in the cluster (s3mock). **Restoring:** `spec.restoreFrom` of a ChoDatabase takes the path that `status.lastBackup` names. A
+  promotion brings it, and production begins with all changes that reached the bucket. Seen on 2026-12-25 with everything
+  else gone, the application too: the same rows, and a compute logs in and writes. Only a backup of the same application, domain
+  and database is taken, and never over data that is there: then the promotion fails and says so. With a path that isn't in the
+  bucket the database doesn't start, and never begins empty. The events of the promotion name the path, who asked and who
+  approved; `status.restored` says when it was done. A sandbox begins empty. StackGres is told to keep as many
   as the archive time has days, which wasn't tried. The evidence and the promotion don't mention backups yet (`CHECKLIST.md`).
   chorister makes no last backup before a deletion. So an application, a domain or an archived database isn't deleted while production data would go with
   it. The webhooks refuse it, and if they were off, chorister waits: no namespace goes, and `Ready` is `False` with the reason

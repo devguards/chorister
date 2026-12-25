@@ -47,6 +47,14 @@ type ChoDatabaseSpec struct {
 	// Not enforced yet: the size decides.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// restoreFrom is a backup of this database, as status.lastBackup.path names it. Production begins with
+	// what is in it, up to the last change that reached the bucket. It counts only for a database that has
+	// no data there yet: a promotion doesn't put it over data. In a sandbox the database begins empty.
+	// +kubebuilder:validation:Pattern=`^s3://[a-z0-9.-]+/sgbackups\.stackgres\.io/[a-z0-9-]+/[a-z0-9-]+/[0-9-]+/[0-9]+$`
+	// +kubebuilder:validation:MaxLength=300
+	// +optional
+	RestoreFrom string `json:"restoreFrom,omitempty"`
 }
 
 // DatabaseBackup is a complete backup of a database.
@@ -62,6 +70,15 @@ type DatabaseBackup struct {
 
 	// path is where it lies, as s3://bucket/folder. It stays there when the database is deleted.
 	Path string `json:"path"`
+}
+
+// RestoredBackup is the backup that a database began with.
+type RestoredBackup struct {
+	// path is where it lies, as in spec.restoreFrom.
+	Path string `json:"path"`
+
+	// at is when the database could be used with what was in it.
+	At metav1.Time `json:"at"`
 }
 
 // ChoDatabaseStatus defines the observed state of ChoDatabase.
@@ -91,6 +108,11 @@ type ChoDatabaseStatus struct {
 	// it is recent enough.
 	// +optional
 	LastBackup *DatabaseBackup `json:"lastBackup,omitempty"`
+
+	// restored is set once the database runs with what was in the backup of spec.restoreFrom.
+	// That isn't done a second time.
+	// +optional
+	Restored *RestoredBackup `json:"restored,omitempty"`
 
 	// instances is the number of instances StackGres was asked for.
 	// +optional

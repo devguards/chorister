@@ -185,6 +185,11 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchivedDependency",
 				fmt.Sprintf("Promotion blocked: %s. Put what they use into the sandbox, or take out what refers to it, and ask again", strings.Join(uses, "; ")))
 		}
+		if problem, err := content.cantRestore(ctx, production, pr.Spec.Application+"-"+pr.Spec.Domain, there); err != nil {
+			return ctrl.Result{}, err
+		} else if problem != "" {
+			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "CantRestore", "Promotion blocked: "+problem)
+		}
 		_, starts, err := content.claimChanges(ctx, production, nil, pr.Spec.Application+"-"+pr.Spec.Domain, there)
 		if err != nil {
 			return ctrl.Result{}, err

@@ -422,6 +422,113 @@ var _ = Describe("A database with StackGres", func() {
 		})
 	})
 
+	Describe("begins with a backup", func() {
+		const of = "s3://safe/sgbackups.stackgres.io/bank-pay/pay-main/2026-12-25-04-24-21/16"
+		bucket := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}, Spec: choristerv1alpha1.ChoClusterSpec{
+			DatabaseBackups: &choristerv1alpha1.DatabaseBackupsSpec{Bucket: "safe", Endpoint: "https://s3.example.com", CredentialsSecret: "bucket"}}}
+		plan := &backupPlan{app: &choristerv1alpha1.ChoApplication{}, bucket: bucket.Spec.DatabaseBackups, storage: "pay-main"}
+		claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "data", Labels: map[string]string{"stackgres.io/cluster-name": "pay-main"}}}
+		begin := func(plan *backupPlan, change func(*choristerv1alpha1.ChoDatabase), more ...client.Object) (client.Client, *choristerv1alpha1.ChoDatabase, error) {
+			namespace, db := databaseAtWork()
+			db.Spec.RestoreFrom = of
+			change(db)
+			writes := 0
+			c := withStackGres(&writes, append(more, namespace, db, ofStackGres(db, sgObjectStorageGVK, map[string]any{"type": "s3Compatible"}))...)
+			return c, db, (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}).ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", plan)
+		}
+		same := func(*choristerv1alpha1.ChoDatabase) {}
+		beginsWith := func(c client.Client) string {
+			GinkgoHelper()
+			cluster := &unstructured.Unstructured{}
+			cluster.SetGroupVersionKind(sgClusterGVK)
+			Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: "pay-main"}, cluster)).To(Succeed())
+			name, _, _ := unstructured.NestedString(cluster.Object, "spec", "initialData", "restore", "fromBackup", "name")
+			return name
+		}
+		says := func(c client.Client, db *choristerv1alpha1.ChoDatabase, plan *backupPlan, runs ...metav1.ConditionStatus) metav1.Condition {
+			GinkgoHelper()
+			ready := metav1.Condition{Status: append(runs, metav1.ConditionTrue)[0], Message: "Runs"}
+			Expect((&ChoDatabaseReconciler{Client: c}).sayRestored(ctx, db, plan, &ready)).To(Succeed())
+			return ready
+		}
+
+		It("of which only the files in the bucket are left", func() {
+			c, db, err := begin(plan, same)
+			Expect(err).NotTo(HaveOccurred())
+			backup := &unstructured.Unstructured{}
+			backup.SetGroupVersionKind(sgBackupGVK)
+			Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: beginsWith(c)}, backup)).To(Succeed())
+			folder, _, _ := unstructured.NestedString(backup.Object, "status", "backupPath")
+			Expect(folder).To(Equal(strings.TrimPrefix(of, "s3://safe/")))
+			have, err := readBackups(ctx, c, "bank-pay", "pay-main", "safe")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(have.last).To(BeNil(), "the new database has none of its own yet")
+
+			Expect(says(c, db, plan, metav1.ConditionFalse).Message).To(ContainSubstring("doesn't start if that isn't in the bucket"))
+			Expect(db.Status.Restored).To(BeNil(), "it doesn't run yet")
+			Expect(says(c, db, plan).Message).To(Equal("Runs. It began with the backup " + of))
+			Expect(db.Status.Restored.Path).To(Equal(of))
+		})
+
+		It("not a second time when its data is lost later, because the backup is old by then", func() {
+			c, _, err := begin(plan, func(db *choristerv1alpha1.ChoDatabase) {
+				db.Status.Restored = &choristerv1alpha1.RestoredBackup{Path: of}
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(beginsWith(c)).To(BeEmpty())
+		})
+
+		It("never over data that is there, and doesn't claim it", func() {
+			c, db, err := begin(plan, same, claim.DeepCopy())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(beginsWith(c)).To(BeEmpty())
+			ready := says(c, db, plan)
+			Expect([]any{ready.Status, ready.Reason}).To(Equal([]any{metav1.ConditionFalse, "NotRestored"}))
+			Expect(db.Status.Restored).To(BeNil())
+		})
+
+		It("in production only", func() {
+			c, db, err := begin(&backupPlan{}, same)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(beginsWith(c)).To(BeEmpty())
+			Expect(says(c, db, &backupPlan{}).Message).To(ContainSubstring("It began empty"))
+		})
+
+		DescribeTable("or isn't made at all", func(plan *backupPlan, from, why string) {
+			c, _, err := begin(plan, func(db *choristerv1alpha1.ChoDatabase) { db.Spec.RestoreFrom = from })
+			Expect(err).To(BeAssignableToTypeOf(restoreError("")))
+			Expect(err).To(MatchError(ContainSubstring(why)))
+			clusters := &unstructured.UnstructuredList{}
+			clusters.SetGroupVersionKind(sgClusterGVK)
+			Expect(c.List(ctx, clusters)).To(Succeed())
+			Expect(clusters.Items).To(BeEmpty())
+		},
+			Entry("without a bucket", &backupPlan{app: plan.app}, of, "names no bucket"),
+			Entry("without its key", &backupPlan{app: plan.app, bucket: plan.bucket, problem: "no key"}, of, "no key"),
+			Entry("from another bucket", plan, strings.Replace(of, "safe", "other", 1), "has the key of bucket safe"),
+			Entry("from another application", plan, strings.Replace(of, "bank-pay", "shop-pay", 1), "isn't a backup of this database"),
+		)
+
+		DescribeTable("which a promotion can bring", func(why string, production promotionContent, more ...client.Object) {
+			namespace, db := databaseAtWork()
+			db.Spec.RestoreFrom = of
+			writes := 0
+			problem, err := promotionContent{{"ChoDatabase", db}}.cantRestore(ctx, withStackGres(&writes, append(more, namespace)...), "bank-pay", production)
+			Expect(err).NotTo(HaveOccurred())
+			if why == "" {
+				Expect(problem).To(BeEmpty())
+			}
+			Expect(problem).To(ContainSubstring(why))
+		},
+			Entry("into an empty place", "", nil, bucket.DeepCopy()),
+			Entry("again, when it is there", "", promotionContent{{"ChoDatabase", &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main"},
+				Spec: choristerv1alpha1.ChoDatabaseSpec{RestoreFrom: of}}}}, bucket.DeepCopy(), claim.DeepCopy()),
+			Entry("but not over data", "has data in production", promotionContent{{"ChoDatabase", &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main"}}}},
+				bucket.DeepCopy(), claim.DeepCopy()),
+			Entry("but not without a bucket", "names no bucket", nil),
+		)
+	})
+
 	It("puts no name into SQL that would end there", func() {
 		for _, name := range []string{`a-x"; ALTER ROLE "a" SUPERUSER; --`, "a-x'", "a-$$", "a-b.c", "a-b\n", "A-b", "", "a-" + strings.Repeat("b", 43)} {
 			_, err := loginScripts(name, "SCRAM-SHA-256$x")

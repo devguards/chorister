@@ -85,6 +85,26 @@ func BackupSecretName(db *choristerv1alpha1.ChoDatabase) string {
 	return db.Spec.Domain + "--database--" + db.Name + "-backups"
 }
 
+// PostgresVersion is the major version of the databases that chorister makes.
+const PostgresVersion = "16"
+
+// RestoreFolder returns the bucket and the folder in it of the backup that db names in
+// spec.restoreFrom. It refuses one of another database: that would bring the data of others, and
+// under a user and a name that the Secret of db doesn't open.
+func RestoreFolder(db *choristerv1alpha1.ChoDatabase) (bucket, folder string, err error) {
+	bucket, folder, _ = strings.Cut(strings.TrimPrefix(db.Spec.RestoreFrom, "s3://"), "/")
+	own := "sgbackups.stackgres.io/" + db.Spec.Application + "-" + db.Spec.Domain + "/" + StackGresName(db) + "/"
+	// What is left is the time when that database was made, and the version.
+	at, version, _ := strings.Cut(strings.TrimPrefix(folder, own), "/")
+	switch {
+	case !strings.HasPrefix(folder, own) || at == "":
+		return "", "", fmt.Errorf("%q isn't a backup of this database. Those begin with s3://<bucket>/%s", db.Spec.RestoreFrom, own)
+	case version != PostgresVersion:
+		return "", "", fmt.Errorf("%q isn't a backup of PostgreSQL %s, which chorister runs", db.Spec.RestoreFrom, PostgresVersion)
+	}
+	return bucket, folder, nil
+}
+
 // BucketAddress is where a bucket is.
 type BucketAddress struct {
 	Host string

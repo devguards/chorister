@@ -83,6 +83,11 @@ func validateChoDatabase(db *choristerv1alpha1.ChoDatabase) error {
 	if db.Spec.Size == "" && db.Spec.Resources == nil {
 		allErrs = append(allErrs, field.Required(field.NewPath("spec"), "either size or resources must be specified"))
 	}
+	if db.Spec.RestoreFrom != "" {
+		if _, _, err := compiler.RestoreFolder(db); err != nil {
+			allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "restoreFrom"), err.Error()))
+		}
+	}
 
 	if len(allErrs) == 0 {
 		return nil

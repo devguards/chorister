@@ -136,6 +136,14 @@ spec:
                       More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
                     type: object
                 type: object
+              restoreFrom:
+                description: |-
+                  restoreFrom is a backup of this database, as status.lastBackup.path names it. Production begins with
+                  what is in it, up to the last change that reached the bucket. It counts only for a database that has
+                  no data there yet: a promotion doesn't put it over data. In a sandbox the database begins empty.
+                maxLength: 300
+                pattern: ^s3://[a-z0-9.-]+/sgbackups\.stackgres\.io/[a-z0-9-]+/[a-z0-9-]+/[0-9-]+/[0-9]+$
+                type: string
               size:
                 description: size is small, medium or large. Any other is small.
                 type: string
@@ -340,6 +348,23 @@ spec:
               ready:
                 description: ready indicates whether the database is fully available.
                 type: boolean
+              restored:
+                description: |-
+                  restored is set once the database runs with what was in the backup of spec.restoreFrom.
+                  That isn't done a second time.
+                properties:
+                  at:
+                    description: at is when the database could be used with what was
+                      in it.
+                    format: date-time
+                    type: string
+                  path:
+                    description: path is where it lies, as in spec.restoreFrom.
+                    type: string
+                required:
+                - at
+                - path
+                type: object
             type: object
         type: object
     served: true

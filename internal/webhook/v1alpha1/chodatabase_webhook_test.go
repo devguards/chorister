@@ -87,6 +87,19 @@ var _ = Describe("ChoDatabase Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("domain"))
 		})
 
+		It("takes only a backup of the same database to begin with", func() {
+			of := func(folder string) error {
+				_, err := validator.ValidateUpdate(ctx, nil, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main"},
+					Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "shop", Domain: "pay", Size: "small", RestoreFrom: "s3://safe/sgbackups.stackgres.io/" + folder}})
+				return err
+			}
+			Expect(of("shop-pay/pay-main/2026-12-25-04-24-21/16")).To(Succeed())
+			Expect(of("shop-pay/pay-main/2026-12-25-04-24-21/17")).To(MatchError(ContainSubstring("PostgreSQL 16")))
+			for _, other := range []string{"bank-pay/pay-main/2026-12-25-04-24-21/16", "shop-pay/pay-other/2026-12-25-04-24-21/16", "shop-pay/pay-main//16"} {
+				Expect(of(other)).To(MatchError(ContainSubstring("isn't a backup of this database")), other)
+			}
+		})
+
 		It("Should deny when neither size nor resources is set", func() {
 			obj := &choristerv1alpha1.ChoDatabase{
 				Spec: choristerv1alpha1.ChoDatabaseSpec{

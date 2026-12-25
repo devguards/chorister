@@ -77,7 +77,7 @@ The example above uses HCL-like pseudo-syntax to show the model clearly. The fir
 That's it. `chorister apply` and you get:
 
 - **3 isolated namespaces** with deny-all NetworkPolicy
-- **HA Postgres** (Patroni failover, PgBouncer pooling, automated backups) — no Cloud SQL bill (in part: a database runs and a compute can use it, and production is backed up to a bucket if you name one; nobody has restored a backup yet)
+- **HA Postgres** (Patroni failover, PgBouncer pooling, automated backups) — no Cloud SQL bill (in part: a database runs and a compute can use it, and production is backed up to a bucket if you name one; it can begin again with what is there)
 - **NATS JetStream** queue, **Dragonfly** caches — all on-cluster
 - **Zero-trust networking** — payments can reach auth:8080, dashboard can reach both, nothing else is allowed
 - **JWT-authenticated ingress** via Gateway API + Cilium (planned: until tokens are checked, only paths declared public are published)
@@ -314,6 +314,27 @@ kubectl wait --for=delete choapplication/shop -n cho-system --timeout=2m
 kubectl wait --for=delete namespace/shop-pay namespace/shop-pay-sandbox-dana --timeout=2m
 chorister uninstall --confirm
 ```
+
+**Get a database back.** A database in production that is gone, with its volume, namespace and application, can begin again with what is in the bucket (`spec.databaseBackups` of the ChoCluster). You need the path of its backup. While the database is there, its status has it, so write it down:
+
+```bash
+path=$(kubectl get chodatabase main -n shop-pay -o jsonpath='{.status.lastBackup.path}')
+```
+
+If nobody did: in the bucket, each time the database was made has a folder of its own, `sgbackups.stackgres.io/shop-pay/pay-main/<time>/16`. The path is `s3://<bucket>/` and the latest of them. Make the application and a sandbox with the ChoDatabase and its computes as before, under the same names, and add the path. The sandbox itself stays empty. Production gets the data when the promotion is approved, and the approvers see the path:
+
+```bash
+kubectl patch chodatabase main -n shop-pay-sandbox-dana --type merge -p "{\"spec\":{\"restoreFrom\":\"$path\"}}"
+chorister promote --app shop --domain pay --sandbox dana
+```
+
+After the approval, this says from which backup, and since when it runs:
+
+```bash
+kubectl get chodatabase main -n shop-pay -o jsonpath='{.status.restored}'
+```
+
+It comes back as it was at the last change that reached the bucket, not at a time of your choice, and with a new password. chorister puts a backup only where that database has no data, and takes only one of the same application, domain and database.
 
 chorister needs Kubernetes 1.33 or later. When a namespace is deleted there, its pods go first and its network policies last. Older versions have no such order, so a pod that takes long to stop could be open to everybody. `chorister setup` and the controller refuse to start on an older cluster. Leave the feature gate `OrderedNamespaceDeletion` on: chorister can't see whether somebody turned it off.
 

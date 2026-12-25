@@ -221,8 +221,15 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if problem == "" {
 			ready.Message += ". " + backedUp
 		}
+		if err := r.sayRestored(ctx, db, plan, &ready); err != nil {
+			return ctrl.Result{}, err
+		}
 	} else {
-		ready, result = workloadCondition(db, "StackGres didn't take the request: "+clusterErr.Error())
+		said := "StackGres didn't take the request: " + clusterErr.Error()
+		if notRestored := restoreError(""); stderrors.As(clusterErr, &notRestored) {
+			said = clusterErr.Error()
+		}
+		ready, result = workloadCondition(db, said)
 		ready.Reason = "NotCreated"
 		result.RequeueAfter = time.Minute // StackGres can be installed later.
 	}
@@ -331,6 +338,9 @@ func (r *ChoDatabaseReconciler) ensureSGCluster(ctx context.Context, db *chorist
 			return err
 		}
 	}
+	if err := r.beginWithBackup(ctx, db, own, plan); err != nil {
+		return err
+	}
 	return r.ensureOwnFields(ctx, own, func(there, own *unstructured.Unstructured) {
 		keepOtherScripts(there, own)
 		keepBackupSettings(there, own)
@@ -389,7 +399,7 @@ func buildSGCluster(db *choristerv1alpha1.ChoDatabase, name, profileName string,
 	return ofStackGres(db, sgClusterGVK, map[string]any{
 		"instances": int64(instances),
 		"postgres": map[string]any{
-			"version": "16",
+			"version": compiler.PostgresVersion,
 			"flavor":  "vanilla",
 		},
 		"sgInstanceProfile": profileName,

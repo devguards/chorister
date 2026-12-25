@@ -84,8 +84,9 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **What changed without an edit still counts in some objects (seen).** Applications, ChoNetworks and components are safe.
       The ChoCluster gets an event, but its DNS setting still opens paths. A membership that lost its expiry date this way
       never ends, and the log says that chorister changed it.
-- [ ] **Nobody has restored a backup of a database yet.** Those of production reach the bucket (tried with StackGres 1.19.8 and
-      s3mock). Restore one by hand into an empty database, compare the rows, and write down the steps.
+- [ ] **A backup is restored only as a whole, and only into an empty place.** Whoever deleted rows by mistake needs the database as it was at
+      a certain time (StackGres can: `pointInTimeRecovery`), or beside the one that runs. After a wrong path in `spec.restoreFrom`, or when
+      only the volume was lost, the database has to be archived and deleted before the next try.
 - [ ] **What the backups of databases still need:** the evidence (when the last good one was; a finding for a failed or an old
       one; "no backups" without a bucket), and the promotion, whose approvers don't see that a database gets no backups. Try on a
       cluster that StackGres deletes the oldest ones, that a bucket outside the cluster works over https, two instances
