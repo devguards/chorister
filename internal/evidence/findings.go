@@ -1204,6 +1204,8 @@ func (e *episode) beganBefore(end *audit.Record) bool {
 const maxSilence = 2 * time.Hour
 
 // findUnsure adds what the controller couldn't find out, or may not have looked at lately.
+const stillLooks = "Whether chorister still looks after the application"
+
 // Access and the checks were compared for the bundle, the rest is only known from it.
 func (s *summary) findUnsure(f *findings) {
 	if s.c.declared == nil {
@@ -1219,7 +1221,7 @@ func (s *summary) findUnsure(f *findings) {
 			f.doubt("Whether there is something that did not come from chorister", c.Message)
 		}
 	}
-	const title = "Whether chorister still looks after the application"
+	const title = stillLooks
 	const about = "Without it, nobody notices rights that no membership gives and components that nobody promoted"
 	if status.Rules == nil {
 		f.doubt(title, "it has not compared anything yet. "+about)
@@ -1781,6 +1783,16 @@ func (s *summary) findFailures(f *findings) {
 	}
 }
 
+// cut leaves the first problems of a check. Part 6 has them all.
+func cut(reason string) string {
+	const most = 3
+	all := strings.Split(short(reason), "; ")
+	if len(all) > most+1 {
+		all = append(all[:most], fmt.Sprintf("and %d more, see there", len(all)-most))
+	}
+	return strings.Join(all, "; ")
+}
+
 func (s *summary) findChecks(f *findings) {
 	if s.c.compliance == nil {
 		return
@@ -1791,9 +1803,9 @@ func (s *summary) findChecks(f *findings) {
 		switch c.Status {
 		case report.CheckPass, report.CheckNotApplicable:
 		case report.CheckFail:
-			f.add(finding{rank: checkFailed, title: "Check failed: " + c.Description, detail: c.Reason(), look: []string{look}})
+			f.add(finding{rank: checkFailed, title: "Check failed: " + c.Description, detail: cut(c.Reason()), look: []string{look}})
 		default:
-			f.doubt("Check without a result: "+c.Description, c.Reason(), look)
+			f.doubt("Check without a result: "+c.Description, cut(c.Reason()), look)
 		}
 	}
 }

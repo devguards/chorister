@@ -789,3 +789,60 @@ func TestAnIsolatedDomainStillReachesItself(t *testing.T) {
 		"Domain web is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the table says.",
 	}, []string{"cut it off from everything on purpose"})
 }
+
+// The first page answers what an auditor signs, and says for which time nobody can.
+func TestWereOnlyDeclaredLinksOpen(t *testing.T) {
+	const now, period = "- When this was collected: ", "- In the period: "
+	made := logged(ada, actionApplicationCreated, "ChoApplication/store")
+	made.Application = "store"
+	for name, test := range map[string]struct {
+		change      func(m *Manifest, c *content)
+		want, never []string
+	}{
+		"as it was": {func(*Manifest, *content) {}, []string{now + "**no**. Part 2 has 1 path that is open and that nobody declared.",
+			period + "**not all the time**. Part 1 names what was or could be open, and when. Beyond that nobody can say it for the time when the rules that let only chorister change the network were not all in force.",
+			"- The application was made at 2026-12-24 13:52:25, so there is nothing about it from before."}, []string{"for the time before"}},
+		"nothing wrong": {func(_ *Manifest, c *content) { quiet(t, c, made) },
+			[]string{now + "**yes**, going by the network policies.", period + "**yes**, as far as chorister recorded."}, []string{"nobody can say"}},
+		"a log that begins too late": {func(_ *Manifest, c *content) {
+			quiet(t, c)
+			c.declared.Application.CreationTimestamp.Time = c.log.From.Add(-time.Hour)
+		}, []string{period + "chorister recorded nothing else, but nobody can say it for the time before 2025-03-01 12:00:00, when the audit log begins"}, []string{"was made at", period + "**yes**"}},
+		"no log":    {func(_ *Manifest, c *content) { c.log = nil }, []string{period + "**not known**, because the audit log is missing."}, nil},
+		"no access": {func(_ *Manifest, c *content) { c.access = nil }, []string{now + "**not known**, because access.json is missing."}, nil},
+		"a path that nobody could check": {func(_ *Manifest, c *content) {
+			quiet(t, c, made)
+			c.access.Rows[0].Verdict = access.Unknown
+		}, []string{now + "**not known for everything**. Nothing was found open that nobody declared, but part 1 has what could not be checked."}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := sample(t)
+			c, err := read(b.Files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			test.change(b.Manifest, c)
+			s := newSummary(b.Manifest, c)
+			s.head()
+			expectText(t, s.String(), test.want, test.never)
+		})
+	}
+}
+
+// quiet takes out of the sample what went wrong in it, and gives it a log of 100 days without anything wrong.
+func quiet(t *testing.T, c *content, all ...audit.Event) {
+	t.Helper()
+	c.access.Rows = slices.DeleteFunc(c.access.Rows, func(r access.Row) bool { return r.Verdict == access.NotDeclared })
+	c.declared.Application.Status.Rules = &choristerv1alpha1.NetworkRules{}
+	c.log = chainOf(t, 200, founded(all)...)
+	c.declared.Application.CreationTimestamp.Time = firstDay.AddDate(0, 0, 1)
+}
+
+// Part 1 has room for the first of many problems, and for the beginning of a checksum.
+func TestLongReasonsAreCut(t *testing.T) {
+	c := &content{compliance: &report.ComplianceResult{}}
+	c.compliance.Checks = []report.ComplianceCheck{{ControlID: "rules", Description: "Rules", Status: report.CheckFail,
+		Evidence: "Compared. failed: a@sha256:" + strings.Repeat("3", 64) + " is missing; b is missing; c is missing; d is missing; e is missing"}}
+	got := newSummary(&Manifest{}, c).f.holds[0].markdown()
+	expectText(t, got, []string{"a@sha256:333333333333 is missing; b is missing; c is missing; and 2 more, see there (see part 6, rules)"}, nil)
+}

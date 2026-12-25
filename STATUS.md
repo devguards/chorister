@@ -597,7 +597,8 @@ means:
 - **Evidence bundle**: `admin evidence collect --app X` writes the access matrix,
   policies, promotions, memberships, scans, compliance checks and the raw audit
   log of a period, with checksums and a summary for people without knowledge of
-  Kubernetes. It starts with what is wrong now, one line for each cause, then what
+  Kubernetes. It begins with the answer to "were only declared links open?", now and in the period, and names the time for which
+  nobody can say it. Then comes what is wrong now, one line for each cause, then what
   was and is over, then what couldn't be checked. What happened several times is one line
   (how often, how long in all, first and last), and part 8 has every single time. Tried on a real cluster. It shows the state at
   one moment; only the audit log covers the period.

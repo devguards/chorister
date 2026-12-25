@@ -2,9 +2,15 @@
 
 **3 things are wrong now, and 3 more were for a while in the period.** 4 things could not be checked. Part 1 has the list.
 
+Were only declared links open?
+
+- When this was collected: **no**. Part 2 has 1 path that is open and that nobody declared.
+- In the period: **not all the time**. Part 1 names what was or could be open, and when. Beyond that nobody can say it for the time when the rules that let only chorister change the network were not all in force.
+
 Collected at 2026-12-24 13:53:22 by kubernetes-admin. All times are UTC.
 
 - What happened: from 2026-09-25 13:53:22 to 2026-12-24 13:53:22.
+- The application was made at 2026-12-24 13:52:25, so there is nothing about it from before.
 - Everything else: as it was at the time of collection, not over the whole period.
 - Cluster: `2c17e3b8-1872-4d8b-8b1d-d2b360ca1ed1`. Made by chorister dev.
 - **This bundle holds personal data**: names and addresses of people who asked, approved or have access. Pass it on with care.

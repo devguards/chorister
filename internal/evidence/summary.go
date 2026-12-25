@@ -194,10 +194,14 @@ func (s *summary) head() {
 	} else {
 		s.line("# Evidence for the application %s\n", text(s.m.Application))
 		s.line("%s\n", s.f.verdict())
+		s.sayLinks()
 	}
 	s.sayBefore()
 	s.line("Collected at %s by %s. All times are UTC.\n", at(s.m.CollectedAt), text(s.m.CollectedBy))
 	s.line("- What happened: from %s to %s.", at(s.m.Period.From), at(s.m.Period.To))
+	if made := s.madeAt(); made.After(s.m.Period.From) {
+		s.line("- The application was made at %s, so there is nothing about it from before.", at(made))
+	}
 	if s.m.Deleted == nil {
 		s.line("- Everything else: as it was at the time of collection, not over the whole period.")
 	} else if l := s.life.life; l != nil && l.created != nil {
@@ -212,6 +216,94 @@ func (s *summary) head() {
 	app := text(s.m.Application)
 	s.line("In names of places, `%s-x` is the domain x of this application, `%s-x-sandbox-y` is its sandbox y, and what follows a slash is one program there. "+
 		"Other names are other parts of the cluster or outside it.\n", app, app)
+}
+
+// madeAt is when the application that is there now was made, or zero.
+func (s *summary) madeAt() time.Time {
+	if s.m.Deleted != nil || s.c.declared == nil {
+		return time.Time{}
+	}
+	return s.c.declared.Application.CreationTimestamp.Time
+}
+
+// notRecordedBefore is the time that the audit log says nothing about the application before, or zero
+// if it goes back far enough.
+func (s *summary) notRecordedBefore() time.Time {
+	made := s.madeAt()
+	for _, l := range allLives(s.c.log, s.m.Application) {
+		if l.created != nil && l.deleted == nil {
+			return time.Time{} // It has the beginning.
+		}
+	}
+	if from := s.logFrom(); from.After(s.c.log.From) && from.After(made) {
+		return from
+	}
+	return time.Time{}
+}
+
+// sayLinks answers what the bundle is collected for: whether only declared links were open. It says yes only
+// for what somebody compared.
+func (s *summary) sayLinks() {
+	s.line("Were only declared links open?\n")
+	is := func(want rank) func(finding) bool { return func(f finding) bool { return f.rank == want } }
+	about := func(part string) bool {
+		return slices.ContainsFunc(s.f.unknown, func(f finding) bool { return slices.Contains(f.look, part) })
+	}
+	now := "**yes**, going by the network policies."
+	if m := s.c.access; m == nil {
+		now = "**not known**, because " + accessFile + " is missing."
+	} else {
+		open := 0
+		for i := range m.Rows {
+			if m.Rows[i].Verdict == access.NotDeclared {
+				open++
+			}
+		}
+		if open > 0 {
+			now = fmt.Sprintf("**no**. Part 2 has %s open and that nobody declared.", number(open, "path that is", "paths that are"))
+		} else if about("part 2") || slices.ContainsFunc(s.f.holds, is(pathOpen)) {
+			now = "**not known for everything**. Nothing was found open that nobody declared, but part 1 has what could not be checked."
+		}
+	}
+	s.line("- When this was collected: %s", now)
+
+	if s.c.log == nil {
+		s.line("- In the period: **not known**, because the audit log is missing.\n")
+		return
+	}
+	var gaps []string
+	if from := s.notRecordedBefore(); !from.IsZero() {
+		gaps = append(gaps, "the time before "+at(from)+", when the audit log begins")
+	}
+	if slices.ContainsFunc(s.f.holds, is(logBroken)) || len(s.discarded()) > 0 {
+		gaps = append(gaps, "what is missing in the audit log")
+	}
+	if slices.ContainsFunc(slices.Concat(s.f.holds, s.f.ended), is(rulesOff)) || s.rulesFail() {
+		gaps = append(gaps, "the time when the rules that let only chorister change the network were not all in force")
+	}
+	if slices.ContainsFunc(s.f.unknown, func(f finding) bool { return f.title == stillLooks }) {
+		gaps = append(gaps, "the time when chorister didn't look after the application")
+	}
+	nobody := ""
+	if len(gaps) > 0 {
+		nobody = "nobody can say it for " + strings.Join(gaps, ", nor for ")
+	}
+	period := "**yes**, as far as chorister recorded."
+	if slices.ContainsFunc(slices.Concat(s.f.holds, s.f.ended), is(pathOpen)) {
+		if period = "**not all the time**. Part 1 names what was or could be open, and when."; nobody != "" {
+			period += " Beyond that " + nobody + "."
+		}
+	} else if nobody != "" {
+		period = "chorister recorded nothing else, but " + nobody + "."
+	}
+	s.line("- In the period: %s\n", period)
+}
+
+// rulesFail tells whether the check of chorister's own rules has no good result.
+func (s *summary) rulesFail() bool {
+	return s.c.compliance != nil && slices.ContainsFunc(s.c.compliance.Checks, func(c report.ComplianceCheck) bool {
+		return c.ControlID == report.AdmissionRulesControl && c.Status != report.CheckPass
+	})
 }
 
 func scanned(r *choristerv1alpha1.ChoVulnerabilityReport) bool {
@@ -483,7 +575,7 @@ func (s *summary) complianceSection() {
 		if c.Status != report.CheckPass && c.Status != report.CheckNotApplicable {
 			result = "**" + result + "**"
 		}
-		rows = append(rows, []string{text(c.ControlID), text(c.Description), result, text(row[3]), text(c.Evidence)})
+		rows = append(rows, []string{text(c.ControlID), text(c.Description), result, text(row[3]), text(short(c.Evidence))})
 	}
 	s.table([]string{"Check", "What it is about", "Result", "Supports", "What was looked at"}, rows)
 }
