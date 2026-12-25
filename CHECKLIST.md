@@ -106,6 +106,9 @@ Nothing left here.
 - [ ] **A domain that uses the database of another one gets no login.** The way opens when both sides declare it (not
       tried on a cluster yet), but somebody has to copy the login of the owner by hand, with all its rights. Make a user
       for each consumer, with its Secret in the namespace of the consumer, that goes when the link does.
+- [ ] **A link opens for a whole domain, not for one program.** `consumes` names the domain and what it wants there, so every
+      program of the consumer gets in, also into a database. Let `consumes` name the computes that need it; without names it stays
+      as it is, and the access matrix says "all programs of" the domain.
 - [ ] **Internet ingress can't check a login.** Paths that ask for a JWT, a claim or a signature stay unpublished, so a
       ChoNetwork with ingress is never Ready. Cilium's Gateway API can't check them. Its Envoy has the filter
       (`jwt_authn`), but that takes a listener of our own (CiliumEnvoyConfig), or another gateway.
