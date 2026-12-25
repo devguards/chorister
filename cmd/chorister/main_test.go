@@ -1445,6 +1445,20 @@ func TestCLI_Promote_StampsAuthenticatedRequester(t *testing.T) {
 	if prs.Items[0].Spec.RequestedBy != testUsername {
 		t.Errorf("RequestedBy should be the authenticated user %q, got %q", testUsername, prs.Items[0].Spec.RequestedBy)
 	}
+
+	// chorister has looked, and can't show it to anybody.
+	problem := "This can't be approved until it is known which images the tags stand for: no answer"
+	waits := interceptor.NewClient(fc, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		err := c.Get(ctx, key, obj, opts...)
+		if pr, ok := obj.(*choristerv1alpha1.ChoPromotionRequest); ok {
+			pr.Status.Conditions = []metav1.Condition{{Type: approval.ConditionImagesResolved, Status: metav1.ConditionFalse, Message: problem}}
+		}
+		return err
+	}})
+	contentWait = time.Second
+	if _, err := executeCmdWithClient(waits, "promote", "--domain", "payments", "--sandbox", "alice", "--app", "myproduct"); err == nil || !strings.Contains(err.Error(), "nobody can approve it yet: "+problem) {
+		t.Errorf("should fail and say what the request waits for, got %v", err)
+	}
 }
 
 // ---------------------------------------------------------------------------

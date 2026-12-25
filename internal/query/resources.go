@@ -198,8 +198,31 @@ func (q *Querier) WaitForCondition(ctx context.Context, kind, name, namespace, c
 
 const notSeen = "new, and chorister hasn't looked at it yet"
 
+// PromotionWaitsFor says what keeps a request from being shown to the approvers, or "" if chorister
+// hasn't said anything about it yet or it is further than that.
+func PromotionWaitsFor(pr *choristerv1alpha1.ChoPromotionRequest) string {
+	if pr.Status.Phase != "" {
+		return ""
+	}
+	var messages []string
+	audit := "" // Ready has the same. It counts if nothing else is wrong: a log on stdout stops nothing.
+	for _, c := range pr.Status.Conditions {
+		switch {
+		case c.Status != metav1.ConditionFalse || c.Type == "Ready":
+		case c.Type == "AuditReady":
+			audit = cmp.Or(c.Message, c.Reason)
+		default:
+			messages = append(messages, cmp.Or(c.Message, c.Reason))
+		}
+	}
+	return cmp.Or(strings.Join(messages, ". "), audit)
+}
+
 // PromotionState says how far a promotion is, and why it is there.
 func PromotionState(pr *choristerv1alpha1.ChoPromotionRequest) string {
+	if problem := PromotionWaitsFor(pr); problem != "" {
+		return "nobody can approve it yet: " + problem
+	}
 	why := meta.FindStatusCondition(pr.Status.Conditions, pr.Status.Phase)
 	if pr.Status.Phase == choristerv1alpha1.PromotionExecuting {
 		why = cmp.Or(meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionRolledOut), why)
