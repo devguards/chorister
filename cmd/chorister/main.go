@@ -338,7 +338,8 @@ func newApplyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Apply DSL to a sandbox (always sandbox, never production)",
-		Long:  `Reads the DSL file and creates/updates CRDs in the target sandbox namespace. Refuses to target production namespaces. Use 'chorister promote' to move changes to production.`,
+		Long: `Reads the DSL file and creates/updates CRDs in the target sandbox namespace. Refuses to target production namespaces. Use 'chorister promote' to move changes to production.
+If one part of the file is refused, nothing of it is applied. What the sandbox has and the file doesn't stays there.`,
 		Example: `  chorister apply --domain payments --sandbox alice --file infra.yaml
   chorister apply -d payments -s alice -f infra.yaml`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -395,93 +396,20 @@ func newApplyCmd() *cobra.Command {
 			}
 
 			ns := fmt.Sprintf("%s-%s-sandbox-%s", appName, domain, sandbox)
+			objects := res.Objects(ns, appName, domain)
+
+			// First without writing, so that a refusal doesn't leave half of the file behind.
+			for _, obj := range objects {
+				trial := obj.DeepCopyObject().(client.Object)
+				if _, _, err := applyResource(cmd, client.NewDryRunClient(c), trial, obj.GetName(), ns); err != nil {
+					return fmt.Errorf("nothing was applied: %w", err)
+				}
+			}
 			var created, updated int
-
-			// Before anything is written, so that a refusal doesn't leave half of the file behind.
-			err = checkIngress(cmd.Context(), c, appName, domain, res.Networks)
-			if apierrors.IsForbidden(err) {
-				// A developer may not read the application. The webhook may, and is asked without writing.
-				for i := range res.Networks {
-					obj := res.Networks[i].DeepCopy()
-					obj.Namespace, obj.Spec.Application, obj.Spec.Domain = ns, appName, domain
-					if _, _, err = applyResource(cmd, client.NewDryRunClient(c), obj, obj.Name, ns); err != nil {
-						return fmt.Errorf("nothing was applied: %w", err)
-					}
-				}
-			}
-			if err != nil {
-				return err
-			}
-
-			// Apply all resources, setting namespace and app/domain fields.
-			for i := range res.Computes {
-				obj := &res.Computes[i]
-				obj.Namespace = ns
-				obj.Spec.Application = appName
-				obj.Spec.Domain = domain
-				c2, u2, applyErr := applyResource(cmd, c, obj, obj.Name, ns)
-				if applyErr != nil {
-					return applyErr
-				}
-				created += c2
-				updated += u2
-			}
-			for i := range res.Databases {
-				obj := &res.Databases[i]
-				obj.Namespace = ns
-				obj.Spec.Application = appName
-				obj.Spec.Domain = domain
-				c2, u2, applyErr := applyResource(cmd, c, obj, obj.Name, ns)
-				if applyErr != nil {
-					return applyErr
-				}
-				created += c2
-				updated += u2
-			}
-			for i := range res.Networks {
-				obj := &res.Networks[i]
-				obj.Namespace = ns
-				obj.Spec.Application = appName
-				obj.Spec.Domain = domain
-				c2, u2, applyErr := applyResource(cmd, c, obj, obj.Name, ns)
-				if applyErr != nil {
-					return applyErr
-				}
-				created += c2
-				updated += u2
-			}
-			for i := range res.Caches {
-				obj := &res.Caches[i]
-				obj.Namespace = ns
-				obj.Spec.Application = appName
-				obj.Spec.Domain = domain
-				c2, u2, applyErr := applyResource(cmd, c, obj, obj.Name, ns)
-				if applyErr != nil {
-					return applyErr
-				}
-				created += c2
-				updated += u2
-			}
-			for i := range res.Queues {
-				obj := &res.Queues[i]
-				obj.Namespace = ns
-				obj.Spec.Application = appName
-				obj.Spec.Domain = domain
-				c2, u2, applyErr := applyResource(cmd, c, obj, obj.Name, ns)
-				if applyErr != nil {
-					return applyErr
-				}
-				created += c2
-				updated += u2
-			}
-			for i := range res.Storages {
-				obj := &res.Storages[i]
-				obj.Namespace = ns
-				obj.Spec.Application = appName
-				obj.Spec.Domain = domain
-				c2, u2, applyErr := applyResource(cmd, c, obj, obj.Name, ns)
-				if applyErr != nil {
-					return applyErr
+			for _, obj := range objects {
+				c2, u2, err := applyResource(cmd, c, obj, obj.GetName(), ns)
+				if err != nil {
+					return fmt.Errorf("%d of %d resources were applied before this failed: %w", created+updated, len(objects), err)
 				}
 				created += c2
 				updated += u2
@@ -499,33 +427,6 @@ func newApplyCmd() *cobra.Command {
 	return cmd
 }
 
-// checkIngress refuses ingress that the application doesn't allow, with the rules of the
-// webhook and the controller.
-func checkIngress(
-	ctx context.Context, c client.Client, appName, domain string, networks []choristerv1alpha1.ChoNetwork,
-) error {
-	var problems []string
-	var app *choristerv1alpha1.ChoApplication
-	for _, network := range networks {
-		if network.Spec.Ingress == nil {
-			continue
-		}
-		if app == nil {
-			var err error
-			if app, err = query.NewQuerier(c).GetApplication(ctx, appName); err != nil {
-				return err
-			}
-		}
-		network.Spec.Application, network.Spec.Domain = appName, domain
-		ingress, _ := validation.ValidateNetwork(&network, app)
-		problems = append(problems, ingress...)
-	}
-	if len(problems) > 0 {
-		return fmt.Errorf("nothing was applied: %s", strings.Join(problems, "; "))
-	}
-	return nil
-}
-
 // applyResource creates or updates a single resource in the cluster.
 // Returns (created, updated, error) where created+updated is 0 or 1.
 func applyResource(cmd *cobra.Command, c client.Client, obj client.Object, name, ns string) (int, int, error) {
@@ -537,7 +438,7 @@ func applyResource(cmd *cobra.Command, c client.Client, obj client.Object, name,
 		}
 		// Resource does not exist — create it.
 		if createErr := c.Create(cmd.Context(), obj); createErr != nil {
-			return 0, 0, fmt.Errorf("creating %s/%s: %w", ns, name, createErr)
+			return 0, 0, fmt.Errorf("creating %s %s/%s: %w", obj.GetObjectKind().GroupVersionKind().Kind, ns, name, createErr)
 		}
 		return 1, 0, nil
 	}
@@ -549,7 +450,7 @@ func applyResource(cmd *cobra.Command, c client.Client, obj client.Object, name,
 	obj.SetLabels(merged(existing.GetLabels(), obj.GetLabels()))
 	obj.SetAnnotations(merged(existing.GetAnnotations(), obj.GetAnnotations()))
 	if updateErr := c.Update(cmd.Context(), obj); updateErr != nil {
-		return 0, 0, fmt.Errorf("updating %s/%s: %w", ns, name, updateErr)
+		return 0, 0, fmt.Errorf("updating %s %s/%s: %w", obj.GetObjectKind().GroupVersionKind().Kind, ns, name, updateErr)
 	}
 	return 0, 1, nil
 }
@@ -1034,7 +935,8 @@ func newPromoteCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "promote",
 		Short: "Create a ChoPromotionRequest to promote sandbox to production",
-		Long: `Creates a ChoPromotionRequest that moves a sandbox's compiled resources into production.
+		Long: `Creates a ChoPromotionRequest that makes production what the sandbox is. What production has and the sandbox
+doesn't is removed or archived. promote shows that first, and nothing happens before somebody approves.
 The controller handles approval gating (if configured) and security scan requirements.`,
 		Example: `  chorister promote --domain payments --sandbox alice
   chorister promote --domain payments --sandbox alice --app myproduct`,
@@ -1135,7 +1037,7 @@ func showRequested(cmd *cobra.Command, c client.Client, pr *choristerv1alpha1.Ch
 		why = err.Error()
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(),
-		"What it changes can't be shown now: %s. See it later with: chorister approve %s\n", why, pr.Name)
+		"What it changes, and what production loses, can't be shown now: %s. See it later with: chorister approve %s\n", why, pr.Name)
 	return err
 }
 
@@ -1209,11 +1111,15 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 	var b strings.Builder
 	fmt.Fprintf(&b, "Promotion of sandbox %q to production, application %q domain %q, requested by %s:\n",
 		pr.Spec.Sandbox, pr.Spec.Application, pr.Spec.Domain, pr.Spec.RequestedBy)
-	for _, warning := range pr.Status.Content.Warnings {
-		fmt.Fprintf(&b, "  note: %s\n", warning)
+	// First what production loses, because that follows from what is missing, which nobody sees in the sandbox.
+	for _, r := range pr.Status.Content.Removes {
+		fmt.Fprintf(&b, "  removes from production: %s, which the sandbox doesn't have\n", r)
 	}
 	for _, r := range pr.Status.Content.Archives {
-		fmt.Fprintf(&b, "  archives in production: %s\n", r)
+		fmt.Fprintf(&b, "  archives in production: %s. The sandbox doesn't have it\n", r)
+	}
+	for _, warning := range pr.Status.Content.Warnings {
+		fmt.Fprintf(&b, "  note: %s\n", warning)
 	}
 	for _, r := range pr.Status.Content.StartsWith {
 		fmt.Fprintf(&b, "  old data: %s\n", r)
@@ -1236,9 +1142,6 @@ func printPromotionContent(w io.Writer, pr *choristerv1alpha1.ChoPromotionReques
 		b.WriteString("  nothing: the sandbox is empty\n")
 	} else if same := pr.Status.Content.Unchanged(); same > 0 {
 		fmt.Fprintf(&b, "  components that stay as they are in production: %d\n", same)
-	}
-	for _, r := range pr.Status.Content.Removes {
-		fmt.Fprintf(&b, "  removes from production: %s\n", r)
 	}
 	for _, r := range pr.Status.Content.Archived {
 		fmt.Fprintf(&b, "  archived in production before: %s\n", r)

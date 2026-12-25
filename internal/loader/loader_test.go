@@ -17,6 +17,7 @@ limitations under the License.
 package loader
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -186,5 +187,21 @@ metadata:
 	_, err := LoadFile(input)
 	if err == nil {
 		t.Fatal("expected error for wrong apiVersion")
+	}
+}
+
+func TestLoadFile_MissingSeparator(t *testing.T) {
+	compute := "apiVersion: chorister.dev/v1alpha1\nkind: ChoCompute\nmetadata: {name: api}\n"
+	network := "apiVersion: chorister.dev/v1alpha1\nkind: ChoNetwork\nmetadata: {name: api}\n"
+
+	// The line is that of the file, not of the document.
+	_, err := LoadFile([]byte(compute + "---\n" + compute + network))
+	if err == nil || !strings.Contains(err.Error(), `line 8: key "apiVersion" already set`) || !strings.Contains(err.Error(), "---") {
+		t.Errorf("want the second apiVersion refused with its line, got %v", err)
+	}
+	// With a comment behind it, the parser would take the first document and drop the rest.
+	res, err := LoadFile([]byte(compute + "--- # the way out\n" + network))
+	if err != nil || res.Total() != 2 {
+		t.Errorf("want both objects, got %+v, %v", res, err)
 	}
 }

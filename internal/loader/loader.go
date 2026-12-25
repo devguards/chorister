@@ -29,6 +29,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 )
 
@@ -71,7 +72,10 @@ func LoadFile(data []byte) (*Resources, error) {
 
 func parseDocument(res *Resources, doc []byte, index int) error {
 	// Convert YAML to JSON for consistent unmarshalling.
-	jsonData, err := yaml.YAMLToJSON(doc)
+	jsonData, err := yaml.YAMLToJSONStrict(doc)
+	if err != nil && strings.Contains(err.Error(), "already set in map") {
+		return fmt.Errorf("a key is there twice. Is a line with --- missing between two objects? %w", err)
+	}
 	if err != nil {
 		return fmt.Errorf("document %d: invalid YAML: %w", index, err)
 	}
@@ -137,23 +141,27 @@ func unmarshalInto(jsonData []byte, obj runtime.Object) error {
 }
 
 // splitYAMLDocuments splits a multi-document YAML stream on "---" separators,
-// returning non-empty document bodies.
+// returning non-empty document bodies. Empty lines stand in for what comes before a
+// document, so that the parser counts the lines of the file.
 func splitYAMLDocuments(data []byte) ([][]byte, error) {
 	var docs [][]byte
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024) // up to 1 MB per line
 	var current bytes.Buffer
+	finish := func() {
+		if len(bytes.TrimSpace(current.Bytes())) > 0 {
+			docs = append(docs, bytes.Clone(current.Bytes()))
+		}
+	}
 
-	for scanner.Scan() {
+	for lines := 0; scanner.Scan(); lines++ {
 		line := scanner.Text()
-		if strings.TrimSpace(line) == "---" {
-			if doc := bytes.TrimSpace(current.Bytes()); len(doc) > 0 {
-				cp := make([]byte, len(doc))
-				copy(cp, doc)
-				docs = append(docs, cp)
-			}
+		// A comment or the document itself can follow on the same line.
+		if rest, ok := strings.CutPrefix(line, "---"); ok && (rest == "" || strings.ContainsAny(rest[:1], " \t\r")) {
+			finish()
 			current.Reset()
-			continue
+			current.WriteString(strings.Repeat("\n", lines))
+			line = rest
 		}
 		current.WriteString(line)
 		current.WriteByte('\n')
@@ -161,10 +169,41 @@ func splitYAMLDocuments(data []byte) ([][]byte, error) {
 	if err := scanner.Err(); err != nil && err != io.EOF {
 		return nil, err
 	}
-	if doc := bytes.TrimSpace(current.Bytes()); len(doc) > 0 {
-		docs = append(docs, doc)
-	}
+	finish()
 	return docs, nil
+}
+
+// Objects returns all resources, set to a domain and its namespace.
+func (r *Resources) Objects(namespace, application, domain string) []client.Object {
+	var all []client.Object
+	for i := range r.Computes {
+		r.Computes[i].Spec.Application, r.Computes[i].Spec.Domain = application, domain
+		all = append(all, &r.Computes[i])
+	}
+	for i := range r.Databases {
+		r.Databases[i].Spec.Application, r.Databases[i].Spec.Domain = application, domain
+		all = append(all, &r.Databases[i])
+	}
+	for i := range r.Networks {
+		r.Networks[i].Spec.Application, r.Networks[i].Spec.Domain = application, domain
+		all = append(all, &r.Networks[i])
+	}
+	for i := range r.Caches {
+		r.Caches[i].Spec.Application, r.Caches[i].Spec.Domain = application, domain
+		all = append(all, &r.Caches[i])
+	}
+	for i := range r.Queues {
+		r.Queues[i].Spec.Application, r.Queues[i].Spec.Domain = application, domain
+		all = append(all, &r.Queues[i])
+	}
+	for i := range r.Storages {
+		r.Storages[i].Spec.Application, r.Storages[i].Spec.Domain = application, domain
+		all = append(all, &r.Storages[i])
+	}
+	for _, obj := range all {
+		obj.SetNamespace(namespace)
+	}
+	return all
 }
 
 // Total returns the number of resources loaded.

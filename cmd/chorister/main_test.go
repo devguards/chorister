@@ -498,6 +498,7 @@ func TestPrintPromotionContent_ShowsArchives(t *testing.T) {
 	pr := &choristerv1alpha1.ChoPromotionRequest{}
 	pr.Status.Content = &choristerv1alpha1.PromotionContent{
 		Warnings: []string{"ChoDatabase main gets no backups"},
+		Removes:  []choristerv1alpha1.PromotedResource{{Kind: "ChoNetwork", Name: "web"}},
 		Archives: []choristerv1alpha1.ArchivedResource{{Kind: "ChoDatabase", Name: "orders", DeletableAfter: &until}},
 		Resources: []choristerv1alpha1.PromotedResource{
 			{Kind: "ChoCompute", Name: "web"}, {Kind: "ChoCompute", Name: "new"}, {Kind: "ChoCache", Name: "hot"}},
@@ -513,8 +514,9 @@ func TestPrintPromotionContent_ShowsArchives(t *testing.T) {
 	if err := printPromotionContent(&out, pr); err != nil {
 		t.Fatal(err)
 	}
-	want := ":\n  note: ChoDatabase main gets no backups\n" +
-		"  archives in production: ChoDatabase/orders, kept at least until 2027-01-23\n" +
+	want := ":\n  removes from production: ChoNetwork/web, which the sandbox doesn't have\n" +
+		"  archives in production: ChoDatabase/orders, kept at least until 2027-01-23. The sandbox doesn't have it\n" +
+		"  note: ChoDatabase main gets no backups\n" +
 		"  old data: ChoCache/hot starts with the data of ChoCache/hot on volume claim data-hot-1 of 2027-01-23\n" +
 		"  doesn't use any more in production: ChoCache/warm: volume claim data-warm-1, kept at least until 2027-01-23\n" +
 		"  adds ChoCompute/new\n    image: \"new:1\"\n" +
@@ -3015,5 +3017,40 @@ spec:
 			t.Errorf("not allowed, developer %v: want /healthz refused and nothing written, got %v and %d objects",
 				tt.developer, err, len(computes.Items))
 		}
+	}
+}
+
+// The server refuses the last object of a file. A trial run finds that before the first one is written.
+func TestApply_RefusesWholeFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "infra.yaml")
+	if err := os.WriteFile(file, []byte(`apiVersion: chorister.dev/v1alpha1
+kind: ChoCompute
+metadata: {name: api}
+spec: {image: "nginx:1"}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoNetwork
+metadata: {name: api}
+spec: {egress: {allowlist: ["*"]}}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hook := &webhookv1alpha1.ChoNetworkCustomValidator{}
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if network, ok := obj.(*choristerv1alpha1.ChoNetwork); ok {
+				if _, err := hook.ValidateCreate(ctx, network); err != nil {
+					return err
+				}
+			}
+			return c.Create(ctx, obj, opts...)
+		}}).Build()
+	out, err := executeCmdWithClient(fc, "apply", "--app", "myproduct", "-d", "payments", "-s", "alice", "-f", file)
+	if err == nil || !strings.Contains(err.Error(), "nothing was applied") || !strings.Contains(err.Error(), "wildcard") {
+		t.Errorf("want the wildcard refused, got %v, %s", err, out)
+	}
+	computes := &choristerv1alpha1.ChoComputeList{}
+	if err := fc.List(t.Context(), computes); err != nil || len(computes.Items) != 0 {
+		t.Errorf("want nothing written, got %d objects, %v", len(computes.Items), err)
 	}
 }
