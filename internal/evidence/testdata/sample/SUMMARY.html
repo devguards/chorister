@@ -48,9 +48,8 @@ td strong { color: #a4161a; }
 <li><a href="#part-5">5. Scans for vulnerabilities</a></li>
 <li><a href="#part-6">6. Checks</a></li>
 <li><a href="#part-7">7. What happened</a></li>
-<li><a href="#part-8">8. Every single time</a></li>
-<li><a href="#part-9">9. About this bundle</a></li>
-<li><a href="#part-10">10. How to check that this bundle is genuine</a></li>
+<li><a href="#part-8">8. About this bundle</a></li>
+<li><a href="#part-9">9. How to check that this bundle is genuine</a></li>
 </ul></nav>
 <h1>Evidence for the application store</h1>
 <p><strong>3 things are wrong now, and 3 more were for a while in the period.</strong> 4 things could not be checked. Part 1 has the list.</p>
@@ -218,7 +217,7 @@ td strong { color: #a4161a; }
 <p>From <code>audit-log.json</code>.</p>
 <p>chorister numbers its events and puts into each a checksum of the one before, so that a change or a gap shows. 29 events have an intact checksum.</p>
 <p>No event of the period is missing or was changed, up to the last one the cluster knows of.</p>
-<p>Only events about this application and about the whole cluster are shown. The file has those of other applications too, because the check needs all of them. It also has all details of each event, such as what was declared or found; the table only has the most important ones.</p>
+<p>Only events about this application and about the whole cluster are shown. The file has those of other applications too, because the check needs all of them. It also has all details of each event, such as what was declared or found; the table only has the most important ones, and says only once what all events of a promotion have in common.</p>
 <p>Where it says &#34;unknown&#34;, chorister sees that something changed, but not who did it. Only the audit log of the Kubernetes API server says that, if it is turned on.</p>
 <p>Admission rules let only chorister change the network, access and production.</p>
 <div class="table"><table>
@@ -231,11 +230,11 @@ td strong { color: #a4161a; }
 <tr><td>14</td><td class="time">2026-12-24 13:52:25</td><td>Membership granted</td><td>kubernetes-admin</td><td>payments</td><td><span class="long">ChoDomainMembership/store-payments-hqmhb</span></td><td>identity: dana@example.com. role: developer</td></tr>
 <tr><td>15</td><td class="time">2026-12-24 13:52:25</td><td>Membership granted</td><td>kubernetes-admin</td><td>payments</td><td><span class="long">ChoDomainMembership/store-payments-p4bds</span></td><td>identity: olga@example.com. role: org-admin</td></tr>
 <tr><td>16</td><td class="time">2026-12-24 13:52:35</td><td>Promotion requested</td><td>dana@example.com</td><td>payments</td><td><span class="long">ChoPromotionRequest/store-payments-hccbq</span></td><td>resources: ChoCompute/api <span class="long">busybox:1.36@sha256:73aaf090f3d8.</span> sandbox: dana</td></tr>
-<tr><td>17</td><td class="time">2026-12-24 13:52:37</td><td>Promotion approval given</td><td>olga@example.com</td><td>payments</td><td><span class="long">ChoPromotionRequest/store-payments-hccbq</span></td><td>resources: ChoCompute/api <span class="long">busybox:1.36@sha256:73aaf090f3d8.</span> role: org-admin</td></tr>
-<tr><td>18</td><td class="time">2026-12-24 13:52:38</td><td>Promotion approved</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/store-payments-hccbq</span></td><td>message: 1 of 1 required approvals received. resources: ChoCompute/api <span class="long">busybox:1.36@sha256:73aaf090f3d8.</span> sandbox: dana</td></tr>
-<tr><td>19</td><td class="time">2026-12-24 13:52:39</td><td>Promotion executing</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/store-payments-hccbq</span></td><td>message: Copying sandbox resources to production namespace. resources: ChoCompute/api <span class="long">busybox:1.36@sha256:73aaf090f3d8.</span> sandbox: dana</td></tr>
-<tr><td>20</td><td class="time">2026-12-24 13:52:44</td><td>Promotion completed</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/store-payments-hccbq</span></td><td>message: The promoted resources run in production. resources: ChoCompute/api <span class="long">busybox:1.36@sha256:73aaf090f3d8.</span> sandbox: dana</td></tr>
-<tr><td>21</td><td class="time">2026-12-24 13:52:46</td><td>Admission rules missing</td><td>unknown</td><td>-</td><td>ChoCluster/cluster</td><td>problems: <span class="long">ValidatingAdmissionPolicyBinding</span> <span class="long">chorister-network-policies</span> is missing; <span class="long">ValidatingAdmissionPolicyBinding</span> chorister-right...</td></tr>
+<tr><td>17</td><td class="time">2026-12-24 13:52:37</td><td>Promotion approval given</td><td>olga@example.com</td><td>payments</td><td><span class="long">ChoPromotionRequest/store-payments-hccbq</span></td><td>role: org-admin</td></tr>
+<tr><td>18</td><td class="time">2026-12-24 13:52:38</td><td>Promotion approved</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/store-payments-hccbq</span></td><td>message: 1 of 1 required approvals received</td></tr>
+<tr><td>19</td><td class="time">2026-12-24 13:52:39</td><td>Promotion executing</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/store-payments-hccbq</span></td><td>message: Copying sandbox resources to production namespace</td></tr>
+<tr><td>20</td><td class="time">2026-12-24 13:52:44</td><td>Promotion completed</td><td><span class="long">system:chorister-controller</span></td><td>payments</td><td><span class="long">ChoPromotionRequest/store-payments-hccbq</span></td><td>message: The promoted resources run in production</td></tr>
+<tr><td>21</td><td class="time">2026-12-24 13:52:46</td><td>Admission rules missing</td><td>unknown</td><td>-</td><td>ChoCluster/cluster</td><td>problems: <span class="long">ValidatingAdmissionPolicyBinding</span> <span class="long">chorister-network-policies</span> is missing; <span class="long">ValidatingAdmissionPolicyBinding</span> chorister-rights...</td></tr>
 <tr><td>22</td><td class="time">2026-12-24 13:52:52</td><td>Foreign network policy found</td><td>unknown</td><td>auth</td><td><span class="long">ChoApplication/store</span></td><td>policy: NetworkPolicy <span class="long">store-auth/emergency</span></td></tr>
 <tr><td>23</td><td class="time">2026-12-24 13:52:52</td><td>Foreign network policy found</td><td>unknown</td><td>auth</td><td><span class="long">ChoApplication/store</span></td><td>policy: NetworkPolicy store-auth/tryout</td></tr>
 <tr><td>24</td><td class="time">2026-12-24 13:52:55</td><td>Network rules changed</td><td>unknown</td><td>auth</td><td><span class="long">ChoApplication/store</span></td><td>changed: NetworkPolicy <span class="long">store-auth/default-deny</span> was changed. chorister put it back</td></tr>
@@ -245,9 +244,7 @@ td strong { color: #a4161a; }
 <tr><td>28</td><td class="time">2026-12-24 13:53:09</td><td>Admission rules restored</td><td>unknown</td><td>-</td><td>ChoCluster/cluster</td><td>-</td></tr>
 <tr><td>29</td><td class="time">2026-12-24 13:53:09</td><td>Domain isolated</td><td>kubernetes-admin</td><td>web</td><td><span class="long">ChoApplication/store</span></td><td>-</td></tr>
 </tbody></table></div>
-<h2 id="part-8">8. Every single time</h2>
-<p>Part 1 already has them all.</p>
-<h2 id="part-9">9. About this bundle</h2>
+<h2 id="part-8">8. About this bundle</h2>
 <div class="table"><table>
 <thead><tr><th>File</th><th>What is in it</th></tr></thead>
 <tbody>
@@ -263,13 +260,13 @@ td strong { color: #a4161a; }
 </tbody></table></div>
 <p>This summary is made from those files and adds nothing. It is there twice: <code>SUMMARY.html</code> is for a browser, and <code>SUMMARY.md</code> is the same as plain text.</p>
 <p>What may be secret is not in here, and <code>***</code> stands in its place: the values of environment variables, of HTTP headers and of annotations and labels that people made up, commands with their arguments, logins and parameters in addresses, and the description that somebody wrote for a change. Secrets were not read. From all other texts chorister takes out what looks like a password or a token. It can&#39;t recognise every one: a password that somebody used as a name or in a path is in here. In the audit log this happened before each event was written. Lines that somebody else put there are as they wrote them, and the check of the log reports them.</p>
-<h2 id="part-10">10. How to check that this bundle is genuine</h2>
+<h2 id="part-9">9. How to check that this bundle is genuine</h2>
 <p>This page alone proves nothing: whoever passes it on can change it. Checking takes the whole bundle, and one thing that you got in another way than the bundle, such as by phone, from whoever collected it: its digest, which is a checksum of everything in it, or the public key that belongs to its signature. Then one of these says whether it is genuine:</p>
 <ul>
 <li>With the digest: <code>chorister admin evidence verify BUNDLE --digest DIGEST</code></li>
 <li>With the public key, if the bundle is signed: <code>chorister admin evidence verify BUNDLE --public-key FILE</code></li>
 </ul>
-<p>BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 16 of bundles, as the version named at the top does.</p>
+<p>BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 17 of bundles, as the version named at the top does.</p>
 <p>Without chorister: the SHA-256 checksum of <code>manifest.json</code> has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.</p>
 </body>
 </html>

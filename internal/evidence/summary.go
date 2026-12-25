@@ -660,10 +660,13 @@ func (s *summary) logSection() {
 		gone = "What began in the cluster after the application was deleted isn't shown here, but is in the file. "
 	}
 	s.line("Only events about this application and about the whole cluster are shown. The file has those of other applications too, " +
-		"because the check needs all of them. " + gone + "It also has all details of each event, such as what was declared or found; the table only has the most important ones.\n")
+		"because the check needs all of them. " + gone + "It also has all details of each event, such as what was declared or found; the table only has the most important ones, and says only once what all events of a promotion have in common.\n")
 	rows := [][]string{}
+	var numbers []uint64
+	say := newDetailer()
 	for i := range shown {
 		r := &shown[i]
+		numbers = append(numbers, r.Seq)
 		nr := none
 		if r.Seq > 0 {
 			nr = fmt.Sprint(r.Seq)
@@ -672,7 +675,7 @@ func (s *summary) logSection() {
 		if r.Result == "failure" {
 			what += ", **failed**"
 		}
-		rows = append(rows, []string{nr, at(r.Timestamp), what, text(r.Actor), text(r.Domain), text(r.Resource), text(details(&r.Event))})
+		rows = append(rows, []string{nr, at(r.Timestamp), what, text(r.Actor), text(r.Domain), text(r.Resource), text(say.of(r))})
 	}
 	if slices.ContainsFunc(shown, func(r audit.Record) bool { return r.Details[actorUnknown] != "" }) {
 		s.line("Where it says \"unknown\", chorister sees that something changed, but not who did it. Only the audit log of the Kubernetes API server says that, if it is turned on.\n")
@@ -686,23 +689,39 @@ func (s *summary) logSection() {
 	if slices.ContainsFunc(shown, func(r audit.Record) bool { return strings.HasPrefix(r.Action, "Schemas") }) {
 		s.line("The schemas are the kinds of chorister: which fields its objects have, and what the API server puts into them by itself.\n")
 	}
+	s.sayWebhooks(numbers)
 	s.table([]string{"Nr", "Time", "What", "Who", "Domain", "Object", "Details"}, rows)
 }
 
 // notShown are details that say again what stands in another column, or that nobody can
 // read: those are in the file.
 var notShown = regexp.MustCompile("^(spec|spec\\..*|specHash|contentHash|changes|found|found\\..*|previous\\..*|generation|source|state|" +
-	"editedAt|firstEditedAt|readAt|since|requestedAt|requestedBy|approvedAt|rejectedAt|application|domain|namespace|appliesTo|" + actorUnknown + ")$")
+	"rules|" + edits.WebhooksDetail + "|editedAt|firstEditedAt|readAt|since|requestedAt|requestedBy|approvedAt|rejectedAt|application|domain|namespace|appliesTo|" + actorUnknown + ")$")
 
-// details says the most important details of an event in a few words.
-func details(e *audit.Event) string {
+// byRules is the end of a message that says which version of the application's rules counted. The file has it.
+var byRules = regexp.MustCompile(`, by the rules in generation \d+ of application \S+$`)
+
+// detailer says the most important details of each event in a few words. It knows what it has said about a promotion:
+// each of its events has again what it copies.
+type detailer struct{ said map[string]string }
+
+func newDetailer() *detailer { return &detailer{said: map[string]string{}} }
+
+func (d *detailer) of(e *audit.Record) string {
 	var all []string
 	size := 0
 	for _, key := range slices.Sorted(maps.Keys(e.Details)) {
 		if notShown.MatchString(key) || e.Details[key] == "" || key == "reason" && e.Details["message"] != "" {
 			continue
 		}
-		value := short(e.Details[key])
+		if strings.HasPrefix(e.Action, "Promotion") {
+			about := e.Resource + " " + key
+			if d.said[about] == e.Details[key] {
+				continue
+			}
+			d.said[about] = e.Details[key]
+		}
+		value := byRules.ReplaceAllString(short(e.Details[key]), "")
 		if value == "true" {
 			all = append(all, "it was "+words(key))
 			continue
@@ -714,7 +733,14 @@ func details(e *audit.Event) string {
 			}
 		}
 		if runes := []rune(value); len(runes) > maxDetails {
-			value = string(runes[:maxDetails]) + "..."
+			// To the end of the word: nobody can use half a path.
+			end := maxDetails
+			for end < len(runes) && end < 2*maxDetails && runes[end] != ' ' {
+				end++
+			}
+			if value = string(runes[:end]); end < len(runes) {
+				value += "..."
+			}
 		}
 		if size += len(key) + len(value); size > 2*maxDetails {
 			all = append(all, "more in the file")
@@ -738,8 +764,16 @@ func words(name string) string {
 	return out.String()
 }
 
+// afterEvents numbers the parts that come after part 7. Part 8, with every single time, isn't always there.
+func (s *summary) afterEvents(n int) int {
+	if len(s.manyTimes()) > 0 {
+		n++
+	}
+	return 7 + n
+}
+
 func (s *summary) about() {
-	s.line("## 9. About this bundle\n")
+	s.line("## %d. About this bundle\n", s.afterEvents(1))
 	rows := make([][]string, 0, len(sources)+1)
 	for _, source := range sources {
 		about := text(source.about)
@@ -764,7 +798,7 @@ func (s *summary) about() {
 // howToCheck stands at the end of the page, because the page alone proves nothing. It can't have the digest: that
 // comes from the checksum of this page, too.
 func (s *summary) howToCheck() {
-	s.line("## 10. How to check that this bundle is genuine\n")
+	s.line("## %d. How to check that this bundle is genuine\n", s.afterEvents(2))
 	s.line("This page alone proves nothing: whoever passes it on can change it. Checking takes the whole bundle, and one thing that you got in another way than the bundle, " +
 		"such as by phone, from whoever collected it: its digest, which is a checksum of everything in it, or the public key that belongs to its signature. Then one of these says whether it is genuine:\n")
 	s.list([]string{

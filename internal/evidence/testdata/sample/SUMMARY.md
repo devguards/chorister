@@ -200,7 +200,7 @@ chorister numbers its events and puts into each a checksum of the one before, so
 
 No event of the period is missing or was changed, up to the last one the cluster knows of.
 
-Only events about this application and about the whole cluster are shown. The file has those of other applications too, because the check needs all of them. It also has all details of each event, such as what was declared or found; the table only has the most important ones.
+Only events about this application and about the whole cluster are shown. The file has those of other applications too, because the check needs all of them. It also has all details of each event, such as what was declared or found; the table only has the most important ones, and says only once what all events of a promotion have in common.
 
 Where it says "unknown", chorister sees that something changed, but not who did it. Only the audit log of the Kubernetes API server says that, if it is turned on.
 
@@ -215,11 +215,11 @@ Admission rules let only chorister change the network, access and production.
 | 14 | 2026-12-24 13:52:25 | Membership granted | kubernetes-admin | payments | ChoDomainMembership/store-payments-hqmhb | identity: dana@example.com. role: developer |
 | 15 | 2026-12-24 13:52:25 | Membership granted | kubernetes-admin | payments | ChoDomainMembership/store-payments-p4bds | identity: olga@example.com. role: org-admin |
 | 16 | 2026-12-24 13:52:35 | Promotion requested | dana@example.com | payments | ChoPromotionRequest/store-payments-hccbq | resources: ChoCompute/api busybox:1.36@sha256:73aaf090f3d8. sandbox: dana |
-| 17 | 2026-12-24 13:52:37 | Promotion approval given | olga@example.com | payments | ChoPromotionRequest/store-payments-hccbq | resources: ChoCompute/api busybox:1.36@sha256:73aaf090f3d8. role: org-admin |
-| 18 | 2026-12-24 13:52:38 | Promotion approved | system:chorister-controller | payments | ChoPromotionRequest/store-payments-hccbq | message: 1 of 1 required approvals received. resources: ChoCompute/api busybox:1.36@sha256:73aaf090f3d8. sandbox: dana |
-| 19 | 2026-12-24 13:52:39 | Promotion executing | system:chorister-controller | payments | ChoPromotionRequest/store-payments-hccbq | message: Copying sandbox resources to production namespace. resources: ChoCompute/api busybox:1.36@sha256:73aaf090f3d8. sandbox: dana |
-| 20 | 2026-12-24 13:52:44 | Promotion completed | system:chorister-controller | payments | ChoPromotionRequest/store-payments-hccbq | message: The promoted resources run in production. resources: ChoCompute/api busybox:1.36@sha256:73aaf090f3d8. sandbox: dana |
-| 21 | 2026-12-24 13:52:46 | Admission rules missing | unknown | - | ChoCluster/cluster | problems: ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-right... |
+| 17 | 2026-12-24 13:52:37 | Promotion approval given | olga@example.com | payments | ChoPromotionRequest/store-payments-hccbq | role: org-admin |
+| 18 | 2026-12-24 13:52:38 | Promotion approved | system:chorister-controller | payments | ChoPromotionRequest/store-payments-hccbq | message: 1 of 1 required approvals received |
+| 19 | 2026-12-24 13:52:39 | Promotion executing | system:chorister-controller | payments | ChoPromotionRequest/store-payments-hccbq | message: Copying sandbox resources to production namespace |
+| 20 | 2026-12-24 13:52:44 | Promotion completed | system:chorister-controller | payments | ChoPromotionRequest/store-payments-hccbq | message: The promoted resources run in production |
+| 21 | 2026-12-24 13:52:46 | Admission rules missing | unknown | - | ChoCluster/cluster | problems: ValidatingAdmissionPolicyBinding chorister-network-policies is missing; ValidatingAdmissionPolicyBinding chorister-rights... |
 | 22 | 2026-12-24 13:52:52 | Foreign network policy found | unknown | auth | ChoApplication/store | policy: NetworkPolicy store-auth/emergency |
 | 23 | 2026-12-24 13:52:52 | Foreign network policy found | unknown | auth | ChoApplication/store | policy: NetworkPolicy store-auth/tryout |
 | 24 | 2026-12-24 13:52:55 | Network rules changed | unknown | auth | ChoApplication/store | changed: NetworkPolicy store-auth/default-deny was changed. chorister put it back |
@@ -229,11 +229,7 @@ Admission rules let only chorister change the network, access and production.
 | 28 | 2026-12-24 13:53:09 | Admission rules restored | unknown | - | ChoCluster/cluster | - |
 | 29 | 2026-12-24 13:53:09 | Domain isolated | kubernetes-admin | web | ChoApplication/store | - |
 
-## 8. Every single time
-
-Part 1 already has them all.
-
-## 9. About this bundle
+## 8. About this bundle
 
 | File | What is in it |
 |---|---|
@@ -251,13 +247,13 @@ This summary is made from those files and adds nothing. It is there twice: `SUMM
 
 What may be secret is not in here, and `***` stands in its place: the values of environment variables, of HTTP headers and of annotations and labels that people made up, commands with their arguments, logins and parameters in addresses, and the description that somebody wrote for a change. Secrets were not read. From all other texts chorister takes out what looks like a password or a token. It can't recognise every one: a password that somebody used as a name or in a path is in here. In the audit log this happened before each event was written. Lines that somebody else put there are as they wrote them, and the check of the log reports them.
 
-## 10. How to check that this bundle is genuine
+## 9. How to check that this bundle is genuine
 
 This page alone proves nothing: whoever passes it on can change it. Checking takes the whole bundle, and one thing that you got in another way than the bundle, such as by phone, from whoever collected it: its digest, which is a checksum of everything in it, or the public key that belongs to its signature. Then one of these says whether it is genuine:
 
 - With the digest: `chorister admin evidence verify BUNDLE --digest DIGEST`
 - With the public key, if the bundle is signed: `chorister admin evidence verify BUNDLE --public-key FILE`
 
-BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 16 of bundles, as the version named at the top does.
+BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 17 of bundles, as the version named at the top does.
 
 Without chorister: the SHA-256 checksum of `manifest.json` has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.

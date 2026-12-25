@@ -388,14 +388,18 @@ func duration(d time.Duration) string {
 	return strings.Join(parts, " ")
 }
 
+// manyTimes are the findings that stand for several.
+func (s *summary) manyTimes() []finding {
+	return slices.DeleteFunc(slices.Concat(s.f.holds, s.f.ended), func(f finding) bool { return len(f.times) == 0 })
+}
+
 // timesSection has every single time of what part 1 says in one line.
 func (s *summary) timesSection() {
-	s.line("## 8. Every single time\n")
-	many := slices.DeleteFunc(slices.Concat(s.f.holds, s.f.ended), func(f finding) bool { return len(f.times) == 0 })
+	many := s.manyTimes()
 	if len(many) == 0 {
-		s.line("Part 1 already has them all.\n")
-		return
+		return // Part 1 has them all.
 	}
+	s.line("## 8. Every single time\n")
 	s.line("Part 1 has one line for what happened several times. Here is each time. The events are in part 7 and in `%s`.\n", auditLogFile)
 	var gaps *gap
 	for _, f := range many {

@@ -212,46 +212,44 @@ chorister numbers its events and puts into each a checksum of the one before, so
 
 No event of the period is missing or was changed, up to the last one the cluster knows of.
 
-Only events about this application and about the whole cluster are shown. The file has those of other applications too, because the check needs all of them. It also has all details of each event, such as what was declared or found; the table only has the most important ones.
+Only events about this application and about the whole cluster are shown. The file has those of other applications too, because the check needs all of them. It also has all details of each event, such as what was declared or found; the table only has the most important ones, and says only once what all events of a promotion have in common.
+
+Other programs could change what these people wrote before it was stored, with these mutating webhooks or policies: mutating-webhook-configuration (14 events from 1 to 29). chorister can't tell whether they did, so what they changed has the name of the person here.
 
 | Nr | Time | What | Who | Domain | Object | Details |
 |---|---|---|---|---|---|---|
-| 1 | 2026-12-25 14:53:59 | Application created | ada@example.com | - | ChoApplication/bank | mutating webhooks: mutating-webhook-configuration |
-| 2 | 2026-12-25 14:54:03 | Membership granted | ada@example.com | payments | ChoDomainMembership/dana-payments | identity: dana@example.com. mutating webhooks: mutating-webhook-configuration. role: developer |
-| 3 | 2026-12-25 14:54:04 | Sandbox created | ada@example.com | payments | ChoSandbox/bank-payments-dana | mutating webhooks: mutating-webhook-configuration. name: dana. owner: dana@example.com |
-| 4 | 2026-12-25 14:54:04 | Membership granted | ada@example.com | reports | ChoDomainMembership/erin-reports | identity: erin@example.com. mutating webhooks: mutating-webhook-configuration. role: developer |
-| 5 | 2026-12-25 14:54:04 | Sandbox created | ada@example.com | reports | ChoSandbox/bank-reports-erin | mutating webhooks: mutating-webhook-configuration. name: erin. owner: erin@example.com |
-| 6 | 2026-12-25 14:54:05 | Membership granted | ada@example.com | payments | ChoDomainMembership/olga-payments | identity: olga@example.com. mutating webhooks: mutating-webhook-configuration. role: org-admin |
-| 7 | 2026-12-25 14:54:05 | Membership granted | ada@example.com | reports | ChoDomainMembership/olga-reports | identity: olga@example.com. mutating webhooks: mutating-webhook-configuration. role: org-admin |
-| 8 | 2026-12-25 14:54:07 | Sandbox component created | dana@example.com | payments | ChoCompute/api | mutating webhooks: mutating-webhook-configuration. sandbox: dana |
-| 9 | 2026-12-25 14:54:07 | Sandbox component created | dana@example.com | payments | ChoDatabase/ledger | mutating webhooks: mutating-webhook-configuration. sandbox: dana |
-| 10 | 2026-12-25 14:54:07 | Promotion requested | dana@example.com | payments | ChoPromotionRequest/bank-payments-first | resources: ChoCompute/api registry.example.com/api:1@sha256:111111111111, ChoDatabase/ledger. restores: ChoDatabase/ledger begins with the backup s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/1.... sandbox: dana |
-| 11 | 2026-12-25 14:54:09 | Promotion approval given | olga@example.com | payments | ChoPromotionRequest/bank-payments-first | resources: ChoCompute/api registry.example.com/api:1@sha256:111111111111, ChoDatabase/ledger. restores: ChoDatabase/ledger begins with the backup s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/1.... role: org-admin. more in the file |
-| 12 | 2026-12-25 14:54:09 | Promotion approved | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-first | message: 1 of 1 required approvals received, by the rules in generation 1 of application bank. resources: ChoCompute/api registry.example.com/api:1@sha256:111111111111, ChoDatabase/ledger. more in the file |
-| 13 | 2026-12-25 14:54:10 | Promotion executing | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-first | message: Started copying sandbox resources to production namespace, by the rules in generation 1 of application bank. resources: ChoCompute/api registry.example.com/api:1@sha256:111111111111, ChoDatabase/ledger. more in the file |
-| 14 | 2026-12-25 14:54:10 | Promotion completed | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-first | message: The promoted resources run in production. resources: ChoCompute/api registry.example.com/api:1@sha256:111111111111, ChoDatabase/ledger. more in the file |
-| 15 | 2026-12-25 14:54:12 | Sandbox component created | erin@example.com | reports | ChoCompute/web | mutating webhooks: mutating-webhook-configuration. sandbox: erin |
+| 1 | 2026-12-25 14:53:59 | Application created | ada@example.com | - | ChoApplication/bank | - |
+| 2 | 2026-12-25 14:54:03 | Membership granted | ada@example.com | payments | ChoDomainMembership/dana-payments | identity: dana@example.com. role: developer |
+| 3 | 2026-12-25 14:54:04 | Sandbox created | ada@example.com | payments | ChoSandbox/bank-payments-dana | name: dana. owner: dana@example.com |
+| 4 | 2026-12-25 14:54:04 | Membership granted | ada@example.com | reports | ChoDomainMembership/erin-reports | identity: erin@example.com. role: developer |
+| 5 | 2026-12-25 14:54:04 | Sandbox created | ada@example.com | reports | ChoSandbox/bank-reports-erin | name: erin. owner: erin@example.com |
+| 6 | 2026-12-25 14:54:05 | Membership granted | ada@example.com | payments | ChoDomainMembership/olga-payments | identity: olga@example.com. role: org-admin |
+| 7 | 2026-12-25 14:54:05 | Membership granted | ada@example.com | reports | ChoDomainMembership/olga-reports | identity: olga@example.com. role: org-admin |
+| 8 | 2026-12-25 14:54:07 | Sandbox component created | dana@example.com | payments | ChoCompute/api | sandbox: dana |
+| 9 | 2026-12-25 14:54:07 | Sandbox component created | dana@example.com | payments | ChoDatabase/ledger | sandbox: dana |
+| 10 | 2026-12-25 14:54:07 | Promotion requested | dana@example.com | payments | ChoPromotionRequest/bank-payments-first | resources: ChoCompute/api registry.example.com/api:1@sha256:111111111111, ChoDatabase/ledger. restores: ChoDatabase/ledger begins with the backup s3://backups/sgbackups.stackgres.io/bank-payments/payments-ledger/1759302000/16. sandbox: dana |
+| 11 | 2026-12-25 14:54:09 | Promotion approval given | olga@example.com | payments | ChoPromotionRequest/bank-payments-first | role: org-admin |
+| 12 | 2026-12-25 14:54:09 | Promotion approved | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-first | message: 1 of 1 required approvals received |
+| 13 | 2026-12-25 14:54:10 | Promotion executing | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-first | message: Started copying sandbox resources to production namespace |
+| 14 | 2026-12-25 14:54:10 | Promotion completed | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-first | message: The promoted resources run in production |
+| 15 | 2026-12-25 14:54:12 | Sandbox component created | erin@example.com | reports | ChoCompute/web | sandbox: erin |
 | 16 | 2026-12-25 14:54:12 | Promotion requested | erin@example.com | reports | ChoPromotionRequest/bank-reports-first | resources: ChoCompute/web registry.example.com/web:2@sha256:222222222222. sandbox: erin. ways: may reach ledger in domain payments, port 5432: all programs of domain reports |
-| 17 | 2026-12-25 14:54:12 | Promotion approval given | olga@example.com | reports | ChoPromotionRequest/bank-reports-first | resources: ChoCompute/web registry.example.com/web:2@sha256:222222222222. role: org-admin. rules: rules in generation 1 of application bank. ways: may reach ledger in domain payments, port 5432: all programs of domain reports |
-| 18 | 2026-12-25 14:54:12 | Promotion approved | system:chorister-controller | reports | ChoPromotionRequest/bank-reports-first | message: 1 of 1 required approvals received, by the rules in generation 1 of application bank. resources: ChoCompute/web registry.example.com/web:2@sha256:222222222222. sandbox: erin. more in the file |
-| 19 | 2026-12-25 14:54:12 | Promotion executing | system:chorister-controller | reports | ChoPromotionRequest/bank-reports-first | message: Started copying sandbox resources to production namespace, by the rules in generation 1 of application bank. resources: ChoCompute/web registry.example.com/web:2@sha256:222222222222. sandbox: erin. more in the file |
-| 20 | 2026-12-25 14:54:13 | Promotion completed | system:chorister-controller | reports | ChoPromotionRequest/bank-reports-first | message: The promoted resources run in production. resources: ChoCompute/web registry.example.com/web:2@sha256:222222222222. sandbox: erin. ways: may reach ledger in domain payments, port 5432: all programs of domain reports |
-| 21 | 2026-12-25 14:54:14 | Sandbox component changed | dana@example.com | payments | ChoCompute/api | changed fields: image, replicas. mutating webhooks: mutating-webhook-configuration. sandbox: dana |
-| 22 | 2026-12-25 14:54:14 | Sandbox component changed | olga@example.com | payments | ChoDatabase/ledger | changed fields: size. mutating webhooks: mutating-webhook-configuration. sandbox: dana |
-| 23 | 2026-12-25 14:54:14 | Promotion requested | dana@example.com | payments | ChoPromotionRequest/bank-payments-second | resources: ChoCompute/api registry.example.com/api:3@sha256:333333333333, ChoDatabase/ledger. sandbox: dana. warnings: ChoDatabase ledger gets the size medium instead of small. The database is away for about half a minute while it starts a... |
-| 24 | 2026-12-25 14:54:15 | Promotion approval given | olga@example.com | payments | ChoPromotionRequest/bank-payments-second | resources: ChoCompute/api registry.example.com/api:3@sha256:333333333333, ChoDatabase/ledger. role: org-admin. rules: rules in generation 1 of application bank. more in the file |
-| 25 | 2026-12-25 14:54:15 | Promotion approved | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-second | message: 1 of 1 required approvals received, by the rules in generation 1 of application bank. resources: ChoCompute/api registry.example.com/api:3@sha256:333333333333, ChoDatabase/ledger. sandbox: dana. more in the file |
-| 26 | 2026-12-25 14:54:15 | Promotion executing | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-second | message: Started copying sandbox resources to production namespace, by the rules in generation 1 of application bank. resources: ChoCompute/api registry.example.com/api:3@sha256:333333333333, ChoDatabase/ledger. sandbox: dana. more in the file |
-| 27 | 2026-12-25 14:54:15 | Promotion completed | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-second | message: The promoted resources run in production. resources: ChoCompute/api registry.example.com/api:3@sha256:333333333333, ChoDatabase/ledger. sandbox: dana. more in the file |
-| 28 | 2026-12-25 14:54:17 | Application changed | ada@example.com | - | ChoApplication/bank | changed: domains\[payments\], domains\[reports\]. changed fields: domains\[payments\]/supplies, domains\[reports\]/consumes. mutating webhooks: mutating-webhook-configuration |
-| 29 | 2026-12-25 14:54:19 | Application changed | olga@example.com | - | ChoApplication/bank | changed: domains\[reports\], domains\[payments\]. changed fields: domains\[payments\]/supplies, domains\[reports\]/consumes. mutating webhooks: mutating-webhook-configuration |
+| 17 | 2026-12-25 14:54:12 | Promotion approval given | olga@example.com | reports | ChoPromotionRequest/bank-reports-first | role: org-admin |
+| 18 | 2026-12-25 14:54:12 | Promotion approved | system:chorister-controller | reports | ChoPromotionRequest/bank-reports-first | message: 1 of 1 required approvals received |
+| 19 | 2026-12-25 14:54:12 | Promotion executing | system:chorister-controller | reports | ChoPromotionRequest/bank-reports-first | message: Started copying sandbox resources to production namespace |
+| 20 | 2026-12-25 14:54:13 | Promotion completed | system:chorister-controller | reports | ChoPromotionRequest/bank-reports-first | message: The promoted resources run in production |
+| 21 | 2026-12-25 14:54:14 | Sandbox component changed | dana@example.com | payments | ChoCompute/api | changed fields: image, replicas. sandbox: dana |
+| 22 | 2026-12-25 14:54:14 | Sandbox component changed | olga@example.com | payments | ChoDatabase/ledger | changed fields: size. sandbox: dana |
+| 23 | 2026-12-25 14:54:14 | Promotion requested | dana@example.com | payments | ChoPromotionRequest/bank-payments-second | resources: ChoCompute/api registry.example.com/api:3@sha256:333333333333, ChoDatabase/ledger. sandbox: dana. warnings: ChoDatabase ledger gets the size medium instead of small. The database is away for about half a minute while it starts again |
+| 24 | 2026-12-25 14:54:15 | Promotion approval given | olga@example.com | payments | ChoPromotionRequest/bank-payments-second | role: org-admin |
+| 25 | 2026-12-25 14:54:15 | Promotion approved | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-second | message: 1 of 1 required approvals received |
+| 26 | 2026-12-25 14:54:15 | Promotion executing | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-second | message: Started copying sandbox resources to production namespace |
+| 27 | 2026-12-25 14:54:15 | Promotion completed | system:chorister-controller | payments | ChoPromotionRequest/bank-payments-second | message: The promoted resources run in production |
+| 28 | 2026-12-25 14:54:17 | Application changed | ada@example.com | - | ChoApplication/bank | changed: domains\[payments\], domains\[reports\]. changed fields: domains\[payments\]/supplies, domains\[reports\]/consumes |
+| 29 | 2026-12-25 14:54:19 | Application changed | olga@example.com | - | ChoApplication/bank | changed: domains\[reports\], domains\[payments\]. changed fields: domains\[payments\]/supplies, domains\[reports\]/consumes |
 | 30 | 2026-12-25 14:54:21 | Database login made | system:chorister-controller | payments | ChoApplication/bank | access: read. consumer: bank/reports. database: payments/ledger. promoted by: dana@example.com. promotion: bank-payments-second. user: bank.reports |
 
-## 8. Every single time
-
-Part 1 already has them all.
-
-## 9. About this bundle
+## 8. About this bundle
 
 | File | What is in it |
 |---|---|
@@ -269,13 +267,13 @@ This summary is made from those files and adds nothing. It is there twice: `SUMM
 
 What may be secret is not in here, and `***` stands in its place: the values of environment variables, of HTTP headers and of annotations and labels that people made up, commands with their arguments, logins and parameters in addresses, and the description that somebody wrote for a change. Secrets were not read. From all other texts chorister takes out what looks like a password or a token. It can't recognise every one: a password that somebody used as a name or in a path is in here. In the audit log this happened before each event was written. Lines that somebody else put there are as they wrote them, and the check of the log reports them.
 
-## 10. How to check that this bundle is genuine
+## 9. How to check that this bundle is genuine
 
 This page alone proves nothing: whoever passes it on can change it. Checking takes the whole bundle, and one thing that you got in another way than the bundle, such as by phone, from whoever collected it: its digest, which is a checksum of everything in it, or the public key that belongs to its signature. Then one of these says whether it is genuine:
 
 - With the digest: `chorister admin evidence verify BUNDLE --digest DIGEST`
 - With the public key, if the bundle is signed: `chorister admin evidence verify BUNDLE --public-key FILE`
 
-BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 16 of bundles, as the version named at the top does.
+BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 17 of bundles, as the version named at the top does.
 
 Without chorister: the SHA-256 checksum of `manifest.json` has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.

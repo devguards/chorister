@@ -304,6 +304,39 @@ func TestNamesCannotForgeTheSummary(t *testing.T) {
 	}
 }
 
+// The table of events is for people: a promotion says once what it is about, a path isn't cut in its middle, and what
+// is the same for every line stands above it.
+func TestEventsAreShort(t *testing.T) {
+	const what, backup = "ChoCompute/api shop/api:1", "s3://backups/sgbackups.stackgres.io/a-bank-with-a-long-name-payments/payments-ledger/of-a-long-time-ago/1759302000/16"
+	request := func(who, action string, details ...string) audit.Event {
+		return logged(who, action, "ChoPromotionRequest/first", append(details, "domain", web, "resources", what, "restores", "ChoDatabase/ledger begins with the backup "+backup,
+			"rules", "rules in generation 1 of application shop")...)
+	}
+	s := newSummary(&Manifest{Application: shop}, &content{log: chainOf(t, 100, founded([]audit.Event{
+		logged(ada, actionApplicationCreated, appShop, edits.WebhooksDetail, "sizes"),
+		request(dana, requested, edits.WebhooksDetail, "sizes"), request(olga, approved, "role", "org-admin"),
+		request("chorister", "PromotionApproved", "message", "1 of 1 required approvals received, by the rules in generation 1 of application shop"),
+		request("chorister", "PromotionCompleted", "message", "It runs. More, by the rules in generation 1 of application shop"),
+	})...)})
+	s.logSection()
+	out := s.String()
+	expectText(t, out, []string{what + ". restores: ChoDatabase/ledger begins with the backup " + backup + " |", "| role: org-admin |", "| message: 1 of 1 required approvals received |", "| message: It runs. More |",
+		"with these mutating webhooks or policies: sizes (events "}, []string{"generation", "mutating webhooks: "})
+	if n := strings.Count(out, what); n != 1 {
+		t.Errorf("it says %d times what is promoted", n)
+	}
+	// Without the beginning of a request, its next event has to say it.
+	if d := newDetailer().of(&audit.Record{Event: request(olga, approved)}); !strings.Contains(d, what) {
+		t.Errorf("nothing says what was approved: %q", d)
+	}
+}
+
+// Without anything that happened several times there is no heading for it, and no gap in the numbers.
+func TestNoEmptyPart(t *testing.T) {
+	summary := string(sample(t).Files[SummaryFile])
+	expectText(t, summary, []string{"\n## 8. About this bundle\n", "\n## 9. How to check that this bundle is genuine\n"}, []string{"Every single time"})
+}
+
 // A log can be intact and still not have everything.
 func TestLogSectionSaysThatThereWasNoLog(t *testing.T) {
 	began := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
