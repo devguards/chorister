@@ -32,6 +32,7 @@ import (
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
@@ -197,6 +198,10 @@ func main() {
 		// The next one takes over at once, not after 15 seconds in which nobody does the work.
 		// That is safe because the program ends when the manager does.
 		LeaderElectionReleaseOnCancel: true,
+		NewClient: func(config *rest.Config, options client.Options) (client.Client, error) {
+			c, err := client.New(config, options)
+			return controller.SavesStatus(c), err
+		},
 	})
 	if err != nil {
 		setupLog.Error(err, "Failed to start manager")

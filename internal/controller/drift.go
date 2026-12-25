@@ -283,8 +283,8 @@ func (k *ruleKeeper) readRule(ctx context.Context, key string) (*unstructured.Un
 	return o, err
 }
 
-// upToDate returns a conflict if obj isn't the latest version. What is on record in an
-// old one says nothing about who wrote a rule since.
+// upToDate returns a conflict if the status of obj isn't the latest one. What is on record in
+// an old one says nothing about who wrote a rule since.
 func (k *ruleKeeper) upToDate(ctx context.Context) error {
 	gvk, err := apiutil.GVKForObject(k.obj, k.home.Scheme())
 	if err != nil {
@@ -295,7 +295,7 @@ func (k *ruleKeeper) upToDate(ctx context.Context) error {
 	if err := k.home.Get(ctx, client.ObjectKeyFromObject(k.obj), latest); err != nil {
 		return err
 	}
-	if latest.GetResourceVersion() != k.obj.GetResourceVersion() {
+	if !sameStatusAs(ctx, k.home, k.obj.GetResourceVersion(), latest) {
 		return errors.NewConflict(schema.GroupResource{Group: gvk.Group, Resource: gvk.Kind}, k.obj.GetName(), goerrors.New("the cache has an older version"))
 	}
 	return nil

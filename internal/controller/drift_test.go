@@ -39,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
@@ -172,6 +173,7 @@ var _ = Describe("Changes by others", func() {
 	policies := &PolicyGuard{}
 	reconcileOnce := func(obj client.Object) error {
 		var r reconcile.Reconciler
+		c := SavesStatus(c) // as in cmd/main.go
 		switch obj.(type) {
 		case *choristerv1alpha1.ChoApplication:
 			if apps == nil {
@@ -1391,6 +1393,128 @@ var _ = Describe("Changes by others", func() {
 			settle(network)
 			events := log.GetEvents()
 			Expect(events[len(events)-1].Details["closed"]).To(ContainSubstring("api.example.com"))
+		})
+	})
+
+	Describe("while somebody else writes the object all the time", func() {
+		var each, always func() // after an application is read and before the first try to save a status, and before every try
+		BeforeEach(func() {
+			each, always = func() {}, func() {}
+			read := func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, options ...client.GetOption) error {
+				err := c.Get(ctx, key, o, options...)
+				if _, ok := o.(*choristerv1alpha1.ChoApplication); ok {
+					each() // Before anything is compared with what was read.
+				}
+				return err
+			}
+			c = interceptor.NewClient(c, interceptor.Funcs{Get: read, SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, o client.Object, options ...client.SubResourceUpdateOption) error {
+				if _, again := o.(*unstructured.Unstructured); !again {
+					each()
+				}
+				always()
+				return c.SubResource(sub).Update(ctx, o, options...)
+			}})
+		})
+		writes := 0
+		write := func(obj client.Object) func() {
+			return func() {
+				writes++
+				patch := fmt.Sprintf(`{"metadata":{"annotations":{"test/n":"%d"}}}`, writes)
+				copied := obj.DeepCopyObject().(client.Object)
+				Expect(k8sClient.Patch(ctx, copied, client.RawPatch(types.MergePatchType, []byte(patch)))).To(Succeed())
+			}
+		}
+
+		It("are followed and recorded at the first try", func() {
+			app := newApp()
+			settle(app)
+			network := newNetwork(app.Name)
+			settle(network)
+			log.Events = nil
+
+			By("a ChoNetwork")
+			each = write(network)
+			network.Spec.Egress = nil
+			Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			Expect(reconcileOnce(network)).To(Succeed())
+			Expect(ciliumPolicyNames(app.Name + "-pay")).NotTo(ContainElement("out-egress"))
+			Expect(network.Status.Audited.Generation).To(Equal(network.Generation))
+
+			By("an application, and a policy of somebody else in it")
+			each = func() {}
+			settle(app)
+			Expect(k8sClient.Create(ctx, cilium("CiliumNetworkPolicy", app.Name+"-pay", "mine"))).To(Succeed())
+			each = write(app)
+			app.Spec.Domains[0].Consumes = nil
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			Expect(reconcileOnce(app)).To(Succeed())
+			Expect(k8sClient.Get(ctx, keyOf(app.Name+"-pay", "allow-egress-to-auth-8080"), &networkingv1.NetworkPolicy{})).NotTo(Succeed())
+			Expect(app.Status.Audited.Generation).To(Equal(app.Generation))
+			Expect(app.Status.Audited.Pending).To(BeEmpty())
+			Expect(said()).To(ContainElement(ContainSubstring("ForeignNetworkPolicyFound")))
+
+			By("the ChoCluster")
+			cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("busy%d", run), Namespace: "default"}}
+			Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+			DeferCleanup(func() {
+				each, always = func() {}, func() {}
+				deleteCluster(cluster)
+			})
+			each = write(cluster)
+			_ = reconcileOnce(cluster) // Not everything that it applies can be had here.
+			Expect(cluster.Status.Audited).NotTo(BeNil())
+			Expect(cluster.Status.Audited.Generation).To(Equal(cluster.Generation))
+			Expect(cluster.Status.Audited.Pending).To(BeEmpty())
+		})
+
+		It("go by the spec that was read, and leave the finalizer of somebody else", func() {
+			app := newApp()
+			settle(app)
+			network := newNetwork(app.Name)
+			first := true
+			each = func() {
+				if !first {
+					return
+				}
+				first = false
+				other := &choristerv1alpha1.ChoNetwork{}
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), other)).To(Succeed())
+				other.Spec.Egress.Allowlist = []string{"api.example.com", "other.example.com"}
+				other.Finalizers = append(other.Finalizers, "example.com/theirs")
+				Expect(k8sClient.Update(ctx, other)).To(Succeed())
+			}
+			Expect(reconcileOnce(network)).To(Succeed())
+			Expect(network.Generation).To(BeEquivalentTo(2))
+			Expect(network.Status.Audited.Generation).To(BeEquivalentTo(1))
+			Expect(network.Finalizers).To(ConsistOf("example.com/theirs", networkFinalizerName))
+			settle(network)
+			Expect(network.Status.Audited.Generation).To(BeEquivalentTo(2))
+			Expect(k8sClient.Delete(ctx, network)).To(Succeed())
+			Expect(reconcileOnce(network)).To(Succeed())
+			Expect(network.Finalizers).To(ConsistOf("example.com/theirs"))
+			network.Finalizers = nil
+			Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		})
+
+		It("don't keep a path open, however often it is written", func() {
+			app := newApp()
+			settle(app)
+			network := newNetwork(app.Name)
+			settle(network)
+			network.Spec.Egress = nil
+			Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			always = write(network)
+			Expect(reconcileOnce(network)).To(MatchError(ContainSubstring("others change the ChoNetwork too often")))
+			Expect(ciliumPolicyNames(app.Name + "-pay")).NotTo(ContainElement("out-egress"))
+
+			always = func() {}
+			settle(app)
+			app.Spec.Domains[0].Consumes = nil
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			always = write(app)
+			Expect(k8sClient.Create(ctx, cilium("CiliumNetworkPolicy", app.Name+"-pay", "mine"))).To(Succeed())
+			Expect(reconcileOnce(app)).To(MatchError(ContainSubstring("others change the ChoApplication too often")))
+			Expect(k8sClient.Get(ctx, keyOf(app.Name+"-pay", "allow-egress-to-auth-8080"), &networkingv1.NetworkPolicy{})).NotTo(Succeed())
 		})
 	})
 
