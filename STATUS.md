@@ -59,8 +59,10 @@ means:
   When the supplier's domain or whole application goes, the Secret goes too. `DatabaseLoginGone` then doesn't name the promotion, and an application ends
   in the log (`ApplicationDeleted`) only after the last of them.
   Tried on a cluster on 2026-12-25: reading, no writing, no tables, writing after `access: write`, a new password, the end of the link, deleting the
-  application, and the same password in another domain, which gets no connection. Tests with a stand-in for StackGres
-  cover archiving and a consumer from another application. Nothing covers a restore, or deleting one database that such a consumer uses.
+  application, and the same password in another domain, which gets no connection. A second run that day
+  had a consumer from another application too: both logins worked, making large objects with `lo_create` and temporary tables was refused, and when the
+  supplier's application was deleted, the consumer's Secret was gone after 5 seconds and both `DatabaseLoginGone` came before `ApplicationDeleted`.
+  Archiving is only covered by tests with a stand-in for StackGres. Nothing covers a restore, or deleting one database that such a consumer uses.
   Tables that somebody other than the owner's login made aren't readable for consumers. A database in a second cluster gives nobody a login.
   Caches and queues ask for no login: every pod that is let in can read and change everything in them, and `DataLinks` says that too.
   Tried on a cluster on 2026-12-25 (Cilium 1.18.4, StackGres 1.19.8) with a database, a cache and a queue: the consumer got to
@@ -87,7 +89,9 @@ means:
   one for the whole domain: any ChoCompute there can name its Secret, but only those with the way get to the database.
   Tried on a cluster on 2026-12-25 (Cilium 1.18.4) between two domains of an application, over one port of a ChoCompute: the named program got in and
   its neighbour did not, on neither side, also not with a new connection. A connection of the neighbour ended within about a second after its name was gone, and the
-  one of the named program stayed open all the time. Not tried there: a database, cache or queue, a restricted domain, a link from another application.
+  one of the named program stayed open all the time. A second run that day had a database, a cache and a queue, all from another application too, and a restricted domain: only the
+  named program got in, and for its neighbour Cilium had no entry on either side. A new application that came with names opened its ways with the first promotion.
+  A way opened after a request (`WaysChanged`) and a promotion without the named program (`ArchivedDependency`) were refused.
 - **Links between applications** → direct traffic from one domain to the supplied
   services of another application in the same namespace, open only while the
   target names the consumer in `supplies.consumers`. `LinksReady` says what is
