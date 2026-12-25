@@ -645,7 +645,7 @@ func endWaiting(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 
 func isTerminalPromotion(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 	switch pr.Status.Phase {
-	case choristerv1alpha1.PromotionCompleted, choristerv1alpha1.PromotionFailed, choristerv1alpha1.PromotionRejected:
+	case choristerv1alpha1.PromotionCompleted, choristerv1alpha1.PromotionFailed, choristerv1alpha1.PromotionRejected, choristerv1alpha1.PromotionReplaced:
 		return true
 	}
 	return false

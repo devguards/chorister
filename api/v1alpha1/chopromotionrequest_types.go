@@ -64,6 +64,9 @@ const (
 	PromotionCompleted = "Completed"
 	PromotionRejected  = "Rejected"
 	PromotionFailed    = "Failed"
+	// PromotionReplaced is for one that a later one overtook: that one put its own content into
+	// production before everything of this one was seen to run.
+	PromotionReplaced = "Replaced"
 )
 
 // Conditions of a promotion request that is executing.
@@ -473,7 +476,7 @@ type ChoPromotionRequestStatus struct {
 	Audited *AuditedState `json:"audited,omitempty"`
 
 	// phase is the promotion lifecycle state.
-	// +kubebuilder:validation:Enum=Pending;Approved;Executing;Completed;Rejected;Failed
+	// +kubebuilder:validation:Enum=Pending;Approved;Executing;Completed;Rejected;Failed;Replaced
 	// +optional
 	Phase string `json:"phase,omitempty"`
 

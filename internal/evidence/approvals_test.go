@@ -164,3 +164,12 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 		})
 	}
 }
+
+func TestReplacedPromotion(t *testing.T) {
+	const message = "Request p2 put its own content into production before chorister had seen everything of this one run"
+	s := &summary{m: &Manifest{}, d: &decisions{}, c: &content{promotions: []choristerv1alpha1.ChoPromotionRequest{{Status: choristerv1alpha1.ChoPromotionRequestStatus{
+		Phase:      choristerv1alpha1.PromotionReplaced,
+		Conditions: []metav1.Condition{{Type: choristerv1alpha1.PromotionReplaced, Status: metav1.ConditionTrue, Message: message}}}}}}}
+	s.promotionSection()
+	expectText(t, s.String(), []string{"| Replaced. " + message + " |"}, nil)
+}

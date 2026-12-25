@@ -536,6 +536,7 @@ spec:
                 - Completed
                 - Rejected
                 - Failed
+                - Replaced
                 type: string
               rejection:
                 description: |-

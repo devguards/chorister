@@ -343,9 +343,10 @@ means:
   with a link to it that this one agreed to, or one of those whose compute in production names its address.
   The other way round too: a compute that newly names the address of something that such a domain has archived.
   A promotion is `Completed` when the copied resources run in production. Until
-  then it stays `Executing`, and the condition `RolledOut` says what it waits for.
+  then it stays `Executing`, and the condition `RolledOut` says what it waits for. If a later request puts its own content into the domain in the meantime,
+  the first one ends as `Replaced`, with the name of the later one (audit log: `PromotionReplaced`).
   After 10 minutes it is `Failed`; the copied resources stay in production. So is a
-  promotion whose image a later one replaced before it ran. It waits for a database until a compute can log in. For
+  promotion whose image somebody else changed before it ran. It waits for a database until a compute can log in. For
   storage nobody checks whether it is there, and the message says so.
   What counts are the rules of the application when it copies: stricter ones and an isolation
   end it at once (`PolicyChanged`, `DomainIsolated`), also after it was approved. An isolation also

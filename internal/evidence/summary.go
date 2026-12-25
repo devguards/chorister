@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -316,8 +317,12 @@ func (s *summary) promotionSection() {
 				what = append(what, short(r.String()))
 			}
 		}
+		state := text(p.Status.Phase)
+		if c := meta.FindStatusCondition(p.Status.Conditions, choristerv1alpha1.PromotionReplaced); c != nil && p.Status.Phase == c.Type {
+			state += ". " + text(c.Message)
+		}
 		rows = append(rows, []string{at(p.CreationTimestamp.Time), text(p.Spec.Domain), text(p.Spec.RequestedBy) + s.d.event(p, requested, p.Spec.RequestedBy),
-			strings.Join(decided, "; "), text(p.Status.Phase), texts(what), text(p.Name)})
+			strings.Join(decided, "; "), state, texts(what), text(p.Name)})
 	}
 	s.table([]string{"Asked at", "Domain", "Asked by", "Decided", "State", "What", "Request"}, rows)
 	if s.c.log != nil {

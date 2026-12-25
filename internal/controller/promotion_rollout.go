@@ -47,8 +47,24 @@ func isCopied(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 }
 
 // waitForRollout ends a promotion whose resources are in production: as completed
-// once they run, as failed when they still don't after the limit.
+// once they run, as failed when they still don't after the limit, and as replaced if a later
+// one has put its own content there: what runs then says nothing about this one.
 func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, production client.Client) (ctrl.Result, error) {
+	// Not from the cache: it can still name the request before this one.
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	app := &choristerv1alpha1.ChoApplication{}
+	if err := reader.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.Application}, app); client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, err
+	}
+	if last := app.Status.Promoted[pr.Spec.Domain].Request; last != "" && last != pr.Name {
+		message := fmt.Sprintf("Request %s put its own content into production before chorister had seen everything of this one run", last)
+		setCondition(&pr.Status.Conditions, metav1.Condition{Type: choristerv1alpha1.PromotionRolledOut, Status: metav1.ConditionFalse,
+			Reason: choristerv1alpha1.PromotionReplaced, Message: message, ObservedGeneration: pr.Generation})
+		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionReplaced, "OvertakenByLater", message)
+	}
 	namespace := fmt.Sprintf("%s-%s", pr.Spec.Application, pr.Spec.Domain)
 	waiting, unchecked, paused, err := rolloutState(ctx, production, namespace, pr.Status.Content.Resources)
 	if err != nil {

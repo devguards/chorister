@@ -27,6 +27,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/query"
@@ -454,7 +455,9 @@ func (s *summary) loggedPromotions() {
 				}
 			}
 			if phase := phaseEvents[e.Action]; phase != "" {
-				state = phase
+				if state = phase; phase == choristerv1alpha1.PromotionReplaced {
+					state += ". " + text(e.Details["message"])
+				}
 			}
 			if resources := e.Details["resources"]; resources != "" {
 				what = strings.ReplaceAll(short(resources), ", ", "; ")

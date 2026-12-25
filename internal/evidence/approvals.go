@@ -73,7 +73,7 @@ const (
 var phaseEvents = map[string]string{
 	"PromotionApproved": choristerv1alpha1.PromotionApproved, "PromotionExecuting": choristerv1alpha1.PromotionExecuting,
 	completed: choristerv1alpha1.PromotionCompleted, "PromotionFailed": choristerv1alpha1.PromotionFailed,
-	rejected: choristerv1alpha1.PromotionRejected,
+	rejected: choristerv1alpha1.PromotionRejected, "PromotionReplaced": choristerv1alpha1.PromotionReplaced,
 }
 
 func (s *summary) decisions() *decisions {

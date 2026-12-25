@@ -331,6 +331,41 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(workload().Spec.Template.Spec.HostNetwork).To(BeFalse())
 	})
 
+	It("is of the later promotion when one overtakes another", func() {
+		again := func(pr *choristerv1alpha1.ChoPromotionRequest) {
+			GinkgoHelper()
+			_, err := promotions.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+		}
+		promotions.Client = k8sClient // Nothing runs here.
+		first := promoteAfter(func(*choristerv1alpha1.ChoPromotionRequest) {})
+		again(first)
+		Expect(first.Status.Phase).To(Equal(choristerv1alpha1.PromotionExecuting))
+
+		By("not by what a cache says that doesn't know this one yet")
+		promotions.Client, promotions.APIReader = promotedEarlier{k8sClient}, k8sClient
+		again(first)
+		Expect(first.Status.Phase).To(Equal(choristerv1alpha1.PromotionExecuting), fmt.Sprint(first.Status.Conditions))
+
+		Expect(k8sClient.Delete(ctx, queue("mail"))).To(Succeed())
+		promotions.Client = everythingRuns{k8sClient}
+		second := promote()
+		log.Events = nil
+
+		promotions.RolloutLimit = time.Nanosecond
+		again(first)
+		Expect(first.Status.Phase).To(Equal(choristerv1alpha1.PromotionReplaced), fmt.Sprint(first.Status.Conditions))
+		Expect(meta.IsStatusConditionTrue(first.Status.Conditions, choristerv1alpha1.PromotionRolledOut)).To(BeFalse())
+		events := log.GetEvents()
+		Expect(events).To(HaveLen(1))
+		Expect(events[0].Action).To(Equal("PromotionReplaced"))
+		Expect(events[0].Result).To(Equal(auditResultSuccess))
+		Expect(events[0].Details).To(HaveKeyWithValue("message", ContainSubstring("Request "+second+" ")))
+		again(first)
+		Expect(log.GetEvents()).To(HaveLen(1))
+	})
+
 	It("is wrong until no pod of a changed StatefulSet is left", func() {
 		queues := &ChoQueueReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
 		look := func() {
@@ -1305,3 +1340,16 @@ var _ = Describe("The namespace of a sandbox", func() {
 			Expect(k8sClient.Delete(ctx, sandbox)).To(Succeed())
 		}, ""))
 })
+
+// promotedEarlier is a cache that knows only the promotion before the latest one.
+type promotedEarlier struct{ client.Client }
+
+func (c promotedEarlier) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := c.Client.Get(ctx, key, obj, opts...)
+	if app, ok := obj.(*choristerv1alpha1.ChoApplication); ok {
+		for domain := range app.Status.Promoted {
+			app.Status.Promoted[domain] = choristerv1alpha1.LastPromotion{Request: "an-earlier-one"}
+		}
+	}
+	return err
+}
