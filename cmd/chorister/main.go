@@ -1323,7 +1323,8 @@ func newRequestsCmd() *cobra.Command {
 	}
 	cmd.Flags().String("app", "", "Filter by application name")
 	cmd.Flags().String("domain", "", "Filter by domain name")
-	cmd.Flags().String("status", "", "Filter by status: pending, approved, rejected, all")
+	cmd.Flags().String("status", "",
+		"Filter by status: pending, approved, executing, completed, rejected, failed, replaced, all")
 	addOutputFlag(cmd)
 	return cmd
 }

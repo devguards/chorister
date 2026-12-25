@@ -2,9 +2,16 @@ package pages
 
 import (
 	"fmt"
+	"strings"
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/query"
 )
+
+// promotionPhases are all that a request can be in.
+var promotionPhases = []string{
+	choristerv1alpha1.PromotionPending, choristerv1alpha1.PromotionApproved, choristerv1alpha1.PromotionExecuting, choristerv1alpha1.PromotionCompleted,
+	choristerv1alpha1.PromotionRejected, choristerv1alpha1.PromotionFailed, choristerv1alpha1.PromotionReplaced,
+}
 
 // PromotionsPage lists all ChoPromotionRequests with approve/reject actions.
 templ PromotionsPage(promotions []query.PromotionInfo, filters query.PromotionFilter, queryErr error) {
@@ -43,11 +50,9 @@ templ PromotionsPage(promotions []query.PromotionInfo, filters query.PromotionFi
 					Status:
 					<select name="status" class="border border-gray-200 rounded px-2 py-1 text-xs text-gray-700 focus:outline-none focus:border-brand">
 						<option value="all" selected?={ filters.Status == "" || filters.Status == "all" }>All</option>
-						<option value="Pending" selected?={ filters.Status == "Pending" }>Pending</option>
-						<option value="Approved" selected?={ filters.Status == "Approved" }>Approved</option>
-						<option value="Executing" selected?={ filters.Status == "Executing" }>Executing</option>
-						<option value="Completed" selected?={ filters.Status == "Completed" }>Completed</option>
-						<option value="Rejected" selected?={ filters.Status == "Rejected" }>Rejected</option>
+						for _, phase := range promotionPhases {
+							<option value={ phase } selected?={ strings.EqualFold(filters.Status, phase) }>{ phase }</option>
+						}
 					</select>
 				</label>
 				<button type="submit" class="ml-auto text-xs font-medium text-white bg-brand rounded-md px-3 py-1.5 hover:bg-brand-dark transition-colors">Apply</button>
