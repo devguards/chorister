@@ -45,6 +45,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
@@ -718,6 +719,53 @@ var _ = Describe("Audit events", func() {
 			}
 		}
 		log.Events = nil
+	})
+
+	It("records the end of the logins of other domains before that of the application", func() {
+		app := newApp("api", "db", "old")
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		dr := &ChoDatabaseReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		consumer := name + "-far-web" // Domain "web" of another application.
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: consumer}})).To(Succeed())
+		supply := func(domain string) (*choristerv1alpha1.ChoDatabase, *corev1.Secret) {
+			GinkgoHelper()
+			db := &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: name + "-" + domain, Finalizers: []string{dbFinalizerName}},
+				Spec: choristerv1alpha1.ChoDatabaseSpec{Application: name, Domain: domain, Engine: "postgres"}}
+			Expect(k8sClient.Create(ctx, db)).To(Succeed())
+			db.Status.Consumers = []choristerv1alpha1.DatabaseConsumer{{Application: name + "-far", Domain: "web", User: name + "-far.web", Access: "read", Since: metav1.Now().Rfc3339Copy(), Works: true}}
+			Expect(k8sClient.Status().Update(ctx, db)).To(Succeed())
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: consumer, Name: compiler.LoginSecretName("web", db.Namespace, "main"),
+				Annotations: map[string]string{loginOfAnnotation: db.Namespace + "/main"}}}
+			Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+			return db, secret
+		}
+		// goes does what Kubernetes does to a database in a namespace that is being deleted.
+		goes := func(db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret) {
+			GinkgoHelper()
+			Expect(k8sClient.Delete(ctx, db)).To(Succeed())
+			settle(dr, db)
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(db), db))).To(BeTrue())
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(secret), secret))).To(BeTrue())
+		}
+
+		By("only the domain is taken out")
+		db, secret := supply("old")
+		log.Events = nil
+		edit(app, "dave", edits.RemovedDomain+"old", func() { app.Spec.Domains = app.Spec.Domains[:2] })
+		settle(r, app)
+		goes(db, secret)
+		Expect(events()).To(Equal([]string{"ApplicationChanged by dave", "DomainNamespaceDeleted by dave", "DatabaseLoginGone by " + auditActorController}))
+
+		By("the application is deleted")
+		db, secret = supply("db")
+		log.Events = nil
+		edit(app, "frank", edits.Deletion, func() {})
+		settle(r, app)
+		Expect(events()).To(Equal([]string{"DomainNamespaceDeleted by frank", "DomainNamespaceDeleted by frank"}))
+		goes(db, secret)
+		settle(r, app)
+		Expect(events()).To(Equal([]string{"DatabaseLoginGone by " + auditActorController, "ApplicationDeleted by frank"}))
 	})
 
 	It("takes along what names a deleted application, and tells who deleted that and why each one went", func() {

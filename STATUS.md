@@ -56,7 +56,8 @@ means:
   isn't ready; the access matrix has the user; `status.consumers` of the ChoDatabase lists them. The audit log has `DatabaseLoginMade`,
   `DatabaseLoginChanged` and `DatabaseLoginGone`, with the promotion that put the database there and who asked for it.
   A new password works as for the owner's login: write `<domain>/<database>/<user>` into the annotation of the supplier's application.
-  When the supplier's whole application is deleted, the log has no `DatabaseLoginGone`, only the end of the application and its namespaces.
+  When the supplier's domain or whole application goes, the Secret goes too. `DatabaseLoginGone` then doesn't name the promotion, and an application ends
+  in the log (`ApplicationDeleted`) only after the last of them.
   Tried on a cluster on 2026-12-25: reading, no writing, no tables, writing after `access: write`, a new password, the end of the link, deleting the
   application, and the same password in another domain, which gets no connection. Tests with a stand-in for StackGres
   cover archiving and a consumer from another application. Nothing covers a restore, or deleting one database that such a consumer uses.

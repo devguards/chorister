@@ -145,7 +145,11 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			if dependentsErr != nil {
 				return ctrl.Result{}, dependentsErr
 			}
-			if left > 0 {
+			logins, err := r.loginsLeft(ctx, app)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if left += logins; left > 0 {
 				log.Info("Application waits for what goes with it", "left", left)
 				return ctrl.Result{RequeueAfter: retryAtMost}, nil // The last one to go wakes us earlier.
 			}
@@ -504,6 +508,36 @@ func (r *ChoApplicationReconciler) deleteDependents(ctx context.Context, app *ch
 		}))
 	}
 	return left, goerrors.Join(errs...)
+}
+
+// loginsLeft returns how many databases of the application still have logins of other domains on
+// record. The controller of the databases takes those away and records it, and nothing about an
+// application comes after its end. Only namespaces that are being deleted count: in any other,
+// nobody takes them away.
+func (r *ChoApplicationReconciler) loginsLeft(ctx context.Context, app *choristerv1alpha1.ChoApplication) (left int, err error) {
+	databases := &choristerv1alpha1.ChoDatabaseList{}
+	if err := r.live().List(ctx, databases); err != nil {
+		return 0, err
+	}
+	for _, db := range databases.Items {
+		if len(db.Status.Consumers) == 0 {
+			continue
+		}
+		ns := &corev1.Namespace{}
+		if err := r.live().Get(ctx, client.ObjectKey{Name: db.Namespace}, ns); errors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return 0, err
+		}
+		owner, _, err := promotedInto(ctx, r.live(), ns)
+		if err != nil {
+			return 0, err
+		}
+		if owner != nil && owner.UID == app.UID && !ns.DeletionTimestamp.IsZero() {
+			left++
+		}
+	}
+	return left, nil
 }
 
 // cleanupDomainNamespaces deletes all domain namespaces tracked in status.

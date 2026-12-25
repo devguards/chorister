@@ -274,15 +274,18 @@ func (r *ChoDatabaseReconciler) endLogins(ctx context.Context, app *choristerv1a
 // with the promotion that put the database there and who asked for that, and the generation of both
 // applications. Whoever edited those is in their own events.
 func (r *ChoDatabaseReconciler) recordLogin(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, one *choristerv1alpha1.DatabaseConsumer, action string) error {
-	if app == nil {
-		return nil // The application is gone, and its audit log is closed.
-	}
-	details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "consumer": one.Application + "/" + one.Domain, "user": one.User,
-		"access": one.Access, "since": one.Since.UTC().Format(time.RFC3339), "generation": fmt.Sprint(app.Generation)}
 	ns := &corev1.Namespace{}
 	if err := r.Get(ctx, client.ObjectKey{Name: db.Namespace}, ns); err != nil {
 		return err
 	}
+	if app == nil { // Its domain was taken out of the application, which is still there: see loginsLeft.
+		var err error
+		if app, _, err = promotedInto(ctx, r.Client, ns); err != nil || app == nil {
+			return err
+		}
+	}
+	details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "consumer": one.Application + "/" + one.Domain, "user": one.User,
+		"access": one.Access, "since": one.Since.UTC().Format(time.RFC3339), "generation": fmt.Sprint(app.Generation)}
 	if _, record, err := recordOf(ctx, r.Client, ns, db); err != nil {
 		return err
 	} else if record != nil && record.Request != "" {
