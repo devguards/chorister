@@ -354,6 +354,14 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 			look()
 			Expect(all()).To(Equal([]string{"AuditEventsRefused", "ClusterRecordRefused", "WebhooksRecorded", "ClusterEdited", "ClusterChanged"}))
 
+			By("without a note about the last edit, because its event is long in the log")
+			cluster.Annotations = nil
+			Expect(k8sClient.Update(ctx, cluster)).To(Succeed())
+			save(asNow(), "")
+			look()
+			Expect(details("ClusterChanged", "actorUnknown")).To(And(ContainSubstring("the log may have the name already"), Not(ContainSubstring("not running"))))
+			Expect(all()).To(Equal([]string{"ClusterRecordRefused", "WebhooksRecorded", "ClusterChanged"}))
+
 			By("going on as before afterwards")
 			away()
 			look()

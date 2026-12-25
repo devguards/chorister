@@ -39,6 +39,8 @@ import (
 const (
 	actorUnknownDetail = "actorUnknown"
 	actorUnknownReason = "the webhook that notes who changes an object did not see this change, because it was not running"
+	// The webhook may well have run: a note goes once its event is in the log.
+	actorOffRecordReason = "the record of the controller could not be relied on, and the object has no note about its last change, so the log may have the name already"
 
 	undoneDetail = "undone"
 	undoneReason = "it was changed and changed back before the controller looked, so nothing differs from the last event"
@@ -114,6 +116,9 @@ func editor(obj client.Object, details map[string]string) (actor string, others 
 	list := slices.DeleteFunc(unrecordedEdits(obj), func(e edits.Edit) bool { return e.What != edits.Spec })
 	if len(list) == 0 || list[len(list)-1].Generation != obj.GetGeneration() {
 		details[actorUnknownDetail] = actorUnknownReason
+		if known == recordRefused {
+			details[actorUnknownDetail] = actorOffRecordReason
+		}
 		return auditActorUnknown, editEvents(obj, list)
 	}
 	last := list[len(list)-1]
