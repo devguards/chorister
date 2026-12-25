@@ -36,12 +36,12 @@ On a Kind cluster with Cilium 1.18, chorister running in it under its own accoun
 rules on, 03, 04, 05, 09, 12, 14, 15, 16 and 17 pass, all but 17 also several at the same time. The others don't yet: section 5 of
 `CHECKLIST.md` says why. A tick below means that the check is written, for those nine also that it passes.
 
-Last run on 2026-12-24 and 25, installed with `chorister setup` over an older version, one scenario at a time, before
-the work of others that landed since then:
+Last run on 2026-12-25 on a new cluster, one scenario at a time. Cilium 1.18.4 with its defaults, the Gateway API and
+chorister were installed with the commands of the README and of `chorister setup`:
 
 | 03 | 04 | 05 | 09 | 12 | 14 | 15 | 16 | 17 |
 |---|---|---|---|---|---|---|---|---|
-| 16 of 16 | 8 of 8 | 8 of 8 | 7 of 7 | 15 of 15 | 18 of 18 | 9 of 9 | 12 of 12 | 15 of 15 |
+| 16 of 16 | 8 of 8 | 8 of 8 | 7 of 7 | 15 of 15 | 19 of 19 | 9 of 9 | 12 of 12 | 15 of 15 |
 
 With other work on the same machine, one round of probes can take longer than the 20 seconds a path has to
 open or close. The checks then wait for one more round. Answers get slow too, through Envoy and past it alike: the
@@ -52,8 +52,10 @@ an open path that is as slow would look closed. Scenario 04 then takes up to 5 m
 Don't run 03 beside other applications in which `approver@scenario.test` is a member: it then asks for approval
 before its own membership counts.
 
-What only chorister may do in production, such as writing a ChoCompute there without a promotion, the scenarios do with
-`chorister_kctl` (`lib/kubectl.sh`). That works for cluster administrators only.
+Components come into production with `into_production` (`lib/chorister.sh`): through a sandbox and a promotion that
+somebody else approves. chorister does nothing with one that came another way. What else only chorister may do in
+production, such as starting a pod, the scenarios do with `chorister_kctl` (`lib/kubectl.sh`). That works for cluster
+administrators only.
 
 ## Cluster Requirements Per Scenario
 
