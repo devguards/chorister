@@ -62,8 +62,8 @@ func hasOldSize(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoD
 }
 
 // appliedCondition says whether db, which runs, does that the way its spec says. locked is whether
-// StackGres refused a change because of a backup.
-func appliedCondition(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase, old, locked bool) (metav1.Condition, error) {
+// StackGres refused a change because of a backup, and lacks what databaseProblem says.
+func appliedCondition(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase, old, locked bool, lacks string) (metav1.Condition, error) {
 	size := validation.DatabaseSize(db)
 	applied := metav1.Condition{Type: conditionApplied, Status: metav1.ConditionFalse, ObservedGeneration: db.Generation}
 	switch {
@@ -74,6 +74,9 @@ func appliedCondition(ctx context.Context, c client.Client, db *choristerv1alpha
 	case old:
 		applied.Reason = "Restarts"
 		applied.Message = fmt.Sprintf("It starts again to get the size %s, and is away for about half a minute", size)
+		return applied, nil
+	case lacks != "":
+		applied.Reason, applied.Message = "InstanceMissing", lacks
 		return applied, nil
 	}
 	claims := &corev1.PersistentVolumeClaimList{}

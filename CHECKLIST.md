@@ -89,8 +89,11 @@ Nothing left here.
 - [ ] **A backup is restored only as a whole, and only into an empty place.** Whoever deleted rows by mistake needs the database as it was at
       a certain time (StackGres can: `pointInTimeRecovery`), or beside the one that runs. After a wrong path in `spec.restoreFrom`, or when
       only the volume was lost, the database has to be archived and deleted before the next try.
+- [ ] **Two instances of a database (`ha`) were tried on one node only.** Still to do: lose a whole node, a new size, a restore, and
+      `ha` for a database that runs already. The last moment before a crash can be lost, because StackGres copies the changes
+      `async`; `sync` would prevent that and make each write slower. Decide it.
 - [ ] **What the backups of databases still need:** try on a cluster that a bucket outside
-      the cluster works over https, two instances (`ha`), and a bucket that is away for long: PostgreSQL then keeps its changes on its own volume until that is full. Nobody
+      the cluster works over https, and a bucket that is away for long: PostgreSQL then keeps its changes on its own volume until that is full. Nobody
       deletes the files of a database that is gone, and they are encrypted only if the bucket does that.
 - [ ] **Monitoring can't reach domain pods.** Default-deny also blocks metrics scraping. Allow it by name so it shows up in the
       access matrix.

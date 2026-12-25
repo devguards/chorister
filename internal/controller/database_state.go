@@ -78,17 +78,21 @@ type sgClusterState struct {
 
 // databaseProblem says why nobody can use a database of which StackGres took all objects. It is
 // empty when its pods run, one of them takes writes, and the login in the Secret is the one
-// that PostgreSQL knows. restart tells that a change waits for a restart of the pods.
-func databaseProblem(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase) (problem string, restart bool, err error) {
+// that PostgreSQL knows. lacks says what is missing of the other instance of one with ha: the database can be used
+// without that. restart tells that a change waits for a restart of the pods.
+func databaseProblem(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoDatabase) (problem, lacks string, restart bool, err error) {
 	key := client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}
 	workload := &appsv1.StatefulSet{}
 	if err := c.Get(ctx, key, workload); errors.IsNotFound(err) {
 		problem = "StackGres hasn't made its pods yet"
 	} else if err != nil {
-		return "", false, err
+		return "", "", false, err
 	} else if ready, want := workload.Status.ReadyReplicas, max(ptr.Deref(workload.Spec.Replicas, 1), db.Status.Instances); ready < want {
 		if problem, err = podProblem(ctx, c, key.Namespace, workload.Spec.Template.Labels, ready, want); err != nil {
-			return "", false, err
+			return "", "", false, err
+		}
+		if ready > 0 {
+			lacks, problem = fmt.Sprintf("Only %d of %d instances runs, and while that is so, the database stops when this one does: %s", ready, want, problem), ""
 		}
 	}
 	if problem != "" {
@@ -96,26 +100,26 @@ func databaseProblem(ctx context.Context, c client.Client, db *choristerv1alpha1
 		if reported != "" {
 			problem += ". StackGres says: " + reported
 		}
-		return problem, false, err
+		return problem, "", false, err
 	}
 	if problem, err = primaryProblem(ctx, c, key); problem != "" || err != nil {
-		return problem, false, err
+		return problem, "", false, err
 	}
 	cluster, script := &sgClusterState{}, &sgClusterState{}
 	for kind, state := range map[schema.GroupVersionKind]*sgClusterState{sgClusterGVK: cluster, sgScriptGVK: script} {
 		object := &unstructured.Unstructured{}
 		object.SetGroupVersionKind(kind)
 		if err := c.Get(ctx, key, object); err != nil {
-			return "", false, fmt.Errorf("read the %s: %w", kind.Kind, err)
+			return "", "", false, fmt.Errorf("read the %s: %w", kind.Kind, err)
 		}
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, state); err != nil {
-			return "", false, fmt.Errorf("read the %s: %w", kind.Kind, err)
+			return "", "", false, fmt.Errorf("read the %s: %w", kind.Kind, err)
 		}
 	}
 	for _, condition := range cluster.Status.Conditions {
 		restart = restart || condition.Type == "PendingRestart" && condition.Status == "True"
 	}
-	return loginProblem(key.Name, cluster, script), restart, nil
+	return loginProblem(key.Name, cluster, script), lacks, restart, nil
 }
 
 // primaryProblem says why no instance takes writes. Patroni writes down which one does, and

@@ -510,7 +510,7 @@ func (r *ChoDatabaseReconciler) backUpLast(ctx context.Context, db *choristerv1a
 	if err != nil || plan.leaves(db).IsZero() {
 		return false, err
 	}
-	problem, _, err := databaseProblem(ctx, r.Client, db)
+	problem, _, _, err := databaseProblem(ctx, r.Client, db)
 	if err != nil {
 		return false, err
 	}

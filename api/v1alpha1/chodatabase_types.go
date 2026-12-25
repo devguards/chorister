@@ -39,7 +39,8 @@ type ChoDatabaseSpec struct {
 	// +optional
 	Size string `json:"size,omitempty"`
 
-	// ha enables high availability (Patroni auto-failover).
+	// ha runs a second instance, on another node. It takes over when the first one stops, and what was
+	// written in the last moment before a crash can be lost.
 	// +optional
 	HA bool `json:"ha,omitempty"`
 

@@ -244,7 +244,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	var ready metav1.Condition
 	var result ctrl.Result
 	if clusterErr == nil {
-		problem, restart, err := databaseProblem(ctx, r.Client, db)
+		problem, lacks, restart, err := databaseProblem(ctx, r.Client, db)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -263,8 +263,8 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			result.RequeueAfter = databaseCheck
 			ready.Message = "Runs, and the Secret " + secretName + " opens it"
 		}
-		if hasPods {
-			applied, err := appliedCondition(ctx, r.Client, db, old, locked)
+		if hasPods || lacks != "" {
+			applied, err := appliedCondition(ctx, r.Client, db, old, locked, lacks)
 			if err != nil {
 				return ctrl.Result{}, err
 			}

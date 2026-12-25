@@ -828,6 +828,23 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(c.Update(ctx, w.cluster)).To(Succeed())
 			Expect(says()).To(Equal([]any{true, "AsAsked", "OnlyDbOps", false, false}))
 
+			By("two instances, of which one has no place yet")
+			db.Spec.HA = true
+			Expect(c.Update(ctx, db)).To(Succeed())
+			second := &corev1.Pod{ObjectMeta: *its.DeepCopy(), Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Message: "0/1 nodes are available"}}}}
+			second.Name = "pay-main-1"
+			w.set.Spec.Template.Labels = its.Labels
+			Expect(c.Create(ctx, second)).To(Succeed())
+			Expect(c.Update(ctx, w.set)).To(Succeed())
+			Expect(says()).To(Equal([]any{true, "InstanceMissing", "OnlyDbOps", true, false}), "it can be used, but the promotion isn't complete")
+			Expect(meta.FindStatusCondition(db.Status.Conditions, "Ready").Message).To(ContainSubstring(
+				"Only 1 of 2 instances runs, and while that is so, the database stops when this one does: pod pay-main-1 has no node: 0/1 nodes are available"))
+			second.Status = corev1.PodStatus{}
+			Expect(c.Status().Update(ctx, second)).To(Succeed())
+			w.set.Status.ReadyReplicas = 2
+			Expect(c.Status().Update(ctx, w.set)).To(Succeed())
+			Expect(says()).To(Equal([]any{true, "AsAsked", "OnlyDbOps", false, false}))
+
 			By("a new size while a backup runs")
 			db.Spec.Size, locked = "medium", true
 			Expect(c.Update(ctx, db)).To(Succeed())
@@ -1090,7 +1107,7 @@ var _ = Describe("A database with StackGres", func() {
 				w.event = &corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "e"}, Type: "Warning", Message: "no such thing",
 					InvolvedObject: corev1.ObjectReference{Kind: "SGCluster", Name: "pay-main"}, LastTimestamp: metav1.NewTime(time.Now().Add(-time.Hour))}
 			}, "0 of 1 pods of this version are ready"),
-			Entry("the second instance not yet asked for", func(w *world) { w.db.Spec.HA = true }, "1 of 2 pods of this version are ready"),
+			Entry("two instances, and none of them ready", func(w *world) { w.db.Spec.HA, w.set.Status.ReadyReplicas = true, 0 }, "Can't be used: 0 of 2 pods of this version are ready"),
 			Entry("no primary instance", func(w *world) { delete(w.lease.Annotations, "leader") }, "no instance is the primary one yet"),
 			Entry("a primary instance that is cut off", func(w *world) { w.lease.Annotations["renewTime"] = "2026-12-25T01:53:30.123456+00:00" },
 				"no instance takes writes. The last primary one was pay-main-0, until 2026-12-25T01:53:30Z"),
