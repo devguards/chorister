@@ -10,6 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="${SCRIPT_DIR}/../lib"
 source "${LIB_DIR}/assert.sh"
 source "${LIB_DIR}/kubectl.sh"
+source "${LIB_DIR}/chorister.sh"
 source "${LIB_DIR}/traffic.sh"
 
 PAY=scen05-shop-payments
@@ -25,26 +26,13 @@ trap 'traffic_cleanup scen05 scen05-outside "$PAY"' EXIT
 kctl create -f "${SCRIPT_DIR}/fixtures/application.yaml"
 wait_for_namespace "$PAY"
 traffic_pods scen05-outside
-# The component as chorister runs it, with the Service that chorister makes for it
-chorister_kctl create -f - <<Y
-apiVersion: chorister.dev/v1alpha1
-kind: ChoCompute
-metadata: {name: api, namespace: ${PAY}}
-spec:
-  application: scen05-shop
-  domain: payments
-  image: ${TRAFFIC_IMAGE}
-  port: 8080
-  runAsUser: 1000
-  command: [sh, -c, "mkdir -p /tmp/www/api; echo ok | tee /tmp/www/healthz > /tmp/www/api/users; exec httpd -f -p 8080 -h /tmp/www"]
-Y
 
-# network <name> <auth>: what the webhook says to a ChoNetwork with this in its ingress
+# network <name> <auth>: a ChoNetwork with this in its ingress
 network() {
-  chorister_kctl create -f - 2>&1 <<Y || true
+  cat <<Y
 apiVersion: chorister.dev/v1alpha1
 kind: ChoNetwork
-metadata: {name: $1, namespace: ${PAY}}
+metadata: {name: $1}
 spec:
   application: scen05-shop
   domain: payments
@@ -55,11 +43,29 @@ spec:
     routes: [{path: /healthz, auth: none}, {path: /api/users}]
 Y
 }
-assert_contains "$(network open "")" "requires an auth block" "a way in from the internet that names no login is refused"
-assert_contains "$(network other 'auth: {jwt: {issuer: "https://evil.example.com", jwksUri: "https://evil.example.com/keys"}}')" \
+# says <name> <auth>: what the webhook says to it
+says() { network "$@" | chorister_kctl create -n "$PAY" -f - 2>&1 || true; }
+assert_contains "$(says open "")" "requires an auth block" "a way in from the internet that names no login is refused"
+assert_contains "$(says other 'auth: {jwt: {issuer: "https://evil.example.com", jwksUri: "https://evil.example.com/keys"}}')" \
   "https://evil.example.com" "so is one with an identity provider that the application doesn't allow"
-assert_contains "$(network api 'auth: {jwt: {issuer: "https://idp.example.com", jwksUri: "https://idp.example.com/keys"}}')" \
-  "created" "one with a login is accepted"
+
+# One with a login goes into production, with the component that it leads to
+rc=0
+PROMOTED=copied into_production scen05 scen05-shop payments <<Y || rc=$?
+apiVersion: chorister.dev/v1alpha1
+kind: ChoCompute
+metadata: {name: api}
+spec:
+  application: scen05-shop
+  domain: payments
+  image: ${TRAFFIC_IMAGE}
+  port: 8080
+  runAsUser: 1000
+  command: [sh, -c, "mkdir -p /tmp/www/api; echo ok | tee /tmp/www/healthz > /tmp/www/api/users; exec httpd -f -p 8080 -h /tmp/www"]
+---
+$(network api 'auth: {jwt: {issuer: "https://idp.example.com", jwksUri: "https://idp.example.com/keys"}}')
+Y
+assert_eq 0 "$rc" "one with a login is accepted, and promoted"
 
 wait_for_pod_running "$PAY" app=api 60 >/dev/null
 for _ in $(seq 30); do
