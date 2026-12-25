@@ -1,0 +1,74 @@
+# Evidence for an audit
+
+```bash
+kubectl port-forward -n cho-monitoring svc/loki 3100:3100 &
+export CHORISTER_LOKI_URL=http://localhost:3100
+chorister admin evidence collect --app myproduct --since 90d --output myproduct.tar.gz
+```
+
+writes one bundle for somebody who has no access to the cluster. `SUMMARY.html` says in words what is in it. It is one file without scripts that opens in any browser, also without a network, and can be printed; `SUMMARY.md` is the same as plain text. Its first line says whether anything was found wrong. Part 1 lists that, the worst first, one line for each cause with when it began and where to look; then what was wrong and is over; then what the rules allow and somebody should look at all the same; then what could not be checked, first what could hide an open path. What happened several times, such as a rule that somebody took away again and again, is one line too: how often, how long in all, the first and the last time, and what to look at. One more part then lists every single time with its events. Part 2 has the paths: first any that isn't as declared, each in its own line, then the ways between domains and to the world outside, then in one line for each reason what every program needs, such as looking up names. It explains the words in its tables. The other files hold what it is made from, as JSON: who can reach what, the network policies, promotions with who approved them, memberships, image scans, compliance checks and the audit log. `manifest.json` has the SHA-256 of every file, and says when, by whom and from which cluster the bundle was made. All times are UTC.
+
+- **It holds personal data**: who asked, who approved, who has access. The files can only be read by the user who made them. The audit log in the bundle is that of the whole cluster, also with the events of other applications, because its chain can't be checked otherwise.
+- `--since` is about the audit log. Everything else is as it is at that moment, not over the period.
+- Part 1 of the summary has everything that is wrong at the time of collection, however long ago it began, and everything that was wrong for a while in the period. For that, the bundle also has the events from before the period that say how something still wrong at its start began. If the log doesn't reach back that far, the line has no beginning ("Until ...").
+- Part 1 says what is known, not who is guilty. chorister puts a seal on what it checked or wrote itself, such as approvals. Something without one is not counted, and part 1 says when the key for the seals was made, because what was sealed with a lost key looks the same.
+- Access that chorister gave is compared with its end and with the last event about it. Part 1 names access that goes on after its end, and access that the log doesn't know or has otherwise.
+- Rights without a membership and components without a promotion are known from the controller. If it gave no sign of life for two hours, part 1 says so.
+- What can't be read is named in the summary and the manifest, with the reason. The bundle is written all the same, but the command fails unless you add `--allow-partial`. A finding, such as an open path, is no failure of this command.
+- **No passwords.** Secrets are never read. Values that may be secret are replaced by `***`, in the bundle and already in the audit log: environment variables, commands and arguments, HTTP headers, annotations and labels that people made up, logins and parameters in addresses, and the description of a change. Names stay. From other texts chorister takes out what looks like a password or a token, but it can't recognise every one: don't use one as a name or in a path. The checksum of a promoted change also covers the values that are left out, so whoever guesses a weak password could check the guess.
+- Every request and approval in it is compared with the audit log: person, role, time, checksum, images and changed fields. One that the log doesn't know, or a request that is gone without an event, is under "What is wrong". What is older than the log is under "not checked". `verify` compares them again and fails on a difference.
+- The command prints the digest of the manifest, which stands for the whole bundle. Give it to the auditor in another way than the bundle.
+
+## An application that was deleted
+
+The same command makes a bundle about an application that is gone, from the audit log alone. The summary says at the top who deleted it and when. It has what happened, what was wrong as far as chorister recorded it, who asked for and approved changes to production, and who had access from when to when. Who could reach what, the scans and the checks can't be shown any more, and the summary says that in each of these parts instead of calling them fine.
+
+- Only the event `ApplicationDeleted` or `ApplicationGone` in a log without a gap shows a deletion. A name that nobody had is an error and gives no bundle.
+- `ApplicationGone` means that somebody took the application away past chorister, for example by removing its finalizer while the webhooks were off. chorister notices that within a minute, or when it runs again. The summary says between which times it went and that nobody knows who did it. What was wrong then isn't called over, because the namespaces may still be there.
+- `--since` has to reach back to before the deletion. The error says how many days that takes. The summary says so if the application is older than the period.
+- It also works after `chorister uninstall`, while nobody deletes the namespaces `cho-system` and `cho-monitoring`. Nothing in the cluster says then where the log is, so say it: `--loki-url http://localhost:3100` with the port-forward above. `uninstall` prints the commands, also without `--confirm`. `admin audit` and `admin audit verify` have the same flag.
+- `verify` looks for the deletion in the log of the bundle: the application, the person, the time and the number of the event. Exactly the files that need the live application may be missing.
+- If a new application has the name, you get the bundle of the new one, and its summary names the old one with the number of the event. `--deletion NUMBER` collects the old one. `verify` fails on that bundle without `--allow-partial`, so that nobody takes it for evidence about the application that is there now.
+
+You need the rights that `admin access` needs, and must be able to read chorister's own resources and ConfigMap `chorister-audit-head` in `cho-system`.
+
+### Cleaning up after an application that is gone
+
+After `ApplicationGone` the namespaces of the application are still there, with everything in them, and chorister looks after them no more. To clean up, make the ChoApplication again under the same name, with all the domains it had. chorister takes the namespaces back. Then delete it in the ordinary way:
+
+```bash
+kubectl get namespace -o custom-columns='NAME:.metadata.name,OWNER:.metadata.annotations.chorister\.dev/owner' | grep 'ChoApplication/cho-system/shop$'
+kubectl apply -f shop.yaml
+kubectl wait --for=jsonpath='{.status.domainNamespaces.pay}' choapplication/shop -n cho-system --timeout=2m
+chorister admin app delete shop --confirm
+```
+
+The first command lists what is left: `shop-pay` is the domain `pay`. A domain that the new application doesn't have keeps its namespace; then do it again with that domain. Don't delete the namespaces by hand: this way chorister makes a last backup of a database first, if there is a bucket, and the audit log says who deleted what.
+
+## Checking a bundle
+
+```bash
+chorister admin evidence verify myproduct.tar.gz --digest sha256:5c4c...
+```
+
+This asks no cluster and no network. It fails if a file was changed, added, removed or swapped, if the summary says something else than the other files, or if the audit log has a gap or a changed event. The last part of the summary tells the reader how to do this. It also fails if the bundle says that something is missing, unless you add `--allow-partial`.
+
+Without `--digest` or `--public-key` (below) the result is `Unverified` and the command fails: everybody can make a bundle that fits together. If you only want to know whether the files fit together, for example after copying them, add `--allow-unknown-origin`.
+
+| It shows | It doesn't show |
+|---|---|
+| With `--digest`: this is the bundle whose digest you were given | With `--allow-unknown-origin`: who made it |
+| With `--public-key`: whoever has the private key signed it | That whoever collected it is honest, or that the cluster told the truth |
+| The audit log has no gap from its first event in the period to the last one the cluster knew of | What happened before the first event, and whether somebody removed an older log. The output names the time |
+| The summary says what the files say | That everything is fine: findings are at the top of the summary |
+
+To sign, make an Ed25519 key once, and give the public key to the auditor before the audit:
+
+```bash
+openssl genpkey -algorithm ed25519 -out collector.key
+openssl pkey -in collector.key -pubout -out collector.pub
+chorister admin evidence collect --app myproduct --sign-key collector.key --output myproduct.tar.gz
+chorister admin evidence verify myproduct.tar.gz --public-key collector.pub
+```
+
+An auditor who doesn't trust chorister either can unpack the bundle and use `openssl pkeyutl -verify -pubin -inkey collector.pub -rawin -in manifest.json -sigfile manifest.json.sig`, and `sha256sum` for the files in the manifest. A bundle can only be checked by a version of chorister that writes the same format; the error names the version that made it.

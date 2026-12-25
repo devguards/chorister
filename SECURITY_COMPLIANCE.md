@@ -35,7 +35,7 @@ the table says, not a level of a framework.
 | What runs in production is scanned every day | no | yes | yes |
 | Tetragon is asked to watch started programs and reads of `/etc/passwd` and `/etc/shadow` | restricted domains | restricted domains | all domains |
 | `chorister admin member add` asks for an expiry date | restricted domains | restricted domains | all domains |
-| Checks in the compliance report | 7 | 10 | 12 |
+| Checks in the compliance report | 9 | 12 | 14 |
 
 More depends on the `sensitivity` of a domain than on the profile: confidential and restricted domains get volumes only from a
 StorageClass that is known to encrypt, and other domains reach a restricted one with HTTP only.

@@ -337,8 +337,8 @@ func storeTokenInKubeconfig(issuerURL, clientID, token, refreshToken string) err
 func newApplyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "apply",
-		Short: "Apply DSL to a sandbox (always sandbox, never production)",
-		Long: `Reads the DSL file and creates/updates CRDs in the target sandbox namespace.
+		Short: "Apply a YAML file to a sandbox (always sandbox, never production)",
+		Long: `Reads the YAML file and creates/updates CRDs in the target sandbox namespace.
 Refuses to target production namespaces. Use 'chorister promote' to move changes to production.
 If one part of the file is refused, nothing of it is applied. That includes a field that doesn't exist,
 such as a misspelt one. What the sandbox has and the file doesn't stays there.`,
@@ -2803,7 +2803,8 @@ func newAdminFinOpsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "finops",
 		Short: "FinOps cost reporting and budget tracking",
-		Long:  `Cost reporting and budget tracking across domains and sandboxes. Rates are sourced from ChoCluster.spec.finops.rates. Sandbox costs include idle-warning detection.`,
+		Long: `Cost reporting and budget tracking across domains and sandboxes.
+Rates are sourced from ChoCluster.spec.finops.rates. Sandbox costs include idle-warning detection.`,
 	}
 	cmd.AddCommand(
 		newAdminFinOpsReportCmd(),

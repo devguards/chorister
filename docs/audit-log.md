@@ -1,0 +1,94 @@
+# The audit log
+
+The controller writes structured audit events to [Loki](https://grafana.com/oss/loki/) and waits until Loki has each one. If that fails, reconciliation stops, so that nothing changes without a record. The one exception: the `ChoCluster` controller keeps deploying and repairing Loki itself.
+
+## Configuration
+
+| Flag | Default | Description |
+|---|---|---|
+| `--audit-sink` | `auto` | `auto` (the Loki the ChoCluster runs), `loki` (the one at `--loki-url`), or `none` (discard, for trying chorister out; `noop` means the same). Anything else is refused at startup |
+| `--loki-url` | `$LOKI_URL` | Loki base URL. Required for `loki`; with `auto` it replaces the detected address |
+
+## While Loki isn't there yet
+
+chorister deploys Loki, so at first there is none. With `--audit-sink=auto`, the controller looks for it again every minute and as events come in, at `http://loki.<monitoring-namespace>.svc:3100`. Until Loki has taken a first event, events go to the controller's standard output (its logs go to standard error), and the newest 128 KB are kept in the cluster and delivered as soon as Loki is up. After that first delivery, a missing Loki stops reconciliation, also after a restart.
+
+With `--audit-sink=loki`, a missing Loki stops reconciliation from the start.
+
+## Without a log
+
+`--audit-sink=none` throws the events away, but only in a cluster where chorister never wrote into a log. The next start with a log says from when to when there was none (event `AuditLogOff`), and part 1 of the evidence shows that time.
+
+Once there is a log, `none` is the same as a log that is down: what has to be closed is closed, everything else waits, and the events get into the log later. Otherwise whoever may edit chorister's Deployment could switch the log off for a minute, change what they like, and nobody would ever know. The same goes for `--loki-url` with another Loki: it has to have the last event that chorister wrote.
+
+To go on without the log on purpose, set `spec.withoutAuditLog: true` in the ChoCluster. Then `none` throws events away, except those about the ChoCluster, which say who allowed it, and another Loki may be empty. As soon as there is a log, it gets `AuditLogOff` with the times, or `AuditLogMoved` with both addresses. Take the setting out again afterwards.
+
+That there was a log is in ConfigMap `cho-system/chorister-audit-head` and in `status.auditLogSince` of the ChoCluster, both with a seal. If only the ConfigMap is gone, chorister starts to number again, and the log says so (`AuditLogBegunAgain`).
+
+## Where the events go
+
+The condition `AuditReady` on `ChoApplication` and `ChoCluster` says so. Every minute the controller sends Loki a test line, in a stream of its own (`job="chorister-audit-check"`), so the answer is current even when nothing has changed for hours:
+
+| Status | Reason | Meaning |
+|---|---|---|
+| `True` | `Loki` | Loki takes events |
+| `False` | `StdoutOnly` | No Loki has taken an event yet |
+| `False` | `Disabled` | `--audit-sink=none`, and there was no log before or the ChoCluster allows it |
+| `False` | `Unavailable` | Loki took events before and doesn't now, or chorister was started without the log it had. The next change will wait |
+| `False` | `AuditWriteFailed` | An event could not be written, a change is waiting |
+
+If the controller stops, the condition stays as it was. So the controller also keeps the time of the last check that worked, as `checked` in ConfigMap `cho-system/chorister-audit-head`, and the check `audit-log-stored` in `chorister admin compliance report` is Unknown when that is more than 5 minutes ago.
+
+There is no health check for Loki: Kubernetes would restart the controller for as long as Loki is down, and the controller is what repairs it.
+
+## How long events are kept
+
+Loki deletes logs after `observability.retention.logs` (14 days by default). Audit events have their own period: the longest `policy.auditRetention` of all applications, and at least 2 years. It only ever grows, so deleting an application doesn't delete the evidence about it. To shorten it, lower the annotation `chorister.dev/audit-retention` on ConfigMap `loki-config` in the monitoring namespace.
+
+## Where Loki keeps its data
+
+- With `cloudProvider: aws` or `gcp`, in the bucket `cho-observability-<cluster>-logs`. chorister creates neither the bucket nor the access to it: create it, and `-metrics` for Mimir, and let the `default` service account of the monitoring namespace use it (IRSA, EKS Pod Identity or GKE Workload Identity). Without access Loki doesn't start.
+- Otherwise, and on Azure, on its disk: PersistentVolumeClaim `loki-data`, 10 GiB from the cluster's default StorageClass. Without a default one, Loki waits. chorister never changes or deletes the claim, so enlarge it there if you need more.
+
+With a bucket Loki still uses the claim, because events stay on the disk for up to two hours first. There is one Loki. While it restarts, reconciliation waits for it.
+
+A Loki that began on its disk stays there when a `cloudProvider` is added later. Loki doesn't move its data, so the audit log would seem empty. To switch anyway, delete ConfigMap `loki-config`, which also forgets the period above.
+
+For the same reason `monitoringNamespace` can't change, nor a `cloudProvider` that is `aws` or `gcp`. To start with an empty log elsewhere, delete the ChoCluster, which is the last event in the old log, and create it anew with `withoutAuditLog: true`.
+
+## Detecting changes
+
+Every event has a number, a hash over its content and the hash of the event before it. The cluster keeps the number and hash of the last one in ConfigMap `cho-system/chorister-audit-head`. `chorister admin audit verify` reads the log back and fails if an event was changed, removed, swapped or added by hand. An event also counts as added by hand if the cluster doesn't know its number yet, if it carries the ID of another cluster, or if it has no hash although it is newer than the chain. Give each cluster a Loki of its own, since events of a second one fail the check.
+
+Without `--since` the whole log is checked, and it has to start at event 1. Loki's retention removes old events, and nobody can tell that from someone removing them by hand. So the check fails when the start is missing, unless you say with `--accept-expired` that it was the retention. That accepts nothing but a missing start, and only in a log older than a day, because Loki keeps everything for at least that long. The output still names the missing events: check that they are as old as the retention period says. It also names the oldest event left, with its date and when Loki filed it. If that is from last week and the period is two years, it wasn't the retention. With `--since 30d` the check may start in the middle of the log, and the output says where it did. A period in which nothing happened is not a failure.
+
+What it can't tell: whether someone who can change both Loki and the ConfigMap rewrote everything. Against that, limit who can write to `cho-system` and keep the last event's number and hash, which the command prints, outside the cluster.
+
+## Who reaches it
+
+Loki has no login, so the network decides. chorister writes the NetworkPolicy `loki` in the monitoring namespace: only the controller gets in. Grafana doesn't, because whoever may use Grafana could read the log through it. People read the log with `chorister admin audit` through `kubectl port-forward`, for which they need rights in that namespace. The policy `monitoring` opens Grafana, Mimir and Alloy to their own namespace only. To let somebody else in, for example an ingress to Grafana, add a policy of your own next to them. Changes to these two are undone. A controller that runs elsewhere than in `cho-system`, or without the label `control-plane: controller-manager`, needs a policy of its own too.
+
+The admission rule `chorister-monitoring` keeps others from running a pod there under the label of a part of the stack. This still leaves a way in for whoever may create policies in the monitoring namespace, and for pods on the network of the node Loki runs on. `admin audit verify` finds events they add. The check `audit-log-access` in `chorister admin compliance report` reads the policies: it fails when chorister's is missing or changed, or when another one opens Loki too, and is Unknown when it can't tell. The condition `MonitoringClosed` of the ChoCluster names every policy and RoleBinding there that chorister didn't make, and the audit log has `MonitoringGuestFound`. It also asks the Cilium agents, like `chorister admin access`: it fails when they enforce nothing, and is Unknown when nobody can tell.
+
+## The login of Grafana
+
+Grafana asks for a login, and nobody can sign up. chorister makes the password of its administrator and keeps it in the Secret `grafana-login` of the monitoring namespace. Nobody gets rights to that Secret from chorister, so only those can read it who may read Secrets there, such as cluster administrators:
+
+```bash
+kubectl get secret grafana-login -n cho-monitoring -o jsonpath='{.data.password}' | base64 -d
+kubectl port-forward -n cho-monitoring svc/grafana 3000   # then http://localhost:3000, user admin
+```
+
+The dashboard "Components" shows, for an application and a domain that you choose, how many pods answer the collector, and each metric that the components report themselves. Nobody collects CPU, memory or network traffic. **Whoever can log in sees the metrics of all applications and domains**, also of confidential and restricted ones, so don't put data about people into metrics.
+
+For a new password, delete the Secret. Within seconds chorister makes another one and starts Grafana again, and the audit log says that it was deleted (`GrafanaLoginDeleted`). What people added in Grafana, such as users and their own dashboards, is gone after each start, because it has no volume.
+
+## Examples
+
+```bash
+# Explicit Loki endpoint
+manager --audit-sink=loki --loki-url=http://loki.cho-monitoring.svc:3100
+
+# Auto-detect from ChoCluster observability config
+manager --audit-sink=auto
+```

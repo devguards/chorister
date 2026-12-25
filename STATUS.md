@@ -869,7 +869,7 @@ ChoPromotionRequest only.
 
 ## Known gaps (deliberate, tracked)
 
-1. **No DSL.** The README's HCL example is illustrative. The implemented
+1. **No DSL.** The implemented
    input is plain multi-document CRD YAML via `internal/loader` (6 component
    kinds; `ChoApplication` is created via `admin app create`). **Open product
    decision:** commit to raw CRD YAML, build the YAML/CUE front-end, or make
