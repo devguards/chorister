@@ -34,9 +34,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 
 ## 3. Keeping it closed
 
-- [ ] **A pod on the network of its node reaches every domain with pods on that node (seen)**, if it runs outside
-      chorister's namespaces. No network policy stops it. Refuse such pods in the whole cluster, or report them.
-
 - [ ] **An administrator can still change a database with StackGres' own kinds, without a record** (found by reading): an
       SGStream copies its changes elsewhere, an SGDbOps restarts or upgrades it, and the SGObjectStorage and SGPoolingConfig
       that every SGCluster names are made by people. Decide how those get into production: by chorister, or by a promotion.
@@ -44,12 +41,13 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **Try the rules with StackGres running.** Only its definitions were installed. Look whether it can do everything that it
       needs, whether a deleted SGCluster that chorister makes again finds its data, and whether the last backup stays.
 
+- [ ] **Deleting an application with a database in production never ends (seen, without StackGres running).** The namespace
+      is deleted first, and then nobody can make the last SGBackup in it that the ChoDatabase waits for ("unable to create
+      new content in namespace"). Make that backup before the namespace goes.
+
 - [ ] **Anybody with the rights can delete the last backup of a database, or call it finished** (found by reading). chorister
       makes the SGBackup without a label, so the rule `chorister-parts` takes it for somebody's own. With the label nobody could
       delete it later either, so decide first who may, and when.
-
-- [ ] **Whoever acts as an account of `kube-system` or an operator can run a pod in production unseen** (found by reading). The rules
-      can't tell them from the real one, and chorister doesn't look for pods that no component explains. It could.
 
 - [ ] **A policy that chorister fails to put back at the first try can stay open until the audit log is back** (found by
       reading, not tried). `repair` in `drift.go` then empties its entry, and only `keeper.write` writes it again, which comes

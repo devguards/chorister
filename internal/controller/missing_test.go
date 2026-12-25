@@ -63,6 +63,14 @@ var _ = Describe("What promotions put into production", func() {
 		}
 		Expect(client.IgnoreNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app))).To(Succeed())
 	}
+	// settled checks that nothing is written while nothing changes: a write wakes the controller again.
+	settled := func() {
+		GinkgoHelper()
+		version := app.ResourceVersion
+		time.Sleep(1100 * time.Millisecond) // Times in the status have seconds.
+		reconcileApp()
+		Expect(app.ResourceVersion).To(Equal(version))
+	}
 	// said returns "action component or namespace: state or how" since the last call.
 	said := func() []string {
 		GinkgoHelper()
@@ -173,6 +181,7 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(said()).To(Equal([]string{"PromotedComponentMissing ChoQueue " + production + "/jobs: is gone"}))
 		Expect(condition().Status).To(Equal(metav1.ConditionFalse))
 		Expect(condition().Message).To(HaveSuffix("ChoQueue " + production + "/jobs is gone (from promotion " + first + ")"))
+		settled()
 
 		By("not taking another one for it")
 		byHand := queue("jobs")
@@ -497,6 +506,8 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(said()).To(BeEmpty())
 		Expect(condition().Status).To(Equal(metav1.ConditionUnknown))
 		Expect(condition().Message).To(HaveSuffix("api in far"))
+		Expect(meta.FindStatusCondition(app.Status.Conditions, onlyComponents.condition)).To(HaveField("Status", metav1.ConditionUnknown))
+		settled()
 	})
 
 	It("is reported with the namespace, unless chorister deletes that", func() {

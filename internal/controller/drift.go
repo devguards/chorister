@@ -68,6 +68,7 @@ import (
 const (
 	conditionNetworkIsolated = "NetworkIsolated"
 	conditionAsPromoted      = "AsPromoted"
+	reasonNotChecked         = "NotChecked"
 
 	actionRulesChanged = "NetworkRulesChanged"
 	actionForeignFound = "ForeignNetworkPolicyFound"
@@ -145,9 +146,14 @@ func declaredHash(o *unstructured.Unstructured) string {
 const stateFormat = "2"
 
 // ruleState changes when anybody changes the rule, or deletes and creates it again. A
-// RoleBinding has no generation, but nothing except its subjects can change.
+// RoleBinding has no generation, but nothing except its subjects can change. Pods without a
+// component are here only with what they run.
 func ruleState(o *unstructured.Unstructured) string {
-	return strings.Join([]string{stateFormat, shortHash(o.GetUID(), o.GetGeneration()), shortHash(o.GetLabels(), o.GetOwnerReferences(), o.Object["subjects"])}, ".")
+	parts := []any{o.GetLabels(), o.GetOwnerReferences(), o.Object["subjects"]}
+	if programs := o.Object[programsField]; programs != nil {
+		parts = append(parts, programs)
+	}
+	return strings.Join([]string{stateFormat, shortHash(o.GetUID(), o.GetGeneration()), shortHash(parts...)}, ".")
 }
 
 // sameState compares a state on record with the one now. Another version of chorister may
@@ -226,10 +232,13 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 		k.setIsolatedCondition(found, foreignErr)
 		for _, check := range k.checks {
 			objects, checkErr := check.find(ctx)
-			if check.what == onlyPromoted {
-				k.setPromotedCondition(objects, missing, elsewhere, goerrors.Join(checkErr, completeErr))
-			} else {
-				k.setForeignCondition(check.what, objects, checkErr)
+			switch check.what {
+			case onlyPromoted:
+				k.setForeignCondition(check.what, objects, missing, elsewhere, goerrors.Join(checkErr, completeErr))
+			case onlyComponents:
+				k.setForeignCondition(check.what, objects, nil, elsewhere, checkErr)
+			default:
+				k.setForeignCondition(check.what, objects, nil, nil, checkErr)
 			}
 			for _, o := range objects {
 				if found != nil {
@@ -513,6 +522,7 @@ func (k *ruleKeeper) changeEvents(changes []ruleChange) []audit.Event {
 type foreignKind struct {
 	detail, found, gone          string
 	condition, reason, ok, wrong string
+	elsewhere                    string // about domains in another cluster
 }
 
 // foreignCheck finds the things of one kind that chorister didn't make.
@@ -529,6 +539,7 @@ var (
 		ok: "Every component in production is as a promotion put it there, and none is missing",
 		wrong: "No promotion on record put these components into production like this. The next one replaces or removes them, " +
 			"or archives them if they hold data: ",
+		elsewhere: "chorister doesn't compare production in another cluster with what was promoted: ",
 	}
 )
 
@@ -538,44 +549,41 @@ func foreignOf(key string) foreignKind {
 		return onlyPromoted
 	case strings.HasPrefix(key, roleBindingKind.Kind+"/"):
 		return onlyMemberships
+	case strings.HasPrefix(key, kindPods):
+		return onlyComponents
 	}
 	return foreignPolicies
 }
 
-// setForeignCondition names what chorister didn't make.
-func (k *ruleKeeper) setForeignCondition(what foreignKind, found []*unstructured.Unstructured, err error) {
+// setForeignCondition names what chorister didn't make, and what is missing of what it made.
+// elsewhere are the domains in another cluster, where nobody looked. It sets the condition
+// once: in two steps it would have another time each time, and that wakes the controller.
+func (k *ruleKeeper) setForeignCondition(what foreignKind, found []*unstructured.Unstructured, missing, elsewhere []string, err error) {
 	condition := metav1.Condition{Type: what.condition, Status: metav1.ConditionTrue, Reason: what.condition, Message: what.ok, ObservedGeneration: k.obj.GetGeneration()}
-	switch {
-	case err != nil:
-		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, "NotChecked", stableText(err)
-	case len(found) > 0:
-		names := make([]string, 0, len(found))
-		for _, o := range found {
-			names = append(names, ruleName(ruleKey(o)))
-		}
-		slices.Sort(names)
-		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, what.reason, what.wrong+joinMessages(names)
+	names := make([]string, 0, len(found))
+	for _, o := range found {
+		names = append(names, foundName(o))
 	}
-	setCondition(auditSubjectOf(k.obj).conditions, condition)
-}
-
-// setPromotedCondition compares production with what was promoted, in both directions.
-func (k *ruleKeeper) setPromotedCondition(found []*unstructured.Unstructured, missing, elsewhere []string, err error) {
-	k.setForeignCondition(onlyPromoted, found, err)
-	condition := *meta.FindStatusCondition(*auditSubjectOf(k.obj).conditions, conditionAsPromoted)
+	slices.Sort(names)
+	var wrong []string
+	if len(missing) > 0 {
+		condition.Reason = "Missing"
+		wrong = append(wrong, "No promotion took these away, but they aren't there as it left them. The next promotion makes new ones, "+
+			"without the data, or leaves them out: "+joinMessages(missing))
+	}
+	if len(names) > 0 {
+		if len(missing) == 0 {
+			condition.Reason = what.reason
+		}
+		wrong = append(wrong, what.wrong+joinMessages(names))
+	}
 	switch {
 	case err != nil:
-		return
-	case len(missing) > 0:
-		text := "No promotion took these away, but they aren't there as it left them. The next promotion makes new ones, " +
-			"without the data, or leaves them out: " + joinMessages(missing)
-		if len(found) > 0 {
-			text += ". " + condition.Message
-		}
-		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, "Missing", text
-	case len(found) == 0 && len(elsewhere) > 0:
-		condition.Status, condition.Reason = metav1.ConditionUnknown, "NotChecked"
-		condition.Message = "chorister doesn't compare production in another cluster with what was promoted: " + strings.Join(elsewhere, ", ")
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked, stableText(err)
+	case len(wrong) > 0:
+		condition.Status, condition.Message = metav1.ConditionFalse, strings.Join(wrong, ". ")
+	case len(elsewhere) > 0:
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked, what.elsewhere+strings.Join(elsewhere, ", ")
 	}
 	setCondition(auditSubjectOf(k.obj).conditions, condition)
 }
@@ -620,7 +628,7 @@ func (k *ruleKeeper) setIsolatedCondition(found map[string]*unstructured.Unstruc
 	}
 	switch {
 	case err != nil:
-		condition.Status, condition.Reason = metav1.ConditionUnknown, "NotChecked"
+		condition.Status, condition.Reason = metav1.ConditionUnknown, reasonNotChecked
 		condition.Message = "The network policies could not be read: " + stableText(err)
 	case len(found) > 0:
 		names := make([]string, 0, len(found))

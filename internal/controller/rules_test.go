@@ -237,7 +237,8 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 			for _, e := range log.GetEvents() {
 				ExpectWithOffset(1, ids).NotTo(HaveKey(e.ID), "%s would be left out", e.Action)
 				ids[e.ID] = true
-				if e.Action != "AdmissionRulesMissing" { // They aren't installed here.
+				// The rules aren't installed here, and other tests leave pods on the network of a node.
+				if e.Action != "AdmissionRulesMissing" && e.Action != actionNodePodsFound {
 					out = append(out, e.Action)
 				}
 			}

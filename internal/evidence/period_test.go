@@ -107,6 +107,11 @@ func TestFindingsOverThePeriod(t *testing.T) {
 		{name: "component", title: "Something in production that no promotion put there like this**: " + compute,
 			found: event("UnpromotedComponentFound", "component", compute), gone: event("UnpromotedComponentGone", "component", compute),
 			holds: foreign("ChoCompute/shop-web/api")},
+		{name: "pods", title: "Something runs in production that belongs to no component**: Pod shop-web/miner",
+			found: event("UnexplainedPodsFound", "pods", "Pod shop-web/miner", "found",
+				`{"spec":{"account":"default","image":"busybox:1.36","pods":"miner","since":"2026-03-01T10:00:00Z","why":"Pod miner has no owner"}}`),
+			gone:  event("UnexplainedPodsGone", "pods", "Pod shop-web/miner"),
+			holds: foreign("Pod/shop-web/miner")},
 		{name: "missing", title: "Something is missing in production that no promotion took away**: " + compute,
 			found: event("PromotedComponentMissing", "component", compute), gone: event("PromotedComponentSettled", "component", compute),
 			holds: func(c *content) {

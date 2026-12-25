@@ -294,14 +294,20 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 	// The promotion requests go with the application. Without them, everything in
 	// production would look as if nobody had promoted it.
 	if app.DeletionTimestamp.IsZero() {
-		keeper.checks = append(keeper.checks, foreignCheck{onlyPromoted, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
-			// What is still in a namespace that is being deleted goes with it.
-			staying := slices.DeleteFunc(slices.Clone(namespaces), func(name string) bool {
+		// What is still in a namespace that is being deleted goes with it.
+		staying := func(ctx context.Context) []string {
+			return slices.DeleteFunc(slices.Clone(namespaces), func(name string) bool {
 				ns := &corev1.Namespace{}
 				return r.Get(ctx, types.NamespacedName{Name: name}, ns) == nil && !ns.DeletionTimestamp.IsZero()
 			})
-			return unpromoted(ctx, r.Client, app, staying)
-		}})
+		}
+		keeper.checks = append(keeper.checks,
+			foreignCheck{onlyPromoted, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+				return unpromoted(ctx, r.Client, app, staying(ctx))
+			}},
+			foreignCheck{onlyComponents, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+				return r.strangers(ctx, app, staying(ctx))
+			}})
 	}
 	return keeper.inspect(ctx, rules, namespaces)
 }

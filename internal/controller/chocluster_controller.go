@@ -144,6 +144,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if settling, err = r.checkRules(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
+		if err := r.checkNodePods(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	// Nothing is acted on before it is on record, with one exception: this
 	// controller is what deploys and repairs Loki, so that has to go on without an
@@ -171,6 +174,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if isNew {
 		var err error
 		if settling, err = r.checkRules(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.checkNodePods(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
 		if err := deliverAudit(ctx, r.Client, r.AuditLogger, cluster); err != nil {
@@ -872,6 +878,8 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 				return o.GetLabels()[clusterLabelManagedBy] == "chocluster"
 			}))).
+		// Those on the network of their node are put on record.
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(nodePodChanges)).
 		// For the condition EncryptedStorageAvailable.
 		Watches(&storagev1.StorageClass{}, handler.EnqueueRequestsFromMapFunc(r.allClusters)).
 		Named("chocluster").

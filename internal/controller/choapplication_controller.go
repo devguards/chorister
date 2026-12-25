@@ -68,6 +68,9 @@ type ChoApplicationReconciler struct {
 	// complete is when this process last found all in production that is on record, by the
 	// UID of the application.
 	complete sync.Map
+	// origins says where the pods in production came from when this process last looked, by the
+	// UID of the application. A pod outlives its owner for a moment.
+	origins sync.Map
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=choapplications,verbs=get;list;watch;create;update;patch;delete
@@ -76,6 +79,7 @@ type ChoApplicationReconciler struct {
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get
+// +kubebuilder:rbac:groups=apps,resources=replicasets;controllerrevisions,verbs=list
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnodes,verbs=get;list
 // +kubebuilder:rbac:groups=chorister.dev,resources=chodatabases;chocaches;choqueues;chocomputes;chonetworks;chostorages,verbs=get;list;watch
@@ -625,21 +629,15 @@ func healthOf(domain string, pods []corev1.Pod) metav1.Condition {
 	return condition
 }
 
-// podHealthChanges lets through what can change DomainHealthy. A pod gets many more updates.
-var podHealthChanges = predicate.Funcs{
-	CreateFunc: func(e event.CreateEvent) bool { return countsForHealth(e.Object) },
-	DeleteFunc: func(e event.DeleteEvent) bool { return countsForHealth(e.Object) },
+// podChanges lets through what can change DomainHealthy, or whether a component explains the
+// pod. A pod gets many more updates.
+var podChanges = predicate.Funcs{
 	UpdateFunc: func(e event.UpdateEvent) bool {
 		before, ok := e.ObjectOld.(*corev1.Pod)
 		after, ok2 := e.ObjectNew.(*corev1.Pod)
-		return ok && ok2 && healthOfPod(before) != healthOfPod(after)
+		return ok && ok2 && (healthOfPod(before) != healthOfPod(after) || podState(before) != podState(after))
 	},
 	GenericFunc: func(event.GenericEvent) bool { return false },
-}
-
-func countsForHealth(object client.Object) bool {
-	pod, ok := object.(*corev1.Pod)
-	return ok && healthOfPod(pod) != podDone
 }
 
 // updateEgressHealthStatus initialises the per-FQDN egress health map so
@@ -685,7 +683,7 @@ func (r *ChoApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			// Isolating a domain is an annotation, and it closes the links to it.
 			builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace)).
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.applicationOfPod), builder.WithPredicates(podHealthChanges)).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.applicationOfPod), builder.WithPredicates(podChanges)).
 		Watches(&choristerv1alpha1.ChoDatabase{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoCache{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).
 		Watches(&choristerv1alpha1.ChoQueue{}, handler.EnqueueRequestsFromMapFunc(r.applicationsOfNamespace), specChanges).

@@ -25,6 +25,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -32,10 +33,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -48,6 +52,7 @@ var _ = Describe("Changes by others", func() {
 		writes []string // of network rules, by chorister
 		c      client.WithWatch
 		run    int
+		apps   *ChoApplicationReconciler // remembers something from one time to the next
 		// databases are those of StackGres, whose CRDs the other tests go without.
 		databases []*unstructured.Unstructured
 		// behind says that the cache has no memberships yet. ending is a binding whose
@@ -57,7 +62,7 @@ var _ = Describe("Changes by others", func() {
 	)
 	BeforeEach(func() {
 		run++
-		log, writes = &switchLogger{}, nil
+		log, writes, apps = &switchLogger{}, nil, nil
 		// As chorister itself: the admission rules refuse what it does to anybody else.
 		own := rest.CopyConfig(cfg)
 		own.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:cho-system:chorister-controller-manager",
@@ -150,7 +155,11 @@ var _ = Describe("Changes by others", func() {
 		var r reconcile.Reconciler
 		switch obj.(type) {
 		case *choristerv1alpha1.ChoApplication:
-			r = &ChoApplicationReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log}
+			if apps == nil {
+				apps = &ChoApplicationReconciler{Scheme: c.Scheme()}
+			}
+			apps.Client, apps.AuditLogger = c, log
+			r = apps
 		case *choristerv1alpha1.ChoSandbox:
 			r = &ChoSandboxReconciler{Client: c, Scheme: c.Scheme(), AuditLogger: log}
 		case *choristerv1alpha1.ChoNetwork:
@@ -658,6 +667,115 @@ var _ = Describe("Changes by others", func() {
 		settle(app)
 		Expect(only()).To(Equal(metav1.ConditionTrue))
 		Expect(said()).To(Equal([]string{"auth: UnpromotedComponentGone ChoCompute " + app.Name + "-auth/api"}))
+	})
+
+	It("show when a pod in production comes from no component", func() {
+		app := newApp()
+		settle(app)
+		namespace := app.Name + "-auth"
+		// pods returns the events about pods since the last call.
+		pods := func() []string {
+			GinkgoHelper()
+			settle(app)
+			out := []string{}
+			for _, e := range log.GetEvents() {
+				if e.Action == onlyComponents.found || e.Action == onlyComponents.gone {
+					Expect(e.Domain).To(Equal("auth"))
+					out = append(out, strings.TrimSpace(e.Action+" "+strings.ReplaceAll(e.Details["pods"], namespace+"/", "")))
+				}
+			}
+			log.Events = nil
+			return out
+		}
+		condition := func() *metav1.Condition {
+			return meta.FindStatusCondition(app.Status.Conditions, onlyComponents.condition)
+		}
+		running := func(image string) corev1.PodSpec {
+			spec := corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: image, Command: []string{"serve"}}}}
+			restrictPod(&spec, ptr.To(int64(1000)))
+			return spec
+		}
+		// put makes an object that says it comes from owner.
+		put := func(o, owner client.Object) {
+			GinkgoHelper()
+			o.SetNamespace(namespace)
+			if owner != nil {
+				Expect(controllerutil.SetControllerReference(owner, o, k8sClient.Scheme())).To(Succeed())
+			}
+			Expect(c.Create(ctx, o)).To(Succeed())
+		}
+		pod := func(name, image string, owner client.Object, labels map[string]string) *corev1.Pod {
+			GinkgoHelper()
+			p := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}, Spec: running(image)}
+			put(p, owner)
+			return p
+		}
+		gone := func(o client.Object) {
+			GinkgoHelper()
+			Expect(c.Delete(ctx, o, client.GracePeriodSeconds(0), client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
+		}
+		selector := &metav1.LabelSelector{MatchLabels: map[string]string{"x": "y"}}
+		template := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: selector.MatchLabels}, Spec: running("good:1")}
+		Expect(pods()).To(BeEmpty())
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+
+		By("explaining what chorister and Kubernetes make for components")
+		compute := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api"}, Spec: choristerv1alpha1.ChoComputeSpec{Application: app.Name, Domain: "auth", Image: "good:1"}}
+		put(compute, nil)
+		deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "api"}, Spec: appsv1.DeploymentSpec{Selector: selector, Template: template}}
+		put(deployment, compute)
+		replicas := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "api-1"}, Spec: appsv1.ReplicaSetSpec{Selector: selector, Template: template}}
+		put(replicas, deployment)
+		first := pod("api-1-a", "good:1", replicas, nil)
+		queue := &choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "jobs"}, Spec: choristerv1alpha1.ChoQueueSpec{Application: app.Name, Domain: "auth", Type: "nats", Size: "small"}}
+		put(queue, nil)
+		set := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "jobs"}, Spec: appsv1.StatefulSetSpec{Selector: selector, Template: template}}
+		put(set, queue)
+		old, err := json.Marshal(map[string]any{"spec": map[string]any{"template": corev1.PodTemplateSpec{Spec: running("old:1")}}})
+		Expect(err).NotTo(HaveOccurred())
+		put(&appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: "jobs-old"}, Data: runtime.RawExtension{Raw: old}, Revision: 1}, set)
+		pod("jobs-0", "good:1", set, nil)
+		pod("jobs-1", "old:1", set, map[string]string{revisionLabel: "jobs-old"})
+		Expect(pods()).To(BeEmpty())
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+
+		By("naming what nobody made, and what only says that it is from a component")
+		bare := pod("bare", "busybox:1", nil, nil)
+		pod("api-1-b", "evil:1", replicas, nil)
+		pod("jobs-x", "good:1", set, nil)
+		miner := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "miner"}, Spec: appsv1.DeploymentSpec{Selector: selector, Template: template}}
+		put(miner, compute)
+		mining := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "miner-1"}, Spec: appsv1.ReplicaSetSpec{Selector: selector, Template: template}}
+		put(mining, miner)
+		pod("miner-1-a", "good:1", mining, nil)
+		pod("miner-1-b", "good:1", mining, nil)
+		daemons := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Name: "agent"}, Spec: appsv1.DaemonSetSpec{Selector: selector, Template: template}}
+		put(daemons, nil)
+		pod("agent-a", "good:1", daemons, nil)
+		Expect(pods()).To(ConsistOf("UnexplainedPodsFound Pod bare", "UnexplainedPodsFound Pod api-1-b", "UnexplainedPodsFound Pod jobs-x",
+			"UnexplainedPodsFound Pods of Deployment miner", "UnexplainedPodsFound Pods of DaemonSet agent"))
+		Expect(condition()).To(And(HaveField("Status", metav1.ConditionFalse), HaveField("Message", And(
+			ContainSubstring("Pod %s/bare (image busybox:1, account default, since %s: Pod bare has no owner)", namespace, bare.CreationTimestamp.UTC().Format(time.RFC3339)),
+			ContainSubstring("chorister didn't make Deployment miner for ChoCompute api")))))
+
+		By("saying nothing about one more of the same, but about another program")
+		pod("miner-1-c", "good:1", mining, nil)
+		pod("agent-b", "good:1", daemons, nil)
+		Expect(pods()).To(BeEmpty())
+		first.Spec.Containers[0].Image = "evil:2"
+		Expect(c.Update(ctx, first)).To(Succeed())
+		Expect(pods()).To(Equal([]string{"UnexplainedPodsFound Pod api-1-a"}))
+		first.Spec.Containers[0].Image = "good:1"
+		Expect(c.Update(ctx, first)).To(Succeed())
+		Expect(pods()).To(Equal([]string{"UnexplainedPodsGone Pod api-1-a"}))
+
+		By("not blaming anybody for the pods of a component that a promotion took away, and not naming the others again")
+		gone(bare)
+		gone(miner)
+		gone(mining)
+		gone(queue)
+		gone(set)
+		Expect(pods()).To(Equal([]string{"UnexplainedPodsGone Pod bare"}))
 	})
 
 	It("call a binding chorister's own from the moment chorister makes it", func() {

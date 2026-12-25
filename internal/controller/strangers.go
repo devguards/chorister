@@ -1,0 +1,395 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/registry"
+)
+
+// The admission rules can't tell Kubernetes' own accounts and those of operators from
+// somebody who acts under their name. So chorister asks of every pod in production which
+// component it comes from. An owner that a pod names is only a claim: this follows it to the
+// component, and compares what the pod runs with what its owner says.
+
+// onlyComponents is about pods that no component, and with that no promotion, explains.
+var onlyComponents = foreignKind{
+	detail: "pods", found: "UnexplainedPodsFound", gone: "UnexplainedPodsGone",
+	condition: "PodsFromComponents", reason: "UnexplainedPods",
+	ok: "Every pod in production comes from a component",
+	wrong: "No component explains these pods. Somebody with the rights of an operator or of Kubernetes itself started them, " +
+		"or they were there before the domain. Delete them, or promote a component that does the same: ",
+	elsewhere: "chorister doesn't look for pods in another cluster: ",
+}
+
+// kindPods is the kind under which a pod without an owner is on record. The pods that one
+// thing makes are on record together, with a word before the kind of that.
+const (
+	kindPods    = "Pod"
+	kindPodsOf  = "Pods of "
+	kindCronJob = "CronJob"
+	maxPodNames = 5
+	// programsField is where an unexplained pod on record has what it runs, for ruleState.
+	programsField = "programs"
+	revisionLabel = "controller-revision-hash"
+)
+
+// podMakers are the kinds that chorister and StackGres make pods with.
+var podMakers = map[schema.GroupKind]schema.GroupVersionKind{}
+
+func init() {
+	for _, kind := range []schema.GroupVersionKind{
+		appsv1.SchemeGroupVersion.WithKind("ReplicaSet"), appsv1.SchemeGroupVersion.WithKind("Deployment"), appsv1.SchemeGroupVersion.WithKind("StatefulSet"),
+		batchv1.SchemeGroupVersion.WithKind("Job"), batchv1.SchemeGroupVersion.WithKind(kindCronJob), sgClusterGVK, sgBackupGVK,
+	} {
+		podMakers[kind.GroupKind()] = kind
+	}
+}
+
+// program is what a container runs.
+type program struct {
+	Name, Image   string
+	Command, Args []string
+}
+
+func programsOf(spec *corev1.PodSpec) []program {
+	all := make([]program, 0, len(spec.InitContainers)+len(spec.Containers)+len(spec.EphemeralContainers))
+	for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
+		all = append(all, program{c.Name, c.Image, c.Command, c.Args})
+	}
+	for _, c := range spec.EphemeralContainers {
+		all = append(all, program{c.Name, c.Image, c.Command, c.Args})
+	}
+	return all
+}
+
+func accountOf(spec *corev1.PodSpec) string {
+	if spec.ServiceAccountName == "" {
+		return "default"
+	}
+	return spec.ServiceAccountName
+}
+
+// runsOnly tells whether a pod runs nothing but what the template says, under its account.
+func runsOnly(pod, template *corev1.PodSpec) bool {
+	declared := programsOf(template)
+	return accountOf(pod) == accountOf(template) && pod.HostNetwork == template.HostNetwork &&
+		!slices.ContainsFunc(programsOf(pod), func(p program) bool {
+			return !slices.ContainsFunc(declared, func(d program) bool { return equality.Semantic.DeepEqual(p, d) })
+		})
+}
+
+// podOrigins finds out where the pods of one namespace come from.
+type podOrigins struct {
+	content promotionContent
+	list    func(ctx context.Context, kind schema.GroupVersionKind) ([]unstructured.Unstructured, error)
+	lists   map[string][]unstructured.Unstructured // what list returned, by kind
+	// before is what was found out about these pods earlier.
+	before map[types.UID]podOrigin
+}
+
+// podOrigin is what was found out about a pod, see unexplained.
+type podOrigin struct {
+	state string // see podState
+	why   string
+	from  *metav1.OwnerReference
+}
+
+// all returns the objects of a kind in the namespace. It reads them once.
+func (o *podOrigins) all(ctx context.Context, kind schema.GroupVersionKind) ([]unstructured.Unstructured, error) {
+	if items, ok := o.lists[kind.Kind]; ok {
+		return items, nil
+	}
+	items, err := o.list(ctx, kind)
+	if err != nil {
+		return nil, fmt.Errorf("list %ss: %w", kind.Kind, err)
+	}
+	o.lists[kind.Kind] = items
+	return items, nil
+}
+
+func (o *podOrigins) byUID(ctx context.Context, kind schema.GroupVersionKind, uid types.UID) (*unstructured.Unstructured, error) {
+	items, err := o.all(ctx, kind)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if items[i].GetUID() == uid {
+			return &items[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// template returns what the pods of owner run. A pod of a StatefulSet can be of an earlier
+// revision, which is kept.
+func (o *podOrigins) template(ctx context.Context, pod *corev1.Pod, owner *unstructured.Unstructured) (*corev1.PodSpec, error) {
+	from, path := owner.Object, []string{"spec", "template"}
+	switch owner.GetKind() {
+	case kindCronJob:
+		path = []string{"spec", "jobTemplate", "spec", "template"}
+	case "StatefulSet":
+		revisions, err := o.all(ctx, appsv1.SchemeGroupVersion.WithKind("ControllerRevision"))
+		if err != nil {
+			return nil, err
+		}
+		for i := range revisions {
+			if by := metav1.GetControllerOf(&revisions[i]); revisions[i].GetName() == pod.Labels[revisionLabel] && by != nil && by.UID == owner.GetUID() {
+				from, path = revisions[i].Object, []string{"data", "spec", "template"}
+			}
+		}
+	}
+	content, _, err := unstructured.NestedMap(from, path...)
+	if err != nil {
+		return nil, err
+	}
+	template := &corev1.PodTemplateSpec{}
+	return &template.Spec, runtime.DefaultUnstructuredConverter.FromUnstructured(content, template)
+}
+
+// unexplained returns why no component explains a pod, or "" if one does, and the topmost
+// thing that it comes from, or nil if that is nothing but the pod.
+func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why string, from *metav1.OwnerReference, err error) {
+	earlier := o.before[pod.UID]
+	known := earlier.state == podState(pod)
+	var object client.Object = pod
+	kind := kindPods
+	for range 5 { // Things can name each other as their owner. Real ones don't go this far.
+		owner := metav1.GetControllerOf(object)
+		if owner == nil {
+			return kind + " " + object.GetName() + " has no owner", from, nil
+		}
+		group, _ := schema.ParseGroupVersion(owner.APIVersion) // One that can't be read is none of those below.
+		if group.Group == choristerv1alpha1.GroupVersion.Group {
+			component := o.content.get(owner.Kind, owner.Name)
+			switch {
+			case component == nil || component.GetUID() != owner.UID:
+				if known {
+					return earlier.why, earlier.from, nil // Kubernetes removes it with its owner.
+				}
+				return owner.Kind + " " + owner.Name + ", which it names as its owner, isn't there", from, nil
+			case component.GetName() != object.GetName() || !slices.Contains(makes(component), kind):
+				return "chorister didn't make " + kind + " " + object.GetName() + " for " + owner.Kind + " " + owner.Name, from, nil
+			}
+			return "", nil, nil
+		}
+		maker, ok := podMakers[schema.GroupKind{Group: group.Group, Kind: owner.Kind}]
+		if !ok {
+			return "chorister makes no pods with a " + owner.Kind, owner, nil
+		}
+		next, err := o.byUID(ctx, maker, owner.UID)
+		if err != nil {
+			return "", nil, err
+		}
+		if next == nil {
+			if known {
+				return earlier.why, earlier.from, nil // as above
+			}
+			return owner.Kind + " " + owner.Name + ", which it names as its owner, isn't there", from, nil
+		}
+		from = owner
+		if maker.Group == sgClusterGVK.Group {
+			// StackGres makes what an SGCluster needs, and removes what only claims to be that.
+			name := next.GetName()
+			if maker == sgBackupGVK {
+				name, _, _ = unstructured.NestedString(next.Object, "spec", "sgCluster")
+			}
+			if slices.ContainsFunc(o.content, func(r promotedResource) bool {
+				db, ok := r.object.(*choristerv1alpha1.ChoDatabase)
+				return ok && sgClusterName(db) == name
+			}) {
+				return "", nil, nil
+			}
+			return "no ChoDatabase belongs to " + owner.Kind + " " + owner.Name, from, nil
+		}
+		// A Deployment looks after its ReplicaSets itself, and has older ones. Nobody looks after
+		// a Job that says that it is from a CronJob, or a pod that has the name of its owner only.
+		if kind == kindPods || maker.Kind == kindCronJob {
+			template, err := o.template(ctx, pod, next)
+			if err != nil {
+				return "", nil, fmt.Errorf("read what %s %s runs: %w", owner.Kind, owner.Name, err)
+			}
+			_, notNumbered := strconv.Atoi(strings.TrimPrefix(pod.Name, next.GetName()+"-"))
+			if (!known || earlier.why != "") && !runsOnly(&pod.Spec, template) || kind == kindPods && maker.Kind == "StatefulSet" && notNumbered != nil {
+				return "it isn't what " + owner.Kind + " " + owner.Name + ", which it names as its owner, starts", nil, nil
+			}
+		}
+		object, kind = next, maker.Kind
+	}
+	return "its owners own each other", from, nil
+}
+
+// makes returns with what chorister runs a component.
+func makes(component client.Object) []string {
+	switch c := component.(type) {
+	case *choristerv1alpha1.ChoCompute:
+		switch c.Spec.Variant {
+		case "job":
+			return []string{"Job"}
+		case "cronjob":
+			return []string{kindCronJob}
+		}
+		return []string{"Deployment"}
+	case *choristerv1alpha1.ChoCache:
+		return []string{"Deployment", "StatefulSet"}
+	case *choristerv1alpha1.ChoQueue:
+		return []string{"StatefulSet"}
+	}
+	return nil
+}
+
+// podState changes when a pod runs something else than before, or for somebody else.
+func podState(pod *corev1.Pod) string {
+	return shortHash(programsOf(&pod.Spec), pod.OwnerReferences)
+}
+
+// strangers returns the pods in the namespaces that no component explains, those from the same
+// place together. One that is being deleted counts: it can go on running for as long as it likes.
+func (r *ChoApplicationReconciler) strangers(ctx context.Context, app *choristerv1alpha1.ChoApplication, namespaces []string) ([]*unstructured.Unstructured, error) {
+	known := map[string]string{}
+	if app.Status.Rules != nil {
+		known = app.Status.Rules.Foreign
+	}
+	found, err := r.findStrangers(ctx, r.Client, app, namespaces)
+	if err != nil || !slices.ContainsFunc(found, func(o *unstructured.Unstructured) bool { return known[ruleKey(o)] != ruleState(o) }) {
+		return found, err
+	}
+	// The cache can still have a pod whose component went a moment ago.
+	return r.findStrangers(ctx, liveReader{r.Client}, app, namespaces)
+}
+
+func (r *ChoApplicationReconciler) findStrangers(ctx context.Context, c client.Reader, app *choristerv1alpha1.ChoApplication, namespaces []string) ([]*unstructured.Unstructured, error) {
+	var found []*unstructured.Unstructured
+	remembered, _ := r.origins.LoadOrStore(app.UID, map[types.UID]podOrigin{})
+	before, next := remembered.(map[types.UID]podOrigin), map[types.UID]podOrigin{}
+	for _, namespace := range namespaces {
+		// The pods first: what they come from was there before them.
+		pods := &corev1.PodList{}
+		if err := c.List(ctx, pods, client.InNamespace(namespace)); err != nil {
+			return nil, fmt.Errorf("list pods: %w", err)
+		}
+		origins := &podOrigins{before: before, lists: map[string][]unstructured.Unstructured{},
+			list: func(ctx context.Context, kind schema.GroupVersionKind) ([]unstructured.Unstructured, error) {
+				return r.keeper(app).list(ctx, kind, namespace)
+			}}
+		var err error
+		if origins.content, err = readPromotionContent(ctx, c, namespace); err != nil {
+			return nil, err
+		}
+		groups := map[string]*strangerPods{}
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			why, from, err := origins.unexplained(ctx, pod)
+			if err != nil {
+				return nil, err
+			}
+			next[pod.UID] = podOrigin{podState(pod), why, from}
+			if why == "" {
+				continue
+			}
+			group := &strangerPods{kind: kindPods, name: pod.Name, uid: pod.UID, why: why}
+			if from != nil {
+				group = &strangerPods{kind: kindPodsOf + from.Kind, name: from.Name, uid: from.UID, why: why}
+			}
+			key := group.kind + "/" + group.name + "/" + string(group.uid)
+			if groups[key] == nil {
+				groups[key] = group
+			}
+			groups[key].pods = append(groups[key].pods, pod)
+		}
+		for _, key := range slices.Sorted(maps.Keys(groups)) {
+			found = append(found, groups[key].object(namespace))
+		}
+	}
+	r.origins.Store(app.UID, next)
+	return found, nil
+}
+
+// strangerPods are pods that no component explains and that come from the same place.
+type strangerPods struct {
+	kind, name string
+	uid        types.UID
+	why        string
+	pods       []*corev1.Pod
+}
+
+// object is how these pods are on record.
+func (s *strangerPods) object(namespace string) *unstructured.Unstructured {
+	slices.SortFunc(s.pods, func(a, b *corev1.Pod) int { return strings.Compare(a.Name, b.Name) })
+	since := s.pods[0].CreationTimestamp
+	images, accounts, programs, names := map[string]bool{}, map[string]bool{}, map[string]bool{}, []string{}
+	for _, pod := range s.pods {
+		if pod.CreationTimestamp.Before(&since) {
+			since = pod.CreationTimestamp
+		}
+		accounts[accountOf(&pod.Spec)] = true
+		for _, p := range programsOf(&pod.Spec) {
+			images[registry.WithoutLogin(p.Image)] = true
+		}
+		programs[shortHash(programsOf(&pod.Spec), accountOf(&pod.Spec), pod.Spec.HostNetwork)] = true
+		if len(names) < maxPodNames {
+			names = append(names, pod.Name)
+		}
+	}
+	if more := len(s.pods) - len(names); more > 0 {
+		names = append(names, fmt.Sprintf("and %d more", more))
+	}
+	joined := func(set map[string]bool) string { return strings.Join(slices.Sorted(maps.Keys(set)), ", ") }
+	o := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{"pods": strings.Join(names, ", "), "image": joined(images), "account": joined(accounts),
+			"since": since.UTC().Format(time.RFC3339), "why": s.why},
+		programsField: joined(programs),
+	}}
+	o.SetAPIVersion("v1")
+	o.SetKind(s.kind)
+	o.SetNamespace(namespace)
+	o.SetName(s.name)
+	o.SetUID(s.uid)
+	return o
+}
+
+// foundName is what a condition calls something that chorister didn't make.
+func foundName(o *unstructured.Unstructured) string {
+	name := ruleName(ruleKey(o))
+	if !strings.HasPrefix(o.GetKind(), kindPods) {
+		return name
+	}
+	detail := func(field string) string {
+		value, _, _ := unstructured.NestedString(o.Object, "spec", field)
+		return value
+	}
+	return fmt.Sprintf("%s (image %s, account %s, since %s: %s)", name, detail("image"), detail("account"), detail("since"), detail("why"))
+}

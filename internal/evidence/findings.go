@@ -526,6 +526,8 @@ const (
 	ofClaim = "claim"
 	// ofCluster is the detail that names the SGCluster of a database in production.
 	ofCluster = "sgCluster"
+	// ofPods is the detail that names pods in production that no component explains.
+	ofPods = "pods"
 )
 
 // remarkable are the events that say that something is there that chorister didn't make, or
@@ -536,6 +538,7 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"ForeignNetworkPolicyFound", "ForeignNetworkPolicyGone", ofPolicy},
 	{"ForeignRoleBindingFound", "ForeignRoleBindingGone", "binding"},
 	{"UnpromotedComponentFound", "UnpromotedComponentGone", "component"},
+	{"UnexplainedPodsFound", "UnexplainedPodsGone", ofPods},
 	{"PromotedComponentMissing", "PromotedComponentSettled", ofMissing},
 	{"ProductionVolumeLost", "ProductionVolumeSettled", ofClaim},
 	{"ProductionDatabaseLost", "ProductionDatabaseSettled", ofCluster},
@@ -737,6 +740,8 @@ func (s *summary) foreignNow() map[string][]string {
 				detail = "component"
 			} else if kind == "RoleBinding" {
 				detail = "binding"
+			} else if strings.HasPrefix(kind, "Pod") {
+				detail = ofPods
 			}
 			if name = kind + " " + strings.TrimPrefix(name, "/"); !slices.Contains(now[detail], name) {
 				now[detail] = append(now[detail], name)
@@ -824,6 +829,10 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				f.add(found)
 			case "component":
 				found := e.finding(notPromoted, "Something in production that no promotion put there like this", name+where)
+				found.about = []string{name}
+				f.add(found)
+			case ofPods:
+				found := e.finding(notPromoted, "Something runs in production that belongs to no component", name+where+runs(e.detail("found")))
 				found.about = []string{name}
 				f.add(found)
 			case ofClaim, ofCluster:
@@ -993,7 +1002,7 @@ func (s *summary) findUnsure(f *findings) {
 		conditions = append(conditions, s.c.declared.Sandboxes[i].Status.Conditions...)
 	}
 	for _, c := range conditions {
-		if c.Status == metav1.ConditionUnknown && slices.Contains([]string{"RightsFromMemberships", "AsPromoted", "NetworkIsolated"}, c.Type) {
+		if c.Status == metav1.ConditionUnknown && slices.Contains([]string{"RightsFromMemberships", "AsPromoted", "PodsFromComponents", "NetworkIsolated"}, c.Type) {
 			f.doubt("Whether there is something that did not come from chorister", c.Message)
 		}
 	}
@@ -1263,6 +1272,20 @@ func rights(text string) string {
 		names = append(names, subject.Name)
 	}
 	return fmt.Sprintf(" gives %s the role %s", some(names, 3), found.Spec.RoleRef.Name)
+}
+
+// runs says what the event about a pod knows of it.
+func runs(text string) string {
+	var found struct {
+		Spec struct {
+			Image, Account, Why string
+			Since               time.Time
+		}
+	}
+	if json.Unmarshal([]byte(text), &found) != nil || found.Spec.Image == "" {
+		return ""
+	}
+	return fmt.Sprintf(" runs %s as account %s since %s: %s", found.Spec.Image, found.Spec.Account, at(found.Spec.Since), found.Spec.Why)
 }
 
 // pathGroup is all undeclared paths with one cause.
