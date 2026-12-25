@@ -340,7 +340,8 @@ func newApplyCmd() *cobra.Command {
 		Short: "Apply DSL to a sandbox (always sandbox, never production)",
 		Long: `Reads the DSL file and creates/updates CRDs in the target sandbox namespace.
 Refuses to target production namespaces. Use 'chorister promote' to move changes to production.
-If one part of the file is refused, nothing of it is applied. That includes a field that doesn't exist, such as a misspelt one. What the sandbox has and the file doesn't stays there.`,
+If one part of the file is refused, nothing of it is applied. That includes a field that doesn't exist,
+such as a misspelt one. What the sandbox has and the file doesn't stays there.`,
 		Example: `  chorister apply --domain payments --sandbox alice --file infra.yaml
   chorister apply -d payments -s alice -f infra.yaml`,
 		RunE: func(cmd *cobra.Command, args []string) error {
