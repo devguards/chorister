@@ -403,6 +403,9 @@ means:
   somebody who removes the oldest events, so that fails until it is accepted. It
   names the oldest event left and when it was filed, to compare with the retention.
   A write that is repeated within the next 256 events is stored once.
+  A later repeat, after chorister was stopped, has the same ID: the evidence and `admin audit verify`
+  count it once and say so. While the API server saves no status, as in the first seconds after a
+  start, what others change in the network rules is still undone at once and logged once.
 - **What is recorded**: one event per real change, not per reconcile: promotions
   (requested, each approval, an approval that ended, rejected, approved, executing, completed, failed,
   deleted), memberships (granted, changed, expired, deprovisioned, invalid,

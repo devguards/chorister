@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -63,7 +64,8 @@ import (
 //     crash in between, or a status that couldn't be saved, never becomes an event that
 //     blames somebody.
 //   - A rule that was declared and on record when it was written is put back at once.
-//     The event is saved with the object and follows when the log takes it.
+//     The event is saved with the object and follows when the log takes it. See
+//     unsaved.go for when it can't be saved.
 
 const (
 	conditionNetworkIsolated = "NetworkIsolated"
@@ -95,17 +97,36 @@ type ruleKeeper struct {
 	checks []foreignCheck
 	// complete looks for what isn't there any more, nil if nothing has to be.
 	complete func(ctx context.Context) (events []audit.Event, missing, elsewhere []string, err error)
+
+	// saved is what status.rules.written says in the cluster, and base is for the IDs of
+	// incidents. See unsaved.go.
+	saved map[string]string
+	base  string
 }
 
 // ruleChange is what somebody else did to one rule.
 type ruleChange struct {
-	key, what, then string
-	found           *unstructured.Unstructured
+	key        string
+	What, Then string
+	// State and Spec are of the rule as it was found, empty if it wasn't there.
+	State, Spec string `json:",omitempty"`
+	// Look is the same for all rules that one look put back. They share an event.
+	Look string `json:",omitempty"`
 }
 
-func (k *ruleKeeper) rules() *choristerv1alpha1.NetworkRules {
+func newRuleChange(key, what, then string, found *unstructured.Unstructured) ruleChange {
+	change := ruleChange{key: key, What: what, Then: then}
+	if found != nil {
+		change.State, change.Spec = ruleState(found), foundSpec(found)
+	}
+	return change
+}
+
+func (k *ruleKeeper) rules() *choristerv1alpha1.NetworkRules { return networkRulesOf(k.obj) }
+
+func networkRulesOf(obj client.Object) *choristerv1alpha1.NetworkRules {
 	var field **choristerv1alpha1.NetworkRules
-	switch o := k.obj.(type) {
+	switch o := obj.(type) {
 	case *choristerv1alpha1.ChoApplication:
 		field = &o.Status.Rules
 	case *choristerv1alpha1.ChoSandbox:
@@ -152,6 +173,9 @@ func ruleState(o *unstructured.Unstructured) string {
 	parts := []any{o.GetLabels(), o.GetOwnerReferences(), o.Object["subjects"]}
 	if programs := o.Object[programsField]; programs != nil {
 		parts = append(parts, programs)
+	}
+	if note := o.GetAnnotations()[putBackAnnotation]; note != "" {
+		parts = append(parts, note) // Or a rule whose labels were put back would be as before.
 	}
 	return strings.Join([]string{stateFormat, shortHash(o.GetUID(), o.GetGeneration()), shortHash(parts...)}, ".")
 }
@@ -206,8 +230,9 @@ func (k *ruleKeeper) upToDate(ctx context.Context) error {
 // deliver, along with the changes the caller found. Afterwards the rules may be changed
 // to the wanted ones.
 func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstructured, namespaces []string, changes ...ruleChange) error {
-	rules := k.rules()
 	before := k.obj.DeepCopyObject()
+	k.recall()
+	rules := k.rules()
 	if err := k.forget(ctx, wanted); err != nil {
 		return err
 	}
@@ -267,13 +292,16 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 		if equality.Semantic.DeepEqual(before, k.obj) {
 			return err
 		}
-		return goerrors.Join(err, k.home.Status().Update(ctx, k.obj))
+		return goerrors.Join(err, k.remember(k.home.Status().Update(ctx, k.obj)))
+	}
+	for i := range events {
+		events[i] = k.asIncident(events[i])
 	}
 	var next choristerv1alpha1.AuditedState
 	if audited := *auditSubjectOf(k.obj).audited; audited != nil {
 		next = *audited.DeepCopy()
 	}
-	return goerrors.Join(err, saveChange(ctx, k.home, k.obj, next, events...))
+	return goerrors.Join(err, k.remember(saveChange(ctx, k.home, k.obj, next, events...)))
 }
 
 // forget drops the entries of rules that chorister was about to remove and that are gone,
@@ -304,6 +332,7 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 		want[ruleKey(o)] = o
 	}
 	var errs []error
+	look := rand.Text()
 	written := k.rules().Written
 	for _, key := range slices.Sorted(maps.Keys(written)) {
 		found, err := k.readRule(ctx, key)
@@ -321,27 +350,38 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 			}
 			continue
 		}
-		change := ruleChange{key: key, what: "was deleted", then: "It wasn't declared like this any more", found: found}
-		if found != nil {
-			change.what = "was changed"
-		}
 		if len(changes) == 0 {
 			if err := k.upToDate(ctx); err != nil {
 				return nil, err
 			}
 		}
+		object := want[key]
+		declaredSo := object != nil && declaredHash(object) == declared
+		earlier := k.putBackOn(key, found)
+		if len(earlier) > 0 && k.saved[key] == written[key] { // chorister died before it could save them.
+			changes = append(changes, earlier...)
+			if declaredSo && k.isAs(ctx, object, found) {
+				written[key] = declared + "/" + ruleState(found)
+				continue
+			}
+		}
+		change := newRuleChange(key, "was deleted", "It wasn't declared like this any more", found)
+		if found != nil {
+			change.What = "was changed"
+		}
 		written[key] = ""
-		if object := want[key]; object != nil && declaredHash(object) == declared {
+		if declaredSo {
+			change.Then, change.Look = "chorister put it back", look
 			object = object.DeepCopy()
+			k.notePutBack(key, object, append(earlier, change))
 			switch err := ensureUnstructured(ctx, k.target, object); {
 			case err == nil:
 				written[key] = declared + "/" + ruleState(object)
-				change.then = "chorister put it back"
 			case namespaceGoes(err):
 				continue
 			default:
 				errs = append(errs, fmt.Errorf("put back %s: %w", key, err))
-				change.then = "chorister could not put it back at once: " + err.Error()
+				change.Then, change.Look = "chorister could not put it back at once: "+err.Error(), ""
 			}
 		}
 		changes = append(changes, change)
@@ -456,7 +496,7 @@ func (k *ruleKeeper) foreign(ctx context.Context, wanted []*unstructured.Unstruc
 				switch {
 				case isWritten || ours[key] || o.GetDeletionTimestamp() != nil:
 				case k.managedBy != "" && o.GetLabels()[labelManagedBy] == k.managedBy:
-					posing = append(posing, ruleChange{key: key, what: "was added under the label of chorister", then: "chorister removes it", found: o})
+					posing = append(posing, newRuleChange(key, "was added under the label of chorister", "chorister removes it", o))
 				case isNetworkRule(o): // The controller of ChoNetworks looks after it.
 				default:
 					found[key], where[key] = o, []string{name}
@@ -514,27 +554,38 @@ func ruleName(key string) string {
 	return kind + " " + strings.TrimPrefix(name, "/")
 }
 
-// changeEvents returns one event for each namespace in which rules were changed.
+// changeEvents returns one event for all rules in a namespace that one look put back, and one
+// for every other change: whoever finds them again may find more, and that would be another event.
 func (k *ruleKeeper) changeEvents(changes []ruleChange) []audit.Event {
-	byNamespace := map[string]map[string]string{}
+	together := map[string]map[string]string{}
 	for _, change := range changes {
-		namespace := strings.Split(change.key, "/")[1]
-		details := byNamespace[namespace]
+		kind, name, _ := strings.Cut(change.key, "/")
+		namespace, name, _ := strings.Cut(name, "/")
+		id := strings.Join([]string{namespace, change.Look}, "\x00")
+		if change.Look == "" {
+			id = strings.Join([]string{namespace, change.Look, change.key, change.What, change.State}, "\x00")
+		}
+		details := together[id]
 		if details == nil {
 			details = map[string]string{"namespace": namespace}
-			byNamespace[namespace] = details
+			together[id] = details
 		}
 		if details["changed"] != "" {
 			details["changed"] += "; "
 		}
-		details["changed"] += fmt.Sprintf("%s %s. %s", ruleName(change.key), change.what, change.then)
-		if change.found != nil {
-			details["found."+change.found.GetKind()+"."+change.found.GetName()] = foundSpec(change.found)
+		details["changed"] += fmt.Sprintf("%s %s. %s", ruleName(change.key), change.What, change.Then)
+		if change.Spec != "" {
+			details["found."+kind+"."+name] = change.Spec
 		}
 	}
-	events := make([]audit.Event, 0, len(byNamespace))
-	for _, namespace := range slices.Sorted(maps.Keys(byNamespace)) {
-		events = append(events, k.newEvent(actionRulesChanged, namespace, byNamespace[namespace], namespace))
+	events := make([]audit.Event, 0, len(together))
+	for _, id := range slices.Sorted(maps.Keys(together)) {
+		namespace, look, _ := strings.Cut(id, "\x00")
+		e := k.newEvent(actionRulesChanged, namespace, together[id], id)
+		if !strings.HasPrefix(look, "\x00") { // It has its ID from the look that put them back.
+			e.ID = incidentPrefix + e.ID
+		}
+		events = append(events, e)
 	}
 	return events
 }
@@ -625,7 +676,11 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 		if rules.Foreign[key] != "" {
 			details["changed"] = strconv.FormatBool(true)
 		}
-		events = append(events, k.newEvent(what.found, found[key].GetNamespace(), details, key))
+		id := []string{key, rules.Foreign[key], now[key]}
+		if found[key].GetGeneration() == 0 {
+			id = append(id, found[key].GetResourceVersion())
+		}
+		events = append(events, k.newEvent(what.found, found[key].GetNamespace(), details, id...))
 	}
 	for _, key := range slices.Sorted(maps.Keys(rules.Foreign)) {
 		if found[key] == nil {
@@ -634,7 +689,7 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 				now[key] = rules.Foreign[key] // Nobody looked.
 				continue
 			}
-			events = append(events, k.newEvent(what.gone, strings.Split(key, "/")[1], map[string]string{what.detail: ruleName(key)}, key))
+			events = append(events, k.newEvent(what.gone, strings.Split(key, "/")[1], map[string]string{what.detail: ruleName(key)}, key, rules.Foreign[key]))
 		}
 	}
 	rules.Foreign = now

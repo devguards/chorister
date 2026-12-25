@@ -189,8 +189,10 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// stays running. Creating one waits.
 	exists := sandbox.Status.Namespace == nsName
 	if exists {
-		if err := r.ensureSandboxIsolation(ctx, sandbox, app, nsName, targetClient); err != nil {
+		if err := r.ensureSandboxIsolation(ctx, sandbox, app, nsName, targetClient); errors.IsConflict(err) {
 			return ctrl.Result{}, err
+		} else if err != nil {
+			return ctrl.Result{}, goerrors.Join(err, deliverAudit(ctx, r.Client, r.AuditLogger, sandbox))
 		}
 	}
 

@@ -788,3 +788,52 @@ func TestNewLogger(t *testing.T) {
 		}
 	}
 }
+
+// chorister can die before it saved that an event is written, and write it again later, when the
+// chain doesn't remember its ID any more.
+func TestAnEventThatIsWrittenTwiceCountsOnce(t *testing.T) {
+	cluster, loki := newCluster("prod"), lokitest.New(t)
+	l := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	for i, e := range [][2]string{{"x", "Found"}, {"y", "Found"}, {"x", "Found"}, {"x", "Gone"}, {"x", "Found"}} {
+		if i > 0 { // as if 256 others had come in between
+			editHead(t, cluster, func(h *audit.Head) { h.RecentIDs = nil })
+		}
+		mustLog(t, l, audit.Event{ID: e[0], Action: e[1], Resource: "ChoApplication/shop"})
+	}
+	numbers := func(log *audit.Excerpt) (seqs []uint64) {
+		for _, r := range log.Records() {
+			seqs = append(seqs, r.Seq)
+		}
+		return seqs
+	}
+	head, err := audit.ReadHead(context.Background(), cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &audit.Excerpt{Whole: true, Read: time.Now(), Head: head, After: head}
+	for _, text := range loki.Texts() {
+		log.Lines = append(log.Lines, audit.Line{Time: time.Now(), Text: text})
+	}
+	if got := numbers(log); !slices.Equal(got, []uint64{1, 2, 4}) {
+		t.Errorf("the events that count are %v", got)
+	}
+	r := log.Verify()
+	if notes := strings.Join(r.Notes, "\n"); len(r.Problems) != 0 || r.Verified != 3 ||
+		!strings.Contains(notes, "event 3 is event 1 once more") || !strings.Contains(notes, "event 5 is event 1 once more") {
+		t.Errorf("%d verified, problems %v, notes %v", r.Verified, r.Problems, r.Notes)
+	}
+
+	// Somebody who writes into Loki can't make event 2 disappear by using its ID before it.
+	resealed, _ := sealed(`{"id":"y","timestamp":"2020-01-01T00:00:00Z","action":"Found","resource":"ChoApplication/shop","result":"","chain":"prod","seq":1,"prev":""}`)
+	for _, text := range []string{resealed, strings.Replace(log.Lines[0].Text, `"id":"x"`, `"id":"y"`, 1),
+		`{"id":"y","action":"Found","resource":"ChoApplication/shop","timestamp":"2020-01-01T00:00:00Z"}`} {
+		with := *log
+		with.Lines = append([]audit.Line{{Time: time.Now(), Text: text}}, log.Lines...)
+		if got := numbers(&with); !slices.Contains(got, 2) {
+			t.Errorf("with %s, the events that count are %v", text, got)
+		}
+		if len(with.Verify().Problems) == 0 {
+			t.Errorf("nobody notices %s", text)
+		}
+	}
+}

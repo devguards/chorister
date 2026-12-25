@@ -21,6 +21,7 @@ import (
 	goerrors "errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -490,7 +491,8 @@ func (r *ChoApplicationReconciler) deleteNamespace(ctx context.Context, app *cho
 			details["reason"] = reasonOfApplication
 			actor = deleter(app, details)
 		}
-		event := newAuditEvent(app, "DomainNamespaceDeleted", actor, auditResultStarted, details, string(ns.UID))
+		event := newAuditEvent(app, "DomainNamespaceDeleted", actor, auditResultStarted, details,
+			string(ns.UID), strconv.FormatInt(app.Generation, 10)) // The domain can come back before the namespace goes.
 		event.Domain = domainName
 		if err := writeAudit(ctx, r.Client, r.AuditLogger, app, event); err != nil {
 			return err

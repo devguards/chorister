@@ -370,7 +370,7 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 	if until != nil {
 		details["archivedUntil"] = until.UTC().Format(time.RFC3339)
 	}
-	event := newAuditEvent(app, action, auditActorUnknown, auditResultSuccess, details, key)
+	event := newAuditEvent(app, action, auditActorUnknown, auditResultSuccess, details, key, details["uid"], one.state)
 	event.Domain = one.domain
 	return event
 }
@@ -396,7 +396,7 @@ func howSettled(app *choristerv1alpha1.ChoApplication, key string) string {
 
 func settledBy(app *choristerv1alpha1.ChoApplication, key, how string) audit.Event {
 	event := newAuditEvent(app, actionSettled, auditActorController, auditResultSuccess,
-		map[string]string{"component": ruleName(key), "how": how}, key)
+		map[string]string{"component": ruleName(key), "how": how}, key, how)
 	event.Domain = strings.TrimPrefix(strings.Split(key, "/")[1], app.Name+"-")
 	return event
 }

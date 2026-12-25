@@ -995,7 +995,7 @@ var _ = Describe("Audit events", func() {
 		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
 		settle(r, app)
 		old := app.Status.DeepCopy()
-		ids := map[string]bool{log.Events[0].ID: true}
+		ids := map[string]map[string]string{log.Events[0].ID: log.Events[0].Details}
 		log.Events = nil
 		for i, owner := range []string{"a@example.com", "b@example.com", "c@example.com"} {
 			app.Status = *old.DeepCopy()
@@ -1005,8 +1005,12 @@ var _ = Describe("Audit events", func() {
 			Expect(k8sClient.Update(ctx, app)).To(Succeed())
 			settle(r, app)
 			for _, e := range log.GetEvents() {
+				if isIncident(e) && ids[e.ID] != nil { // The old status knows nothing of it, so it is reported again.
+					Expect(e.Details).To(Equal(ids[e.ID]), "the log takes %s of round %d for another one", e.Action, i)
+					continue
+				}
 				Expect(ids).NotTo(HaveKey(e.ID), "the log leaves out %s of round %d", e.Action, i)
-				ids[e.ID] = true
+				ids[e.ID] = e.Details
 			}
 			Expect(events()).To(ContainElement("ApplicationChanged by unknown"))
 		}

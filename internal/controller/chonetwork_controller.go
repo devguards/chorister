@@ -241,12 +241,13 @@ func (r *ChoNetworkReconciler) patchFinalizers(ctx context.Context, network *cho
 
 // reconcileRules makes the rules of the ChoNetwork in the cluster the wanted ones, which
 // open these paths. It first closes everything but what is left of the paths on record,
-// also what others did to the rules, without waiting for the audit log. The others open
-// when the log has taken them.
+// also what others did to the rules, without waiting for the audit log or the status. The
+// others open when the log has taken them.
 func (r *ChoNetworkReconciler) reconcileRules(ctx context.Context, network *choristerv1alpha1.ChoNetwork, left, wanted []*unstructured.Unstructured, paths []string) error {
+	var failed error
 	if noteClosing(network, paths) {
-		if err := r.Status().Update(ctx, network); err != nil {
-			return err
+		if failed = r.Status().Update(ctx, network); errors.IsConflict(failed) {
+			return failed
 		}
 	}
 	name := client.ObjectKeyFromObject(network)
@@ -258,17 +259,17 @@ func (r *ChoNetworkReconciler) reconcileRules(ctx context.Context, network *chor
 	var posing []ruleChange
 	for _, object := range leftover {
 		if _, written := keeper.rules().Written[ruleKey(object)]; !written {
-			posing = append(posing, ruleChange{key: ruleKey(object), what: "was added under the label of chorister", then: "chorister removes it", found: object})
+			posing = append(posing, newRuleChange(ruleKey(object), "was added under the label of chorister", "chorister removes it", object))
 		}
 	}
-	if err := keeper.inspect(ctx, left, nil, posing...); err != nil {
-		return err
+	inspectErr := keeper.inspect(ctx, left, nil, posing...)
+	if errors.IsConflict(inspectErr) {
+		return inspectErr
 	}
-	if _, err := r.closePaths(ctx, name, left, true); err != nil {
-		return err
-	}
-	if err := r.writeRules(ctx, keeper, network, left); err != nil {
-		return err
+	_, err = r.closePaths(ctx, name, left, true)
+	failed = goerrors.Join(failed, inspectErr, err, r.writeRules(ctx, keeper, network, left))
+	if failed != nil {
+		return goerrors.Join(failed, deliverAudit(ctx, r.Client, r.AuditLogger, network))
 	}
 	if err := auditNetwork(ctx, r, network, paths); err != nil {
 		return err

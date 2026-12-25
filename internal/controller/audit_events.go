@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -49,6 +50,9 @@ import (
 //     marks them as written. A crash or a lost answer in between repeats an event,
 //     with the same ID, and never loses one. What was saved counts as on record
 //     from then on, so undoing the change is a change too, and gets its own event.
+//   - What can't be saved isn't written, because the next try would find it again and
+//     write it under another ID. The exception is what others did to the network rules
+//     and in production: a moment later nobody may see it any more. See unsaved.go.
 //   - A failed write stops the change, and Ready is False while it waits. The
 //     exception is taking access away from people and closing network paths: that
 //     happens first, and only its status waits for the event.
@@ -107,18 +111,13 @@ func auditSubjectOf(obj client.Object) auditSubject {
 }
 
 // newAuditEvent builds an event about obj. One that is saved first gets another ID then, see
-// addPending. For the others, which go to the log at once, the ID is the same at a retry, and
-// new after every recorded change of obj. idParts tell apart those with the same action.
+// addPending. For the others, which go to the log at once, the ID has to be the same at a
+// retry, whatever else is recorded in between. So idParts have to tell apart all events
+// with the same action that obj can ever have. An object ends once and needs none.
 func newAuditEvent(obj client.Object, action, actor, result string, details map[string]string, idParts ...string) audit.Event {
 	s := auditSubjectOf(obj)
-	var revision int64
-	if audited := *s.audited; audited != nil {
-		revision = audited.Revision
-	}
-	id := sha256.Sum256([]byte(strings.Join(
-		append([]string{string(obj.GetUID()), strconv.FormatInt(revision, 10), action}, idParts...), "\x00")))
 	return audit.Event{
-		ID:          hex.EncodeToString(id[:]),
+		ID:          eventID(append([]string{string(obj.GetUID()), action}, idParts...)...),
 		Timestamp:   time.Now(),
 		Actor:       actor,
 		Action:      action,
@@ -129,6 +128,11 @@ func newAuditEvent(obj client.Object, action, actor, result string, details map[
 		Result:      result,
 		Details:     details,
 	}
+}
+
+func eventID(parts ...string) string {
+	id := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(id[:])
 }
 
 // writeAudit writes the events in order. When one fails it says so in the
@@ -199,7 +203,7 @@ func recordChange(ctx context.Context, c client.Client, logger audit.Logger, obj
 	if err := saveChange(ctx, c, obj, next, events...); err != nil {
 		return err
 	}
-	return deliverAudit(ctx, c, logger, obj)
+	return writePending(ctx, c, logger, obj)
 }
 
 // saveChange is recordChange without writing to the log yet. Events that still wait
@@ -237,17 +241,28 @@ func saveChange(ctx context.Context, c client.Client, obj client.Object, next ch
 // addPending adds an event to those that wait in the status of obj, sealed. A retry sends
 // what was saved, so the ID can be random. It has to be: the log leaves out an event with the
 // ID of an earlier one, and if the ID came from what is on record, somebody who puts an old
-// status back would have the next event about a real change left out.
+// status back would have the next event about a real change left out. One that may go to the
+// log before it is saved has an ID already, see asIncident.
 func addPending(obj client.Object, e audit.Event) error {
-	e.ID = rand.Text()
+	audited := *auditSubjectOf(obj).audited
+	if !isIncident(e) {
+		e.ID = rand.Text()
+	} else if slices.ContainsFunc(audited.Pending, func(line string) bool { return eventIn(line).ID == e.ID }) {
+		return nil // The last try could not save it, and this one found it again.
+	}
 	data, err := json.Marshal(audit.Shorten(e))
 	if err != nil {
 		return fmt.Errorf("marshal audit event: %w", err)
 	}
-	audited := *auditSubjectOf(obj).audited
 	audited.Pending = append(audited.Pending, string(data))
 	audited.PendingSeals = append(audited.PendingSeals, vouch.Seal(pendingParts(obj, string(data))...))
 	return nil
+}
+
+// eventIn reads an event that waits in a status. What can't be read is an empty one.
+func eventIn(line string) (e audit.Event) {
+	_ = json.Unmarshal([]byte(line), &e)
+	return e
 }
 
 func pendingParts(obj client.Object, line string) []string {
@@ -270,8 +285,7 @@ func refusePending(obj client.Object) error {
 			audited.Pending, audited.PendingSeals = append(audited.Pending, line), append(audited.PendingSeals, seals[i])
 			continue
 		}
-		var claimed audit.Event
-		_ = json.Unmarshal([]byte(line), &claimed) // What can't be read claims nothing.
+		claimed := eventIn(line)
 		refused = append(refused, fmt.Sprintf("%s by %s", claimed.Action, claimed.Actor))
 	}
 	if len(refused) == 0 {
@@ -287,6 +301,10 @@ func refusePending(obj client.Object) error {
 
 // deliverAudit writes the events that recordChange saved, if they are not marked
 // as written yet. It has to come before anything new about obj is recorded.
+//
+// The caller may have gone on after it failed to save them, because closing doesn't wait. So
+// this saves them first, which changes nothing if they are saved. If it fails, only
+// incidents go to the log.
 func deliverAudit(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object) error {
 	if !isOurRecord(obj) {
 		return errNotOurRecord
@@ -298,6 +316,27 @@ func deliverAudit(ctx context.Context, c client.Client, logger audit.Logger, obj
 	if audited == nil || len(audited.Pending) == 0 {
 		return nil
 	}
+	sealRecord(obj)
+	err := c.Status().Update(ctx, obj)
+	if err == nil {
+		unsaved.Delete(obj.GetUID())
+		return writePending(ctx, c, logger, obj)
+	}
+	if errors.IsConflict(err) {
+		return err // This is an old version, and its events may be in the log.
+	}
+	var incidents []audit.Event
+	for _, line := range audited.Pending {
+		if e := eventIn(line); isIncident(e) {
+			incidents = append(incidents, e)
+		}
+	}
+	return goerrors.Join(err, writeAudit(ctx, c, logger, obj, incidents...))
+}
+
+// writePending writes the events that are saved in the status of obj, and marks them as written.
+func writePending(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object) error {
+	audited := *auditSubjectOf(obj).audited
 	events := make([]audit.Event, len(audited.Pending))
 	for i, data := range audited.Pending {
 		if err := json.Unmarshal([]byte(data), &events[i]); err != nil {

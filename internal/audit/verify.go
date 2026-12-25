@@ -76,8 +76,9 @@ type Record struct {
 	Seq uint64
 }
 
-// Records returns the events, oldest first, also those that Loki doesn't have yet.
-// Lines that aren't events are left out: Verify names them.
+// Records returns the events, oldest first, also those that Loki doesn't have yet. One that
+// chorister wrote again after it died counts once, see repeats. Lines that aren't events are
+// left out: Verify names them.
 func (e *Excerpt) Records() []Record {
 	texts := make([]string, 0, len(e.Lines))
 	for _, line := range e.Lines {
@@ -87,6 +88,7 @@ func (e *Excerpt) Records() []Record {
 		texts = append(texts, e.Head.Pending...)
 	}
 	var records []Record
+	var links []link
 	seen := map[string]bool{}
 	for _, text := range texts {
 		var c chained
@@ -94,6 +96,9 @@ func (e *Excerpt) Records() []Record {
 			continue
 		}
 		seen[text] = true
+		if hash, intact := unseal(text); intact {
+			links = append(links, link{chained: c, hash: hash})
+		}
 		records = append(records, Record{c.Event, c.Seq})
 	}
 	slices.SortStableFunc(records, func(a, b Record) int {
@@ -102,13 +107,39 @@ func (e *Excerpt) Records() []Record {
 		}
 		return a.Timestamp.Compare(b.Timestamp)
 	})
-	return records
+	again := repeats(links)
+	return slices.DeleteFunc(records, func(r Record) bool { return r.Seq > 0 && again[r.Seq] > 0 })
+}
+
+// repeats returns the numbers of the events that chorister wrote a second time, with the number
+// of the first. It does that when it dies before it could save that an event is written, or
+// what it is about. They have the same ID then, and are about the same thing.
+//
+// Only events with an intact hash count, and none whose number occurs twice. Otherwise somebody
+// who can write to Loki could make others disappear by taking their ID.
+func repeats(links []link) map[uint64]uint64 {
+	links = slices.Clone(links)
+	slices.SortStableFunc(links, func(a, b link) int { return cmp.Compare(a.Seq, b.Seq) })
+	type incident struct{ chain, id, action, resource, domain string }
+	first, again := map[incident]uint64{}, map[uint64]uint64{}
+	for i, l := range links {
+		if l.ID == "" || l.Seq == 0 || i > 0 && links[i-1].Seq == l.Seq || i+1 < len(links) && links[i+1].Seq == l.Seq {
+			continue
+		}
+		about := incident{l.Chain, l.ID, l.Action, l.Resource, l.Domain}
+		if seq, ok := first[about]; ok {
+			again[l.Seq] = seq
+		} else {
+			first[about] = l.Seq
+		}
+	}
+	return again
 }
 
 // ChainReport is the result of checking a log against itself and its head.
 type ChainReport struct {
 	// Verified counts the events that carry an intact hash and that the cluster
-	// knows of.
+	// knows of. One that was written twice counts once.
 	Verified int `json:"verified"`
 	// Problems are signs that the log is not what chorister wrote.
 	Problems []ChainProblem `json:"problems"`
@@ -274,6 +305,15 @@ func (r *ChainReport) checkNewer(events map[uint64][]link, head, after *Head) {
 // checkLinks checks that each event follows the one before.
 func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bool) {
 	seqs := sortedKeys(events)
+	links := make([]link, 0, len(seqs))
+	for _, seq := range seqs {
+		links = append(links, events[seq]...)
+	}
+	again := repeats(links)
+	r.Verified -= len(again)
+	for _, seq := range sortedKeys(again) {
+		r.note("event %d is event %d once more, and counts once: chorister was stopped before it could save that it had written it", seq, again[seq])
+	}
 	for i, seq := range seqs {
 		r.Verified += len(events[seq])
 		if len(events[seq]) > 1 {

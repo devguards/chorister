@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -343,8 +344,8 @@ var _ = Describe("Changes by others", func() {
 			return kind + app.Name + "-" + r.namespace + "/" + r.name
 		}
 		Expect(said()).To(ConsistOf(
-			"pay: "+fmt.Sprintf(failed, name(opening))+"; "+fmt.Sprintf(failed, name(closing[0])),
-			"auth: "+fmt.Sprintf(failed, name(closing[2]))+"; "+fmt.Sprintf(failed, name(closing[1])),
+			"pay: "+fmt.Sprintf(failed, name(opening)), "pay: "+fmt.Sprintf(failed, name(closing[0])),
+			"auth: "+fmt.Sprintf(failed, name(closing[2])), "auth: "+fmt.Sprintf(failed, name(closing[1])),
 			"old: "+fmt.Sprintf(failed, name(closing[3])),
 			"pay: "+fmt.Sprintf(again, name(closing[0])),
 			"auth: "+fmt.Sprintf(again, name(closing[2]))+"; "+fmt.Sprintf(again, name(closing[1])),
@@ -882,6 +883,193 @@ var _ = Describe("Changes by others", func() {
 		gone(queue)
 		gone(set)
 		Expect(pods()).To(Equal([]string{"UnexplainedPodsGone Pod bare"}))
+	})
+
+	Describe("while the API server refuses to save any status", func() {
+		var refuse bool
+		// restart is a new process of chorister.
+		restart := func() {
+			unsaved.Clear()
+			apps = nil
+		}
+		BeforeEach(func() {
+			restart()
+			refuse = false
+			c = interceptor.NewClient(c, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, o client.Object, options ...client.SubResourceUpdateOption) error {
+				if refuse {
+					return fmt.Errorf("the webhook doesn't answer")
+				}
+				return c.SubResource(sub).Update(ctx, o, options...)
+			}})
+		})
+		refused := MatchError(ContainSubstring("the webhook doesn't answer"))
+		// once leaves out what the log has already, as the chain and the evidence do.
+		once := func() []string {
+			seen, events := map[string]bool{}, log.GetEvents()
+			log.Events = nil
+			for _, e := range events {
+				if !seen[e.ID] {
+					log.Events = append(log.Events, e)
+				}
+				seen[e.ID] = true
+			}
+			return said()
+		}
+
+		for _, dies := range []bool{false, true} {
+			for _, kind := range []string{"domain", "sandbox", "ChoNetwork"} {
+				It(fmt.Sprintf("are undone at once and have one event each in a %s, dies: %v", kind, dies), func() {
+					app := newApp()
+					settle(app)
+					var obj client.Object = app
+					namespace, name := app.Name+"-pay", "default-deny"
+					switch kind {
+					case "sandbox":
+						obj, namespace = newSandbox(app.Name), app.Name+"-pay-sandbox-al"
+					case "ChoNetwork":
+						obj, name = newNetwork(app.Name), "out-egress"
+					}
+					settle(obj)
+					log.Events = nil
+					rule := func() *unstructured.Unstructured {
+						o := cilium("CiliumNetworkPolicy", namespace, name)
+						if name == "default-deny" {
+							o.SetGroupVersionKind(networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"))
+						}
+						ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(o), o)).To(Succeed())
+						return o
+					}
+					asItWas := rule().Object["spec"]
+					loosen := func(port string) {
+						o := rule()
+						if port == "" {
+							o.SetLabels(map[string]string{"by": "somebody"}) // This leaves its generation as it is.
+							ExpectWithOffset(1, k8sClient.Update(ctx, o)).To(Succeed())
+							return
+						}
+						o.Object["spec"].(map[string]any)["egress"] = []any{map[string]any{"toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": port, "protocol": "TCP"}}}}}}
+						if name == "default-deny" {
+							number, _ := strconv.ParseInt(port, 10, 64)
+							o.Object["spec"].(map[string]any)["egress"] = []any{map[string]any{"ports": []any{map[string]any{"port": number, "protocol": "TCP"}}}}
+						}
+						ExpectWithOffset(1, k8sClient.Update(ctx, o)).To(Succeed())
+					}
+
+					refuse = true
+					for _, port := range []string{"6661", "", "6662"} {
+						loosen(port)
+						for range 3 {
+							Expect(reconcileOnce(obj)).To(refused)
+							Expect(rule().Object["spec"]).To(Equal(asItWas))
+							Expect(rule().GetLabels()).To(HaveKey(labelApplication))
+							if dies {
+								restart()
+							}
+						}
+					}
+					refuse = false
+					settle(obj)
+					var found []string
+					events := map[string]bool{}
+					for _, e := range log.GetEvents() {
+						if e.Action == actionRulesChanged && !events[e.ID] {
+							events[e.ID] = true
+							found = append(found, e.Details["found."+rule().GetKind()+"."+name])
+						}
+					}
+					Expect(found).To(HaveExactElements(ContainSubstring("6661"), Not(ContainSubstring("666")), ContainSubstring("6662")))
+				})
+			}
+		}
+
+		It("are on record also if they are gone before a status can be saved", func() {
+			app := newApp()
+			settle(app)
+			Expect(said()).To(BeEmpty())
+			mine := cilium("CiliumNetworkPolicy", app.Name+"-pay", "mine")
+			what := "CiliumNetworkPolicy " + app.Name + "-pay/mine"
+			comesAndGoes := func(name string) {
+				mine = cilium("CiliumNetworkPolicy", app.Name+"-pay", name)
+				Expect(k8sClient.Create(ctx, mine)).To(Succeed())
+				Expect(reconcileOnce(app)).NotTo(Succeed())
+				Expect(reconcileOnce(app)).NotTo(Succeed())
+				Expect(k8sClient.Delete(ctx, mine)).To(Succeed())
+				Expect(reconcileOnce(app)).NotTo(Succeed())
+			}
+			both := []string{"pay: ForeignNetworkPolicyFound " + what, "pay: ForeignNetworkPolicyGone " + what}
+
+			By("with a log")
+			refuse = true
+			comesAndGoes("mine")
+			refuse = false
+			settle(app)
+			Expect(once()).To(Equal(both))
+
+			By("and with a log that is down, while somebody else changes the application, twice the same")
+			refuse, log.broken = true, true
+			comesAndGoes("mine")
+			comesAndGoes("mine")
+			app.Labels = map[string]string{"by": "somebody"}
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			Expect(reconcileOnce(app)).To(refused)
+			refuse, log.broken = false, false
+			settle(app)
+			Expect(once()).To(Equal(append(both, both...)))
+
+			By("and with a restart before the status can be saved")
+			refuse = true
+			Expect(k8sClient.Create(ctx, cilium("CiliumNetworkPolicy", app.Name+"-pay", "mine"))).To(Succeed())
+			Expect(reconcileOnce(app)).To(refused)
+			restart()
+			Expect(reconcileOnce(app)).To(refused)
+			refuse = false
+			settle(app)
+			Expect(once()).To(Equal(both[:1]))
+		})
+
+		It("don't make the deletion of a namespace look like two", func() {
+			app := newApp()
+			settle(app)
+			namespace := app.Name + "-pay"
+			app.Spec.Domains = app.Spec.Domains[1:]
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			whole := c
+			c = interceptor.NewClient(whole, interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.DeleteOption) error {
+				if _, ok := o.(*corev1.Namespace); ok {
+					return fmt.Errorf("not now")
+				}
+				return c.Delete(ctx, o, options...)
+			}})
+			for range 2 {
+				Expect(reconcileOnce(app)).To(MatchError(ContainSubstring("not now")))
+				open(deny(namespace))
+			}
+			c = whole
+			settle(app)
+			ids := map[string]bool{}
+			for _, e := range log.GetEvents() {
+				if e.Action == "DomainNamespaceDeleted" {
+					ids[e.ID] = true
+				}
+			}
+			Expect(ids).To(HaveLen(1))
+		})
+
+		It("close what a ChoNetwork no longer declares", func() {
+			app := newApp()
+			settle(app)
+			network := newNetwork(app.Name)
+			settle(network)
+			network.Spec.Egress = nil
+			Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			refuse = true
+			Expect(reconcileOnce(network)).To(refused)
+			Expect(ciliumPolicyNames(app.Name + "-pay")).NotTo(ContainElement("out-egress"))
+			refuse = false
+			settle(network)
+			events := log.GetEvents()
+			Expect(events[len(events)-1].Details["closed"]).To(ContainSubstring("api.example.com"))
+		})
 	})
 
 	It("call a binding chorister's own from the moment chorister makes it", func() {
