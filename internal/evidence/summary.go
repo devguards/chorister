@@ -269,7 +269,7 @@ func (s *summary) accessSection() {
 	if d := s.c.declared; d != nil {
 		for _, domain := range d.Application.Spec.Domains {
 			if d.Application.IsIsolated(domain.Name) {
-				s.line("Domain %s is isolated: somebody cut it off from everything on purpose. The audit log says who.\n", text(domain.Name))
+				s.line("Domain %s is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the table says. The audit log says who did it.\n", text(domain.Name))
 			}
 		}
 	}

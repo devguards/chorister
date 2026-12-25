@@ -780,3 +780,12 @@ func TestScansOfAnEarlierApplication(t *testing.T) {
 		t.Errorf("wrong now: %+v\n%s", s.f.holds, got)
 	}
 }
+
+// The table has the way of an isolated domain to itself as open, and the line below says so too.
+func TestAnIsolatedDomainStillReachesItself(t *testing.T) {
+	summary := string(sample(t).Files[SummaryFile])
+	expectText(t, summary, []string{
+		"| store-web (all pods) | store-web (all pods) | any port | yes, as declared | same domain |",
+		"Domain web is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the table says.",
+	}, []string{"cut it off from everything on purpose"})
+}

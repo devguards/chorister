@@ -71,7 +71,7 @@ To know when reading this:
 - A host outside the cluster is recognised by its address. Other hosts on the same address can be reached too.
 - Ingress from the internet also needs a route at the gateway. This compares what the network lets through.
 
-Domain web is isolated: somebody cut it off from everything on purpose. The audit log says who.
+Domain web is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the table says. The audit log says who did it.
 
 ## 3. Who approved changes to production
 
