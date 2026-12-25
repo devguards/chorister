@@ -128,7 +128,7 @@ func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string,
 		return append(policies, CompileIsolated(app, domain))
 	}
 	policies = append(policies, CompileAllowDNS(namespace, map[string]string{"chorister.dev/application": app.Name}, dns))
-	policies = append(policies, CompileDatabaseAccess(namespace, map[string]string{"chorister.dev/application": app.Name}, databases)...)
+	policies = append(policies, CompileDatabaseAccess(namespace, map[string]string{"chorister.dev/application": app.Name}, databases, dns)...)
 	paths, _ := ResolvePaths(app)
 	for _, path := range paths {
 		if app.IsIsolated(path.Consumer) || app.IsIsolated(path.Supplier) {

@@ -448,13 +448,14 @@ func (r *ChoSandboxReconciler) keepSandboxClosed(ctx context.Context, sandbox *c
 	if err != nil {
 		return err
 	}
+	databases.Bucket = nil // Nobody backs up a sandbox.
 	labels := map[string]string{labelApplication: sandbox.Spec.Application, labelSandbox: sandbox.Spec.Name}
 	wanted := []*unstructured.Unstructured{
 		toUnstructured(compiler.CompileDefaultDeny(nsName, labels)),
 		toUnstructured(compiler.CompileAllowSameNamespace(nsName, labels)),
 		toUnstructured(compiler.CompileAllowDNS(nsName, labels, dns)),
 	}
-	for _, policy := range compiler.CompileDatabaseAccess(nsName, labels, databases) {
+	for _, policy := range compiler.CompileDatabaseAccess(nsName, labels, databases, dns) {
 		wanted = append(wanted, toUnstructured(policy))
 	}
 	keeper := &ruleKeeper{home: r.Client, target: targetClient, obj: sandbox}

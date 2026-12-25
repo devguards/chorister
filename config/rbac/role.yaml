@@ -314,6 +314,8 @@ rules:
   resources:
   - sgbackups
   verbs:
+  - create
+  - delete
   - get
   - list
   - watch
@@ -322,6 +324,7 @@ rules:
   resources:
   - sgclusters
   - sginstanceprofiles
+  - sgobjectstorages
   - sgscripts
   verbs:
   - create

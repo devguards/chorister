@@ -223,12 +223,51 @@ func TestWayOfADatabaseIsDeclared(t *testing.T) {
 		return found
 	}
 	expect(t, "closed without the policy", ways(Closed), "shop-web/web-main-0 TCP 6443")
-	for _, o := range compiler.CompileDatabaseAccess("shop-web", nil, in.Databases) {
+	for _, o := range compiler.CompileDatabaseAccess("shop-web", nil, in.Databases, in.DNS) {
 		in.CiliumPolicies = append(in.CiliumPolicies, *o.(*unstructured.Unstructured))
 	}
 	expect(t, "open with it", ways(Open), "shop-web/web-main-0 TCP 6443")
 	if n := Compare(in).Count(); n.NotDeclared+n.Closed+n.Unknown != 0 {
 		t.Errorf("differences: %v", Compare(in).Differences())
+	}
+}
+
+// Where databases are backed up to, only they reach it, wherever it is.
+func TestWayToTheBucketIsDeclared(t *testing.T) {
+	for want, bucket := range map[string]*compiler.BucketAddress{
+		"shop-web/web-main-0 -> s3.example.com TCP 443":  {Host: "s3.example.com", Port: 443},
+		"shop-web/web-main-0 -> kube-system/s3 TCP 9090": {Host: "s3.kube-system.svc", Port: 9090, Service: "s3", Namespace: "kube-system", Pods: map[string]string{"app": "s3"}},
+	} {
+		in := shop(t, nil)
+		in.Databases = compiler.Databases{APIPort: 6443, Bucket: bucket, List: []choristerv1alpha1.ChoDatabase{{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-web", Name: "main"},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Domain: "web"}}}}
+		run := func(namespace, name, app, account string) {
+			in.Pods = append(in.Pods, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{"app": app}},
+				Spec: corev1.PodSpec{ServiceAccountName: account}, Status: corev1.PodStatus{Phase: corev1.PodRunning}})
+		}
+		run("shop-web", "web-main-0", "StackGresCluster", "web-main-patroni")
+		run("shop-web", "posing", "StackGresCluster", "default")
+		run("shop-web", "starts-backup", "StackGresBackup", "web-main-backup")
+		run("kube-system", "s3", "s3", "default")
+		for _, o := range compiler.CompileDatabaseAccess("shop-web", nil, in.Databases, in.DNS) {
+			in.CiliumPolicies = append(in.CiliumPolicies, *o.(*unstructured.Unstructured))
+		}
+		m := Compare(in)
+		pods := map[string]string{}
+		for _, end := range m.Ends {
+			pods[end.Name] = strings.Join(end.Pods, ",")
+		}
+		var open []string
+		for i := range m.Rows {
+			r := &m.Rows[i]
+			if to := strings.Fields(want)[2]; r.Verdict == Open && pods[r.From] != "" && (r.To == to || pods[r.To] == to) && r.From != r.To {
+				open = append(open, pods[r.From]+" -> "+to+" "+r.Ports)
+			}
+		}
+		expect(t, "open to the bucket", open, want)
+		if n := m.Count(); n.NotDeclared+n.Closed != 0 {
+			t.Errorf("differences: %v", m.Differences())
+		}
 	}
 }
 

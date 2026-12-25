@@ -66,6 +66,9 @@ var (
 	sgBackupGVK = schema.GroupVersionKind{
 		Group: "stackgres.io", Version: "v1", Kind: "SGBackup",
 	}
+	sgObjectStorageGVK = schema.GroupVersionKind{
+		Group: "stackgres.io", Version: "v1beta1", Kind: "SGObjectStorage",
+	}
 )
 
 // ChoDatabaseReconciler reconciles a ChoDatabase object
@@ -85,7 +88,8 @@ type ChoDatabaseReconciler struct {
 // +kubebuilder:rbac:groups=stackgres.io,resources=sginstanceprofiles,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=stackgres.io,resources=sgscripts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
-// +kubebuilder:rbac:groups=stackgres.io,resources=sgbackups,verbs=get;list;watch
+// +kubebuilder:rbac:groups=stackgres.io,resources=sgbackups,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=stackgres.io,resources=sgobjectstorages,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=endpoints,verbs=get
 // +kubebuilder:rbac:groups="",resources=events,verbs=list
@@ -166,11 +170,15 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// starts nothing while an object that it names is missing.
 	clusterName := sgClusterName(db)
 	clusterErr := r.ensureSGInstanceProfile(ctx, db, clusterName)
+	plan := &backupPlan{}
+	if clusterErr == nil {
+		plan, clusterErr = r.planBackups(ctx, db)
+	}
 	if clusterErr == nil {
 		clusterErr = r.ensureSGScript(ctx, db, password)
 	}
 	if clusterErr == nil {
-		clusterErr = r.ensureSGCluster(ctx, db, clusterName, clusterName, instances, where.class)
+		clusterErr = r.ensureSGCluster(ctx, db, clusterName, clusterName, instances, where.class, plan)
 	}
 	if clusterErr != nil {
 		log.Error(clusterErr, "Failed to ensure the database in StackGres", "name", clusterName)
@@ -198,10 +206,17 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			ready.Message = "Can't be used: " + redact.Text(problem)
 		} else {
 			result.RequeueAfter = databaseCheck
-			ready.Message = "Runs, and the Secret " + secretName + " opens it. It has no backups"
+			ready.Message = "Runs, and the Secret " + secretName + " opens it"
 			if restart {
 				ready.Message += ". Its latest change takes effect only when its pods start again"
 			}
+		}
+		backedUp, err := r.backUp(ctx, db, plan, problem == "")
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if problem == "" {
+			ready.Message += ". " + backedUp
 		}
 	} else {
 		ready, result = workloadCondition(db, "StackGres didn't take the request: "+clusterErr.Error())
@@ -271,7 +286,7 @@ func sgClusterName(db *choristerv1alpha1.ChoDatabase) string {
 // Kubernetes would delete what has one for whoever acts under the name of its garbage
 // collector, so nobody else does it.
 func (r *ChoDatabaseReconciler) deleteCluster(ctx context.Context, db *choristerv1alpha1.ChoDatabase) error {
-	for _, gvk := range []schema.GroupVersionKind{sgClusterGVK, sgInstanceProfileGVK, sgScriptGVK} {
+	for _, gvk := range []schema.GroupVersionKind{sgClusterGVK, sgInstanceProfileGVK, sgScriptGVK, sgObjectStorageGVK} {
 		object := &unstructured.Unstructured{}
 		object.SetGroupVersionKind(gvk)
 		object.SetNamespace(db.Namespace)
@@ -303,8 +318,20 @@ func (r *ChoDatabaseReconciler) isInSandbox(ctx context.Context, namespace strin
 }
 
 // ensureSGCluster creates or updates a StackGres SGCluster for the database.
-func (r *ChoDatabaseReconciler) ensureSGCluster(ctx context.Context, db *choristerv1alpha1.ChoDatabase, name string, profileName string, instances int32, storageClassName string) error {
-	return r.ensureOwnFields(ctx, buildSGCluster(db, name, profileName, instances, storageClassName), keepOtherScripts)
+func (r *ChoDatabaseReconciler) ensureSGCluster(ctx context.Context, db *choristerv1alpha1.ChoDatabase, name string, profileName string, instances int32, storageClassName string, plan *backupPlan) error {
+	own := buildSGCluster(db, name, profileName, instances, storageClassName)
+	if plan.storage != "" {
+		// One a day, for as many days as an archived database is kept.
+		keep := int64((archiveRetention(plan.app) + backupEvery - 1) / backupEvery)
+		if err := unstructured.SetNestedSlice(own.Object, []any{map[string]any{"sgObjectStorage": plan.storage, "retention": keep}},
+			"spec", "configurations", "backups"); err != nil {
+			return err
+		}
+	}
+	return r.ensureOwnFields(ctx, own, func(there, own *unstructured.Unstructured) {
+		keepOtherScripts(there, own)
+		keepBackupSettings(there, own)
+	})
 }
 
 // ensureOwnFields creates the object, or writes the fields that it has into the one that is
@@ -345,7 +372,7 @@ func setFields(object, own map[string]any) {
 
 // buildSGCluster constructs an unstructured SGCluster with Patroni HA. It names no other object
 // of StackGres but its profile: StackGres makes a default for each one that is left out, and
-// starts nothing at all while one that is named is missing. So there are no backups yet.
+// starts nothing at all while one that is named is missing. For the backups see ensureSGCluster.
 func buildSGCluster(db *choristerv1alpha1.ChoDatabase, name, profileName string, instances int32, storageClassName string) *unstructured.Unstructured {
 	volumeSize := dbVolumeSize(db.Spec.Size)
 
@@ -375,6 +402,9 @@ func buildSGCluster(db *choristerv1alpha1.ChoDatabase, name, profileName string,
 	})
 }
 
+// databaseManager is in the label managed-by of what chorister makes in StackGres.
+const databaseManager = "chodatabase-controller"
+
 // ofStackGres returns an object of StackGres for db.
 func ofStackGres(db *choristerv1alpha1.ChoDatabase, kind schema.GroupVersionKind, spec map[string]any) *unstructured.Unstructured {
 	object := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
@@ -384,7 +414,7 @@ func ofStackGres(db *choristerv1alpha1.ChoDatabase, kind schema.GroupVersionKind
 	object.SetLabels(map[string]string{
 		labelApplication: db.Spec.Application,
 		labelDomain:      db.Spec.Domain,
-		labelManagedBy:   "chodatabase-controller",
+		labelManagedBy:   databaseManager,
 	})
 	return object
 }
@@ -393,7 +423,12 @@ func ofStackGres(db *choristerv1alpha1.ChoDatabase, kind schema.GroupVersionKind
 func (r *ChoDatabaseReconciler) ensureSGInstanceProfile(ctx context.Context, db *choristerv1alpha1.ChoDatabase, name string) error {
 	cpu, memory := dbProfileResources(db.Spec.Size)
 
-	return r.ensureOwnFields(ctx, ofStackGres(db, sgInstanceProfileGVK, map[string]any{"cpu": cpu, "memory": memory}), nil)
+	// The pod that starts a backup only waits for the one of the database. StackGres would ask for
+	// a whole CPU for it, and the backup waits while no node has that.
+	starter := map[string]any{"backup.create-backup": map[string]any{"cpu": "50m", "memory": "128Mi"}}
+	return r.ensureOwnFields(ctx, ofStackGres(db, sgInstanceProfileGVK, map[string]any{
+		"cpu": cpu, "memory": memory, "containers": starter, "requests": map[string]any{"containers": starter},
+	}), nil)
 }
 
 // dbVolumeSize returns the PVC size for the given database sizing tier.

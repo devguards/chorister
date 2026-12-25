@@ -49,6 +49,21 @@ type ChoDatabaseSpec struct {
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 }
 
+// DatabaseBackup is a complete backup of a database.
+type DatabaseBackup struct {
+	// name is that of the SGBackup in the namespace of the database.
+	Name string `json:"name"`
+
+	// startedAt is when it began. What was written before that is in it.
+	StartedAt metav1.Time `json:"startedAt"`
+
+	// finishedAt is when all of it was in the bucket.
+	FinishedAt metav1.Time `json:"finishedAt"`
+
+	// path is where it lies, as s3://bucket/folder. It stays there when the database is deleted.
+	Path string `json:"path"`
+}
+
 // ChoDatabaseStatus defines the observed state of ChoDatabase.
 type ChoDatabaseStatus struct {
 	// conditions represent the current state of the ChoDatabase resource.
@@ -66,6 +81,11 @@ type ChoDatabaseStatus struct {
 	// changes the one of the database.
 	// +optional
 	CredentialsSecretRef string `json:"credentialsSecretRef,omitempty"`
+
+	// lastBackup is the last one that is complete in the bucket. The condition BackedUp says whether
+	// it is recent enough.
+	// +optional
+	LastBackup *DatabaseBackup `json:"lastBackup,omitempty"`
 
 	// instances is the number of instances StackGres was asked for.
 	// +optional

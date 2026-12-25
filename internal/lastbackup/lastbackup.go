@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 // Package lastbackup finds the databases in production whose data would be gone for good with a
-// deletion. No database has a backup yet, so that is each one with data, unless an administrator
+// deletion. Nobody makes one then yet, so that is each one with data, unless an administrator
 // has named it in an annotation of its application.
 package lastbackup
 
@@ -158,7 +158,7 @@ type Error struct {
 func (e *Error) Error() string {
 	names := slices.Concat(allowed(e.Object), e.Unsaved)
 	slices.Sort(names)
-	return fmt.Sprintf("this would delete production data for good: there is no last backup of database %s. chorister makes no backups yet, "+
+	return fmt.Sprintf("this would delete production data for good: there is no last backup of database %s. chorister makes none before a deletion yet, "+
 		"so save the data yourself if somebody needs it. To give it up, an administrator says so on record: "+
 		"kubectl annotate --overwrite %s %s -n %s %s=%s",
 		strings.Join(e.Unsaved, ", "), e.Kind, e.Object.GetName(), e.Object.GetNamespace(), choristerv1alpha1.WithoutBackupAnnotation, strings.Join(slices.Compact(names), ","))

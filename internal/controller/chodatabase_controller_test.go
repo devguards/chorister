@@ -549,7 +549,7 @@ var _ = Describe("ChoDatabase Controller", func() {
 			_, err := reconciler.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(errors.IsNotFound(k8sClient.Get(ctx, req.NamespacedName, db))).To(BeTrue())
-			Expect(deleted).To(Equal([]string{"SGCluster pay-empty", "SGInstanceProfile pay-empty", "SGScript pay-empty"}))
+			Expect(deleted).To(Equal([]string{"SGCluster pay-empty", "SGInstanceProfile pay-empty", "SGScript pay-empty", "SGObjectStorage pay-empty"}))
 
 			By("one with data")
 			deleted = nil
@@ -615,7 +615,7 @@ var _ = Describe("ChoDatabase Controller", func() {
 			_, err = reconciler.Reconcile(ctx, req)
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(deleted).To(Equal([]string{"SGCluster dev-sandbox-snap-db", "SGInstanceProfile dev-sandbox-snap-db", "SGScript dev-sandbox-snap-db"}))
+			Expect(deleted).To(Equal([]string{"SGCluster dev-sandbox-snap-db", "SGInstanceProfile dev-sandbox-snap-db", "SGScript dev-sandbox-snap-db", "SGObjectStorage dev-sandbox-snap-db"}))
 
 			// Object should be gone, without a requeue
 			err = k8sClient.Get(ctx, req.NamespacedName, db)

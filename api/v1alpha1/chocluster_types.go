@@ -63,6 +63,11 @@ type ChoClusterSpec struct {
 	// +optional
 	CloudProvider *CloudProviderSpec `json:"cloudProvider,omitempty"`
 
+	// databaseBackups says where the databases in production are backed up to. Without it, they have
+	// no backups. A sandbox never has any: its members could read the key of the bucket there.
+	// +optional
+	DatabaseBackups *DatabaseBackupsSpec `json:"databaseBackups,omitempty"`
+
 	// clusters defines remote clusters for multi-cluster deployments.
 	// Each entry registers a cluster with a role and a kubeconfig Secret reference.
 	// When empty, the controller operates in single-cluster mode (all resources on the home cluster).
@@ -141,6 +146,33 @@ type ExternalSecretBackendSpec struct {
 
 	// secretStoreRef is the name of the ClusterSecretStore or SecretStore to use.
 	SecretStoreRef string `json:"secretStoreRef"`
+}
+
+// DatabaseBackupsSpec is a bucket in a storage that speaks the protocol of Amazon S3. chorister
+// doesn't make it. Each database is backed up there once a day, and its changes in between go
+// there all the time. As many days are kept as the application keeps an archived database.
+type DatabaseBackupsSpec struct {
+	// bucket is its name.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`
+	Bucket string `json:"bucket"`
+
+	// endpoint is the address of the storage, such as https://s3.eu-central-1.amazonaws.com. Only the
+	// databases in production may connect to it. For a Service in this cluster it is
+	// http://<service>.<namespace>.svc:<port>. Outside, the backups travel only over https.
+	// +kubebuilder:validation:Pattern=`^https?://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$`
+	// +kubebuilder:validation:MaxLength=300
+	Endpoint string `json:"endpoint"`
+
+	// region of the bucket, if the storage has regions.
+	// +kubebuilder:validation:Pattern=`^[a-z0-9-]+$`
+	// +optional
+	Region string `json:"region,omitempty"`
+
+	// credentialsSecret is the name of a Secret in the namespace of chorister, with the keys
+	// accessKeyId and secretAccessKey. They have to be allowed to read, write, list and delete in the
+	// bucket. chorister copies them next to each database in production.
+	// +kubebuilder:validation:MinLength=1
+	CredentialsSecret string `json:"credentialsSecret"`
 }
 
 // CloudProviderSpec says in which cloud the buckets of the monitoring stack are.

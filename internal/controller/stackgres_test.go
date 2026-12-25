@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
@@ -272,6 +274,154 @@ var _ = Describe("A database with StackGres", func() {
 		Expect(lostData(ctx, c, db)).To(And(ContainSubstring("SGCluster bank-pay/pay-main was deleted"), ContainSubstring("PersistentVolumeClaim")))
 	})
 
+	Describe("in production", func() {
+		type world struct {
+			client client.Client
+			db     *choristerv1alpha1.ChoDatabase
+		}
+		bucket := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "cluster"}, Spec: choristerv1alpha1.ChoClusterSpec{
+			DatabaseBackups: &choristerv1alpha1.DatabaseBackupsSpec{Bucket: "safe", Endpoint: "https://s3.example.com", CredentialsSecret: "bucket"}}}
+		key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: "bucket"},
+			Data: map[string][]byte{"accessKeyId": []byte("id"), "secretAccessKey": []byte("secret"), "other": []byte("x")}}
+		start := func(change func(ns *corev1.Namespace), more ...client.Object) world {
+			GinkgoHelper()
+			namespace, db := databaseAtWork()
+			db.CreationTimestamp = metav1.Now()
+			namespace.Annotations = map[string]string{ownership.Annotation: "ChoApplication/cho-system/bank"}
+			change(namespace)
+			app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank"},
+				Spec:   choristerv1alpha1.ChoApplicationSpec{Policy: choristerv1alpha1.ApplicationPolicy{ArchiveRetention: "40d"}},
+				Status: choristerv1alpha1.ChoApplicationStatus{DomainNamespaces: map[string]string{"pay": "bank-pay"}}}
+			writes := 0
+			another := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "shop"}}
+			return world{withStackGres(&writes, append(more, namespace, db, app, another)...), db}
+		}
+		same := func(*corev1.Namespace) {}
+		// round is what a reconcile does about the backups of a database that runs.
+		round := func(w world) (string, *metav1.Condition) {
+			GinkgoHelper()
+			r := &ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme}
+			plan, err := r.planBackups(ctx, w.db)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(r.ensureSGCluster(ctx, w.db, "pay-main", "pay-main", 1, "", plan)).To(Succeed())
+			said, err := r.backUp(ctx, w.db, plan, true)
+			Expect(err).NotTo(HaveOccurred())
+			return said, meta.FindStatusCondition(w.db.Status.Conditions, conditionBackedUp)
+		}
+		list := func(w world, gvk schema.GroupVersionKind) []unstructured.Unstructured {
+			GinkgoHelper()
+			found := &unstructured.UnstructuredList{}
+			found.SetGroupVersionKind(gvk)
+			Expect(w.client.List(ctx, found, client.InNamespace("bank-pay"))).To(Succeed())
+			return found.Items
+		}
+		settings := func(w world) []any {
+			GinkgoHelper()
+			backups, _, err := unstructured.NestedSlice(list(w, sgClusterGVK)[0].Object, "spec", "configurations", "backups")
+			Expect(err).NotTo(HaveOccurred())
+			return backups
+		}
+		// backup is an SGBackup that began so long ago.
+		backup := func(name string, ago time.Duration, process map[string]any, change ...func(*unstructured.Unstructured)) *unstructured.Unstructured {
+			_, db := databaseAtWork()
+			at := metav1.NewTime(time.Now().Add(-ago).Truncate(time.Second))
+			process["timing"] = map[string]any{"start": at.UTC().Format(time.RFC3339), "stored": at.UTC().Format(time.RFC3339)}
+			b := ofStackGres(db, sgBackupGVK, map[string]any{"sgCluster": "pay-main"})
+			b.SetName(name)
+			b.SetCreationTimestamp(at)
+			b.Object["status"] = map[string]any{"backupPath": "folder/" + name, "process": process,
+				"sgBackupConfig": map[string]any{"storage": map[string]any{"s3Compatible": map[string]any{"bucket": "safe"}}}}
+			for _, c := range change {
+				c(b)
+			}
+			return b
+		}
+		done, failed := func() map[string]any { return map[string]any{"status": "Completed"} }, func() map[string]any { return map[string]any{"status": "Failed", "failure": "no way\n"} }
+
+		It("is backed up to the bucket, at once and only once", func() {
+			w := start(same, bucket, key)
+			said, condition := round(w)
+			Expect(said).To(Equal("It has no backup yet"))
+			Expect(condition.Status).To(Equal(metav1.ConditionUnknown))
+			Expect(settings(w)).To(Equal([]any{map[string]any{"sgObjectStorage": "pay-main", "retention": int64(40)}}))
+			copied := &corev1.Secret{}
+			Expect(w.client.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: "pay--database--main-backups"}, copied)).To(Succeed())
+			Expect(copied.Data).To(Equal(map[string][]byte{"accessKeyId": []byte("id"), "secretAccessKey": []byte("secret")}))
+			Expect(list(w, sgObjectStorageGVK)).To(HaveLen(1))
+			Expect(list(w, sgBackupGVK)).To(HaveLen(1))
+			Expect(list(w, sgBackupGVK)[0].GetLabels()).To(HaveKey(labelApplication), "the rule on parts protects it")
+			round(w)
+			Expect(list(w, sgBackupGVK)).To(HaveLen(1), "it still runs")
+
+			By("keeping what StackGres filled in")
+			cluster := list(w, sgClusterGVK)[0]
+			Expect(unstructured.SetNestedSlice(cluster.Object, []any{map[string]any{"sgObjectStorage": "pay-main", "retention": int64(3), "path": "p"}},
+				"spec", "configurations", "backups")).To(Succeed())
+			Expect(w.client.Update(ctx, &cluster)).To(Succeed())
+			round(w)
+			Expect(settings(w)).To(Equal([]any{map[string]any{"sgObjectStorage": "pay-main", "retention": int64(40), "path": "p"}}))
+
+			By("a key that is gone, which leaves what is there")
+			Expect(w.client.Delete(ctx, key.DeepCopy())).To(Succeed())
+			said, condition = round(w)
+			Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+			Expect(said).To(ContainSubstring("Secret " + Namespace() + "/bucket, which the ChoCluster names for the bucket, has no accessKeyId"))
+			Expect(settings(w)).To(HaveLen(1))
+
+			By("a ChoCluster that names no bucket any more")
+			Expect(w.client.Delete(ctx, bucket.DeepCopy())).To(Succeed())
+			said, condition = round(w)
+			Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+			Expect(said).To(HavePrefix("It has no backups: spec.databaseBackups"))
+			Expect(settings(w)).To(BeEmpty())
+		})
+
+		DescribeTable("gets the key of the bucket nowhere else", func(change func(*corev1.Namespace)) {
+			w := start(change, bucket, key)
+			said, condition := round(w)
+			Expect(said).To(Equal("It has no backups, because only production has"))
+			Expect(condition).To(BeNil())
+			Expect(list(w, schema.GroupVersionKind{Version: "v1", Kind: "Secret"})).To(BeEmpty())
+			Expect(list(w, sgBackupGVK)).To(BeEmpty())
+			Expect(settings(w)).To(BeEmpty())
+		},
+			Entry("in a sandbox", func(ns *corev1.Namespace) { ns.Labels[labelSandbox] = "dana" }),
+			Entry("in a namespace of nobody", func(ns *corev1.Namespace) { ns.Annotations = nil }),
+			Entry("in one that only says it is a domain", func(ns *corev1.Namespace) { ns.Annotations[ownership.Annotation] = "ChoApplication/cho-system/shop" }),
+		)
+
+		DescribeTable("says how its backups are", func(there []client.Object, status metav1.ConditionStatus, reason, says string, starts bool) {
+			w := start(same, append(there, bucket, key)...)
+			said, condition := round(w)
+			Expect(said).To(ContainSubstring(says))
+			Expect([]any{condition.Status, condition.Reason, condition.Message}).To(Equal([]any{status, reason, said}))
+			isNew := func(b unstructured.Unstructured) bool { return strings.HasPrefix(b.GetName(), "pay-main-") }
+			Expect(slices.ContainsFunc(list(w, sgBackupGVK), isNew)).To(Equal(starts))
+		},
+			Entry("one of today", []client.Object{backup("b", 23*time.Hour, done())}, metav1.ConditionTrue, "Recent", "in s3://safe/folder/b", false),
+			Entry("one of yesterday", []client.Object{backup("b", 25*time.Hour, done()), backup("a", 49*time.Hour, done())}, metav1.ConditionTrue, "Recent", "in s3://safe/folder/b", true),
+			Entry("one that is too old", []client.Object{backup("b", 49*time.Hour, done())}, metav1.ConditionFalse, "BackupTooOld", "in s3://safe/folder/b, although", true),
+			Entry("a failed one after it", []client.Object{backup("b", 25*time.Hour, done()), backup("f", time.Minute, failed())}, metav1.ConditionFalse, "BackupFailed", "failed: no way", false),
+			Entry("one that failed a while ago", []client.Object{backup("f", 2*time.Hour, failed())}, metav1.ConditionFalse, "BackupFailed", "It has no backup yet. The one of", true),
+			Entry("a failed one before it", []client.Object{backup("b", time.Hour, done()), backup("f", 2*time.Hour, failed())}, metav1.ConditionTrue, "Recent", "folder/b", false),
+			Entry("one that hangs", []client.Object{backup("h", 25*time.Hour, map[string]any{"status": "Running"})}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", true),
+			Entry("one that somebody else wrote", []client.Object{backup("b", time.Hour, done(), func(b *unstructured.Unstructured) { b.SetLabels(nil) })}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", true),
+			Entry("one in another bucket", []client.Object{backup("b", time.Hour, done(), func(b *unstructured.Unstructured) {
+				_ = unstructured.SetNestedField(b.Object, "old", "status", "sgBackupConfig", "storage", "s3Compatible", "bucket")
+			})}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", true),
+			Entry("one of another database", []client.Object{backup("b", time.Hour, done(), func(b *unstructured.Unstructured) {
+				_ = unstructured.SetNestedField(b.Object, "pay-other", "spec", "sgCluster")
+			})}, metav1.ConditionUnknown, "FirstBackup", "no backup yet", true),
+		)
+
+		It("forgets failed ones but the last", func() {
+			w := start(same, bucket, key, backup("f1", 4*time.Hour, failed()), backup("f2", 3*time.Hour, failed()), backup("f3", 2*time.Hour, failed()))
+			round(w)
+			name := func(b unstructured.Unstructured) string { return b.GetName() }
+			Expect(list(w, sgBackupGVK)).To(ConsistOf(WithTransform(name, Equal("f3")), WithTransform(name, HavePrefix("pay-main-"))))
+		})
+	})
+
 	It("puts no name into SQL that would end there", func() {
 		for _, name := range []string{`a-x"; ALTER ROLE "a" SUPERUSER; --`, "a-x'", "a-$$", "a-b.c", "a-b\n", "A-b", "", "a-" + strings.Repeat("b", 43)} {
 			_, err := loginScripts(name, "SCRAM-SHA-256$x")
@@ -357,7 +507,7 @@ var _ = Describe("A database with StackGres", func() {
 			Entry("all of it", func(*world) {}, "Runs, and the Secret pay--database--main-credentials opens it. It has no backups"),
 			Entry("a new size", func(w *world) {
 				Expect(unstructured.SetNestedSlice(w.cluster.Object, []any{map[string]any{"type": "PendingRestart", "status": "True"}}, "status", "conditions")).To(Succeed())
-			}, "Runs, and the Secret pay--database--main-credentials opens it. It has no backups. Its latest change takes effect only when its pods start again"),
+			}, "Runs, and the Secret pay--database--main-credentials opens it. Its latest change takes effect only when its pods start again. It has no backups"),
 			Entry("no pod", func(w *world) {
 				w.set.Status.ReadyReplicas = 0
 				w.event = &corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "e"}, Type: "Warning", Reason: "ClusterConfigFailed", Message: "no such thing",

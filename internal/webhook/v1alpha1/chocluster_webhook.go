@@ -29,6 +29,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -105,6 +106,12 @@ func validateChoCluster(cluster *choristerv1alpha1.ChoCluster) error {
 		cp := cluster.Spec.CloudProvider
 		if cp.Provider == "" {
 			allErrs = append(allErrs, field.Required(field.NewPath("spec", "cloudProvider", "provider"), "cloud provider is required"))
+		}
+	}
+
+	if b := cluster.Spec.DatabaseBackups; b != nil {
+		if _, err := compiler.AddressOf(b.Endpoint); err != nil {
+			allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "databaseBackups", "endpoint"), b.Endpoint, err.Error()))
 		}
 	}
 

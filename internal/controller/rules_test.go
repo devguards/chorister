@@ -52,7 +52,6 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 	)
 	// The API server of the tests has to store the configurations, with UID and generation,
 	// but nobody would answer it. So they are stored for objects that don't exist.
-	selector := map[string]any{"matchLabels": map[string]any{"in": "no-object"}}
 	mark := func(o client.Object, stored bool) {
 		u, ok := o.(*unstructured.Unstructured)
 		if !ok {
@@ -60,10 +59,19 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 		}
 		hooks, _ := u.Object["webhooks"].([]any)
 		for _, hook := range hooks {
-			hook.(map[string]any)["objectSelector"] = map[string]any{}
-			if stored {
-				hook.(map[string]any)["objectSelector"] = selector
+			labels, _, err := unstructured.NestedMap(hook.(map[string]any), "objectSelector", "matchLabels")
+			Expect(err).NotTo(HaveOccurred())
+			if delete(labels, "in"); stored {
+				if labels == nil {
+					labels = map[string]any{}
+				}
+				labels["in"] = "no-object"
 			}
+			selector := map[string]any{}
+			if len(labels) > 0 {
+				selector["matchLabels"] = labels
+			}
+			hook.(map[string]any)["objectSelector"] = selector
 		}
 	}
 	bundle := func(text string) string { return base64.StdEncoding.EncodeToString([]byte(text)) }
@@ -89,7 +97,8 @@ var _ = Describe("Webhooks that somebody switched off", func() {
 	}
 	ignoreFailures := func(kind string) {
 		o := get(kind)
-		o.Object["webhooks"].([]any)[0].(map[string]any)["failurePolicy"] = "Ignore"
+		hooks := o.Object["webhooks"].([]any)
+		hooks[len(hooks)-1].(map[string]any)["failurePolicy"] = "Ignore" // The first one of the mutating ones has it anyway.
 		ExpectWithOffset(1, c.Update(ctx, o)).To(Succeed())
 	}
 	look := func() reconcile.Result {

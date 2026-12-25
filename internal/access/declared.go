@@ -202,9 +202,38 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 			from.selector.add(serviceAccountLabel, metav1.LabelSelectorOpIn, accounts...)
 			declared = append(declared, declaration{from: from, to: peer{entity: "kube-apiserver"}, ports: []portRange{port("TCP", in.Databases.APIPort)},
 				by: "ChoDatabase, which needs the API server to run", suspended: suspended})
+			if bucket := in.Databases.Bucket; bucket != nil && name == app.Name+"-"+mine[name] {
+				declared = append(declared, toBucket(in, name, accounts, bucket, lookups[name], suspended)...)
+			}
 		}
 	}
 	return declared, notAgreed
+}
+
+// toBucket returns the way of the databases in a domain to the bucket for their backups. If that is
+// outside the cluster, they may also look up its name, next to what the domain may anyway.
+func toBucket(in *Input, namespace string, accounts []string, bucket *compiler.BucketAddress, lookups []string, suspended string) []declaration {
+	from := pods(namespace, compiler.DatabasePods[0])
+	from.selector.add(serviceAccountLabel, metav1.LabelSelectorOpIn, accounts...)
+	way := declaration{from: from, to: peer{host: bucket.Host}, ports: []portRange{port("TCP", bucket.Port)},
+		by: "databaseBackups of the ChoCluster", suspended: suspended}
+	if bucket.Service != "" {
+		way.to = pods(bucket.Namespace)
+		for _, key := range sortedKeys(bucket.Pods) {
+			way.to.selector.add(key, metav1.LabelSelectorOpIn, bucket.Pods[key])
+		}
+		return []declaration{way}
+	}
+	ways := []declaration{way}
+	for _, server := range in.DNS.Servers {
+		to := pods(server.Namespace)
+		for _, key := range sortedKeys(server.PodLabels) {
+			to.selector.add(key, metav1.LabelSelectorOpIn, server.PodLabels[key])
+		}
+		ways = append(ways, declaration{from: from, to: to, ports: []portRange{port("UDP", int(server.Port)), port("TCP", int(server.Port))},
+			only: append(slices.Clone(lookups), lookupOf(bucket.Host)), by: "dns", suspended: suspended})
+	}
+	return ways
 }
 
 // declaredLinks returns the links from and to the application that both sides agree to.

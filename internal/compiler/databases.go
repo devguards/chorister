@@ -18,12 +18,16 @@ package compiler
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -35,6 +39,9 @@ import (
 // DatabasePolicy is the name of the policy that lets the pods of databases reach the
 // Kubernetes API server.
 const DatabasePolicy = "databases"
+
+// BackupPolicy is the name of the policy that lets databases reach the bucket for their backups.
+const BackupPolicy = "database-backups"
 
 // LabelServiceAccount is what Cilium calls the service account of a pod.
 const LabelServiceAccount = "io.cilium.k8s.policy.serviceaccount"
@@ -55,6 +62,66 @@ type Databases struct {
 	// APIPort is the port on which the Kubernetes API server listens itself, which is not the
 	// one of its Service: Cilium sees where a connection really goes.
 	APIPort int
+	// Bucket is where the databases in production are backed up to, or nil.
+	Bucket *BucketAddress
+}
+
+// DatabaseBucket returns what the ChoCluster says about the backups of databases, or nil.
+func DatabaseBucket(ctx context.Context, c client.Reader) (*choristerv1alpha1.DatabaseBackupsSpec, error) {
+	clusters := &choristerv1alpha1.ChoClusterList{}
+	if err := c.List(ctx, clusters); err != nil {
+		return nil, fmt.Errorf("read where databases are backed up to: %w", err)
+	}
+	for i := range clusters.Items {
+		if bucket := clusters.Items[i].Spec.DatabaseBackups; bucket != nil {
+			return bucket, nil
+		}
+	}
+	return nil, nil
+}
+
+// BackupSecretName is the name of the Secret with the key of the bucket, next to db.
+func BackupSecretName(db *choristerv1alpha1.ChoDatabase) string {
+	return db.Spec.Domain + "--database--" + db.Name + "-backups"
+}
+
+// BucketAddress is where a bucket is.
+type BucketAddress struct {
+	Host string
+	Port int
+	// Service and Namespace are those of a bucket in this cluster. Pods are the labels of the pods
+	// behind it. The network policies know those and their port, and not the Service.
+	Service, Namespace string
+	Pods               map[string]string
+}
+
+// AddressOf reads the endpoint of a bucket. It refuses one that the policies can't tell from
+// others, and one that would get the backups over the internet unencrypted.
+func AddressOf(endpoint string) (BucketAddress, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return BucketAddress{}, err
+	}
+	at := BucketAddress{Host: u.Hostname(), Port: map[string]int{"http": 80, "https": 443}[u.Scheme]}
+	if port := u.Port(); port != "" {
+		if at.Port, err = strconv.Atoi(port); err != nil {
+			return BucketAddress{}, err
+		}
+	}
+	if at.Port < 1 || at.Port > 65535 || at.Host == "" {
+		return BucketAddress{}, fmt.Errorf("%q has no usable host and port", endpoint)
+	}
+	if parts := strings.Split(at.Host, "."); len(parts) >= 3 && parts[2] == "svc" {
+		at.Service, at.Namespace = parts[0], parts[1]
+		return at, nil
+	}
+	if _, err := netip.ParseAddr(at.Host); err == nil || !strings.Contains(at.Host, ".") {
+		return BucketAddress{}, fmt.Errorf("%q is neither a full name nor a Service in this cluster (<service>.<namespace>.svc)", at.Host)
+	}
+	if u.Scheme != "https" {
+		return BucketAddress{}, errors.New("outside this cluster it has to be https, or anybody on the way could read the backups")
+	}
+	return at, nil
 }
 
 // ReadDatabases returns the databases in the namespaces that the options say.
@@ -66,8 +133,67 @@ func ReadDatabases(ctx context.Context, c client.Reader, opts ...client.ListOpti
 	if len(list.Items) == 0 {
 		return Databases{}, nil
 	}
+	bucket, err := bucketAddress(ctx, c)
+	if err != nil {
+		return Databases{}, err
+	}
 	port, err := apiServerPort(ctx, c)
-	return Databases{List: list.Items, APIPort: port}, err
+	return Databases{List: list.Items, APIPort: port, Bucket: bucket}, err
+}
+
+// bucketAddress returns where the bucket is, or nil if there is none that a way can lead to:
+// nothing listens under that address then either.
+func bucketAddress(ctx context.Context, c client.Reader) (*BucketAddress, error) {
+	bucket, err := DatabaseBucket(ctx, c)
+	if err != nil || bucket == nil {
+		return nil, err
+	}
+	at, err := AddressOf(bucket.Endpoint)
+	if err != nil {
+		return nil, nil // The webhook refuses such a one. Other policies don't wait for this.
+	}
+	if at.Service == "" {
+		return &at, nil
+	}
+	service, endpoints := &corev1.Service{}, &corev1.Endpoints{} //nolint:staticcheck // One object with all ports.
+	key := client.ObjectKey{Namespace: at.Namespace, Name: at.Service}
+	if found, err := live(ctx, c, "Service", key, service); err != nil || !found || len(service.Spec.Selector) == 0 {
+		return nil, err
+	}
+	for _, port := range service.Spec.Ports {
+		if int(port.Port) != at.Port {
+			continue
+		}
+		if at.Port = port.TargetPort.IntValue(); at.Port == 0 { // It has a name, that the pods explain.
+			if _, err := live(ctx, c, "Endpoints", key, endpoints); err != nil {
+				return nil, err
+			}
+			for _, subset := range endpoints.Subsets {
+				for _, end := range subset.Ports {
+					if end.Name == port.Name {
+						at.Port = int(end.Port)
+					}
+				}
+			}
+		}
+		at.Pods = service.Spec.Selector
+	}
+	if at.Pods == nil || at.Port == 0 {
+		return nil, nil
+	}
+	return &at, nil
+}
+
+// live reads an object from the API server itself: a cache may leave out its namespace.
+func live(ctx context.Context, c client.Reader, kind string, key client.ObjectKey, into any) (bool, error) {
+	object := &unstructured.Unstructured{}
+	object.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind(kind))
+	if err := c.Get(ctx, key, object); apierrors.IsNotFound(err) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("read %s %s: %w", kind, key, err)
+	}
+	return true, runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, into)
 }
 
 // apiServerPort reads the port from the Service that Kubernetes itself keeps for its API
@@ -75,19 +201,11 @@ func ReadDatabases(ctx context.Context, c client.Reader, opts ...client.ListOpti
 // from closing paths, also those of applications without a database.
 func apiServerPort(ctx context.Context, c client.Reader) (int, error) {
 	const usual = 443
-	// Unstructured, so that it comes from the API server: a cache may leave out this namespace.
-	object := &unstructured.Unstructured{}
-	object.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Service"))
-	err := c.Get(ctx, client.ObjectKey{Namespace: metav1.NamespaceDefault, Name: "kubernetes"}, object)
-	if errors.IsNotFound(err) {
-		return usual, nil
-	}
 	service := &corev1.Service{}
-	if err == nil {
-		err = runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, service)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("read the port of the Kubernetes API server: %w", err)
+	if found, err := live(ctx, c, "Service", client.ObjectKey{Namespace: metav1.NamespaceDefault, Name: "kubernetes"}, service); err != nil {
+		return 0, fmt.Errorf("find the port of the Kubernetes API server: %w", err)
+	} else if !found {
+		return usual, nil
 	}
 	for _, port := range service.Spec.Ports {
 		if port.Name == "https" && port.TargetPort.IntValue() > 0 {
@@ -116,7 +234,10 @@ func (d Databases) AccountsIn(namespace string) []string {
 //
 // The label alone isn't enough, because anybody can write it on a pod in their sandbox. But
 // only operators run pods with a service account other than "default" (admission rule "rights").
-func CompileDatabaseAccess(namespace string, labels map[string]string, databases Databases) []client.Object {
+//
+// In production, the databases themselves reach their bucket too. dns are the servers that they
+// ask for its name if it is outside the cluster. For a sandbox, databases.Bucket has to be nil.
+func CompileDatabaseAccess(namespace string, labels map[string]string, databases Databases, dns choristerv1alpha1.DNSSpec) []client.Object {
 	accounts := databases.AccountsIn(namespace)
 	if len(accounts) == 0 {
 		return nil
@@ -137,5 +258,29 @@ func CompileDatabaseAccess(namespace string, labels map[string]string, databases
 			"toPorts":    []any{map[string]any{"ports": []any{map[string]any{"port": strconv.Itoa(databases.APIPort), "protocol": "TCP"}}}},
 		}},
 	}
-	return []client.Object{policy}
+	bucket := databases.Bucket
+	if bucket == nil {
+		return []client.Object{policy}
+	}
+	toBucket := map[string]any{"toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": strconv.Itoa(bucket.Port), "protocol": "TCP"}}}}}
+	egress := []any{toBucket}
+	if bucket.Service != "" {
+		labels := map[string]any{"k8s:io.kubernetes.pod.namespace": bucket.Namespace}
+		for key, value := range bucket.Pods {
+			labels["k8s:"+key] = value
+		}
+		toBucket["toEndpoints"] = []any{map[string]any{"matchLabels": labels}}
+	} else {
+		name := map[string]any{"matchName": bucket.Host}
+		toBucket["toFQDNs"] = []any{name}
+		egress = append(dnsRules([]any{name}, dns.Servers), toBucket)
+	}
+	// The pod that starts a backup sends nothing there: the database does.
+	backups := newUnstructured(ciliumNetworkPolicyGVK, namespace, BackupPolicy)
+	backups.SetLabels(labels)
+	backups.Object["spec"] = map[string]any{
+		"endpointSelector": map[string]any{"matchExpressions": []any{in("app", DatabasePods[:1]), in(LabelServiceAccount, accounts)}},
+		"egress":           egress,
+	}
+	return []client.Object{policy, backups}
 }

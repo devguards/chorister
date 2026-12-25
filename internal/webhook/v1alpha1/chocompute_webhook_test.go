@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -180,6 +181,18 @@ var _ = Describe("ChoCompute Webhook", func() {
 			_, err := validator.ValidateUpdate(ctx, old, updated)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("domain"))
+		})
+
+		It("Should deny the key to the backups of all databases", func() {
+			for name, denied := range map[string]bool{
+				"payments--database--main-backups": true, "payments-main-backup": true, "payments--database--main-credentials": false, "nightly-backup": false,
+			} {
+				obj := &choristerv1alpha1.ChoCompute{Spec: choristerv1alpha1.ChoComputeSpec{Application: "myapp", Domain: "payments", Image: "registry.example.com/api:v1",
+					Env: []corev1.EnvVar{{Name: "A", Value: "b"}, {Name: "KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: name}, Key: "secretAccessKey"}}}}}}
+				_, err := validator.ValidateCreate(ctx, obj)
+				Expect(err != nil).To(Equal(denied), name)
+			}
 		})
 
 		It("Should allow delete", func() {

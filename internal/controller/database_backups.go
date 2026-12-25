@@ -1,0 +1,321 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/redact"
+)
+
+const (
+	// conditionBackedUp says of a database in production whether it has a recent backup.
+	conditionBackedUp = "BackedUp"
+
+	reasonNoBackups = "NoBackups" // Nobody said where to.
+
+	// backupEvery is how old a backup gets before the next one. chorister starts each itself:
+	// StackGres would do it by a CronJob, which only runs with weaker rules for the namespace.
+	backupEvery = 24 * time.Hour
+	// backupTooOld is when a backup counts as missing.
+	backupTooOld = 2 * backupEvery
+	// backupRetry is how long after a failed one the next starts.
+	backupRetry = time.Hour
+
+	backupAccessKey, backupSecretKey = "accessKeyId", "secretAccessKey"
+)
+
+// backupPlan is what chorister does about the backups of a database.
+type backupPlan struct {
+	// app is the application if db is in production. Nothing else is backed up.
+	app *choristerv1alpha1.ChoApplication
+	// bucket is nil if no ChoCluster says where to.
+	bucket *choristerv1alpha1.DatabaseBackupsSpec
+	// storage is the name of the SGObjectStorage for the SGCluster, or empty.
+	storage string
+	// problem says why the storage can't be used.
+	problem string
+}
+
+// planBackups makes what StackGres needs to know about the bucket. The key of the bucket opens the
+// backups of all databases, so it gets into no namespace but that of a domain.
+func (r *ChoDatabaseReconciler) planBackups(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (*backupPlan, error) {
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: db.Namespace}, ns); err != nil {
+		return nil, err
+	}
+	plan := &backupPlan{}
+	if _, sandbox := ns.Labels[labelSandbox]; sandbox {
+		return plan, nil
+	}
+	app, _, err := recordOf(ctx, r.Client, ns, db)
+	if err != nil {
+		return nil, err
+	}
+	if app == nil || app.Status.DomainNamespaces[strings.TrimPrefix(ns.Name, app.Name+"-")] != ns.Name {
+		return plan, nil
+	}
+	plan.app = app
+	if plan.bucket, err = compiler.DatabaseBucket(ctx, r.Client); err != nil || plan.bucket == nil {
+		return plan, err
+	}
+
+	name := sgClusterName(db)
+	from, key := &corev1.Secret{}, client.ObjectKey{Namespace: Namespace(), Name: plan.bucket.CredentialsSecret}
+	if err := r.Get(ctx, key, from); client.IgnoreNotFound(err) != nil {
+		return nil, err
+	}
+	credentials := map[string][]byte{}
+	for _, field := range []string{backupAccessKey, backupSecretKey} {
+		if credentials[field] = from.Data[field]; len(credentials[field]) == 0 {
+			plan.problem = fmt.Sprintf("Secret %s/%s, which the ChoCluster names for the bucket, has no %s", key.Namespace, key.Name, field)
+			break
+		}
+	}
+	if plan.problem != "" {
+		// What there is stays: without it, StackGres would stop the database.
+		there := &unstructured.Unstructured{}
+		there.SetGroupVersionKind(sgObjectStorageGVK)
+		if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: name}, there); err == nil {
+			plan.storage = name
+		} else if !errors.IsNotFound(err) && !isNoMatchError(err) {
+			return nil, err
+		}
+		return plan, nil
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: db.Namespace, Name: compiler.BackupSecretName(db)}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, r.Client, secret, func() error {
+		if secret.Labels == nil {
+			secret.Labels = map[string]string{}
+		}
+		maps.Copy(secret.Labels, map[string]string{labelApplication: db.Spec.Application, labelDomain: db.Spec.Domain})
+		if !equality.Semantic.DeepEqual(secret.Data, credentials) {
+			secret.Data = credentials
+		}
+		return controllerutil.SetControllerReference(db, secret, r.Scheme)
+	}); err != nil {
+		return nil, fmt.Errorf("copy the key of the bucket: %w", err)
+	}
+	keyOf := func(field string) any { return map[string]any{"name": secret.Name, "key": field} }
+	s3 := map[string]any{
+		"bucket": plan.bucket.Bucket, "endpoint": plan.bucket.Endpoint, "enablePathStyleAddressing": true,
+		"awsCredentials": map[string]any{"secretKeySelectors": map[string]any{
+			"accessKeyId": keyOf(backupAccessKey), "secretAccessKey": keyOf(backupSecretKey)}},
+	}
+	if plan.bucket.Region != "" {
+		s3["region"] = plan.bucket.Region
+	}
+	if err := r.ensureOwnFields(ctx, ofStackGres(db, sgObjectStorageGVK, map[string]any{"type": "s3Compatible", "s3Compatible": s3}), nil); err != nil {
+		return nil, fmt.Errorf("say where the bucket is: %w", err)
+	}
+	plan.storage = name
+	return plan, nil
+}
+
+// keepBackupSettings keeps what StackGres filled in about the backups: it refuses an SGCluster
+// from which that is gone.
+func keepBackupSettings(there, own *unstructured.Unstructured) {
+	field := []string{"spec", "configurations", "backups"}
+	mine, _, _ := unstructured.NestedSlice(own.Object, field...)
+	have, _, _ := unstructured.NestedSlice(there.Object, field...)
+	if len(mine) == 0 {
+		unstructured.RemoveNestedField(there.Object, field...)
+		return
+	}
+	if len(have) == 0 {
+		return
+	}
+	merged, ok := have[0].(map[string]any)
+	if !ok {
+		return
+	}
+	setFields(merged, mine[0].(map[string]any))
+	_ = unstructured.SetNestedSlice(own.Object, []any{merged}, field...) // It came from there.
+}
+
+// backups is what there is of the backups of a database.
+type backups struct {
+	last       *choristerv1alpha1.DatabaseBackup
+	unfinished *sgBackup
+	failed     *sgBackup // after the last complete one
+	outdated   []sgBackup
+}
+
+// sgBackup is what chorister reads of an SGBackup.
+type sgBackup struct {
+	metav1.ObjectMeta `json:"metadata"`
+	Spec              struct {
+		SGCluster string `json:"sgCluster"`
+	} `json:"spec"`
+	Status struct {
+		BackupPath string `json:"backupPath"`
+		Config     struct {
+			Storage struct {
+				S3 struct {
+					Bucket string `json:"bucket"`
+				} `json:"s3Compatible"`
+			} `json:"storage"`
+		} `json:"sgBackupConfig"`
+		Process struct {
+			Status  string `json:"status"`
+			Failure string `json:"failure"`
+			Timing  struct {
+				Start  *metav1.Time `json:"start"`
+				Stored *metav1.Time `json:"stored"`
+			} `json:"timing"`
+		} `json:"process"`
+	} `json:"status"`
+}
+
+// readBackups returns the backups that chorister asked for of the SGCluster with this name, in the
+// bucket. Others don't count: anybody could have written that one is complete.
+func readBackups(ctx context.Context, c client.Reader, namespace, cluster, bucket string) (*backups, error) {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(sgBackupGVK)
+	if err := c.List(ctx, list, client.InNamespace(namespace), client.MatchingLabels{labelManagedBy: databaseManager}); err != nil {
+		if errors.IsNotFound(err) || isNoMatchError(err) {
+			return &backups{}, nil
+		}
+		return nil, fmt.Errorf("read the backups in %s: %w", namespace, err)
+	}
+	found := &backups{}
+	var failed []sgBackup
+	for i := range list.Items {
+		one := sgBackup{}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, &one); err != nil {
+			return nil, fmt.Errorf("read backup %s: %w", list.Items[i].GetName(), err)
+		}
+		process := one.Status.Process
+		switch {
+		case one.Spec.SGCluster != cluster:
+		case process.Status == "Failed":
+			failed = append(failed, one)
+		case process.Status != "Completed":
+			if found.unfinished == nil || found.unfinished.CreationTimestamp.Before(&one.CreationTimestamp) {
+				found.unfinished = &one
+			}
+		case process.Timing.Start != nil && process.Timing.Stored != nil && one.Status.Config.Storage.S3.Bucket == bucket:
+			if found.last == nil || found.last.StartedAt.Before(process.Timing.Start) {
+				found.last = &choristerv1alpha1.DatabaseBackup{Name: one.Name, StartedAt: *process.Timing.Start, FinishedAt: *process.Timing.Stored,
+					Path: "s3://" + bucket + "/" + strings.Trim(one.Status.BackupPath, "/")}
+			}
+		}
+	}
+	for i := range failed {
+		one := &failed[i]
+		switch {
+		case found.last != nil && one.CreationTimestamp.Before(&found.last.StartedAt):
+			found.outdated = append(found.outdated, *one)
+		case found.failed == nil:
+			found.failed = one
+		case found.failed.CreationTimestamp.Before(&one.CreationTimestamp):
+			found.outdated, found.failed = append(found.outdated, *found.failed), one
+		default:
+			found.outdated = append(found.outdated, *one)
+		}
+	}
+	return found, nil
+}
+
+// due says whether the next backup may start, if one is wanted that began after since.
+func (b *backups) due(since time.Time) bool {
+	switch {
+	case b.last != nil && !b.last.StartedAt.Time.Before(since):
+		return false
+	case b.unfinished != nil && time.Since(b.unfinished.CreationTimestamp.Time) < backupEvery:
+		return false
+	}
+	return b.failed == nil || time.Since(b.failed.CreationTimestamp.Time) >= backupRetry
+}
+
+// startBackup asks StackGres for a backup, and forgets the failed ones but the last.
+func (r *ChoDatabaseReconciler) startBackup(ctx context.Context, db *choristerv1alpha1.ChoDatabase, have *backups) error {
+	for i := range have.outdated {
+		old := &unstructured.Unstructured{}
+		old.SetGroupVersionKind(sgBackupGVK)
+		old.SetNamespace(db.Namespace)
+		old.SetName(have.outdated[i].Name)
+		if err := r.Delete(ctx, old); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("delete the failed backup %s: %w", old.GetName(), err)
+		}
+	}
+	// With managedLifecycle StackGres deletes the oldest one when there are more than it is told to keep.
+	backup := ofStackGres(db, sgBackupGVK, map[string]any{"sgCluster": sgClusterName(db), "managedLifecycle": true})
+	backup.SetName(sgClusterName(db) + "-" + time.Now().UTC().Format("0601021504"))
+	if err := r.Create(ctx, backup); err != nil && !errors.IsAlreadyExists(err) {
+		return fmt.Errorf("ask StackGres for a backup: %w", err)
+	}
+	return nil
+}
+
+// backUp starts the next backup when it is time and the database runs, and says in the status of db
+// how things are. It returns a sentence for Ready.
+func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan, runs bool) (string, error) {
+	if plan.app == nil {
+		return "It has no backups, because only production has", nil
+	}
+	say := func(status metav1.ConditionStatus, reason, message string) (string, error) {
+		setCondition(&db.Status.Conditions, metav1.Condition{Type: conditionBackedUp, Status: status, Reason: reason,
+			Message: message, ObservedGeneration: db.Generation})
+		return message, nil
+	}
+	if plan.bucket == nil {
+		db.Status.LastBackup = nil
+		return say(metav1.ConditionFalse, reasonNoBackups, "It has no backups: spec.databaseBackups of the ChoCluster doesn't say where to")
+	}
+	have, err := readBackups(ctx, r.Client, db.Namespace, sgClusterName(db), plan.bucket.Bucket)
+	if err != nil {
+		return "", err
+	}
+	db.Status.LastBackup = have.last
+	if runs && plan.storage != "" && have.due(time.Now().Add(-backupEvery)) {
+		if err := r.startBackup(ctx, db, have); err != nil {
+			return "", err
+		}
+	}
+	last := "It has no backup yet"
+	if have.last != nil {
+		last = fmt.Sprintf("Its last backup is of %s, in %s", have.last.StartedAt.UTC().Format(time.RFC3339), have.last.Path)
+	}
+	switch {
+	case plan.problem != "":
+		return say(metav1.ConditionFalse, "NoAccess", last+", and gets no new one: "+plan.problem)
+	case have.failed != nil:
+		return say(metav1.ConditionFalse, "BackupFailed", fmt.Sprintf("%s. The one of %s failed: %s", last,
+			have.failed.CreationTimestamp.UTC().Format(time.RFC3339), redact.Text(strings.TrimSpace(have.failed.Status.Process.Failure))))
+	case have.last == nil && time.Since(db.CreationTimestamp.Time) < backupTooOld:
+		return say(metav1.ConditionUnknown, "FirstBackup", last)
+	case have.last == nil || time.Since(have.last.StartedAt.Time) >= backupTooOld:
+		return say(metav1.ConditionFalse, "BackupTooOld", last+", although chorister makes one every day while the database runs")
+	}
+	return say(metav1.ConditionTrue, "Recent", last)
+}

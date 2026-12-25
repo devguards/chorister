@@ -232,6 +232,34 @@ spec:
                   for.
                 format: int32
                 type: integer
+              lastBackup:
+                description: |-
+                  lastBackup is the last one that is complete in the bucket. The condition BackedUp says whether
+                  it is recent enough.
+                properties:
+                  finishedAt:
+                    description: finishedAt is when all of it was in the bucket.
+                    format: date-time
+                    type: string
+                  name:
+                    description: name is that of the SGBackup in the namespace of
+                      the database.
+                    type: string
+                  path:
+                    description: path is where it lies, as s3://bucket/folder. It
+                      stays there when the database is deleted.
+                    type: string
+                  startedAt:
+                    description: startedAt is when it began. What was written before
+                      that is in it.
+                    format: date-time
+                    type: string
+                required:
+                - finishedAt
+                - name
+                - path
+                - startedAt
+                type: object
               lifecycle:
                 description: lifecycle is the stateful resource lifecycle state.
                 enum:

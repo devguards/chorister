@@ -189,6 +189,14 @@ var _ = Describe("ChoCluster Webhook", func() {
 			}
 		})
 
+		It("Should deny a bucket that the backups would reach unencrypted", func() {
+			for endpoint, denied := range map[string]bool{"http://s3.example.com": true, "https://s3.example.com": false, "http://minio.store.svc:9000": false} {
+				_, err := validator.ValidateCreate(ctx, &choristerv1alpha1.ChoCluster{Spec: choristerv1alpha1.ChoClusterSpec{
+					DatabaseBackups: &choristerv1alpha1.DatabaseBackupsSpec{Bucket: "b", Endpoint: endpoint, CredentialsSecret: "s"}}})
+				Expect(err != nil).To(Equal(denied), endpoint)
+			}
+		})
+
 		It("Should allow delete", func() {
 			obj := &choristerv1alpha1.ChoCluster{}
 			_, err := validator.ValidateDelete(ctx, obj)

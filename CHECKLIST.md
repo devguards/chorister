@@ -80,16 +80,22 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
       `run-all.sh` makes a cluster without Cilium. In 07, 08, 10 and 11 fixtures have fields the API doesn't know,
       in 06 the application has.
       A missing requirement prints `[SKIP]` and counts as passed. `run.sh` of the others leaves the cluster behind when a check fails.
-- [ ] **No database has a backup.** chorister asks StackGres (1.19.8) for none. What is in the way, in this order. With each
-      solved by hand, a backup reached a bucket.
-      1. Nobody can say where to put them.
-      2. The database's pods can't reach the bucket.
-      3. The pod that starts a backup breaks the Pod Security level "restricted", because StackGres gives it no
-         `securityContext` and has no setting for it. It also asks for a whole CPU, which the instance profile can change.
 - [ ] **What changed without an edit still counts in some objects (seen).** Applications and ChoNetworks are safe. A component
       whose kind got a default runs with it in production within 10 seconds, and a promotion takes it there from a sandbox.
       The ChoCluster gets an event, but its DNS setting still opens paths. A membership that lost its expiry date this way
       never ends, and the log says that chorister changed it.
+- [ ] **Nobody has restored a backup of a database yet.** Those of production reach the bucket (tried with StackGres 1.19.8 and
+      s3mock). Restore one by hand into an empty database, compare the rows, and write down the steps.
+- [ ] **What the backups of databases still need:** the evidence (when the last good one was; a finding for a failed or an old
+      one; "no backups" without a bucket), and the promotion, whose approvers don't see that a database gets no backups. Try on a
+      cluster that StackGres deletes the oldest ones, that a bucket outside the cluster works over https, two instances
+      (`ha`), and a bucket that is away for long: PostgreSQL then keeps its changes on its own volume until that is full. Nobody
+      deletes the files of a database that is gone, and they are encrypted only if the bucket does that.
+- [ ] **A compute in production can get into its database as superuser** (found by reading). It can name the Secret that
+      StackGres keeps for itself (`<domain>-<database>`) in `env`. Approvers see the name. The Secrets with the key of the
+      bucket are refused; refuse this one too.
+- [ ] **The key of the bucket stays behind.** When an administrator takes `databaseBackups` out of the ChoCluster, the copied
+      Secret and the SGObjectStorage stay beside each database until that is deleted.
 - [ ] **Monitoring can't reach domain pods.** Default-deny also blocks metrics scraping. Allow it by name so it shows up in the
       access matrix.
 - [ ] **The monitoring stack runs, but nothing is connected (seen).** Tempo takes traces only from inside its

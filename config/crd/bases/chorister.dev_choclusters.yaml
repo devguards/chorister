@@ -106,6 +106,39 @@ spec:
                 description: controllerRevision is the current stable controller revision
                   name.
                 type: string
+              databaseBackups:
+                description: |-
+                  databaseBackups says where the databases in production are backed up to. Without it, they have
+                  no backups. A sandbox never has any: its members could read the key of the bucket there.
+                properties:
+                  bucket:
+                    description: bucket is its name.
+                    pattern: ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$
+                    type: string
+                  credentialsSecret:
+                    description: |-
+                      credentialsSecret is the name of a Secret in the namespace of chorister, with the keys
+                      accessKeyId and secretAccessKey. They have to be allowed to read, write, list and delete in the
+                      bucket. chorister copies them next to each database in production.
+                    minLength: 1
+                    type: string
+                  endpoint:
+                    description: |-
+                      endpoint is the address of the storage, such as https://s3.eu-central-1.amazonaws.com. Only the
+                      databases in production may connect to it. For a Service in this cluster it is
+                      http://<service>.<namespace>.svc:<port>. Outside, the backups travel only over https.
+                    maxLength: 300
+                    pattern: ^https?://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$
+                    type: string
+                  region:
+                    description: region of the bucket, if the storage has regions.
+                    pattern: ^[a-z0-9-]+$
+                    type: string
+                required:
+                - bucket
+                - credentialsSecret
+                - endpoint
+                type: object
               dns:
                 description: |-
                   dns says who answers when a pod looks up a name, and what names of this cluster end in.

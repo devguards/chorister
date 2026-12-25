@@ -1,3 +1,18 @@
 resources:
 - manifests.yaml
 - service.yaml
+# controller-gen has no marker for the selectors. Without them, the API server would ask chorister
+# about every Job in the cluster.
+patches:
+- patch: |
+    apiVersion: admissionregistration.k8s.io/v1
+    kind: MutatingWebhookConfiguration
+    metadata:
+      name: mutating-webhook-configuration
+    webhooks:
+    - name: mbackupjob-v1.kb.io
+      objectSelector:
+        matchLabels: {stackgres.io/backup: "true"}
+      namespaceSelector:
+        matchExpressions:
+        - {key: chorister.dev/application, operator: Exists}
