@@ -1099,7 +1099,7 @@ var _ = Describe("What promotions put into production", func() {
 			"PersistentVolumeClaim/" + production + "/keep": {&choristerv1alpha1.ChoStorage{ObjectMeta: named,
 				Spec: choristerv1alpha1.ChoStorageSpec{Application: app.Name, Domain: "api", Variant: "block", Size: &one, StorageClass: class.Name}}, &ChoStorageReconciler{Client: everythingPromoted{c}, Scheme: scheme}, "Reconciled"},
 			"SGCluster/" + production + "/api-keep": {&choristerv1alpha1.ChoDatabase{ObjectMeta: named,
-				Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}}, &ChoDatabaseReconciler{Client: everythingPromoted{c}, Scheme: scheme}, "NotCreated"},
+				Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}}, &ChoDatabaseReconciler{Client: everythingPromoted{c}, Scheme: scheme, AuditLogger: &audit.NoopLogger{}}, "NotCreated"},
 		} {
 			kind := lifecycleOf(tt.obj).kind
 			By(kind)

@@ -96,6 +96,7 @@ var _ = Describe("Pods on the network of their node", func() {
 		pod("scan-28911111-a", "n1", "scan:1", "Job", "scan-28911111")
 		Expect(k8sClient.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "inside"},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "a:1"}}}})).To(Succeed())
+		Expect(look()).To(Succeed()) // It makes the login of Grafana, and notes that the next time.
 		Expect(said()).To(ConsistOf("Found DaemonSet agent runs agent:1 on n1", "Found static Pod proxy runs proxy:1 on n1",
 			"Found Deployment gate runs gate:1 on n1", "Found CronJob scan runs scan:1 on n1"))
 
