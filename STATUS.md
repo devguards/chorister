@@ -62,6 +62,8 @@ means:
   connections and drops the user. The condition `DataLinks` of the consumer's application names the Secret and what it allows, or says that it
   isn't ready; the access matrix has the user; `status.consumers` of the ChoDatabase lists them. The audit log has `DatabaseLoginMade`,
   `DatabaseLoginChanged` and `DatabaseLoginGone`, with the promotion that put the database there and who asked for it.
+  `DatabaseLoginGone` has as `droppedAt` when chorister saw that PostgreSQL has dropped the user; it looks every ten seconds.
+  The event itself comes later if the audit log is away.
   A new password works as for the owner's login: write `<domain>/<database>/<user>` into the annotation of the supplier's application.
   A program can change the password of its own user in SQL (`ALTER ROLE ... PASSWORD`). PostgreSQL lets every user do that, and has no right for it
   that chorister could take away. Then the Secret doesn't open the database any more, for no program of that domain, and chorister doesn't

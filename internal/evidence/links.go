@@ -596,7 +596,11 @@ func (s *summary) logins(l *link) (said []string) {
 		if l.service == "" {
 			did = text(name) + " " + did
 		}
-		said = append(said, fmt.Sprintf("%s at %s (event %d)", did, at(e.Timestamp), e.Seq))
+		when := at(e.Timestamp)
+		if dropped := timeIn(e.Details["droppedAt"]); dropped != "" { // The event waits for the audit log.
+			when = dropped
+		}
+		said = append(said, fmt.Sprintf("%s at %s (event %d)", did, when, e.Seq))
 		if l.ended != nil && e.Seq > l.ended.Seq && e.Action == actionLoginGone {
 			break
 		}

@@ -367,6 +367,12 @@ spec:
                       type: string
                     domain:
                       type: string
+                    droppedAt:
+                      description: |-
+                        droppedAt is when chorister saw that PostgreSQL has dropped the user, or that the database is
+                        gone. Only the audit log doesn't have that yet.
+                      format: date-time
+                      type: string
                     gone:
                       description: gone says that the way is closed. The Secret is
                         deleted.

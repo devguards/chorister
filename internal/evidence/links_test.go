@@ -76,13 +76,13 @@ func TestLinksDeclaredOrTakenBack(t *testing.T) {
 			logged("chorister", "DatabaseLoginMade", appShop, "database", "data/ledger", "consumer", "shop/web", "domain", "data"),
 			logged(olga, "DomainIsolated", appShop, "domain", "data"),
 			logged(olga, "DomainRestored", appShop, "domain", "data"),
-			logged("chorister", "DatabaseLoginGone", appShop, "database", "data/ledger", "consumer", "shop/web", "domain", "data"),
+			logged("chorister", "DatabaseLoginGone", appShop, "database", "data/ledger", "consumer", "shop/web", "domain", "data", "droppedAt", "2025-03-06T11:20:00Z"),
 			logged(olga, changed, appShop, "spec", spec(webAlone+","+dataSells, "")),
 		}, []string{"| shop-web (all programs) | shop-data: database ledger (may read), port 5432 " +
 			"| asked for by dana@example.com at 2025-03-02 12:00:00 (event 2), offered by ada@example.com at 2025-03-01 12:00:00 (event 1) " +
 			"| by olga@example.com at 2025-03-07 12:00:00 (event 7) " +
 			"| from 2025-03-02 12:00:00 to 2025-03-07 12:00:00, but closed from 2025-03-04 12:00:00 to 2025-03-05 12:00:00, because a domain was isolated. " +
-			"Login to the database made at 2025-03-03 12:00:00 (event 3), taken away at 2025-03-06 12:00:00 (event 6) |"}, nil},
+			"Login to the database made at 2025-03-03 12:00:00 (event 3), taken away at 2025-03-06 11:20:00 (event 6) |"}, nil},
 		"only one program, and one side takes it back": {200, []audit.Event{
 			logged(ada, actionApplicationCreated, appShop, "spec", spec(webCalls+","+dataSells, "")),
 			logged(olga, changed, appShop, "spec", spec(webCalls+","+dataAlone, "")),

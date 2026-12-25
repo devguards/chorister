@@ -114,6 +114,11 @@ type DatabaseConsumer struct {
 	// gone says that the way is closed. The Secret is deleted.
 	// +optional
 	Gone bool `json:"gone,omitempty"`
+
+	// droppedAt is when chorister saw that PostgreSQL has dropped the user, or that the database is
+	// gone. Only the audit log doesn't have that yet.
+	// +optional
+	DroppedAt *metav1.Time `json:"droppedAt,omitempty"`
 }
 
 // ChoDatabaseStatus defines the observed state of ChoDatabase.

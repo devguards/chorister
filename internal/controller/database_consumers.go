@@ -224,6 +224,10 @@ func (r *ChoDatabaseReconciler) settleLogins(ctx context.Context, app *chorister
 		at := slices.IndexFunc(logins, func(l *consumerLogin) bool { return l.status.User == one.User })
 		switch {
 		case one.Gone && done:
+			if one.DroppedAt == nil { // The audit log can take the event much later.
+				now := metav1.Now().Rfc3339Copy()
+				one.DroppedAt = &now
+			}
 			if failed := r.recordLogin(ctx, app, db, &one, actionLoginGone); failed != nil {
 				err = stderrors.Join(err, failed)
 				break
@@ -290,6 +294,9 @@ func (r *ChoDatabaseReconciler) recordLogin(ctx context.Context, app *choristerv
 	}
 	details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "consumer": one.Application + "/" + one.Domain, "user": one.User,
 		"access": one.Access, "since": one.Since.UTC().Format(time.RFC3339), "generation": fmt.Sprint(app.Generation)}
+	if one.DroppedAt != nil {
+		details["droppedAt"] = one.DroppedAt.UTC().Format(time.RFC3339)
+	}
 	if _, record, err := recordOf(ctx, r.Client, ns, db); err != nil {
 		return err
 	} else if record != nil && record.Request != "" {

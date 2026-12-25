@@ -1322,7 +1322,16 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(db.Status.Consumers).To(ContainElement(And(HaveField("User", "bank.web"), HaveField("Gone", true))))
 			Expect(events()).To(HaveLen(7), "PostgreSQL still knows it")
 			runs()
+			log.broken = true
 			look()
+			dropped := metav1.Now()
+			Expect(db.Status.Consumers).To(ContainElement(And(HaveField("User", "bank.web"), HaveField("DroppedAt", Not(BeNil())))))
+			nextSecond()
+			log.broken = false
+			look()
+			at, err := time.Parse(time.RFC3339, log.GetEvents()[7].Details["droppedAt"])
+			Expect(err).NotTo(HaveOccurred())
+			Expect(at).To(BeTemporally("<=", dropped.Time), "not when the audit log came back")
 			Expect(db.Status.Consumers).To(HaveExactElements(HaveField("User", "shop.web")))
 			Expect(events()[7:]).To(ConsistOf("DatabaseLoginGone bank.web read dana"))
 
