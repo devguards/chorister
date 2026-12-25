@@ -522,7 +522,9 @@ func (s *summary) loggedMemberships() {
 		"Administrators of the cluster can do everything and are not in this list.\n")
 	all := s.accessGiven()
 	rows, own := make([][]string, 0, len(all)), false
+	shown := make([]uint64, 0, len(all))
 	for _, a := range all {
+		shown = append(shown, a.Seq)
 		own = own || a.Details["account"] == edits.OwnAccount || a.end != nil && a.end.Details["account"] == edits.OwnAccount
 		until, ending := "**no event says**", none
 		if a.end != nil {
@@ -539,4 +541,5 @@ func (s *summary) loggedMemberships() {
 	if own {
 		s.line(ownAccountLine)
 	}
+	s.sayWebhooks(shown)
 }

@@ -30,6 +30,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -37,6 +38,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -279,4 +281,29 @@ func (k *Keeper) trust(ctx context.Context, bundle []byte) (changed bool, err er
 		}
 	}
 	return changed, nil
+}
+
+// OfOthers names the MutatingWebhookConfigurations of others that the API server asks about
+// such a resource.
+func OfOthers(ctx context.Context, c client.Reader, resource schema.GroupResource) ([]string, error) {
+	list := &admissionregistrationv1.MutatingWebhookConfigurationList{}
+	if err := c.List(ctx, list); err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, configuration := range list.Items {
+		if configuration.Name == MutatingWebhook {
+			continue
+		}
+		if slices.ContainsFunc(configuration.Webhooks, func(w admissionregistrationv1.MutatingWebhook) bool {
+			return slices.ContainsFunc(w.Rules, func(r admissionregistrationv1.RuleWithOperations) bool {
+				return (slices.Contains(r.APIGroups, "*") || slices.Contains(r.APIGroups, resource.Group)) &&
+					slices.ContainsFunc(r.Resources, func(name string) bool { return name == "*" || name == "*/*" || name == resource.Resource })
+			})
+		}) {
+			names = append(names, configuration.Name)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
 }

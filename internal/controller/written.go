@@ -27,7 +27,6 @@ import (
 	"strings"
 	"time"
 
-	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	batchv1 "k8s.io/api/batch/v1"
@@ -586,7 +585,8 @@ func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name str
 		by = lastWriter(there)
 	}
 	if by == "" {
-		webhooks, err := webhooksFor(ctx, m.Client, kind)
+		plural, _ := meta.UnsafeGuessKindToResource(kind)
+		webhooks, err := webhookcert.OfOthers(ctx, m.Client, plural.GroupResource())
 		if err != nil {
 			return err
 		}
@@ -687,32 +687,6 @@ func onTheWay(webhooks []string) string {
 		text += ". Those that are asked: " + strings.Join(webhooks, ", ")
 	}
 	return text
-}
-
-// webhooksFor names the MutatingWebhookConfigurations of others that the API server asks about
-// objects of a kind.
-func webhooksFor(ctx context.Context, c client.Reader, kind schema.GroupVersionKind) ([]string, error) {
-	list := &admissionregistrationv1.MutatingWebhookConfigurationList{}
-	if err := c.List(ctx, list); err != nil {
-		return nil, err
-	}
-	resources, _ := meta.UnsafeGuessKindToResource(kind)
-	var names []string
-	for _, configuration := range list.Items {
-		if configuration.Name == webhookcert.MutatingWebhook {
-			continue
-		}
-		if slices.ContainsFunc(configuration.Webhooks, func(w admissionregistrationv1.MutatingWebhook) bool {
-			return slices.ContainsFunc(w.Rules, func(r admissionregistrationv1.RuleWithOperations) bool {
-				return (slices.Contains(r.APIGroups, "*") || slices.Contains(r.APIGroups, kind.Group)) &&
-					slices.ContainsFunc(r.Resources, func(name string) bool { return name == "*" || name == "*/*" || name == resources.Resource })
-			})
-		}) {
-			names = append(names, configuration.Name)
-		}
-	}
-	slices.Sort(names)
-	return names, nil
 }
 
 // kindAltered comes before the kind of something altered when it is on record: under its own

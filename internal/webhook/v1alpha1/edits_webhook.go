@@ -47,6 +47,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
+	"github.com/chorister-dev/chorister/internal/webhookcert"
 )
 
 var editslog = logf.Log.WithName("edits")
@@ -192,18 +193,30 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 	if own {
 		user = edits.Controller
 	}
+	others, err := r.webhooksOfOthers(ctx, req, own)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
 	generation := before.Metadata.Generation
 	changes := changedBetween(&before, &after)
 	if slices.Contains(changes, edits.Spec) {
 		generation++ // The API server does this after admission.
 	}
 	for _, what := range changes {
-		var err error
-		if notes, err = edits.Add(notes, recorded, edits.Edit{User: user, What: what, At: time.Now(), Generation: generation}); err != nil {
+		if notes, err = edits.Add(notes, recorded, edits.Edit{User: user, What: what, At: time.Now(), Generation: generation, Webhooks: others}); err != nil {
 			return admission.Denied(err.Error())
 		}
 	}
 	return patchNotes(&after.Metadata, notes)
+}
+
+// webhooksOfOthers returns who else may have changed what somebody sent. What chorister sends itself, it
+// compares with what is there afterwards.
+func (r *editRecorder) webhooksOfOthers(ctx context.Context, req admission.Request, own bool) ([]string, error) {
+	if own {
+		return nil, nil
+	}
+	return webhookcert.OfOthers(ctx, r.client, schema.GroupResource{Group: req.Resource.Group, Resource: req.Resource.Resource})
 }
 
 // isComponent tells whether an object of this kind says nothing about itself in its status: if
@@ -226,6 +239,10 @@ func (r *editRecorder) noteComponent(ctx context.Context, req admission.Request,
 		}
 		user = edits.Controller
 	}
+	others, err := r.webhooksOfOthers(ctx, req, own)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
 	var recorded int64
 	for i := range sandboxes {
 		if known := sandboxes[i].Status.Components[req.Kind.Kind+"/"+before.Metadata.Name]; known.UID != "" && known.UID == before.Metadata.UID {
@@ -234,7 +251,7 @@ func (r *editRecorder) noteComponent(ctx context.Context, req admission.Request,
 	}
 	notes := slices.DeleteFunc(edits.Of(&before.Metadata), func(e edits.Edit) bool { return e.Seq <= recorded })
 	if !equality.Semantic.DeepEqual(before.content, after.content) {
-		edit := edits.Edit{User: user, What: edits.Creation, At: time.Now(), Generation: before.Metadata.Generation + 1}
+		edit := edits.Edit{User: user, What: edits.Creation, At: time.Now(), Generation: before.Metadata.Generation + 1, Webhooks: others}
 		if req.Operation == admissionv1.Update {
 			edit.What = edits.Spec
 			changes, err := diff.Fields(before.content["spec"], after.content["spec"])

@@ -403,12 +403,13 @@ func (s *summary) membershipSection() {
 		return cmp.Or(cmp.Compare(a.Spec.Domain, b.Spec.Domain), cmp.Compare(a.Spec.Identity, b.Spec.Identity))
 	})
 	rows, own := [][]string{}, false
+	var shown []uint64
 	for i := range s.c.memberships {
 		m := &s.c.memberships[i]
 		last := none
 		if said := about[membershipKey(m)]; len(said) > 0 {
 			e := &said[len(said)-1]
-			own = own || e.Details["account"] == edits.OwnAccount
+			own, shown = own || e.Details["account"] == edits.OwnAccount, append(shown, e.Seq)
 			last = text(fmt.Sprintf("%s, %s (event %d)", words(strings.TrimPrefix(e.Action, "Membership")), e.Actor, e.Seq))
 		}
 		rows = append(rows, []string{text(m.Spec.Identity), text(m.Spec.Domain), text(m.Spec.Role), text(m.Status.Phase),
@@ -418,6 +419,7 @@ func (s *summary) membershipSection() {
 	if own {
 		s.line(ownAccountLine)
 	}
+	s.sayWebhooks(shown)
 }
 
 func (s *summary) scanSection() {

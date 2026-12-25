@@ -2199,6 +2199,26 @@ func TestCLI_AdminMemberAdd(t *testing.T) {
 	}
 }
 
+// A webhook of another program can turn what was asked for into something else.
+func TestCLI_AdminMemberAdd_SaysWhatWasGiven(t *testing.T) {
+	domains := []choristerv1alpha1.DomainSpec{{Name: "payments", Sensitivity: "internal"}}
+	server := fake.NewClientBuilder().WithScheme(testScheme()).
+		WithObjects(testApp("myproduct", domains, "Ready", "essential")).Build()
+	fc := interceptor.NewClient(server, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if m, ok := obj.(*choristerv1alpha1.ChoDomainMembership); ok {
+				m.Spec.Role = "org-admin"
+			}
+			return c.Create(ctx, obj, opts...)
+		}})
+	out, err := executeCmdWithClient(fc, "admin", "member", "add", "--app", "myproduct", "--domain", "payments",
+		"--identity", "erin@co.com", "--role", "viewer")
+	if err != nil || !strings.Contains(out, "erin@co.com as org-admin in") ||
+		!strings.Contains(out, "You asked for viewer") {
+		t.Errorf("got %v:\n%s", err, out)
+	}
+}
+
 func TestCLI_AdminMemberAdd_RestrictedRequiresExpiry(t *testing.T) {
 	s := testScheme()
 	app := testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments", Sensitivity: "restricted"}}, "Ready", "essential")

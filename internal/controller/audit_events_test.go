@@ -341,7 +341,7 @@ var _ = Describe("Audit events", func() {
 			edit := func(app, user string) {
 				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(m), m)).To(Succeed())
 				m.Spec.Application = app
-				list, err := edits.Add(nil, edits.Last(edits.Of(m)), edits.Edit{User: user, What: edits.Spec, At: time.Now(), Generation: m.Generation + 1})
+				list, err := edits.Add(nil, edits.Last(edits.Of(m)), edits.Edit{User: user, What: edits.Spec, At: time.Now(), Generation: m.Generation + 1, Webhooks: []string{"mesh", "roles"}})
 				Expect(err).NotTo(HaveOccurred())
 				m.Annotations = map[string]string{edits.Annotation: edits.Encode(list)}
 				Expect(k8sClient.Update(ctx, m)).To(Succeed())
@@ -349,6 +349,7 @@ var _ = Describe("Audit events", func() {
 			later := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: name + "-later", Namespace: ns}, Spec: app.Spec}
 			edit(later.Name, "ada")
 			settle(r, m)
+			Expect(log.Events).To(ContainElement(HaveField("Details", HaveKeyWithValue("mutatingWebhooks", "mesh, roles"))))
 			Expect(events()).To(ConsistOf("MembershipEdited by ada", "MembershipInvalid"+byController), "there is no such application")
 
 			By("making the application, before it has a namespace")

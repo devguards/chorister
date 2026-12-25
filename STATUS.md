@@ -610,6 +610,10 @@ means:
   After 100 people and kinds of change without a chance to write an event, the
   next person is refused. What chorister changes itself has the actor
   `system:chorister-controller`.
+- **If other programs change what a person writes** (mutating webhooks), chorister can't tell their part from that person's: some are
+  asked before it, and nothing says what the object was before them. So the event names the person, and in
+  `mutatingWebhooks` the webhooks of others that the API server asks about such an object, as they were at the time of the edit.
+  Parts 3 and 4 of the evidence say so below the names. `MutatingAdmissionPolicy` objects can do the same and aren't listed.
 - **Times in approvals and rejections** come from whoever makes them. The webhook
   refuses one that is more than 5 minutes off.
 - **`AuditReady`** on applications and clusters rests on a check every minute: a

@@ -2109,7 +2109,13 @@ func newAdminMemberAddCmd() *cobra.Command {
 				return fmt.Errorf("create ChoDomainMembership: %w", err)
 			}
 
-			fmt.Fprintf(cmd.OutOrStdout(), "Membership added: %s as %s in %s/%s\n", identity, role, appName, domainName)
+			given := membership.Spec.Role
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Membership added: %s as %s in %s/%s\n", identity, given, appName, domainName)
+			if given != role {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "You asked for %s. Something in the cluster made %s of it, "+
+					"such as a mutating webhook of another program. If that is too much, take it away again: "+
+					"kubectl delete chodomainmembership %s -n %s\n", role, given, membership.Name, membership.Namespace)
+			}
 			return nil
 		},
 	}

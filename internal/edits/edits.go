@@ -53,12 +53,15 @@ const Controller = "system:chorister-controller"
 // author and that chorister never does by itself: somebody used the token of its pod.
 const OwnAccount = "chorister never does this by itself: somebody used its account"
 
+// WebhooksDetail is the detail of an event that has the Webhooks of a note.
+const WebhooksDetail = "mutatingWebhooks"
+
 // maxNotes limits the notes that no audit event tells of yet. One is one person
 // and one kind of change, so this only matters when the controller can't write
 // events for long.
 const maxNotes = 100
 
-// maxFields and maxFieldLen limit the names of fields in a note: all annotations of an
+// maxFields and maxFieldLen limit the names of fields and webhooks in a note: all annotations of an
 // object have to fit into 256 KiB. After them comes moreFields.
 const (
 	maxFields   = 20
@@ -84,6 +87,10 @@ type Edit struct {
 	Count      int       `json:"count"`
 	// Fields are the names of what the changes of a component in a sandbox touched.
 	Fields []string `json:"fields,omitempty"`
+	// Webhooks are the mutating webhooks of others that the API server asks about such an object.
+	// They can have made something else of what the person sent. Nothing tells chorister whether
+	// they did: some are asked before it, and it doesn't know what the object was before them.
+	Webhooks []string `json:"webhooks,omitempty"`
 }
 
 // maxSingly is how many notes about a component there can be before those of one person
@@ -128,9 +135,10 @@ func Add(list []Edit, recorded int64, edit Edit) ([]Edit, error) {
 		edit.First = list[i].First
 		edit.Count += list[i].Count
 		edit.Fields = append(slices.Clone(list[i].Fields), edit.Fields...)
+		edit.Webhooks = append(slices.Clone(list[i].Webhooks), edit.Webhooks...)
 		list = slices.Delete(list, i, i+1)
 	}
-	edit.Fields = shortNames(edit.Fields)
+	edit.Fields, edit.Webhooks = shortNames(edit.Fields), shortNames(edit.Webhooks)
 	// A deletion always gets through: it is the last thing that can happen here.
 	// Isolating a domain does too: an emergency can't wait for the log.
 	if len(list) >= maxNotes && edit.What != Deletion && !strings.HasPrefix(edit.What, Isolated) {
@@ -158,6 +166,7 @@ func Merge(list []Edit) []Edit {
 			e.First = merged[i].First
 			e.Count += merged[i].Count
 			e.Fields = shortNames(append(slices.Clone(merged[i].Fields), e.Fields...))
+			e.Webhooks = shortNames(append(slices.Clone(merged[i].Webhooks), e.Webhooks...))
 			merged = slices.Delete(merged, i, i+1)
 		}
 		merged = append(merged, e)

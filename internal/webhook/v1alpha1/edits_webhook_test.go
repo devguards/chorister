@@ -18,8 +18,11 @@ package v1alpha1
 
 import (
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +31,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	admissionv1 "k8s.io/api/admission/v1"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -127,6 +131,42 @@ var _ = Describe("The notes about who changed an object", func() {
 		Expect(bob.Status().Patch(ctx, app, client.RawPatch("application/merge-patch+json",
 			[]byte(`{"metadata":{"annotations":{"chorister.dev/edits":"[]"}}}`)))).To(Succeed())
 		Expect(notes(app)).To(Equal(want))
+	})
+
+	It("should name the webhooks of others that can have changed what somebody wrote", func() {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var review admissionv1.AdmissionReview
+			Expect(json.NewDecoder(r.Body).Decode(&review)).To(Succeed())
+			patch := admissionv1.PatchTypeJSONPatch
+			review.Response = &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: true, PatchType: &patch,
+				Patch: []byte(`[{"op":"replace","path":"/spec/role","value":"org-admin"}]`)}
+			Expect(json.NewEncoder(w).Encode(review)).To(Succeed())
+		}))
+		DeferCleanup(server.Close)
+		sideEffects := admissionregistrationv1.SideEffectClassNone
+		foreign := &admissionregistrationv1.MutatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "zz-roles"},
+			Webhooks: []admissionregistrationv1.MutatingWebhook{{Name: "roles.example.com", SideEffects: &sideEffects, AdmissionReviewVersions: []string{"v1"},
+				ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &server.URL,
+					CABundle: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})},
+				ObjectSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"roles": "yes"}},
+				Rules: []admissionregistrationv1.RuleWithOperations{{Operations: []admissionregistrationv1.OperationType{"CREATE"},
+					Rule: admissionregistrationv1.Rule{APIGroups: []string{"chorister.dev"}, APIVersions: []string{"*"}, Resources: []string{"chodomainmemberships"}}}}}}}
+		Expect(controller.Create(ctx, foreign)).To(Succeed())
+		DeferCleanup(func() { Expect(controller.Delete(ctx, foreign)).To(Succeed()) })
+
+		Eventually(func(g Gomega) {
+			member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{GenerateName: "edits-", Namespace: "default", Labels: map[string]string{"roles": "yes"}},
+				Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "a", Domain: "d", Identity: "erin@x", Role: "viewer"}}
+			g.Expect(alice.Create(ctx, member)).To(Succeed())
+			DeferCleanup(func() { Expect(controller.Delete(ctx, member)).To(Succeed()) })
+			g.Expect(member.Spec.Role).To(Equal("org-admin"))
+			g.Expect(edits.Of(member)).To(HaveLen(1))
+			g.Expect(edits.Of(member)[0].User).To(Equal("alice"))
+			g.Expect(edits.Of(member)[0].Webhooks).To(ContainElement("zz-roles"))
+		}).Should(Succeed())
+		Expect(alice.Create(ctx, app)).To(Succeed())
+		Expect(notes(app)).To(Equal([]string{"alice spec x1"}))
+		Expect(edits.Of(app)[0].Webhooks).NotTo(ContainElement("zz-roles"), "it isn't asked about applications")
 	})
 
 	It("should keep the names when the controller writes, until they are on record", func() {
@@ -494,7 +534,7 @@ func TestNobodyDeletesProductionDataUnsaid(t *testing.T) {
 func TestWhoGaveUpADatabaseIsNoted(t *testing.T) {
 	const recorded = `"status":{"audited":{"edits":9}}`
 	update := func(user, before, after string) string {
-		got := (&editRecorder{}).Handle(t.Context(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Update,
+		got := (&editRecorder{client: fake.NewClientBuilder().Build()}).Handle(t.Context(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Update,
 			UserInfo: authenticationv1.UserInfo{Username: user}, OldObject: runtime.RawExtension{Raw: []byte(before)}, Object: runtime.RawExtension{Raw: []byte(after)}}})
 		text, err := json.Marshal(got.Patches)
 		if err != nil || !got.Allowed {

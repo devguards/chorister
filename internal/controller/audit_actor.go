@@ -73,6 +73,9 @@ func editDetails(e edits.Edit) map[string]string {
 		details["edits"] = strconv.Itoa(e.Count)
 		details["firstEditedAt"] = e.First.UTC().Format(time.RFC3339)
 	}
+	if len(e.Webhooks) > 0 {
+		details[edits.WebhooksDetail] = strings.Join(e.Webhooks, ", ")
+	}
 	return details
 }
 
@@ -174,7 +177,7 @@ func giver(obj client.Object, details map[string]string) (actor string, others [
 func remover(app *choristerv1alpha1.ChoApplication, domain string, details map[string]string) string {
 	for _, e := range slices.Backward(edits.Of(app)) {
 		if e.What == edits.RemovedDomain+domain {
-			details["editedAt"] = e.At.UTC().Format(time.RFC3339)
+			maps.Copy(details, editDetails(e))
 			byOwnAccount(app, e.User, details)
 			return e.User
 		}

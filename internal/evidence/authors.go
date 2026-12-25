@@ -224,7 +224,32 @@ func (s *summary) authorSection() {
 			s.line(ownAccountLine)
 		}
 		s.list(items)
+		events := make([]uint64, 0, len(all))
+		for _, a := range all {
+			for _, w := range a.authors {
+				events = append(events, w.events...)
+			}
+		}
+		s.sayWebhooks(events)
 	}
+}
+
+// sayWebhooks says which programs may have changed what the people of these events wrote. They
+// stand there with the result, and it can be another than what they sent.
+func (s *summary) sayWebhooks(events []uint64) {
+	var names []string
+	var with []uint64
+	for _, e := range s.history() {
+		if webhooks := e.Details[edits.WebhooksDetail]; webhooks != "" && slices.Contains(events, e.Seq) {
+			names, with = append(names, strings.Split(webhooks, ", ")...), append(with, e.Seq)
+		}
+	}
+	if len(with) == 0 {
+		return
+	}
+	slices.Sort(names)
+	s.line("Other programs could change what these people wrote before it was stored: the mutating webhooks %s (%s). "+
+		"chorister can't tell whether they did, so what they changed has the name of the person here.\n", text(some(slices.Compact(names), 10)), eventNumbers(with))
 }
 
 // findOwnApprovals finds requests that fewer people approved than the application asked for, if
