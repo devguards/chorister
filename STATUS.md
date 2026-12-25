@@ -307,19 +307,20 @@ means:
   `Always` only while a pod has the old size, so a new version of StackGres doesn't start all databases again.
   **A new password** in production: write `<domain>/<database>` into the annotation `chorister.dev/new-password` of the application.
   chorister makes one once the audit log has who asked (`DatabasePasswordRequested`) and the database runs, and takes the name off again.
-  Until then `Ready` says what it waits for. A second request while the first one waits is the same one.
+  Until then `Ready` says what it waits for. A second request while the first one waits is the same one. When the database takes the
+  password, `DatabasePasswordWorks` says so in the audit log, with who asked. A name that production in this cluster doesn't have is refused.
   In a sandbox, delete the Secret, or write another `password` into it: visible ASCII, up to 128 characters,
   anything else is replaced. chorister corrects the other keys.
   The database takes the new password within about a minute, and until then the old one goes on working. Then chorister starts the
-  computes of the domain that name the Secret again, one pod after the other and never fewer than `replicas`. A pod needs
-  room for one more beside it. What a program notices: connections that are open go on until its pod stops. New ones with the old
+  computes of the domain that name the Secret again, a quarter of their pods at a time (at least one) and never fewer than
+  `replicas`. That needs room for these pods beside the others. What a program notices: connections that are open go on until its pod stops. New ones with the old
   password are refused from the moment the database has the new one until the pod is replaced: seen on 2026-12-25 with
   three pods that open a connection every 0.3 seconds, all of them for 5 seconds and the last pod for 17, and on a very busy machine for 12 and 24.
-  With more pods the last one waits longer, about 6 seconds for each here. There is no time in which
+  However many pods there are, it takes about four such rounds (not measured with more than three pods). There is no time in which
   both passwords work, because PostgreSQL keeps one for each user. A program should try again when it can't connect, and end open work when it is told
   to stop. A pod that starts for another reason in the minute before gets the new password too early and is refused until the database has it.
   A `job` that runs isn't started again, and a `cronjob` has the new password at its next run. Queues and caches have no password.
-  The annotation does nothing in a sandbox, or where production is in a cluster of its own.
+  The annotation is refused for a database in a sandbox, or where production is in a cluster of its own.
   In a namespace with a ChoDatabase, the network policy
   `databases` lets the pods of that database, and of nothing else, reach the Kubernetes API server on its own port:
   Patroni keeps its state there. The way is in the access matrix. While a domain is isolated it is closed too,

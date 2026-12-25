@@ -870,7 +870,8 @@ var _ = Describe("A database with StackGres", func() {
 				}
 				return c.Update(ctx, o, opts...)
 			}})
-			databases := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: &switchLogger{}}
+			log := &switchLogger{without: "DatabaseNotBackedUp"}
+			databases := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: log}
 			computes := &ChoComputeReconciler{Client: c, Scheme: scheme.Scheme}
 
 			reconcileBoth := func() {
@@ -900,7 +901,7 @@ var _ = Describe("A database with StackGres", func() {
 				Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
 				Expect(c.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
 				rolling := deployment.Spec.Strategy.RollingUpdate
-				Expect([]int{rolling.MaxSurge.IntValue(), rolling.MaxUnavailable.IntValue()}).To(Equal([]int{1, 0}))
+				Expect([]string{rolling.MaxSurge.String(), rolling.MaxUnavailable.String()}).To(Equal([]string{"25%", "0"}))
 				return deployment.Spec.Template.Annotations["chorister.dev/passwords"], string(secret.Data["password"]), took
 			}
 			// earlier lets the password that is there be older, because the times have no fractions of a second.
@@ -962,11 +963,23 @@ var _ = Describe("A database with StackGres", func() {
 			w = atWork(c, db)
 			ran(w, done(0, 1), done(1, 0))
 			Expect(c.Update(ctx, w.cluster)).To(Succeed())
+			Expect(log.GetEvents()).To(BeEmpty())
+			log.broken = true
+			_, err = databases.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+			Expect(err).To(MatchError(ContainSubstring("loki is down")))
+			_, err = computes.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(compute)})
+			Expect(err).NotTo(HaveOccurred())
+			deployment := &appsv1.Deployment{}
+			Expect(c.Get(ctx, client.ObjectKeyFromObject(compute), deployment)).To(Succeed())
+			Expect(deployment.Spec.Template.Annotations["chorister.dev/passwords"]).NotTo(Equal(first), "the programs don't wait for the audit log")
+			log.broken = false
 			pods, same, took = look()
 			Expect([]string{same, took}).To(Equal([]string{second, "works"}))
 			Expect(pods).To(And(HavePrefix(secret), Not(Equal(first))))
 			later, _, _ := look()
 			Expect(later).To(Equal(pods))
+			Expect(log.GetEvents()).To(HaveExactElements(And(HaveField("Action", "DatabasePasswordWorks"), HaveField("Resource", "ChoApplication/bank"), HaveField("Domain", "pay"),
+				HaveField("Details", And(HaveKeyWithValue("requestedBy", "dana"), HaveKeyWithValue("database", "pay/main"))))), "once")
 
 			By("the Secret being gone for a moment")
 			Expect(c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay--database--main-credentials"}})).To(Succeed())

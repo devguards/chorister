@@ -142,14 +142,21 @@ const (
 	passwordChangedAnnotation = "chorister.dev/password-changed"
 	// passwordWorksAnnotation is the time of the password that opens the database.
 	passwordWorksAnnotation = "chorister.dev/password-works"
+	// passwordAskedByAnnotation is who asked for the password in the Secret, until the audit log has that it works.
+	passwordAskedByAnnotation = "chorister.dev/password-asked-by"
 	// passwordCheck is how often chorister looks whether a new password works. Until the programs
 	// start again after that, the database refuses their new connections.
 	passwordCheck = 2 * time.Second
 )
 
-// notePassword says on the Secret when its password changed, and if it works already.
-func (r *ChoDatabaseReconciler) notePassword(ctx context.Context, secret *corev1.Secret, changed string, works bool) error {
+// notePassword says on the Secret when its password changed, who asked for that, and if it works already.
+func (r *ChoDatabaseReconciler) notePassword(ctx context.Context, secret *corev1.Secret, changed, askedBy string, works bool) error {
 	before := secret.DeepCopy()
+	if askedBy != "" {
+		metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordAskedByAnnotation, askedBy)
+	} else if secret.Annotations[passwordChangedAnnotation] != changed {
+		delete(secret.Annotations, passwordAskedByAnnotation) // Nobody asked for this one.
+	}
 	metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordChangedAnnotation, changed)
 	if works {
 		metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordWorksAnnotation, changed)
@@ -157,6 +164,25 @@ func (r *ChoDatabaseReconciler) notePassword(ctx context.Context, secret *corev1
 	if maps.Equal(before.Annotations, secret.Annotations) {
 		return nil
 	}
+	return r.Patch(ctx, secret, client.MergeFrom(before))
+}
+
+// recordPassword writes to the audit log that a password somebody asked for opens the database. The
+// programs don't wait for that: until they start again, the database refuses them.
+func (r *ChoDatabaseReconciler) recordPassword(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret) error {
+	askedBy := secret.Annotations[passwordAskedByAnnotation]
+	if askedBy == "" || app == nil {
+		return nil
+	}
+	changed := secret.Annotations[passwordChangedAnnotation]
+	details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "requestedBy": askedBy, "changedAt": changed}
+	event := newAuditEvent(app, "DatabasePasswordWorks", auditActorController, auditResultSuccess, details, string(db.UID), changed)
+	event.Domain = db.Spec.Domain
+	if err := writeAudit(ctx, r.Client, r.AuditLogger, app, event); err != nil {
+		return err
+	}
+	before := secret.DeepCopy()
+	delete(secret.Annotations, passwordAskedByAnnotation)
 	return r.Patch(ctx, secret, client.MergeFrom(before))
 }
 
@@ -170,31 +196,31 @@ func passwordWaits(secret *corev1.Secret) bool {
 const getsPassword = "It gets the new password that somebody asked for "
 
 // passwordAsked tells whether somebody asked for a new password of db, a database in production, and
-// whether it gets one now. waits says why not yet.
-func (r *ChoDatabaseReconciler) passwordAsked(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (app *choristerv1alpha1.ChoApplication, waits string, err error) {
+// whether it gets one now. by is who that was, and waits says why not yet.
+func (r *ChoDatabaseReconciler) passwordAsked(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (app *choristerv1alpha1.ChoApplication, by, waits string, err error) {
 	name := db.Spec.Domain + "/" + db.Name
 	asked := func(app *choristerv1alpha1.ChoApplication) bool {
 		return slices.Contains(choristerv1alpha1.DatabaseNames(app.Annotations[choristerv1alpha1.NewPasswordAnnotation]), name)
 	}
 	plan, err := r.planOf(ctx, db)
 	if err != nil || plan.app == nil || !asked(plan.app) {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	app = &choristerv1alpha1.ChoApplication{} // Not from the cache, or it could get two.
 	if err := liveGet(ctx, r.Client, client.ObjectKeyFromObject(plan.app), app); err != nil || !asked(app) {
-		return nil, "", client.IgnoreNotFound(err)
+		return nil, "", "", client.IgnoreNotFound(err)
 	}
 	notes := edits.Of(app)
 	at := slices.IndexFunc(notes, func(e edits.Edit) bool { return e.What == edits.NewPassword+name })
 	switch {
 	case at < 0:
-		return nil, getsPassword + "only when chorister knows who that was: take its name out of the annotation " + choristerv1alpha1.NewPasswordAnnotation + " and write it again", nil
+		return nil, "", getsPassword + "only when chorister knows who that was: take its name out of the annotation " + choristerv1alpha1.NewPasswordAnnotation + " and write it again", nil
 	case app.Status.Audited == nil || notes[at].Seq > app.Status.Audited.Edits:
-		return nil, getsPassword + "when that is in the audit log", nil
+		return nil, "", getsPassword + "when that is in the audit log", nil
 	case !db.Status.Ready:
-		return nil, getsPassword + "when it runs", nil
+		return nil, "", getsPassword + "when it runs", nil
 	}
-	return app, "", nil
+	return app, notes[at].User, "", nil
 }
 
 // passwordMade takes db out of the annotation that asks for a new password.

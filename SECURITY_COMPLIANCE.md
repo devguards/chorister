@@ -115,7 +115,7 @@ chorister also sees no change in the storage behind the cluster, such as a disk 
 kubectl annotate --overwrite choapplication shop -n cho-system chorister.dev/new-password=pay/main
 ```
 
-chorister makes the password itself, so nobody has to know it, and only after the audit log has who asked (`DatabasePasswordRequested`). It then starts the programs again that use the database. When a password changed stands on the Secret as a time (`chorister.dev/password-changed`, and `chorister.dev/password-works` once the database took it), never as a hash, which somebody could try passwords against. There is no event for the moment when the new password works. The password of StackGres' superuser doesn't change with it. What the programs notice of it is in [STATUS.md](STATUS.md).
+chorister makes the password itself, so nobody has to know it, and only after the audit log has who asked (`DatabasePasswordRequested`). It then starts the programs again that use the database. When a password changed stands on the Secret as a time (`chorister.dev/password-changed`, and `chorister.dev/password-works` once the database took it), never as a hash, which somebody could try passwords against. When the new password works, that is an event too (`DatabasePasswordWorks`), with who asked for it in `requestedBy`. The password of StackGres' superuser doesn't change with it. What the programs notice of it is in [STATUS.md](STATUS.md).
 
 StackGres keeps the password of its own superuser in the Secret `<domain>-<name>` next to it. No compute may name it, in production or a sandbox. In production no member reads Secrets. In a sandbox whoever may read Secrets there can be superuser of the database in that sandbox.
 

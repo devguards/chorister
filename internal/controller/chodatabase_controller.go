@@ -171,7 +171,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 
 	secretName := fmt.Sprintf("%s--database--%s-credentials", db.Spec.Domain, db.Name)
-	asked, waits, err := r.passwordAsked(ctx, db)
+	asked, askedBy, waits, err := r.passwordAsked(ctx, db)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -183,7 +183,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		// StackGres first. If it doesn't take the password, the Secret still opens the database.
 		if _, err := r.ensureSGScript(ctx, db, password); err != nil {
 			log.Error(err, "Failed to give StackGres a new password", "name", db.Name)
-			asked, waits, password = nil, getsPassword+"when StackGres takes it", ""
+			asked, askedBy, waits, password = nil, "", getsPassword+"when StackGres takes it", ""
 		}
 	}
 	secret, err := r.ensureLogin(ctx, db, secretName, password)
@@ -203,7 +203,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		changed, clusterErr = r.ensureSGScript(ctx, db, string(secret.Data["password"]))
 	}
 	if clusterErr == nil {
-		if err := r.notePassword(ctx, secret, changed, false); err != nil {
+		if err := r.notePassword(ctx, secret, changed, askedBy, false); err != nil {
 			return ctrl.Result{}, err
 		}
 		if asked != nil {
@@ -254,7 +254,10 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 				result.RequeueAfter = passwordCheck
 			}
 		} else {
-			if err := r.notePassword(ctx, secret, changed, true); err != nil {
+			if err := r.notePassword(ctx, secret, changed, "", true); err != nil {
+				return ctrl.Result{}, err
+			}
+			if err := r.recordPassword(ctx, plan.app, db, secret); err != nil {
 				return ctrl.Result{}, err
 			}
 			result.RequeueAfter = databaseCheck

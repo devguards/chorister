@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -64,12 +65,18 @@ type ChoApplicationCustomValidator struct {
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ChoApplication.
 func (v *ChoApplicationCustomValidator) ValidateCreate(ctx context.Context, obj *choristerv1alpha1.ChoApplication) (admission.Warnings, error) {
 	choapplicationlog.Info("Validation for ChoApplication upon creation", "name", obj.GetName())
+	if err := v.newPasswords(ctx, nil, obj); err != nil {
+		return nil, err
+	}
 	return nil, v.validate(ctx, nil, obj)
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ChoApplication.
 func (v *ChoApplicationCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *choristerv1alpha1.ChoApplication) (admission.Warnings, error) {
 	choapplicationlog.Info("Validation for ChoApplication upon update", "name", newObj.GetName())
+	if err := v.newPasswords(ctx, oldObj, newObj); err != nil {
+		return nil, err
+	}
 	// An application from before a rule existed must still be able to lose its
 	// finalizer, or it could never be deleted.
 	if equality.Semantic.DeepEqual(oldObj.Spec, newObj.Spec) {
@@ -91,6 +98,40 @@ func (v *ChoApplicationCustomValidator) ValidateUpdate(ctx context.Context, oldO
 func (v *ChoApplicationCustomValidator) ValidateDelete(_ context.Context, obj *choristerv1alpha1.ChoApplication) (admission.Warnings, error) {
 	choapplicationlog.Info("Validation for ChoApplication upon deletion", "name", obj.GetName())
 	return nil, nil
+}
+
+// newPasswords refuses to give a new password to a database that isn't in production. Without that, whoever
+// wrote a name wrong would think that the old password is worth nothing now.
+func (v *ChoApplicationCustomValidator) newPasswords(ctx context.Context, before, app *choristerv1alpha1.ChoApplication) error {
+	names := choristerv1alpha1.DatabaseNames(app.Annotations[choristerv1alpha1.NewPasswordAnnotation])
+	if before != nil { // A database can go while its name is there.
+		there := choristerv1alpha1.DatabaseNames(before.Annotations[choristerv1alpha1.NewPasswordAnnotation])
+		names = slices.DeleteFunc(names, func(name string) bool { return slices.Contains(there, name) })
+	}
+	var problems field.ErrorList
+	for _, name := range names {
+		domain, database, _ := strings.Cut(name, "/")
+		problem := "production in this cluster has no such database: write <domain>/<name of the ChoDatabase>. " +
+			"A database in a sandbox gets a new password when its credentials Secret is deleted"
+		if namespace := app.Status.DomainNamespaces[domain]; namespace != "" && database != "" {
+			db := &choristerv1alpha1.ChoDatabase{}
+			err := v.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: database}, db)
+			if err == nil && (db.Status.Lifecycle == "" || db.Status.Lifecycle == "Active") {
+				continue
+			}
+			if client.IgnoreNotFound(err) != nil {
+				return err
+			}
+			if err == nil {
+				problem = "this database is archived, so nothing can log in"
+			}
+		}
+		problems = append(problems, field.Invalid(field.NewPath("metadata", "annotations").Key(choristerv1alpha1.NewPasswordAnnotation), name, problem))
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	return apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: "ChoApplication"}, app.Name, problems)
 }
 
 // validate refuses a spec with problems. On an update, before is the object as it

@@ -301,9 +301,9 @@ func (r *ChoComputeReconciler) reconcileDeployment(ctx context.Context, made *ma
 	}
 	if times != "" {
 		desired.Spec.Template.Annotations = map[string]string{passwordsAnnotation: times}
-		// One pod after the other, and never fewer than there should be.
+		// A quarter at a time, as Kubernetes does it, and never fewer than there should be.
 		desired.Spec.Strategy = appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType,
-			RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: ptr.To(intstr.FromInt32(1)), MaxUnavailable: ptr.To(intstr.FromInt32(0))}}
+			RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: ptr.To(intstr.FromString("25%")), MaxUnavailable: ptr.To(intstr.FromInt32(0))}}
 	}
 
 	// The autoscaler decides how many run, once there is one. It leaves a Deployment

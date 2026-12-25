@@ -531,6 +531,36 @@ func TestNobodyDeletesProductionDataUnsaid(t *testing.T) {
 	}
 }
 
+func TestANewPasswordIsForADatabaseInProduction(t *testing.T) {
+	known := runtime.NewScheme()
+	if err := choristerv1alpha1.AddToScheme(known); err != nil {
+		t.Fatal(err)
+	}
+	database := func(namespace, name, lifecycle string) *choristerv1alpha1.ChoDatabase {
+		return &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Status: choristerv1alpha1.ChoDatabaseStatus{Lifecycle: lifecycle}}
+	}
+	v := &ChoApplicationCustomValidator{Reader: fake.NewClientBuilder().WithScheme(known).WithObjects(database("shop-pay", "main", "Active"),
+		database("shop-pay", "old", "Archived"), database("shop-pay-sandbox-dana", "mine", "Active")).Build()}
+	for _, tt := range []struct{ before, after, says string }{
+		{"", "pay/main", ""},
+		{"", "pay/main, pay/mian", `"pay/mian": production in this cluster has no such database`},
+		{"", "pay/mine", "A database in a sandbox gets a new password when"},
+		{"", "pay-sandbox-dana/mine", "no such database"},
+		{"", "main", "write <domain>/<name of the ChoDatabase>"},
+		{"", "pay/old", "archived"},
+		{"pay/gone", "pay/gone, pay/main", ""},
+	} {
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "cho-system", Annotations: map[string]string{choristerv1alpha1.NewPasswordAnnotation: tt.before}},
+			Status: choristerv1alpha1.ChoApplicationStatus{DomainNamespaces: map[string]string{"pay": "shop-pay"}}}
+		after := app.DeepCopy()
+		after.Annotations[choristerv1alpha1.NewPasswordAnnotation] = tt.after
+		_, err := v.ValidateUpdate(t.Context(), app, after)
+		if (err != nil) != (tt.says != "") || err != nil && !strings.Contains(err.Error(), tt.says) {
+			t.Errorf("%q after %q: %v, want %q", tt.after, tt.before, err, tt.says)
+		}
+	}
+}
+
 func TestWhoGaveUpADatabaseIsNoted(t *testing.T) {
 	const recorded = `"status":{"audited":{"edits":9}}`
 	update := func(user, before, after string) string {
