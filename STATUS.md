@@ -283,6 +283,15 @@ means:
   of service accounts: by the webhook as far as the name says it, and by the controller (`SecretRefused`), which then starts nothing. Database and user are called `<domain>-<name>`,
   at most 44 characters. The user may do everything in that database, but isn't its owner and no superuser: extensions
   have to be installed with StackGres first, and `ALTER DATABASE` is refused.
+  **Another `size`** starts the database again, in a sandbox at once and in production when it is promoted. It is away for about half a
+  minute (seen: 15 to 40 seconds), and approvers read that beforehand in `warnings`. The condition `Applied` says whether it
+  runs with what its spec says, and the promotion is `Completed` only then. While a backup runs, and for up to a minute after that, StackGres takes no
+  change: the promotion waits, says so, and its time limit begins when that is over. If the StorageClass can't make volumes bigger, the database
+  runs with the new CPU and memory and the old volume, `Ready` quotes StackGres, and the promotion fails after ten
+  minutes; approvers are warned of that too. The way back to the old size is open then. A size whose volume is smaller than
+  the one that is there is refused, by the webhook and by the promotion. Seen on 2026-12-25, but the volume in that cluster can't really
+  grow: there somebody wrote the new capacity by hand. With `ha: true` it wasn't tried. chorister sets `updateStrategy` to
+  `Always` only while a pod has the old size, so a new version of StackGres doesn't start all databases again.
   To change the password, delete the Secret, or write another `password` into it: visible ASCII, up to 128 characters,
   anything else is replaced. chorister corrects the other keys, and the database takes the new password within
   about a minute. A compute that runs keeps the old one, so its new connections are refused until its pods start again.

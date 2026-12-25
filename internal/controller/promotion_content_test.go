@@ -656,7 +656,18 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(rolledOut()).To(Equal("ChoCompute/web has another image by now: newer:1"))
 		web.Spec.Image = "good:1" + digestOf("good:1")
 		Expect(k8sClient.Update(ctx, web)).To(Succeed())
+		By("waiting without a limit for a database that a backup keeps from changing")
+		r.RolloutLimit = time.Nanosecond
+		applied := metav1.Condition{Type: conditionApplied, Status: metav1.ConditionFalse, Reason: reasonBackupRuns, Message: "a backup runs"}
+		setCondition(&web.Status.Conditions, applied)
+		say(metav1.ConditionTrue, "", web.Generation)
+		Expect(rolledOut()).To(Equal("ChoCompute/web: a backup runs"))
+		Expect(meta.FindStatusCondition(pr.Status.Conditions, "RolledOut").Status).To(Equal(metav1.ConditionUnknown))
+		r.RolloutLimit = 0
+		applied.Reason = "Restarts"
+		setCondition(&web.Status.Conditions, applied)
 		say(metav1.ConditionFalse, "no such image", web.Generation)
+		Expect(rolledOut()).To(Equal("ChoCompute/web: no such image"))
 
 		r.RolloutLimit = time.Nanosecond
 		settle()

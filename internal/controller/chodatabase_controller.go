@@ -22,6 +22,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -186,8 +187,18 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if clusterErr == nil {
 		clusterErr = r.ensureSGScript(ctx, db, password)
 	}
+	old, hasPods, err := hasOldSize(ctx, r.Client, db)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	plan.restarts = old
 	if clusterErr == nil {
 		clusterErr = r.ensureSGCluster(ctx, db, clusterName, clusterName, instances, where.class, plan)
+	}
+	locked := isLocked(clusterErr)
+	if locked {
+		log.Info("StackGres takes no change of the database while it makes a backup", "name", clusterName)
+		clusterErr = nil
 	}
 	if clusterErr != nil {
 		log.Error(clusterErr, "Failed to ensure the database in StackGres", "name", clusterName)
@@ -216,9 +227,26 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		} else {
 			result.RequeueAfter = databaseCheck
 			ready.Message = "Runs, and the Secret " + secretName + " opens it"
-			if restart {
-				ready.Message += ". Its latest change takes effect only when its pods start again"
+		}
+		if hasPods {
+			applied, err := appliedCondition(ctx, r.Client, db, old, locked)
+			if err != nil {
+				return ctrl.Result{}, err
 			}
+			applied.Message = redact.Text(applied.Message)
+			setCondition(&db.Status.Conditions, applied)
+			if applied.Status == metav1.ConditionFalse {
+				says := applied.Message
+				if problem != "" { // It ends with what StackGres says already.
+					says, _, _ = strings.Cut(says, ". StackGres says: ")
+				}
+				ready.Message += ". " + says
+				result.RequeueAfter = appliedCheck
+				restart = false
+			}
+		}
+		if restart {
+			ready.Message += ". Its latest change takes effect only when its pods start again"
 		}
 		backedUp, err := r.backUp(ctx, db, plan, problem == "")
 		if err != nil {
@@ -351,6 +379,12 @@ func (r *ChoDatabaseReconciler) isInSandbox(ctx context.Context, namespace strin
 // ensureSGCluster creates or updates a StackGres SGCluster for the database.
 func (r *ChoDatabaseReconciler) ensureSGCluster(ctx context.Context, db *choristerv1alpha1.ChoDatabase, name string, profileName string, instances int32, storageClassName string, plan *backupPlan) error {
 	own := buildSGCluster(db, name, profileName, instances, storageClassName)
+	if plan.restarts {
+		// StackGres then starts the pods again that differ from what they should be, one after the other.
+		if err := unstructured.SetNestedField(own.Object, "Always", "spec", "pods", "updateStrategy", "type"); err != nil {
+			return err
+		}
+	}
 	if plan.storage != "" {
 		// One a day, for as many days as an archived database is kept. Their time comes from startBackup.
 		keep := int64((archiveRetention(plan.app) + backupEvery - 1) / backupEvery)
@@ -408,7 +442,7 @@ func setFields(object, own map[string]any) {
 // of StackGres but its profile: StackGres makes a default for each one that is left out, and
 // starts nothing at all while one that is named is missing. For the backups see ensureSGCluster.
 func buildSGCluster(db *choristerv1alpha1.ChoDatabase, name, profileName string, instances int32, storageClassName string) *unstructured.Unstructured {
-	volumeSize := dbVolumeSize(db.Spec.Size)
+	volumeSize := validation.DatabaseVolume(db.Spec.Size)
 
 	persistentVolume := map[string]any{
 		"size": volumeSize,
@@ -429,6 +463,8 @@ func buildSGCluster(db *choristerv1alpha1.ChoDatabase, name, profileName string,
 		},
 		"pods": map[string]any{
 			"persistentVolume": persistentVolume,
+			// Else a new version of StackGres would start all databases again.
+			"updateStrategy": map[string]any{"type": "OnlyDbOps"},
 		},
 		"nonProductionOptions": map[string]any{
 			"disableClusterPodAntiAffinity": !db.Spec.HA,
@@ -463,20 +499,6 @@ func (r *ChoDatabaseReconciler) ensureSGInstanceProfile(ctx context.Context, db 
 	return r.ensureOwnFields(ctx, ofStackGres(db, sgInstanceProfileGVK, map[string]any{
 		"cpu": cpu, "memory": memory, "containers": starter, "requests": map[string]any{"containers": starter},
 	}), nil)
-}
-
-// dbVolumeSize returns the PVC size for the given database sizing tier.
-func dbVolumeSize(size string) string {
-	switch size {
-	case "small":
-		return "10Gi"
-	case "medium":
-		return "50Gi"
-	case "large":
-		return "200Gi"
-	default:
-		return "10Gi"
-	}
 }
 
 // dbProfileResources returns (cpu, memory) for the given database sizing tier.

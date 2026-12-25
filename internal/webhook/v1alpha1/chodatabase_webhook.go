@@ -61,9 +61,17 @@ func (v *ChoDatabaseCustomValidator) ValidateCreate(_ context.Context, obj *chor
 	return nil, nil
 }
 
-func (v *ChoDatabaseCustomValidator) ValidateUpdate(_ context.Context, _, newObj *choristerv1alpha1.ChoDatabase) (admission.Warnings, error) {
+func (v *ChoDatabaseCustomValidator) ValidateUpdate(ctx context.Context, oldObj, newObj *choristerv1alpha1.ChoDatabase) (admission.Warnings, error) {
 	chodatabaselog.Info("Validation for ChoDatabase upon update", "name", newObj.GetName())
-	return nil, validateChoDatabase(newObj)
+	if err := validateChoDatabase(newObj); err != nil || oldObj == nil || oldObj.Spec.Size == newObj.Spec.Size {
+		return nil, err
+	}
+	problem, err := validation.DatabaseShrinks(ctx, v.Reader, newObj.Namespace, newObj)
+	if problem == "" {
+		return nil, err
+	}
+	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: "ChoDatabase"}, newObj.Name,
+		field.ErrorList{field.Forbidden(field.NewPath("spec", "size"), problem)})
 }
 
 func (v *ChoDatabaseCustomValidator) ValidateDelete(ctx context.Context, obj *choristerv1alpha1.ChoDatabase) (admission.Warnings, error) {

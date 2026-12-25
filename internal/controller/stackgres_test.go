@@ -30,8 +30,10 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -754,6 +756,124 @@ var _ = Describe("A database with StackGres", func() {
 			}, "status", "managedSql", "scripts")).To(Succeed())
 		}
 		done := func(id, version int64) any { return map[string]any{"id": id, "version": version} }
+		// atWork is what there is when StackGres has made db, not yet written.
+		atWork := func(c client.Client, db *choristerv1alpha1.ChoDatabase) *world {
+			GinkgoHelper()
+			about := metav1.ObjectMeta{Namespace: db.Namespace, Name: "pay-main"}
+			cluster, err := clusterNow(ctx, c, client.ObjectKey{Namespace: about.Namespace, Name: about.Name})
+			Expect(err).NotTo(HaveOccurred())
+			w := &world{
+				set: &appsv1.StatefulSet{ObjectMeta: about, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1))}, Status: appsv1.StatefulSetStatus{ReadyReplicas: 1}},
+				lease: &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: about.Namespace, Name: about.Name, Annotations: map[string]string{ //nolint:staticcheck
+					"leader": "pay-main-0", "ttl": "45", "renewTime": time.Now().Add(-10 * time.Second).UTC().Format("2006-01-02T15:04:05.000000+00:00")}}},
+				cluster: cluster.(*unstructured.Unstructured), db: db,
+			}
+			ran(w, done(0, 0), done(1, 0))
+			return w
+		}
+
+		It("and Applied only when it runs with its size, for which it starts again", func() {
+			namespace, db := databaseAtWork()
+			writes, locked := 0, false
+			inner := withStackGres(&writes, namespace, db)
+			c := interceptor.NewClient(inner.(client.WithWatch), interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.UpdateOption) error {
+				if locked && o.GetObjectKind().GroupVersionKind() == sgClusterGVK {
+					return errors.New("SGCluster update is forbidden. It is locked by some SGBackup or SGDbOps that is currently running")
+				}
+				return c.Update(ctx, o, opts...)
+			}})
+			// says returns Ready, the reason of Applied, how StackGres is told to restart, what a promotion waits for and whether it can take hours.
+			says := func() []any {
+				GinkgoHelper()
+				_, err := (&ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme}).Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(db)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+				reason := ""
+				if applied := meta.FindStatusCondition(db.Status.Conditions, "Applied"); applied != nil {
+					reason = applied.Reason
+					Expect(meta.FindStatusCondition(db.Status.Conditions, "Ready").Message).To(Or(ContainSubstring(applied.Message), HavePrefix("Runs, and the Secret")))
+				}
+				cluster, err := clusterNow(ctx, c, client.ObjectKey{Namespace: "bank-pay", Name: "pay-main"})
+				Expect(err).NotTo(HaveOccurred())
+				restart, _, _ := unstructured.NestedString(cluster.(*unstructured.Unstructured).Object, "spec", "pods", "updateStrategy", "type")
+				waiting, _, paused, err := rolloutState(ctx, c, db.Namespace, []choristerv1alpha1.PromotedResource{{Kind: "ChoDatabase", Name: db.Name}})
+				Expect(err).NotTo(HaveOccurred())
+				return []any{db.Status.Ready, reason, restart, len(waiting) > 0, paused}
+			}
+			Expect(says()).To(Equal([]any{false, "", "OnlyDbOps", true, false}))
+			w := atWork(c, db)
+			has := func(cpu, memory string) corev1.ResourceRequirements {
+				return corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}}
+			}
+			its := metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-0", Labels: map[string]string{"stackgres.io/cluster-name": "pay-main"}}
+			pod := &corev1.Pod{ObjectMeta: its, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "patroni", Resources: has("1", "2Gi")}, {Name: "pgbouncer"}}}}
+			claim := &corev1.PersistentVolumeClaim{ObjectMeta: its, Status: corev1.PersistentVolumeClaimStatus{Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")}}}
+			for _, o := range []client.Object{w.set, w.lease, pod, claim} {
+				Expect(c.Create(ctx, o)).To(Succeed())
+			}
+			Expect(c.Update(ctx, w.cluster)).To(Succeed())
+			Expect(says()).To(Equal([]any{true, "AsAsked", "OnlyDbOps", false, false}))
+
+			By("a new size while a backup runs")
+			db.Spec.Size, locked = "medium", true
+			Expect(c.Update(ctx, db)).To(Succeed())
+			Expect(says()).To(Equal([]any{true, "WaitsForBackup", "OnlyDbOps", true, true}))
+
+			By("after it")
+			locked = false
+			Expect(says()).To(Equal([]any{true, "Restarts", "Always", true, false}))
+
+			By("a volume that can't grow")
+			pod.Spec.Containers[0].Resources = has("2", "4Gi")
+			Expect(c.Update(ctx, pod)).To(Succeed())
+			Expect(c.Create(ctx, &corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "e"}, Type: "Warning", Reason: "ClusterControllerFailed",
+				Message:        "only dynamically provisioned pvc can be resized. Received status: Status(apiVersion=v1, code=403)",
+				InvolvedObject: corev1.ObjectReference{Kind: "SGCluster", Name: "pay-main"}, LastTimestamp: metav1.Now()})).To(Succeed())
+			Expect(says()).To(Equal([]any{true, "VolumeTooSmall", "OnlyDbOps", true, false}))
+			Expect(meta.FindStatusCondition(db.Status.Conditions, "Ready").Message).To(ContainSubstring(
+				"Its volume has 10Gi, and the size medium has 50Gi. StackGres says: ClusterControllerFailed: only dynamically provisioned pvc can be resized. It has no backups"))
+
+			By("one that grew")
+			claim.Status.Capacity[corev1.ResourceStorage] = resource.MustParse("50Gi")
+			Expect(c.Status().Update(ctx, claim)).To(Succeed())
+			Expect(says()).To(Equal([]any{true, "AsAsked", "OnlyDbOps", false, false}))
+		})
+
+		It("which approvers of a new size know beforehand, and one that is too small is refused", func() {
+			_, there := databaseAtWork()
+			wanted := there.DeepCopy()
+			wanted.Namespace, wanted.Spec.Size = "bank-pay-sandbox-dana", "medium"
+			storage := func(size string) corev1.ResourceList {
+				return corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(size)}
+			}
+			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "d", Labels: map[string]string{"stackgres.io/cluster-name": "pay-main"}},
+				Spec:   corev1.PersistentVolumeClaimSpec{StorageClassName: ptr.To("fast"), Resources: corev1.VolumeResourceRequirements{Requests: storage("10Gi")}},
+				Status: corev1.PersistentVolumeClaimStatus{Capacity: storage("10Gi")}}
+			class := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "fast"}, AllowVolumeExpansion: ptr.To(true)}
+			told := func(production promotionContent) ([]string, string) {
+				GinkgoHelper()
+				c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(claim.DeepCopy(), class.DeepCopy()).Build()
+				content := promotionContent{{kindDatabase, wanted}}
+				says, err := content.resizes(ctx, c, "bank-pay", production)
+				Expect(err).NotTo(HaveOccurred())
+				refused, err := content.cantShrink(ctx, c, "bank-pay")
+				Expect(err).NotTo(HaveOccurred())
+				return says, refused
+			}
+			away := "ChoDatabase main gets the size medium instead of small. The database is away for about half a minute while it starts again"
+			says, refused := told(promotionContent{{kindDatabase, there}})
+			Expect(says).To(Equal([]string{away}))
+			Expect(refused).To(BeEmpty())
+			says, _ = told(nil)
+			Expect(says).To(BeEmpty(), "it is new")
+			class.AllowVolumeExpansion = nil
+			says, _ = told(promotionContent{{kindDatabase, there}})
+			Expect(says).To(Equal([]string{away + ". Its volume can't get bigger, because the StorageClass fast doesn't allow that, so this promotion won't be completed"}))
+
+			claim.Spec.Resources.Requests = storage("200Gi")
+			_, refused = told(promotionContent{{kindDatabase, there}})
+			Expect(refused).To(Equal("ChoDatabase/main can't get smaller: its volume has 200Gi, the size medium has 50Gi, and no volume gets smaller"))
+		})
 
 		DescribeTable("", func(broken func(w *world), want string) {
 			namespace, db := databaseAtWork()
@@ -773,16 +893,7 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(condition.Message).To(Equal("Can't be used: StackGres hasn't made its pods yet"))
 			Expect(result.RequeueAfter).To(Equal(notRunningRetry))
 
-			about := metav1.ObjectMeta{Namespace: db.Namespace, Name: "pay-main"}
-			cluster, err := clusterNow(ctx, c, client.ObjectKey{Namespace: about.Namespace, Name: about.Name})
-			Expect(err).NotTo(HaveOccurred())
-			w := &world{
-				set: &appsv1.StatefulSet{ObjectMeta: about, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1))}, Status: appsv1.StatefulSetStatus{ReadyReplicas: 1}},
-				lease: &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: about.Namespace, Name: about.Name, Annotations: map[string]string{ //nolint:staticcheck
-					"leader": "pay-main-0", "ttl": "45", "renewTime": time.Now().Add(-10 * time.Second).UTC().Format("2006-01-02T15:04:05.000000+00:00")}}},
-				cluster: cluster.(*unstructured.Unstructured), db: db,
-			}
-			ran(w, done(0, 0), done(1, 0))
+			w := atWork(c, db)
 			broken(w)
 			Expect(c.Create(ctx, w.set)).To(Succeed())
 			Expect(c.Create(ctx, w.lease)).To(Succeed())
@@ -802,13 +913,13 @@ var _ = Describe("A database with StackGres", func() {
 				Expect(condition.Status).To(Equal(metav1.ConditionFalse))
 				Expect(result.RequeueAfter).To(Equal(notRunningRetry))
 			}
-			waiting, unchecked, err := rolloutState(ctx, c, db.Namespace, []choristerv1alpha1.PromotedResource{{Kind: "ChoDatabase", Name: db.Name}})
+			waiting, unchecked, _, err := rolloutState(ctx, c, db.Namespace, []choristerv1alpha1.PromotedResource{{Kind: "ChoDatabase", Name: db.Name}})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(waiting).To(HaveLen(map[bool]int{true: 0, false: 1}[db.Status.Ready]), "a promotion waits for it")
 			Expect(unchecked).To(BeEmpty())
 		},
 			Entry("all of it", func(*world) {}, "Runs, and the Secret pay--database--main-credentials opens it. It has no backups"),
-			Entry("a new size", func(w *world) {
+			Entry("another change that waits for a restart", func(w *world) {
 				Expect(unstructured.SetNestedSlice(w.cluster.Object, []any{map[string]any{"type": "PendingRestart", "status": "True"}}, "status", "conditions")).To(Succeed())
 			}, "Runs, and the Secret pay--database--main-credentials opens it. Its latest change takes effect only when its pods start again. It has no backups"),
 			Entry("no pod", func(w *world) {

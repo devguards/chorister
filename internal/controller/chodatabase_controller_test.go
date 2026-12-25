@@ -38,6 +38,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 var _ = Describe("ChoDatabase Controller", func() {
@@ -451,10 +452,10 @@ var _ = Describe("ChoDatabase Controller", func() {
 		})
 
 		It("should map sizing tiers to resources", func() {
-			Expect(dbVolumeSize("small")).To(Equal("10Gi"))
-			Expect(dbVolumeSize("medium")).To(Equal("50Gi"))
-			Expect(dbVolumeSize("large")).To(Equal("200Gi"))
-			Expect(dbVolumeSize("unknown")).To(Equal("10Gi"))
+			Expect(validation.DatabaseVolume("small")).To(Equal("10Gi"))
+			Expect(validation.DatabaseVolume("medium")).To(Equal("50Gi"))
+			Expect(validation.DatabaseVolume("large")).To(Equal("200Gi"))
+			Expect(validation.DatabaseVolume("unknown")).To(Equal("10Gi"))
 
 			cpu, mem := dbProfileResources("small")
 			Expect(cpu).To(Equal("1"))

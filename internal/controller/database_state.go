@@ -192,7 +192,8 @@ func reportOfStackGres(ctx context.Context, c client.Client, key client.ObjectKe
 			time.Since(event.LastTimestamp.Time) > stackGresReport || !event.LastTimestamp.After(last) {
 			continue
 		}
-		last, message = event.LastTimestamp.Time, event.Reason+": "+strings.TrimSpace(event.Message)
+		said, _, _ := strings.Cut(event.Message, ". Received status: Status(") // The same once more.
+		last, message = event.LastTimestamp.Time, event.Reason+": "+strings.TrimSpace(said)
 	}
 	return message, nil
 }

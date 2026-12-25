@@ -47,6 +47,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/multicluster"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 const (
@@ -661,7 +662,7 @@ func requestedBy(obj client.Object) (one corev1.ResourceList, count int32, err e
 	case *choristerv1alpha1.ChoDatabase:
 		cpu, memory := dbProfileResources(o.Spec.Size)
 		resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
-		volume = resource.MustParse(dbVolumeSize(o.Spec.Size)) // from a list of ours
+		volume = resource.MustParse(validation.DatabaseVolume(o.Spec.Size)) // from a list of ours
 		if o.Spec.HA {
 			count = 2
 		}

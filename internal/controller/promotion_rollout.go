@@ -50,7 +50,7 @@ func isCopied(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 // once they run, as failed when they still don't after the limit.
 func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, production client.Client) (ctrl.Result, error) {
 	namespace := fmt.Sprintf("%s-%s", pr.Spec.Application, pr.Spec.Domain)
-	waiting, unchecked, err := rolloutState(ctx, production, namespace, pr.Status.Content.Resources)
+	waiting, unchecked, paused, err := rolloutState(ctx, production, namespace, pr.Status.Content.Resources)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -70,12 +70,18 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 	}
 
 	cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, "NotRunning", strings.Join(waiting, "; ")
+	if paused {
+		cond.Status, cond.Reason = metav1.ConditionUnknown, reasonBackupRuns
+	}
 	setCondition(&pr.Status.Conditions, cond)
+	if paused { // A backup can take hours. The time counts from when it is over.
+		return ctrl.Result{RequeueAfter: rolloutPoll}, r.Status().Update(ctx, pr)
+	}
 	limit := r.RolloutLimit
 	if limit == 0 {
 		limit = defaultRolloutLimit
 	}
-	since := meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionCopied).LastTransitionTime
+	since := meta.FindStatusCondition(pr.Status.Conditions, choristerv1alpha1.PromotionRolledOut).LastTransitionTime
 	if time.Since(since.Time) > limit {
 		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "RolloutFailed",
 			fmt.Sprintf("The approved resources are in production, but after %s they don't all run. %s", limit, cond.Message))
@@ -84,8 +90,9 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 }
 
 // rolloutState looks at the promoted resources in production. It returns those that
-// aren't ready with the reason, and those of which nobody checks whether they run.
-func rolloutState(ctx context.Context, production client.Client, namespace string, resources []choristerv1alpha1.PromotedResource) (waiting, unchecked []string, err error) {
+// aren't ready with the reason, and those of which nobody checks whether they run. paused says that a
+// database takes no change now because of a backup.
+func rolloutState(ctx context.Context, production client.Client, namespace string, resources []choristerv1alpha1.PromotedResource) (waiting, unchecked []string, paused bool, err error) {
 	for _, res := range resources {
 		name := res.Kind + "/" + res.Name
 		obj := &unstructured.Unstructured{}
@@ -94,7 +101,7 @@ func rolloutState(ctx context.Context, production client.Client, namespace strin
 			waiting = append(waiting, name+" isn't in production anymore")
 			continue
 		} else if err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		var status struct {
 			Status struct {
@@ -102,9 +109,10 @@ func rolloutState(ctx context.Context, production client.Client, namespace strin
 			} `json:"status"`
 		}
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &status); err != nil {
-			return nil, nil, fmt.Errorf("read the status of %s: %w", name, err)
+			return nil, nil, false, fmt.Errorf("read the status of %s: %w", name, err)
 		}
 		ready := meta.FindStatusCondition(status.Status.Conditions, "Ready")
+		applied := meta.FindStatusCondition(status.Status.Conditions, conditionApplied)
 		image, _, _ := unstructured.NestedString(obj.Object, "spec", "image")
 		image = registry.WithoutLogin(image)
 		switch {
@@ -114,9 +122,12 @@ func rolloutState(ctx context.Context, production client.Client, namespace strin
 			waiting = append(waiting, name+" wasn't picked up yet")
 		case ready.Status != metav1.ConditionTrue:
 			waiting = append(waiting, name+": "+ready.Message)
+		case applied != nil && applied.Status == metav1.ConditionFalse:
+			waiting = append(waiting, name+": "+applied.Message)
+			paused = paused || applied.Reason == reasonBackupRuns
 		case res.Kind == "ChoStorage":
 			unchecked = append(unchecked, name)
 		}
 	}
-	return waiting, unchecked, nil
+	return waiting, unchecked, paused, nil
 }

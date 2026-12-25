@@ -23,7 +23,10 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
@@ -97,6 +100,22 @@ var _ = Describe("ChoDatabase Webhook", func() {
 			Expect(of("shop-pay/pay-main/2026-12-25-04-24-21/17")).To(MatchError(ContainSubstring("PostgreSQL 16")))
 			for _, other := range []string{"bank-pay/pay-main/2026-12-25-04-24-21/16", "shop-pay/pay-other/2026-12-25-04-24-21/16", "shop-pay/pay-main//16"} {
 				Expect(of(other)).To(MatchError(ContainSubstring("isn't a backup of this database")), other)
+			}
+		})
+
+		It("Should deny a size for which the volume is too big already", func() {
+			sized := func(size string) *choristerv1alpha1.ChoDatabase {
+				return &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-pay-sandbox-dana", Name: "main"},
+					Spec: choristerv1alpha1.ChoDatabaseSpec{Application: "shop", Domain: "pay", Size: size}}
+			}
+			claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-pay-sandbox-dana", Name: "d", Labels: map[string]string{"stackgres.io/cluster-name": "pay-main"}},
+				Spec: corev1.PersistentVolumeClaimSpec{Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("50Gi")}}}}
+			validator := ChoDatabaseCustomValidator{Reader: fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(claim).Build()}
+			_, err := validator.ValidateUpdate(ctx, sized("medium"), sized("small"))
+			Expect(err).To(MatchError(ContainSubstring("spec.size: Forbidden: its volume has 50Gi, the size small has 10Gi, and no volume gets smaller")))
+			for before, after := range map[string]string{"medium": "large", "large": "medium", "small": "small"} {
+				_, err = validator.ValidateUpdate(ctx, sized(before), sized(after))
+				Expect(err).NotTo(HaveOccurred(), "from %s to %s", before, after)
 			}
 		})
 

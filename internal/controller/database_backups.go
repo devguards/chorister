@@ -39,6 +39,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/redact"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 const (
@@ -81,7 +82,7 @@ const (
 // nothing about how far it is. So this goes by the size of the volume: a full one has to get out with about
 // 17 MB/s before it is compressed.
 func backupTimeout(db *choristerv1alpha1.ChoDatabase) time.Duration {
-	volume := resource.MustParse(dbVolumeSize(db.Spec.Size))
+	volume := resource.MustParse(validation.DatabaseVolume(db.Spec.Size))
 	return 15*time.Minute + time.Duration(volume.Value()>>30)*time.Minute
 }
 
@@ -95,6 +96,8 @@ type backupPlan struct {
 	storage string
 	// problem says why the storage can't be used.
 	problem string
+	// restarts says that the database is about to start again, which would end a backup.
+	restarts bool
 }
 
 // planOf returns a plan that says so far whether db is in production.
@@ -202,9 +205,9 @@ func keepBackupSettings(there, own *unstructured.Unstructured) {
 	_ = unstructured.SetNestedSlice(own.Object, []any{merged}, field...) // It came from there.
 }
 
-// ranOut says whether StackGres stopped a backup because its time was over.
+// ranOut says of a failed backup whether StackGres stopped it because its time was over.
 func (b *sgBackup) ranOut() bool {
-	return b.Status.Process.Status == "Failed" && strings.HasSuffix(strings.TrimSpace(b.Status.Process.Failure), timedOut)
+	return strings.HasSuffix(strings.TrimSpace(b.Status.Process.Failure), timedOut)
 }
 
 // given returns how long a backup may take, or atLeast if nobody noted that.
@@ -366,7 +369,7 @@ func (r *ChoDatabaseReconciler) startBackup(ctx context.Context, db *choristerv1
 }
 
 // isLocked says whether StackGres refused a change of an SGCluster because it works on it: while a
-// backup runs, and for a minute after that.
+// backup runs, and for up to a minute after that.
 func isLocked(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "locked by some SGBackup")
 }
@@ -516,7 +519,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	if !asked.IsZero() {
 		since, retry = asked, lastBackupRetry
 	}
-	if runs && plan.storage != "" && have.due(since, retry) {
+	if runs && !plan.restarts && plan.storage != "" && have.due(since, retry) {
 		if err := r.startBackup(ctx, db, have); err != nil {
 			return "", err
 		}
