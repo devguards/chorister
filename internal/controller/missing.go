@@ -81,6 +81,8 @@ type componentsLost struct {
 	changing map[string]bool
 	// volumes is what status.volumes should be.
 	volumes map[string]choristerv1alpha1.PromotedVolume
+	// going says since when a component is being deleted that is still there, by its UID.
+	going map[string]*metav1.Time
 	// marks are the claims that need the mark that their time is over.
 	marks []*corev1.PersistentVolumeClaim
 	// elsewhere are the domains whose production is in another cluster, with its name.
@@ -140,7 +142,7 @@ func lookForLost(ctx context.Context, c client.Reader, app *choristerv1alpha1.Ch
 	if err != nil {
 		return nil, err
 	}
-	lost := &componentsLost{losses: map[string]loss{}, changing: map[string]bool{}, volumes: map[string]choristerv1alpha1.PromotedVolume{}}
+	lost := &componentsLost{losses: map[string]loss{}, changing: map[string]bool{}, volumes: map[string]choristerv1alpha1.PromotedVolume{}, going: map[string]*metav1.Time{}}
 	for _, pr := range executing {
 		for _, r := range pr.Status.Content.Resources {
 			lost.changing[componentKey(app.Name, pr.Spec.Domain, r)] = true
@@ -173,6 +175,8 @@ func lookForLost(ctx context.Context, c client.Reader, app *choristerv1alpha1.Ch
 					slices.Sort(one.claims)
 				}
 				lost.losses[key] = *one
+			} else if at := obj.GetDeletionTimestamp(); at != nil {
+				lost.going[component.UID] = at
 			}
 		}
 		if err := lost.findVolumes(ctx, c, app, domain, before[domain].Resources, after[domain].Resources, content[domain]); err != nil {
@@ -225,6 +229,13 @@ func (r *ChoApplicationReconciler) checkComplete(ctx context.Context, app *chori
 	for _, claim := range lost.marks {
 		if err := switchMark(ctx, r.Client, claim); err != nil {
 			return nil, nil, nil, err
+		}
+	}
+	for _, last := range app.Status.Promoted {
+		for i := range last.Resources {
+			if one := &last.Resources[i]; one.DeletedAt == nil {
+				one.DeletedAt = lost.going[one.UID]
+			}
 		}
 	}
 	next := map[string]string{}
@@ -352,7 +363,11 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 	if after == nil || after.Before(seen) {
 		after = seen
 	}
-	details := goneDetails(after, one.deleted, one.replaced)
+	deleted := one.deleted
+	if deleted == nil && one.volume == nil {
+		deleted = one.component.DeletedAt // It was still there then, for its last backup.
+	}
+	details := goneDetails(after, deleted, one.replaced)
 	details["component"] = ruleName(key)
 	details["state"] = one.state
 	for name, value := range map[string]string{"promotion": one.component.Request, "uid": one.component.UID, "image": one.component.Image} {
@@ -387,18 +402,18 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 		if app.Status.Missing[key] != "" {
 			after = nil // It was missing already then.
 		}
-		actor = destroyer(app, types.UID(details["uid"]), one.deleted, after, details)
+		actor = destroyer(app, types.UID(details["uid"]), deleted, after, details)
 	}
 	event := newAuditEvent(app, action, actor, auditResultSuccess, details, key, details["uid"], one.state)
 	event.Domain = one.domain
 	return event
 }
 
-const actorNotAskedReason = "the webhook that notes who deletes something in production did not see this, because it was not running or not asked. " +
+const actorNotAskedReason = "chorister has no note about who did this. The webhook that makes such notes may not have been running, or not asked. " +
 	"The audit log of the Kubernetes API server says who it was, if it is turned on"
 
 // destroyer returns who deleted what had uid in production, and adds when to the details. deleted
-// is when that began, if the object is still there to say so, and after is when chorister last saw it.
+// is when that began, if the object says so or said so while it was there, and after is when chorister last saw it.
 func destroyer(app *choristerv1alpha1.ChoApplication, uid types.UID, deleted, after *metav1.Time, details map[string]string) string {
 	var notes []choristerv1alpha1.ProductionDeletion
 	for _, d := range app.Status.Deletions {
@@ -433,6 +448,7 @@ func destroyer(app *choristerv1alpha1.ChoApplication, uid types.UID, deleted, af
 
 // forgetDeletions drops the notes about deletions that didn't happen or are on record. Those about
 // what counts as missing stay: there can be another event about that, when another one has its name.
+// So do those about what is going and not gone yet, which can take hours.
 func (l *componentsLost) forgetDeletions(app *choristerv1alpha1.ChoApplication) {
 	if len(l.changing) > 0 {
 		return // What a promotion works on is looked at later.
@@ -445,7 +461,16 @@ func (l *componentsLost) forgetDeletions(app *choristerv1alpha1.ChoApplication) 
 			needed[one.component.UID] = !one.expired
 		}
 	}
+	going := map[string]*metav1.Time{}
+	for _, last := range app.Status.Promoted {
+		for _, one := range last.Resources {
+			going[one.UID] = one.DeletedAt
+		}
+	}
 	app.Status.Deletions = slices.DeleteFunc(app.Status.Deletions, func(d choristerv1alpha1.ProductionDeletion) bool {
+		if at := going[string(d.UID)]; at != nil && at.Sub(d.At.Time).Abs() <= maxDeletionTime {
+			return false
+		}
 		return !needed[string(d.UID)] && time.Since(d.At.Time) > maxDeletionTime
 	})
 	if len(app.Status.Deletions) == 0 {

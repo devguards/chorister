@@ -437,6 +437,11 @@ type PromotedComponent struct {
 	// deletableAfter is there if it is archived, and says until when chorister keeps it.
 	// +optional
 	DeletableAfter *metav1.Time `json:"deletableAfter,omitempty"`
+
+	// deletedAt is there if somebody has deleted it and it isn't gone yet, and says since when.
+	// An archived database stays until it has its last backup.
+	// +optional
+	DeletedAt *metav1.Time `json:"deletedAt,omitempty"`
 }
 
 // ProductionDeletion is a note about somebody who deletes something in production.

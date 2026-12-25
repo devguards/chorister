@@ -38,7 +38,7 @@ import (
 
 const (
 	actorUnknownDetail = "actorUnknown"
-	actorUnknownReason = "the webhook that notes who changes an object did not see this change, because it was not running"
+	actorUnknownReason = "chorister has no note about who made this change. The webhook that makes such notes may not have been running, or not asked"
 	// The webhook may well have run: a note goes once its event is in the log.
 	actorOffRecordReason = "the record of the controller could not be relied on, and the object has no note about its last change, so the log may have the name already"
 

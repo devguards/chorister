@@ -287,5 +287,5 @@ func allowedBy(app *choristerv1alpha1.ChoApplication, name string) string {
 			return fmt.Sprintf("%s, allowed by %s at %s", name, e.User, e.At.UTC().Format(time.RFC3339))
 		}
 	}
-	return name + ", allowed by an unknown person: the webhook that notes who changes an object was not running"
+	return name + ", allowed by an unknown person: chorister has no note about who it was"
 }

@@ -776,6 +776,12 @@ spec:
                               and says until when chorister keeps it.
                             format: date-time
                             type: string
+                          deletedAt:
+                            description: |-
+                              deletedAt is there if somebody has deleted it and it isn't gone yet, and says since when.
+                              An archived database stays until it has its last backup.
+                            format: date-time
+                            type: string
                           hash:
                             description: hash is the SHA-256 over kind, name, labels
                               and spec.

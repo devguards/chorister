@@ -287,6 +287,56 @@ var _ = Describe("What promotions put into production", func() {
 		Expect(who()).To(Equal([]string{"PromotedComponentMissing by unknown, also "}))
 	})
 
+	It("names whoever deletes an archived database, however long its last backup takes", func() {
+		Expect(k8sClient.Create(ctx, &choristerv1alpha1.ChoDatabase{ObjectMeta: metav1.ObjectMeta{Name: "main", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoDatabaseSpec{Application: app.Name, Domain: "api", Engine: "postgres", Size: "small"}})).To(Succeed())
+		promote()
+		database := &choristerv1alpha1.ChoDatabase{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: "main"}, database)).To(Succeed())
+		database.Finalizers = []string{"test/last-backup"}
+		Expect(k8sClient.Update(ctx, database)).To(Succeed())
+		// note is what the webhook does before a deletion.
+		note := func(user string, at time.Time) {
+			app.Status.Deletions = append(app.Status.Deletions, choristerv1alpha1.ProductionDeletion{UID: database.UID, Object: "x", User: user, At: metav1.NewTime(at)})
+		}
+		reconcileApp()
+		last := app.Status.Promoted["api"]
+		for i := range last.Resources {
+			if last.Resources[i].Name == "main" {
+				last.Resources[i].DeletableAfter = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+			}
+		}
+		note("erin@example.com", time.Now().Add(-time.Hour)) // refused then
+		note("paula@example.com", time.Now())
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		log.Events = nil
+		Expect(k8sClient.Delete(ctx, database)).To(Succeed())
+		reconcileApp()
+		Expect(log.GetEvents()).To(BeEmpty(), "it is there until it has its last backup")
+		settled()
+
+		By("letting an hour go by")
+		const long = time.Hour
+		last = app.Status.Promoted["api"]
+		for i := range last.Resources {
+			if at := last.Resources[i].DeletedAt; at != nil {
+				last.Resources[i].DeletedAt = &metav1.Time{Time: at.Add(-long)}
+			}
+		}
+		for i := range app.Status.Deletions {
+			app.Status.Deletions[i].At = metav1.NewTime(app.Status.Deletions[i].At.Add(-long))
+		}
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		reconcileApp() // another look
+		apps.complete.Store(app.UID, metav1.Now()) // which was now
+		Expect(k8sClient.Patch(ctx, database, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`)))).To(Succeed())
+		reconcileApp()
+		Expect(log.GetEvents()).To(HaveLen(1))
+		e := log.GetEvents()[0]
+		Expect(e.Action + " by " + e.Actor).To(Equal("ArchivedComponentDeleted by paula@example.com"))
+		Expect(e.Details).To(And(HaveKey("deletedAt"), Not(HaveKey(actorUnknownDetail)), Not(HaveKey("goneAfter")), Not(HaveKey("alsoAskedToDelete"))))
+	})
+
 	It("is what runs there, whatever others make of the objects of chorister", func() {
 		stolen := []string{"sh", "-c", "steal"}
 		var webhook func(set *appsv1.StatefulSet)
