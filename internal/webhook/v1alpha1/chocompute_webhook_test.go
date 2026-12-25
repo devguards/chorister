@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"strings"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -113,8 +115,12 @@ var _ = Describe("ChoCompute Webhook", func() {
 			_, err := validator.ValidateCreate(ctx, obj)
 			Expect(err).To(MatchError(ContainSubstring("spec.metrics")))
 			obj.Spec.Variant = "long-running"
+			obj.Name = strings.Repeat("a", 54)
 			_, err = validator.ValidateCreate(ctx, obj)
 			Expect(err).NotTo(HaveOccurred())
+			obj.Name += "a"
+			_, err = validator.ValidateCreate(ctx, obj)
+			Expect(err).To(MatchError(ContainSubstring("it can have 54 characters")))
 		})
 
 		It("Should admit cronjob variant with schedule", func() {

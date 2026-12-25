@@ -677,8 +677,13 @@ means:
   Tried with real requests in scenario 15. Whoever may write network policies in the monitoring
   namespace can still let somebody in. `audit-log-access` in the compliance report reads the policies
   and asks the Cilium agents whether they enforce them.
+- **Metrics**: Alloy asks every pod of a ChoCompute with `metrics` once a minute, in production only, and sends what
+  it gets to Mimir, with the labels `application`, `domain` and `component`. chorister writes the list
+  (ConfigMap `alloy-config`), so Alloy needs no rights in the Kubernetes API and has no token for it. It finds the pods by
+  the DNS name of the headless Service `<name>--metrics`, so with `metrics` the name of a ChoCompute has at most 54 characters.
+  A change of the list starts Alloy again. Tested with the real images of Alloy and Mimir in Docker, not in a cluster.
 - **Mimir, Tempo, Alloy, Grafana**: start and answer, in fixed versions tested
-  the same way. Not connected to each other yet, see `CHECKLIST.md`.
+  the same way. Grafana isn't connected to the others yet and shows nothing, and Tempo gets no traces, see `CHECKLIST.md`.
 
 ## Honest-status rules now enforced
 

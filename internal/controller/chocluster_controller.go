@@ -452,6 +452,11 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		return err
 	}
 
+	alloyConf, err := r.reconcileAlloyConfig(ctx, monNs)
+	if err != nil {
+		return err
+	}
+
 	components := []observabilityComponent{
 		// Stop the old pod first: two can't use the volume at the same time.
 		{name: "loki", port: 3100, config: lokiConf, pod: lokiPod(inVersion(lokiImage, versions.Loki)),
@@ -460,10 +465,7 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 			mimirArgs(objectStorageFor(cluster, "metrics"), metricsRetention)...)},
 		{name: "tempo", port: 3200, pod: componentPod("tempo", inVersion(tempoImage, versions.Tempo),
 			tempoArgs(objectStorageFor(cluster, "traces"), tracesRetention)...)},
-		{name: "alloy", port: 12345, pod: componentPod("alloy", inVersion(alloyImage, versions.Alloy),
-			// The image's own arguments, plus an address others can reach.
-			"run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data",
-			"--server.http.listen-addr=0.0.0.0:12345")},
+		{name: "alloy", port: 12345, config: alloyConf, pod: alloyPod(inVersion(alloyImage, versions.Alloy))},
 		{name: "grafana", port: 3000, pod: componentPod("grafana", inVersion(grafanaImage, versions.Grafana))},
 	}
 
@@ -887,6 +889,8 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Loki has to keep audit events as long as the applications ask for.
 		Watches(&choristerv1alpha1.ChoApplication{}, handler.EnqueueRequestsFromMapFunc(r.allClusters),
 			builder.WithPredicates(auditRetentionChanged)).
+		// The collector has to know who has metrics.
+		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(metricsChanged)).
 		// Repairs the policies that close the monitoring stack when somebody changes them.
 		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(r.allClusters),
 			builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {

@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	"context"
+	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -27,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/registry"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -83,6 +85,10 @@ func validateChoCompute(compute *choristerv1alpha1.ChoCompute) error {
 
 	if compute.Spec.Metrics != nil && (compute.Spec.Variant == "job" || compute.Spec.Variant == "cronjob") {
 		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "metrics"), "a job is often gone before anybody asks for its metrics, so only long-running and gpu have them"))
+	}
+	if service := compiler.MetricsService(compute.Name); compute.Spec.Metrics != nil && len(service) > 63 {
+		allErrs = append(allErrs, field.Invalid(field.NewPath("metadata", "name"), compute.Name,
+			fmt.Sprintf("with spec.metrics it can have %d characters, because the Service that the collector looks for is called %s", 63-len(compiler.MetricsService("")), service)))
 	}
 
 	for i, env := range compute.Spec.Env {

@@ -24,9 +24,11 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -371,6 +373,36 @@ func TestOtherImages(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Metrics of a component get to Mimir, with the names of the component on them, whatever it says.
+func TestCollectorImage(t *testing.T) {
+	app, namespace, api := withMetrics()
+	r := newLokiReconciler(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "test"}}, app, namespace, api)
+	if err := r.reconcileObservability(context.Background(), &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "c"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	network := containerPrefix + "metrics"
+	docker(t, "network", "create", network)
+	t.Cleanup(func() { _ = exec.Command("docker", "network", "rm", network).Run() }) // after the containers
+	on := func(name string) []string { return []string{"--network", network, "--network-alias", name} }
+
+	page := sharedDir(t, 0o755, 0)
+	if err := os.WriteFile(filepath.Join(page, "metrics"), []byte("orders_total{application=\"bank\"} 7\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	component := containerPrefix + "component"
+	docker(t, slices.Concat([]string{"run", "-d", "--name", component, "-v", page + ":/www:ro"}, on("api--metrics.shop-web.svc.cluster.local"),
+		[]string{"busybox:1.36", "httpd", "-f", "-p", "9090", "-h", "/www"})...)
+	t.Cleanup(func() { removePod(component) })
+	mimir := startPod(t, r, deployment(t, r, "mimir"), 13241, podVolumes{}, on("mimir"), nil)
+	eventually(t, 90*time.Second, "Mimir ready", answers(mimir+"/ready"))
+	startPod(t, r, deployment(t, r, "alloy"), 13242, podVolumes{}, on("alloy"), nil)
+
+	query := `orders_total{application="shop",domain="web",component="api",exported_application="bank"}`
+	eventually(t, 3*time.Minute, "the metric of the component in Mimir", func() bool {
+		return bodyHas(mimir+"/prometheus/api/v1/query?query="+url.QueryEscape(query), `"7"`)
+	})
 }
 
 // Mimir's metrics go to a stand-in for S3 here. Tempo has no option for one

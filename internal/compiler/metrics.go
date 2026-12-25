@@ -42,6 +42,9 @@ const (
 	MonitoringComponent = "monitoring"
 )
 
+// MetricsService is the name of the Service that says where the pods of a component with metrics are.
+func MetricsService(compute string) string { return compute + "--metrics" }
+
 // Metrics are the components that say where their metrics are, and who may ask for them.
 type Metrics struct {
 	Computes []choristerv1alpha1.ChoCompute

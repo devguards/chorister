@@ -83,7 +83,7 @@ That's it. `chorister apply` and you get:
 - **JWT-authenticated ingress** via Gateway API + Cilium (planned: until tokens are checked, only paths declared public are published)
 - **Egress locked** to Stripe and Slack only — no surprise outbound traffic
 - **`standard` compliance** enforced: image scanning before promotion, audit logs to Loki, OPA admission policies, RBAC lifecycle, HA databases, continuous vulnerability scanning
-- **Grafana dashboards** with metrics, logs, and traces wired automatically
+- **Metrics** of each component that says where they are (`metrics: {port: 9090}`), collected without opening anything else (planned: Grafana dashboards with metrics, logs, and traces)
 
 All running on any K8s cluster. Same manifests on GKE, EKS, bare metal, or your laptop with Kind.
 

@@ -99,6 +99,28 @@ var _ = Describe("ChoCompute Controller", func() {
 	// -----------------------------------------------------------------------
 
 	Context("1A.5 — ChoCompute lifecycle", func() {
+		It("makes a Service that leads the collector to every pod, while there are metrics", func() {
+			compute := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "measured", Namespace: "default"},
+				Spec: choristerv1alpha1.ChoComputeSpec{Application: "myapp", Domain: "payments", Image: "nginx:latest", Metrics: &choristerv1alpha1.MetricsSpec{Port: 9090}}}
+			Expect(k8sClient.Create(ctx, compute)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, compute) }()
+			key := types.NamespacedName{Name: "measured", Namespace: "default"}
+			reconciler := &ChoComputeReconciler{Client: k8sClient, Scheme: k8sClient.Scheme()}
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			service, name := &corev1.Service{}, types.NamespacedName{Name: "measured--metrics", Namespace: "default"}
+			Expect(k8sClient.Get(ctx, name, service)).To(Succeed())
+			Expect(service.Spec.ClusterIP).To(Equal(corev1.ClusterIPNone))
+			Expect(service.Spec.Selector).To(HaveKeyWithValue("app", "measured"))
+
+			Expect(k8sClient.Get(ctx, key, compute)).To(Succeed())
+			compute.Spec.Metrics = nil
+			Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+			_, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(errors.IsNotFound(k8sClient.Get(ctx, name, service))).To(BeTrue())
+		})
+
 		It("should create Deployment and Service for long-running compute", func() {
 			replicas := int32(2)
 			port := int32(8080)

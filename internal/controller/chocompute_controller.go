@@ -44,6 +44,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -121,6 +122,9 @@ func (r *ChoComputeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			if err := r.reconcileService(ctx, made, compute); err != nil {
 				return ctrl.Result{}, err
 			}
+		}
+		if err := r.reconcileMetricsService(ctx, made, compute); err != nil {
+			return ctrl.Result{}, err
 		}
 		if err := r.reconcileHPA(ctx, made, compute); err != nil {
 			return ctrl.Result{}, err
@@ -340,6 +344,33 @@ func (r *ChoComputeReconciler) reconcileService(ctx context.Context, made *maker
 		return err
 	}
 
+	return made.put(ctx, desired)
+}
+
+// reconcileMetricsService makes a Service without an address of its own, whose name leads to every
+// pod: the collector has to ask each of them, also those that aren't ready.
+func (r *ChoComputeReconciler) reconcileMetricsService(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
+	name := compiler.MetricsService(compute.Name)
+	if compute.Spec.Metrics == nil {
+		return r.deleteOwned(ctx, compute, name, &corev1.Service{})
+	}
+	labels := computeLabels(compute)
+	desired := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: compute.Namespace, Labels: labels},
+		Spec: corev1.ServiceSpec{
+			ClusterIP:                corev1.ClusterIPNone,
+			Selector:                 labels,
+			PublishNotReadyAddresses: true,
+			Ports: []corev1.ServicePort{{
+				Port:       compute.Spec.Metrics.Port,
+				TargetPort: intstr.FromInt32(compute.Spec.Metrics.Port),
+				Protocol:   corev1.ProtocolTCP,
+			}},
+		},
+	}
+	if err := controllerutil.SetControllerReference(compute, desired, r.Scheme); err != nil {
+		return err
+	}
 	return made.put(ctx, desired)
 }
 
