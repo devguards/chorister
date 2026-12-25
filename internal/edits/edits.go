@@ -36,6 +36,7 @@ const Annotation = "chorister.dev/edits"
 // WithoutBackup by that of a database that may be deleted without a last backup.
 const (
 	Spec          = "spec"
+	Creation      = "creation" // of a component in a sandbox
 	Deletion      = "deletion"
 	Isolated      = "isolated:"
 	Restored      = "restored:"
@@ -50,6 +51,14 @@ const Controller = "system:chorister-controller"
 // and one kind of change, so this only matters when the controller can't write
 // events for long.
 const maxNotes = 100
+
+// maxFields and maxFieldLen limit the names of fields in a note: all annotations of an
+// object have to fit into 256 KiB. After them comes moreFields.
+const (
+	maxFields   = 20
+	maxFieldLen = 100
+	moreFields  = "and more"
+)
 
 // ErrTooMany refuses a change, because dropping a name isn't an option.
 var ErrTooMany = errors.New("too many changes by different people are not in the audit log yet, " +
@@ -66,14 +75,23 @@ type Edit struct {
 	At         time.Time `json:"at"`
 	Generation int64     `json:"generation,omitempty"`
 	Count      int       `json:"count"`
+	// Fields are the names of what the changes of a component in a sandbox touched.
+	Fields []string `json:"fields,omitempty"`
 }
 
+// maxSingly is how many notes about a component there can be before those of one person
+// become one.
+const maxSingly = 20
+
 // Of returns the notes on obj, oldest first.
-func Of(obj metav1.Object) []Edit {
+func Of(obj metav1.Object) []Edit { return OfNotes(obj.GetAnnotations()[Annotation]) }
+
+// OfNotes reads the value of the annotation.
+func OfNotes(notes string) []Edit {
 	var list []Edit
 	// Only the webhook writes this. If it can't be read after all, the controller
 	// says that it doesn't know who it was.
-	_ = json.Unmarshal([]byte(obj.GetAnnotations()[Annotation]), &list)
+	_ = json.Unmarshal([]byte(notes), &list)
 	return list
 }
 
@@ -101,12 +119,60 @@ func Add(list []Edit, recorded int64, edit Edit) ([]Edit, error) {
 		return e.Seq > recorded && e.User == edit.User && e.What == edit.What
 	}); i >= 0 {
 		edit.Count += list[i].Count
+		edit.Fields = append(slices.Clone(list[i].Fields), edit.Fields...)
 		list = slices.Delete(list, i, i+1)
 	}
+	edit.Fields = shortNames(edit.Fields)
 	// A deletion always gets through: it is the last thing that can happen here.
 	// Isolating a domain does too: an emergency can't wait for the log.
 	if len(list) >= maxNotes && edit.What != Deletion && !strings.HasPrefix(edit.What, Isolated) {
 		return nil, ErrTooMany
 	}
 	return append(list, edit), nil
+}
+
+// AddSingly notes another change with a note of its own, as long as there are not too many. So
+// it does no harm if recorded is out of date, and an event tells only of changes since the last one.
+func AddSingly(list []Edit, recorded int64, edit Edit) ([]Edit, error) {
+	if len(list) >= maxSingly {
+		return Add(list, recorded, edit)
+	}
+	added, err := Add(nil, max(Last(list), recorded), edit)
+	return append(slices.Clone(list), added...), err
+}
+
+// Merge makes one note of those about the same kind of change by the same person, in the
+// place of the last of them.
+func Merge(list []Edit) []Edit {
+	var merged []Edit
+	for _, e := range list {
+		if i := slices.IndexFunc(merged, func(m Edit) bool { return m.User == e.User && m.What == e.What }); i >= 0 {
+			e.Count += merged[i].Count
+			e.Fields = shortNames(append(slices.Clone(merged[i].Fields), e.Fields...))
+			merged = slices.Delete(merged, i, i+1)
+		}
+		merged = append(merged, e)
+	}
+	return merged
+}
+
+// shortNames returns the names once each, as many and as long as a note has room for.
+func shortNames(names []string) []string {
+	var short []string
+	more := false
+	for _, name := range names {
+		if runes := []rune(name); len(runes) > maxFieldLen {
+			name = string(runes[:maxFieldLen]) + "..."
+		}
+		switch {
+		case name == moreFields, len(short) == maxFields && !slices.Contains(short, name):
+			more = true
+		case !slices.Contains(short, name):
+			short = append(short, name)
+		}
+	}
+	if more {
+		short = append(short, moreFields)
+	}
+	return short
 }

@@ -492,9 +492,16 @@ means:
   `Failed`. The application is gone when they are. A promotion
   request or a membership that is deleted before the controller has seen it leaves none either.
   Such a membership never gave any access.
-  A ChoDatabase, ChoCompute, ChoQueue, ChoCache or ChoStorage that somebody makes, edits
-  or deletes leaves no event; what a promotion copies is in the event of the promotion.
-  In production only promotions change a ChoNetwork, so its events also name the promotion and
+- **What people do in a sandbox**: making, editing or deleting a ChoDatabase, ChoCompute, ChoQueue,
+  ChoCache or ChoStorage there is `SandboxComponentCreated`, `...Changed` or `...Deleted`, with who, when, the
+  names of the fields that changed and the content, without values of variables, commands and labels. Several edits
+  of one component within 10 seconds become one event for each person with their number, and only the last content
+  is in it. Labels and annotations of the component aren't content. Nothing in the sandbox waits for this: while the log is
+  down, the names wait on the objects and in the status of the ChoSandbox. Only the namespace
+  of a sandbox that somebody deletes stays until the log has everything. In production a promotion makes
+  these changes, and its event has them. What happened while the webhooks were off has the actor `unknown`, and so
+  does a deletion in a sandbox on a second cluster. Tested with an API server, not on a real cluster.
+- **The network in production**: only promotions change a ChoNetwork, so its events also name the promotion and
   who requested and approved it (`promotion`, `requestedBy`, `approvedBy`).
   Events about a spec name what changed and show each changed part on its own
   (`changed`, `spec.policy`), with a hash over the whole spec. A single part above
@@ -636,7 +643,7 @@ application). `Ready` doesn't depend on that condition. The list is
 | **ChoQueue** | `type` nats, `size` small, medium or large, `resources`, `storageSize`. Status `ready`, `lifecycle`, `archivedAt`, `deletableAfter` | `jetStream.maxBytes`*: limits only streams in memory | `type` streaming* (`Ready` is False), `jetStream.retention`* other than limits, `jetStream.maxAge`*, any other `size`* |
 | **ChoStorage** | `variant` block, `size`, `accessMode`, `storageClass`. Status `lifecycle`, `archivedAt`, `deletableAfter` | `variant` file: the same volume as block. An edit of an existing volume does nothing. `Ready`: Kubernetes was asked for the volume | `variant` object* with `objectBackend` (`Ready` is False). Status `endpoint`, `bucketName`, `credentialsSecretRef`: always empty |
 | **ChoNetwork** | `egress.allowlist`, `ingress.from`, `ingress.port`, `ingress.routes[]` with `auth: none`. Status `ready`, `audited`, `rules` | Condition `JWTEnforced`: says that logins aren't checked; `Ready` is False then | `ingress.auth.jwt`*, `ingress.routes[].claims`*, `ingress.routes[].hmac`*: such paths stay closed. Not in `SpecEnforced`, because `JWTEnforced` says it |
-| **ChoSandbox** | All of the spec. Status `phase`, `namespace`, `cluster`, `lastApplyTime`, `audited`, `rules`, conditions | `estimatedMonthlyCost`: what the components ask for, by `resources` or `size`, with volumes. 0.00 without rates, empty if it can't be calculated. A compute without `resources` counts as nothing | |
+| **ChoSandbox** | All of the spec. Status `phase`, `namespace`, `cluster`, `lastApplyTime`, `audited`, `components`, `deletions`, `rules`, conditions | `estimatedMonthlyCost`: what the components ask for, by `resources` or `size`, with volumes. 0.00 without rates, empty if it can't be calculated. A compute without `resources` counts as nothing | |
 | **ChoDomainMembership** | `application`, `domain`, `identity`, `role`, `expiresAt`, all of the status | `source`: recorded | `oidcGroup`*: nobody looks whether the person is still in the group |
 | **ChoPromotionRequest** | `application`, `domain`, `sandbox`, `requestedBy`, all of the status | `diff`, `externalRef`, `compiledWithRevision`: recorded as the requester wrote them, not checked | |
 | **ChoVulnerabilityReport** | All. Made by the controller | | |

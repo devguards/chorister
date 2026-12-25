@@ -44,6 +44,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 )
@@ -67,11 +68,12 @@ func SetupEditsWebhookWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 	server := mgr.GetWebhookServer()
-	server.Register(mutateEditsPath, &webhook.Admission{Handler: &editRecorder{controllerUser: self}})
+	server.Register(mutateEditsPath, &webhook.Admission{Handler: &editRecorder{controllerUser: self, client: mgr.GetClient()}})
 	server.Register(validateDeletionPath, &webhook.Admission{Handler: &deletionRecorder{
 		controllerUser: self, reader: mgr.GetAPIReader(), writer: mgr.GetClient()}})
 	server.Register(mutateBackupJobPath, &webhook.Admission{Handler: backupJobs{}})
-	server.Register(validateActivityPath, &webhook.Admission{Handler: &activityRecorder{controllerUser: self, client: mgr.GetClient()}})
+	server.Register(validateActivityPath, &webhook.Admission{Handler: &activityRecorder{
+		controllerUser: self, client: mgr.GetClient(), reader: mgr.GetAPIReader()}})
 	return nil
 }
 
@@ -107,17 +109,18 @@ func byController(self string, user authenticationv1.UserInfo) bool {
 		(!strings.HasPrefix(self, "system:serviceaccount:") || len(user.Extra[podOfToken]) > 0)
 }
 
-// +kubebuilder:webhook:path=/mutate-chorister-dev-v1alpha1-edits,mutating=true,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=choapplications;choapplications/status;choclusters;choclusters/status;chodomainmemberships;chodomainmemberships/status;chosandboxes;chosandboxes/status;chonetworks;chonetworks/status;chopromotionrequests;chovulnerabilityreports;chovulnerabilityreports/status,verbs=create;update,versions=v1alpha1,name=medits-v1alpha1.kb.io,admissionReviewVersions=v1,reinvocationPolicy=IfNeeded
+// +kubebuilder:webhook:path=/mutate-chorister-dev-v1alpha1-edits,mutating=true,failurePolicy=fail,sideEffects=None,groups=chorister.dev,resources=choapplications;choapplications/status;choclusters;choclusters/status;chodomainmemberships;chodomainmemberships/status;chosandboxes;chosandboxes/status;chonetworks;chonetworks/status;chopromotionrequests;chovulnerabilityreports;chovulnerabilityreports/status;chocomputes;chodatabases;choqueues;chocaches;chostorages,verbs=create;update,versions=v1alpha1,name=medits-v1alpha1.kb.io,admissionReviewVersions=v1,reinvocationPolicy=IfNeeded
 
 // editRecorder notes who changes the spec, or isolates a domain, in an annotation
 // that nobody else can write. What it doesn't note is what the audit log doesn't
 // tell about, such as labels.
 type editRecorder struct {
 	controllerUser string
+	client         client.Reader
 }
 
 // Handle implements admission.Handler.
-func (r *editRecorder) Handle(_ context.Context, req admission.Request) admission.Response {
+func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admission.Response {
 	var before, after auditedObject
 	if err := before.parse(req.OldObject.Raw); err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
@@ -127,6 +130,9 @@ func (r *editRecorder) Handle(_ context.Context, req admission.Request) admissio
 	}
 	user := req.UserInfo.Username
 	own := byController(r.controllerUser, req.UserInfo)
+	if isComponent(req.Kind.Kind) {
+		return r.noteComponent(ctx, req, &before, &after, own)
+	}
 
 	// Kubernetes deletes an object when its owners are gone, or never were. The audit log would
 	// name the garbage collector then, and not who wrote the owner. chorister gives none of these an owner.
@@ -189,6 +195,52 @@ func (r *editRecorder) Handle(_ context.Context, req admission.Request) admissio
 	for _, what := range changes {
 		var err error
 		if notes, err = edits.Add(notes, recorded, edits.Edit{User: user, What: what, At: time.Now(), Generation: generation}); err != nil {
+			return admission.Denied(err.Error())
+		}
+	}
+	return patchNotes(&after.Metadata, notes)
+}
+
+// isComponent tells whether an object of this kind says nothing about itself in its status: if
+// it is in a sandbox, the audit log hears of it from there. A ChoNetwork has a record of its own.
+func isComponent(kind string) bool {
+	return slices.Contains([]string{"ChoCompute", "ChoDatabase", "ChoQueue", "ChoCache", "ChoStorage"}, kind)
+}
+
+// noteComponent notes who changes a component, and which fields. chorister changes those in
+// production, and that is on record as a promotion.
+func (r *editRecorder) noteComponent(ctx context.Context, req admission.Request, before, after *auditedObject, own bool) admission.Response {
+	sandboxes, err := sandboxesOf(ctx, r.client, req.Namespace)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
+	user := req.UserInfo.Username
+	if own {
+		if len(sandboxes) == 0 {
+			return admission.Allowed("")
+		}
+		user = edits.Controller
+	}
+	var recorded int64
+	for i := range sandboxes {
+		if known := sandboxes[i].Status.Components[req.Kind.Kind+"/"+before.Metadata.Name]; known.UID != "" && known.UID == before.Metadata.UID {
+			recorded = known.Edits
+		}
+	}
+	notes := slices.DeleteFunc(edits.Of(&before.Metadata), func(e edits.Edit) bool { return e.Seq <= recorded })
+	if !equality.Semantic.DeepEqual(before.content, after.content) {
+		edit := edits.Edit{User: user, What: edits.Creation, At: time.Now(), Generation: before.Metadata.Generation + 1}
+		if req.Operation == admissionv1.Update {
+			edit.What = edits.Spec
+			changes, err := diff.Fields(before.content["spec"], after.content["spec"])
+			if err != nil {
+				return admission.Errored(http.StatusBadRequest, err)
+			}
+			for _, change := range changes {
+				edit.Fields = append(edit.Fields, change.Path)
+			}
+		}
+		if notes, err = edits.AddSingly(notes, recorded, edit); err != nil {
 			return admission.Denied(err.Error())
 		}
 	}

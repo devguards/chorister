@@ -20,12 +20,18 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
+	admissionv1 "k8s.io/api/admission/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -35,32 +41,49 @@ const validateActivityPath = "/validate-chorister-dev-v1alpha1-activity"
 
 // activityRecorder notes when somebody last worked in a sandbox, because one that nobody
 // uses is removed after some days. Whoever works there may not write that, and it
-// doesn't matter which tool they use.
+// doesn't matter which tool they use. It also notes who deletes a component, because that
+// can't be written on the component any more.
 type activityRecorder struct {
 	controllerUser string
 	client         client.Client
+	reader         client.Reader // not from a cache
 }
 
-// sameActivity is how old the note may get while somebody works, so that a file with
-// twenty components doesn't write it twenty times.
-const sameActivity = time.Minute
+const (
+	// sameActivity is how old the note may get while somebody works, so that a file with
+	// twenty components doesn't write it twenty times.
+	sameActivity = time.Minute
+
+	// maxDeletions is from how many notes on those about one name by one user become one. As
+	// long as the audit log can be written, they don't get that many.
+	maxDeletions = 100
+)
 
 // Handle implements admission.Handler. It refuses a change that it can't note: the sandbox
-// could otherwise be removed although somebody uses it.
+// could otherwise be removed although somebody uses it, or nobody would know who took what
+// out of it.
 func (r *activityRecorder) Handle(ctx context.Context, req admission.Request) admission.Response {
-	if req.DryRun != nil && *req.DryRun || byController(r.controllerUser, req.UserInfo) {
+	own := byController(r.controllerUser, req.UserInfo)
+	deletes := req.Operation == admissionv1.Delete && isComponent(req.Kind.Kind)
+	if req.DryRun != nil && *req.DryRun || own && !deletes {
 		return admission.Allowed("")
 	}
-	list := &choristerv1alpha1.ChoSandboxList{}
-	if err := r.client.List(ctx, list); err != nil {
-		return admission.Errored(http.StatusInternalServerError, fmt.Errorf("look for the sandbox: %w", err))
+	sandboxes, err := sandboxesOf(ctx, r.client, req.Namespace)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
 	}
-	for i := range list.Items {
-		sandbox := &list.Items[i]
-		if ownership.ForSandbox(sandbox).Namespace != req.Namespace || !sandbox.DeletionTimestamp.IsZero() {
-			continue
+	for i := range sandboxes {
+		sandbox := &sandboxes[i]
+		ends := !sandbox.DeletionTimestamp.IsZero()
+		// Kubernetes deletes what is in the namespace of a sandbox that ends.
+		withSandbox := ends && strings.HasPrefix(req.UserInfo.Username, "system:serviceaccount:kube-system:")
+		if deletes && !withSandbox {
+			if err := r.noteDeletion(ctx, sandbox, req, own); err != nil {
+				editslog.Error(err, "Could not note who deletes a component", "sandbox", sandbox.Name, "namespace", sandbox.Namespace)
+				return admission.Errored(http.StatusInternalServerError, fmt.Errorf("note for the audit log who deletes this: %w", err))
+			}
 		}
-		if last := sandbox.Status.LastApplyTime; last != nil && time.Since(last.Time) < sameActivity {
+		if last := sandbox.Status.LastApplyTime; own || ends || last != nil && time.Since(last.Time) < sameActivity {
 			continue
 		}
 		patch := fmt.Sprintf(`{"status":{"lastApplyTime":%q}}`, time.Now().UTC().Format(time.RFC3339))
@@ -70,4 +93,70 @@ func (r *activityRecorder) Handle(ctx context.Context, req admission.Request) ad
 		}
 	}
 	return admission.Allowed("")
+}
+
+// sandboxesOf returns the sandboxes whose namespace this is: one, or none if it is another
+// namespace or the sandbox is known to another cluster only.
+func sandboxesOf(ctx context.Context, c client.Reader, namespace string) ([]choristerv1alpha1.ChoSandbox, error) {
+	list := &choristerv1alpha1.ChoSandboxList{}
+	if err := c.List(ctx, list); err != nil {
+		return nil, fmt.Errorf("look for the sandbox: %w", err)
+	}
+	return slices.DeleteFunc(list.Items, func(s choristerv1alpha1.ChoSandbox) bool {
+		return ownership.ForSandbox(&s).Namespace != namespace
+	}), nil
+}
+
+// noteDeletion notes in the status of a sandbox who deletes a component in it.
+func (r *activityRecorder) noteDeletion(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, req admission.Request, own bool) error {
+	// The name isn't in the request when many objects are deleted at once.
+	var old auditedObject
+	if err := old.parse(req.OldObject.Raw); err != nil {
+		return err
+	}
+	if !old.Metadata.DeletionTimestamp.IsZero() {
+		return nil // It goes already, and not because of this request.
+	}
+	note := choristerv1alpha1.ComponentDeletion{
+		Component:  req.Kind.Kind + "/" + old.Metadata.Name,
+		UID:        old.Metadata.UID,
+		User:       req.UserInfo.Username,
+		At:         metav1.Now(),
+		Generation: old.Metadata.Generation,
+		Notes:      old.Metadata.Annotations[edits.Annotation],
+	}
+	if own {
+		note.User = edits.Controller
+	}
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		fresh := &choristerv1alpha1.ChoSandbox{}
+		if err := r.reader.Get(ctx, client.ObjectKeyFromObject(sandbox), fresh); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		before := fresh.DeepCopy()
+		fresh.Status.Deletions = addDeletion(fresh.Status.Deletions, note)
+		return client.IgnoreNotFound(r.client.Status().Patch(ctx, fresh, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
+	})
+}
+
+// addDeletion adds a note after the others. The API server can ask twice about one deletion.
+func addDeletion(list []choristerv1alpha1.ComponentDeletion, note choristerv1alpha1.ComponentDeletion) []choristerv1alpha1.ComponentDeletion {
+	list = slices.DeleteFunc(slices.Clone(list), func(d choristerv1alpha1.ComponentDeletion) bool {
+		return d.UID == note.UID && d.User == note.User
+	})
+	if len(list) >= maxDeletions {
+		if i := slices.IndexFunc(list, func(d choristerv1alpha1.ComponentDeletion) bool {
+			return d.User == note.User && d.Component == note.Component
+		}); i >= 0 {
+			note.Earlier += list[i].Earlier + 1
+			note.EarlierEditors = append(note.EarlierEditors, list[i].EarlierEditors...)
+			for _, e := range edits.OfNotes(list[i].Notes) {
+				note.EarlierEditors = append(note.EarlierEditors, e.User)
+			}
+			slices.Sort(note.EarlierEditors)
+			note.EarlierEditors = slices.Compact(note.EarlierEditors)
+			list = slices.Delete(list, i, i+1)
+		}
+	}
+	return append(list, note)
 }

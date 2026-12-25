@@ -18,6 +18,7 @@ package v1alpha1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // ChoSandboxSpec defines the desired state of ChoSandbox.
@@ -51,6 +52,17 @@ type ChoSandboxStatus struct {
 	// +optional
 	Audited *AuditedState `json:"audited,omitempty"`
 
+	// components are those in the sandbox that the audit log tells of, by kind and name such
+	// as ChoCompute/web. chorister compares them with what is there.
+	// +optional
+	Components map[string]AuditedComponent `json:"components,omitempty"`
+
+	// deletions are the notes of chorister's webhook about who deletes components in the
+	// sandbox, until the audit log has them. The components themselves can't tell it.
+	// +listType=atomic
+	// +optional
+	Deletions []ComponentDeletion `json:"deletions,omitempty"`
+
 	// rules is what chorister knows about the network rules it looks after here.
 	// +optional
 	Rules *NetworkRules `json:"rules,omitempty"`
@@ -81,6 +93,56 @@ type ChoSandboxStatus struct {
 	// Empty means the sandbox runs on the home cluster (single-cluster mode).
 	// +optional
 	Cluster string `json:"cluster,omitempty"`
+}
+
+// AuditedComponent is how the audit log knows a component in a sandbox.
+type AuditedComponent struct {
+	// uid tells it from another one with the same name.
+	UID types.UID `json:"uid"`
+
+	// generation is the metadata.generation the last event was written for.
+	Generation int64 `json:"generation"`
+
+	// edits is up to which note of the webhook in the annotation chorister.dev/edits of the
+	// component the changes are on record.
+	// +optional
+	Edits int64 `json:"edits,omitempty"`
+
+	// at is when the last event was made.
+	At metav1.Time `json:"at"`
+}
+
+// ComponentDeletion is a note about somebody who deletes a component in a sandbox.
+type ComponentDeletion struct {
+	// component is its kind and name, such as ChoCompute/web.
+	Component string `json:"component"`
+
+	// uid is that of the component.
+	UID types.UID `json:"uid"`
+
+	// user is who deletes it.
+	User string `json:"user"`
+
+	// at is when.
+	At metav1.Time `json:"at"`
+
+	// generation is what its metadata.generation was then.
+	Generation int64 `json:"generation"`
+
+	// notes are those of the webhook about who edited it, as JSON. They go together with
+	// the component, and not all may be on record.
+	// +optional
+	Notes string `json:"notes,omitempty"`
+
+	// earlier counts deletions of others with this name by the same user that this note stands
+	// for too, because the audit log couldn't be written for long.
+	// +optional
+	Earlier int32 `json:"earlier,omitempty"`
+
+	// earlierEditors are the people who made or edited those.
+	// +listType=set
+	// +optional
+	EarlierEditors []string `json:"earlierEditors,omitempty"`
 }
 
 // +kubebuilder:object:root=true

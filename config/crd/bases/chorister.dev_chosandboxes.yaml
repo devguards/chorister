@@ -167,6 +167,38 @@ spec:
                   cluster is the name of the registered cluster where this sandbox was created.
                   Empty means the sandbox runs on the home cluster (single-cluster mode).
                 type: string
+              components:
+                additionalProperties:
+                  description: AuditedComponent is how the audit log knows a component
+                    in a sandbox.
+                  properties:
+                    at:
+                      description: at is when the last event was made.
+                      format: date-time
+                      type: string
+                    edits:
+                      description: |-
+                        edits is up to which note of the webhook in the annotation chorister.dev/edits of the
+                        component the changes are on record.
+                      format: int64
+                      type: integer
+                    generation:
+                      description: generation is the metadata.generation the last
+                        event was written for.
+                      format: int64
+                      type: integer
+                    uid:
+                      description: uid tells it from another one with the same name.
+                      type: string
+                  required:
+                  - at
+                  - generation
+                  - uid
+                  type: object
+                description: |-
+                  components are those in the sandbox that the audit log tells of, by kind and name such
+                  as ChoCompute/web. chorister compares them with what is there.
+                type: object
               conditions:
                 description: conditions represent the current state of the sandbox.
                 items:
@@ -227,6 +259,59 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              deletions:
+                description: |-
+                  deletions are the notes of chorister's webhook about who deletes components in the
+                  sandbox, until the audit log has them. The components themselves can't tell it.
+                items:
+                  description: ComponentDeletion is a note about somebody who deletes
+                    a component in a sandbox.
+                  properties:
+                    at:
+                      description: at is when.
+                      format: date-time
+                      type: string
+                    component:
+                      description: component is its kind and name, such as ChoCompute/web.
+                      type: string
+                    earlier:
+                      description: |-
+                        earlier counts deletions of others with this name by the same user that this note stands
+                        for too, because the audit log couldn't be written for long.
+                      format: int32
+                      type: integer
+                    earlierEditors:
+                      description: earlierEditors are the people who made or edited
+                        those.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    generation:
+                      description: generation is what its metadata.generation was
+                        then.
+                      format: int64
+                      type: integer
+                    notes:
+                      description: |-
+                        notes are those of the webhook about who edited it, as JSON. They go together with
+                        the component, and not all may be on record.
+                      type: string
+                    uid:
+                      description: uid is that of the component.
+                      type: string
+                    user:
+                      description: user is who deletes it.
+                      type: string
+                  required:
+                  - at
+                  - component
+                  - generation
+                  - uid
+                  - user
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               estimatedMonthlyCost:
                 description: estimatedMonthlyCost is the estimated monthly cost of
                   sandbox resources.

@@ -70,6 +70,7 @@ type ChoSandboxReconciler struct {
 	Scheme         *runtime.Scheme
 	ClusterClients multicluster.ClientFactory
 	AuditLogger    audit.Logger
+	APIReader      client.Reader // not from a cache
 }
 
 // +kubebuilder:rbac:groups=chorister.dev,resources=chosandboxes,verbs=get;list;watch;create;update;patch;delete
@@ -81,6 +82,7 @@ type ChoSandboxReconciler struct {
 // +kubebuilder:rbac:groups=chorister.dev,resources=chodatabases,verbs=get;list;watch
 // +kubebuilder:rbac:groups=chorister.dev,resources=choqueues,verbs=get;list;watch
 // +kubebuilder:rbac:groups=chorister.dev,resources=chocaches,verbs=get;list;watch
+// +kubebuilder:rbac:groups=chorister.dev,resources=chostorages,verbs=get;list;watch
 
 // SandboxNamespace returns the namespace name for a sandbox.
 func SandboxNamespace(app, domain, name string) string {
@@ -120,6 +122,13 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			if sandbox.Status.Namespace == nsName {
 				if closeErr = r.keepSandboxClosed(ctx, sandbox, nsName, targetClient); errors.IsConflict(closeErr) {
 					return ctrl.Result{}, closeErr
+				}
+			}
+			// What happened to the components since the last look. From when the namespace goes on,
+			// they go with it.
+			if sandbox.Status.Namespace == nsName && sandbox.Status.NamespaceUID != "" {
+				if _, err := r.auditComponents(ctx, sandbox, nsName, targetClient); err != nil {
+					return ctrl.Result{}, goerrors.Join(closeErr, err)
 				}
 			}
 			if err := auditSandboxEnd(ctx, r.Client, r.AuditLogger, sandbox); err != nil {
@@ -219,12 +228,13 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 		// One that is there already can still change, and its new owner waits for the log.
-		if exists {
-			err = auditSandbox(ctx, r.Client, r.AuditLogger, sandbox, nil)
-		} else {
+		again := sandboxRequeueInterval
+		if !exists {
 			err = deliverAudit(ctx, r.Client, r.AuditLogger, sandbox)
+		} else if err = auditSandbox(ctx, r.Client, r.AuditLogger, sandbox, nil); err == nil {
+			again, err = r.auditComponents(ctx, sandbox, nsName, targetClient)
 		}
-		return ctrl.Result{RequeueAfter: sandboxRequeueInterval}, goerrors.Join(checkErr, err)
+		return ctrl.Result{RequeueAfter: again}, goerrors.Join(checkErr, err)
 	}
 	meta.RemoveStatusCondition(&sandbox.Status.Conditions, conditionBudgetExceeded)
 
@@ -266,11 +276,16 @@ func (r *ChoSandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 
+	again, err := r.auditComponents(ctx, sandbox, nsName, targetClient)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	log.Info("Reconciled ChoSandbox", "name", sandbox.Name, "namespace", nsName)
 	if ready.Status != metav1.ConditionTrue {
-		return ctrl.Result{RequeueAfter: time.Minute}, nil
+		again = min(again, time.Minute)
 	}
-	return ctrl.Result{RequeueAfter: sandboxRequeueInterval}, nil
+	return ctrl.Result{RequeueAfter: again}, nil
 }
 
 // endIdle deletes a sandbox in which nobody has changed a component for longer than the
@@ -681,17 +696,20 @@ func requestedBy(obj client.Object) (one corev1.ResourceList, count int32, err e
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ChoSandboxReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	c, err := ctrl.NewControllerManagedBy(mgr).
+	sandboxes := ctrl.NewControllerManagedBy(mgr).
 		WithOptions(closesOnTime()).
 		For(&choristerv1alpha1.ChoSandbox{}).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesOf)).
 		Watches(&choristerv1alpha1.ChoCluster{}, enqueueAll(r.Client, &choristerv1alpha1.ChoSandboxList{}), // for its DNS setting
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		// The first database in a sandbox brings a policy with it, and the last one takes it away.
-		Watches(&choristerv1alpha1.ChoDatabase{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesOf),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Named("chosandbox").
-		Build(r)
+		Named("chosandbox")
+	// The audit log tells of every change of a component. The first database also brings a policy
+	// with it, and the last one takes it away.
+	for _, object := range []client.Object{&choristerv1alpha1.ChoCompute{}, &choristerv1alpha1.ChoDatabase{},
+		&choristerv1alpha1.ChoQueue{}, &choristerv1alpha1.ChoCache{}, &choristerv1alpha1.ChoStorage{}} {
+		sandboxes.Watches(object, handler.EnqueueRequestsFromMapFunc(r.sandboxesOf), builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+	}
+	c, err := sandboxes.Build(r)
 	if err != nil {
 		return err
 	}

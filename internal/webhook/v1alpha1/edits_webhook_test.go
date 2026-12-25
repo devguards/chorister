@@ -251,6 +251,44 @@ var _ = Describe("The notes about who changed an object", func() {
 			ExpectWithOffset(1, controller.Get(ctx, client.ObjectKeyFromObject(sb), sb)).To(Succeed())
 			return time.Since(sb.Status.LastApplyTime.Time)
 		}
+		noted := func(obj client.Object) {
+			Expect(notes(obj)).To(Equal([]string{"alice creation x1"}), "%T: a label isn't content", obj)
+			Expect(bob.Patch(ctx, obj, client.RawPatch("application/merge-patch+json",
+				[]byte(`{"metadata":{"annotations":{"chorister.dev/edits":null}},"spec":{"domain":"e"}}`)))).To(Succeed())
+			Expect(notes(obj)).To(Equal([]string{"alice creation x1", "bob spec x1"}), "%T", obj)
+			Expect(edits.Of(obj)[1].Fields).To(Equal([]string{"domain"}))
+
+			// The controller has these on record then.
+			kind := strings.TrimPrefix(fmt.Sprintf("%T", obj), "*v1alpha1.")
+			sandbox.Status.Components = map[string]choristerv1alpha1.AuditedComponent{kind + "/x": {UID: obj.GetUID(), Edits: 2, At: metav1.Now()}}
+			idle := sandbox.DeepCopy()
+			Expect(controller.Get(ctx, client.ObjectKeyFromObject(idle), idle)).To(Succeed())
+			idle.Status.Components, idle.Status.Deletions = sandbox.Status.Components, nil
+			Expect(controller.Status().Update(ctx, idle)).To(Succeed())
+			time.Sleep(200 * time.Millisecond)
+			Expect(bob.Patch(ctx, obj, client.RawPatch("application/merge-patch+json", []byte(`{"spec":{"domain":"d"}}`)))).To(Succeed())
+			Expect(notes(obj)).To(Equal([]string{"bob spec x1"}), "%T", obj)
+
+			obj = obj.DeepCopyObject().(client.Object)
+			Expect(bob.Delete(ctx, obj, client.DryRunAll)).To(Succeed())
+			obj.SetFinalizers([]string{"chorister.dev/test"})
+			Expect(controller.Update(ctx, obj)).To(Succeed())
+			Expect(bob.Delete(ctx, obj)).To(Succeed())
+			Expect(alice.Delete(ctx, obj)).To(Succeed(), "it goes already")
+			Expect(controller.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox)).To(Succeed())
+			Expect(sandbox.Status.Deletions).To(HaveLen(1))
+			d := sandbox.Status.Deletions[0]
+			Expect([]any{d.Component, d.UID, d.User, d.Generation}).To(Equal([]any{kind + "/x", obj.GetUID(), "bob", int64(3)}))
+			Expect(edits.OfNotes(d.Notes)).To(Equal(edits.Of(obj)))
+			obj.SetFinalizers(nil)
+			Expect(controller.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+			obj.SetFinalizers(nil)
+			Expect(controller.Update(ctx, obj)).To(Succeed())
+			obj.SetResourceVersion("")
+			obj.SetUID("")
+			obj.SetAnnotations(nil)
+			Expect(alice.Create(ctx, obj)).To(Succeed(), "for the rest of the test")
+		}
 		home := metav1.ObjectMeta{Name: "x", Namespace: "used-d-sandbox-s"}
 		Expect(controller.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: home.Namespace}})).To(Succeed())
 		size := resource.MustParse("1Gi")
@@ -275,6 +313,9 @@ var _ = Describe("The notes about who changed an object", func() {
 			Expect(alice.Patch(ctx, obj, label("c"))).To(Succeed())
 			Expect(last(sandbox)).To(BeNumerically("<", time.Minute), "%T edited", obj)
 			idle(sandbox)
+			if _, ok := obj.(*choristerv1alpha1.ChoNetwork); !ok {
+				noted(obj)
+			}
 			Expect(alice.Delete(ctx, obj)).To(Succeed())
 			Expect(last(sandbox)).To(BeNumerically("<", time.Minute), "%T deleted", obj)
 			idle(sandbox)

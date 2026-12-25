@@ -17,9 +17,6 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 
 ## 2. Evidence that is true
 
-- [ ] **Nobody can tell who changed what runs in a sandbox.** Making, editing or deleting a ChoCompute, ChoDatabase,
-      ChoQueue, ChoCache or ChoStorage there leaves no event in the audit log, and that matters because a sandbox can
-      reach the internet and its content is what gets promoted.
 - [ ] **The weekly run of kube-bench measures nothing (seen, with the program alone).** Its pod sees neither the processes
       nor the files of its node. Then kube-bench still ends with success and calls 47 of 60 checks of the control plane
       failed, however it is set up. So reading the result as it is would put false findings into the evidence, and it stays Unknown.
@@ -54,6 +51,10 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 
 - [ ] **Deleting an application doesn't look for databases in a second cluster** (found by reading), so nobody is asked about
       the data there.
+
+- [ ] **Who deletes a component in a sandbox on a second cluster isn't known** (found by reading). The chorister over there
+      doesn't have the ChoSandbox, where the note about a deletion goes, so the event says `unknown`. Changes there also
+      come into the log up to an hour late, because nothing tells the chorister at home.
 
 - [ ] **Nobody looks whether production in a second cluster is as promoted.** What somebody changes or deletes there leaves no
       event, and `AsPromoted` is Unknown. The chorister at home has a connection, but would have to look every few

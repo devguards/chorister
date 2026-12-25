@@ -181,11 +181,16 @@ func reportAuditFailure(ctx context.Context, c client.Client, obj client.Object,
 		Reason:  reasonAuditWriteFailed,
 		Message: fmt.Sprintf("Audit sink write failed: %s", stableText(cause)),
 	})
+	message := "The latest change waits until the audit log can be written, see condition AuditReady"
+	if sandbox, ok := fresh.(*choristerv1alpha1.ChoSandbox); ok && sandbox.Status.Namespace != "" {
+		message = "What is in the sandbox goes on working, and changes of its components are recorded once the audit log can be " +
+			"written, see condition AuditReady. Changes of the sandbox itself wait until then"
+	}
 	setCondition(conditions, metav1.Condition{
 		Type:               "Ready",
 		Status:             metav1.ConditionFalse,
 		Reason:             reasonAuditWriteFailed,
-		Message:            "The latest change waits until the audit log can be written, see condition AuditReady",
+		Message:            message,
 		ObservedGeneration: fresh.GetGeneration(),
 	})
 	if network, ok := fresh.(*choristerv1alpha1.ChoNetwork); ok {
