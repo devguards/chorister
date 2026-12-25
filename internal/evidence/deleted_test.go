@@ -518,6 +518,45 @@ func TestWhoMadeWhatWasPromoted(t *testing.T) {
 	}, []string{erin, "second: bob", "Request first for", "Request third for", "Request fourth for"})
 }
 
+// Where the log can't say who made what was approved, the approver can be the one, and part 1 says that nobody knows.
+func TestApproverMayBeTheAuthor(t *testing.T) {
+	const bob, api = "bob@example.com", "ChoCompute/api"
+	in := func(who, action string) audit.Event {
+		e := logged(who, action, api, "domain", web)
+		e.Namespace = "shop-web-sandbox-try"
+		return e
+	}
+	ask := func(name string, more ...audit.Event) []audit.Event {
+		return append([]audit.Event{logged(dana, requested, "ChoPromotionRequest/"+name, "domain", web, "sandbox", "try", "resources", api+" shop/api:1")}, more...)
+	}
+	say := func(who, action, name string) audit.Event {
+		return logged(who, action, "ChoPromotionRequest/"+name, "domain", web, "named", who)
+	}
+	sandbox := logged(ada, "SandboxCreated", "ChoSandbox/try", "domain", web, "name", "try")
+	const title, longer = "**Whether somebody approved their own change to production**", "A bundle over a longer period may show it"
+	for name, test := range map[string]struct {
+		events      []audit.Event
+		days        int
+		want, never []string
+	}{
+		"nobody knows who made it": {append([]audit.Event{sandbox}, ask("first", say(olga, approved, "first"))...), 101,
+			[]string{title + ": the audit log of the period doesn't say who made ChoCompute/api in request first, which olga@example.com approved. ", "(see part 3)"}, []string{longer}},
+		"the period begins later": {append([]audit.Event{sandbox, in(olga, "SandboxComponentCreated")}, ask("first", say(olga, approved, "first"))...), 97,
+			[]string{title, "in request first, which olga@example.com approved", longer}, nil},
+		"the webhooks were off": {append([]audit.Event{sandbox, in(bob, "SandboxComponentCreated"), in("unknown", "SandboxComponentChanged")}, ask("first", say(olga, approved, "first"), say(bob, approved, "first"))...), 101,
+			[]string{title + ": chorister can't tell who changed ChoCompute/api in request first, which olga@example.com approved. "}, nil},
+		"everybody is known":  {append([]audit.Event{sandbox, in(bob, "SandboxComponentCreated")}, ask("first", say(olga, approved, "first"))...), 101, nil, []string{title}},
+		"nobody approved yet": {append([]audit.Event{sandbox}, ask("first", say(olga, approved, "first"), say(olga, ended, "first"))...), 101, nil, []string{title}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			events := founded([]audit.Event{logged(ada, actionApplicationCreated, appShop)}, test.events, []audit.Event{logged(ada, actionApplicationDeleted, appShop)})
+			b := mustCollectDeleted(t, chainOf(t, test.days, events...), 0)
+			part1, _, _ := strings.Cut(string(b.Files[SummaryFile]), "## 2")
+			expectText(t, part1, test.want, test.never)
+		})
+	}
+}
+
 // Whoever ends a sandbox changed nothing of what the next one of that name promotes.
 func TestAuthorsAfterTheEndOfASandbox(t *testing.T) {
 	const cleaner, net, bob, erin = "system:serviceaccount:kube-system:namespace-controller", "ChoNetwork/out", "bob@example.com", "erin@example.com"

@@ -71,7 +71,7 @@ var sources = []struct{ name, about string }{
 
 // format is the version of the files and of how the summary is made of them. Raise it
 // when the same files would give another summary: an older bundle can't be compared then.
-const format = 10
+const format = 11
 
 // Manifest says what is in a bundle, where it is from, and what is missing.
 type Manifest struct {

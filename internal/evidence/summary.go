@@ -47,6 +47,8 @@ const (
 
 	// actorUnknown is the detail of an event that nobody knows who caused.
 	actorUnknown = "actorUnknown"
+	// actorNobody is the actor of an event if nobody knows who it was.
+	actorNobody = "unknown"
 )
 
 // summary writes Markdown. Whatever comes from the cluster has to go through text.

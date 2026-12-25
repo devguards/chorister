@@ -211,6 +211,7 @@ func (s *summary) find() *findings {
 		f.doubt(r.title, r.detail, "part 3")
 	}
 	s.findOwnApprovals(f)
+	s.findUnknownAuthors(f)
 	s.findPaths(f, strays)
 	s.findScans(f)
 	s.findFailures(f)

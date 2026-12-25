@@ -151,9 +151,19 @@ func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest) *author
 	return a
 }
 
-// ownApprovers returns who approved the request and is also one of its authors, and how many
-// others approved it.
-func (a *authorship) ownApprovers() (own []string, others int) {
+// unknown says what the log doesn't have about who made the content, or nothing.
+func (a *authorship) unknown() string {
+	if len(a.unsaid) > 0 {
+		return "the audit log of the period doesn't say who made " + strings.Join(a.unsaid, ", ")
+	} else if a.before {
+		return "earlier changes are not in the audit log of the period"
+	}
+	return ""
+}
+
+// ownApprovers returns who approved the request and is also one of its authors, and who else
+// approved it.
+func (a *authorship) ownApprovers() (own, others []string) {
 	var approvers []string
 	for _, e := range a.request.events {
 		switch e.Action {
@@ -168,7 +178,7 @@ func (a *authorship) ownApprovers() (own []string, others int) {
 		if slices.ContainsFunc(a.authors, func(w author) bool { return w.name == name }) {
 			own = append(own, name)
 		} else {
-			others++
+			others = append(others, name)
 		}
 	}
 	return own, others
@@ -220,15 +230,13 @@ func (s *summary) authorSection() {
 		} else if len(a.authors) == 0 && len(a.unsaid) == 0 && !a.before {
 			parts = append(parts, "nobody changed anything")
 		}
-		if len(a.unsaid) > 0 {
-			parts = append(parts, "the audit log of the period doesn't say who made "+strings.Join(a.unsaid, ", "))
-		} else if a.before {
-			parts = append(parts, "earlier changes are not in the audit log of the period")
+		if unknown := a.unknown(); unknown != "" {
+			parts = append(parts, unknown)
 		}
 		if own, others := a.ownApprovers(); len(own) > 0 {
 			rest := "nobody else"
-			if others > 0 {
-				rest = number(others, "other", "others")
+			if len(others) > 0 {
+				rest = number(len(others), "other", "others")
 			}
 			parts = append(parts, fmt.Sprintf("approved by %s, who changed it too, and by %s", strings.Join(own, ", "), rest))
 		}
@@ -288,12 +296,44 @@ func (s *summary) findOwnApprovals(f *findings) {
 			}
 		}
 		needed := s.approversAt(last.Timestamp)
-		if len(own) == 0 || needed < 2 || others >= needed || len(own)+others < needed {
+		if len(own) == 0 || needed < 2 || len(others) >= needed || len(own)+len(others) < needed {
 			continue
 		}
 		f.add(finding{rank: notApproved, title: "Somebody approved their own change to production",
 			detail: fmt.Sprintf("the application asks for %d approvals. Request %s for domain %s has %s by somebody who changed nothing of it in the sandbox. %s changed it and approved it",
-				needed, nameIn(a.request.asked), a.request.asked.Domain, number(others, "approval", "approvals"), strings.Join(own, ", ")),
+				needed, nameIn(a.request.asked), a.request.asked.Domain, number(len(others), "approval", "approvals"), strings.Join(own, ", ")),
 			from: last.Timestamp, look: []string{"part 3"}, events: []uint64{last.Seq}})
 	}
+}
+
+// findUnknownAuthors finds approved requests of which the log can't say who made what they copy:
+// an approver can be the one, and chorister allows that if the application asks for one approval.
+func (s *summary) findUnknownAuthors(f *findings) {
+	if s.c.log == nil {
+		return
+	}
+	var requests []string
+	for _, a := range s.authorships() {
+		why := a.unknown()
+		for _, w := range a.authors {
+			if why == "" && (w.name == actorNobody || w.name == edits.Controller) {
+				why = "chorister can't tell who " + strings.Join(w.changes, ", ")
+			}
+		}
+		if _, approvers := a.ownApprovers(); why != "" && len(approvers) > 0 {
+			requests = append(requests, fmt.Sprintf("%s in request %s, which %s approved", why, nameIn(a.request.asked), some(approvers, 5)))
+		}
+	}
+	if len(requests) == 0 {
+		return
+	}
+	detail := strings.Join(requests[:min(len(requests), 5)], "; ")
+	if more := len(requests) - 5; more > 0 {
+		detail += fmt.Sprintf("; and %s, see there", number(more, "more request", "more requests"))
+	}
+	detail += ". Whoever approved may have made it. Ask them, and those who could change the sandbox then. The log of the Kubernetes API server can say it too, if it is turned on"
+	if head := s.c.log.Head; head != nil && head.Began.Before(s.logFrom()) {
+		detail += ". A bundle over a longer period may show it"
+	}
+	f.doubt("Whether somebody approved their own change to production", detail, "part 3")
 }

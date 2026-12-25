@@ -1,6 +1,6 @@
 # Evidence for the application store
 
-**3 things are wrong now, and 3 more were for a while in the period.** 3 things could not be checked. Part 1 has the list.
+**3 things are wrong now, and 3 more were for a while in the period.** 4 things could not be checked. Part 1 has the list.
 
 Collected at 2026-12-24 13:53:22 by kubernetes-admin. All times are UTC.
 
@@ -31,6 +31,7 @@ Wrong for a while in the period, and over, the worst first:
 
 Not checked, so it may be right or wrong:
 
+- **Whether somebody approved their own change to production**: the audit log of the period doesn't say who made ChoCompute/api in request store-payments-hccbq, which olga@example.com approved. Whoever approved may have made it. Ask them, and those who could change the sandbox then. The log of the Kubernetes API server can say it too, if it is turned on (see part 3)
 - **Check without a result: NetworkPolicy default-deny on all domain namespaces**: store-auth (policy emergency allows some ingress that chorister didn't declare) (see part 6, network-default-deny)
 - **Check without a result: CIS Kubernetes Benchmark (kube-bench)**: Read ChoCluster status.cisBenchmark: "kube-bench scheduled weekly, results not collected"; no benchmark result was collected (see part 6, kube-bench-result)
 - **There is no audit log before 2026-12-24 13:50:53**: the period begins at 2026-09-25 13:53:22, but chorister began the log then. Either it was new in this cluster, or the old log was removed (see part 7)
