@@ -74,7 +74,7 @@ func (r *ChoDatabaseReconciler) closeLogins(ctx context.Context, app *choristerv
 		if err != nil {
 			return nil, err
 		}
-		databases, err := compiler.ReadDatabases(ctx, r.Client, client.InNamespace(db.Namespace))
+		databases, err := compiler.ReadDatabases(ctx, r.Client) // Everywhere: a way can name programs of the consumer.
 		if err != nil {
 			return nil, err
 		}

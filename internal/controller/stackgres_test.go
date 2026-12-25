@@ -1110,18 +1110,21 @@ var _ = Describe("A database with StackGres", func() {
 			bank := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank", Generation: 4}, Spec: choristerv1alpha1.ChoApplicationSpec{
 				Domains: []choristerv1alpha1.DomainSpec{
 					{Name: "pay", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"main"}, Port: 8080, Consumers: []choristerv1alpha1.SupplyConsumer{{Application: "shop", Domain: "web"}}}},
-					{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "pay", Services: []string{"main"}, Port: 5432}}},
+					{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "pay", Services: []string{"main"}, Port: 5432, Computes: []string{"cart"}}}},
 					{Name: "other"}}},
 				Status: choristerv1alpha1.ChoApplicationStatus{DomainNamespaces: map[string]string{"pay": "bank-pay", "web": "bank-web"}, Audited: &choristerv1alpha1.AuditedState{Edits: 7, Generation: 4}}}
 			shop := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "shop", Generation: 2}, Spec: choristerv1alpha1.ChoApplicationSpec{
 				Domains: []choristerv1alpha1.DomainSpec{{Name: "web"}},
-				Links:   []choristerv1alpha1.LinkSpec{{Name: "accounts", Target: "bank", TargetDomain: "pay", Port: 5432, Consumers: []string{"web"}}}}}
+				Links:   []choristerv1alpha1.LinkSpec{{Name: "accounts", Target: "bank", TargetDomain: "pay", Port: 5432, Consumers: []string{"web"}, Computes: []string{"cart"}}}}}
+			cart := func(namespace string) client.Object { // The names of programs, which are in the namespaces of the consumers.
+				return &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "cart"}}
+			}
 			promoted, err := promotionContent{{kindDatabase, db}}.summary()
 			Expect(err).NotTo(HaveOccurred())
 			bank.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{{PromotedResource: promoted.Resources[0], Request: "bank-pay-x"}}}}
 			request := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank-pay-x"}, Spec: choristerv1alpha1.ChoPromotionRequestSpec{RequestedBy: "dana"}}
 			writes := 0
-			c := withStackGres(&writes, namespace, owned("bank-web", "bank"), owned("shop-web", "shop"), db, bank, shop, request)
+			c := withStackGres(&writes, namespace, owned("bank-web", "bank"), owned("shop-web", "shop"), db, bank, shop, request, cart("bank-web"), cart("shop-web"))
 			log := &switchLogger{without: "DatabaseNotBackedUp"}
 			databases := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: log}
 

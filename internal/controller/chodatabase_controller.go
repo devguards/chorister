@@ -42,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -661,6 +662,9 @@ func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Somebody may have allowed to delete one without a last backup.
 		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{}),
 			builder.WithPredicates(predicate.AnnotationChangedPredicate{})).
+		// A way can be for named programs, and opens when one of those is there.
+		Watches(&choristerv1alpha1.ChoCompute{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{}),
+			builder.WithPredicates(predicate.Funcs{UpdateFunc: func(event.UpdateEvent) bool { return false }})).
 		// It names the bucket of the backups.
 		Watches(&choristerv1alpha1.ChoCluster{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{}),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
