@@ -63,21 +63,16 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
 
+- [ ] **The evidence doesn't say that chorister's own protection was changed** (seen). Somebody takes a right from its account, or points the Service of
+      its webhooks at another server: neither opens a way, but only the log of its pods says it, and `AuditReady` stays True while the head of the
+      audit log can't be written. It should check its own rights and watch that Service, and the evidence should say from when to when.
+
 ## Never tried on a cluster
 
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a
       computer whose kernel has IPv6; the one used so far starts with `ipv6.disable=1`.
-- [ ] **chorister when somebody works against it** (a–e tried on a real cluster `cho-qa`; CRDs-deleted still open). It is noticed, in the audit
-      log and the evidence, and well again by itself when **the key that seals its records is replaced** (both controllers restart within a minute
-      and re-check every seal; the evidence says it cannot tell whether anything changed before the swap), when **a second chorister runs beside the
-      first** (the same Lease makes it stand by; a second active one that lacks the controller's pod-bound identity has its status and seal writes
-      refused by the `edits` webhook, so it cannot act), and when **chorister is off** (`ControllerAway` names from when to when, and part 1 of the
-      evidence says a path may have been opened and closed unseen). Two residual gaps, tracked in STATUS.md gap 19: **the Service of its webhooks
-      points at another server** (fails closed — the API server trusts only chorister's own `caBundle`, which the guard keeps, so a rogue server
-      without the Secret `chorister-webhook-cert` lets nothing through; but the repoint is in no condition, audit event or evidence), and **its rights
-      are taken away in part** (write network/Cilium policies, read Secrets, write the audit head ConfigMap: chorister fails safe and logs the
-      refusal, never reporting a check it could not make, but no condition or evidence names the loss, and `AuditReady` stays True while it cannot
-      write the chain head). Still to run: **its CRDs are deleted while the binding `chorister-schemas` is gone** (brief item 5).
+- [ ] **The CRDs of chorister are deleted** while the binding `chorister-schemas` is gone. What remains, does the evidence say it, and is all well
+      again afterwards? The other ways to work against chorister were tried, see gap 19 in STATUS.md.
 - [ ] **Attacks on an SGCluster, its Secrets and claims while StackGres runs.** They were tried with its definitions only. What StackGres itself
       does met no refusal.
 - [ ] **A database with two instances** (`ha`): a new size, a restore, and `ha` for one that runs already.
