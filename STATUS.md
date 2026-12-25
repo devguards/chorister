@@ -735,8 +735,11 @@ means:
   each network policy and RoleBinding that it didn't make, and the audit log has `MonitoringGuestFound` with the content and later
   `MonitoringGuestGone`; part 1 of the evidence too. It doesn't know who it was. `audit-log-access` in the compliance report reads the
   policies: it fails if one lets anything but the controller to Loki, and names it. It also asks the Cilium agents whether they enforce them.
+  Whoever changes or deletes one of chorister's own two policies there leaves `NetworkRulesChanged` with the content, and chorister
+  puts it back within seconds, also while it can't write into the log.
   Tested with envtest only.
-- **Grafana asks for a login**: chorister makes the password (Secret `grafana-login`, README says how to read it).
+- **Grafana asks for a login**: chorister makes the password (Secret `grafana-login`, README says how to read it). Whoever deletes the
+  Secret gets a new one within seconds, and the log has `GrafanaLoginDeleted`, without a name (envtest).
   Tested with the real image and in a cluster: its default login admin/admin is refused, as is everybody without one.
 - **Metrics**: Alloy asks every pod of a ChoCompute with `metrics` once a minute, in production only, and sends what
   it gets to Mimir, with the labels `application`, `domain` and `component`. chorister writes the list

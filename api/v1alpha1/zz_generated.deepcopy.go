@@ -745,6 +745,11 @@ func (in *ChoClusterStatus) DeepCopyInto(out *ChoClusterStatus) {
 		*out = new(AuditedState)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.Rules != nil {
+		in, out := &in.Rules, &out.Rules
+		*out = new(NetworkRules)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.AuditLogSince != nil {
 		in, out := &in.AuditLogSince, &out.AuditLogSince
 		*out = (*in).DeepCopy()

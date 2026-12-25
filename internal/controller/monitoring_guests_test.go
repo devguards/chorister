@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -28,10 +29,13 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/compiler"
 )
 
 var _ = Describe("What others put into the namespace of the monitoring stack", func() {
@@ -101,5 +105,110 @@ var _ = Describe("What others put into the namespace of the monitoring stack", f
 		Expect(said()).To(Equal([]string{"Gone NetworkPolicy to-loki", "Gone RoleBinding eve"}))
 		Expect(r.clustersOfGuest(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace}})).To(HaveLen(1))
 		Expect(r.clustersOfGuest(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "elsewhere"}})).To(BeEmpty())
+	})
+
+	It("tells what others did to what chorister itself put there", func() {
+		namespace := fmt.Sprintf("ours%d", time.Now().UnixNano())
+		log := &switchLogger{}
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
+		cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{MonitoringNamespace: namespace}
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { deleteCluster(cluster) })
+		r := &ChoClusterReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		look := func() {
+			GinkgoHelper()
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cluster)})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		said := func() []string {
+			out := []string{}
+			for _, e := range log.GetEvents() {
+				if e.Action == "NetworkRulesChanged" || strings.HasPrefix(e.Action, "GrafanaLogin") {
+					Expect(e.Actor).To(Equal(auditActorUnknown))
+					Expect(e.Details["namespace"]).To(Equal(namespace))
+					out = append(out, e.Action+" "+strings.ReplaceAll(e.Details["changed"], namespace+"/", ""))
+				}
+			}
+			log.Events = nil
+			return out
+		}
+		loki := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: compiler.LokiPolicy}}
+		login := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: grafanaLoginSecret}}
+		read := func(obj client.Object) {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+		}
+		look()
+		look()
+		Expect(said()).To(BeEmpty(), "chorister made them itself")
+		read(loki)
+		rightSpec := loki.Spec.DeepCopy()
+		read(cluster)
+		version := cluster.ResourceVersion
+		look()
+		read(cluster)
+		Expect(cluster.ResourceVersion).To(Equal(version), "each write wakes the controller again")
+
+		loki.Spec.Ingress[0].From = nil
+		Expect(k8sClient.Update(ctx, loki)).To(Succeed())
+		look()
+		Expect(log.GetEvents()[0].Details["found.NetworkPolicy."+compiler.LokiPolicy]).NotTo(ContainSubstring("cho-system"), "what somebody made of it")
+		Expect(said()).To(Equal([]string{"NetworkRulesChanged NetworkPolicy loki was changed. chorister put it back"}))
+		read(loki)
+		Expect(loki.Spec).To(Equal(*rightSpec))
+
+		By("closing the audit log although nobody can write into it")
+		log.broken = true
+		Expect(k8sClient.Delete(ctx, loki)).To(Succeed())
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(cluster)})
+		Expect(err).To(HaveOccurred())
+		read(loki)
+		log.broken = false
+		look()
+		Expect(said()).To(Equal([]string{"NetworkRulesChanged NetworkPolicy loki was deleted. chorister put it back"}))
+
+		By("telling that the login of Grafana was deleted")
+		read(login)
+		password := string(login.Data["password"])
+		Expect(k8sClient.Delete(ctx, login)).To(Succeed())
+		look()
+		read(login)
+		Expect(string(login.Data["password"])).NotTo(Equal(password))
+		Expect(log.GetEvents()).NotTo(ContainElement(HaveField("Details", ContainElement(ContainSubstring(string(login.Data["password"]))))))
+		Expect(said()).To(Equal([]string{"GrafanaLoginDeleted Secret grafana-login was deleted. chorister makes another password and starts Grafana again"}))
+		look()
+		Expect(said()).To(BeEmpty())
+	})
+
+	It("makes a new login for Grafana as soon as the old one is deleted", func() {
+		namespace := fmt.Sprintf("login%d", time.Now().UnixNano())
+		cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: namespace}}
+		cluster.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{MonitoringNamespace: namespace}
+		noName := true // Another test may have used the names of these controllers.
+		options := ctrl.Options{Scheme: k8sClient.Scheme(), Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0"}
+		options.Controller.SkipNameValidation = &noName
+		mgr, err := ctrl.NewManager(cfg, options)
+		Expect(err).NotTo(HaveOccurred())
+		Expect((&ChoClusterReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), AuditLogger: &switchLogger{}}).SetupWithManager(mgr)).To(Succeed())
+		running, stop := context.WithCancel(ctx)
+		stopped := make(chan error, 1)
+		go func() { stopped <- mgr.Start(running) }()
+		DeferCleanup(func() { stop(); Expect(<-stopped).To(Succeed()) })
+		Expect(k8sClient.Create(ctx, cluster)).To(Succeed())
+		DeferCleanup(func() { deleteCluster(cluster) })
+
+		login := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: grafanaLoginSecret}}
+		there := func() error { return k8sClient.Get(ctx, client.ObjectKeyFromObject(login), login) }
+		Eventually(there, 20*time.Second).Should(Succeed())
+		uid := login.UID
+		Eventually(func() []string {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cluster), cluster)).To(Succeed())
+			return auditedFacts(cluster.Status.Audited)
+		}, 10*time.Second).Should(ContainElement(loginFact + string(uid)))
+		time.Sleep(time.Second) // Work that is still waiting would hide a missing watch.
+		Expect(k8sClient.Delete(ctx, login)).To(Succeed())
+		// Without a watch, the next look comes after 30 seconds, as nothing runs here.
+		Eventually(there, 10*time.Second).Should(Succeed())
+		Expect(login.UID).NotTo(Equal(uid))
 	})
 })

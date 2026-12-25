@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	goerrors "errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -25,6 +26,8 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -46,6 +49,8 @@ const (
 	conditionMonitoringClosed = "MonitoringClosed"
 	// guestFact marks in status.audited of the ChoCluster what is on record.
 	guestFact = "monitoringGuest="
+	// loginFact marks there which Secret has the login of Grafana.
+	loginFact = "grafanaLogin="
 )
 
 var monitoringGuests = foreignKind{detail: "guest", found: "MonitoringGuestFound", gone: "MonitoringGuestGone"}
@@ -141,6 +146,80 @@ func (r *ChoClusterReconciler) checkGuests(ctx context.Context, cluster *chorist
 	events = calm(cluster, &next.Repeated, func(e audit.Event) audit.Event { return e }, events)
 	if len(events) == 0 && slices.Equal(facts, auditedFacts(cluster.Status.Audited)) {
 		return nil
+	}
+	return saveChange(ctx, r.Client, cluster, next, events...)
+}
+
+// closeMonitoring makes the namespace of the monitoring stack and the policies that close it, or
+// puts back what others changed of them. That comes before the pods, so that they are never
+// open, and doesn't wait for the audit log. The events are saved for the next deliverAudit.
+func (r *ChoClusterReconciler) closeMonitoring(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
+	namespace := audit.MonitoringNamespace(cluster)
+	if namespace == "" { // switched off
+		return nil
+	}
+	if err := r.ensureMonitoringNamespace(ctx, namespace); err != nil {
+		return err
+	}
+	var wanted []*unstructured.Unstructured
+	for _, policy := range compiler.CompileMonitoringPolicies(namespace, map[string]string{
+		clusterLabelManagedBy: "chocluster", clusterLabelComponent: "monitoring",
+	}) {
+		wanted = append(wanted, toUnstructured(policy))
+	}
+	keeper := &ruleKeeper{home: r.Client, target: r.Client, obj: cluster}
+	err := keeper.inspect(ctx, wanted, nil)
+	if errors.IsConflict(err) {
+		return err
+	}
+	before := cluster.Status.Rules.DeepCopy()
+	err = goerrors.Join(err, keeper.write(ctx, wanted))
+	if !equality.Semantic.DeepEqual(before, cluster.Status.Rules) {
+		err = goerrors.Join(err, r.Status().Update(ctx, cluster))
+	}
+	if err != nil {
+		return fmt.Errorf("close the monitoring stack: %w", err)
+	}
+	return nil
+}
+
+// checkGrafanaLogin puts on record that somebody deleted the login of Grafana. That is how an
+// administrator gets a new password, and everybody else is locked out by it. ensureGrafanaLogin
+// makes the next one. The event is saved for the next deliverAudit.
+func (r *ChoClusterReconciler) checkGrafanaLogin(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
+	namespace := audit.MonitoringNamespace(cluster)
+	if namespace == "" {
+		return nil
+	}
+	secret := &corev1.Secret{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: grafanaLoginSecret}, secret); client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	now, known := loginFact+string(secret.UID), ""
+	facts := slices.DeleteFunc(slices.Clone(auditedFacts(cluster.Status.Audited)), func(fact string) bool {
+		if strings.HasPrefix(fact, loginFact) {
+			known = fact
+			return true
+		}
+		return false
+	})
+	if known == now || known == "" && secret.UID == "" {
+		return nil
+	}
+	next := *cluster.Status.Audited.DeepCopy()
+	then := "chorister makes another password and starts Grafana again"
+	if secret.UID != "" {
+		facts = append(facts, now)
+		slices.Sort(facts)
+		then = "Another one is there already"
+	}
+	next.Facts = facts
+	var events []audit.Event
+	if known != "" { // The first one is no news.
+		events = calm(cluster, &next.Repeated, func(e audit.Event) audit.Event { return e }, []audit.Event{
+			newAuditEvent(cluster, "GrafanaLoginDeleted", auditActorUnknown, auditResultSuccess, map[string]string{
+				"namespace": namespace, "changed": "Secret " + namespace + "/" + grafanaLoginSecret + " was deleted. " + then,
+				actorUnknownDetail: actorNotSeenReason}, known)})
 	}
 	return saveChange(ctx, r.Client, cluster, next, events...)
 }

@@ -207,6 +207,8 @@ func networkRulesOf(obj client.Object) *choristerv1alpha1.NetworkRules {
 		field = &o.Status.Rules
 	case *choristerv1alpha1.ChoNetwork:
 		field = &o.Status.Rules
+	case *choristerv1alpha1.ChoCluster:
+		field = &o.Status.Rules
 	default:
 		panic(fmt.Sprintf("no network rules for %T", o))
 	}

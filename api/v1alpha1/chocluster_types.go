@@ -282,6 +282,10 @@ type ChoClusterStatus struct {
 	// +optional
 	Audited *AuditedState `json:"audited,omitempty"`
 
+	// rules is what chorister knows about the network policies that close the monitoring stack.
+	// +optional
+	Rules *NetworkRules `json:"rules,omitempty"`
+
 	// auditLogSince is when chorister began to write into an audit log in this cluster. From then
 	// on it doesn't go on without one, unless withoutAuditLog says so.
 	// +optional

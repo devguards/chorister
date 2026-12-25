@@ -156,6 +156,12 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// The first thing on record is that the cluster was created.
 	isNew := cluster.Status.Audited == nil
 	settling := false
+	var closeErr error
+	if !deleting {
+		if closeErr = r.closeMonitoring(ctx, cluster); errors.IsConflict(closeErr) {
+			return ctrl.Result{}, closeErr
+		}
+	}
 	if !deleting && !isNew {
 		var err error
 		if settling, err = r.checkRules(ctx, cluster); err != nil {
@@ -165,6 +171,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 		if err := r.checkGuests(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.checkGrafanaLogin(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -177,7 +186,11 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if getErr := r.Get(ctx, req.NamespacedName, cluster); getErr != nil {
 			return ctrl.Result{}, fmt.Errorf("%w; Loki could not be repaired either: %w", err, getErr)
 		}
-		if obsErr := r.reconcileObservability(ctx, cluster, true); obsErr != nil {
+		obsErr := closeErr
+		if obsErr == nil {
+			obsErr = r.reconcileObservability(ctx, cluster, true)
+		}
+		if obsErr != nil {
 			err = fmt.Errorf("%w; Loki could not be repaired either: %w", err, obsErr)
 		}
 		if statusErr := r.Status().Update(ctx, cluster); statusErr != nil {
@@ -207,6 +220,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	// Phase 11.1: Reconcile observability stack
+	if closeErr != nil {
+		return ctrl.Result{}, closeErr
+	}
 	if err := r.reconcileObservability(ctx, cluster, false); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -250,6 +266,7 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if next := nextRelease(cluster.Status.Audited.Repeated); next > 0 {
 		again = min(again, next)
 	}
+	again = lookAgain(cluster, ctrl.Result{RequeueAfter: again}).RequeueAfter
 	// Components whose availability has not been observed yet keep the
 	// cluster requeueing until statuses converge to their real state.
 	if ready.Status != metav1.ConditionTrue || !cluster.Status.ObservabilityReady || rulesUnknown(cluster) {
@@ -389,25 +406,12 @@ func deploymentAvailable(d *appsv1.Deployment) bool {
 // ---------------------------------------------------------------------------
 
 // reconcileObservability deploys the monitoring stack, or with onlyLoki what the audit log
-// needs of it. Then it still looks whether the rest runs.
+// needs of it. Then it still looks whether the rest runs. closeMonitoring comes first.
 func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, onlyLoki bool) error {
 	monNs := audit.MonitoringNamespace(cluster)
 	if monNs == "" { // switched off
 		cluster.Status.ObservabilityReady = false
 		return nil
-	}
-
-	if err := r.ensureMonitoringNamespace(ctx, monNs); err != nil {
-		return err
-	}
-
-	// Before the pods, so that they are never open.
-	for _, policy := range compiler.CompileMonitoringPolicies(monNs, map[string]string{
-		clusterLabelManagedBy: "chocluster", clusterLabelComponent: "monitoring",
-	}) {
-		if err := ensureUnstructured(ctx, r.Client, toUnstructured(policy)); err != nil {
-			return fmt.Errorf("close the monitoring stack: %w", err)
-		}
 	}
 
 	written := cluster.Written().Observability
@@ -793,6 +797,9 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(metricsChanged)).
 		// Those on the network of their node are put on record.
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(nodePodChanges)).
+		// Whoever deletes it waits for the next one.
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfGuest),
+			builder.WithPredicates(predicate.And(goes, predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetName() == grafanaLoginSecret })))).
 		// For the condition EncryptedStorageAvailable.
 		Watches(&storagev1.StorageClass{}, handler.EnqueueRequestsFromMapFunc(r.allClusters)).
 		Named("chocluster").

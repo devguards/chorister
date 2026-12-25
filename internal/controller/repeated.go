@@ -174,25 +174,25 @@ func release(obj client.Object, r *choristerv1alpha1.RepeatedChange) audit.Event
 
 // released returns all events of obj that wait: it goes, and nobody will look again.
 func released(obj client.Object) []audit.Event {
-	var repeated *map[string]choristerv1alpha1.RepeatedChange
+	var all []*map[string]choristerv1alpha1.RepeatedChange
 	switch o := obj.(type) {
 	case *choristerv1alpha1.ChoApplication, *choristerv1alpha1.ChoSandbox, *choristerv1alpha1.ChoNetwork:
-		repeated = &networkRulesOf(obj).Repeated
+		all = append(all, &networkRulesOf(obj).Repeated)
 	case *choristerv1alpha1.ChoCluster:
-		if o.Status.Audited == nil {
-			return nil
+		all = append(all, &networkRulesOf(obj).Repeated)
+		if o.Status.Audited != nil {
+			all = append(all, &o.Status.Audited.Repeated)
 		}
-		repeated = &o.Status.Audited.Repeated
-	default:
-		return nil
 	}
 	var events []audit.Event
-	for _, thing := range slices.Sorted(maps.Keys(*repeated)) {
-		if r := (*repeated)[thing]; r.Held != "" {
-			events = append(events, release(obj, &r))
+	for _, repeated := range all {
+		for _, thing := range slices.Sorted(maps.Keys(*repeated)) {
+			if r := (*repeated)[thing]; r.Held != "" {
+				events = append(events, release(obj, &r))
+			}
 		}
+		*repeated = nil
 	}
-	*repeated = nil
 	return events
 }
 
