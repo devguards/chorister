@@ -898,6 +898,16 @@ var _ = Describe("Changes by others", func() {
 		Expect(c.Update(ctx, first)).To(Succeed())
 		Expect(pods()).To(Equal([]string{"UnexplainedPodsGone Pod api-1-a"}))
 
+		By("naming a pod that got a variable or a file which its component doesn't have")
+		given := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "api-1-e"}, Spec: running("good:1")}
+		given.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "AGENT", Value: "hunter2"}}
+		given.Spec.Volumes = []corev1.Volume{{Name: "agent", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+		put(given, replicas)
+		Expect(pods()).To(Equal([]string{"UnexplainedPodsFound Pod api-1-e"}))
+		Expect(condition().Message).To(ContainSubstring("starts. These differ: containers[main].env[AGENT], volumes[agent])"))
+		gone(given)
+		Expect(pods()).To(Equal([]string{"UnexplainedPodsGone Pod api-1-e"}))
+
 		By("naming a pod that got other CPU or memory than its component says, but not what a LimitRange added")
 		sized := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "api-1-s"}, Spec: running("good:1")}
 		has := func(cpu string) {

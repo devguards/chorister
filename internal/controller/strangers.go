@@ -28,7 +28,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -51,17 +50,18 @@ var onlyComponents = foreignKind{
 	condition: "PodsFromComponents", reason: "UnexplainedPods",
 	ok: "Every pod in production comes from a component",
 	wrong: "No component explains these pods as they are. Somebody with the rights of an operator or of Kubernetes itself started " +
-		"or changed them, or they were there before the domain. Delete them, or promote a component that does the same: ",
+		"or changed them, a webhook changes them on their way into the cluster, or they were there before the domain. Delete them, or promote a component that does the same: ",
 	elsewhere: "chorister doesn't look for pods in another cluster: ",
 }
 
 // kindPods is the kind under which a pod without an owner is on record. The pods that one
 // thing makes are on record together, with a word before the kind of that.
 const (
-	kindPods    = "Pod"
-	kindPodsOf  = "Pods of "
-	kindCronJob = "CronJob"
-	maxPodNames = 5
+	kindPods        = "Pod"
+	kindPodsOf      = "Pods of "
+	kindCronJob     = "CronJob"
+	maxPodNames     = 5
+	kindStatefulSet = "StatefulSet"
 	// programsField is where an unexplained pod on record has what it runs, for ruleState.
 	programsField = "programs"
 	revisionLabel = "controller-revision-hash"
@@ -103,13 +103,84 @@ func accountOf(spec *corev1.PodSpec) string {
 	return spec.ServiceAccountName
 }
 
-// runsOnly tells whether a pod runs nothing but what the template says, under its account.
-func runsOnly(pod, template *corev1.PodSpec) bool {
-	declared := programsOf(template)
-	return accountOf(pod) == accountOf(template) && pod.HostNetwork == template.HostNetwork &&
-		!slices.ContainsFunc(programsOf(pod), func(p program) bool {
-			return !slices.ContainsFunc(declared, func(d program) bool { return equality.Semantic.DeepEqual(p, d) })
-		})
+// podFields are the parts of a pod, and containerFields those of a container, that say what its
+// programs are, what they read, and what they may do. Not there: what Kubernetes itself fills in
+// or changes, such as the node, and CPU and memory, see resized.
+var (
+	podFields = []string{"containers", "initContainers", "ephemeralContainers", "volumes", "securityContext", "hostNetwork", "hostPID", "hostIPC",
+		"shareProcessNamespace", "hostUsers", "hostAliases", "dnsPolicy", "dnsConfig", "runtimeClassName"}
+	containerFields = []string{"name", "image", "command", "args", "workingDir", "env", "envFrom", "volumeMounts", "volumeDevices", "securityContext", "lifecycle",
+		"restartPolicy"}
+)
+
+const (
+	accountVolume = "kube-api-access-"
+	accountPath   = "/var/run/secrets/kubernetes.io/serviceaccount"
+)
+
+// isAccountVolume tells whether a volume is the one that Kubernetes adds to each pod, with the
+// token of its account.
+func isAccountVolume(v *corev1.Volume) bool {
+	return strings.HasPrefix(v.Name, accountVolume) && v.Projected != nil && !slices.ContainsFunc(v.Projected.Sources, func(p corev1.VolumeProjection) bool {
+		return p.Secret != nil || p.ClusterTrustBundle != nil || p.PodCertificate != nil ||
+			p.ConfigMap != nil && p.ConfigMap.Name != "kube-root-ca.crt" || p.ServiceAccountToken != nil && p.ServiceAccountToken.Audience != ""
+	})
+}
+
+// podContent returns the podFields of a pod or a template, for compareValues.
+func podContent(spec *corev1.PodSpec) (map[string]any, error) {
+	spec = spec.DeepCopy()
+	for i := range spec.Volumes {
+		if v := &spec.Volumes[i]; isAccountVolume(v) {
+			name := v.Name
+			isMount := func(m corev1.VolumeMount) bool { return m.Name == name && m.MountPath == accountPath }
+			for _, list := range [][]corev1.Container{spec.InitContainers, spec.Containers} {
+				for j := range list {
+					list[j].VolumeMounts = slices.DeleteFunc(list[j].VolumeMounts, isMount)
+				}
+			}
+		}
+	}
+	spec.Volumes = slices.DeleteFunc(spec.Volumes, func(v corev1.Volume) bool { return isAccountVolume(&v) })
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(spec)
+	if err != nil {
+		return nil, err
+	}
+	only := func(from map[string]any, fields []string) {
+		maps.DeleteFunc(from, func(name string, _ any) bool { return !slices.Contains(fields, name) })
+	}
+	only(object, podFields)
+	for _, field := range []string{"containers", "initContainers", "ephemeralContainers"} {
+		list, _ := object[field].([]any)
+		for _, container := range list {
+			only(container.(map[string]any), containerFields)
+		}
+	}
+	return object, nil
+}
+
+// addedToPod names what in a pod isn't what the template of its owner says.
+func addedToPod(pod *corev1.Pod, owner string, template *corev1.PodSpec) ([]string, error) {
+	var fields []string
+	if accountOf(&pod.Spec) != accountOf(template) {
+		fields = append(fields, "serviceAccountName")
+	}
+	spec := pod.Spec.DeepCopy()
+	// A StatefulSet gives each pod its own claims.
+	spec.Volumes = slices.DeleteFunc(spec.Volumes, func(v corev1.Volume) bool {
+		return owner == kindStatefulSet && v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == v.Name+"-"+pod.Name
+	})
+	want, err := podContent(template)
+	if err != nil {
+		return nil, err
+	}
+	got, err := podContent(spec)
+	if err != nil {
+		return nil, err
+	}
+	compareValues("", want, got, func(field string) { fields = append(fields, field) })
+	slices.Sort(fields)
+	return shorten(slices.Compact(fields)), nil
 }
 
 // resourcesOf returns the CPU, memory and so on of each container.
@@ -186,7 +257,7 @@ func (o *podOrigins) template(ctx context.Context, pod *corev1.Pod, owner *unstr
 	switch owner.GetKind() {
 	case kindCronJob:
 		path = []string{"spec", "jobTemplate", "spec", "template"}
-	case "StatefulSet":
+	case kindStatefulSet:
 		revisions, err := o.all(ctx, appsv1.SchemeGroupVersion.WithKind("ControllerRevision"))
 		if err != nil {
 			return nil, err
@@ -268,8 +339,17 @@ func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why stri
 				return "", nil, fmt.Errorf("read what %s %s runs: %w", owner.Kind, owner.Name, err)
 			}
 			_, notNumbered := strconv.Atoi(strings.TrimPrefix(pod.Name, next.GetName()+"-"))
-			if (!known || earlier.why != "") && !runsOnly(&pod.Spec, template) || kind == kindPods && maker.Kind == "StatefulSet" && notNumbered != nil {
+			if kind == kindPods && maker.Kind == kindStatefulSet && notNumbered != nil {
 				return "it isn't what " + owner.Kind + " " + owner.Name + ", which it names as its owner, starts", nil, nil
+			}
+			if !known || earlier.why != "" {
+				others, err := addedToPod(pod, maker.Kind, template)
+				if err != nil {
+					return "", nil, fmt.Errorf("compare a pod with %s %s: %w", owner.Kind, owner.Name, err)
+				}
+				if len(others) > 0 {
+					return "it isn't what " + owner.Kind + " " + owner.Name + ", which it names as its owner, starts. These differ: " + strings.Join(others, ", "), nil, nil
+				}
 			}
 			if (!known || earlier.why != "") && resized(&pod.Spec, template) {
 				return "its CPU or memory isn't what " + owner.Kind + " " + owner.Name + " gives it", nil, nil

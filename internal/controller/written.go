@@ -101,6 +101,13 @@ var serverDefaults = map[string][]any{
 // jobLabels are what Kubernetes puts on the pods of a Job.
 var jobLabels = []string{"batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name", "controller-uid", "job-name"}
 
+func shorten(fields []string) []string {
+	if more := len(fields) - maxFields; more > 0 {
+		return append(slices.Clone(fields[:maxFields]), fmt.Sprintf("and %d more", more))
+	}
+	return fields
+}
+
 // contentOf returns the parts of an object that say what it does.
 func contentOf(obj client.Object) (map[string]any, error) {
 	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
@@ -216,9 +223,14 @@ func compareValues(path string, want, got any, report func(field string)) {
 					report(child)
 				}
 			case isEmpty(wanted):
-				if !isServerDefault(name, there) {
-					report(child)
+				if isServerDefault(name, there) {
+					continue
 				}
+				if list, ok := there.([]any); ok && itemNames(list) != nil {
+					compareLists(child, []any{}, list, report)
+					continue
+				}
+				report(child)
 			case isEmpty(there):
 				report(child)
 			default:
@@ -502,9 +514,7 @@ func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name str
 		}
 		by = onTheWay(webhooks)
 	}
-	if more := len(fields) - maxFields; more > 0 {
-		fields = append(slices.Clone(fields[:maxFields]), fmt.Sprintf("and %d more", more))
-	}
+	fields = shorten(fields)
 	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: name, Fields: fields, By: by, Since: metav1.Now(), Written: written}
 	if last := m.last(kind.Kind, name); last != nil {
 		one.Since = last.Since

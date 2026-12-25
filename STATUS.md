@@ -229,11 +229,10 @@ means:
   other than those of the pods. A network rule of chorister that something changes on its way in is written again at each look and is `ForeignNetworkPolicyFound` with the
   changed fields (`altered`), and `NetworkIsolated` is False.
   `PodsFromComponents` names pods in production that no component explains, with image, account, how long they are there
-  and why nothing explains them (audit log: `UnexplainedPodsFound`, `UnexplainedPodsGone`; those of one Deployment or the like together).
-  chorister follows the owners of each pod to its ChoCompute, ChoQueue, ChoCache or ChoDatabase, and compares name, image, command,
-  arguments, account, CPU and memory of its containers with what the owner says. It doesn't compare environment and volumes that somebody gives only the pod and not the Deployment, nor
-  CPU and memory that the component doesn't set. A pod that a webhook
-  of the cluster gives another container or image counts too. A pod that is gone before chorister looks isn't named. If chorister restarts in the seconds
+  and why nothing explains them. A pod that isn't what its Deployment or the like says counts too, also for one more variable or volume (audit log: `UnexplainedPodsFound`, `UnexplainedPodsGone`; those of one Deployment or the like together).
+  chorister follows the owners of each pod to its ChoCompute, ChoQueue, ChoCache or ChoDatabase, and compares what its programs are, read and may
+  do (containers, variables, volumes, rights, account, names for DNS), CPU and memory with what the owner says. It doesn't compare labels, annotations, ports, health
+  checks and the node, nor CPU and memory that the component doesn't set. So what a webhook of the cluster adds counts too. A pod that is gone before chorister looks isn't named. If chorister restarts in the seconds
   after a component was removed, it can name pods that Kubernetes is about to delete.
   `LimitsFromChorister` names quotas, LimitRanges, autoscalers and PodDisruptionBudgets in production that chorister didn't make, from
   before the rules or while they were off (audit log: `ForeignLimitFound` with the content, `ForeignLimitGone`; part 1 of the evidence).

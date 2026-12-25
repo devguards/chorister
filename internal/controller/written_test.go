@@ -127,7 +127,7 @@ func TestAlteredFields(t *testing.T) {
 			c.EnvFrom = []corev1.EnvFromSource{{SecretRef: &corev1.SecretEnvSource{}}}
 		},
 		web + "ports": func(_ *appsv1.Deployment, _ *corev1.PodSpec, c *corev1.Container) { c.Ports = nil },
-		web + "volumeMounts": func(_ *appsv1.Deployment, _ *corev1.PodSpec, c *corev1.Container) {
+		web + "volumeMounts[x]": func(_ *appsv1.Deployment, _ *corev1.PodSpec, c *corev1.Container) {
 			c.VolumeMounts = []corev1.VolumeMount{{Name: "x"}}
 		},
 		web + "securityContext": func(_ *appsv1.Deployment, _ *corev1.PodSpec, c *corev1.Container) {
@@ -147,10 +147,10 @@ func TestAlteredFields(t *testing.T) {
 		pod + "hostPID":            func(_ *appsv1.Deployment, p *corev1.PodSpec, _ *corev1.Container) { p.HostPID = true },
 		pod + "nodeName":           func(_ *appsv1.Deployment, p *corev1.PodSpec, _ *corev1.Container) { p.NodeName = "n" },
 		pod + "runtimeClassName":   func(_ *appsv1.Deployment, p *corev1.PodSpec, _ *corev1.Container) { p.RuntimeClassName = ptr.To("x") },
-		pod + "volumes": func(_ *appsv1.Deployment, p *corev1.PodSpec, _ *corev1.Container) {
+		pod + "volumes[x]": func(_ *appsv1.Deployment, p *corev1.PodSpec, _ *corev1.Container) {
 			p.Volumes = []corev1.Volume{{Name: "x"}}
 		},
-		pod + "initContainers": func(_ *appsv1.Deployment, p *corev1.PodSpec, _ *corev1.Container) {
+		pod + "initContainers[x]": func(_ *appsv1.Deployment, p *corev1.PodSpec, _ *corev1.Container) {
 			p.InitContainers = []corev1.Container{{Name: "x"}}
 		},
 		pod + "containers[x]": func(_ *appsv1.Deployment, p *corev1.PodSpec, _ *corev1.Container) {
