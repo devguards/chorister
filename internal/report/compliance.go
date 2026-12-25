@@ -1045,7 +1045,8 @@ var notInDomains = []string{
 	"namespaces", "nodes", "persistentvolumes", "componentstatuses", "storageclasses", "csidrivers", "csinodes", "volumeattachments", "volumeattributesclasses",
 	"clusterroles", "clusterrolebindings", "selfsubjectreviews", "selfsubjectaccessreviews", "selfsubjectrulesreviews", "subjectaccessreviews", "tokenreviews",
 	"customresourcedefinitions", "apiservices", "certificatesigningrequests", "signers", "priorityclasses", "runtimeclasses", "ingressclasses", "gatewayclasses",
-	"validatingadmissionpolicies", "validatingadmissionpolicybindings", "validatingwebhookconfigurations", "mutatingwebhookconfigurations",
+	"validatingadmissionpolicies", "validatingadmissionpolicybindings", "mutatingadmissionpolicies", "mutatingadmissionpolicybindings",
+	"validatingwebhookconfigurations", "mutatingwebhookconfigurations",
 	"flowschemas", "prioritylevelconfigurations", "ciliumnodes", "ciliumidentities", "ciliumclusterwidenetworkpolicies",
 	"choclusters", "choapplications", "chodomainmemberships", "chopromotionrequests", "chosandboxes", "chovulnerabilityreports",
 }

@@ -46,7 +46,7 @@ var waysRound = []struct {
 	beside                   bool     // The rules don't refuse it in chorister's own namespace.
 }{
 	{way: switchOff, groups: []string{"admissionregistration.k8s.io"}, resources: []string{"validatingadmissionpolicies", "validatingadmissionpolicybindings",
-		"validatingwebhookconfigurations", "mutatingwebhookconfigurations"}, verbs: anyChange, clusterOnly: true},
+		"mutatingadmissionpolicies", "mutatingadmissionpolicybindings", "validatingwebhookconfigurations", "mutatingwebhookconfigurations"}, verbs: anyChange, clusterOnly: true},
 	{way: "may give out any right", groups: []string{rbacv1.GroupName}, resources: []string{"clusterroles", "roles"}, verbs: []string{"bind", "escalate"}, beside: true},
 	{way: "may impersonate others", groups: []string{"", "authentication.k8s.io"}, resources: []string{"users", "groups", "serviceaccounts", "userextras"}, verbs: []string{"impersonate"}},
 	{way: "may take tokens of service accounts", groups: []string{""}, resources: []string{"serviceaccounts/token"}, verbs: []string{"create"}},

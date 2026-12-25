@@ -874,7 +874,11 @@ func TestComplianceReport_WhoGetsRoundTheRules(t *testing.T) {
 		"beside an account with rights in kube-system": {[]client.Object{role("r", "", "pods", "create"), of(inNamespace("kube-system", "r", "x"), "tools", "x"), inNamespace("tools", "r", "eddie")},
 			CheckFail, "RoleBinding tools/b-eddie"},
 		"certificates of one's own signer": {[]client.Object{named("example.com/mine", role("r", "certificates.k8s.io", "signers", "approve")), binding("r", "User", "", "eddie")}, CheckPass, "nobody else"},
-		"certificates of people":           {[]client.Object{named("kubernetes.io/kube-apiserver-client", role("r", "certificates.k8s.io", "signers", "approve")), binding("r", "User", "", "eddie")}, CheckFail, "may approve certificates"},
+		"policies that change what others write": {[]client.Object{role("r", "admissionregistration.k8s.io", "mutatingadmissionpolicies", "create"), binding("r", "User", "", "eddie")},
+			CheckPass, "user eddie through ClusterRoleBinding b-r-eddie (r)"},
+		"their bindings": {[]client.Object{role("r", "admissionregistration.k8s.io", "mutatingadmissionpolicybindings", "delete"), binding("r", "User", "", "eddie")},
+			CheckPass, "user eddie through ClusterRoleBinding b-r-eddie (r)"},
+		"certificates of people": {[]client.Object{named("kubernetes.io/kube-apiserver-client", role("r", "certificates.k8s.io", "signers", "approve")), binding("r", "User", "", "eddie")}, CheckFail, "may approve certificates"},
 	} {
 		c := fake.NewClientBuilder().WithScheme(testReportScheme()).WithObjects(append(tt.objects, base...)...).Build()
 		got := findCheck(t, c, testReportApp("myproduct", "essential", []choristerv1alpha1.DomainSpec{{Name: "payments"}}), "only-admins-bypass-rules")
@@ -927,7 +931,12 @@ func TestComplianceReport_WhoGetsRoundTheRules(t *testing.T) {
 // Every cluster has these, so naming them each time would hide the ones that matter.
 func TestComplianceReport_AccessThatGoesWithoutSaying(t *testing.T) {
 	never := metav1.NewTime(time.Now().AddDate(1000, 0, 0))
-	objects := make([]client.Object, 0, 7)
+	objects := make([]client.Object, 0, 9)
+	// Whoever sees these sees nothing of a domain.
+	objects = append(objects, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "policies"}, Rules: []rbacv1.PolicyRule{
+		{APIGroups: []string{"admissionregistration.k8s.io"}, Resources: []string{"mutatingadmissionpolicies", "mutatingadmissionpolicybindings"}, Verbs: []string{"list"}}}},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "policies"}, RoleRef: rbacv1.RoleRef{Kind: "ClusterRole", Name: "policies"},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, Name: "auditor"}}})
 	for name, s := range map[string]rbacv1.Subject{
 		"system:kube-scheduler": {Kind: rbacv1.UserKind, Name: "system:kube-scheduler"},
 		"operator":              {Kind: rbacv1.ServiceAccountKind, Namespace: "ops", Name: "operator"},
