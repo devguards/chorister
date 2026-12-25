@@ -500,6 +500,9 @@ func markVolumes(ctx context.Context, c client.Client, obj client.Object) error 
 		if _, marked := claim.Annotations[expiredAnnotation]; !l.isVolume(claim) || !usesClaim(obj, claim.Name) || marked == (*l.state == lifecycleDeletable) {
 			continue
 		}
+		if db, ok := obj.(*choristerv1alpha1.ChoDatabase); ok && isEarlier(db, claim) {
+			continue // Without the mark, Kubernetes may not collect it: see the policy "volumes".
+		}
 		if err := switchMark(ctx, c, claim); err != nil {
 			return err
 		}

@@ -814,8 +814,9 @@ var _ = Describe("A database with StackGres", func() {
 			_, _, err = begin(plan, took, volume(before))
 			Expect(err).NotTo(HaveOccurred())
 
-			By("which Kubernetes can only collect while they have their dead owner")
+			By("which Kubernetes can only collect while they have their dead owner and the mark that their time is over")
 			owned := volume(before)
+			owned.SetAnnotations(map[string]string{expiredAnnotation: annotationTrue})
 			owned.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "StatefulSet", Name: "pay-main", UID: "dead"}})
 			for want, change := range map[int]func(*choristerv1alpha1.ChoDatabase){1: isNew, 0: took} {
 				_, db := databaseAtWork()
@@ -823,9 +824,11 @@ var _ = Describe("A database with StackGres", func() {
 				writes := 0
 				c := withStackGres(&writes, owned.DeepCopyObject().(client.Object))
 				Expect(dropDeadOwners(ctx, c, db)).To(Succeed())
+				Expect(markVolumes(ctx, c, db)).To(Succeed())
 				kept := &corev1.PersistentVolumeClaim{}
 				Expect(c.Get(ctx, client.ObjectKeyFromObject(owned), kept)).To(Succeed())
 				Expect(kept.OwnerReferences).To(HaveLen(want))
+				Expect(kept.Annotations).To(HaveLen(want))
 			}
 		})
 
