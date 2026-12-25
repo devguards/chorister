@@ -1032,7 +1032,8 @@ func showRequested(cmd *cobra.Command, c client.Client, pr *choristerv1alpha1.Ch
 		return fmt.Errorf("nothing changes in production. Promotion %s: %s", pr.Name, query.PromotionState(pr))
 	}
 	if query.PromotionWaitsFor(pr) != "" {
-		return fmt.Errorf("the request is made, and chorister tries again by itself, but %s. See how it is with: chorister get promotion %s", query.PromotionState(pr), pr.Name)
+		return fmt.Errorf("the request is made, and chorister tries again by itself, but %s. "+
+			"See how it is with: chorister get promotion %s", query.PromotionState(pr), pr.Name)
 	}
 	if pr.Status.Content != nil {
 		return nil

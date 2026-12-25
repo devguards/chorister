@@ -84,7 +84,7 @@ func TestCollectorAsksWhoDeclaredMetrics(t *testing.T) {
 func TestCollectorConfigHasOneOrder(t *testing.T) {
 	_, _, api := withMetrics()
 	other, bank := api.DeepCopy(), api.DeepCopy()
-	other.Name, bank.Namespace = "web", "bank-office"
+	other.Name, bank.Namespace = "worker", "bank-office"
 	one := alloyConfig([]choristerv1alpha1.ChoCompute{*api, *other, *bank}, "cluster.local")
 	if two := alloyConfig([]choristerv1alpha1.ChoCompute{*other, *bank, *api}, "cluster.local"); one != two {
 		t.Errorf("the same components in another order give\n%s\ninstead of\n%s", two, one)
