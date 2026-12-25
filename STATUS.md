@@ -156,6 +156,15 @@ means:
   that, cluster administrators included, and it refuses to delete a kind. The controller brings the kinds up to date
   when a new version starts; `chorister setup` waits for that. If the rule was off, chorister puts a kind right within a
   second, and the condition `SchemasInstalled`, the audit log (`SchemasMissing`, `SchemasRestored`) and part 1 of the evidence say so.
+- **What changed without an edit opens nothing.** An object that somebody wrote while its kind was wrong keeps the value.
+  chorister has hashes of what each application and ChoNetwork said after its last edit, and compares. If something differs at the
+  same generation, no path opens because of it, nothing is promoted and no membership of the application gets new rights. `Ready` is
+  `False` with `ChangedWithoutEdit` and names the fields, the audit log has `SpecChangedWithoutEdit` (and `SpecChangedWithoutEditOver`),
+  and part 1 of the evidence says so. That lasts until somebody edits the same part, such as `domains[shop]`. If that edit keeps the value,
+  it counts as edited, and the event names every field that differs. What it took away closes at once. After an update of chorister that
+  reads an object differently, the audit log has `ApplicationReadDifferently` once, and the object works on. Limits: an edit before
+  chorister has looked counts for everything that changed until then, and the event shows all of it.
+  Components, memberships and sandboxes aren't compared yet, and the ChoCluster only gets the event: its content still counts.
 - **Switching the rules or the webhooks off leaves a trace**, also if it was for a second or while chorister
   wasn't running. chorister has the UID and the generation of each policy, binding and webhook configuration on
   record. The audit log gets `WebhooksMissing` and `WebhooksRestored` (or `AdmissionRulesMissing` and

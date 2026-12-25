@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
@@ -202,6 +203,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err := auditSpec(ctx, r.Client, r.AuditLogger, app, app.Spec); err != nil {
 		return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
 	}
+	if len(unedited(app)) > 0 {
+		return r.holdBack(ctx, app, neighbours, owners, closeErr)
+	}
 
 	// Before anything that can fail, so that a failure can't leave behind what was true before it.
 	encrypted := r.checkTrafficEncrypted(ctx, app)
@@ -209,6 +213,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// The network first: a problem further down must not keep a path open.
 	owners, err = r.reconcileNetworkIsolation(ctx, app, neighbours)
+	if goerrors.Is(err, errUnedited) {
+		return r.holdBack(ctx, app, neighbours, owners, closeErr)
+	}
 	waiting, waitingErr := r.waitingLinks(ctx, app, neighbours, owners)
 	err = goerrors.Join(inspectErr, err, waitingErr)
 	// Here, for the same reason.
@@ -295,6 +302,33 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{RequeueAfter: encryptionCheckInterval}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// holdBack reports that the spec of an application changed without an edit. What that takes
+// away is closed already, and what it adds waits.
+func (r *ChoApplicationReconciler) holdBack(ctx context.Context, app *choristerv1alpha1.ChoApplication, neighbours map[string]*choristerv1alpha1.ChoApplication, owners ownership.Owners, closeErr error) (ctrl.Result, error) {
+	message := uneditedMessage(app)
+	waiting, err := r.waitingLinks(ctx, app, neighbours, owners)
+	setLinksCondition(app, neighbours, owners, waiting, true)
+	setCondition(&app.Status.Conditions, auditCondition(ctx, r.AuditLogger, auditCheckInterval))
+	if err := goerrors.Join(closeErr, err); err != nil {
+		return ctrl.Result{}, err // reportFailure says so in Ready, and saves it.
+	}
+	setCondition(&app.Status.Conditions, metav1.Condition{
+		Type:               "Ready",
+		Status:             metav1.ConditionFalse,
+		Reason:             choristerv1alpha1.ReasonChangedWithoutEdit,
+		Message:            message,
+		ObservedGeneration: app.Generation,
+	})
+	recorded := maps.Equal(unedited(app), app.Status.Audited.Unedited)
+	if err := r.Status().Update(ctx, app); err != nil {
+		return ctrl.Result{}, err
+	}
+	if !recorded { // The API server answered the last write with this content.
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+	return ctrl.Result{RequeueAfter: uneditedInterval}, nil
 }
 
 func uniqueImagesFromComputes(computes []choristerv1alpha1.ChoCompute) []string {

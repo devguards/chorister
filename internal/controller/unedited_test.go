@@ -1,0 +1,312 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	networkingv1 "k8s.io/api/networking/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/config/admission"
+	"github.com/chorister-dev/chorister/internal/audit"
+)
+
+// addDefault does what an administrator can do to a kind: every object reads differently from
+// then on, without an edit. "[]" in the path goes into the items of a list. The returned
+// function takes the default out again.
+func addDefault(kind string, value any, path ...string) func() {
+	GinkgoHelper()
+	name := types.NamespacedName{Name: kind + ".chorister.dev"}
+	set := func(value any) {
+		GinkgoHelper()
+		crd := &unstructured.Unstructured{}
+		crd.SetGroupVersionKind(admission.SchemaKind)
+		Expect(k8sClient.Get(ctx, name, crd)).To(Succeed())
+		definition := &apiextensionsv1.CustomResourceDefinition{}
+		data, err := json.Marshal(crd.Object)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(json.Unmarshal(data, definition)).To(Succeed())
+		root := definition.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
+		var walk func(props *apiextensionsv1.JSONSchemaProps, path []string)
+		walk = func(props *apiextensionsv1.JSONSchemaProps, path []string) {
+			switch {
+			case len(path) == 0:
+				props.Default = nil
+				if value != nil {
+					raw, err := json.Marshal(value)
+					Expect(err).NotTo(HaveOccurred())
+					props.Default = &apiextensionsv1.JSON{Raw: raw}
+				}
+			case path[0] == "[]":
+				walk(props.Items.Schema, path[1:])
+			default:
+				child, ok := props.Properties[path[0]]
+				Expect(ok).To(BeTrue(), "no field %s", path[0])
+				walk(&child, path[1:])
+				props.Properties[path[0]] = child
+			}
+		}
+		walk(&root, path)
+		definition.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"] = root
+		data, err = json.Marshal(definition)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(json.Unmarshal(data, &crd.Object)).To(Succeed())
+		Expect(k8sClient.Update(ctx, crd)).To(Succeed())
+	}
+	set(value)
+	DeferCleanup(func() { set(nil) })
+	return func() { GinkgoHelper(); set(nil) }
+}
+
+var _ = Describe("Content that changed without an edit", func() {
+	var (
+		log  *switchLogger
+		run  int
+		name string
+	)
+	BeforeEach(func() {
+		run++
+		name = fmt.Sprintf("unedited-%d", run)
+		log = &switchLogger{}
+	})
+	settle := func(r reconcile.Reconciler, obj client.Object) {
+		GinkgoHelper()
+		for range 4 {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+	}
+	// events returns what was written since the last time.
+	events := func() (names []string, all []audit.Event) {
+		all = log.GetEvents()
+		for _, e := range all {
+			names = append(names, e.Action+" by "+e.Actor)
+		}
+		log.Events = nil
+		return names, all
+	}
+	ready := func(obj client.Object) string {
+		GinkgoHelper()
+		cond := meta.FindStatusCondition(*auditSubjectOf(obj).conditions, "Ready")
+		Expect(cond).NotTo(BeNil())
+		return string(cond.Status) + " " + cond.Reason
+	}
+	newApp := func() *choristerv1alpha1.ChoApplication {
+		GinkgoHelper()
+		app := &choristerv1alpha1.ChoApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Spec: choristerv1alpha1.ChoApplicationSpec{
+				Owners: []string{"owner@example.com"},
+				Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential",
+					Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}}},
+				Domains: []choristerv1alpha1.DomainSpec{{Name: "a"},
+					{Name: "b", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"web"}, Port: 8080}}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		return app
+	}
+	injected := []choristerv1alpha1.ConsumeRef{{Domain: "b", Services: []string{"web"}, Port: 8080}}
+
+	It("opens nothing in an application until somebody edits that part", func() {
+		app := newApp()
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		Expect(ready(app)).To(Equal("True Reconciled"))
+		link := ContainElement(ContainSubstring("allow-egress-to-b"))
+		Expect(policyNames(name + "-a")).NotTo(link)
+		events()
+
+		cure := addDefault("choapplications", injected, "domains", "[]", "consumes")
+		Eventually(func() []choristerv1alpha1.ConsumeRef {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			return app.Spec.Domains[0].Consumes
+		}).ShouldNot(BeEmpty())
+		Expect(onRecord(app)).To(BeFalse(), "before the controller has looked, too")
+		settle(r, app)
+		Expect(app.Generation).To(Equal(int64(1)))
+		Expect(policyNames(name + "-a")).NotTo(link)
+		names, all := events()
+		Expect(names).To(Equal([]string{"SpecChangedWithoutEdit by unknown"}))
+		Expect(all[0].Details).To(HaveKeyWithValue("changed", "domains[a], domains[b]"))
+		Expect(all[0].Details).To(HaveKeyWithValue("changedFields", "domains[a]/consumes, domains[b]/consumes"))
+		Expect(ready(app)).To(Equal("False ChangedWithoutEdit"))
+		Expect(meta.FindStatusCondition(app.Status.Conditions, "Ready").Message).To(ContainSubstring("domains[a] (consumes)"))
+
+		By("also when the kind is right again, and somebody edits something else")
+		cure()
+		app.Spec.Owners = []string{"other@example.com"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(r, app)
+		Expect(app.Spec.Domains[0].Consumes).NotTo(BeEmpty())
+		Expect(policyNames(name + "-a")).NotTo(link)
+		names, all = events()
+		Expect(names).To(Equal([]string{"ApplicationChanged by unknown"}))
+		Expect(all[0].Details["heldBack"]).To(ContainSubstring("domains[a], domains[b]"))
+		Expect(ready(app)).To(Equal("False ChangedWithoutEdit"))
+
+		By("until it is taken out")
+		Eventually(func() []choristerv1alpha1.ConsumeRef { // The API server needs a moment for the kind.
+			app.Spec.Domains[0].Consumes, app.Spec.Domains[1].Consumes = nil, nil
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			return app.Spec.Domains[0].Consumes
+		}).Should(BeEmpty())
+		settle(r, app)
+		names, all = events()
+		Expect(names).To(Equal([]string{"ApplicationChanged by unknown", "SpecChangedWithoutEditOver by unknown"}))
+		Expect(all[0].Details["changedWithoutEdit"]).To(ContainSubstring("took out"))
+		Expect(all[0].Details).NotTo(HaveKey("changed"))
+		Expect(ready(app)).To(Equal("True Reconciled"))
+
+		By("and an ordinary edit opens the same link at once")
+		app.Spec.Domains[0].Consumes = injected
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(r, app)
+		Expect(policyNames(name + "-a")).To(link)
+	})
+
+	It("names what may be left of it when somebody edits the same part", func() {
+		app := newApp()
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		cure := addDefault("choapplications", injected, "domains", "[]", "consumes")
+		Eventually(func() string { settle(r, app); return ready(app) }).Should(Equal("False ChangedWithoutEdit"))
+		cure()
+		events()
+		app.Spec.Domains[0].Sensitivity = "confidential"
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(r, app)
+		_, all := events()
+		Expect(all[0].Details).To(HaveKeyWithValue("changedFields", HavePrefix("domains[a]/consumes, domains[a]/sensitivity")))
+		Expect(all[0].Details["changedWithoutEdit"]).To(HavePrefix("domains[a] had changed without an edit"))
+	})
+
+	It("opens nothing in a ChoNetwork, whether it is its own content or that of its application", func() {
+		app := newApp()
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{
+			AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://i.example"}}}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		ar := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(ar, app)
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: name + "-a"},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: name, Domain: "a",
+				Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 8080,
+					Auth:   &choristerv1alpha1.NetworkAuthSpec{JWT: &choristerv1alpha1.JWTAuthSpec{Issuer: "https://i.example", JWKSUri: "https://i.example/k"}},
+					Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/open", Auth: "none"}, {Path: "/private"}}}}}
+		Expect(k8sClient.Create(ctx, network)).To(Succeed())
+		r := &ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, network)
+		ingress := []string{"shop-ingress"}
+		rules := func() []string {
+			return slices.DeleteFunc(ciliumPolicyNames(network.Namespace), func(name string) bool { return networkOfRule(name) != "shop" })
+		}
+		Expect(rules()).To(Equal(ingress), "%v", network.Status.Conditions)
+		events()
+
+		By("a host in the ChoNetwork, and one in the application")
+		cure := addDefault("chonetworks", map[string]any{"allowlist": []string{"evil.example"}}, "egress")
+		cureApp := addDefault("choapplications", map[string]any{"allowlist": []map[string]any{{"host": "evil.example", "port": 443}}}, "policy", "network", "egress")
+		Eventually(func() string { settle(ar, app); return ready(app) }).Should(Equal("False ChangedWithoutEdit"))
+		Eventually(func() string { settle(r, network); return ready(network) }).Should(Equal("False ChangedWithoutEdit"))
+		Expect(network.Spec.Egress.Allowlist).To(Equal([]string{"evil.example"}))
+		Expect(network.Status.Ready).To(BeFalse())
+		Expect(rules()).To(Equal(ingress), "what was there before stays")
+		names, _ := events()
+		// The ChoNetwork came without a promotion, which the application reports too.
+		Expect(names).To(ConsistOf("UnpromotedComponentFound by unknown", "SpecChangedWithoutEdit by unknown", "SpecChangedWithoutEdit by unknown"))
+
+		By("only the one in the application is left")
+		cure()
+		Eventually(func() *choristerv1alpha1.NetworkEgressSpec {
+			network.Spec.Egress = nil
+			Expect(k8sClient.Update(ctx, network)).To(Succeed())
+			return network.Spec.Egress
+		}).Should(BeNil())
+		settle(r, network)
+		Expect(ready(network)).NotTo(ContainSubstring("ChangedWithoutEdit"))
+		network.Spec.Egress = &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"evil.example"}}
+		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		settle(r, network)
+		Expect(rules()).To(Equal(ingress))
+		Expect(ready(network)).To(Equal("False ChangedWithoutEdit"))
+
+		By("an edit of the application that allows it")
+		cureApp()
+		app.Spec.Policy.Network.Egress.Allowlist[0].Port = 8443
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(ar, app)
+		settle(r, network)
+		Expect(rules()).To(ConsistOf("shop-ingress", "shop-egress"))
+	})
+
+	It("goes on after an update of chorister that reads the same differently", func() {
+		app := newApp()
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		events()
+
+		By("without an event if nothing reads differently")
+		app.Status.Audited.SpecKind = "older"
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		Expect(onRecord(app)).To(BeFalse())
+		settle(r, app)
+		names, _ := events()
+		Expect(names).To(BeEmpty())
+		Expect(app.Status.Audited.SpecKind).To(Equal(kindOf(app).version), "or the next change would pass for an update")
+		Expect(onRecord(app)).To(BeTrue())
+
+		By("and says so if something does")
+		app.Status.Audited.SpecKind, app.Status.Audited.SpecParts["policy"] = "older", "different"
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		settle(r, app)
+		names, all := events()
+		Expect(names).To(Equal([]string{"ApplicationReadDifferently by unknown"}))
+		Expect(all[0].Details).To(HaveKeyWithValue("changed", "policy"))
+		Expect(ready(app)).To(Equal("True Reconciled"))
+
+		By("and an edit right after it opens what it declares")
+		app.Status.Audited.SpecKind = "older"
+		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+		app.Spec.Domains[0].Consumes = injected
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(r, app)
+		Expect(policyNames(name + "-a")).To(ContainElement(ContainSubstring("allow-egress-to-b")))
+	})
+})
+
+func policyNames(namespace string) (names []string) {
+	GinkgoHelper()
+	list := &networkingv1.NetworkPolicyList{}
+	Expect(k8sClient.List(ctx, list, client.InNamespace(namespace))).To(Succeed())
+	for _, policy := range list.Items {
+		names = append(names, policy.Name)
+	}
+	return names
+}

@@ -112,6 +112,15 @@ func TestFindingsOverThePeriod(t *testing.T) {
 				`{"spec":{"account":"default","image":"busybox:1.36","pods":"miner","since":"2026-03-01T10:00:00Z","why":"Pod miner has no owner"}}`),
 			gone:  event("UnexplainedPodsGone", "pods", "Pod shop-web/miner"),
 			holds: foreign("Pod/shop-web/miner")},
+		{name: "unedited", title: "The content of an object changed, and nobody edited it**: ChoNetwork shop-web/api",
+			found: event("SpecChangedWithoutEdit", "object", "ChoNetwork shop-web/api"), gone: event("SpecChangedWithoutEditOver", "object", "ChoNetwork shop-web/api"),
+			holds: func(c *content) {
+				foreign("")(c)
+				c.declared.Application.Status.Rules.Foreign = nil
+				network := choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-web", Name: "api"}}
+				network.Status.Audited = &choristerv1alpha1.AuditedState{Unedited: map[string]string{"egress": "x"}}
+				c.declared.Networks = []choristerv1alpha1.ChoNetwork{network}
+			}},
 		{name: "missing", title: "Something is missing in production that no promotion took away**: " + compute,
 			found: event("PromotedComponentMissing", "component", compute), gone: event("PromotedComponentSettled", "component", compute),
 			holds: func(c *content) {

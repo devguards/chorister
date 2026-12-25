@@ -150,6 +150,16 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 	}
+	changed := ""
+	if len(unedited(network)) > 0 {
+		// What it asks for now was declared by nobody, except for the rules that are the same as before.
+		changed = uneditedMessage(network)
+		written := networkRulesOf(network).Written
+		left = slices.DeleteFunc(left, func(rule *unstructured.Unstructured) bool {
+			return !strings.HasPrefix(written[ruleKey(rule)], declaredHash(rule)+"/")
+		})
+		open, wanted = network, left
+	}
 	if err := r.reconcileRules(ctx, network, left, wanted, openedBy(open, app, wanted)); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -173,6 +183,13 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if len(waiting) > 0 {
 		ready.Status, ready.Reason = metav1.ConditionFalse, reasonWaitingForAuditLog
 		ready.Message = fmt.Sprintf("Closed until the audit log has the latest change of application %s: %s", app.Name, strings.Join(waiting, ", "))
+		if len(unedited(app)) > 0 {
+			ready.Reason = choristerv1alpha1.ReasonChangedWithoutEdit
+			ready.Message = fmt.Sprintf("Closed because application %s changed although nobody edited it, see its condition Ready: %s", app.Name, strings.Join(waiting, ", "))
+		}
+	}
+	if changed != "" {
+		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, choristerv1alpha1.ReasonChangedWithoutEdit, changed
 	}
 	if len(validationErrors) > 0 {
 		if len(waiting) > 0 {
@@ -196,6 +213,9 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	log.Info("Reconciled ChoNetwork", "name", network.Name, "ready", network.Status.Ready, "reason", ready.Reason)
+	if changed != "" {
+		return ctrl.Result{RequeueAfter: uneditedInterval}, nil
+	}
 	return ctrl.Result{}, nil
 }
 

@@ -223,7 +223,8 @@ func saveChange(ctx context.Context, c client.Client, obj client.Object, next ch
 		next.Pending, next.PendingSeals = slices.Clone((*audited).Pending), slices.Clone((*audited).PendingSeals)
 	}
 	if next.SpecParts == nil && *audited != nil {
-		next.SpecParts = (*audited).SpecParts // unchanged, as only auditSpec sets it
+		// Unchanged, as only specEvents sets them.
+		next.SpecParts, next.SpecKind, next.Unedited = (*audited).SpecParts, (*audited).SpecKind, (*audited).Unedited
 	}
 	if next.Edits == 0 && *audited != nil {
 		next.Edits = (*audited).Edits
@@ -391,7 +392,7 @@ func auditSpec(ctx context.Context, c client.Client, logger audit.Logger, obj cl
 		next.Facts, changes = isolationChanges(app)
 		events = append(events, changes...)
 	}
-	if len(events) == 0 {
+	if len(events) == 0 && next.SpecParts == nil {
 		return nil
 	}
 	return recordChange(ctx, c, logger, obj, next, events...)
@@ -402,12 +403,13 @@ func auditSpec(ctx context.Context, c client.Client, logger audit.Logger, obj cl
 const recordRefused int64 = -1
 
 // specEvents returns the event about a spec that isn't the one on record, after those of
-// people whose edits it replaced. It puts the hashes of the new one in next.
+// people whose edits it replaced. It puts the hashes of the new one in next; if there is no
+// event then, they still have to be saved.
 func specEvents(obj client.Object, spec any, next *choristerv1alpha1.AuditedState) ([]audit.Event, error) {
 	s := auditSubjectOf(obj)
 	audited := *s.audited
 	if audited != nil && audited.Generation == obj.GetGeneration() {
-		return nil, nil
+		return uneditedEvents(obj, next)
 	}
 	specJSON, err := json.Marshal(spec)
 	if err != nil {
@@ -420,9 +422,11 @@ func specEvents(obj client.Object, spec any, next *choristerv1alpha1.AuditedStat
 		known = audited.SpecParts
 	}
 	var details map[string]string
-	if details, next.SpecParts, err = specDetails(specJSON, known); err != nil {
+	next.SpecKind, next.SpecParts = kindOf(obj).version, specHashes(obj)
+	if details, err = specDetails(specJSON, next.SpecParts, known); err != nil {
 		return nil, err
 	}
+	keepUnedited(obj, next, details)
 	action := strings.TrimPrefix(s.kind, "Cho") + "Created"
 	details["generation"] = strconv.FormatInt(obj.GetGeneration(), 10)
 	if !isNew {
@@ -435,7 +439,12 @@ func specEvents(obj client.Object, spec any, next *choristerv1alpha1.AuditedStat
 		}
 	}
 	actor, others := editor(obj, details)
-	return append(others, newAuditEvent(obj, action, actor, auditResultSuccess, details)), nil
+	events := append(others, newAuditEvent(obj, action, actor, auditResultSuccess, details))
+	if !isNew && len(audited.Unedited) > 0 && len(next.Unedited) == 0 {
+		events = append(events, newAuditEvent(obj, actionUneditedOver, actor, auditResultSuccess,
+			map[string]string{"object": objectName(obj), "reason": "what changed without an edit was edited since"}))
+	}
+	return events, nil
 }
 
 // refusedFact marks the domains in status.audited whose namespace was refused. The
@@ -498,12 +507,14 @@ func unrecordedIsolations(app *choristerv1alpha1.ChoApplication) []edits.Edit {
 	})
 }
 
-// onRecord tells whether the audit log has all that is known about obj. Whatever opens a
+// onRecord tells whether the audit log has all that is known about obj, and whether it is as
+// somebody made it. Whatever opens a
 // path, gives rights or starts something in production because of what obj says asks this
 // first. The isolation of a domain is an annotation of the application, so the generation
 // doesn't tell of it. One that was lifted before the controller looked is only in the notes.
 func onRecord(obj client.Object) bool {
-	if !(*auditSubjectOf(obj).audited).Covers(obj.GetGeneration()) {
+	audited := *auditSubjectOf(obj).audited
+	if !audited.Covers(obj.GetGeneration()) || readsAnew(obj) || len(unedited(obj)) > 0 {
 		return false
 	}
 	app, ok := obj.(*choristerv1alpha1.ChoApplication)

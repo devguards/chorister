@@ -173,13 +173,26 @@ spec:
                       when the same change happens twice, such as isolating a domain again.
                     format: int64
                     type: integer
+                  specKind:
+                    description: |-
+                      specKind is a hash of the kind that specParts were made with. With another version of
+                      the kind, the same object can read differently although nobody changed it.
+                    type: string
                   specParts:
                     additionalProperties:
                       type: string
                     description: |-
                       specParts are the hashes of the parts of the recorded spec, by name such as
-                      policy or domains[payments], and of all of it as "whole spec". They tell which parts
-                      a later edit changed.
+                      policy or domains[payments], of the fields of those, such as domains[payments]/consumes,
+                      and of all of it as "whole spec". They tell which parts a later edit changed, and
+                      whether something changed without one.
+                    type: object
+                  unedited:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      unedited are the parts of the spec that changed although nobody edited the object,
+                      with the hash of what they are now. specParts keeps what somebody made of them last.
                     type: object
                 required:
                 - revision

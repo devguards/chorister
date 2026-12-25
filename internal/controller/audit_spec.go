@@ -84,37 +84,66 @@ func namedItems(value json.RawMessage) map[string]string {
 	return items
 }
 
+// isField tells whether a name among the hashes of a spec is that of a field in a part,
+// such as domains[payments]/consumes.
+func isField(name string) bool {
+	return strings.Contains(name[strings.LastIndex(name, "]")+1:], "/")
+}
+
+// hashParts returns the hashes of the parts of a spec, of the fields in them, and of all of it.
+func hashParts(spec []byte) (map[string]string, error) {
+	parts, err := specParts(spec)
+	if err != nil {
+		return nil, err
+	}
+	hashes := map[string]string{wholeSpec: hashText(string(spec))}
+	for name, value := range parts {
+		hashes[name] = hashText(value)
+		fields := map[string]json.RawMessage{}
+		if json.Unmarshal([]byte(value), &fields) == nil {
+			for field, value := range fields {
+				hashes[name+"/"+field] = hashText(string(value))
+			}
+		}
+	}
+	return hashes, nil
+}
+
+// changedParts returns the parts that differ, or with fields the fields in them, sorted.
+func changedParts(known, hashes map[string]string, fields bool) []string {
+	var changed []string
+	for name := range hashes {
+		if known[name] != hashes[name] && name != wholeSpec && isField(name) == fields {
+			changed = append(changed, name)
+		}
+	}
+	for name := range known {
+		if _, ok := hashes[name]; !ok && name != wholeSpec && isField(name) == fields {
+			changed = append(changed, name)
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
 func hashText(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
 }
 
 // specDetails describes a spec in the details of an event: the whole, as far as it
-// fits, its hash, and the parts that differ from those on record, by their hashes.
-// It returns the hashes of the parts for the next time.
-func specDetails(spec []byte, known map[string]string) (details, hashes map[string]string, err error) {
+// fits, its hash, and the parts whose hashes differ from those on record.
+func specDetails(spec []byte, hashes, known map[string]string) (details map[string]string, err error) {
 	parts, err := specParts(spec)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	// The hash is of what the event shows. One over a secret would let people try guesses.
 	shown := redact.Text(string(spec))
 	details = map[string]string{"spec": shown, "specHash": hashText(shown)}
-	hashes = map[string]string{}
-	var changed []string
-	for name, value := range parts {
-		if hashes[name] = hashText(value); known[name] != hashes[name] {
-			changed = append(changed, name)
-		}
-	}
-	hashes[wholeSpec] = hashText(string(spec))
-	for name := range known {
-		if _, ok := parts[name]; !ok && name != wholeSpec {
-			changed = append(changed, name)
-		}
-	}
+	changed := changedParts(known, hashes, false)
 	if known == nil && len(spec) < maxPartLen/2 {
-		return details, hashes, nil // New, and it certainly fits as a whole.
+		return details, nil // New, and it certainly fits as a whole.
 	}
 	// Short ones first, so that nobody can push one out by making another one long.
 	// Items of a list come last, because there can be any number of them.
@@ -125,7 +154,9 @@ func specDetails(spec []byte, known map[string]string) (details, hashes map[stri
 	left, room := 0, maxPartsLen
 	for _, name := range changed {
 		value, ok := parts[name]
-		if !ok {
+		if _, left := hashes[name]; !ok && left {
+			value = "a default of the kind"
+		} else if !ok {
 			value = "removed"
 		}
 		quoted, _ := json.Marshal(value) // a string can't fail
@@ -144,10 +175,13 @@ func specDetails(spec []byte, known map[string]string) (details, hashes map[stri
 	case known == nil:
 	case len(changed) > 0:
 		details["changed"] = strings.Join(changed, ", ")
+		if fields := changedParts(known, hashes, true); len(fields) > 0 {
+			details["changedFields"] = strings.Join(fields, ", ")
+		}
 	case known[wholeSpec] == hashes[wholeSpec]:
 		details[undoneDetail] = undoneReason
 	default:
 		details["changed"] = "only the order of a list"
 	}
-	return details, hashes, nil
+	return details, nil
 }

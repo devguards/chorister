@@ -39,10 +39,21 @@ type AuditedState struct {
 	Facts []string `json:"facts,omitempty"`
 
 	// specParts are the hashes of the parts of the recorded spec, by name such as
-	// policy or domains[payments], and of all of it as "whole spec". They tell which parts
-	// a later edit changed.
+	// policy or domains[payments], of the fields of those, such as domains[payments]/consumes,
+	// and of all of it as "whole spec". They tell which parts a later edit changed, and
+	// whether something changed without one.
 	// +optional
 	SpecParts map[string]string `json:"specParts,omitempty"`
+
+	// specKind is a hash of the kind that specParts were made with. With another version of
+	// the kind, the same object can read differently although nobody changed it.
+	// +optional
+	SpecKind string `json:"specKind,omitempty"`
+
+	// unedited are the parts of the spec that changed although nobody edited the object,
+	// with the hash of what they are now. specParts keeps what somebody made of them last.
+	// +optional
+	Unedited map[string]string `json:"unedited,omitempty"`
 
 	// pending are events, as JSON, that the log may not have yet. They are saved
 	// here before they are written, so that a change can't get lost even if it is
@@ -65,6 +76,9 @@ const (
 	// ReasonWaitingForAuditLog says that something waits until the audit log has the change
 	// that it comes from.
 	ReasonWaitingForAuditLog = "WaitingForAuditLog"
+	// ReasonChangedWithoutEdit says that the content of the object changed although nobody
+	// edited it, so nothing opens or starts because of it.
+	ReasonChangedWithoutEdit = "ChangedWithoutEdit"
 )
 
 // Covers tells whether the audit log has every change of an object up to generation.

@@ -48,11 +48,15 @@ func TestSpecDetails(t *testing.T) {
 		{"a short change next to many", `{"policy":1}`, fmt.Sprintf(`{"l":[%s],"policy":2}`, strings.Join(many, ",")), "policy, l[d0], ", []string{"policy", "l[d0]"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, known, err := specDetails([]byte(tt.before), nil)
+			known, err := hashParts([]byte(tt.before))
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, _, err := specDetails([]byte(tt.after), known)
+			hashes, err := hashParts([]byte(tt.after))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := specDetails([]byte(tt.after), hashes, known)
 			if err != nil {
 				t.Fatal(err)
 			}

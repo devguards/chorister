@@ -541,6 +541,8 @@ const (
 	ofCluster = "sgCluster"
 	// ofPods is the detail that names pods in production that no component explains.
 	ofPods = "pods"
+	// ofObject is the detail that names an object of chorister.
+	ofObject = "object"
 )
 
 // remarkable are the events that say that something is there that chorister didn't make, or
@@ -554,6 +556,7 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"UnpromotedComponentFound", "UnpromotedComponentGone", "component"},
 	{"UnexplainedPodsFound", "UnexplainedPodsGone", ofPods},
 	{"PromotedComponentMissing", "PromotedComponentSettled", ofMissing},
+	{"SpecChangedWithoutEdit", "SpecChangedWithoutEditOver", ofObject},
 	{"ProductionVolumeLost", "ProductionVolumeSettled", ofClaim},
 	{"ProductionDatabaseLost", "ProductionDatabaseSettled", ofCluster},
 }
@@ -741,6 +744,17 @@ func (s *summary) foreignNow() map[string][]string {
 		all = append(all, s.c.declared.Networks[i].Status.Rules)
 	}
 	now := map[string][]string{}
+	unedited := func(kind, namespace, name string, audited *choristerv1alpha1.AuditedState) {
+		if audited != nil && len(audited.Unedited) > 0 {
+			now[ofObject] = append(now[ofObject], kind+" "+namespace+"/"+name)
+		}
+	}
+	app := &s.c.declared.Application
+	unedited("ChoApplication", app.Namespace, app.Name, app.Status.Audited)
+	for i := range s.c.declared.Networks {
+		network := &s.c.declared.Networks[i]
+		unedited("ChoNetwork", network.Namespace, network.Name, network.Status.Audited)
+	}
 	for _, key := range slices.Sorted(maps.Keys(s.c.declared.Application.Status.Missing)) {
 		kind, name, _ := strings.Cut(key, "/")
 		detail := ofMissing
@@ -798,6 +812,10 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 			return s.rulesInForce()
 		case ofPolicy:
 			return s.policyGone(name)
+		case ofObject:
+			if strings.HasPrefix(name, "ChoCluster ") {
+				return false // The bundle doesn't have it.
+			}
 		}
 		return now != nil && !slices.Contains(now[detail], name)
 	}
@@ -872,6 +890,20 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				}
 				found := e.finding(notPromoted, what+" in production was deleted, or is another one", text)
 				found.about, found.advice = []string{name}, whoDidIt
+				f.add(found)
+			case ofObject:
+				text := name + where
+				if changed := e.detail("changed"); changed != "" {
+					text += ": " + changed
+				}
+				found := e.finding(changeFailed, "The content of an object changed, and nobody edited it", text)
+				found.about = []string{name}
+				found.advice = "Look for changes to the kinds of chorister (SchemasMissing) at that time"
+				if strings.HasPrefix(name, "ChoCluster ") {
+					found.rank, found.advice = rulesOff, "chorister went by it nevertheless. "+found.advice
+				} else {
+					found.advice = "No path opened because of it. " + found.advice
+				}
 				f.add(found)
 			case ofMissing:
 				found := e.finding(notPromoted, "Something is missing in production that no promotion took away", name+where+lost(e.detail))

@@ -248,6 +248,9 @@ func (r *ChoApplicationReconciler) reconcileNetworkIsolation(ctx context.Context
 	if err := r.recordNamespaces(ctx, app, recorded, mine); err != nil {
 		return owners, goerrors.Join(append(errs, err)...)
 	}
+	if len(unedited(app)) > 0 { // Each write above has put into app what the API server has now.
+		return owners, errUnedited
+	}
 
 	for domain := range app.Status.DomainNamespaces {
 		if !declared[domain] {

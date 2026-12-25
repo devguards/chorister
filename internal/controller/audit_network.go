@@ -162,7 +162,7 @@ func auditNetwork(ctx context.Context, r *ChoNetworkReconciler, network *chorist
 			closed = append(closed, path)
 		}
 	}
-	if len(events) == 0 && len(opened)+len(closed) == 0 {
+	if len(events) == 0 && next.SpecParts == nil && len(opened)+len(closed) == 0 {
 		return nil
 	}
 	// A text that is too long gets cut, so many paths take more than one event.
