@@ -71,7 +71,7 @@ type ruleGroup struct {
 var (
 	policyRules = ruleGroup{
 		condition: conditionAdmissionRules, fact: "admission=", events: "AdmissionRules",
-		good:  "The API server refuses changes to network policies, role bindings and components by anybody but chorister",
+		good:  "The API server refuses changes to network policies, role bindings and components in the namespaces of applications by anybody but chorister",
 		bad:   `Others may be able to open network paths now. chorister puts back what was changed. What is missing it leaves away, see "Break-glass" in SECURITY_COMPLIANCE.md; "chorister setup" installs that again: `,
 		kinds: []string{"ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"},
 	}

@@ -1,0 +1,180 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/report"
+)
+
+// The audit log and the metrics of all applications are in the namespace of the monitoring
+// stack, and only network policies and rights keep others out. chorister gives nobody rights
+// there, and an administrator can add both, for reasons that chorister doesn't know. So it
+// deletes nothing, and says what is there that it didn't make.
+
+const (
+	conditionMonitoringClosed = "MonitoringClosed"
+	// guestFact marks in status.audited of the ChoCluster what is on record.
+	guestFact = "monitoringGuest="
+)
+
+var monitoringGuests = foreignKind{detail: "guest", found: "MonitoringGuestFound", gone: "MonitoringGuestGone"}
+
+// findGuests returns the network policies and RoleBindings in the namespace of the monitoring
+// stack that chorister didn't make, and the cluster-wide policies that open something there.
+func (r *ChoClusterReconciler) findGuests(ctx context.Context, namespace string) (map[string]*unstructured.Unstructured, error) {
+	found := map[string]*unstructured.Unstructured{}
+	ns := &corev1.Namespace{}
+	if err := r.Get(ctx, client.ObjectKey{Name: namespace}, ns); err != nil {
+		return found, client.IgnoreNotFound(err)
+	}
+	ours := map[string]bool{}
+	for _, policy := range compiler.CompileMonitoringPolicies(namespace, nil) {
+		ours[ruleKey(toUnstructured(policy))] = true
+	}
+	keeper := &ruleKeeper{target: r.Client}
+	clusterWide, err := keeper.list(ctx, clusterPolicyKind, "")
+	if err != nil {
+		return nil, err
+	}
+	for i := range clusterWide {
+		if report.OpensPaths(&clusterWide[i], ns) {
+			found[ruleKey(&clusterWide[i])] = &clusterWide[i]
+		}
+	}
+	for _, kind := range append(slices.Clone(pathKinds), roleBindingKind) {
+		items, err := keeper.list(ctx, kind, namespace)
+		if err != nil {
+			return nil, err
+		}
+		for i := range items {
+			o := &items[i]
+			if kind == roleBindingKind {
+				if subjects, _ := o.Object["subjects"].([]any); len(subjects) == 0 {
+					continue
+				}
+				o.Object["spec"] = map[string]any{"roleRef": o.Object["roleRef"], "subjects": o.Object["subjects"]}
+			}
+			if key := ruleKey(o); !ours[key] && o.GetDeletionTimestamp() == nil {
+				found[key] = o
+			}
+		}
+	}
+	return found, nil
+}
+
+// checkGuests names in the status what findGuests finds, and puts on record what is new, was
+// changed or is gone. The events are saved for the next deliverAudit.
+func (r *ChoClusterReconciler) checkGuests(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
+	namespace := audit.MonitoringNamespace(cluster)
+	known := map[string]string{}
+	var facts []string
+	for _, fact := range auditedFacts(cluster.Status.Audited) {
+		if rest, ok := strings.CutPrefix(fact, guestFact); ok {
+			key, state, _ := strings.Cut(rest, " ")
+			known[key] = state
+		} else {
+			facts = append(facts, fact)
+		}
+	}
+	var events []audit.Event
+	if namespace == "" { // Nobody looks there any more.
+		meta.RemoveStatusCondition(&cluster.Status.Conditions, conditionMonitoringClosed)
+	} else {
+		found, err := r.findGuests(ctx, namespace)
+		setCondition(&cluster.Status.Conditions, guestsCondition(namespace, found, err))
+		if err != nil {
+			return nil // The condition says so, and Loki may need a repair.
+		}
+		for _, key := range slices.Sorted(maps.Keys(found)) {
+			state := ruleState(found[key])
+			facts = append(facts, guestFact+key+" "+state)
+			if sameState(known[key], state) {
+				continue
+			}
+			details := map[string]string{monitoringGuests.detail: ruleName(key), "appliesTo": namespace, "found": foundSpec(found[key]), actorUnknownDetail: actorNotSeenReason}
+			if known[key] != "" {
+				details["changed"] = strconv.FormatBool(true)
+			}
+			events = append(events, newAuditEvent(cluster, monitoringGuests.found, auditActorUnknown, auditResultSuccess, details, key, known[key], state))
+		}
+		for _, key := range slices.Sorted(maps.Keys(known)) {
+			if found[key] == nil {
+				events = append(events, newAuditEvent(cluster, monitoringGuests.gone, auditActorUnknown, auditResultSuccess,
+					map[string]string{monitoringGuests.detail: ruleName(key), actorUnknownDetail: actorNotSeenReason}, key, known[key]))
+			}
+		}
+	}
+	slices.Sort(facts) // as checkRuleGroup leaves them
+	next := *cluster.Status.Audited.DeepCopy()
+	next.Facts = facts
+	events = calm(cluster, &next.Repeated, func(e audit.Event) audit.Event { return e }, events)
+	if len(events) == 0 && slices.Equal(facts, auditedFacts(cluster.Status.Audited)) {
+		return nil
+	}
+	return saveChange(ctx, r.Client, cluster, next, events...)
+}
+
+func guestsCondition(namespace string, found map[string]*unstructured.Unstructured, err error) metav1.Condition {
+	condition := metav1.Condition{Type: conditionMonitoringClosed, Status: metav1.ConditionTrue, Reason: "OnlyChorister",
+		Message: fmt.Sprintf("chorister made every network policy and RoleBinding in %s, where the audit log is", namespace)}
+	switch {
+	case err != nil:
+		condition.Status, condition.Reason = metav1.ConditionUnknown, reasonNotChecked
+		condition.Message = fmt.Sprintf("The network policies and RoleBindings in %s could not be read: %s", namespace, stableText(err))
+	case len(found) > 0:
+		names := make([]string, 0, len(found))
+		for _, key := range slices.Sorted(maps.Keys(found)) {
+			names = append(names, ruleName(key))
+		}
+		condition.Status, condition.Reason = metav1.ConditionFalse, "OthersFound"
+		condition.Message = fmt.Sprintf("chorister didn't make these, and they can let others reach the audit log, the metrics or the password of Grafana in %s. "+
+			"It doesn't delete them. Do that if nobody needs them: %s", namespace, joinMessages(names))
+	}
+	return condition
+}
+
+// clustersOfGuest wakes the clusters that have their monitoring stack where something changed.
+func (r *ChoClusterReconciler) clustersOfGuest(ctx context.Context, obj client.Object) []reconcile.Request {
+	clusters := &choristerv1alpha1.ChoClusterList{}
+	if err := r.List(ctx, clusters); err != nil {
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range clusters.Items {
+		if ns := obj.GetNamespace(); ns == "" || ns == audit.MonitoringNamespace(&clusters.Items[i]) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&clusters.Items[i])})
+		}
+	}
+	return requests
+}

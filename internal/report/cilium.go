@@ -19,6 +19,7 @@ package report
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -328,4 +329,47 @@ func OpensPaths(policy *unstructured.Unstructured, ns *corev1.Namespace) bool {
 		}
 	}
 	return false
+}
+
+// ciliumLetsIn tells whether a Cilium policy opens one of the pods in a namespace to anybody,
+// or that this can't be told.
+func ciliumLetsIn(policy *unstructured.Unstructured, ns *corev1.Namespace, pods []corev1.Pod) (lets, unclear bool) {
+	specs, _ := policy.Object["specs"].([]any)
+	for _, raw := range append(slices.Clone(specs), policy.Object["spec"]) {
+		spec, ok := raw.(map[string]any)
+		if !ok {
+			unclear = unclear || raw != nil
+			continue
+		}
+		rules, _ := spec["ingress"].([]any)
+		if !concernsNamespace(spec, ns) || !slices.ContainsFunc(rules, func(rule any) bool { content, _ := rule.(map[string]any); return len(content) > 0 }) {
+			continue // Cilium takes a rule without content for "nothing".
+		}
+		selector, err := readCiliumSelector(spec["endpointSelector"])
+		if err != nil {
+			unclear = true
+			continue
+		}
+		// concernsNamespace has judged what it says about the namespace. Cilium has more labels
+		// than the pod, such as that of its service account.
+		maybe := false
+		drop := func(key string) bool {
+			if key == ciliumNamespace || strings.HasPrefix(key, ciliumNamespaceLabels) {
+				return true
+			}
+			more := strings.HasPrefix(key, "io.cilium.") || strings.Contains(key, ":")
+			maybe = maybe || more
+			return more
+		}
+		maps.DeleteFunc(selector.MatchLabels, func(key, _ string) bool { return drop(key) })
+		selector.MatchExpressions = slices.DeleteFunc(selector.MatchExpressions, func(r metav1.LabelSelectorRequirement) bool { return drop(r.Key) })
+		parsed, err := metav1.LabelSelectorAsSelector(selector)
+		switch {
+		case err != nil || maybe && matchesAny(parsed, pods):
+			unclear = true
+		case matchesAny(parsed, pods):
+			lets = true
+		}
+	}
+	return lets, unclear
 }

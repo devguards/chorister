@@ -567,6 +567,8 @@ const (
 	ofAltered = "altered"
 	// ofLimit is the detail that names a quota, an autoscaler or the like that isn't from chorister.
 	ofLimit = "limit"
+	// ofGuest is the detail that names what others put next to the audit log.
+	ofGuest = "guest"
 	// ofObject is the detail that names an object of chorister.
 	ofObject = "object"
 )
@@ -582,6 +584,7 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"SchemasMissing", "SchemasRestored", ""},
 	{"ForeignNetworkPolicyFound", "ForeignNetworkPolicyGone", ofPolicy},
 	{"ForeignRoleBindingFound", "ForeignRoleBindingGone", "binding"},
+	{"MonitoringGuestFound", "MonitoringGuestGone", ofGuest},
 	{"UnpromotedComponentFound", "UnpromotedComponentGone", "component"},
 	{"UnexplainedPodsFound", "UnexplainedPodsGone", ofPods},
 	{"AlteredObjectFound", "AlteredObjectGone", ofAltered},
@@ -857,6 +860,8 @@ func (s *summary) episodesOf(events []audit.Record, found, gone, detail string, 
 			return s.passed(report.BackupsControl)
 		case ofPolicy:
 			return s.policyGone(name)
+		case ofGuest:
+			return false // The bundle doesn't have it.
 		case ofObject:
 			if strings.HasPrefix(name, "ChoCluster ") {
 				return false // The bundle doesn't have it.
@@ -913,6 +918,11 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				} else {
 					strays = append(strays, stray{found, name, opened})
 				}
+			case ofGuest:
+				found := e.finding(pathOpen, "Something next to the audit log and the metrics that is not from chorister",
+					strings.TrimSuffix(name+" "+opens(name, e.detail("found")), " ")+rights(e.detail("found")))
+				found.about, found.advice = []string{name}, "It can let others reach them. The check audit-log-access says whether the network is open now"
+				f.add(found)
 			case "binding":
 				found := e.finding(otherRights, "Rights that no membership gives", name+where+rights(e.detail("found")))
 				found.about = []string{name}

@@ -419,10 +419,10 @@ func checkAuditLogAccess(ctx context.Context, c client.Client, cluster *choriste
 			continue
 		}
 		selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
-		if err != nil || len(policy.Spec.Ingress) > 0 && slices.ContainsFunc(pods.Items, func(pod corev1.Pod) bool {
-			return selector.Matches(labels.Set(pod.Labels))
-		}) {
-			f.unknown = append(f.unknown, fmt.Sprintf("policy %s/%s isn't chorister's and lets somebody in", namespace, policy.Name))
+		if err != nil {
+			f.unknown = append(f.unknown, fmt.Sprintf("policy %s/%s (%v)", namespace, policy.Name, err))
+		} else if letsOthersIn(&policy.Spec, want.Ingress[0].From) && matchesAny(selector, pods.Items) {
+			f.failed = append(f.failed, fmt.Sprintf("policy %s/%s isn't chorister's and lets somebody in", namespace, policy.Name))
 		}
 	}
 	if !closed {
@@ -438,18 +438,35 @@ func checkAuditLogAccess(ctx context.Context, c client.Client, cluster *choriste
 			f.unknown = append(f.unknown, fmt.Sprintf("Cilium policies (%v)", err))
 		}
 		for _, policy := range items {
-			spec, _ := policy.Object["spec"].(map[string]any)
-			if spec != nil && kind == kindCiliumClusterPolicy && !concernsNamespace(spec, ns) {
-				continue
+			switch lets, unclear := ciliumLetsIn(&policy, ns, pods.Items); {
+			case lets:
+				f.failed = append(f.failed, fmt.Sprintf("%s %s isn't chorister's and lets somebody in", kind, policy.GetName()))
+			case unclear:
+				f.unknown = append(f.unknown, fmt.Sprintf("%s %s isn't chorister's and may let somebody in", kind, policy.GetName()))
 			}
-			f.unknown = append(f.unknown, fmt.Sprintf("%s %s isn't chorister's and may let somebody in", kind, policy.GetName()))
 		}
 	}
-	if closed && enforced && len(f.unknown) == 0 {
+	if closed && enforced && len(f.unknown)+len(f.failed) == 0 {
 		f.passed = append(f.passed, namespace+" (policy "+compiler.LokiPolicy+")")
 	}
 	f.apply(&check, looked)
 	return check
+}
+
+func matchesAny(selector labels.Selector, pods []corev1.Pod) bool {
+	return slices.ContainsFunc(pods, func(pod corev1.Pod) bool { return selector.Matches(labels.Set(pod.Labels)) })
+}
+
+// letsOthersIn tells whether a policy opens its pods to anybody besides these peers.
+func letsOthersIn(spec *networkingv1.NetworkPolicySpec, own []networkingv1.NetworkPolicyPeer) bool {
+	if len(spec.PolicyTypes) > 0 && !slices.Contains(spec.PolicyTypes, networkingv1.PolicyTypeIngress) {
+		return false // Kubernetes ignores its ingress then.
+	}
+	return slices.ContainsFunc(spec.Ingress, func(rule networkingv1.NetworkPolicyIngressRule) bool {
+		return len(rule.From) == 0 || slices.ContainsFunc(rule.From, func(peer networkingv1.NetworkPolicyPeer) bool {
+			return !slices.ContainsFunc(own, func(o networkingv1.NetworkPolicyPeer) bool { return equality.Semantic.DeepEqual(o, peer) })
+		})
+	})
 }
 
 // addEnforcement reports whether the network policies for some pods of a namespace are

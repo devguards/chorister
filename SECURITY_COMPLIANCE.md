@@ -174,7 +174,7 @@ chorister sees what was changed, not by whom. Only the audit log of the Kubernet
 - whoever may run pods on the network of the node that Loki runs on, and administrators of that node
 - whoever has the bucket or the disk that Loki keeps it in
 
-chorister gives nobody rights in the monitoring namespace, so without rights from elsewhere these are the administrators of the cluster. The check `audit-log-access` reads the network policies, not who has these rights.
+chorister gives nobody rights in the monitoring namespace, so without rights from elsewhere these are the administrators of the cluster. The check `audit-log-access` reads the network policies, not who has these rights. A network policy or a RoleBinding that somebody adds there stays, but the ChoCluster has the condition `MonitoringClosed=False` that names it, and the audit log has `MonitoringGuestFound` with its content and later `MonitoringGuestGone`. Rights for the whole cluster (ClusterRoleBindings) are not among them.
 
 **Who can use Grafana.** chorister makes the password of its administrator, in the Secret `grafana-login`, and the login that the image comes with doesn't work. The password can be read by whoever may read Secrets, start pods or use `kubectl exec` in the monitoring namespace, and by whoever may read all Secrets of the cluster. It stands in no log, event or Deployment. The rule `chorister-monitoring` lets only chorister write that Secret; an administrator who deletes it gets a new password.
 

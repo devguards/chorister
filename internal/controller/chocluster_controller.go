@@ -31,12 +31,12 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -164,6 +164,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if err := r.checkNodePods(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
+		if err := r.checkGuests(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	// Nothing is acted on before it is on record, with one exception: this
 	// controller is what deploys and repairs Loki, so that has to go on without an
@@ -193,6 +196,9 @@ func (r *ChoClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 		if err := r.checkNodePods(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.checkGuests(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
 		if err := deliverAudit(ctx, r.Client, r.AuditLogger, cluster); err != nil {
@@ -785,11 +791,6 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(auditRetentionChanged)).
 		// The collector has to know who has metrics.
 		Watches(&choristerv1alpha1.ChoCompute{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(metricsChanged)).
-		// Repairs the policies that close the monitoring stack when somebody changes them.
-		Watches(&networkingv1.NetworkPolicy{}, handler.EnqueueRequestsFromMapFunc(r.allClusters),
-			builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
-				return o.GetLabels()[clusterLabelManagedBy] == "chocluster"
-			}))).
 		// Those on the network of their node are put on record.
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(nodePodChanges)).
 		// For the condition EncryptedStorageAvailable.
@@ -797,6 +798,10 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named("chocluster").
 		Build(r)
 	if err != nil {
+		return err
+	}
+	// Repairs the policies that close the monitoring stack, and says what others put there.
+	if err := watchRules(mgr, c, r.clustersOfGuest, append([]schema.GroupVersionKind{clusterPolicyKind, roleBindingKind}, pathKinds...)...); err != nil {
 		return err
 	}
 	wake := func(ctx context.Context, obj client.Object) []reconcile.Request {

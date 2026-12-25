@@ -100,6 +100,8 @@ Nothing left here.
 - [ ] **Metrics on a cluster: what wasn't tried yet.** Isolate a domain with metrics, and take `metrics` away by a promotion: the
       way in, the Service and the line in the access report have to go. An application "cho" with a domain "monitoring" that is
       there before the ChoCluster. Look at the dashboard in a browser.
+- [ ] **A change to one of the two network policies of the monitoring stack leaves no trace.** chorister puts it back within seconds, but
+      no event says so, unlike in the namespaces of applications. What others add there is on record (`MonitoringGuestFound`).
 - [ ] **Metrics don't survive a restart.** Mimir has no volume, so without a bucket it loses all metrics when its pod
       starts again. Grafana loses users and dashboards that people added.
 - [ ] **The login of a consumer to another domain's database wasn't tried in every case.** On a cluster still to do: archiving,

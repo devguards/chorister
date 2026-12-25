@@ -696,22 +696,33 @@ func TestComplianceReport_AuditLogAccess(t *testing.T) {
 		s.Ingress[0].From = []networkingv1.NetworkPolicyPeer{grafana, controller}
 	})
 	cilium := func(kind, namespace string, selector map[string]any) client.Object {
-		p := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"endpointSelector": selector}}}
+		p := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"endpointSelector": selector,
+			"ingress": []any{map[string]any{"fromEndpoints": []any{map[string]any{}}}}}}}
 		p.SetGroupVersionKind(schema.GroupVersionKind{Group: "cilium.io", Version: "v2", Kind: kind})
 		p.SetNamespace(namespace)
 		p.SetName("other")
 		return p
+	}
+	onlyOut := cilium(kindCiliumPolicy, ns.Name, map[string]any{})
+	onlyOut.(*unstructured.Unstructured).Object["spec"] = map[string]any{"endpointSelector": map[string]any{}, "egress": []any{map[string]any{"toEntities": []any{"world"}}}}
+	pods := func(label, value string) map[string]any {
+		return map[string]any{"matchLabels": map[string]any{label: value}}
 	}
 	elsewhere := map[string]any{"matchLabels": map[string]any{"k8s:io.kubernetes.pod.namespace": "shop"}}
 	for name, tt := range map[string]struct {
 		objects          []client.Object
 		status, evidence string
 	}{
-		"closed":                {[]client.Object{cluster, ns, loki, closed}, CheckPass, "admin audit verify"},
-		"no policy":             {[]client.Object{cluster, ns, loki}, CheckFail, "no policy limits"},
-		"changed":               {[]client.Object{cluster, ns, loki, policy("loki", everybody)}, CheckFail, "no policy limits"},
-		"Grafana gets in too":   {[]client.Object{cluster, ns, loki, withGrafana}, CheckFail, "no policy limits"},
-		"a second one opens it": {[]client.Object{cluster, ns, loki, closed, policy("mine", everybody)}, CheckUnknown, "cho-monitoring/mine"},
+		"closed":                     {[]client.Object{cluster, ns, loki, closed}, CheckPass, "admin audit verify"},
+		"no policy":                  {[]client.Object{cluster, ns, loki}, CheckFail, "no policy limits"},
+		"changed":                    {[]client.Object{cluster, ns, loki, policy("loki", everybody)}, CheckFail, "no policy limits"},
+		"Grafana gets in too":        {[]client.Object{cluster, ns, loki, withGrafana}, CheckFail, "no policy limits"},
+		"a second one opens it":      {[]client.Object{cluster, ns, loki, closed, policy("mine", everybody)}, CheckFail, "policy cho-monitoring/mine isn't chorister's and lets somebody in"},
+		"a second one for chorister": {[]client.Object{cluster, ns, loki, closed, policy("mine", func(s *networkingv1.NetworkPolicySpec) { s.Ingress[0].Ports = nil })}, CheckPass, "ok"},
+		"a second one for the way out": {[]client.Object{cluster, ns, loki, closed, policy("mine", func(s *networkingv1.NetworkPolicySpec) {
+			everybody(s)
+			s.PolicyTypes = []networkingv1.PolicyType{networkingv1.PolicyTypeEgress}
+		})}, CheckPass, "ok"},
 		"a second one for others": {[]client.Object{cluster, ns, loki, closed, policy("mine", func(s *networkingv1.NetworkPolicySpec) {
 			everybody(s)
 			s.PodSelector.MatchExpressions[0].Values[0] = "x"
@@ -719,11 +730,15 @@ func TestComplianceReport_AuditLogAccess(t *testing.T) {
 		"a second one names it by another label": {[]client.Object{cluster, ns, loki, closed, policy("mine", func(s *networkingv1.NetworkPolicySpec) {
 			everybody(s)
 			s.PodSelector = metav1.LabelSelector{MatchLabels: map[string]string{"pod-template-hash": "6ccd"}}
-		})}, CheckUnknown, "cho-monitoring/mine"},
+		})}, CheckFail, "cho-monitoring/mine"},
 		"Loki doesn't run":           {[]client.Object{cluster, ns, closed}, CheckUnknown, "no pod of it is in cho-monitoring"},
 		"Cilium doesn't know Loki":   {[]client.Object{cluster, ns, running, closed}, CheckUnknown, "pod cho-monitoring/loki-1, because Cilium doesn't know it"},
-		"a Cilium policy":            {[]client.Object{cluster, ns, loki, closed, cilium(kindCiliumPolicy, ns.Name, map[string]any{})}, CheckUnknown, "CiliumNetworkPolicy other"},
-		"cluster-wide":               {[]client.Object{cluster, ns, loki, closed, cilium(kindCiliumClusterPolicy, "", map[string]any{})}, CheckUnknown, "CiliumClusterwideNetworkPolicy other"},
+		"a Cilium policy":            {[]client.Object{cluster, ns, loki, closed, cilium(kindCiliumPolicy, ns.Name, map[string]any{})}, CheckFail, "CiliumNetworkPolicy other isn't chorister's and lets"},
+		"a Cilium policy for Loki":   {[]client.Object{cluster, ns, loki, closed, cilium(kindCiliumPolicy, ns.Name, pods("k8s:app", "loki"))}, CheckFail, "CiliumNetworkPolicy other"},
+		"a Cilium policy for others": {[]client.Object{cluster, ns, loki, closed, cilium(kindCiliumPolicy, ns.Name, pods("app", "x"))}, CheckPass, "ok"},
+		"Cilium, by the account":     {[]client.Object{cluster, ns, loki, closed, cilium(kindCiliumPolicy, ns.Name, pods("io.cilium.k8s.policy.serviceaccount", "default"))}, CheckUnknown, "may let somebody in"},
+		"Cilium, for the way out":    {[]client.Object{cluster, ns, loki, closed, onlyOut}, CheckPass, "ok"},
+		"cluster-wide":               {[]client.Object{cluster, ns, loki, closed, cilium(kindCiliumClusterPolicy, "", map[string]any{})}, CheckFail, "CiliumClusterwideNetworkPolicy other"},
 		"cluster-wide for elsewhere": {[]client.Object{cluster, ns, loki, closed, cilium(kindCiliumClusterPolicy, "", elsewhere)}, CheckPass, "ok"},
 		"no Loki":                    {[]client.Object{off, ns, closed}, CheckUnknown, "runs no Loki"},
 		"no namespace":               {[]client.Object{cluster}, CheckUnknown, "not found"},

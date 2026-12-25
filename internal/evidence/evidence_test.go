@@ -441,6 +441,9 @@ func TestFindingsFromEvents(t *testing.T) {
 			event("AccessDifferenceFound", "difference", string(access.Unknown), "cause", "Not checked: a node"), event("AccessDifferenceGone", "difference", string(access.Unknown), "cause", "Not checked: a node"),
 			event("AccessDifferenceFound", "difference", string(access.Closed), "cause", "x"), event("AccessDifferenceGone", "difference", string(access.Closed), "cause", "x"),
 		}, unknown: "From 2026-01-01 01:00:00 to 02:00:00: **Open or not**: a node (see events 1 and 2)"},
+		"a policy next to the audit log": {events: []audit.Event{event("MonitoringGuestFound", "guest", "NetworkPolicy cho-monitoring/x", "found", everybody)}, holds: []string{
+			"**Something next to the audit log and the metrics that is not from chorister**: NetworkPolicy cho-monitoring/x lets in namespace outside, any port. " +
+				"It can let others reach them. The check audit-log-access says whether the network is open now. Since 2026-01-01 01:00:00 (see event 1)"}},
 		"rights and components": {events: []audit.Event{
 			event("UnpromotedComponentFound", "component", "ChoCompute shop-web/api", "found", "{}"),
 			event("ForeignRoleBindingFound", "binding", "RoleBinding shop-web/x", "found", `{"spec":{"roleRef":{"name":"admin"},"subjects":[{"name":"eve"}]}}`),
