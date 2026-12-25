@@ -65,6 +65,11 @@ Nothing left here. Scenarios 04, 09, 12, 14 and 15 in `test/scenarios/` try ever
 - [ ] **Giving up a sandbox whose cluster is gone for good is clumsy.** An administrator has to take chorister's webhooks
       away for a moment to remove the finalizer. A command that does only this, on record, would be better.
 
+- [ ] **What chorister does when somebody works against itself was never tried in these cases:** the Service of its webhooks points at
+      another server; its own rights are taken away in part (no events, no network rules, no Secrets); its CRDs are deleted while the
+      binding `chorister-schemas` is gone; the key that seals its records is replaced; a second chorister runs beside the first one;
+      chorister is switched off for a day. For each: is it noticed, does the evidence say it, and is all well again afterwards?
+
 ## 4. Evidence that is easy to hand over
 
 Nothing left here.
