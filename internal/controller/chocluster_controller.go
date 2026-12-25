@@ -349,7 +349,7 @@ func (r *ChoClusterReconciler) reconcileKubeBench(ctx context.Context, cluster *
 								RestartPolicy: corev1.RestartPolicyNever,
 								Containers: []corev1.Container{{
 									Name:  "kube-bench",
-									Image: "docker.io/aquasec/kube-bench:latest",
+									Image: kubeBenchImage,
 									Args:  []string{"run", "--targets=node,master"},
 								}},
 							},
@@ -385,22 +385,6 @@ func deploymentAvailable(d *appsv1.Deployment) bool {
 // Phase 11.1: Observability stack (Grafana LGTM)
 // ---------------------------------------------------------------------------
 
-type resolvedVersions struct {
-	Alloy, Mimir, Loki, Tempo, Grafana string
-}
-
-// defaultVersions are the ones observability_docker_test.go ran with these
-// settings. Tempo has renamed settings between versions and then doesn't start.
-func defaultVersions() resolvedVersions {
-	return resolvedVersions{
-		Alloy:   "v1.23.0",
-		Mimir:   "3.2.7",
-		Loki:    "3.5.5",
-		Tempo:   "3.0.0",
-		Grafana: "13.4.1",
-	}
-}
-
 // reconcileObservability deploys the monitoring stack, or with onlyLoki what the audit log
 // needs of it. Then it still looks whether the rest runs.
 func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, onlyLoki bool) error {
@@ -427,24 +411,9 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 	}
 
 	written := cluster.Written().Observability
-	versions := defaultVersions()
+	versions := choristerv1alpha1.ObservabilityVersions{}
 	if written != nil && written.Versions != nil {
-		v := written.Versions
-		if v.Alloy != "" {
-			versions.Alloy = v.Alloy
-		}
-		if v.Mimir != "" {
-			versions.Mimir = v.Mimir
-		}
-		if v.Loki != "" {
-			versions.Loki = v.Loki
-		}
-		if v.Tempo != "" {
-			versions.Tempo = v.Tempo
-		}
-		if v.Grafana != "" {
-			versions.Grafana = v.Grafana
-		}
+		versions = *written.Versions
 	}
 
 	// Resolve retention defaults
@@ -486,17 +455,17 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 
 	components := []observabilityComponent{
 		// Stop the old pod first: two can't use the volume at the same time.
-		{name: "loki", port: 3100, config: lokiConf, pod: lokiPod("grafana/loki:" + versions.Loki),
+		{name: "loki", port: 3100, config: lokiConf, pod: lokiPod(inVersion(lokiImage, versions.Loki)),
 			strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}},
-		{name: "mimir", port: 9009, pod: componentPod("mimir", "grafana/mimir:"+versions.Mimir,
+		{name: "mimir", port: 9009, pod: componentPod("mimir", inVersion(mimirImage, versions.Mimir),
 			mimirArgs(objectStorageFor(cluster, "metrics"), metricsRetention)...)},
-		{name: "tempo", port: 3200, pod: componentPod("tempo", "grafana/tempo:"+versions.Tempo,
+		{name: "tempo", port: 3200, pod: componentPod("tempo", inVersion(tempoImage, versions.Tempo),
 			tempoArgs(objectStorageFor(cluster, "traces"), tracesRetention)...)},
-		{name: "alloy", port: 12345, pod: componentPod("alloy", "grafana/alloy:"+versions.Alloy,
+		{name: "alloy", port: 12345, pod: componentPod("alloy", inVersion(alloyImage, versions.Alloy),
 			// The image's own arguments, plus an address others can reach.
 			"run", "/etc/alloy/config.alloy", "--storage.path=/var/lib/alloy/data",
 			"--server.http.listen-addr=0.0.0.0:12345")},
-		{name: "grafana", port: 3000, pod: componentPod("grafana", "grafana/grafana:"+versions.Grafana)},
+		{name: "grafana", port: 3000, pod: componentPod("grafana", inVersion(grafanaImage, versions.Grafana))},
 	}
 
 	allAvailable := true

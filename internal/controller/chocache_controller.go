@@ -47,8 +47,6 @@ const cacheFinalizerName = "chorister.dev/cache-archive"
 // switches to it, but the namespace refuses root.
 const dragonflyUser = int64(999)
 
-const dragonflyImage = "docker.dragonflydb.io/dragonflydb/dragonfly:v1.27.1"
-
 // cacheSizeMap maps size names to resource requirements for Dragonfly.
 var cacheSizeMap = map[string]corev1.ResourceRequirements{
 	"small": {

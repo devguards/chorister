@@ -342,6 +342,10 @@ means:
   A new `size` takes effect only when the database's pods start again, which nobody does by itself; `Ready` says that it waits.
 - **ChoCompute / ChoQueue / ChoCache / ChoStorage** → Deployments/Services/
   PDB, NATS and Dragonfly StatefulSets, PVCs. No buckets.
+  NATS, Dragonfly, kube-bench and the monitoring stack run in a fixed version, held by its digest
+  (`internal/controller/images.go`), so a tag that somebody moves changes nothing. A cluster without internet
+  needs them in its mirror with all platforms, or the digest is another one. Only a version that the ChoCluster names in
+  `observability.versions` has no digest, unless it is written there: `3.5.5@sha256:...`.
   Their pods meet the "restricted" pod rules that the namespaces enforce. So an
   image that starts as root, or names its user instead of giving a number, needs
   `runAsUser` in the ChoCompute. `Ready` of a ChoCompute, ChoQueue or ChoCache

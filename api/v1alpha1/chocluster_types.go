@@ -237,7 +237,9 @@ type ObservabilitySpec struct {
 	// +optional
 	MonitoringNamespace string `json:"monitoringNamespace,omitempty"`
 
-	// versions specifies component versions for the observability stack.
+	// versions specifies component versions for the observability stack. Without one,
+	// the version runs that chorister was tested with, held by its digest. Another
+	// version has none, unless it is written with it: "3.5.5@sha256:...".
 	// +optional
 	Versions *ObservabilityVersions `json:"versions,omitempty"`
 

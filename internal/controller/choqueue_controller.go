@@ -320,7 +320,7 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, made *mak
 					Containers: []corev1.Container{
 						{
 							Name:      "nats",
-							Image:     "nats:2-alpine",
+							Image:     natsImage,
 							Args:      natsArgs,
 							Resources: resources,
 							Ports: []corev1.ContainerPort{

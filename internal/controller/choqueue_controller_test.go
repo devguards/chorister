@@ -150,7 +150,7 @@ var _ = Describe("ChoQueue Controller", func() {
 				Name: "events-sts", Namespace: "default",
 			}, sts)).To(Succeed())
 			Expect(sts.Spec.Template.Spec.Containers).To(HaveLen(1))
-			Expect(sts.Spec.Template.Spec.Containers[0].Image).To(Equal("nats:2-alpine"))
+			Expect(sts.Spec.Template.Spec.Containers[0].Image).To(Equal(natsImage))
 
 			// Assert PVC-based storage (VolumeClaimTemplates, not EmptyDir)
 			Expect(sts.Spec.VolumeClaimTemplates).To(HaveLen(1))
@@ -523,7 +523,7 @@ var _ = Describe("ChoQueue Controller", func() {
 			Expect(k8sClient.Get(ctx, types.NamespacedName{
 				Name: queue.Name, Namespace: queue.Namespace,
 			}, sts)).To(Succeed())
-			Expect(sts.Spec.Template.Spec.Containers[0].Image).To(Equal("nats:2-alpine"))
+			Expect(sts.Spec.Template.Spec.Containers[0].Image).To(Equal(natsImage))
 		})
 	})
 })

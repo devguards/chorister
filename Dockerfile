@@ -25,7 +25,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o ch
 # Trivy is required at runtime: the controller shells out to it for
 # vulnerability scanning (promotion gates and continuous scans). Without it,
 # scanning degrades and compliance: standard/regulated promotions stay blocked.
-FROM aquasec/trivy:0.58.2 AS trivy
+FROM aquasec/trivy:0.58.2@sha256:665030f4d33a82c1e8d9d5e0453365842236723c1ee5cc3becca698268e66a56 AS trivy
 
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
