@@ -39,6 +39,10 @@ Declared, but closed. This gives nobody more access than declared, but something
 
 - store-web (all pods) to kube-system/kube-dns, TCP 53, UDP 53. The reason: domain web of application store is isolated (see part 2)
 
+Good to know:
+
+- Programs on the network of a machine get past the network rules: each reaches every pod on its machine, also one of this application. There are now 7 in kube-system (see part 2)
+
 ## 2. Who can reach what
 
 From `access.json`.

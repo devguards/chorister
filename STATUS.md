@@ -252,7 +252,7 @@ means:
   before the rules or while they were off (audit log: `ForeignLimitFound` with the content, `ForeignLimitGone`; part 1 of the evidence).
   Anybody with the rights may delete those. Scaling objects of other operators, such as KEDA's ScaledObject, aren't looked for.
   A pod on the network of its node reaches every pod there, whatever the policies say. chorister doesn't refuse those,
-  because every cluster has some: `chorister admin access` and the evidence list them, and the ChoCluster puts each new one on record
+  because every cluster has some: `chorister admin access` and the evidence list them (part 1 has how many, and which are new in the period), and the ChoCluster puts each new one on record
   (`NodeNetworkPodsFound`), once for each DaemonSet, Deployment or static pod with the same programs, not for each pod or node.
   It is forgotten a day after its last pod went (`NodeNetworkPodsGone`).
   `RightsFromMemberships` of the application or sandbox names RoleBindings that no membership

@@ -583,6 +583,31 @@ func TestFindingsFromEvents(t *testing.T) {
 	}
 }
 
+func TestProgramsOnTheNetworkOfAMachine(t *testing.T) {
+	const cluster = "ChoCluster/default"
+	log := events(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		logged("unknown", "NodeNetworkPodsFound", cluster, "workload", "DaemonSet mon/agent", "nodes", "a"),
+		logged("unknown", "NodeNetworkPodsGone", cluster, "workload", "DaemonSet mon/agent"),
+		logged("unknown", "NodeNetworkPodsFound", cluster, "workload", "Pod x/<b>", "nodes", "a", "changed", "true"))
+	first := func(m *access.Matrix, log *audit.Excerpt) string {
+		s := newSummary(&Manifest{Application: shop}, &content{access: m, log: log})
+		s.findingsSection()
+		return s.String()
+	}
+	there := &access.Matrix{OnNodeNetwork: []string{"kube-system/proxy on a", "kube-system/proxy on b", "x/<b> on a"}}
+	const now = "\n- Programs on the network of a machine get past the network rules: each reaches every pod on its machine, also one of this application. " +
+		"There are now 2 in kube-system, 1 in x (see part 2)"
+	if got := first(there, log); !strings.Contains(got, now+". First seen in the period: DaemonSet mon/agent (event 1) and Pod x/&lt;b&gt;, with other programs than before (event 3)\n") {
+		t.Error(got)
+	}
+	if got := first(there, nil); !strings.Contains(got, now+"\n") {
+		t.Error(got)
+	}
+	if got := first(&access.Matrix{}, nil); strings.Contains(got, "network of a machine") {
+		t.Error(got)
+	}
+}
+
 // After a day with many gaps of a few kinds, part 1 has one line for each kind, and part 8 every single time.
 func TestManyGapsStayReadable(t *testing.T) {
 	began := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

@@ -215,6 +215,7 @@ func (s *summary) find() *findings {
 	s.findScans(f)
 	s.findFailures(f)
 	s.findChecks(f)
+	s.findNodeNetwork(f)
 	if s.c.log != nil {
 		for _, r := range s.unrecorded() {
 			f.doubt(r.title, r.detail, "part 7")
@@ -1345,6 +1346,33 @@ func (g *gap) advice(over bool) string {
 		text += compare
 	}
 	return text + ". By itself, chorister only reports network policies, RoleBindings, components, their volumes and database clusters that differ there now, and namespaces that were deleted, not the rest, and not what was undone before it looked"
+}
+
+// findNodeNetwork says which programs no network policy holds for. Every cluster has some, so
+// that isn't wrong by itself, but a new one is worth a look.
+func (s *summary) findNodeNetwork(f *findings) {
+	if s.c.access == nil || len(s.c.access.OnNodeNetwork) == 0 {
+		return
+	}
+	line := fmt.Sprintf("Programs on the network of a machine get past the network rules: each reaches every pod on its machine, also one of this application. "+
+		"There are now %s (see part 2)", text(countPlaces(s.c.access.OnNodeNetwork)))
+	var seen []string
+	if s.c.log != nil {
+		for _, e := range s.events() {
+			if e.Action != "NodeNetworkPodsFound" {
+				continue
+			}
+			name := text(e.Details["workload"])
+			if e.Details["changed"] != "" {
+				name += ", with other programs than before"
+			}
+			seen = append(seen, fmt.Sprintf("%s (event %d)", name, e.Seq))
+		}
+	}
+	if len(seen) > 0 {
+		line += ". First seen in the period: " + some(seen, 10)
+	}
+	f.setup = append(f.setup, line)
 }
 
 // findRulesOff tells the rules that somebody took away from those that weren't there yet.
