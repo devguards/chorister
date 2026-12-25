@@ -103,6 +103,36 @@ type ruleKeeper struct {
 	// incidents. See unsaved.go.
 	saved map[string]string
 	base  string
+
+	// altered are the rules that chorister wrote as declared and that say something else, with
+	// the fields. unread says that some of the rules couldn't be read.
+	altered map[string]alteredRule
+	unread  bool
+}
+
+type alteredRule struct {
+	found  *unstructured.Unstructured
+	fields string
+}
+
+// checkAltered compares a rule in the cluster with what it should say, if chorister wrote it
+// for the present declaration: then something changed it on its way in. The entry of an altered
+// one is empty from then on, and it is on record as foreign. So write tries again at each look,
+// and that is never taken for a change by somebody.
+func (k *ruleKeeper) checkAltered(want, found *unstructured.Unstructured) error {
+	if want == nil || found == nil {
+		return nil
+	}
+	key, written := ruleKey(want), k.rules().Written
+	if written[key] != declaredHash(want)+"/"+ruleState(found) && (written[key] != "" || k.rules().Foreign[key] == "") {
+		return nil
+	}
+	fields, err := alteredFields(want, found)
+	if err != nil || len(fields) == 0 {
+		return err
+	}
+	k.altered[key], written[key] = alteredRule{found, strings.Join(fields, ", ")}, ""
+	return nil
 }
 
 // ruleChange is what somebody else did to one rule.
@@ -240,6 +270,7 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 	if err := k.forget(ctx, wanted); err != nil {
 		return err
 	}
+	k.altered, k.unread = map[string]alteredRule{}, false
 	repaired, err := k.repair(ctx, wanted)
 	if errors.IsConflict(err) {
 		return err
@@ -258,16 +289,23 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 		var posing []ruleChange
 		var foreignErr error
 		found, where, posing, foreignErr = k.foreign(ctx, wanted, namespaces)
+		if foreignErr == nil {
+			k.addAltered(found, where)
+		}
 		k.setIsolatedCondition(found, foreignErr)
+		var altered []*unstructured.Unstructured
+		var alteredErr error
 		for _, check := range k.checks {
 			objects, checkErr := check.find(ctx)
 			switch check.what {
+			case onlyWritten: // before onlyPromoted
+				altered, alteredErr = objects, checkErr
 			case onlyPromoted:
-				k.setForeignCondition(check.what, objects, missing, elsewhere, goerrors.Join(checkErr, completeErr))
+				k.setForeignCondition(check.what, objects, altered, missing, elsewhere, goerrors.Join(checkErr, completeErr, alteredErr))
 			case onlyComponents, onlyLimits:
-				k.setForeignCondition(check.what, objects, nil, elsewhere, checkErr)
+				k.setForeignCondition(check.what, objects, nil, nil, elsewhere, checkErr)
 			default:
-				k.setForeignCondition(check.what, objects, nil, nil, checkErr)
+				k.setForeignCondition(check.what, objects, nil, nil, nil, checkErr)
 			}
 			for _, o := range objects {
 				if found != nil {
@@ -280,6 +318,17 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 			err, found = goerrors.Join(err, foreignErr), nil
 		}
 		changes = append(changes, posing...)
+	} else {
+		found, where = map[string]*unstructured.Unstructured{}, map[string][]string{}
+		k.addAltered(found, where)
+		if len(found) > 0 {
+			k.setIsolatedCondition(found, nil)
+		} else {
+			meta.RemoveStatusCondition(auditSubjectOf(k.obj).conditions, conditionNetworkIsolated)
+		}
+	}
+	if k.unread {
+		found = nil // An altered one may be among them.
 	}
 
 	events := append(gone, k.changeEvents(changes)...)
@@ -306,6 +355,13 @@ func (k *ruleKeeper) inspect(ctx context.Context, wanted []*unstructured.Unstruc
 		next = *audited.DeepCopy()
 	}
 	return goerrors.Join(err, k.remember(saveChange(ctx, k.home, k.obj, next, events...)))
+}
+
+// addAltered counts the altered rules among those that chorister didn't write.
+func (k *ruleKeeper) addAltered(found map[string]*unstructured.Unstructured, where map[string][]string) {
+	for key, rule := range k.altered {
+		found[key], where[key] = rule.found, []string{rule.found.GetNamespace()}
+	}
 }
 
 // forget drops the entries of rules that chorister was about to remove and that are gone,
@@ -341,17 +397,19 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 	for _, key := range slices.Sorted(maps.Keys(written)) {
 		found, err := k.readRule(ctx, key)
 		if err != nil {
-			errs = append(errs, err)
+			errs, k.unread = append(errs, err), true
 			continue
 		}
 		declared, state, known := strings.Cut(written[key], "/")
 		if !known {
+			errs = append(errs, k.checkAltered(want[key], found))
 			continue
 		}
 		if found != nil && sameState(state, ruleState(found)) {
 			if state != ruleState(found) {
 				written[key] = "" // Written again, because its labels may not be ours.
 			}
+			errs = append(errs, k.checkAltered(want[key], found))
 			continue
 		}
 		if len(changes) == 0 {
@@ -381,6 +439,7 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 			switch err := ensureUnstructured(ctx, k.target, object); {
 			case err == nil:
 				written[key] = declared + "/" + ruleState(object)
+				errs = append(errs, k.checkAltered(want[key], object))
 			case namespaceGoes(err):
 				continue
 			default:
@@ -452,9 +511,16 @@ func (k *ruleKeeper) write(ctx context.Context, wanted []*unstructured.Unstructu
 		if k.rules().Written[key] != "" {
 			continue
 		}
+		want := o.DeepCopy()
 		if err := ensureUnstructured(ctx, k.target, o); err != nil {
 			errs = append(errs, fmt.Errorf("%s %s/%s: %w", o.GetKind(), o.GetNamespace(), o.GetName(), err))
 			continue
+		}
+		if k.rules().Foreign[key] != "" {
+			if fields, err := alteredFields(want, o); err != nil || len(fields) > 0 {
+				errs = append(errs, err)
+				continue // Still altered, see checkAltered.
+			}
 		}
 		k.rules().Written[key] = declared + "/" + ruleState(o)
 	}
@@ -609,11 +675,14 @@ type foreignCheck struct {
 }
 
 var (
+	// onlyWritten is about what chorister made for the components in production. It counts for
+	// the condition of onlyPromoted.
+	onlyWritten     = foreignKind{detail: "altered", found: "AlteredObjectFound", gone: "AlteredObjectGone", condition: conditionAsPromoted, reason: reasonAltered}
 	foreignPolicies = foreignKind{detail: "policy", found: actionForeignFound, gone: actionForeignGone}
 	onlyPromoted    = foreignKind{
 		detail: "component", found: "UnpromotedComponentFound", gone: "UnpromotedComponentGone",
 		condition: conditionAsPromoted, reason: "NotPromoted",
-		ok: "Every component in production is as a promotion put it there, and none is missing",
+		ok: "Every component in production is as a promotion put it there, and none is missing. What chorister made for them says the same",
 		wrong: "No promotion on record put these components into production like this. The next one replaces or removes them, " +
 			"or archives them if they hold data: ",
 		elsewhere: "chorister doesn't compare production in another cluster with what was promoted: ",
@@ -623,6 +692,8 @@ var (
 func foreignOf(key string) foreignKind {
 	kind, _, _ := strings.Cut(key, "/")
 	switch {
+	case strings.HasPrefix(kind, kindAltered):
+		return onlyWritten
 	case isLimit(kind):
 		return onlyLimits
 	case strings.HasPrefix(key, "Cho"):
@@ -635,10 +706,10 @@ func foreignOf(key string) foreignKind {
 	return foreignPolicies
 }
 
-// setForeignCondition names what chorister didn't make, and what is missing of what it made.
+// setForeignCondition names what chorister didn't make, and what is altered or missing of what it made.
 // elsewhere are the domains in another cluster, where nobody looked. It sets the condition
 // once: in two steps it would have another time each time, and that wakes the controller.
-func (k *ruleKeeper) setForeignCondition(what foreignKind, found []*unstructured.Unstructured, missing, elsewhere []string, err error) {
+func (k *ruleKeeper) setForeignCondition(what foreignKind, found, altered []*unstructured.Unstructured, missing, elsewhere []string, err error) {
 	condition := metav1.Condition{Type: what.condition, Status: metav1.ConditionTrue, Reason: what.condition, Message: what.ok, ObservedGeneration: k.obj.GetGeneration()}
 	names := make([]string, 0, len(found))
 	for _, o := range found {
@@ -656,6 +727,16 @@ func (k *ruleKeeper) setForeignCondition(what foreignKind, found []*unstructured
 			condition.Reason = what.reason
 		}
 		wrong = append(wrong, what.wrong+joinMessages(names))
+	}
+	if len(altered) > 0 {
+		if len(wrong) == 0 {
+			condition.Reason = reasonAltered
+		}
+		names = nil
+		for _, o := range altered {
+			names = append(names, foundName(o))
+		}
+		wrong = append(wrong, alteredMessage+joinMessages(names))
 	}
 	switch {
 	case err != nil:
@@ -675,11 +756,18 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 	now := map[string]string{}
 	for _, key := range slices.Sorted(maps.Keys(found)) {
 		now[key] = ruleState(found[key])
+		rule, isAltered := k.altered[key]
+		if isAltered { // chorister itself writes it again and again.
+			now[key] = strings.Join([]string{stateFormat, shortHash(rule.found.GetUID(), rule.fields), shortHash(rule.found.Object["spec"])}, ".")
+		}
 		if sameState(rules.Foreign[key], now[key]) {
 			continue
 		}
 		what := foreignOf(key)
 		details := map[string]string{what.detail: ruleName(key), "appliesTo": strings.Join(where[key], ", "), "found": foundSpec(found[key])}
+		if isAltered {
+			details["altered"] = rule.fields
+		}
 		if rules.Foreign[key] != "" {
 			details["changed"] = strconv.FormatBool(true)
 		}
@@ -717,10 +805,14 @@ func (k *ruleKeeper) setIsolatedCondition(found map[string]*unstructured.Unstruc
 	case len(found) > 0:
 		names := make([]string, 0, len(found))
 		for _, key := range slices.Sorted(maps.Keys(found)) {
-			names = append(names, ruleName(key))
+			if rule, ok := k.altered[key]; ok {
+				names = append(names, ruleName(key)+" (from chorister, but "+onTheWay(nil)+", changed "+rule.fields+")")
+			} else {
+				names = append(names, ruleName(key))
+			}
 		}
 		condition.Status, condition.Reason = metav1.ConditionFalse, "ForeignPolicies"
-		condition.Message = "chorister didn't write these policies, which can open paths that nobody declared. Delete them, or declare the path: " + joinMessages(names)
+		condition.Message = "chorister didn't write these policies like this, and they can open paths that nobody declared. Delete them or what changes them, or declare the path: " + joinMessages(names)
 	}
 	setCondition(auditSubjectOf(k.obj).conditions, condition)
 }

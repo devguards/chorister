@@ -38,7 +38,7 @@ func newCluster() client.Client {
 	return fake.NewClientBuilder().WithObjects(
 		&admissionregistrationv1.ValidatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: validatingWebhook},
 			Webhooks: []admissionregistrationv1.ValidatingWebhook{webhook, {Name: "b"}}},
-		&admissionregistrationv1.MutatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: mutatingWebhook},
+		&admissionregistrationv1.MutatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: MutatingWebhook},
 			Webhooks: []admissionregistrationv1.MutatingWebhook{{Name: "c"}}},
 	).Build()
 }
@@ -49,7 +49,7 @@ func call(t *testing.T, c client.Client, k *Keeper, at time.Time) (*x509.Certifi
 	t.Helper()
 	validating := &admissionregistrationv1.ValidatingWebhookConfiguration{}
 	mutating := &admissionregistrationv1.MutatingWebhookConfiguration{}
-	for name, configuration := range map[string]client.Object{validatingWebhook: validating, mutatingWebhook: mutating} {
+	for name, configuration := range map[string]client.Object{validatingWebhook: validating, MutatingWebhook: mutating} {
 		if err := c.Get(context.Background(), client.ObjectKey{Name: name}, configuration); err != nil {
 			t.Fatal(err)
 		}

@@ -213,10 +213,22 @@ means:
   Until a promotion has put the component there again, its own `Ready` is False too (`DataLost`) and names the claim or the SGCluster.
   Not so for a database that lost only its SGCluster: chorister makes the next one on the volume that is still there, with the rows and
   the login of before (tried with StackGres 1.19.8).
+  `AsPromoted` also covers what chorister makes for these components: Deployments, StatefulSets, Jobs, CronJobs, Services, autoscalers,
+  disruption budgets, the settings of a queue and the claims of a ChoStorage. chorister compares what the API server has with what it
+  meant to write, right after writing and at each look, environment and added containers included. So a mutating webhook of somebody
+  else that gives production another command shows, also after the webhook is gone. The component has `AsWritten=False` and
+  `status.altered` with the names of the fields (not their values), since when, and who wrote last as far as Kubernetes knows; in
+  production the audit log has `AlteredObjectFound` and `AlteredObjectGone`, and part 1 of the evidence names it. chorister puts it
+  right at once, and then once a minute until it stays that way. In between, what others made of it runs. A Job and a claim can't be changed any more: delete
+  them, and chorister makes new ones. The defaults of Kubernetes don't count; they are a list in `written.go`, and a new version
+  of Kubernetes with another default would be reported until the list has it. Not compared: the size and class of claims, the Secrets with
+  logins, the SGCluster of a database and what else chorister writes for one, fields that this version of chorister doesn't know, and annotations
+  other than those of the pods. A network rule of chorister that something changes on its way in is written again at each look and is `ForeignNetworkPolicyFound` with the
+  changed fields (`altered`), and `NetworkIsolated` is False.
   `PodsFromComponents` names pods in production that no component explains, with image, account, how long they are there
   and why nothing explains them (audit log: `UnexplainedPodsFound`, `UnexplainedPodsGone`; those of one Deployment or the like together).
   chorister follows the owners of each pod to its ChoCompute, ChoQueue, ChoCache or ChoDatabase, and compares name, image, command,
-  arguments, account, CPU and memory of its containers with what the owner says. It doesn't compare environment and volumes, nor
+  arguments, account, CPU and memory of its containers with what the owner says. It doesn't compare environment and volumes that somebody gives only the pod and not the Deployment, nor
   CPU and memory that the component doesn't set. A pod that a webhook
   of the cluster gives another container or image counts too. A pod that is gone before chorister looks isn't named. If chorister restarts in the seconds
   after a component was removed, it can name pods that Kubernetes is about to delete.

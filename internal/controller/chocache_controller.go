@@ -24,7 +24,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -165,16 +164,17 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		cache.Spec.Persistence.StorageClass = chosen.class // In memory only, for the volume.
 	}
 
+	made := newMaker(r.Client, cache)
 	// Reconcile the Dragonfly workload (Deployment or StatefulSet)
 	if cacheNeedsStatefulSet(cache) {
-		if err := r.reconcileStatefulSet(ctx, cache, size); err != nil {
+		if err := r.reconcileStatefulSet(ctx, made, cache, size); err != nil {
 			return ctrl.Result{}, err
 		}
 		if err := r.dropWorkload(ctx, cache, &appsv1.Deployment{}); err != nil {
 			return ctrl.Result{}, err
 		}
 	} else {
-		if err := r.reconcileDeployment(ctx, cache); err != nil {
+		if err := r.reconcileDeployment(ctx, made, cache); err != nil {
 			return ctrl.Result{}, err
 		}
 		if err := r.dropWorkload(ctx, cache, &appsv1.StatefulSet{}); err != nil {
@@ -183,7 +183,7 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 
 	// Reconcile the Service
-	if err := r.reconcileService(ctx, cache); err != nil {
+	if err := r.reconcileService(ctx, made, cache); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -219,6 +219,7 @@ func (r *ChoCacheReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	setCondition(&cache.Status.Conditions, cond)
 	reportNotEnforced(cache, &cache.Status.Conditions)
+	res = made.finish(cache, &cache.Status.Conditions, res)
 	if where != nil {
 		setCondition(&cache.Status.Conditions, where.condition)
 	} else {
@@ -245,7 +246,7 @@ func (r *ChoCacheReconciler) dropWorkload(ctx context.Context, cache *choristerv
 	return client.IgnoreNotFound(r.Delete(ctx, old))
 }
 
-func (r *ChoCacheReconciler) reconcileDeployment(ctx context.Context, cache *choristerv1alpha1.ChoCache) error {
+func (r *ChoCacheReconciler) reconcileDeployment(ctx context.Context, made *maker, cache *choristerv1alpha1.ChoCache) error {
 	labels := cacheLabels(cache)
 	resources := cacheResources(cache)
 	replicas := cacheReplicas(cache)
@@ -291,25 +292,10 @@ func (r *ChoCacheReconciler) reconcileDeployment(ctx context.Context, cache *cho
 		return err
 	}
 
-	existing := &appsv1.Deployment{}
-	err := r.Get(ctx, types.NamespacedName{Name: cache.Name, Namespace: cache.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	if !equality.Semantic.DeepEqual(existing.Spec.Template, desired.Spec.Template) ||
-		!equality.Semantic.DeepEqual(existing.Spec.Replicas, desired.Spec.Replicas) {
-		existing.Spec.Template = desired.Spec.Template
-		existing.Spec.Replicas = desired.Spec.Replicas
-		return r.Update(ctx, existing)
-	}
-	return nil
+	return made.put(ctx, desired)
 }
 
-func (r *ChoCacheReconciler) reconcileService(ctx context.Context, cache *choristerv1alpha1.ChoCache) error {
+func (r *ChoCacheReconciler) reconcileService(ctx context.Context, made *maker, cache *choristerv1alpha1.ChoCache) error {
 	labels := cacheLabels(cache)
 	desired := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
@@ -329,22 +315,7 @@ func (r *ChoCacheReconciler) reconcileService(ctx context.Context, cache *choris
 		return err
 	}
 
-	existing := &corev1.Service{}
-	err := r.Get(ctx, types.NamespacedName{Name: cache.Name, Namespace: cache.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	if !equality.Semantic.DeepEqual(existing.Spec.Ports, desired.Spec.Ports) ||
-		!equality.Semantic.DeepEqual(existing.Spec.Selector, desired.Spec.Selector) {
-		existing.Spec.Ports = desired.Spec.Ports
-		existing.Spec.Selector = desired.Spec.Selector
-		return r.Update(ctx, existing)
-	}
-	return nil
+	return made.put(ctx, desired)
 }
 
 func (r *ChoCacheReconciler) ensureCredentialSecret(ctx context.Context, cache *choristerv1alpha1.ChoCache, secretName string) error {
@@ -481,7 +452,7 @@ func cachePVCTemplates(cache *choristerv1alpha1.ChoCache, size resource.Quantity
 	return []corev1.PersistentVolumeClaim{pvc}
 }
 
-func (r *ChoCacheReconciler) reconcileStatefulSet(ctx context.Context, cache *choristerv1alpha1.ChoCache, size resource.Quantity) error {
+func (r *ChoCacheReconciler) reconcileStatefulSet(ctx context.Context, made *maker, cache *choristerv1alpha1.ChoCache, size resource.Quantity) error {
 	labels := cacheLabels(cache)
 	resources := cacheResources(cache)
 	replicas := cacheReplicas(cache)
@@ -533,33 +504,27 @@ func (r *ChoCacheReconciler) reconcileStatefulSet(ctx context.Context, cache *ch
 		return err
 	}
 
-	existing := &appsv1.StatefulSet{}
-	err := r.Get(ctx, types.NamespacedName{Name: cache.Name, Namespace: cache.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		// Also create headless service for StatefulSet
-		if err := r.reconcileHeadlessService(ctx, cache); err != nil {
-			return err
-		}
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
+	if err := r.reconcileHeadlessService(ctx, made, cache); err != nil {
 		return err
 	}
-
-	// Kubernetes lets nobody change that. The claims stay, and the deletion wakes us to make the new one.
-	if len(existing.Spec.VolumeClaimTemplates) != len(desired.Spec.VolumeClaimTemplates) {
-		return r.dropWorkload(ctx, cache, existing)
+	existing := &appsv1.StatefulSet{}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(desired), existing); client.IgnoreNotFound(err) != nil {
+		return err
 	}
-	if !equality.Semantic.DeepEqual(existing.Spec.Template, desired.Spec.Template) ||
-		!equality.Semantic.DeepEqual(existing.Spec.Replicas, desired.Spec.Replicas) {
-		existing.Spec.Template = desired.Spec.Template
-		existing.Spec.Replicas = desired.Spec.Replicas
-		return r.Update(ctx, existing)
+	// Kubernetes lets nobody change that. The claims stay, and the deletion wakes us to make the
+	// new one. If somebody else added one on the way in, that would go on without end.
+	if existing.UID != "" && len(existing.Spec.VolumeClaimTemplates) != len(desired.Spec.VolumeClaimTemplates) {
+		if unchanged, err := made.unchanged(desired, existing); err != nil || !unchanged {
+			if err != nil {
+				return err
+			}
+			return r.dropWorkload(ctx, cache, existing)
+		}
 	}
-	return nil
+	return made.put(ctx, desired)
 }
 
-func (r *ChoCacheReconciler) reconcileHeadlessService(ctx context.Context, cache *choristerv1alpha1.ChoCache) error {
+func (r *ChoCacheReconciler) reconcileHeadlessService(ctx context.Context, made *maker, cache *choristerv1alpha1.ChoCache) error {
 	labels := cacheLabels(cache)
 	name := cache.Name + "-headless"
 
@@ -582,12 +547,7 @@ func (r *ChoCacheReconciler) reconcileHeadlessService(ctx context.Context, cache
 		return err
 	}
 
-	existing := &corev1.Service{}
-	err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: cache.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	return err
+	return made.put(ctx, desired)
 }
 
 // SetupWithManager sets up the controller with the Manager.

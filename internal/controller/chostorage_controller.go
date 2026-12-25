@@ -25,7 +25,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -101,6 +100,7 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// ---- Normal Active reconciliation ----
 
 	// Reconcile PVC for block/file variants
+	made := newMaker(r.Client, storage)
 	var where *disk
 	if storage.Spec.Variant == "block" || storage.Spec.Variant == "file" {
 		size := ptr.Deref(storage.Spec.Size, resource.Quantity{})
@@ -120,7 +120,7 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{RequeueAfter: diskCheckInterval}, r.Status().Update(ctx, storage)
 		}
 		where = &chosen
-		if err := r.reconcilePVC(ctx, storage, chosen.class); err != nil {
+		if err := r.reconcilePVC(ctx, made, storage, chosen.class); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -156,15 +156,17 @@ func (r *ChoStorageReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		setCondition(&storage.Status.Conditions, where.condition)
 	}
 
+	res := made.finish(storage, &storage.Status.Conditions, ctrl.Result{})
+
 	if err := r.Status().Update(ctx, storage); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	log.Info("Reconciled ChoStorage", "name", storage.Name, "variant", storage.Spec.Variant)
-	return ctrl.Result{}, nil
+	return res, nil
 }
 
-func (r *ChoStorageReconciler) reconcilePVC(ctx context.Context, storage *choristerv1alpha1.ChoStorage, storageClass string) error {
+func (r *ChoStorageReconciler) reconcilePVC(ctx context.Context, made *maker, storage *choristerv1alpha1.ChoStorage, storageClass string) error {
 	pvcName := storage.Name
 	accessMode := corev1.ReadWriteOnce
 	switch storage.Spec.AccessMode {
@@ -174,37 +176,32 @@ func (r *ChoStorageReconciler) reconcilePVC(ctx context.Context, storage *choris
 		accessMode = corev1.ReadOnlyMany
 	}
 
-	existing := &corev1.PersistentVolumeClaim{}
-	err := r.Get(ctx, types.NamespacedName{Name: pvcName, Namespace: storage.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		pvc := &corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      pvcName,
-				Namespace: storage.Namespace,
-				Labels: map[string]string{
-					labelApplication: storage.Spec.Application,
-					labelDomain:      storage.Spec.Domain,
-				},
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      pvcName,
+			Namespace: storage.Namespace,
+			Labels: map[string]string{
+				labelApplication: storage.Spec.Application,
+				labelDomain:      storage.Spec.Domain,
 			},
-			Spec: corev1.PersistentVolumeClaimSpec{
-				AccessModes: []corev1.PersistentVolumeAccessMode{accessMode},
-				Resources: corev1.VolumeResourceRequirements{
-					Requests: corev1.ResourceList{},
-				},
+		},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{accessMode},
+			Resources: corev1.VolumeResourceRequirements{
+				Requests: corev1.ResourceList{},
 			},
-		}
-		if storage.Spec.Size != nil {
-			pvc.Spec.Resources.Requests[corev1.ResourceStorage] = *storage.Spec.Size
-		}
-		if storageClass != "" {
-			pvc.Spec.StorageClassName = &storageClass
-		}
-		if err := controllerutil.SetControllerReference(storage, pvc, r.Scheme); err != nil {
-			return err
-		}
-		return r.Create(ctx, pvc)
+		},
 	}
-	return err
+	if storage.Spec.Size != nil {
+		pvc.Spec.Resources.Requests[corev1.ResourceStorage] = *storage.Spec.Size
+	}
+	if storageClass != "" {
+		pvc.Spec.StorageClassName = &storageClass
+	}
+	if err := controllerutil.SetControllerReference(storage, pvc, r.Scheme); err != nil {
+		return err
+	}
+	return made.put(ctx, pvc)
 }
 
 // SetupWithManager sets up the controller with the Manager.

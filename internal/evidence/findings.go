@@ -545,6 +545,8 @@ const (
 	ofCluster = "sgCluster"
 	// ofPods is the detail that names pods in production that no component explains.
 	ofPods = "pods"
+	// ofAltered is the detail that names what chorister made in production and somebody changed.
+	ofAltered = "altered"
 	// ofLimit is the detail that names a quota, an autoscaler or the like that isn't from chorister.
 	ofLimit = "limit"
 	// ofObject is the detail that names an object of chorister.
@@ -564,6 +566,7 @@ var remarkable = []struct{ found, gone, detail string }{
 	{"ForeignRoleBindingFound", "ForeignRoleBindingGone", "binding"},
 	{"UnpromotedComponentFound", "UnpromotedComponentGone", "component"},
 	{"UnexplainedPodsFound", "UnexplainedPodsGone", ofPods},
+	{"AlteredObjectFound", "AlteredObjectGone", ofAltered},
 	{"ForeignLimitFound", "ForeignLimitGone", ofLimit},
 	{"PromotedComponentMissing", "PromotedComponentSettled", ofMissing},
 	{"SpecChangedWithoutEdit", "SpecChangedWithoutEditOver", ofObject},
@@ -789,6 +792,8 @@ func (s *summary) foreignNow() map[string][]string {
 				detail = "binding"
 			} else if slices.Contains(limitKinds, kind) {
 				detail = ofLimit
+			} else if strings.HasPrefix(kind, "Altered ") {
+				detail = ofAltered
 			} else if strings.HasPrefix(kind, "Pod") {
 				detail = ofPods
 			}
@@ -870,6 +875,10 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				}
 				opened := opens(name, e.detail("found"))
 				found := e.finding(pathOpen, "A network policy that is not from chorister", strings.TrimSuffix(name+" "+opened, " "))
+				if fields := e.detail("altered"); fields != "" {
+					found.title = "A network policy of chorister that something changed on its way into the cluster"
+					found.detail += ". Changed: " + fields
+				}
 				found.about = []string{name}
 				if e.ended() {
 					f.add(found)
@@ -886,6 +895,16 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 				f.add(found)
 			case ofPods:
 				found := e.finding(notPromoted, "Something runs in production that no component explains", name+where+runs(e.detail("found")))
+				found.about = []string{name}
+				f.add(found)
+			case ofAltered:
+				var seen struct{ Spec struct{ Fields, By string } }
+				_ = json.Unmarshal([]byte(e.detail("found")), &seen) // Without it, the name is all there is.
+				text := strings.TrimPrefix(name, "Altered ") + where
+				if seen.Spec.Fields != "" {
+					text += " differed from what was promoted in " + seen.Spec.Fields + ", changed by " + seen.Spec.By
+				}
+				found := e.finding(notPromoted, "Somebody changed what chorister made for a component in production", text)
 				found.about = []string{name}
 				f.add(found)
 			case ofLimit:

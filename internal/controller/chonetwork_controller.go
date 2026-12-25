@@ -221,7 +221,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	log.Info("Reconciled ChoNetwork", "name", network.Name, "ready", network.Status.Ready, "reason", ready.Reason)
-	if changed != "" {
+	if changed != "" || meta.IsStatusConditionFalse(network.Status.Conditions, conditionNetworkIsolated) { // One of its rules is altered.
 		return ctrl.Result{RequeueAfter: uneditedInterval}, nil
 	}
 	return ctrl.Result{}, nil

@@ -26,7 +26,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -175,18 +174,19 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{RequeueAfter: diskCheckInterval}, r.Status().Update(ctx, queue)
 	}
 
+	made := newMaker(r.Client, queue)
 	// Reconcile the NATS StatefulSet
-	if err := r.reconcileStatefulSet(ctx, queue, size, jsConfig, where.class); err != nil {
+	if err := r.reconcileStatefulSet(ctx, made, queue, size, jsConfig, where.class); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	// Reconcile the headless Service for the StatefulSet
-	if err := r.reconcileService(ctx, queue); err != nil {
+	if err := r.reconcileService(ctx, made, queue); err != nil {
 		return ctrl.Result{}, err
 	}
 
 	// Reconcile the client Service
-	if err := r.reconcileClientService(ctx, queue); err != nil {
+	if err := r.reconcileClientService(ctx, made, queue); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -219,6 +219,7 @@ func (r *ChoQueueReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	setCondition(&queue.Status.Conditions, cond)
 	reportNotEnforced(queue, &queue.Status.Conditions)
 	setCondition(&queue.Status.Conditions, where.condition)
+	res = made.finish(queue, &queue.Status.Conditions, res)
 
 	if err := r.Status().Update(ctx, queue); err != nil {
 		return ctrl.Result{}, err
@@ -253,7 +254,7 @@ func (r *ChoQueueReconciler) reconcileStreamingQueue(ctx context.Context, queue 
 // configHashAnnotation, on the pod template, is a hash of the file that NATS reads.
 const configHashAnnotation = "chorister.dev/config-hash"
 
-func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *choristerv1alpha1.ChoQueue, size resource.Quantity, jsConfig, storageClass string) error {
+func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, made *maker, queue *choristerv1alpha1.ChoQueue, size resource.Quantity, jsConfig, storageClass string) error {
 	labels := queueLabels(queue)
 	resources := queueResources(queue)
 	replicas := int32(1)
@@ -283,7 +284,7 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *ch
 		// NATS reads the file only when it starts. Another hash makes another pod.
 		annotations = map[string]string{configHashAnnotation: fmt.Sprintf("%x", sha256.Sum256([]byte(jsConfig)))}
 		// Ensure the ConfigMap exists.
-		if err := r.ensureJetStreamConfigMap(ctx, queue, jsConfig); err != nil {
+		if err := r.ensureJetStreamConfigMap(ctx, made, queue, jsConfig); err != nil {
 			return err
 		}
 	}
@@ -361,22 +362,7 @@ func (r *ChoQueueReconciler) reconcileStatefulSet(ctx context.Context, queue *ch
 		return err
 	}
 
-	existing := &appsv1.StatefulSet{}
-	err := r.Get(ctx, types.NamespacedName{Name: queue.Name, Namespace: queue.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	if !equality.Semantic.DeepEqual(existing.Spec.Template, desired.Spec.Template) ||
-		!equality.Semantic.DeepEqual(existing.Spec.Replicas, desired.Spec.Replicas) {
-		existing.Spec.Template = desired.Spec.Template
-		existing.Spec.Replicas = desired.Spec.Replicas
-		return r.Update(ctx, existing)
-	}
-	return nil
+	return made.put(ctx, desired)
 }
 
 // buildJetStreamConfig generates a NATS JetStream configuration snippet. NATS reads a line of
@@ -398,41 +384,22 @@ func buildJetStreamConfig(js *choristerv1alpha1.JetStreamConfig) (string, error)
 }
 
 // ensureJetStreamConfigMap creates or updates the ConfigMap for JetStream configuration.
-func (r *ChoQueueReconciler) ensureJetStreamConfigMap(ctx context.Context, queue *choristerv1alpha1.ChoQueue, config string) error {
-	cmName := queue.Name + "-js-config"
-	existing := &corev1.ConfigMap{}
-	err := r.Get(ctx, types.NamespacedName{Name: cmName, Namespace: queue.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      cmName,
-				Namespace: queue.Namespace,
-				Labels:    queueLabels(queue),
-			},
-			Data: map[string]string{
-				"jetstream.conf": config,
-			},
-		}
-		if setErr := controllerutil.SetControllerReference(queue, cm, r.Scheme); setErr != nil {
-			return setErr
-		}
-		return r.Create(ctx, cm)
+func (r *ChoQueueReconciler) ensureJetStreamConfigMap(ctx context.Context, made *maker, queue *choristerv1alpha1.ChoQueue, config string) error {
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      queue.Name + "-js-config",
+			Namespace: queue.Namespace,
+			Labels:    queueLabels(queue),
+		},
+		Data: map[string]string{"jetstream.conf": config},
 	}
-	if err != nil {
+	if err := controllerutil.SetControllerReference(queue, cm, r.Scheme); err != nil {
 		return err
 	}
-	if existing.Data["jetstream.conf"] != config || !hasOwnerRef(existing, queue) {
-		// Without the owner the rule "parts" would leave it to whoever had put it there.
-		if err := controllerutil.SetControllerReference(queue, existing, r.Scheme); err != nil {
-			return err
-		}
-		existing.Data = map[string]string{"jetstream.conf": config}
-		return r.Update(ctx, existing)
-	}
-	return nil
+	return made.put(ctx, cm)
 }
 
-func (r *ChoQueueReconciler) reconcileService(ctx context.Context, queue *choristerv1alpha1.ChoQueue) error {
+func (r *ChoQueueReconciler) reconcileService(ctx context.Context, made *maker, queue *choristerv1alpha1.ChoQueue) error {
 	labels := queueLabels(queue)
 	svcName := queue.Name + "-headless"
 	desired := &corev1.Service{
@@ -455,25 +422,10 @@ func (r *ChoQueueReconciler) reconcileService(ctx context.Context, queue *choris
 		return err
 	}
 
-	existing := &corev1.Service{}
-	err := r.Get(ctx, types.NamespacedName{Name: svcName, Namespace: queue.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	if !equality.Semantic.DeepEqual(existing.Spec.Ports, desired.Spec.Ports) ||
-		!equality.Semantic.DeepEqual(existing.Spec.Selector, desired.Spec.Selector) {
-		existing.Spec.Ports = desired.Spec.Ports
-		existing.Spec.Selector = desired.Spec.Selector
-		return r.Update(ctx, existing)
-	}
-	return nil
+	return made.put(ctx, desired)
 }
 
-func (r *ChoQueueReconciler) reconcileClientService(ctx context.Context, queue *choristerv1alpha1.ChoQueue) error {
+func (r *ChoQueueReconciler) reconcileClientService(ctx context.Context, made *maker, queue *choristerv1alpha1.ChoQueue) error {
 	labels := queueLabels(queue)
 	desired := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
@@ -493,22 +445,7 @@ func (r *ChoQueueReconciler) reconcileClientService(ctx context.Context, queue *
 		return err
 	}
 
-	existing := &corev1.Service{}
-	err := r.Get(ctx, types.NamespacedName{Name: queue.Name, Namespace: queue.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	if !equality.Semantic.DeepEqual(existing.Spec.Ports, desired.Spec.Ports) ||
-		!equality.Semantic.DeepEqual(existing.Spec.Selector, desired.Spec.Selector) {
-		existing.Spec.Ports = desired.Spec.Ports
-		existing.Spec.Selector = desired.Spec.Selector
-		return r.Update(ctx, existing)
-	}
-	return nil
+	return made.put(ctx, desired)
 }
 
 func (r *ChoQueueReconciler) ensureCredentialSecret(ctx context.Context, queue *choristerv1alpha1.ChoQueue, secretName string) error {

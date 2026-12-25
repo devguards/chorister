@@ -1,0 +1,666 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/webhookcert"
+)
+
+// What chorister sends to the API server isn't always what the API server keeps: a mutating
+// webhook of somebody else can give a Deployment another command, and later anybody with
+// the rights can edit it. So chorister compares both, after each write and at each look.
+//   - A dry run can't tell what the defaults of Kubernetes are, because the same webhooks
+//     change that too. The defaults are in serverDefaults instead. One that is missing there
+//     is reported as a change, never the other way round. Fields that this version of
+//     chorister doesn't know don't count: it can't read them.
+//   - writtenAnnotation says for which declaration chorister wrote the object last. As long as
+//     that is the current one, any difference is from somebody else.
+//   - What was changed goes into the status of the component before it is put right, and stays
+//     there for a while afterwards. In production the application tells the audit log.
+
+const (
+	writtenAnnotation  = "chorister.dev/written"
+	conditionAsWritten = "AsWritten"
+	// restartedAnnotation is what `kubectl rollout restart` sets. It only starts new pods.
+	restartedAnnotation = "kubectl.kubernetes.io/restartedAt"
+	// maxFields is how many fields of one object are named.
+	maxFields = 20
+)
+
+// serverDefaults are what the API server fills in, by the name of the field, and what its
+// controllers do. nil stands for any value: chorister can't say what it should be.
+var serverDefaults = map[string][]any{
+	// pods
+	"dnsPolicy": {"ClusterFirst"}, "restartPolicy": {"Always"}, "schedulerName": {"default-scheduler"}, "terminationGracePeriodSeconds": {int64(30)},
+	"terminationMessagePath": {"/dev/termination-log"}, "terminationMessagePolicy": {"File"}, "imagePullPolicy": {"Always", "IfNotPresent"},
+	"protocol": {"TCP"}, "apiVersion": {"v1"}, "defaultMode": {int64(420)}, "scheme": {"HTTP"},
+	"timeoutSeconds": {int64(1)}, "periodSeconds": {int64(10)}, "successThreshold": {int64(1)}, "failureThreshold": {int64(3)},
+	// Deployments and StatefulSets
+	"progressDeadlineSeconds": {int64(600)}, "revisionHistoryLimit": {int64(10)}, "podManagementPolicy": {"OrderedReady"},
+	"strategy": {map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": "25%", "maxUnavailable": "25%"}}},
+	"updateStrategy": {map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"partition": int64(0)}},
+		map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"partition": int64(0), "maxUnavailable": int64(1)}}}, // since Kubernetes 1.35
+	"persistentVolumeClaimRetentionPolicy": {map[string]any{"whenDeleted": "Retain", "whenScaled": "Retain"}},
+	// Jobs. Without manualSelector the API server lets nobody else choose the selector.
+	"backoffLimit": {int64(6)}, "completions": {int64(1)}, "parallelism": {int64(1)}, "completionMode": {"NonIndexed"}, "suspend": {false},
+	"podReplacementPolicy": {"TerminatingOrFailed"}, "manualSelector": {false}, "concurrencyPolicy": {"Allow"},
+	"successfulJobsHistoryLimit": {int64(3)}, "failedJobsHistoryLimit": {int64(1)},
+	// Services
+	"clusterIP": {nil}, "clusterIPs": {nil}, "ipFamilies": {nil}, "ipFamilyPolicy": {nil}, "internalTrafficPolicy": {"Cluster"}, "sessionAffinity": {"None"},
+	// Claims get their volume and, without one, the class of the cluster.
+	"volumeMode": {"Filesystem"}, "volumeName": {nil}, "storageClassName": {nil},
+	// An autoscaler without a target
+	"metrics": {[]any{map[string]any{"type": "Resource", "resource": map[string]any{"name": "cpu", "target": map[string]any{"type": "Utilization", "averageUtilization": int64(80)}}}}},
+}
+
+// jobLabels are what Kubernetes puts on the pods of a Job.
+var jobLabels = []string{"batch.kubernetes.io/controller-uid", "batch.kubernetes.io/job-name", "controller-uid", "job-name"}
+
+// contentOf returns the parts of an object that say what it does.
+func contentOf(obj client.Object) (map[string]any, error) {
+	object, err := runtime.DefaultUnstructuredConverter.ToUnstructured(obj)
+	if err != nil {
+		return nil, err
+	}
+	content := map[string]any{}
+	for _, part := range []string{"spec", "data", "binaryData", "subjects", "roleRef"} {
+		if value, ok := object[part]; ok {
+			content[part] = runtime.DeepCopyJSONValue(value)
+		}
+	}
+	return content, nil
+}
+
+// alteredFields names what differs between what chorister declared and what is there.
+func alteredFields(declared, there client.Object) ([]string, error) {
+	want, err := contentOf(declared)
+	if err != nil {
+		return nil, err
+	}
+	got, err := contentOf(there)
+	if err != nil {
+		return nil, err
+	}
+	switch declared.(type) {
+	case *batchv1.Job:
+		unstructured.RemoveNestedField(got, "spec", "selector")
+		for _, label := range jobLabels {
+			unstructured.RemoveNestedField(got, "spec", "template", "metadata", "labels", label)
+		}
+	case *appsv1.StatefulSet:
+		// The size and class of its claims stay as they were when their declaration changes.
+		for _, content := range []map[string]any{want, got} {
+			claims, _, _ := unstructured.NestedSlice(content, "spec", "volumeClaimTemplates")
+			for _, claim := range claims {
+				unstructured.RemoveNestedField(claim.(map[string]any), "status")
+				unstructured.RemoveNestedField(claim.(map[string]any), "spec", "storageClassName")
+				unstructured.RemoveNestedField(claim.(map[string]any), "spec", "resources")
+			}
+			if claims != nil {
+				_ = unstructured.SetNestedSlice(content, claims, "spec", "volumeClaimTemplates")
+			}
+		}
+	case *corev1.PersistentVolumeClaim:
+		unstructured.RemoveNestedField(want, "spec", "resources") // A volume can grow.
+		unstructured.RemoveNestedField(got, "spec", "resources")
+		unstructured.RemoveNestedField(want, "spec", "storageClassName")
+	}
+	unstructured.RemoveNestedField(got, "spec", "template", "metadata", "annotations", restartedAnnotation)
+
+	var fields []string
+	for name, value := range declared.GetLabels() {
+		if there.GetLabels()[name] != value {
+			fields = append(fields, "metadata.labels["+name+"]")
+		}
+	}
+	compareValues("", want, got, func(field string) { fields = append(fields, field) })
+	slices.Sort(fields)
+	return slices.Compact(fields), nil
+}
+
+// isEmpty is for what means the same as a field that isn't there. That is not so for 0 and
+// false: a container that says that it runs as user 0 differs from one that says nothing.
+func isEmpty(value any) bool {
+	switch v := value.(type) {
+	case nil:
+		return true
+	case string:
+		return v == ""
+	case []any:
+		return len(v) == 0
+	case map[string]any:
+		for _, child := range v {
+			if !isEmpty(child) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func isServerDefault(name string, value any) bool {
+	return slices.ContainsFunc(serverDefaults[name], func(d any) bool { return d == nil || equality.Semantic.DeepEqual(d, value) })
+}
+
+func compareValues(path string, want, got any, report func(field string)) {
+	switch w := want.(type) {
+	case map[string]any:
+		g, ok := got.(map[string]any)
+		if !ok {
+			break
+		}
+		names := maps.Clone(w)
+		maps.Copy(names, g)
+		for name := range names {
+			child := strings.TrimPrefix(path+"."+name, ".")
+			if last := path[strings.LastIndex(path, ".")+1:]; last == "labels" || last == "annotations" || last == "matchLabels" || last == "nodeSelector" || last == "data" {
+				child = path + "[" + name + "]"
+			}
+			wanted, there := w[name], g[name]
+			switch {
+			case isEmpty(wanted) && isEmpty(there):
+			case isEmpty(wanted):
+				if !isServerDefault(name, there) {
+					report(child)
+				}
+			case isEmpty(there):
+				report(child)
+			default:
+				compareValues(child, wanted, there, report)
+			}
+		}
+		return
+	case []any:
+		g, ok := got.([]any)
+		if !ok {
+			break
+		}
+		compareLists(path, w, g, report)
+		return
+	}
+	if equality.Semantic.DeepEqual(want, got) || isEmpty(want) && isEmpty(got) {
+		return
+	}
+	if w, ok := want.(string); ok && strings.Contains(path, ".resources.") {
+		if g, ok := got.(string); ok {
+			a, errA := resource.ParseQuantity(w)
+			b, errB := resource.ParseQuantity(g)
+			if errA == nil && errB == nil && a.Cmp(b) == 0 {
+				return
+			}
+		}
+	}
+	report(path)
+}
+
+func compareLists(path string, w, g []any, report func(field string)) {
+	wantNames, gotNames := itemNames(w), itemNames(g)
+	if wantNames == nil || gotNames == nil {
+		if len(w) != len(g) || len(w) > 0 && !isObject(w[0]) && !equality.Semantic.DeepEqual(w, g) { // Not which word of a command.
+			report(path)
+			return
+		}
+		for i := range w {
+			compareValues(fmt.Sprintf("%s[%d]", path, i), w[i], g[i], report)
+		}
+		return
+	}
+	for i, name := range gotNames {
+		if at := slices.Index(wantNames, name); at < 0 {
+			report(path + "[" + name + "]")
+		} else {
+			compareValues(path+"["+name+"]", w[at], g[i], report)
+		}
+	}
+	for _, name := range wantNames {
+		if !slices.Contains(gotNames, name) {
+			report(path + "[" + name + "]")
+		}
+	}
+	// Init containers run in their order, and a variable can use those before it.
+	both := func(names, others []string) []string {
+		return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !slices.Contains(others, name) })
+	}
+	if !slices.Equal(both(wantNames, gotNames), both(gotNames, wantNames)) {
+		report(path)
+	}
+}
+
+func isObject(value any) bool {
+	_, ok := value.(map[string]any)
+	return ok
+}
+
+// itemNames returns the names of the items of a list, or nil if they don't all have their own.
+func itemNames(list []any) []string {
+	names := make([]string, 0, len(list))
+	for _, item := range list {
+		object, _ := item.(map[string]any)
+		name, _ := object["name"].(string)
+		if metadata, ok := object["metadata"].(map[string]any); ok && name == "" { // of a claim
+			name, _ = metadata["name"].(string)
+		}
+		if name == "" || slices.Contains(names, name) {
+			return nil
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+// setContent makes existing say what declared says. It returns false for what nobody can
+// change once it is there.
+func setContent(existing, declared client.Object) bool {
+	switch e := existing.(type) {
+	case *appsv1.Deployment:
+		selector := e.Spec.Selector
+		declared.(*appsv1.Deployment).Spec.DeepCopyInto(&e.Spec)
+		e.Spec.Selector = selector
+	case *appsv1.StatefulSet:
+		before := e.Spec
+		declared.(*appsv1.StatefulSet).Spec.DeepCopyInto(&e.Spec)
+		e.Spec.Selector, e.Spec.ServiceName, e.Spec.PodManagementPolicy = before.Selector, before.ServiceName, before.PodManagementPolicy
+		e.Spec.VolumeClaimTemplates, e.Spec.RevisionHistoryLimit = before.VolumeClaimTemplates, before.RevisionHistoryLimit
+	case *batchv1.CronJob:
+		declared.(*batchv1.CronJob).Spec.DeepCopyInto(&e.Spec)
+	case *corev1.Service:
+		before := e.Spec
+		declared.(*corev1.Service).Spec.DeepCopyInto(&e.Spec)
+		e.Spec.ClusterIP, e.Spec.ClusterIPs, e.Spec.IPFamilies, e.Spec.IPFamilyPolicy = before.ClusterIP, before.ClusterIPs, before.IPFamilies, before.IPFamilyPolicy
+	case *corev1.ConfigMap:
+		d := declared.(*corev1.ConfigMap).DeepCopy()
+		e.Data, e.BinaryData = d.Data, d.BinaryData
+	case *autoscalingv2.HorizontalPodAutoscaler:
+		declared.(*autoscalingv2.HorizontalPodAutoscaler).Spec.DeepCopyInto(&e.Spec)
+	case *policyv1.PodDisruptionBudget:
+		declared.(*policyv1.PodDisruptionBudget).Spec.DeepCopyInto(&e.Spec)
+	default:
+		return false
+	}
+	labels := maps.Clone(existing.GetLabels())
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	maps.Copy(labels, declared.GetLabels())
+	existing.SetLabels(labels)
+	if metav1.GetControllerOf(existing) == nil {
+		existing.SetOwnerReferences(append(existing.GetOwnerReferences(), declared.GetOwnerReferences()...))
+	}
+	return true
+}
+
+// maker writes the objects of one component, and keeps what others did to them.
+type maker struct {
+	client.Client
+	component client.Object
+	// scaled says that an autoscaler decides how many pods there are.
+	scaled        bool
+	before, found []choristerv1alpha1.AlteredObject
+}
+
+func alteredIn(component client.Object) *[]choristerv1alpha1.AlteredObject {
+	return reflect.ValueOf(component).Elem().FieldByName("Status").FieldByName("Altered").Addr().Interface().(*[]choristerv1alpha1.AlteredObject)
+}
+
+func newMaker(c client.Client, component client.Object) *maker {
+	return &maker{Client: c, component: component, before: *alteredIn(component)}
+}
+
+// declaredBy returns the hash of a declaration, for writtenAnnotation.
+func (m *maker) declaredBy(object client.Object) (string, error) {
+	content, err := contentOf(object)
+	if err != nil {
+		return "", err
+	}
+	if m.scaled {
+		unstructured.RemoveNestedField(content, "spec", "replicas")
+	}
+	return shortHash(content, object.GetLabels()), nil
+}
+
+func setWritten(object client.Object, hash string) {
+	annotations := maps.Clone(object.GetAnnotations())
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	annotations[writtenAnnotation] = hash
+	object.SetAnnotations(annotations)
+}
+
+// unchanged says whether the object in the cluster was last written by chorister for this
+// very declaration, so that a difference is from somebody else.
+func (m *maker) unchanged(declared, there client.Object) (bool, error) {
+	hash, err := m.declaredBy(declared)
+	return there.GetAnnotations()[writtenAnnotation] == hash, err
+}
+
+// put makes an object, or makes it say what it should.
+func (m *maker) put(ctx context.Context, declared client.Object) error {
+	hash, err := m.declaredBy(declared)
+	if err != nil {
+		return err
+	}
+	setWritten(declared, hash)
+	there := reflect.New(reflect.TypeOf(declared).Elem()).Interface().(client.Object)
+	err = m.Get(ctx, client.ObjectKeyFromObject(declared), there)
+	if errors.IsNotFound(err) {
+		there = declared.DeepCopyObject().(client.Object)
+		if err := m.Create(ctx, there); err != nil {
+			return err
+		}
+		_, err := m.compareWritten(ctx, declared, there)
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	kind, err := apiutil.GVKForObject(declared, m.Scheme())
+	if err != nil {
+		return err
+	}
+	fields, err := alteredFields(declared, there)
+	if err != nil {
+		return err
+	}
+	last := m.last(kind.Kind, declared.GetName())
+	ours := there.GetAnnotations()[writtenAnnotation] == hash
+	foreign := ours && len(fields) > 0
+	recent := last != nil && time.Since(last.Written.Time) < uneditedInterval
+	written := there.DeepCopyObject().(client.Object)
+	switch canChange := setContent(written, declared); {
+	case !canChange:
+		// What an earlier version of chorister made may differ, and nobody can change that.
+		if !ours && last != nil {
+			m.found = append(m.found, *last)
+		} else if foreign {
+			return m.note(ctx, kind, declared.GetName(), fields, there, there.GetCreationTimestamp())
+		}
+		return nil
+	case foreign && recent: // It came back. Writing at once again would restart the pods without end.
+		return m.note(ctx, kind, declared.GetName(), fields, there, last.Written)
+	case foreign:
+		if err := m.note(ctx, kind, declared.GetName(), fields, there, metav1.Now()); err != nil {
+			return err
+		}
+		if err := m.save(ctx); err != nil {
+			return err
+		}
+	case ours:
+		if recent {
+			last.PutBack = true
+			m.found = append(m.found, *last)
+		}
+		return nil
+	}
+	setWritten(written, hash)
+	if err := m.Update(ctx, written); err != nil {
+		return err
+	}
+	altered, err := m.compareWritten(ctx, declared, written)
+	if err == nil && !altered && foreign {
+		m.found[len(m.found)-1].PutBack = true
+	}
+	return err
+}
+
+// compareWritten compares what the API server answered with what chorister sent.
+func (m *maker) compareWritten(ctx context.Context, declared, answer client.Object) (altered bool, err error) {
+	fields, err := alteredFields(declared, answer)
+	if err != nil {
+		return false, err
+	}
+	if answer.GetAnnotations()[writtenAnnotation] != declared.GetAnnotations()[writtenAnnotation] {
+		fields = append(fields, "metadata.annotations["+writtenAnnotation+"]")
+	}
+	if len(fields) == 0 {
+		return false, nil
+	}
+	kind, err := apiutil.GVKForObject(declared, m.Scheme())
+	if err != nil {
+		return true, err
+	}
+	return true, m.note(ctx, kind, declared.GetName(), fields, nil, metav1.Now())
+}
+
+func (m *maker) last(kind, name string) *choristerv1alpha1.AlteredObject {
+	for i := range m.before {
+		if m.before[i].Kind == kind && m.before[i].Name == name {
+			last := m.before[i]
+			return &last
+		}
+	}
+	return nil
+}
+
+// note keeps that an object differs in these fields. there is as it was found, nil if chorister
+// has just written it itself.
+func (m *maker) note(ctx context.Context, kind schema.GroupVersionKind, name string, fields []string, there client.Object, written metav1.Time) error {
+	by := ""
+	if there != nil {
+		by = lastWriter(there)
+	}
+	if by == "" {
+		webhooks, err := webhooksFor(ctx, m.Client, kind)
+		if err != nil {
+			return err
+		}
+		by = onTheWay(webhooks)
+	}
+	if more := len(fields) - maxFields; more > 0 {
+		fields = append(slices.Clone(fields[:maxFields]), fmt.Sprintf("and %d more", more))
+	}
+	one := choristerv1alpha1.AlteredObject{Kind: kind.Kind, Name: name, Fields: fields, By: by, Since: metav1.Now(), Written: written}
+	if last := m.last(kind.Kind, name); last != nil {
+		one.Since = last.Since
+	}
+	m.found = slices.DeleteFunc(m.found, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == one.Kind && o.Name == one.Name })
+	m.found = append(m.found, one)
+	return nil
+}
+
+// save writes down what was found before chorister puts it right: afterwards nothing shows it.
+func (m *maker) save(ctx context.Context) error {
+	component := m.component.DeepCopyObject().(client.Object)
+	altered := slices.Clone(m.found)
+	for _, last := range m.before {
+		if !slices.ContainsFunc(altered, func(o choristerv1alpha1.AlteredObject) bool { return o.Kind == last.Kind && o.Name == last.Name }) {
+			altered = append(altered, last)
+		}
+	}
+	*alteredIn(component) = altered
+	if err := m.Status().Update(ctx, component); err != nil {
+		return err
+	}
+	m.component.SetResourceVersion(component.GetResourceVersion())
+	return nil
+}
+
+// finish puts the result into the status of the component, which the caller saves, and says
+// when to look again.
+func (m *maker) finish(component client.Object, conditions *[]metav1.Condition, res ctrl.Result) ctrl.Result {
+	*alteredIn(component) = m.found
+	condition := metav1.Condition{Type: conditionAsWritten, Status: metav1.ConditionTrue, Reason: "Same",
+		Message: "What chorister made for this says what it should", ObservedGeneration: component.GetGeneration()}
+	if len(m.found) > 0 {
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, reasonAltered, alteredMessage+describeAltered(m.found)
+		if res.RequeueAfter == 0 || res.RequeueAfter > uneditedInterval {
+			res.RequeueAfter = uneditedInterval
+		}
+	}
+	setCondition(conditions, condition)
+	return res
+}
+
+const (
+	reasonAltered  = "Altered"
+	alteredMessage = "Somebody else changed what chorister made. chorister puts it right each minute until it stays that way. " +
+		"Look at what these say, and take away what changes them: "
+)
+
+func describeAltered(all []choristerv1alpha1.AlteredObject) string {
+	texts := make([]string, 0, len(all))
+	for _, one := range all {
+		texts = append(texts, describeOne(one))
+	}
+	return joinMessages(texts)
+}
+
+func describeOne(one choristerv1alpha1.AlteredObject) string {
+	state := ""
+	switch {
+	case one.PutBack:
+		state = ", put right, and chorister looks whether it stays that way"
+	case one.Kind == "Job" || one.Kind == "PersistentVolumeClaim":
+		state = ", nobody can change that afterwards. Delete it, and chorister makes it anew"
+	}
+	return fmt.Sprintf("%s %s (since %s, changed by %s: %s%s)", one.Kind, one.Name, one.Since.UTC().Format(time.RFC3339), one.By, strings.Join(one.Fields, ", "), state)
+}
+
+// lastWriter names who last wrote an object as Kubernetes has it, or nothing if that was chorister.
+// The name is what the writer calls itself.
+func lastWriter(object client.Object) string {
+	var last metav1.ManagedFieldsEntry
+	us := filepath.Base(os.Args[0]) // as client-go does it
+	for _, entry := range object.GetManagedFields() {
+		if entry.Subresource == "status" || entry.Time == nil {
+			continue
+		}
+		if last.Time == nil || last.Time.Before(entry.Time) || last.Time.Equal(entry.Time) && last.Manager == us {
+			last = entry
+		}
+	}
+	if last.Time == nil || last.Manager == us {
+		return ""
+	}
+	return fmt.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
+}
+
+func onTheWay(webhooks []string) string {
+	text := "something that changes what chorister writes on its way into the cluster, such as a mutating webhook"
+	if len(webhooks) > 0 {
+		text += ". Those that are asked: " + strings.Join(webhooks, ", ")
+	}
+	return text
+}
+
+// webhooksFor names the MutatingWebhookConfigurations of others that the API server asks about
+// objects of a kind.
+func webhooksFor(ctx context.Context, c client.Reader, kind schema.GroupVersionKind) ([]string, error) {
+	list := &admissionregistrationv1.MutatingWebhookConfigurationList{}
+	if err := c.List(ctx, list); err != nil {
+		return nil, err
+	}
+	resources, _ := meta.UnsafeGuessKindToResource(kind)
+	var names []string
+	for _, configuration := range list.Items {
+		if configuration.Name == webhookcert.MutatingWebhook {
+			continue
+		}
+		if slices.ContainsFunc(configuration.Webhooks, func(w admissionregistrationv1.MutatingWebhook) bool {
+			return slices.ContainsFunc(w.Rules, func(r admissionregistrationv1.RuleWithOperations) bool {
+				return (slices.Contains(r.APIGroups, "*") || slices.Contains(r.APIGroups, kind.Group)) &&
+					slices.ContainsFunc(r.Resources, func(name string) bool { return name == "*" || name == "*/*" || name == resources.Resource })
+			})
+		}) {
+			names = append(names, configuration.Name)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// kindAltered comes before the kind of something altered when it is on record: under its own
+// name it could be there for another reason too.
+const kindAltered = "Altered "
+
+// findAltered returns what the components in the namespaces say about what was altered. A
+// component does that itself, because only its controller knows what it has just written.
+func findAltered(ctx context.Context, c client.Reader, namespaces []string) ([]*unstructured.Unstructured, error) {
+	var found []*unstructured.Unstructured
+	for _, namespace := range namespaces {
+		content, err := readPromotionContent(ctx, c, namespace)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range content {
+			if !hasAltered(r.object) {
+				continue
+			}
+			for _, one := range *alteredIn(r.object) {
+				o := &unstructured.Unstructured{Object: map[string]any{
+					"spec": map[string]any{"fields": strings.Join(one.Fields, ", "), "by": one.By, "since": one.Since.UTC().Format(time.RFC3339)},
+					"text": describeOne(one),
+					// It is another finding when other fields differ, and not when it is put right.
+					programsField: shortHash(one.Fields),
+				}}
+				o.SetAPIVersion("v1")
+				o.SetKind(kindAltered + one.Kind)
+				o.SetNamespace(namespace)
+				o.SetName(one.Name)
+				o.SetUID(r.object.GetUID())
+				found = append(found, o)
+			}
+		}
+	}
+	return found, nil
+}
+
+func hasAltered(component client.Object) bool {
+	return reflect.ValueOf(component).Elem().FieldByName("Status").FieldByName("Altered").IsValid()
+}
+
+// alteredChanges wakes the application when a component has found something altered.
+var alteredChanges = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		return !equality.Semantic.DeepEqual(*alteredIn(e.ObjectOld), *alteredIn(e.ObjectNew))
+	},
+}

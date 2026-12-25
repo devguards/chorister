@@ -84,6 +84,10 @@ type ChoQueueStatus struct {
 	// +optional
 	Audited *AuditedState `json:"audited,omitempty"`
 
+	// altered is what chorister made for this and what doesn't say what it should.
+	// +optional
+	Altered []AlteredObject `json:"altered,omitempty"`
+
 	// ready indicates whether the queue is fully available.
 	// +optional
 	Ready bool `json:"ready,omitempty"`

@@ -66,6 +66,10 @@ type ChoStorageStatus struct {
 	// +optional
 	Audited *AuditedState `json:"audited,omitempty"`
 
+	// altered is what chorister made for this and what doesn't say what it should.
+	// +optional
+	Altered []AlteredObject `json:"altered,omitempty"`
+
 	// ready means that Kubernetes was asked for the volume.
 	// +optional
 	Ready bool `json:"ready,omitempty"`

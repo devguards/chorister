@@ -382,6 +382,50 @@ spec:
           status:
             description: ChoComputeStatus defines the observed state of ChoCompute.
             properties:
+              altered:
+                description: altered is what chorister made for this and what doesn't
+                  say what it should.
+                items:
+                  description: |-
+                    AlteredObject is something that chorister made for a component, like a Deployment, and
+                    that came out differently or was changed by somebody else.
+                  properties:
+                    by:
+                      description: by says who changed it, as far as chorister can
+                        tell.
+                      type: string
+                    fields:
+                      description: fields are the names of what differs, without the
+                        values.
+                      items:
+                        type: string
+                      type: array
+                    kind:
+                      type: string
+                    name:
+                      type: string
+                    putBack:
+                      description: putBack says that it is right again. It stays here
+                        for a while, in case it comes back.
+                      type: boolean
+                    since:
+                      description: since is when chorister first saw it.
+                      format: date-time
+                      type: string
+                    written:
+                      description: written is when chorister last tried to put it
+                        right.
+                      format: date-time
+                      type: string
+                  required:
+                  - by
+                  - fields
+                  - kind
+                  - name
+                  - since
+                  - written
+                  type: object
+                type: array
               audited:
                 description: |-
                   audited is what the spec was after its last edit. What differs from that without

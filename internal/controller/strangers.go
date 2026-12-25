@@ -412,6 +412,10 @@ func (s *strangerPods) object(namespace string) *unstructured.Unstructured {
 // foundName is what a condition calls something that chorister didn't make.
 func foundName(o *unstructured.Unstructured) string {
 	name := ruleName(ruleKey(o))
+	if strings.HasPrefix(o.GetKind(), kindAltered) {
+		text, _, _ := unstructured.NestedString(o.Object, "text")
+		return text
+	}
 	if !strings.HasPrefix(o.GetKind(), kindPods) || isLimit(o.GetKind()) {
 		return name
 	}

@@ -28,7 +28,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -109,34 +108,35 @@ func (r *ChoComputeReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		variant = "long-running"
 	}
 
+	made := newMaker(r.Client, compute)
 	switch variant {
 	case "long-running", "gpu":
-		if err := r.reconcileDeployment(ctx, compute); err != nil {
+		if err := r.reconcileDeployment(ctx, made, compute); err != nil {
 			return ctrl.Result{}, err
 		}
 		if compute.Spec.Port != nil {
-			if err := r.reconcileService(ctx, compute); err != nil {
+			if err := r.reconcileService(ctx, made, compute); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
-		if err := r.reconcileHPA(ctx, compute); err != nil {
+		if err := r.reconcileHPA(ctx, made, compute); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.reconcilePDB(ctx, compute); err != nil {
+		if err := r.reconcilePDB(ctx, made, compute); err != nil {
 			return ctrl.Result{}, err
 		}
 	case "job":
-		if err := r.reconcileJob(ctx, compute); err != nil {
+		if err := r.reconcileJob(ctx, made, compute); err != nil {
 			return ctrl.Result{}, err
 		}
 	case "cronjob":
-		if err := r.reconcileCronJob(ctx, compute); err != nil {
+		if err := r.reconcileCronJob(ctx, made, compute); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 
 	// Update status
-	res, err := r.updateStatus(ctx, compute, variant)
+	res, err := r.updateStatus(ctx, made, compute, variant)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -184,7 +184,7 @@ func (r *ChoComputeReconciler) refusedSecrets(ctx context.Context, compute *chor
 	return joinMessages(refused), nil
 }
 
-func (r *ChoComputeReconciler) reconcileDeployment(ctx context.Context, compute *choristerv1alpha1.ChoCompute) error {
+func (r *ChoComputeReconciler) reconcileDeployment(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
 	labels := computeLabels(compute)
 	replicas := int32(1)
 	if compute.Spec.Replicas != nil {
@@ -244,32 +244,23 @@ func (r *ChoComputeReconciler) reconcileDeployment(ctx context.Context, compute 
 		return err
 	}
 
-	existing := &appsv1.Deployment{}
-	err := r.Get(ctx, types.NamespacedName{Name: compute.Name, Namespace: compute.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
 	// The autoscaler decides how many run, once there is one. It leaves a Deployment
 	// with none alone.
-	if compute.Spec.Autoscaling != nil && ptr.Deref(existing.Spec.Replicas, 0) > 0 {
-		desired.Spec.Replicas = existing.Spec.Replicas
+	if compute.Spec.Autoscaling != nil {
+		existing := &appsv1.Deployment{}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(desired), existing); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		if ptr.Deref(existing.Spec.Replicas, 0) > 0 {
+			desired.Spec.Replicas = existing.Spec.Replicas
+		}
+		made.scaled = true
+		defer func() { made.scaled = false }()
 	}
-
-	// Update if spec changed
-	if !equality.Semantic.DeepEqual(existing.Spec.Template, desired.Spec.Template) ||
-		!equality.Semantic.DeepEqual(existing.Spec.Replicas, desired.Spec.Replicas) {
-		existing.Spec.Template = desired.Spec.Template
-		existing.Spec.Replicas = desired.Spec.Replicas
-		return r.Update(ctx, existing)
-	}
-	return nil
+	return made.put(ctx, desired)
 }
 
-func (r *ChoComputeReconciler) reconcileService(ctx context.Context, compute *choristerv1alpha1.ChoCompute) error {
+func (r *ChoComputeReconciler) reconcileService(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
 	labels := computeLabels(compute)
 	desired := &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
@@ -291,23 +282,7 @@ func (r *ChoComputeReconciler) reconcileService(ctx context.Context, compute *ch
 		return err
 	}
 
-	existing := &corev1.Service{}
-	err := r.Get(ctx, types.NamespacedName{Name: compute.Name, Namespace: compute.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	// Update ports if changed
-	if !equality.Semantic.DeepEqual(existing.Spec.Ports, desired.Spec.Ports) ||
-		!equality.Semantic.DeepEqual(existing.Spec.Selector, desired.Spec.Selector) {
-		existing.Spec.Ports = desired.Spec.Ports
-		existing.Spec.Selector = desired.Spec.Selector
-		return r.Update(ctx, existing)
-	}
-	return nil
+	return made.put(ctx, desired)
 }
 
 // jobRunAnnotation is on a Job and tells what it was made for.
@@ -324,7 +299,7 @@ func jobRun(compute *choristerv1alpha1.ChoCompute) string {
 // reconcileJob makes the Job. One that was made for an earlier version of the ChoCompute
 // is stopped, if it still runs, and replaced once its pods are gone: two versions never
 // run at the same time.
-func (r *ChoComputeReconciler) reconcileJob(ctx context.Context, compute *choristerv1alpha1.ChoCompute) error {
+func (r *ChoComputeReconciler) reconcileJob(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
 	labels := computeLabels(compute)
 	container := corev1.Container{
 		Name:      compute.Name,
@@ -359,11 +334,10 @@ func (r *ChoComputeReconciler) reconcileJob(ctx context.Context, compute *choris
 
 	existing := &batchv1.Job{}
 	err := r.Get(ctx, types.NamespacedName{Name: compute.Name, Namespace: compute.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
+	if errors.IsNotFound(err) || err == nil && existing.Annotations[jobRunAnnotation] == jobRun(compute) && metav1.IsControlledBy(existing, compute) {
+		return made.put(ctx, desired)
 	}
-	if err != nil || existing.Annotations[jobRunAnnotation] == jobRun(compute) ||
-		!metav1.IsControlledBy(existing, compute) || existing.DeletionTimestamp != nil {
+	if err != nil || !metav1.IsControlledBy(existing, compute) || existing.DeletionTimestamp != nil {
 		return err
 	}
 	// Kubernetes can't change the pods of a Job. The UID, because the cache may still have
@@ -372,7 +346,7 @@ func (r *ChoComputeReconciler) reconcileJob(ctx context.Context, compute *choris
 		client.Preconditions{UID: &existing.UID}))
 }
 
-func (r *ChoComputeReconciler) reconcileCronJob(ctx context.Context, compute *choristerv1alpha1.ChoCompute) error {
+func (r *ChoComputeReconciler) reconcileCronJob(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
 	labels := computeLabels(compute)
 	container := corev1.Container{
 		Name:      compute.Name,
@@ -409,23 +383,10 @@ func (r *ChoComputeReconciler) reconcileCronJob(ctx context.Context, compute *ch
 		return err
 	}
 
-	existing := &batchv1.CronJob{}
-	err := r.Get(ctx, types.NamespacedName{Name: compute.Name, Namespace: compute.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	if !equality.Semantic.DeepEqual(existing.Spec, desired.Spec) {
-		existing.Spec = desired.Spec
-		return r.Update(ctx, existing)
-	}
-	return nil
+	return made.put(ctx, desired)
 }
 
-func (r *ChoComputeReconciler) reconcileHPA(ctx context.Context, compute *choristerv1alpha1.ChoCompute) error {
+func (r *ChoComputeReconciler) reconcileHPA(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
 	hpaName := compute.Name + hpaSuffix
 	if compute.Spec.Autoscaling == nil {
 		return r.deleteOwned(ctx, compute, hpaName, &autoscalingv2.HorizontalPodAutoscaler{})
@@ -481,20 +442,7 @@ func (r *ChoComputeReconciler) reconcileHPA(ctx context.Context, compute *choris
 		return err
 	}
 
-	existing := &autoscalingv2.HorizontalPodAutoscaler{}
-	err := r.Get(ctx, types.NamespacedName{Name: hpaName, Namespace: compute.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	if !equality.Semantic.DeepEqual(existing.Spec, desired.Spec) {
-		existing.Spec = desired.Spec
-		return r.Update(ctx, existing)
-	}
-	return nil
+	return made.put(ctx, desired)
 }
 
 // deleteOwned deletes what compute no longer asks for, if it made it.
@@ -506,7 +454,7 @@ func (r *ChoComputeReconciler) deleteOwned(ctx context.Context, compute *chorist
 	return client.IgnoreNotFound(r.Delete(ctx, obj))
 }
 
-func (r *ChoComputeReconciler) reconcilePDB(ctx context.Context, compute *choristerv1alpha1.ChoCompute) error {
+func (r *ChoComputeReconciler) reconcilePDB(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute) error {
 	replicas := int32(1)
 	if compute.Spec.Replicas != nil {
 		replicas = *compute.Spec.Replicas
@@ -539,23 +487,10 @@ func (r *ChoComputeReconciler) reconcilePDB(ctx context.Context, compute *choris
 		return err
 	}
 
-	existing := &policyv1.PodDisruptionBudget{}
-	err := r.Get(ctx, types.NamespacedName{Name: pdbName, Namespace: compute.Namespace}, existing)
-	if errors.IsNotFound(err) {
-		return r.Create(ctx, desired)
-	}
-	if err != nil {
-		return err
-	}
-
-	if !equality.Semantic.DeepEqual(existing.Spec, desired.Spec) {
-		existing.Spec = desired.Spec
-		return r.Update(ctx, existing)
-	}
-	return nil
+	return made.put(ctx, desired)
 }
 
-func (r *ChoComputeReconciler) updateStatus(ctx context.Context, compute *choristerv1alpha1.ChoCompute, variant string) (ctrl.Result, error) {
+func (r *ChoComputeReconciler) updateStatus(ctx context.Context, made *maker, compute *choristerv1alpha1.ChoCompute, variant string) (ctrl.Result, error) {
 	// Re-fetch to avoid conflicts
 	key := client.ObjectKeyFromObject(compute)
 	if err := r.Get(ctx, key, compute); err != nil {
@@ -599,6 +534,7 @@ func (r *ChoComputeReconciler) updateStatus(ctx context.Context, compute *choris
 	compute.Status.Ready = problem == ""
 	setCondition(&compute.Status.Conditions, cond)
 	reportNotEnforced(compute, &compute.Status.Conditions)
+	res = made.finish(compute, &compute.Status.Conditions, res)
 	return res, r.Status().Update(ctx, compute)
 }
 

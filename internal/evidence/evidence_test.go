@@ -409,6 +409,10 @@ func TestFindingsFromEvents(t *testing.T) {
 			event("UnexplainedPodsFound", "pods", "Pod shop-web/miner", "found", `{"spec":{"account":"default","image":"busybox:1","since":"2026-01-01T00:59:00Z","why":"Pod miner has no owner"}}`),
 		}, holds: []string{"**Something runs in production that no component explains**: Pod shop-web/miner in domain web runs busybox:1 as account default since 2026-01-01 00:59:00: " +
 			"Pod miner has no owner. Since 2026-01-01 01:00:00 (see event 1)"}},
+		"a Deployment that a webhook changed": {events: []audit.Event{
+			event("AlteredObjectFound", "altered", "Altered Deployment shop-web/api", "found", `{"spec":{"by":"who calls itself \"kubectl\"","fields":"spec.template.spec.containers[api].command"}}`),
+		}, holds: []string{"**Somebody changed what chorister made for a component in production**: Deployment shop-web/api in domain web differed from what was promoted in " +
+			`spec.template.spec.containers\[api\].command, changed by who calls itself "kubectl". Since 2026-01-01 01:00:00 (see event 1)`}},
 		"what is missing": {events: []audit.Event{
 			event("DomainNamespaceGone", "namespace", "shop-web", "deletedAt", "2026-01-01T00:59:00Z"),
 			event("PromotedComponentMissing", "component", "ChoDatabase shop-web/main", "promotion", "p1", "goneAfter", "2026-01-01T00:30:00Z", "goneBefore", "2026-01-01T02:00:00Z"),

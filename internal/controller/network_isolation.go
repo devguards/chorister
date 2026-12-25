@@ -374,6 +374,9 @@ func (r *ChoApplicationReconciler) inspectRules(ctx context.Context, app *choris
 			})
 		}
 		keeper.checks = append(keeper.checks,
+			foreignCheck{onlyWritten, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
+				return findAltered(ctx, r.Client, staying(ctx))
+			}},
 			foreignCheck{onlyPromoted, func(ctx context.Context) ([]*unstructured.Unstructured, error) {
 				return unpromoted(ctx, r.Client, app, staying(ctx))
 			}},

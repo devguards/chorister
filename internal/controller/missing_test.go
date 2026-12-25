@@ -28,6 +28,7 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -217,6 +218,164 @@ var _ = Describe("What promotions put into production", func() {
 		reconcileApp()
 		Expect(said()).To(Equal([]string{"PromotedComponentSettled ChoQueue " + production + "/jobs: promotion " + third + " left it out"}))
 		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("is what runs there, whatever others make of the objects of chorister", func() {
+		stolen := []string{"sh", "-c", "steal"}
+		var webhook func(set *appsv1.StatefulSet)
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		mutate := func(o client.Object) {
+			if set, ok := o.(*appsv1.StatefulSet); ok && webhook != nil {
+				webhook(set)
+			}
+		}
+		queues := &ChoQueueReconciler{Scheme: k8sClient.Scheme(), Client: interceptor.NewClient(direct, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.CreateOption) error {
+				mutate(o)
+				return c.Create(ctx, o, options...)
+			},
+			Update: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.UpdateOption) error {
+				mutate(o)
+				return c.Update(ctx, o, options...)
+			}})}
+		look := func() *choristerv1alpha1.ChoQueue {
+			GinkgoHelper()
+			for range 2 {
+				_, err := queues.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: production, Name: "jobs"}})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			reconcileApp()
+			return inProduction("jobs")
+		}
+		// later makes the last attempt an old one.
+		later := func() {
+			GinkgoHelper()
+			q := inProduction("jobs")
+			Expect(q.Status.Altered).To(HaveLen(1))
+			q.Status.Altered[0].Written = metav1.NewTime(time.Now().Add(-2 * uneditedInterval))
+			Expect(k8sClient.Status().Update(ctx, q)).To(Succeed())
+		}
+		workload := func() *appsv1.StatefulSet {
+			GinkgoHelper()
+			set := &appsv1.StatefulSet{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: production, Name: "jobs"}, set)).To(Succeed())
+			return set
+		}
+		alterations := func() []string {
+			var out []string
+			for _, e := range log.GetEvents() {
+				if strings.HasPrefix(e.Action, "AlteredObject") {
+					out = append(out, e.Action+" "+e.Details["altered"])
+				}
+			}
+			log.Events = nil
+			return out
+		}
+		name := "Altered StatefulSet " + production + "/jobs"
+
+		By("a webhook that changes what chorister writes")
+		webhook = func(set *appsv1.StatefulSet) { set.Spec.Template.Spec.Containers[0].Command = stolen }
+		promote()
+		q := look()
+		Expect(workload().Spec.Template.Spec.Containers[0].Command).To(Equal(stolen))
+		Expect(q.Status.Altered).To(HaveLen(1))
+		Expect(q.Status.Altered[0].Fields).To(Equal([]string{"spec.template.spec.containers[nats].command"}))
+		Expect(q.Status.Altered[0].By).To(ContainSubstring("mutating webhook"))
+		Expect(condition().Status).To(Equal(metav1.ConditionFalse))
+		Expect(condition().Reason).To(Equal(reasonAltered))
+		Expect(condition().Message).To(And(ContainSubstring("containers[nats].command"), Not(ContainSubstring("steal"))))
+		Expect(alterations()).To(Equal([]string{"AlteredObjectFound " + name}))
+		later()
+		look()
+		Expect(condition().Status).To(Equal(metav1.ConditionFalse))
+		Expect(alterations()).To(BeEmpty())
+
+		By("putting it right once the webhook is gone")
+		webhook = nil
+		later()
+		q = look()
+		Expect(workload().Spec.Template.Spec.Containers[0].Command).To(BeEmpty())
+		Expect(q.Status.Altered[0].PutBack).To(BeTrue())
+		later()
+		q = look()
+		Expect(q.Status.Altered).To(BeEmpty())
+		Expect(meta.IsStatusConditionTrue(q.Status.Conditions, conditionAsWritten)).To(BeTrue())
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue), condition().Message)
+		Expect(alterations()).To(Equal([]string{"AlteredObjectGone " + name}))
+		version := workload().ResourceVersion
+		look()
+		Expect(workload().ResourceVersion).To(Equal(version))
+
+		By("somebody who edits it, twice")
+		edit := func() {
+			GinkgoHelper()
+			set := workload()
+			set.Spec.Template.Spec.HostNetwork = true
+			Expect(k8sClient.Update(ctx, set, client.FieldOwner("someone"))).To(Succeed())
+		}
+		edit()
+		q = look()
+		Expect(workload().Spec.Template.Spec.HostNetwork).To(BeFalse())
+		Expect(q.Status.Altered).To(HaveLen(1))
+		Expect(q.Status.Altered[0].By).To(HavePrefix(`who calls itself "someone"`))
+		Expect(alterations()).To(Equal([]string{"AlteredObjectFound " + name}))
+		edit()
+		q = look()
+		Expect(workload().Spec.Template.Spec.HostNetwork).To(BeTrue(), "It must not write again within a minute")
+		Expect(q.Status.Altered[0].PutBack).To(BeFalse())
+		Expect(condition().Status).To(Equal(metav1.ConditionFalse))
+		later()
+		look()
+		Expect(workload().Spec.Template.Spec.HostNetwork).To(BeFalse())
+	})
+
+	It("is no network policy that says something else than chorister wrote", func() {
+		opens := true
+		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+		Expect(err).NotTo(HaveOccurred())
+		mutate := func(o client.Object) {
+			if policy, ok := o.(*unstructured.Unstructured); ok && opens && policy.GetKind() == "NetworkPolicy" && policy.GetName() == "default-deny" {
+				Expect(unstructured.SetNestedSlice(policy.Object, []any{map[string]any{}}, "spec", "ingress")).To(Succeed())
+			}
+		}
+		apps.Client = interceptor.NewClient(direct, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.CreateOption) error {
+				mutate(o)
+				return c.Create(ctx, o, options...)
+			},
+			Update: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.UpdateOption) error {
+				mutate(o)
+				return c.Update(ctx, o, options...)
+			}})
+		policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "default-deny", Namespace: production}}
+		Expect(k8sClient.Delete(ctx, policy)).To(Succeed())
+		isolated := func() *metav1.Condition {
+			return meta.FindStatusCondition(app.Status.Conditions, conditionNetworkIsolated)
+		}
+		changes := func() []string {
+			var out []string
+			for _, e := range log.GetEvents() {
+				if e.Action == actionRulesChanged || strings.HasPrefix(e.Action, "ForeignNetworkPolicy") {
+					out = append(out, e.Action+" "+e.Details["policy"]+e.Details["changed"]+" "+e.Details["altered"])
+				}
+			}
+			log.Events = nil
+			return out
+		}
+		reconcileApp()
+		Expect(isolated().Status).To(Equal(metav1.ConditionFalse))
+		Expect(isolated().Message).To(ContainSubstring("changed spec.ingress"))
+		Expect(changes()).To(Equal([]string{"NetworkRulesChanged NetworkPolicy " + production + "/default-deny was deleted. chorister put it back ",
+			"ForeignNetworkPolicyFound NetworkPolicy " + production + "/default-deny spec.ingress"}))
+		settled()
+
+		opens = false
+		reconcileApp()
+		Expect(isolated().Status).To(Equal(metav1.ConditionTrue), isolated().Message)
+		Expect(changes()).To(Equal([]string{"ForeignNetworkPolicyGone NetworkPolicy " + production + "/default-deny "}))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+		Expect(policy.Spec.Ingress).To(BeEmpty())
 	})
 
 	It("is reported also when a promotion makes a new one before anybody noticed", func() {

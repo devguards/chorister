@@ -46,7 +46,7 @@ import (
 const (
 	SecretName        = "chorister-webhook-cert"
 	validatingWebhook = "chorister-validating-webhook-configuration"
-	mutatingWebhook   = "chorister-mutating-webhook-configuration"
+	MutatingWebhook   = "chorister-mutating-webhook-configuration"
 	webhookService    = "chorister-webhook-service"
 	metricsService    = "chorister-controller-manager-metrics-service"
 
@@ -245,7 +245,7 @@ func (k *Keeper) generate() (certificate, key []byte, err error) {
 // says whether that was news. Without a configuration nobody calls the webhooks.
 func (k *Keeper) trust(ctx context.Context, bundle []byte) (changed bool, err error) {
 	validating := &admissionregistrationv1.ValidatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: validatingWebhook}}
-	mutating := &admissionregistrationv1.MutatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: mutatingWebhook}}
+	mutating := &admissionregistrationv1.MutatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: MutatingWebhook}}
 	for _, configuration := range []client.Object{validating, mutating} {
 		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			if err := k.Client.Get(ctx, client.ObjectKeyFromObject(configuration), configuration); err != nil {
