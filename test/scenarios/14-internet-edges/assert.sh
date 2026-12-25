@@ -10,6 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="${SCRIPT_DIR}/../lib"
 source "${LIB_DIR}/assert.sh"
 source "${LIB_DIR}/kubectl.sh"
+source "${LIB_DIR}/chorister.sh"
 source "${LIB_DIR}/traffic.sh"
 
 HOME_NS=scen14
@@ -53,7 +54,16 @@ traffic_pods "${NAMESPACES[@]}"
 operator_kctl exec -n "$WEB" api -- sh -c 'echo ok > /tmp/www/healthz; echo ok > /tmp/www/private'
 # Something that answers on port 53 and isn't the DNS server of the cluster
 operator_kctl exec -n scen14-outside api -- httpd -p 53 -h /tmp/www
-chorister_kctl create -f "${SCRIPT_DIR}/fixtures/network.yaml"
+chorister_kctl create -f - <<Y
+apiVersion: v1
+kind: Service
+metadata: {name: api, namespace: ${WEB}}
+spec: {selector: {app: api}, ports: [{port: 8080}]}
+Y
+export PROMOTED=copied # A way in that asks for a login is never ready.
+# network [sed script]: production gets the ChoNetwork of the fixture, changed by the script
+network() { sed "${1:-}" "${SCRIPT_DIR}/fixtures/network.yaml" | into_production "$HOME_NS" "$APP" web; }
+network
 # find_gateway: chorister makes the gateway, Cilium its Service. A new one has a new address.
 find_gateway() {
   for _ in $(seq 30); do
@@ -128,8 +138,6 @@ expect_edges() {
   fi
 }
 
-network() { chorister_kctl patch chonetwork api -n "$WEB" --type=json -p "$1" >/dev/null; }
-
 expect_edges "in: only the public path, through the gateway. Out: only the approved host, port and names" open open
 traffic_expect opening "past the gateway nobody gets in" "${SCRIPT_DIR}/expected-pairs.txt" "${NAMESPACES[@]}"
 assert_eq False "$(kctl get chonetwork api -n "$WEB" -o jsonpath='{.status.conditions[?(@.type=="JWTEnforced")].status}')" \
@@ -142,12 +150,12 @@ chorister_kctl delete gateway chorister-internet-gateway -n "$WEB" >/dev/null
 for _ in $(seq 10); do after="$(gateway_uid)"; if [[ -n "$after" && "$after" != "$before" ]]; then break; fi; sleep 1; done
 assert_eq yes "$(if [[ -n "$after" && "$after" != "$before" ]]; then echo yes; fi)" "a gateway that is gone comes back"
 
-ingress="$(kctl get chonetwork api -n "$WEB" -o jsonpath='{.spec.ingress}')"
-network '[{"op": "remove", "path": "/spec/ingress"}]'
+network '/^  ingress:/,/^  egress:/{/^  egress:/!d}'
+assert_eq "" "$(kctl get chonetwork api -n "$WEB" -o jsonpath='{.spec.ingress}')" "a promotion takes ingress out of production"
 expect_edges "removing ingress closes the way in and nothing else" closed open
 assert_eq "" "$(kctl get gateway -n "$WEB" -o name)" "the gateway goes with the last ingress"
 
-network "[{\"op\": \"add\", \"path\": \"/spec/ingress\", \"value\": ${ingress}}]"
+network
 find_gateway
 kctl patch choapplication "$APP" -n "$HOME_NS" --type=json \
   -p '[{"op": "remove", "path": "/spec/policy/network/egress"}]' >/dev/null
@@ -164,7 +172,7 @@ kctl patch choapplication "$APP" -n "$HOME_NS" --type=json -p '[
   {"op": "add", "path": "/spec/policy/network/egress", "value": {"allowlist": [{"host": "partner.scen14-outside.svc.cluster.local", "port": 18443}, {"host": "approved.example.com", "port": 443}]}}]' >/dev/null
 for cascade in background foreground orphan; do
   if [[ "$cascade" != background ]]; then
-    chorister_kctl apply -f "${SCRIPT_DIR}/fixtures/network.yaml" >/dev/null
+    network
     find_gateway
   fi
   expect_edges "both ways are open before the ChoNetwork goes (${cascade})" open open

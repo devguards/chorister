@@ -1,12 +1,7 @@
-# Leads to the service "api". Only /healthz is public.
-apiVersion: v1
-kind: Service
-metadata: {name: api, namespace: scen14-shop-web}
-spec: {selector: {app: api}, ports: [{port: 8080}]}
----
+# Goes into production by a promotion. Leads to the service "api". Only /healthz is public.
 apiVersion: chorister.dev/v1alpha1
 kind: ChoNetwork
-metadata: {name: api, namespace: scen14-shop-web}
+metadata: {name: api}
 spec:
   application: scen14-shop
   domain: web
