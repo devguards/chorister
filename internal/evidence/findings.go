@@ -1738,6 +1738,23 @@ func (s *summary) unrecorded() []remark {
 	return append(gaps, s.discarded()...)
 }
 
+// offAt says that nobody recorded what happened at a time, or nothing if somebody did. chorister
+// records what somebody does a few seconds later, so what is from just before is missing too.
+func offAt(log *audit.Excerpt, t time.Time) string {
+	const nobody = "chorister ran without its audit log then, so nobody recorded who did it"
+	for _, r := range log.Records() {
+		from, _ := time.Parse(time.RFC3339, r.Details[audit.DetailFrom])
+		until, _ := time.Parse(time.RFC3339, r.Details[audit.DetailUntil])
+		if r.Action == audit.ActionLogOff && t.After(from.Add(-time.Minute)) && t.Before(until) {
+			return fmt.Sprintf("%s. See event %d", nobody, r.Seq)
+		}
+	}
+	if head := log.Head; head != nil && !head.Without.IsZero() && t.After(head.Without.Add(-time.Minute)) {
+		return nobody
+	}
+	return ""
+}
+
 // discarded says when chorister ran without the log, or left it behind.
 func (s *summary) discarded() (gaps []remark) {
 	const unseen = "chorister was started with --audit-sink=none then. Changes to production, new rights and deletions of that time are nowhere on record"

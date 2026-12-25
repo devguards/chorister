@@ -18,7 +18,10 @@ package audit_test
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -226,5 +229,44 @@ func TestMovedLog(t *testing.T) {
 	mustLog(t, away, audit.Event{Action: "a"}, audit.Event{Action: "b"})
 	if got := actions(t, empty); got != "AuditLogMoved a b" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// An empty Loki took 2 to 5 seconds for a month, and chorister waits 5.
+func TestMovedLogAsksForAShortPeriod(t *testing.T) {
+	loki, empty, cluster := lokitest.New(t), lokitest.New(t), newCluster("prod")
+	mustLog(t, started(t, "auto", cluster, loki), audit.Event{Action: "before"})
+	cm := &corev1.ConfigMap{}
+	if err := cluster.Get(t.Context(), client.ObjectKey{Namespace: "cho-system", Name: audit.HeadName}, cm); err != nil {
+		t.Fatal(err)
+	}
+	head := map[string]any{}
+	if err := json.Unmarshal([]byte(cm.Data["head"]), &head); err != nil {
+		t.Fatal(err)
+	}
+	head["began"] = time.Now().AddDate(-1, 0, 0)
+	text, err := json.Marshal(head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.Data["head"] = string(text)
+	if err := cluster.Update(t.Context(), cm); err != nil {
+		t.Fatal(err)
+	}
+
+	var periods []time.Duration
+	answer := empty.Config.Handler
+	empty.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); q.Has("start") {
+			start, _ := strconv.ParseInt(q.Get("start"), 10, 64)
+			periods = append(periods, time.Since(time.Unix(0, start)))
+		}
+		answer.ServeHTTP(w, r)
+	})
+	if err := started(t, "auto", cluster, empty).Log(t.Context(), audit.Event{Action: "x"}); err == nil || !strings.Contains(err.Error(), "doesn't have the last audit event") {
+		t.Errorf("got %v", err)
+	}
+	if len(periods) != 1 || periods[0] > 2*time.Hour {
+		t.Errorf("asked for %v, though the last event is new", periods)
 	}
 }

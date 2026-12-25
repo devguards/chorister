@@ -70,6 +70,12 @@ func TestFindingsAboutMemberships(t *testing.T) {
 		"taken away in the log": {events: []audit.Event{said("Granted", "viewer", "", start), said("Removed", "viewer", "", start.Add(time.Hour))},
 			want: "**Access that is not as the audit log says**: " + mia + ". The last event, from 2026-01-02 01:00:00, says that it was taken away", in: "wrong"},
 		"no event": {want: "**Access that the audit log doesn't know**: " + mia, in: "wrong", detail: "Since 2026-01-02 12:00:00"},
+		"no event, because the log was off": {events: []audit.Event{{Timestamp: start.Add(13 * time.Hour), Action: audit.ActionLogOff,
+			Details: map[string]string{audit.DetailFrom: "2026-01-02T12:00:10Z", audit.DetailUntil: "2026-01-02T13:00:00Z"}}},
+			want: "**Access that the audit log doesn't know**: " + mia + ". No event says who gave it. chorister ran without its audit log then", in: "wrong", detail: "See event 1"},
+		"no event, and the log was off later": {events: []audit.Event{{Timestamp: start.Add(14 * time.Hour), Action: audit.ActionLogOff,
+			Details: map[string]string{audit.DetailFrom: "2026-01-02T13:00:00Z", audit.DetailUntil: "2026-01-02T14:00:00Z"}}},
+			want: "**Access that the audit log doesn't know**: " + mia + ". No event says who gave it. Since", in: "wrong"},
 		"no event about this one": {events: []audit.Event{func() audit.Event {
 			e := said("Granted", "viewer", "", start)
 			e.Namespace = "elsewhere"

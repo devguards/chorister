@@ -143,19 +143,19 @@ func (l *ChainLogger) moved(ctx context.Context, head *Head) ([]Event, error) {
 	if before == "" || before == now {
 		return nil, nil
 	}
-	last := head.Hash
+	last, since := head.Hash, head.Time // A line is never filed before its event was added.
 	if len(head.Pending) > 0 {
 		var first chained
 		if err := json.Unmarshal([]byte(head.Pending[0]), &first); err != nil {
 			return nil, fmt.Errorf("read an audit event that waits: %w", err)
 		}
-		last = first.Prev
+		last, since = first.Prev, head.Began
 	}
 	head.Loki = now
 	if last == "" {
 		return nil, nil // None was delivered yet.
 	}
-	found, err := NewLokiLogger(address).has(ctx, last, head.Began)
+	found, err := NewLokiLogger(address).has(ctx, last, since)
 	if err != nil {
 		return nil, fmt.Errorf("find out whether the Loki at %s has the audit log: %w", now, err)
 	}
@@ -189,8 +189,13 @@ const maxQuery = 29 * 24 * time.Hour
 func (l *LokiLogger) has(ctx context.Context, hash string, since time.Time) (bool, error) {
 	since = since.Add(-time.Hour) // The clocks can differ.
 	for end := time.Now().Add(time.Hour); end.After(since); end = end.Add(-maxQuery) {
+		// Not longer than needed: Loki takes seconds for a month, even if it has nothing.
+		start := end.Add(-maxQuery)
+		if start.Before(since) {
+			start = since
+		}
 		q := url.Values{"query": {fmt.Sprintf("{job=%q} |~ `%s`", LokiJob, hash)}, "limit": {"1"},
-			"start": {strconv.FormatInt(end.Add(-maxQuery).UnixNano(), 10)}, "end": {strconv.FormatInt(end.UnixNano(), 10)}}
+			"start": {strconv.FormatInt(start.UnixNano(), 10)}, "end": {strconv.FormatInt(end.UnixNano(), 10)}}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.endpoint+"/loki/api/v1/query_range?"+q.Encode(), nil)
 		if err != nil {
 			return false, fmt.Errorf("create loki request: %w", err)

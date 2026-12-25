@@ -103,7 +103,7 @@ func (s *summary) decisions() *decisions {
 	for i := range s.c.promotions {
 		p := &s.c.promotions[i]
 		key := p.Namespace + "/" + p.Name
-		c := &comparison{decisions: d, p: p, events: events[key], from: from, collected: s.m.CollectedAt}
+		c := &comparison{decisions: d, log: s.c.log, p: p, events: events[key], from: from, collected: s.m.CollectedAt}
 		c.compare()
 		if c.older {
 			older = append(older, p.Name)
@@ -160,6 +160,7 @@ func (s *summary) logFrom() time.Time {
 // comparison is about one request.
 type comparison struct {
 	*decisions
+	log             *audit.Excerpt
 	p               *choristerv1alpha1.ChoPromotionRequest
 	events          []audit.Record
 	from, collected time.Time
@@ -185,8 +186,11 @@ func (c *comparison) missing(t time.Time, what string) {
 	case c.mayWait() && c.justNow(t):
 		c.unknown = append(c.unknown, remark{"The audit log doesn't have this yet", c.about("%s. That was only just before this was collected, so chorister may not have written the event yet. Collect again to know", what)})
 	default:
-		c.wrong = append(c.wrong, remark{"The audit log knows nothing of this", c.about("%s, but there is no event about it. "+
-			"chorister writes one for everything that people do to a request, so this may not have come through chorister", what)})
+		why := "chorister writes one for everything that people do to a request, so this may not have come through chorister"
+		if off := offAt(c.log, t); off != "" {
+			why = off
+		}
+		c.wrong = append(c.wrong, remark{"The audit log knows nothing of this", c.about("%s, but there is no event about it. %s", what, why)})
 	}
 }
 

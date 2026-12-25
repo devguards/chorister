@@ -131,6 +131,10 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 		"a new request with the name of a deleted one": {func(_ *Manifest, c *content, _ *request) {
 			c.log.Lines[0].Text = `{"seq":99,"action":"PromotionDeleted","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-hccbq"}`
 		}, "says that dana@example.com asked for it, but there is no event", nothing},
+		"an approval while the log was off": {func(_ *Manifest, c *content, p *request) {
+			mallory(p, p.CreationTimestamp.Time)
+			c.log.Head.Without = p.CreationTimestamp.Time
+		}, "approved it at 2026-12-24 13:52:35, but there is no event about it. chorister ran without its audit log then", nothing},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := sample(t)

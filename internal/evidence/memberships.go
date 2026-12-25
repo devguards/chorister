@@ -166,7 +166,11 @@ func (s *summary) findMemberships(f *findings) {
 			f.add(finding{rank: otherRights, title: "Access that is not as the audit log says", detail: who + ". " + unlike(last, now),
 				look: []string{"part 4"}, events: []uint64{last.Seq}})
 		case m.CreationTimestamp.After(logHasAllSince(s.c.log)):
-			f.add(finding{rank: otherRights, title: "Access that the audit log doesn't know", detail: who + ". No event says who gave it",
+			detail := who + ". No event says who gave it"
+			if off := offAt(s.c.log, m.CreationTimestamp.Time); off != "" {
+				detail += ". " + off
+			}
+			f.add(finding{rank: otherRights, title: "Access that the audit log doesn't know", detail: detail,
 				from: m.CreationTimestamp.Time, look: []string{"part 4"}})
 		default:
 			f.doubt(doubt, who+". It is from "+at(m.CreationTimestamp.Time)+", and the log has nothing about it and may lack events from then", "part 4")
