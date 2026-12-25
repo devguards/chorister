@@ -6,6 +6,4 @@ spec:
   image: chorister-scenario/echo-api:latest
   replicas: 1
   size: small
-  ports:
-    - containerPort: 8080
-      protocol: TCP
+  port: 8080

@@ -17,6 +17,10 @@ limitations under the License.
 package loader
 
 import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -205,3 +209,68 @@ func TestLoadFile_MissingSeparator(t *testing.T) {
 		t.Errorf("want both objects, got %+v, %v", res, err)
 	}
 }
+
+// A field that nobody knows is refused with its name, or somebody believes that it does something.
+func TestLoadFile_UnknownFields(t *testing.T) {
+	_, err := LoadFile([]byte(`
+apiVersion: chorister.dev/v1alpha1
+kind: ChoNetwork
+metadata: {name: out}
+---
+apiVersion: chorister.dev/v1alpha1
+kind: ChoCompute
+metadata: {name: api, label: {a: b}}
+spec:
+  image: "x:1"
+  replcias: 3
+  Variant: job
+  resources: {limits: {cpu: "1"}, limit: {memory: 1Gi}}
+`))
+	if err == nil {
+		t.Fatal("want it refused")
+	}
+	for _, want := range []string{`(ChoCompute): "api"`, `"metadata.label"`, `"spec.replcias"`, `"spec.Variant"`, `"spec.resources.limit"`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%s isn't in %q", want, err)
+		}
+	}
+}
+
+// What the repository itself gives people to apply has no unknown field.
+func TestLoadFile_OurOwnFiles(t *testing.T) {
+	loaded := 0
+	for _, dir := range []string{"../../config/samples", "../../test"} {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || filepath.Ext(path) != ".yaml" {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			docs, err := splitYAMLDocuments(data)
+			if err != nil {
+				return err
+			}
+			for i, doc := range docs {
+				if !applied.Match(doc) {
+					continue
+				}
+				res := &Resources{}
+				if err := parseDocument(res, doc, i); err != nil {
+					t.Errorf("%s: %v", path, err)
+				}
+				loaded += res.Total()
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if loaded < 20 {
+		t.Errorf("only %d objects were there", loaded)
+	}
+}
+
+var applied = regexp.MustCompile(`(?m)^kind: Cho(Compute|Database|Network|Cache|Queue|Storage)$`)

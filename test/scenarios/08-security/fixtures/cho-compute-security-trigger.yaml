@@ -5,6 +5,4 @@ metadata:
 spec:
   image: chorister-scenario/security-trigger:latest
   replicas: 1
-  ports:
-    - containerPort: 8080
-      protocol: TCP
+  port: 8080

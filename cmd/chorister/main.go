@@ -340,7 +340,7 @@ func newApplyCmd() *cobra.Command {
 		Short: "Apply DSL to a sandbox (always sandbox, never production)",
 		Long: `Reads the DSL file and creates/updates CRDs in the target sandbox namespace.
 Refuses to target production namespaces. Use 'chorister promote' to move changes to production.
-If one part of the file is refused, nothing of it is applied. What the sandbox has and the file doesn't stays there.`,
+If one part of the file is refused, nothing of it is applied. That includes a field that doesn't exist, such as a misspelt one. What the sandbox has and the file doesn't stays there.`,
 		Example: `  chorister apply --domain payments --sandbox alice --file infra.yaml
   chorister apply -d payments -s alice -f infra.yaml`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -399,10 +399,12 @@ If one part of the file is refused, nothing of it is applied. What the sandbox h
 			ns := fmt.Sprintf("%s-%s-sandbox-%s", appName, domain, sandbox)
 			objects := res.Objects(ns, appName, domain)
 
-			// First without writing, so that a refusal doesn't leave half of the file behind.
+			// First without writing, so that a refusal doesn't leave half of the file behind. A chorister in the cluster
+			// that is older than this program names the fields that it doesn't know, and doesn't drop them.
+			trials := client.WithFieldValidation(client.NewDryRunClient(c), metav1.FieldValidationStrict)
 			for _, obj := range objects {
 				trial := obj.DeepCopyObject().(client.Object)
-				if _, _, err := applyResource(cmd, client.NewDryRunClient(c), trial, obj.GetName(), ns); err != nil {
+				if _, _, err := applyResource(cmd, trials, trial, obj.GetName(), ns); err != nil {
 					return fmt.Errorf("nothing was applied: %w", err)
 				}
 			}

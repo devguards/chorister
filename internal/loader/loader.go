@@ -27,9 +27,9 @@ import (
 	"strings"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	kjson "sigs.k8s.io/json"
 	"sigs.k8s.io/yaml"
 )
 
@@ -136,8 +136,17 @@ func parseDocument(res *Resources, doc []byte, index int) error {
 	return nil
 }
 
-func unmarshalInto(jsonData []byte, obj runtime.Object) error {
-	return json.Unmarshal(jsonData, obj)
+// unmarshalInto refuses fields that obj doesn't have. A program can only send what obj has, so the server would never hear of them.
+func unmarshalInto(jsonData []byte, obj client.Object) error {
+	unknown, err := kjson.UnmarshalStrict(jsonData, obj)
+	if err != nil || len(unknown) == 0 {
+		return err
+	}
+	names := make([]string, len(unknown))
+	for i, field := range unknown {
+		names[i] = field.Error()
+	}
+	return fmt.Errorf("%q can't be used, is something misspelt? %s", obj.GetName(), strings.Join(names, ", "))
 }
 
 // splitYAMLDocuments splits a multi-document YAML stream on "---" separators,

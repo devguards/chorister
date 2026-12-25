@@ -3058,6 +3058,10 @@ spec: {egress: {allowlist: ["*"]}}
 	hook := &webhookv1alpha1.ChoNetworkCustomValidator{Reader: fake.NewClientBuilder().WithScheme(testScheme()).Build()}
 	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			// A cluster with an older chorister would drop a field that it doesn't know.
+			if how := (&client.CreateOptions{}).ApplyOptions(opts); how.FieldValidation != metav1.FieldValidationStrict {
+				t.Errorf("the server isn't asked to refuse unknown fields: %+v", how)
+			}
 			if network, ok := obj.(*choristerv1alpha1.ChoNetwork); ok {
 				if _, err := hook.ValidateCreate(ctx, network); err != nil {
 					return err

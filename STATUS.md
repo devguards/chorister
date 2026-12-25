@@ -412,7 +412,8 @@ means:
   so an edit can interrupt a migration.
 - **Sandbox → promotion flow** → `apply` targets sandboxes only (no prod
   path exists in the CLI) and tries the whole file on the server before it writes anything. It refuses
-  a file that has a key twice in one document, as when a `---` is missing, and names the line. Then
+  a file that has a key twice in one document, as when a `---` is missing, and names the line. It refuses
+  a field that doesn't exist, such as `replcias`, with its name, also when only the chorister in the cluster doesn't know it. Then
   `ChoPromotionRequest` approval state machine, resource copy to production, orphan archival with a 30-day retention floor.
   A ChoCompute or ChoNetwork that the sandbox no longer has is deleted from production.
   A database, queue, cache or storage that it no longer has is archived, with its data. The request

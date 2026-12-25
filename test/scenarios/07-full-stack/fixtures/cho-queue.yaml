@@ -5,5 +5,5 @@ metadata:
 spec:
   application: scen07-myapp
   domain: payments
-  broker: nats
+  type: nats
   size: small
