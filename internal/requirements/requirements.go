@@ -84,7 +84,7 @@ var requirements = []requirement{{
 	check: checkCilium,
 }, {
 	name:    StorageClass,
-	without: "Loki gets no disk, so the audit log is only in the output of the controller. Storage, queues and databases without a class of their own don't start either",
+	without: "Loki gets no disk, so the audit log is only in the output of the controller, and Mimir gets none, so there are no metrics. Storage, queues and databases without a class of their own don't start either",
 	install: []string{"kubectl annotate storageclass <name> storageclass.kubernetes.io/is-default-class=true"},
 	check:   checkStorageClass,
 }, {

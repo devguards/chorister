@@ -131,7 +131,7 @@ chorister runs Loki, Mimir, Alloy and Grafana itself. It installs no other opera
 | | Without it |
 |---|---|
 | **Cilium**, required | Nothing closes the paths between applications. The ChoCluster isn't `Ready` |
-| A default StorageClass | Loki gets no disk, so the audit log is only in the output of the controller |
+| A default StorageClass | Loki gets no disk, so the audit log is only in the output of the controller. Mimir gets none either, so there are no metrics |
 | Cilium's Gateway API | Nothing can be published to the internet |
 | StackGres | A ChoDatabase gets no database. With StackGres it runs. For backups, name a bucket in `spec.databaseBackups` of the ChoCluster |
 | Tetragon | Nobody logs which programs run in restricted domains and regulated applications |

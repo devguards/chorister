@@ -465,8 +465,13 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		return err
 	}
 
-	if err := r.ensureLokiVolume(ctx, monNs); err != nil {
+	if err := r.ensureVolume(ctx, monNs, "loki", lokiVolumeSize); err != nil {
 		return err
+	}
+	if !onlyLoki {
+		if err := r.ensureVolume(ctx, monNs, "mimir", mimirVolumeSize); err != nil {
+			return err
+		}
 	}
 
 	alloyConf, err := r.reconcileAlloyConfig(ctx, monNs)
@@ -483,12 +488,12 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		return err
 	}
 
+	// Stop the old pod first: two can't use the volume at the same time.
+	oneByOne := appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}
 	components := []observabilityComponent{
-		// Stop the old pod first: two can't use the volume at the same time.
-		{name: "loki", port: 3100, config: lokiConf, pod: lokiPod(inVersion(lokiImage, versions.Loki)),
-			strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType}},
-		{name: "mimir", port: 9009, pod: componentPod("mimir", inVersion(mimirImage, versions.Mimir),
-			mimirArgs(objectStorageFor(cluster, "metrics"), metricsRetention)...)},
+		{name: "loki", port: 3100, config: lokiConf, pod: lokiPod(inVersion(lokiImage, versions.Loki)), strategy: oneByOne},
+		{name: "mimir", port: 9009, strategy: oneByOne,
+			pod: mimirPod(inVersion(mimirImage, versions.Mimir), mimirArgs(objectStorageFor(cluster, "metrics"), metricsRetention))},
 		{name: "alloy", port: 12345, config: alloyConf, pod: alloyPod(inVersion(alloyImage, versions.Alloy))},
 		// The Deployment gets a hash over the files and the password. Nobody can guess 24 random characters from that.
 		{name: "grafana", port: 3000, config: grafanaConf + grafanaPassword, pod: grafanaPod(inVersion(grafanaImage, versions.Grafana))},

@@ -30,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/yaml"
 
@@ -44,13 +45,18 @@ const (
 	lokiConfigDir  = "/etc/loki"
 	lokiDataDir    = "/loki"
 
-	// lokiClaim is the volume Loki writes to. With a bucket it still needs one:
-	// events stay on the disk for up to two hours before they go there.
-	lokiClaim     = "loki-data"
-	lokiClaimSize = "10Gi"
+	// lokiVolumeSize is the size of the volume Loki writes to. With a bucket it still needs one:
+	// events stay on the disk for up to two hours before they go there. So do Mimir's metrics.
+	lokiVolumeSize = "10Gi"
 
-	// lokiUser is the user and group of Loki's image.
-	lokiUser = int64(10001)
+	// mimirVolumeSize holds 30 days of the most that Mimir takes with its default limit: 150000
+	// series, a value a minute, one to two bytes each (Prometheus' documentation), so up to 13 GB.
+	// The rest is for what it hasn't packed yet, and for old and new files while it packs.
+	mimirVolumeSize = "20Gi"
+	mimirDataDir    = "/data"
+
+	// monitoringUser is the user and group of Loki's image. Mimir's has none of its own.
+	monitoringUser = int64(10001)
 
 	// auditRetentionAnnotation, on Loki's ConfigMap, remembers how long audit
 	// events are kept. It never goes down by itself: deleting an application
@@ -241,75 +247,83 @@ func (r *ChoClusterReconciler) reconcileLokiConfig(ctx context.Context, namespac
 	return config, r.Update(ctx, cm)
 }
 
-// ensureLokiVolume creates the volume for Loki's data. It is never changed or
-// deleted here: it holds the audit log.
-func (r *ChoClusterReconciler) ensureLokiVolume(ctx context.Context, namespace string) error {
-	err := r.Get(ctx, types.NamespacedName{Name: lokiClaim, Namespace: namespace}, &corev1.PersistentVolumeClaim{})
-	if !errors.IsNotFound(err) {
-		return err
-	}
-	return r.Create(ctx, &corev1.PersistentVolumeClaim{
+// ensureVolume creates the volume of Loki or Mimir. It is never changed or deleted here: it holds
+// the audit log, or the metrics.
+func (r *ChoClusterReconciler) ensureVolume(ctx context.Context, namespace, component, size string) error {
+	claim := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      lokiClaim,
+			Name:      dataClaim(component),
 			Namespace: namespace,
-			Labels:    map[string]string{clusterLabelManagedBy: "chocluster", clusterLabelComponent: "loki"},
+			Labels:    map[string]string{clusterLabelManagedBy: "chocluster", clusterLabelComponent: component},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 			Resources: corev1.VolumeResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(lokiClaimSize)},
+				Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(size)},
 			},
-		},
-	})
-}
-
-// lokiPod returns the pod that runs Loki with the file from its ConfigMap. It
-// meets the Pod Security level "restricted".
-func lokiPod(image string) corev1.PodSpec {
-	return corev1.PodSpec{
-		SecurityContext: &corev1.PodSecurityContext{
-			RunAsNonRoot:   ptr.To(true),
-			RunAsUser:      ptr.To(lokiUser),
-			RunAsGroup:     ptr.To(lokiUser),
-			FSGroup:        ptr.To(lokiUser), // or Loki can't write to its volume
-			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
-		},
-		Containers: []corev1.Container{{
-			Name:  "loki",
-			Image: image,
-			Args:  []string{"-config.file=" + lokiConfigDir + "/" + lokiConfigFile},
-			// Without a request a pod gets the CPU that nobody else on the node wants, which on a
-			// busy one is next to nothing. Loki then takes no events, and chorister stops.
-			Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
-				corev1.ResourceCPU:    resource.MustParse("100m"),
-				corev1.ResourceMemory: resource.MustParse("256Mi"),
-			}},
-			// Running is not enough: Loki takes events only once it is ready.
-			ReadinessProbe: &corev1.Probe{
-				ProbeHandler: corev1.ProbeHandler{
-					HTTPGet: &corev1.HTTPGetAction{Path: "/ready", Port: intstr.FromInt32(3100)},
-				},
-			},
-			VolumeMounts: []corev1.VolumeMount{
-				{Name: "config", MountPath: lokiConfigDir, ReadOnly: true},
-				{Name: "data", MountPath: lokiDataDir},
-				// Without it Loki deletes nothing, and only a warning says so.
-				{Name: "tmp", MountPath: "/tmp"},
-			},
-			SecurityContext: &corev1.SecurityContext{
-				AllowPrivilegeEscalation: ptr.To(false),
-				ReadOnlyRootFilesystem:   ptr.To(true),
-				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-			},
-		}},
-		Volumes: []corev1.Volume{
-			{Name: "config", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{Name: lokiConfigMap},
-			}}},
-			{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-				ClaimName: lokiClaim,
-			}}},
-			{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		},
 	}
+	err := r.Get(ctx, client.ObjectKeyFromObject(claim), &corev1.PersistentVolumeClaim{})
+	if !errors.IsNotFound(err) {
+		return err
+	}
+	return r.Create(ctx, claim)
+}
+
+// dataClaim is the name of the volume of Loki or Mimir.
+func dataClaim(component string) string { return component + "-data" }
+
+// storingPod returns a pod of Loki or Mimir that keeps its data on its volume, in dir. It meets
+// the Pod Security level "restricted".
+func storingPod(name, image, dir string, args ...string) corev1.PodSpec {
+	pod := componentPod(name, image, args...)
+	pod.SecurityContext = &corev1.PodSecurityContext{
+		RunAsNonRoot:   ptr.To(true),
+		RunAsUser:      ptr.To(monitoringUser),
+		RunAsGroup:     ptr.To(monitoringUser),
+		FSGroup:        ptr.To(monitoringUser), // or it can't write to its volume
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+	}
+	pod.Containers[0].SecurityContext = &corev1.SecurityContext{
+		AllowPrivilegeEscalation: ptr.To(false),
+		ReadOnlyRootFilesystem:   ptr.To(true),
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+	}
+	pod.Containers[0].VolumeMounts = []corev1.VolumeMount{
+		{Name: "data", MountPath: dir},
+		// Without it Loki deletes nothing, and only a warning says so.
+		{Name: "tmp", MountPath: "/tmp"},
+	}
+	pod.Volumes = []corev1.Volume{
+		{Name: "data", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+			ClaimName: dataClaim(name),
+		}}},
+		{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+	}
+	return pod
+}
+
+// lokiPod returns the pod that runs Loki with the file from its ConfigMap.
+func lokiPod(image string) corev1.PodSpec {
+	pod := storingPod("loki", image, lokiDataDir, "-config.file="+lokiConfigDir+"/"+lokiConfigFile)
+	// Without a request a pod gets the CPU that nobody else on the node wants, which on a
+	// busy one is next to nothing. Loki then takes no events, and chorister stops.
+	pod.Containers[0].Resources = corev1.ResourceRequirements{Requests: corev1.ResourceList{
+		corev1.ResourceCPU:    resource.MustParse("100m"),
+		corev1.ResourceMemory: resource.MustParse("256Mi"),
+	}}
+	// Running is not enough: Loki takes events only once it is ready.
+	pod.Containers[0].ReadinessProbe = &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+		HTTPGet: &corev1.HTTPGetAction{Path: "/ready", Port: intstr.FromInt32(3100)},
+	}}
+	mountConfig(&pod, lokiConfigMap, lokiConfigDir)
+	return pod
+}
+
+// mimirPod returns the pod that runs Mimir. All its directories are below the working directory,
+// so everything it writes is on the volume.
+func mimirPod(image string, args []string) corev1.PodSpec {
+	pod := storingPod("mimir", image, mimirDataDir, args...)
+	pod.Containers[0].WorkingDir = mimirDataDir
+	return pod
 }

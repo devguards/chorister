@@ -51,8 +51,7 @@ Here is only what somebody would notice, the most important first. Finished line
       deleted past the rules: its volume claim is still there, so it comes back with that data, and going back to the backup takes
       the whole time in the archive.
 - [ ] **Files of a deleted database stay in the bucket for good.** Nobody deletes them, and they are encrypted only if the bucket does that.
-- [ ] **Metrics don't survive a restart.** Mimir has no volume, so without a bucket it loses all metrics when its pod
-      starts again. Grafana loses users and dashboards that people added.
+- [ ] **Grafana loses users and dashboards that people added** when its pod starts again: it has no volume.
 - [ ] **Production in a second cluster isn't fit for use** (by reading). With the admission rules over there, promotions fail and
       no sandbox can be made or deleted: the rules let only a pod of that cluster do it, and the chorister at home isn't one. Without them, nothing protects
       production there. Besides:

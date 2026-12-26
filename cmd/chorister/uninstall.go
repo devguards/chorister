@@ -50,7 +50,8 @@ It refuses while there is an application, a sandbox or anything else declared, b
 with the kinds of chorister. It lists what is there; delete it first.
 
 The namespaces of chorister and of its monitoring stay, because the audit log is there and somebody
-may have to show it later. "chorister admin evidence collect" works without chorister, but then has only what the
+may have to show it later. The metrics stay with it.
+"chorister admin evidence collect" works without chorister, but then has only what the
 audit log says. This command prints how to use it, and how to delete the namespaces.`,
 		Example: `  chorister uninstall
   chorister uninstall --confirm`,
@@ -168,7 +169,8 @@ func (i *installer) uninstall(ctx context.Context, confirm bool) error {
 	}
 
 	i.say("chorister is gone.")
-	i.say("If nobody needs the audit log any more: kubectl delete namespace %s", strings.Join(i.sayEvidence(cluster), " "))
+	i.say("If nobody needs the audit log and the metrics any more: kubectl delete namespace %s",
+		strings.Join(i.sayEvidence(cluster), " "))
 	return nil
 }
 
@@ -204,7 +206,7 @@ func (i *installer) sayEvidence(cluster *choristerv1alpha1.ChoCluster) []string 
 		i.say(collect + "<address>")
 		return []string{controlPlaneNamespace}
 	}
-	i.say("The namespaces %s and %s stay, with the audit log and the Loki that has it. "+
+	i.say("The namespaces %s and %s stay, with the audit log, the Loki that has it, and the metrics. "+
 		"While both are there, evidence about applications that were deleted can still be collected:",
 		controlPlaneNamespace, namespace)
 	i.say("  kubectl port-forward -n %s svc/loki 3100:3100", namespace)

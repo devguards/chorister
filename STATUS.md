@@ -949,6 +949,10 @@ means:
   and each metric as reported. Whoever can log in sees all domains. There is no CPU, memory or network traffic, because nobody collects it.
   A change of the list starts Alloy again. Tested in a cluster, also with a restricted domain: the collector gets the declared path and
   nothing else on that port, and nobody else gets it. Isolating such a domain and taking `metrics` away weren't tried there.
+  The metrics stay for 30 days, or for `observability.retention.metrics`, on a volume of their own (`mimir-data`, 20 GiB of the default StorageClass),
+  so they survive a restart of Mimir. With a bucket, too: they get there only every two hours. chorister never changes or deletes the volume,
+  and it stays after `chorister uninstall`. The program of the pinned image, run with these settings as the same user on a root that can't be
+  written: a value was there after `kill -9`, also from a block it had written. Not tried in a cluster.
 - **Mimir, Alloy, Grafana**: start and answer, in fixed versions tested the same way.
 - **No program that chorister starts asks or tells its maker anything by itself**: reports of use, looks for new versions, news and pictures
   from the internet are off in Loki, Mimir, Alloy, Grafana and Dragonfly. NATS and kube-bench have nothing of the kind, by their source code.

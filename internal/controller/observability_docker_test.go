@@ -105,6 +105,9 @@ func startPod(t *testing.T, r *ChoClusterReconciler, deploy *appsv1.Deployment, 
 			}
 		}
 	}
+	if c.WorkingDir != "" {
+		args = append(args, "-w", c.WorkingDir)
+	}
 	for _, env := range c.Env {
 		args = append(args, "-e", env.Name+"="+env.Value)
 	}
@@ -306,7 +309,7 @@ func TestLokiImageRetention(t *testing.T) {
 		t.Fatalf("flush: %v %v", resp, err)
 	}
 	stored := func() (files int) {
-		_ = filepath.WalkDir(filepath.Join(volumes[lokiClaim], "chunks"), func(path string, d fs.DirEntry, _ error) error {
+		_ = filepath.WalkDir(filepath.Join(volumes[dataClaim("loki")], "chunks"), func(path string, d fs.DirEntry, _ error) error {
 			if d != nil && !d.IsDir() && !strings.Contains(path, "/index/") {
 				files++
 			}
@@ -488,6 +491,21 @@ func TestMimirImageWithBucket(t *testing.T) {
 		[]string{"-blocks-storage.s3.endpoint=" + address, "-blocks-storage.s3.insecure=true", "-blocks-storage.s3.bucket-lookup-type=path"})
 	eventually(t, 90*time.Second, "Mimir ready", answers(url+"/ready"))
 	checkMetrics(t, url)
+}
+
+// The metrics outlive a pod that ends without a word.
+func TestMimirImageKeepsMetrics(t *testing.T) {
+	r := deployStack(t, choristerv1alpha1.ChoClusterSpec{})
+	volumes := podVolumes{}
+	url := startPod(t, r, deployment(t, r, "mimir"), 13232, volumes, nil, nil)
+	eventually(t, 90*time.Second, "Mimir ready", answers(url+"/ready"))
+	checkMetrics(t, url)
+	removePod(containerPrefix + "mimir")
+	startPod(t, r, deployment(t, r, "mimir"), 13232, volumes, nil, nil)
+	eventually(t, 90*time.Second, "Mimir ready again", answers(url+"/ready"))
+	eventually(t, 10*time.Second, "the metric from before", func() bool {
+		return bodyHas(url+"/prometheus/api/v1/query?query=up_test", `"7"`)
+	})
 }
 
 // checkMetrics writes a value to Mimir and reads it back.

@@ -54,7 +54,15 @@ With a bucket Loki still uses the claim, because events stay on the disk for up 
 
 A Loki that began on its disk stays there when a `cloudProvider` is added later. Loki doesn't move its data, so the audit log would seem empty. To switch anyway, delete ConfigMap `loki-config`, which also forgets the period above.
 
-For the same reason `monitoringNamespace` can't change, nor a `cloudProvider` that is `aws` or `gcp`. To start with an empty log elsewhere, delete the ChoCluster, which is the last event in the old log, and create it anew with `withoutAuditLog: true`.
+## Where Mimir keeps the metrics
+
+On its disk, too: PersistentVolumeClaim `mimir-data`, 20 GiB from the default StorageClass, made and kept like the one of Loki. They stay for `observability.retention.metrics`, 30 days by default. That fits even with as many metrics as Mimir takes by default, 150000 at a time. For a longer time and many metrics, enlarge the claim.
+
+With a bucket (`cho-observability-<cluster>-metrics`) they go there every two hours, and until then they are only on the claim. When a `cloudProvider` is added later, Mimir doesn't move what it has: Grafana then shows no metrics from before.
+
+## What can't change
+
+Because Loki doesn't move its data, `monitoringNamespace` can't change, nor a `cloudProvider` that is `aws` or `gcp`. To start with an empty log elsewhere, delete the ChoCluster, which is the last event in the old log, and create it anew with `withoutAuditLog: true`.
 
 ## Detecting changes
 
