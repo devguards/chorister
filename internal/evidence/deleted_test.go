@@ -519,7 +519,7 @@ func TestVerifyRefusesFalseDeletions(t *testing.T) {
 // Who changed the content of a promotion in the sandbox stands with the request, and an
 // approver among them is a finding only if the application asks for two approvals.
 func TestWhoMadeWhatWasPromoted(t *testing.T) {
-	const ns, bob, erin, late = "shop-web-sandbox-try", "bob@example.com", "erin@example.com", "late@example.com"
+	const ns, bob, erin, late = tryNamespace, "bob@example.com", "erin@example.com", "late@example.com"
 	const api, cache, net = "ChoCompute/api", "ChoCache/hot", "ChoNetwork/in"
 	policy := func(approvers string) string {
 		return `{"policy":{"promotion":{"requiredApprovers":` + approvers + `}}}`
@@ -583,7 +583,7 @@ func TestApproverMayBeTheAuthor(t *testing.T) {
 	const bob, api = "bob@example.com", "ChoCompute/api"
 	in := func(who, action string) audit.Event {
 		e := logged(who, action, api, "domain", web)
-		e.Namespace = "shop-web-sandbox-try"
+		e.Namespace = tryNamespace
 		return e
 	}
 	ask := func(name string, more ...audit.Event) []audit.Event {
@@ -623,7 +623,7 @@ func TestApproverIsTheAuthor(t *testing.T) {
 	const title, look = "**Whoever approved a change to production also wrote it**", "\nAllowed, but look at it:\n"
 	approve := func(rule string, who ...string) *summary {
 		made := logged(olga, "SandboxComponentCreated", "ChoCompute/api", "domain", web)
-		made.Namespace = "shop-web-sandbox-try"
+		made.Namespace = tryNamespace
 		events := founded([]audit.Event{
 			logged(ada, actionApplicationCreated, appShop, "spec", rule),
 			logged(ada, "SandboxCreated", "ChoSandbox/try", "domain", web, "name", "try"), made,
@@ -656,7 +656,7 @@ func TestAuthorsAfterTheEndOfASandbox(t *testing.T) {
 	const cleaner, net, bob, erin = "system:serviceaccount:kube-system:namespace-controller", "ChoNetwork/out", "bob@example.com", "erin@example.com"
 	in := func(who, action, resource string, details ...string) audit.Event {
 		e := logged(who, action, resource, append(details, "domain", web)...)
-		e.Namespace = "shop-web-sandbox-try"
+		e.Namespace = tryNamespace
 		return e
 	}
 	sandbox := func(action string) audit.Event {

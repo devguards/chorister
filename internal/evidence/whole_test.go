@@ -33,6 +33,9 @@ import (
 	"github.com/chorister-dev/chorister/internal/edits"
 )
 
+// tryNamespace is where the sandbox try of the domain web of the application shop runs.
+const tryNamespace = "shop-web-sandbox-try"
+
 const nobodyKnows = "**Whether somebody else approved a link**: request shop-opens-1 of application shop is in force"
 
 // Somebody takes one line of the approval of a link out of Loki, or of the event that says it is in force, or changes one.
@@ -186,7 +189,7 @@ func TestNothingFollowsFromAnEventThatIsNotWhole(t *testing.T) {
 			return logged(who, action, "ChoPromotionRequest/shop-7", append(details, "domain", web, "sandbox", "try", "contentHash", "abc")...)
 		}
 		change := logged(ben, "SandboxComponentChanged", "ChoCompute/api", "domain", web)
-		change.Namespace = "shop-web-sandbox-try"
+		change.Namespace = tryNamespace
 		made := logged(ada, "SandboxCreated", "ChoSandbox/try", "domain", web, "name", "try")
 		p := choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "shop-7", Namespace: "cho-system"},
 			Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: shop, Domain: web, Sandbox: "try", RequestedBy: dana}}

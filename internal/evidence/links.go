@@ -48,6 +48,7 @@ const (
 	actionIsolated           = "DomainIsolated"
 	actionRestored           = "DomainRestored"
 	actionInForce            = "OpeningInForce" // Enough people approved what the application says.
+	actionSandboxCreated     = "SandboxCreated"
 	actionEditorsRefused     = "SandboxEditorsRefused"
 	actionInForceRefused     = "InForceRefused"            // What was approved counts no more.
 	actionInForceAgain       = "InForceAgain"              // What was approved before a refusal counts again.

@@ -260,7 +260,7 @@ func (s *summary) findLateEnds(f *findings, about map[string][]audit.Record) {
 }
 
 // sandboxEvents say who owns a sandbox, or that its owner has no rights there any more.
-var sandboxEvents = []string{"SandboxCreated", "SandboxChanged", "SandboxOwnerRemoved", "SandboxRefused", "SandboxDestroyed", "SandboxAutoDestroyed"}
+var sandboxEvents = []string{actionSandboxCreated, "SandboxChanged", "SandboxOwnerRemoved", "SandboxRefused", "SandboxDestroyed", "SandboxAutoDestroyed"}
 
 // editsOfAccess tell of changes that no other event has.
 var editsOfAccess = []string{"MembershipEdited", "SandboxEdited"}
@@ -271,7 +271,7 @@ func accessBy(e *audit.Record) string {
 	switch {
 	case slices.Contains(membershipEvents, e.Action) && d[factState] == membershipActive:
 		return edits.Access(d["identity"], d["role"], d["application"], d["domain"])
-	case (e.Action == "SandboxCreated" || e.Action == "SandboxChanged") && d["owner"] != "" && d[factState] == "":
+	case (e.Action == actionSandboxCreated || e.Action == "SandboxChanged") && d["owner"] != "" && d[factState] == "":
 		return edits.Ownership(d["owner"], d["name"], d["application"], d["domain"])
 	}
 	return ""

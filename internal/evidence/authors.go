@@ -188,7 +188,7 @@ func (s *summary) contentBegins(r *loggedRequest, requests []*loggedRequest, by 
 		}
 	}
 	for _, e := range s.history() {
-		if (e.Action == "SandboxCreated" || isSandboxEnd(&e)) && e.Domain == domain && e.Details["name"] == sandbox && by.excuses(&e) && r.has(&e) && (last == nil || !last.has(&e)) {
+		if (e.Action == actionSandboxCreated || isSandboxEnd(&e)) && e.Domain == domain && e.Details["name"] == sandbox && by.excuses(&e) && r.has(&e) && (last == nil || !last.has(&e)) {
 			start = &e
 		}
 	}
@@ -201,7 +201,7 @@ func (s *summary) brokenFor(r *loggedRequest) (broken []*audit.Record) {
 	namespace := ownership.SandboxNamespace(s.m.Application, domain, sandbox)
 	for _, e := range s.history() {
 		if notWhole(&e) != "" && r.has(&e) && (e.Namespace == namespace || e.Resource == "ChoApplication/"+s.m.Application ||
-			e.Domain == domain && (e.Action == "SandboxCreated" || isSandboxEnd(&e))) {
+			e.Domain == domain && (e.Action == actionSandboxCreated || isSandboxEnd(&e))) {
 			broken = append(broken, &e)
 		}
 	}
