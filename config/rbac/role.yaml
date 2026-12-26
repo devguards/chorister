@@ -134,6 +134,7 @@ rules:
   - chodatabases.chorister.dev
   - chodomainmemberships.chorister.dev
   - chonetworks.chorister.dev
+  - choopeningrequests.chorister.dev
   - chopromotionrequests.chorister.dev
   - choqueues.chorister.dev
   - chosandboxes.chorister.dev

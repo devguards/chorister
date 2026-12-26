@@ -20,46 +20,65 @@ import (
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/chorister-dev/chorister/config"
 	"github.com/chorister-dev/chorister/config/admission"
 )
 
-// The controller may change only the policies and bindings that its role names. One that is
-// missing there would stay as somebody changed it.
-func TestTheControllerMayPutBackEachPolicy(t *testing.T) {
+// The controller may change only the policies, bindings and kinds that its role names. One that
+// is missing there would stay as somebody changed it, and without a kind setup never ends.
+func TestTheControllerMayPutBackWhatItGuards(t *testing.T) {
 	installed, err := config.Objects()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var may []string
-	for _, object := range installed {
-		if object.GetKind() != "ClusterRole" {
-			continue
-		}
-		role := &rbacv1.ClusterRole{}
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, role); err != nil {
-			t.Fatal(err)
-		}
-		for _, rule := range role.Rules {
-			if slices.Contains(rule.Resources, "validatingadmissionpolicies") && slices.Contains(rule.Verbs, "update") {
-				if len(rule.ResourceNames) == 0 {
-					t.Errorf("%s may change every policy in the cluster", role.Name)
+	policies, err := admission.Objects("cho-system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds, err := admission.Schemas()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, guarded := range []struct {
+		resources []string
+		verbs     []string
+		shipped   []*unstructured.Unstructured
+	}{
+		{[]string{"validatingadmissionpolicies", "validatingadmissionpolicybindings"}, []string{"update"}, policies},
+		{[]string{"customresourcedefinitions"}, []string{"get", "update"}, kinds},
+	} {
+		var may []string
+		for _, object := range installed {
+			if object.GetKind() != "ClusterRole" {
+				continue
+			}
+			role := &rbacv1.ClusterRole{}
+			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(object.Object, role); err != nil {
+				t.Fatal(err)
+			}
+			for _, rule := range role.Rules {
+				if len(rule.ResourceNames) == 0 && slices.Contains(rule.Verbs, "update") && has(rule.Resources, guarded.resources[:1]) {
+					t.Errorf("%s may change all %s in the cluster", role.Name, guarded.resources[0])
 				}
-				if slices.Contains(rule.Resources, "validatingadmissionpolicybindings") {
+				if has(rule.Resources, guarded.resources) && has(rule.Verbs, guarded.verbs) {
 					may = append(may, rule.ResourceNames...)
 				}
 			}
 		}
-	}
-	shipped, err := admission.Objects("cho-system")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, object := range shipped {
-		if !slices.Contains(may, object.GetName()) {
-			t.Errorf("chorister may not put back %s %s", object.GetKind(), object.GetName())
+		if len(guarded.shipped) == 0 {
+			t.Errorf("chorister ships no %v", guarded.resources)
+		}
+		for _, object := range guarded.shipped {
+			if !slices.Contains(may, object.GetName()) {
+				t.Errorf("chorister may not put back %s %s", object.GetKind(), object.GetName())
+			}
 		}
 	}
+}
+
+func has(all, wanted []string) bool {
+	return !slices.ContainsFunc(wanted, func(one string) bool { return !slices.Contains(all, one) })
 }

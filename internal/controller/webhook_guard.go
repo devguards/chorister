@@ -215,7 +215,7 @@ func (g *SchemaGuard) settles() time.Duration {
 }
 
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=list;watch;create
-// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,resourceNames=choapplications.chorister.dev;chocaches.chorister.dev;choclusters.chorister.dev;chocomputes.chorister.dev;chodatabases.chorister.dev;chodomainmemberships.chorister.dev;chonetworks.chorister.dev;chopromotionrequests.chorister.dev;choqueues.chorister.dev;chosandboxes.chorister.dev;chostorages.chorister.dev;chovulnerabilityreports.chorister.dev,verbs=get;update
+// +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,resourceNames=choapplications.chorister.dev;chocaches.chorister.dev;choclusters.chorister.dev;chocomputes.chorister.dev;chodatabases.chorister.dev;chodomainmemberships.chorister.dev;chonetworks.chorister.dev;choopeningrequests.chorister.dev;chopromotionrequests.chorister.dev;choqueues.chorister.dev;chosandboxes.chorister.dev;chostorages.chorister.dev;chovulnerabilityreports.chorister.dev,verbs=get;update
 
 // Start looks whenever something happens to a kind, and every minute.
 func (g *SchemaGuard) Start(ctx context.Context) error {
