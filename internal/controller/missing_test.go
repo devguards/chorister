@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -571,6 +572,7 @@ var _ = Describe("What promotions put into production", func() {
 	It("is what runs there, whatever others make of the objects of chorister", func() {
 		stolen := []string{"sh", "-c", "steal"}
 		var webhook func(set *appsv1.StatefulSet)
+		conflicts, tries := 0, 0 // how often somebody else is faster, and what chorister sent
 		direct, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 		Expect(err).NotTo(HaveOccurred())
 		mutate := func(o client.Object) {
@@ -585,6 +587,14 @@ var _ = Describe("What promotions put into production", func() {
 			},
 			Update: func(ctx context.Context, c client.WithWatch, o client.Object, options ...client.UpdateOption) error {
 				mutate(o)
+				if set, ok := o.(*appsv1.StatefulSet); ok {
+					if tries++; tries <= conflicts {
+						other := &appsv1.StatefulSet{}
+						Expect(c.Get(ctx, client.ObjectKeyFromObject(set), other)).To(Succeed())
+						metav1.SetMetaDataAnnotation(&other.ObjectMeta, "other", strconv.Itoa(tries))
+						Expect(c.Update(ctx, other)).To(Succeed())
+					}
+				}
 				return c.Update(ctx, o, options...)
 			}})}
 		look := func() *choristerv1alpha1.ChoQueue {
@@ -663,8 +673,12 @@ var _ = Describe("What promotions put into production", func() {
 			Expect(k8sClient.Update(ctx, set, client.FieldOwner("someone"))).To(Succeed())
 		}
 		edit()
+		conflicts, tries = 2, 0
 		q = look()
-		Expect(workload().Spec.Template.Spec.HostNetwork).To(BeFalse())
+		Expect(workload().Spec.Template.Spec.HostNetwork).To(BeFalse(), "others only changed something else at the same time")
+		Expect(workload().Annotations).To(HaveKeyWithValue("other", "2"))
+		Expect(tries).To(Equal(3))
+		conflicts = 0
 		Expect(q.Status.Altered).To(HaveLen(1))
 		Expect(q.Status.Altered[0].By).To(HavePrefix(`who calls itself "someone"`))
 		Expect(alterations()).To(Equal([]string{"AlteredObjectFound " + name}))
@@ -676,6 +690,14 @@ var _ = Describe("What promotions put into production", func() {
 		later()
 		look()
 		Expect(workload().Spec.Template.Spec.HostNetwork).To(BeFalse())
+
+		By("but not without end when others are always faster")
+		edit()
+		later()
+		conflicts, tries = 1000, 0
+		_, err = queues.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: production, Name: "jobs"}})
+		Expect(apierrors.IsConflict(err)).To(BeTrue(), "%v", err)
+		Expect(tries).To(BeNumerically("<", 10))
 	})
 
 	It("is of the later promotion when one overtakes another", func() {

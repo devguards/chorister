@@ -69,8 +69,6 @@ Here is only what somebody would notice, the most important first. Finished line
       audit log of the Kubernetes API server.
 - [ ] **A changed Deployment** (`AlteredObjectFound`) stands there about a minute longer than it was, because chorister waits whether it
       stays right. For it and for a pod that somebody started, "since" is when chorister looked, up to ten seconds late.
-- [ ] **A Deployment changed with kubectl runs for a minute as changed** (seen). The first try to put it back met a conflict, and chorister
-      counts that as a try and waits a minute.
 - [ ] **One open path makes `network-default-deny` Unknown too**, so the evidence says once more that something couldn't be checked.
 - [ ] **The list of what was before the application** can be over 25 lines. One sentence with the number and the kinds, the rest at the end.
 - [ ] **SUMMARY.html in a browser**: wide, on a phone, light, dark and printed.
