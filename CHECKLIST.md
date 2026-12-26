@@ -54,7 +54,12 @@ Here is only what somebody would notice, the most important first. Finished line
       the whole time in the archive.
 - [ ] **Between copying and deleting, a promotion can still turn out other than its approvers read** (by reading the code). If the last try to begin with the old backup
       succeeds in those seconds, the database stays with that data, which is right, but the request then ends as `Completed`. If the bucket goes away in them, chorister waits, and
-      without `spec.restoreFrom` `Ready` doesn't say so.
+      without `spec.restoreFrom` `Ready` doesn't say so. After ten minutes the request then ends as `Failed`, though chorister still replaces the database once the bucket is back.
+- [ ] **No event says that a lost database begins again if its SGCluster was gone before the approval** (by reading the code): chorister deletes its volume claims without `DatabaseBeginsAgain`.
+- [ ] **A database that never began can't be replaced once its bucket is lost for good** (seen in a test). Its files could be in there, so chorister keeps it. What is left is the
+      archive, or deleting the application.
+- [ ] **A wrong `spec.restoreTime` is refused in the words of Go** (seen), for example with small letters, because the webhook reads it before the schema does.
+- [ ] **A new request says nothing for a minute while the bucket is away** (seen): it has no phase and no condition until chorister gives up on the bucket.
 - [ ] **Nobody looked at a promotion that archives a database while it is being replaced** (its sandbox doesn't have the database any more). It doesn't wait, and no test covers it.
 - [ ] **Approvers aren't told that a path has no backup** (seen). Without `spec.restoreTime`, chorister doesn't look into the bucket, so a request with a path
       where nothing is has no warning, and the database never starts.
