@@ -568,6 +568,27 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(names()).To(ConsistOf("ChoCache events"))
 	})
 
+	It("says of a host that the application declares and nobody approved yet, that it waits for that", func() {
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{
+			Allowlist: []choristerv1alpha1.EgressTarget{{Host: "a.example", Port: 443}}}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: compute.Namespace},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api", Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"a.example"}}}}
+		Expect(k8sClient.Create(ctx, network)).To(Succeed())
+		settle()
+		Expect(failure()).To(And(ContainSubstring("nobody has approved that yet"), ContainSubstring("chorister requests --app "+app.Name),
+			Not(ContainSubstring("Have an administrator allow it"))))
+
+		By("asking for one more, which nobody declares")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
+		network.Spec.Egress.Allowlist = append(network.Spec.Egress.Allowlist, "b.example")
+		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{GenerateName: app.Name + "-", Namespace: ns}, Spec: pr.Spec}
+		Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+		settle()
+		Expect(failure()).To(ContainSubstring("Have an administrator allow it"))
+	})
+
 	It("names its people in the events of a ChoNetwork that it makes, changes and deletes", func() {
 		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{
 			{Host: "a.example", Port: 443}, {Host: "b.example", Port: 443}}}}

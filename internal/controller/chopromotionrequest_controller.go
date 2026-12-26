@@ -206,8 +206,12 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		} else if problem != "" {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "CantResize", "Promotion blocked: "+problem)
 		}
-		if problems, err := r.notAllowed(ctx, pr, content); err != nil {
+		if problems, waits, err := r.notAllowed(ctx, pr, content); err != nil {
 			return ctrl.Result{}, err
+		} else if waits {
+			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "NetworkNotAllowed",
+				fmt.Sprintf("Promotion blocked: application %[1]q declares what this needs, but nobody has approved that yet. Who can: chorister requests --app %[1]s. "+
+					"Ask again after that. By what is approved: %[2]s", pr.Spec.Application, strings.Join(problems, "; ")))
 		} else if len(problems) > 0 {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "NetworkNotAllowed",
 				fmt.Sprintf("Promotion blocked: %s. Have an administrator allow it in the application, or take it out of the sandbox, and ask again", strings.Join(problems, "; ")))
@@ -441,19 +445,23 @@ func (r *ChoPromotionRequestReconciler) checkPolicy(ctx context.Context, pr *cho
 }
 
 // notAllowed says what the ChoNetworks ask for and the application doesn't allow. In production that stays
-// closed, so the promotion would wait for it until somebody gives up.
-func (r *ChoPromotionRequestReconciler) notAllowed(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, content promotionContent) (problems []string, err error) {
+// closed, so the promotion would wait for it until somebody gives up. waits is true if the application
+// declares all of that and it only lacks an approval.
+func (r *ChoPromotionRequestReconciler) notAllowed(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, content promotionContent) (problems []string, waits bool, err error) {
 	app := &choristerv1alpha1.ChoApplication{}
 	if err := r.Get(ctx, types.NamespacedName{Name: pr.Spec.Application, Namespace: pr.Namespace}, app); err != nil {
-		return nil, client.IgnoreNotFound(err) // Without one, the promotion fails later on.
+		return nil, false, client.IgnoreNotFound(err) // Without one, the promotion fails later on.
 	}
+	declared := true
 	for _, one := range content {
 		if network, ok := one.object.(*choristerv1alpha1.ChoNetwork); ok {
 			ingress, egress := validation.ValidateNetwork(network, opening.InForce(app))
 			problems = slices.Concat(problems, ingress, egress)
+			ingress, egress = validation.ValidateNetwork(network, app)
+			declared = declared && len(ingress)+len(egress) == 0
 		}
 	}
-	return problems, nil
+	return problems, declared && len(problems) > 0, nil
 }
 
 // rulesOf says for an event which rules let a promotion through. The event about the
