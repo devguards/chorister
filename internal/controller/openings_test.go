@@ -735,6 +735,69 @@ func TestOlderVersionInBetween(t *testing.T) {
 	}
 }
 
+// In an update, the new webhook seals what somebody decides, and the old controller can't check it yet.
+func TestADecisionOfALaterVersionWaits(t *testing.T) {
+	const later = "the seal there names version 2 of its rule"
+	begin := func(t *testing.T, decide func(*openingsTest)) *openingsTest {
+		t.Cleanup(func() { vouch.AsLater(0) })
+		o := newOpeningsTest(t)
+		o.settle()
+		vouch.AsLater(1)
+		decide(o)
+		vouch.AsLater(0)
+		o.settle()
+		o.wantOpen(false)
+		for _, action := range []string{actionOpeningIgnored, actionRejectionIgnored, actionOpeningApproved, actionOpeningRejected} {
+			o.wantLogged(action, 0)
+		}
+		return o
+	}
+	bens := func(o *openingsTest) { o.approve(o.waiting(), true) }
+	t.Run("an approval", func(t *testing.T) {
+		o := begin(t, bens)
+		if status := o.waiting().Status; len(status.Approvals) != 1 || status.Recorded != 0 || !strings.Contains(status.WaitsFor, "One approval doesn't count here: "+later) || strings.Contains(status.WaitsFor, "ben") {
+			t.Errorf("the request says %+v", status)
+		}
+		vouch.AsLater(1)
+		o.settle()
+		o.wantOpen(true)
+		o.wantLogged(actionOpeningApproved, 1)
+	})
+	t.Run("an approval, and the same person again", func(t *testing.T) {
+		o := begin(t, bens)
+		o.approve(o.waiting(), true)
+		o.settle()
+		o.wantOpen(true)
+		o.wantLogged(actionOpeningApproved, 1)
+	})
+	t.Run("an approval, before one that has no seal", func(t *testing.T) {
+		o := begin(t, bens)
+		o.approve(o.waiting(), false)
+		o.settle()
+		if status := o.waiting().Status; len(status.Approvals) != 1 || vouch.Version(status.Approvals[0].Seal) != 2 {
+			t.Errorf("the request says %+v", status)
+		}
+		o.wantLogged(actionOpeningIgnored, 1)
+	})
+	t.Run("a rejection", func(t *testing.T) {
+		o := begin(t, func(o *openingsTest) {
+			req := o.waiting()
+			req.Status.Phase = choristerv1alpha1.OpeningRejected
+			req.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "ben", Role: "domain-admin", RejectedAt: metav1.Now()}
+			approval.SealOpeningRejection(req)
+			o.must(o.Status().Update(o.Context(), req))
+		})
+		rejected := o.requests(choristerv1alpha1.OpeningRejected)
+		if len(rejected) != 1 || rejected[0].Status.Rejection == nil || !strings.Contains(rejected[0].Status.WaitsFor, later) || !strings.Contains(rejected[0].Status.WaitsFor, "delete this request") {
+			t.Fatalf("the requests say %+v", rejected)
+		}
+		vouch.AsLater(1)
+		o.settle()
+		o.wantOpen(false)
+		o.wantLogged(actionOpeningRejected, 1)
+	})
+}
+
 // Anybody who may write a status can write the number of a later version. They get no further than with any other
 // seal that doesn't fit: it closes, it opens again only by an approval, and what they wrote never counts.
 func TestMadeUpLaterVersion(t *testing.T) {

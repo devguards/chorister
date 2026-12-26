@@ -24,6 +24,7 @@ import (
 	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 )
 
@@ -238,6 +239,11 @@ func (c *comparison) compare() {
 		c.same(e, "the sandbox", p.Spec.Sandbox, e.Details["sandbox"])
 	}
 	for _, a := range p.Status.Approvals {
+		if approval.OfLater(p, a) {
+			c.unknown = append(c.unknown, remark{"A request has an approval of a later version of chorister", c.about("has an approval in the name of %s that names a later version than this one, or somebody wrote that number. "+
+				"It didn't count, and the audit log doesn't have it", a.Approver)})
+			continue
+		}
 		if e := c.find(approved, a.Approver); e == nil {
 			c.missing(a.ApprovedAt.Time, fmt.Sprintf("says that %s (%s) approved it at %s", a.Approver, a.Role, when(&a.ApprovedAt)))
 		} else {
@@ -245,7 +251,10 @@ func (c *comparison) compare() {
 			c.same(e, "the time of the approval", a.ApprovedAt.UTC().Format(time.RFC3339), e.Details["approvedAt"])
 		}
 	}
-	if r := p.Status.Rejection; r != nil {
+	if r := p.Status.Rejection; r != nil && approval.RejectionOfLater(p) {
+		c.unknown = append(c.unknown, remark{"A request has a rejection of a later version of chorister", c.about("has a rejection in the name of %s that names a later version than this one, or somebody wrote that number. "+
+			"The audit log doesn't have it", r.RejectedBy)})
+	} else if r != nil {
 		if e := c.find(rejected, r.RejectedBy); e == nil {
 			c.missing(r.RejectedAt.Time, fmt.Sprintf("says that %s rejected it at %s", r.RejectedBy, when(&r.RejectedAt)))
 		} else {

@@ -341,7 +341,8 @@ func (r *ChoApplicationReconciler) askForOpening(ctx context.Context, app *chori
 const rejectedText = "Rejected"
 
 // recordDecisions puts what people decided about req into the audit log. Before that, it doesn't count.
-// While req waits, it takes out what has no good seal: it would keep the person named from deciding.
+// While req waits, it takes out what has no good seal: it would keep the person named from deciding. What a later
+// version of chorister may have sealed stays for that one, and doesn't count.
 func (r *ChoApplicationReconciler) recordDecisions(ctx context.Context, app *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest) error {
 	before := req.DeepCopy()
 	waits := req.Status.Phase == "" || req.Status.Phase == choristerv1alpha1.OpeningPending
@@ -353,6 +354,15 @@ func (r *ChoApplicationReconciler) recordDecisions(ctx context.Context, app *cho
 		return writeAudit(ctx, r.Client, r.AuditLogger, app, newAuditEvent(app, action, auditActorUnknown, auditResultFailure, details,
 			string(req.UID), who, details["at"], seal, req.ResourceVersion)) // the last one, because somebody can write the same again
 	}
+	if req.Status.Phase == choristerv1alpha1.OpeningRejected && approval.OpeningRejectionOfLater(req) {
+		// Nothing opens until then, because somebody may have said no.
+		req.Status.WaitsFor = fmt.Sprintf("Closed, because there is a rejection that this chorister can't check: %s. %s. To ask for the same again, delete this request",
+			approval.WhyOpeningRejectionUnsealed(req), approval.Later)
+		if equality.Semantic.DeepEqual(before.Status, req.Status) {
+			return nil
+		}
+		return r.Status().Update(ctx, req)
+	}
 	if (req.Status.Phase == choristerv1alpha1.OpeningRejected || waits && req.Status.Rejection != nil) && !approval.OpeningRejectionSealed(req) {
 		rejection := cmp.Or(req.Status.Rejection, &choristerv1alpha1.PromotionRejection{RejectedBy: "nobody"})
 		if err := ignore(actionRejectionIgnored, rejection.RejectedBy, rejection.Role, rejection.RejectedAt, rejection.Seal, approval.WhyOpeningRejectionUnsealed(req)); err != nil {
@@ -360,8 +370,12 @@ func (r *ChoApplicationReconciler) recordDecisions(ctx context.Context, app *cho
 		}
 		req.Status.Phase, req.Status.Rejection, waits = choristerv1alpha1.OpeningPending, nil, true
 	}
-	var approvals []choristerv1alpha1.PromotionApproval
+	var approvals, later []choristerv1alpha1.PromotionApproval
 	for i, a := range req.Status.Approvals {
+		if waits && approval.OpeningOfLater(req, a) {
+			later = append(later, a)
+			continue
+		}
 		isNew := i >= req.Status.Recorded // Whoever writes an approval past the webhook can say that it isn't.
 		if !approval.OpeningSealed(req, a) {
 			if isNew || waits {
@@ -385,7 +399,8 @@ func (r *ChoApplicationReconciler) recordDecisions(ctx context.Context, app *cho
 		}
 		approvals = append(approvals, a)
 	}
-	req.Status.Approvals, req.Status.Recorded = approvals, len(approvals)
+	// Those that aren't on record come last, see Recorded.
+	req.Status.Approvals, req.Status.Recorded = slices.Concat(approvals, later), len(approvals)
 	if rejection := req.Status.Rejection; rejection != nil && !strings.HasPrefix(req.Status.WaitsFor, rejectedText) {
 		details := openingDetails(req)
 		details["role"] = rejection.Role
@@ -411,7 +426,7 @@ func (r *ChoApplicationReconciler) recordDeletion(ctx context.Context, app *chor
 	details := openingDetails(req)
 	details["phase"] = req.Status.Phase
 	var approvers []string
-	for _, a := range req.Status.Approvals {
+	for _, a := range req.Status.Approvals[:min(req.Status.Recorded, len(req.Status.Approvals))] {
 		approvers = append(approvers, a.Approver)
 	}
 	if len(approvers) > 0 {

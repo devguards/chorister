@@ -42,6 +42,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/registry"
@@ -448,6 +449,9 @@ const promotionAnnotation = "chorister.dev/promotion"
 func notePromotion(obj client.Object, pr *choristerv1alpha1.ChoPromotionRequest) {
 	approvers := make([]string, 0, len(pr.Status.Approvals))
 	for _, a := range pr.Status.Approvals {
+		if approval.OfLater(pr, a) {
+			continue // It didn't count.
+		}
 		approvers = append(approvers, a.Approver)
 	}
 	note, _ := json.Marshal(map[string]string{ // texts can't fail

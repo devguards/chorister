@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/vouch"
@@ -813,8 +815,13 @@ func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.
 	}
 	record("requested", newAuditEvent(pr, "PromotionRequested", pr.Spec.RequestedBy, auditResultSuccess, requested))
 
+	before := slices.Clone(pr.Status.Conditions)
 	events = append(events, refuseUnsealed(pr, known)...)
+	says := !equality.Semantic.DeepEqual(before, pr.Status.Conditions)
 	for _, a := range pr.Status.Approvals {
+		if approval.OfLater(pr, a) {
+			continue
+		}
 		details := map[string]string{"role": a.Role, "approvedAt": a.ApprovedAt.UTC().Format(time.RFC3339),
 			"rules": rulesIn(a.ApplicationGeneration, pr.Spec.Application)}
 		if a.Remark != "" {
@@ -822,7 +829,7 @@ func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.
 		}
 		record("approval="+a.Approver, newAuditEvent(pr, "PromotionApprovalGiven", a.Approver, auditResultSuccess, contentDetails(pr, details), a.Approver))
 	}
-	if rej := pr.Status.Rejection; rej != nil {
+	if rej := pr.Status.Rejection; rej != nil && !approval.RejectionOfLater(pr) {
 		record(factRejected, newAuditEvent(pr, "PromotionRejected", rej.RejectedBy, auditResultSuccess,
 			map[string]string{"role": rej.Role, "rejectedAt": rej.RejectedAt.UTC().Format(time.RFC3339)}, rej.RejectedBy))
 	}
@@ -835,6 +842,11 @@ func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.
 		facts = slices.DeleteFunc(facts, func(fact string) bool { return fact == "approval="+e.Details["named"] })
 	}
 	if len(events) == 0 {
+		if says {
+			if err := c.Status().Update(ctx, pr); err != nil {
+				return err
+			}
+		}
 		return deliverAudit(ctx, c, logger, pr)
 	}
 	return recordChange(ctx, c, logger, pr, choristerv1alpha1.AuditedState{Generation: pr.Generation, Facts: facts}, events...)

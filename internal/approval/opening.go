@@ -85,6 +85,20 @@ func WhyOpeningRejectionUnsealed(req *choristerv1alpha1.ChoOpeningRequest) strin
 	return vouch.NoSeal(time.Now(), req.Status.Rejection.Seal, openingRejectionParts(req, req.Status.Rejection))
 }
 
+// OpeningOfLater tells whether a says that a later version of chorister admitted it. It doesn't count here.
+func OpeningOfLater(req *choristerv1alpha1.ChoOpeningRequest, a choristerv1alpha1.PromotionApproval) bool {
+	return vouch.NamesLater(a.Seal, openingApprovalParts(req, &a))
+}
+
+// OpeningRejectionOfLater says the same of the rejection of req.
+func OpeningRejectionOfLater(req *choristerv1alpha1.ChoOpeningRequest) bool {
+	r := req.Status.Rejection
+	return r != nil && vouch.NamesLater(r.Seal, openingRejectionParts(req, r))
+}
+
+// Later says what becomes of a decision that names a later version.
+const Later = "If an update of chorister runs right now, it counts when that is done"
+
 // openingRoles returns, for each domain that req is about, the roles that identity has now to
 // decide about it. "" stands for the whole application, where any of its domains will do. To approve
 // what app wants, a membership may not be the work of its authors: refused says so, and remark what
@@ -284,8 +298,11 @@ func StateOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 	rules, needed := opening.InForce(app).Spec.Policy.Promotion, opening.Approvers(app)
 	var state OpeningState
 	count := map[string]int{}
-	var ignored []string
+	var ignored, later []string
 	for i, a := range req.Status.Approvals {
+		if OpeningOfLater(req, a) {
+			later = append(later, WhyOpeningUnsealed(req, a)+". "+Later+". Whoever gave it can also approve again")
+		}
 		if i >= req.Status.Recorded || !OpeningSealed(req, a) || NotAuthor(app, a.Approver) != nil || isOneOf(state.By, a.Approver) {
 			continue
 		}
@@ -343,6 +360,11 @@ func StateOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 	}
 	if len(waits) > 0 && len(ignored) > 0 {
 		state.WaitsFor += ". One approval doesn't count: " + opening.Some(ignored, "; ")
+	}
+	if len(waits) > 0 && len(later) == 1 {
+		state.WaitsFor += ". One approval doesn't count here: " + later[0]
+	} else if len(waits) > 0 && len(later) > 1 {
+		state.WaitsFor += fmt.Sprintf(". %d approvals don't count here. The first: %s", len(later), later[0])
 	}
 	cant, err := whyTooFew(ctx, c, app, missing, state.By, ignored, now)
 	state.WaitsFor += cant

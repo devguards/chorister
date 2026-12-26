@@ -35,6 +35,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // The command line checks an approval before it sends it, with the same code as the webhook. Here
@@ -311,6 +312,22 @@ var _ = Describe("Decisions about an opening request, past the command line", fu
 		Entry("rejecting what is in force", func() { phase(choristerv1alpha1.OpeningInForce) },
 			func() error { return rejects(ben, rejection(ben, admin)) }, "is InForce, so nobody can decide"),
 	)
+
+	It("lets the controller keep what a later version sealed, after what is on record", func() {
+		DeferCleanup(func() { vouch.AsLater(0) })
+		vouch.AsLater(1)
+		Expect(approves(ben, by(ben, admin))).To(Succeed())
+		vouch.AsLater(0)
+		Expect(approves(dora, by(dora, "org-admin"))).To(Succeed())
+		later, known := decided().Approvals[0], decided().Approvals[1]
+		Expect(asController(req, func(s *choristerv1alpha1.ChoOpeningRequestStatus) {
+			s.Approvals, s.Recorded = []choristerv1alpha1.PromotionApproval{known, later}, 1
+		})).To(Succeed())
+		Expect(decided().Approvals).To(HaveExactElements(HaveField("Approver", dora), HaveField("Approver", ben)))
+		Expect(asController(req, func(s *choristerv1alpha1.ChoOpeningRequestStatus) {
+			s.Approvals = []choristerv1alpha1.PromotionApproval{later}
+		})).To(MatchError(ContainSubstring("approvals stay as they are")))
+	})
 
 	It("refuses an approval of an old version as a conflict, so that the command line tries again", func() {
 		old := &choristerv1alpha1.ChoOpeningRequest{}

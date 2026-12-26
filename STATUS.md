@@ -186,7 +186,8 @@ means:
   check what a later one sealed: seconds after it was installed the link was closed, and the strictest rules held. It keeps what it refused
   (`status.inForceOfLater`), and the audit log and the request say that a later version may have made it and that installing that one again helps. When
   it is back, all that was approved counts again without an approval (`InForceAgain`), if nobody changed the application or approved something in between.
-  That was tested, not tried on a cluster. Approvals of requests that still waited are asked for again. The rest was tried on a cluster too
+  That was tested, not tried on a cluster. An approval or a rejection in a request that still waits stays there if its seal names a later
+  version, also for a promotion. It doesn't count and the request says why, so during an update nobody has to decide twice. While such a rejection of a link is there, nothing of that request opens. The rest was tried on a cluster too
   (Kind, one node, Cilium) with real requests between programs and people with certificates: closed before the approval, open within
   seconds after it, closed again once taken back, for links in one application and between two, a host outside and a public path. What was
   open stayed open while a new link waited, and while both pods of chorister were away. An application from before approvals had its link

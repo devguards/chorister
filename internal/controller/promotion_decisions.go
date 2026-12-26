@@ -40,6 +40,10 @@ const (
 	// that the webhooks had not admitted.
 	conditionDecisionsAdmitted = "DecisionsAdmitted"
 	reasonNotAdmitted          = "NotAdmitted"
+	// conditionDecisionsOfThisVersion is there, and False, while a decision is in a request that names a later
+	// version of chorister. It stays there for that one, and doesn't count.
+	conditionDecisionsOfThisVersion = "DecisionsOfThisVersion"
+	reasonOfLaterVersion            = "OfLaterVersion"
 	// conditionApprovalsStand is there, and False, once an approval ended because the approver
 	// lost the role, until there are enough others.
 	conditionApprovalsStand = "ApprovalsStand"
@@ -66,7 +70,12 @@ func refuseUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, known []string) [
 		}), who, role, when))
 		refused = append(refused, fmt.Sprintf("%s in the name of %s (%s) at %s, because %s", what, who, role, when, reason))
 	}
+	var later []string
 	pr.Status.Approvals = slices.DeleteFunc(pr.Status.Approvals, func(a choristerv1alpha1.PromotionApproval) bool {
+		if !over && approval.OfLater(pr, a) {
+			later = append(later, fmt.Sprintf("an approval in the name of %s (%s), because %s", a.Approver, a.Role, approval.WhyUnsealed(pr, a)))
+			return false
+		}
 		reason := approval.WhyUnsealed(pr, a)
 		if slices.Contains(known, endedFact(a)) {
 			reason = putBack
@@ -77,7 +86,9 @@ func refuseUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, known []string) [
 		return true
 	})
 	rejected, forged := pr.Status.Phase == choristerv1alpha1.PromotionRejected, false
-	if r := pr.Status.Rejection; !slices.Contains(known, factRejected) && (r != nil && !approval.RejectionSealed(pr) || r == nil && rejected) {
+	if rejected && !slices.Contains(known, factRejected) && approval.RejectionOfLater(pr) {
+		later = append(later, fmt.Sprintf("a rejection in the name of %s, because %s", pr.Status.Rejection.RejectedBy, approval.WhyRejectionUnsealed(pr)))
+	} else if r := pr.Status.Rejection; !slices.Contains(known, factRejected) && (r != nil && !approval.RejectionSealed(pr) || r == nil && rejected) {
 		notAdmitted := approval.WhyRejectionUnsealed(pr)
 		if r == nil {
 			r = &choristerv1alpha1.PromotionRejection{RejectedBy: "nobody", RejectedAt: metav1.Now()}
@@ -86,6 +97,12 @@ func refuseUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, known []string) [
 		refuse("PromotionRejectionRefused", "a rejection", r.RejectedBy, r.Role, r.RejectedAt, notAdmitted)
 		pr.Status.Rejection = nil
 		meta.RemoveStatusCondition(&pr.Status.Conditions, choristerv1alpha1.PromotionRejected)
+	}
+	if len(later) > 0 {
+		setCondition(&pr.Status.Conditions, metav1.Condition{Type: conditionDecisionsOfThisVersion, Status: metav1.ConditionFalse, Reason: reasonOfLaterVersion, ObservedGeneration: pr.Generation,
+			Message: "Not counted here, and still in the request: " + strings.Join(later, "; ") + ". " + approval.Later})
+	} else {
+		meta.RemoveStatusCondition(&pr.Status.Conditions, conditionDecisionsOfThisVersion)
 	}
 	if len(refused) == 0 {
 		return nil
@@ -121,6 +138,10 @@ func endLostApprovals(ctx context.Context, c client.Client, pr *choristerv1alpha
 	var left []choristerv1alpha1.PromotionApproval
 	var lost []string
 	for _, a := range pr.Status.Approvals {
+		if approval.OfLater(pr, a) {
+			left = append(left, a)
+			continue
+		}
 		standing, err := approval.StandingOf(ctx, c, pr, a, time.Now())
 		if err != nil {
 			return nil, nil, err

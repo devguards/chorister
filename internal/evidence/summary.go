@@ -31,6 +31,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/access"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/opening"
@@ -491,6 +492,9 @@ func (s *summary) promotionSection() {
 		decided := []string{}
 		for _, a := range p.Status.Approvals {
 			said := fmt.Sprintf("approved by %s (%s) at %s%s", text(a.Approver), text(a.Role), when(&a.ApprovedAt), s.d.event(p, approved, a.Approver))
+			if approval.OfLater(p, a) {
+				said = fmt.Sprintf("an approval in the name of %s that doesn't count, because it names a later version of chorister", text(a.Approver))
+			}
 			if a.Remark != "" {
 				said += ". Remark: " + text(a.Remark)
 			}

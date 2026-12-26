@@ -56,6 +56,13 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 		"somebody else":  {func(_ *Manifest, _ *content, p *request) { p.Spec.RequestedBy = "mallory" }, "says that mallory asked for it, but there is no event", nothing},
 		"another domain": {func(_ *Manifest, _ *content, p *request) { p.Spec.Domain = "auth" }, `the domain "auth", and event 16 has "payments"`, nothing},
 		"another role":   {func(_ *Manifest, _ *content, p *request) { p.Status.Approvals[0].Role = "viewer" }, `the role of olga@example.com "viewer", and event 17 has "org-admin"`, nothing},
+		"an approval of a later version": {func(_ *Manifest, _ *content, p *request) {
+			mallory(p, p.Status.Approvals[0].ApprovedAt.Time)
+			p.Status.Approvals[1].Seal = "v9:x"
+		}, nothing, "has an approval in the name of mallory that names a later version than this one"},
+		"a rejection of a later version": {func(_ *Manifest, _ *content, p *request) {
+			p.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "mallory", RejectedAt: p.Status.Approvals[0].ApprovedAt, Seal: "v9:x"}
+		}, nothing, "has a rejection in the name of mallory that names a later version than this one"},
 		"another time": {func(_ *Manifest, _ *content, p *request) { p.Status.Approvals[0].ApprovedAt.Time = time.Unix(0, 0) },
 			`the time of the approval "1970-01-01T00:00:00Z"`, nothing},
 		"another checksum": {func(_ *Manifest, _ *content, p *request) { p.Status.Content.Hash = "x" }, `the checksum "x", and event 16 has`, nothing},

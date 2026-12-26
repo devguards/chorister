@@ -80,6 +80,16 @@ func RejectionSealed(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 	return vouch.Good(pr.Status.Rejection.Seal, rejectionParts(pr))
 }
 
+// OfLater tells whether a says that a later version of chorister admitted it. It doesn't count here.
+func OfLater(pr *choristerv1alpha1.ChoPromotionRequest, a choristerv1alpha1.PromotionApproval) bool {
+	return vouch.NamesLater(a.Seal, approvalParts(pr, a))
+}
+
+// RejectionOfLater says the same of the rejection of pr.
+func RejectionOfLater(pr *choristerv1alpha1.ChoPromotionRequest) bool {
+	return pr.Status.Rejection != nil && vouch.NamesLater(pr.Status.Rejection.Seal, rejectionParts(pr))
+}
+
 // WhyUnsealed says what it means that the webhook didn't admit a.
 func WhyUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, a choristerv1alpha1.PromotionApproval) string {
 	return vouch.NoSeal(time.Now(), a.Seal, approvalParts(pr, a))

@@ -55,6 +55,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/registry"
 	"github.com/chorister-dev/chorister/internal/scanning"
+	"github.com/chorister-dev/chorister/internal/vouch"
 	webhookv1alpha1 "github.com/chorister-dev/chorister/internal/webhook/v1alpha1"
 )
 
@@ -219,6 +220,40 @@ var _ = Describe("What was approved is what runs", func() {
 				Expect(pr.Status.Phase).To(Equal("Completed"))
 			})
 		}
+
+		// In an update, the new webhook seals what somebody decides, and the old controller can't check it yet.
+		It("that a later version sealed, but keeps it for that one", func() {
+			DeferCleanup(func() { vouch.AsLater(0) })
+			settle()
+			approve("bob@example.com")
+			approve("carol@example.com")
+			vouch.AsLater(1)
+			Expect(approval.Seal(ctx, k8sClient, pr, &pr.Status.Approvals[0])).To(Succeed())
+			vouch.AsLater(0)
+			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			settle()
+			Expect(pr.Status.Phase).To(Equal("Pending"))
+			Expect(pr.Status.Approvals).To(HaveLen(2))
+			condition := func() *metav1.Condition {
+				return meta.FindStatusCondition(pr.Status.Conditions, "DecisionsOfThisVersion")
+			}
+			Expect(condition()).To(HaveField("Message", And(ContainSubstring("an approval in the name of bob@example.com"), ContainSubstring("the seal there names version 2 of its rule"))))
+			decided := func() (said []string) {
+				for _, e := range log.GetEvents() {
+					if strings.HasPrefix(e.Action, "PromotionApproval") {
+						said = append(said, e.Action+" "+e.Actor)
+					}
+				}
+				return said
+			}
+			Expect(decided()).To(Equal([]string{"PromotionApprovalGiven carol@example.com"}))
+
+			vouch.AsLater(1)
+			settle()
+			Expect(decided()).To(ConsistOf("PromotionApprovalGiven carol@example.com", "PromotionApprovalGiven bob@example.com"))
+			Expect(pr.Status.Phase).To(Equal("Completed"))
+			Expect(condition()).To(BeNil())
+		})
 
 		It("when what was approved is exchanged in the request and in the sandbox", func() {
 			settle()

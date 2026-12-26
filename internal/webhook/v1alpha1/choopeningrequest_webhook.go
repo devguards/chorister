@@ -87,21 +87,28 @@ func (v *ChoOpeningRequestValidator) ValidateUpdate(ctx context.Context, before,
 		return nil, fmt.Errorf("changing an opening request requires admission context: %w", err)
 	}
 	old, added := before.Status.Approvals, after.Status.Approvals
-	if byController(v.ControllerUser, req.UserInfo) && len(added) < len(old) {
-		// It takes out what this webhook never let in.
-		old = slices.DeleteFunc(slices.Clone(old), func(a choristerv1alpha1.PromotionApproval) bool { return !approval.OpeningSealed(before, a) })
-	}
-	if len(added) >= len(old) && equality.Semantic.DeepEqual(old, added[:len(old)]) {
-		added = added[len(old):]
-	} else {
-		return nil, forbidOpening(after, "approvals stay as they are, and new ones come after them")
-	}
+	const stay = "approvals stay as they are, and new ones come after them"
 	if byController(v.ControllerUser, req.UserInfo) {
-		if len(added) > 0 {
+		// It takes out what this webhook never let in, and puts what isn't on record at the end.
+		missing := func(from []choristerv1alpha1.PromotionApproval) func(choristerv1alpha1.PromotionApproval) bool {
+			return func(a choristerv1alpha1.PromotionApproval) bool {
+				return !slices.ContainsFunc(from, func(b choristerv1alpha1.PromotionApproval) bool { return equality.Semantic.DeepEqual(a, b) })
+			}
+		}
+		if slices.ContainsFunc(added, missing(old)) {
 			return nil, forbidOpening(after, "the controller gives no approvals")
+		}
+		if slices.ContainsFunc(old, func(a choristerv1alpha1.PromotionApproval) bool {
+			return approval.OpeningSealed(before, a) && missing(added)(a)
+		}) {
+			return nil, forbidOpening(after, stay)
 		}
 		return nil, nil
 	}
+	if len(added) < len(old) || !equality.Semantic.DeepEqual(old, added[:len(old)]) {
+		return nil, forbidOpening(after, stay)
+	}
+	added = added[len(old):]
 	username := req.UserInfo.Username
 	allowed := before.Status.DeepCopy()
 	switch rejection := after.Status.Rejection; {
