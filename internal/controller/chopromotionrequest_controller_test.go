@@ -1210,7 +1210,11 @@ func madeByChorister(namespace string) map[string]string {
 		dash := strings.LastIndex(production, "-")
 		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: namespace, Namespace: "default"},
 			Spec: choristerv1alpha1.ChoSandboxSpec{Application: production[:dash], Domain: production[dash+1:], Name: name, Owner: "a@example.com"}}
-		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, sandbox))).To(Succeed())
+		if err := k8sClient.Create(ctx, sandbox); client.IgnoreAlreadyExists(err) != nil || err == nil {
+			Expect(err).NotTo(HaveOccurred())
+			sealEditors(sandbox) // The reconciler does this before it makes the namespace.
+			Expect(k8sClient.Status().Update(ctx, sandbox)).To(Succeed())
+		}
 	}
 	return map[string]string{ownership.Annotation: owner}
 }
