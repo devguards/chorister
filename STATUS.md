@@ -828,6 +828,10 @@ means:
   whose program and port the event names, not another link between the same domains. Seen in a bundle of a real cluster.
   Somebody can take a link back and declare it again before chorister has written either, because the audit log was full or chorister didn't run. That is one event,
   and it says what was taken back, by whom and when (`takenBack`), and what is in force after it (`inForce`). So the table has a line for each time the link was open. (tests; not tried on a cluster)
+  Part 4 says the same of access: which role of whom was gone from when to when, who took it away and who gave it back, and also of the owner of a sandbox.
+  chorister takes such rights away at once, also while earlier events wait for the audit log, and notes that behind them (`MembershipReplaced`, `MembershipExpired`,
+  `SandboxOwnerRemoved`), once. What the membership says by then comes with `MembershipGranted` when the log has room. So a role that was taken away and given back
+  meanwhile is there, and so is an end that came while a later one waited. If chorister didn't run, nothing was gone; then part 4 says who took what back in the object (`takenBack`). (tests; not tried on a cluster)
   It says of each link who approved it, and which still wait. One that is in force without an approval in the log, or that somebody
   approved who had changed the application, is wrong (part 1).
   The summary is there as a page (`SUMMARY.html`: one file, no scripts, nothing from elsewhere) and as Markdown. On a narrow screen each row of a table

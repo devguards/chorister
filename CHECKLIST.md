@@ -67,9 +67,7 @@ Here is only what somebody would notice, the most important first. Finished line
 
 - [ ] **A changed Deployment** (`AlteredObjectFound`) stands there about a minute longer than it was, because chorister waits whether it
       stays right. For it and for a pod that somebody started, "since" is when chorister looked, up to ten seconds late.
-- [ ] **A role that was taken away and given back in one event** (audit log full, or chorister didn't run) stands in the log as "changed back": not which role, nor that
-      the access was gone in between. The same with the owner of a sandbox, and with an end of access that came while a later one waited for the log. Links say it (`takenBack`).
-      For a host or a public path that closed meanwhile the log has only the time of the event, not when it closed. Read in the code, not tried.
+- [ ] **When a host or a public path closed** while the audit log was full: the log has only the time of the event, not when it closed. Read in the code, not tried.
 - [ ] **For an application with the compliance `essential`, part 1 of the evidence doesn't say that the audit log is full** or that a change isn't in it
       yet. The others have the check `audit-log-stored` for that. Seen on a cluster.
 - [ ] **One open path makes `network-default-deny` Unknown too**, so the evidence says once more that something couldn't be checked.

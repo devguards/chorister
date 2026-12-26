@@ -647,6 +647,7 @@ func (s *summary) membershipSection() {
 	}
 	if len(s.c.memberships) == 0 {
 		s.line("Nobody has any.\n")
+		s.comingsAndGoings()
 		return
 	}
 	slices.SortStableFunc(s.c.memberships, func(a, b choristerv1alpha1.ChoDomainMembership) int {
@@ -670,6 +671,7 @@ func (s *summary) membershipSection() {
 		s.line(ownAccountLine)
 	}
 	s.sayWebhooks(shown)
+	s.comingsAndGoings()
 }
 
 func (s *summary) scanSection() {

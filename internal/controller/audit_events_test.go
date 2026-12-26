@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -995,6 +996,144 @@ var _ = Describe("Audit events", func() {
 		edit(sb, "bob", edits.Deletion, func() {})
 		settle(sr, sb)
 		Expect(events()).To(Equal([]string{"SandboxChanged by alice", "SandboxDestroyed by bob"}))
+	})
+
+	// The rights go at once. If somebody gives them back before the log has room, only an event from
+	// then can tell.
+	Describe("access that was gone while the log was full", func() {
+		var (
+			m    *choristerv1alpha1.ChoDomainMembership
+			sb   *choristerv1alpha1.ChoSandbox
+			r    *ChoDomainMembershipReconciler
+			sr   *ChoSandboxReconciler
+			then time.Time
+		)
+		rights := func() []string {
+			list := &rbacv1.RoleBindingList{}
+			Expect(k8sClient.List(ctx, list, client.MatchingLabels{labelMembership: name})).To(Succeed())
+			var got []string
+			for _, rb := range list.Items {
+				if rb.Namespace == name+"-api-sandbox-x" {
+					got = append(got, rb.Subjects[0].Name+" "+rb.RoleRef.Name)
+				}
+			}
+			return got
+		}
+		said := func() []string {
+			all := make([]string, 0, len(log.Events))
+			for _, e := range log.GetEvents() {
+				all = append(all, strings.TrimSpace(fmt.Sprintf("%s by %s: %s %s %s", e.Action, e.Actor,
+					cmp.Or(e.Details["identity"], e.Details["owner"]), e.Details["role"], e.Details["undone"])))
+			}
+			log.Events = nil
+			return all
+		}
+		// full is like refused, but the controller has to come more than once.
+		full := func(r reconcile.Reconciler, obj client.Object) {
+			for range 3 {
+				refused(r, obj)
+			}
+		}
+
+		BeforeEach(func() {
+			app := newApp("api")
+			newNamespace(name + "-api")
+			putOnRecord(app)
+			sb = &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+				Spec: choristerv1alpha1.ChoSandboxSpec{Application: name, Domain: "api", Name: "x", Owner: "ben"}}
+			Expect(k8sClient.Create(ctx, sb)).To(Succeed())
+			sr = &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+			settle(sr, sb)
+			then = time.Now()
+			r = &ChoDomainMembershipReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log, now: func() time.Time { return then }}
+			m = &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+				Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: name, Domain: "api", Identity: "ben", Role: "developer",
+					ExpiresAt: &metav1.Time{Time: then.Add(time.Hour)}}}
+			Expect(k8sClient.Create(ctx, m)).To(Succeed())
+			settle(r, m)
+			Expect(rights()).To(Equal([]string{"ben edit"}))
+			log.Events = nil
+		})
+		later := func() { m.Spec.ExpiresAt = &metav1.Time{Time: then.Add(24 * time.Hour)} }
+
+		It("has the role that was taken away and given back", func() {
+			edit(m, "ada", edits.Spec, later)
+			full(r, m)
+			Expect(rights()).To(Equal([]string{"ben edit"}))
+			edit(m, "ada", edits.Spec, func() { m.Spec.Role = "viewer" })
+			full(r, m)
+			Expect(rights()).To(BeEmpty())
+			edit(m, "carl", edits.Spec, func() { m.Spec.Role = "developer" })
+			full(r, m)
+			Expect(rights()).To(BeEmpty())
+			settle(r, m)
+			Expect(rights()).To(Equal([]string{"ben edit"}))
+			Expect(log.Events[1].Details).To(HaveKeyWithValue("reason", waitsReason))
+			Expect(log.Events[3].Details).To(HaveKeyWithValue("previous.state", "Replaced"))
+			Expect(said()).To(Equal([]string{"MembershipChanged by ada: ben developer", "MembershipReplaced by ada: ben developer",
+				"MembershipEdited by ada:", "MembershipGranted by carl: ben developer"}))
+		})
+
+		It("has the role that was gone while a higher one waited", func() {
+			edit(m, "ada", edits.Spec, later)
+			full(r, m)
+			edit(m, "ada", edits.Spec, func() { m.Spec.Role = "org-admin" })
+			full(r, m)
+			edit(m, "ada", edits.Spec, func() { m.Spec.Role = "developer" })
+			full(r, m)
+			Expect(rights()).To(BeEmpty())
+			settle(r, m)
+			Expect(rights()).To(Equal([]string{"ben edit"}))
+			Expect(said()).To(Equal([]string{"MembershipChanged by ada: ben developer", "MembershipReplaced by ada: ben developer",
+				"MembershipGranted by ada: ben developer"}))
+		})
+
+		It("has an end that came while a later one waited", func() {
+			end := m.Spec.ExpiresAt.UTC().Format(time.RFC3339)
+			edit(m, "ada", edits.Spec, later)
+			full(r, m)
+			then = then.Add(2 * time.Hour)
+			full(r, m)
+			Expect(rights()).To(BeEmpty())
+			Expect(m.Status.Phase).To(Equal("Expired"))
+			settle(r, m)
+			Expect(rights()).To(Equal([]string{"ben edit"}))
+			Expect(m.Status.Phase).To(Equal(membershipActive))
+			Expect(log.Events[1].Details).To(HaveKeyWithValue("expiresAt", end))
+			Expect(log.Events[2].Details).To(HaveKeyWithValue("previous.expiresAt", end))
+			Expect(said()).To(Equal([]string{"MembershipChanged by ada: ben developer", "MembershipExpired" + byController + ": ben developer",
+				"MembershipGranted by ada: ben developer"}))
+		})
+
+		It("has an end that somebody set and took back", func() {
+			edit(m, "ada", edits.Spec, later)
+			full(r, m)
+			edit(m, "ada", edits.Spec, func() { m.Spec.ExpiresAt = &metav1.Time{Time: then.Add(-time.Minute)} })
+			full(r, m)
+			Expect(rights()).To(BeEmpty())
+			edit(m, "carl", edits.Spec, later)
+			full(r, m)
+			settle(r, m)
+			Expect(said()).To(Equal([]string{"MembershipChanged by ada: ben developer", "MembershipEdited by ada:",
+				"MembershipExpired" + byController + ": ben developer", "MembershipGranted by carl: ben developer"}))
+		})
+
+		It("has the owner of a sandbox who wasn't for a while", func() {
+			for _, step := range []struct {
+				user, owner string
+				rights      []string
+			}{{"ada", "carl", nil}, {"ada", "dora", nil}, {"olga", "ben", nil}} {
+				edit(sb, step.user, edits.Spec, func() { sb.Spec.Owner = step.owner })
+				full(sr, sb)
+				settle(r, m)
+				Expect(rights()).To(Equal(step.rights))
+			}
+			settle(sr, sb)
+			settle(r, m)
+			Expect(rights()).To(Equal([]string{"ben edit"}))
+			Expect(said()).To(Equal([]string{"SandboxChanged by ada: carl", "SandboxOwnerRemoved by ada: carl",
+				"SandboxEdited by ada:", "SandboxChanged by olga: ben"}))
+		})
 	})
 
 	Describe("what a ChoNetwork opens to the internet and lets out", func() {

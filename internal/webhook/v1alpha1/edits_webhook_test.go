@@ -135,6 +135,42 @@ var _ = Describe("The notes about who changed an object", func() {
 		Expect(notes(app)).To(Equal(want))
 	})
 
+	It("should note whose access a change takes back", func() {
+		member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{GenerateName: "edits-", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "shop", Domain: "web", Identity: "ben", Role: "developer"}}
+		sandbox := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{GenerateName: "edits-", Namespace: "default"},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: "shop", Domain: "web", Name: "try", Owner: "ben"}}
+		for obj, step := range map[client.Object]struct {
+			neither, away, back func()
+			was, meanwhile      string
+		}{
+			member: {func() { member.Spec.ExpiresAt = &metav1.Time{Time: time.Now().Add(time.Hour)} },
+				func() { member.Spec.Role = "viewer" }, func() { member.Spec.Role = "developer" },
+				"ben as developer in domain shop/web", "ben as viewer in domain shop/web"},
+			sandbox: {func() {}, func() { sandbox.Spec.Owner = "carl" }, func() { sandbox.Spec.Owner = "ben" },
+				"ben as owner of sandbox try in domain shop/web", "carl as owner of sandbox try in domain shop/web"},
+		} {
+			Expect(controller.Create(ctx, obj)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(controller.Delete(ctx, obj))).To(Succeed()) })
+			for _, change := range []struct {
+				by client.Client
+				do func()
+			}{{alice, step.neither}, {alice, step.away}, {bob, step.back}} {
+				Expect(controller.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed())
+				change.do()
+				Expect(change.by.Update(ctx, obj)).To(Succeed())
+			}
+			closed := make([]string, 0, 2)
+			for _, e := range edits.Of(obj) {
+				for _, what := range e.Closed {
+					_, what, _ = strings.Cut(what, " ")
+					closed = append(closed, e.User+": "+what)
+				}
+			}
+			Expect(closed).To(Equal([]string{"alice: " + step.was, "bob: " + step.meanwhile}))
+		}
+	})
+
 	It("should note what a change takes back", func() {
 		app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "api", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"cart"}, Port: 8080}},
 			{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "api", Services: []string{"cart"}, Port: 8080}}}}

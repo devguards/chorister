@@ -22,6 +22,7 @@ package edits
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -109,6 +110,16 @@ type Edit struct {
 // Closing returns what to put into Closed when somebody takes this back at a time.
 func Closing(at time.Time, what string) string {
 	return at.UTC().Format(time.RFC3339) + " " + strings.ReplaceAll(what, "; ", ", ")
+}
+
+// Access is what a membership gives, as Closing and the evidence say it.
+func Access(identity, role, application, domain string) string {
+	return fmt.Sprintf("%s as %s in domain %s/%s", identity, role, application, domain)
+}
+
+// Ownership is the same for the owner of a sandbox.
+func Ownership(owner, sandbox, application, domain string) string {
+	return fmt.Sprintf("%s as owner of sandbox %s in domain %s/%s", owner, sandbox, application, domain)
 }
 
 // maxSingly is how many notes about a component there can be before those of one person

@@ -602,4 +602,5 @@ func (s *summary) loggedMemberships() {
 		s.line(ownAccountLine)
 	}
 	s.sayWebhooks(shown)
+	s.comingsAndGoings()
 }

@@ -272,6 +272,26 @@ func closedBy(req admission.Request, at time.Time) (closed []string, err error) 
 			return nil, err
 		}
 		all = opening.Closes(before, after)
+	case "ChoDomainMembership":
+		// An end that comes is up to the controller. It says so.
+		before, after := &choristerv1alpha1.ChoDomainMembership{}, &choristerv1alpha1.ChoDomainMembership{}
+		if err := errors.Join(json.Unmarshal(req.OldObject.Raw, before), json.Unmarshal(req.Object.Raw, after)); err != nil {
+			return nil, err
+		}
+		access := func(m choristerv1alpha1.ChoDomainMembershipSpec) string {
+			return edits.Access(m.Identity, m.Role, m.Application, m.Domain)
+		}
+		if was := access(before.Spec); was != access(after.Spec) {
+			all = []string{was}
+		}
+	case "ChoSandbox":
+		before, after := &choristerv1alpha1.ChoSandbox{}, &choristerv1alpha1.ChoSandbox{}
+		if err := errors.Join(json.Unmarshal(req.OldObject.Raw, before), json.Unmarshal(req.Object.Raw, after)); err != nil {
+			return nil, err
+		}
+		if sb := before.Spec; sb.Owner != after.Spec.Owner {
+			all = []string{edits.Ownership(sb.Owner, sb.Name, sb.Application, sb.Domain)}
+		}
 	}
 	for _, what := range all {
 		closed = append(closed, edits.Closing(at, what))

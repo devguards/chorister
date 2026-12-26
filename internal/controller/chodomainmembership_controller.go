@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"slices"
@@ -296,7 +295,13 @@ func (r *ChoDomainMembershipReconciler) keepRecordedEnd(ctx context.Context, mem
 	case recorded.IsZero():
 		return end, nil
 	case now.After(recorded):
-		return end, r.deleteMembershipBindings(ctx, membership, nil)
+		if err := r.deleteMembershipBindings(ctx, membership, nil); err != nil || !givesAccess(membership) {
+			return end, err
+		}
+		membership.Status.Phase = "Expired"
+		membership.Status.RoleBindingRef = ""
+		return end, auditGone(ctx, r.Client, r.AuditLogger, membership, givenFacts(membership), "Expired", auditActorController, map[string]string{
+			"reason": "somebody made the end a later one, but the audit log did not have that when it came"})
 	case end == nil || recorded.Before(end.Time):
 		return &metav1.Time{Time: recorded}, nil
 	}
@@ -309,23 +314,7 @@ func recordedEnd(membership *choristerv1alpha1.ChoDomainMembership) time.Time {
 	if onRecord(membership) {
 		return time.Time{}
 	}
-	var end string
-	for _, fact := range auditedFacts(membership.Status.Audited) {
-		if value, ok := strings.CutPrefix(fact, "expiresAt="); ok {
-			end = value
-		}
-	}
-	// An event that the log may not have yet: the facts are already those after it.
-	if audited := membership.Status.Audited; audited != nil {
-		for _, data := range audited.Pending {
-			var event audit.Event
-			if json.Unmarshal([]byte(data), &event) == nil && event.Details["previous.expiresAt"] != "" {
-				end = event.Details["previous.expiresAt"]
-				break
-			}
-		}
-	}
-	at, _ := time.Parse(time.RFC3339, end) // zero without an end
+	at, _ := time.Parse(time.RFC3339, factDetails(nil, givenFacts(membership))["expiresAt"]) // zero without an end
 	return at
 }
 
@@ -454,7 +443,10 @@ func (r *ChoDomainMembershipReconciler) reconcileMembershipBindings(ctx context.
 		}
 	}
 	if bindings.application {
-		// Not recorded as granted before the log has the reason.
+		// Not recorded as granted before the log has the reason. What is gone above is.
+		if err := auditReplaced(ctx, r.Client, r.AuditLogger, object); err != nil {
+			return none, err
+		}
 		return bindings, deliverAudit(ctx, r.Client, r.AuditLogger, object)
 	}
 	// New access only once it is on record.

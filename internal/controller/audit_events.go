@@ -644,14 +644,31 @@ const reasonNamespaceRefused = "NamespaceRefused"
 const (
 	membershipStateInvalid = "Invalid"
 	membershipStateRefused = "Refused"
+	// membershipStateReplaced is one of the log only: what it gave is gone, and what somebody made of
+	// it waits until the log has that.
+	membershipStateReplaced = "Replaced"
 )
+
+const waitsReason = "somebody changed it, and what it is now waits until the audit log has that. " +
+	"Somebody who has another role now kept what both allow in production, and in the sandboxes if that is the same there"
 
 // auditMembership records that a membership was granted, changed, expired,
 // deprovisioned or found invalid. Nothing is written when that is already on
 // record.
+//
+// Access goes at once, also while earlier events still wait for the log. Then its end is noted
+// behind them, once: what somebody gives back before the log has room would hide it. That
+// doesn't grow without limit, because what comes next has to wait.
 func auditMembership(ctx context.Context, c client.Client, logger audit.Logger, m *choristerv1alpha1.ChoDomainMembership, state, reason string) error {
-	if err := deliverAudit(ctx, c, logger, m); err != nil {
-		return err
+	if state == membershipActive && eventsWait(m) {
+		if err := auditReplaced(ctx, c, logger, m); err != nil {
+			return err
+		}
+	}
+	if state == membershipActive || !eventsWait(m) || !givesAccess(m) {
+		if err := deliverAudit(ctx, c, logger, m); err != nil {
+			return err
+		}
 	}
 	audited := m.Status.Audited
 	facts := append(membershipFacts(m), "state="+state)
@@ -706,6 +723,69 @@ func auditMembership(ctx context.Context, c client.Client, logger audit.Logger, 
 	return recordChange(ctx, c, logger, m, next, events...)
 }
 
+// eventsWait tells whether the log doesn't have all events about obj yet.
+func eventsWait(obj client.Object) bool {
+	audited := *auditSubjectOf(obj).audited
+	return audited != nil && len(audited.Pending) > 0
+}
+
+// givesAccess tells whether somebody has access by the last event about a membership.
+func givesAccess(m *choristerv1alpha1.ChoDomainMembership) bool {
+	return m.Status.Phase == membershipActive && slices.Contains(auditedFacts(m.Status.Audited), "state="+membershipActive)
+}
+
+// auditReplaced notes that what a membership gave is gone, if somebody made it another one, and that
+// waits for the log. A higher role counts, too: Kubernetes can't change the role of a RoleBinding, so
+// the old one goes before the new one is there.
+func auditReplaced(ctx context.Context, c client.Client, logger audit.Logger, m *choristerv1alpha1.ChoDomainMembership) error {
+	facts := givenFacts(m)
+	given, now := factDetails(nil, facts), factDetails(nil, membershipFacts(m))
+	same := func(key string) bool { return given[key] == now[key] }
+	if !givesAccess(m) || same("application") && same("domain") && same("identity") && same("role") {
+		return nil
+	}
+	details := map[string]string{"reason": waitsReason}
+	actor, _ := editor(m, details) // The others are for the event about what it is now.
+	return auditGone(ctx, c, logger, m, facts, membershipStateReplaced, actor, details)
+}
+
+// auditGone notes that what a membership gave is gone, with these facts, and in what state that
+// leaves it. What somebody made of it since stays for the next event, which says that there is access again.
+func auditGone(ctx context.Context, c client.Client, logger audit.Logger, m *choristerv1alpha1.ChoDomainMembership, facts []string, state, actor string, details map[string]string) error {
+	facts = append(slices.DeleteFunc(facts, func(fact string) bool { return strings.HasPrefix(fact, "state=") }), "state="+state)
+	maps.Copy(details, factDetails(nil, facts))
+	audited := m.Status.Audited
+	next := choristerv1alpha1.AuditedState{Generation: audited.Generation, Edits: audited.Edits, Facts: append(facts, askedFact+asker(m))}
+	return recordChange(ctx, c, logger, m, next, newAuditEvent(m, "Membership"+state, actor, auditResultSuccess, details))
+}
+
+// givenFacts returns the facts by which a membership gives access now. If an event waits for
+// the log, those on record are already the ones after it.
+func givenFacts(m *choristerv1alpha1.ChoDomainMembership) []string {
+	facts, before := withoutAsker(m), map[string]string{}
+	if m.Status.Audited != nil {
+		for _, line := range m.Status.Audited.Pending {
+			for detail, value := range eventIn(line).Details {
+				key, ok := strings.CutPrefix(detail, "previous.")
+				if _, known := before[key]; ok && !known {
+					before[key] = value
+				}
+			}
+		}
+	}
+	for i, fact := range facts {
+		key, _, _ := strings.Cut(fact, "=")
+		if value, ok := before[key]; ok {
+			facts[i] = key + "=" + value
+			delete(before, key)
+		}
+	}
+	if end, ok := before["expiresAt"]; ok { // It ended then, and now it never does.
+		facts = append(facts, "expiresAt="+end)
+	}
+	return facts
+}
+
 func membershipFacts(m *choristerv1alpha1.ChoDomainMembership) []string {
 	spec := writtenSpec(m)
 	facts := []string{
@@ -726,11 +806,21 @@ func membershipFacts(m *choristerv1alpha1.ChoDomainMembership) []string {
 	return facts
 }
 
-const sandboxRefusedFact = "state=refused"
+const (
+	sandboxRefusedFact = "state=refused"
+	// sandboxOwnerlessFact says that the owner by the last event has no rights any more, and
+	// that the new one waits until the log has the change.
+	sandboxOwnerlessFact = "state=ownerless"
+)
 
 // auditSandbox records that a sandbox was created or changed, or that it can't have
 // its namespace.
 func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb *choristerv1alpha1.ChoSandbox, refused error) error {
+	if eventsWait(sb) {
+		if err := auditOwnerless(ctx, c, logger, sb); err != nil {
+			return err
+		}
+	}
 	if err := deliverAudit(ctx, c, logger, sb); err != nil {
 		return err
 	}
@@ -764,6 +854,23 @@ func auditSandbox(ctx context.Context, c client.Client, logger audit.Logger, sb 
 	facts = append(facts, askedFact+asker(sb))
 	return recordChange(ctx, c, logger, sb, choristerv1alpha1.AuditedState{Generation: editedGeneration(sb), Facts: facts, Edits: edits.Last(edits.Of(sb))},
 		append(others, newAuditEvent(sb, action, actor, result, details))...)
+}
+
+// auditOwnerless notes that the owner of a sandbox has no rights in it any more, because
+// somebody gave it to another one, and that waits for the log. It does so once:
+// the rights go at once, and whoever gives it back before the log has room would hide that.
+func auditOwnerless(ctx context.Context, c client.Client, logger audit.Logger, sb *choristerv1alpha1.ChoSandbox) error {
+	facts := withoutAsker(sb)
+	details := factDetails(nil, facts)
+	if details["owner"] == "" || details["owner"] == sb.Spec.Owner || details["state"] != "" {
+		return nil
+	}
+	details["state"] = strings.TrimPrefix(sandboxOwnerlessFact, "state=")
+	details["reason"] = "somebody gave the sandbox to another owner, who has no rights in it until the audit log has that"
+	actor, _ := editor(sb, details) // The others are for the event about the new owner.
+	audited := sb.Status.Audited
+	return recordChange(ctx, c, logger, sb, choristerv1alpha1.AuditedState{Generation: audited.Generation, Edits: audited.Edits,
+		Facts: append(facts, sandboxOwnerlessFact, askedFact+asker(sb))}, newAuditEvent(sb, "SandboxOwnerRemoved", actor, auditResultSuccess, details))
 }
 
 // neverMade tells that a sandbox was over budget or refused from the start, or is new: there

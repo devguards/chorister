@@ -177,3 +177,75 @@ func TestMembershipsWithTheirEvents(t *testing.T) {
 		t.Errorf("the event isn't there:\n%s", s)
 	}
 }
+
+// Access goes at once and comes back only when the log has room. Part 4 says from when to when it was
+// gone, and by whom, whatever became of it since.
+func TestAccessThatWasGoneForAWhile(t *testing.T) {
+	const (
+		dev   = "ben as developer in domain shop/web"
+		admin = "ben as org-admin in domain shop/web"
+		owner = "ben as owner of sandbox try in domain shop/web"
+		intro = "Access that was gone for a while"
+	)
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	member := func(actor, action, role, state string, more ...string) audit.Event {
+		return logged(actor, action, "ChoDomainMembership/ben", append([]string{"application", shop, "domain", web, "identity", "ben", "role", role, "state", state}, more...)...)
+	}
+	sandbox := func(actor, action, who string, more ...string) audit.Event {
+		return logged(actor, action, "ChoSandbox/try", append([]string{"application", shop, "domain", web, "name", "try", "owner", who}, more...)...)
+	}
+	edited := func(actor, action, resource, takenBack string) audit.Event {
+		return logged(actor, action, resource, "takenBack", takenBack)
+	}
+	for name, test := range map[string]struct {
+		events      []audit.Event // one an hour
+		want, never []string
+	}{
+		"taken and given back while the log was full": {[]audit.Event{
+			member("ada", "MembershipGranted", "developer", "Active"),
+			member("ada", "MembershipReplaced", "developer", "Replaced", "editedAt", "2026-01-02T01:59:00Z", "takenBack", "2026-01-02T01:59:00Z "+dev),
+			edited("ada", "MembershipEdited", "ChoDomainMembership/ben", "2026-01-02T01:59:00Z "+dev),
+			member("carl", "MembershipGranted", "developer", "Active", "editedAt", "2026-01-02T02:30:00Z", "takenBack", "2026-01-02T02:30:00Z ben as viewer in domain shop/web"),
+		}, []string{
+			"- " + dev + ": gone from 2026-01-02 02:00:00 to 2026-01-02 04:00:00. Taken away by ada at 2026-01-02 01:59:00 (event 2), given back by carl at 2026-01-02 02:30:00 (event 4)",
+			"- ben as viewer in domain shop/web: declared, and taken back by carl at 2026-01-02 02:30:00 (event 4). Nobody had it",
+		}, []string{"No event says that it was gone"}},
+		"its end came": {[]audit.Event{
+			member("ada", "MembershipGranted", "developer", "Active"),
+			member("system:chorister-controller", "MembershipExpired", "developer", "Expired"),
+			member("ada", "MembershipGranted", "developer", "Active"),
+		}, []string{dev + ": gone from 2026-01-02 02:00:00 to 2026-01-02 03:00:00. Its end came (event 2), given back by ada at 2026-01-02 03:00:00 (event 3)"}, nil},
+		"chorister saw only the end of it": {[]audit.Event{
+			member("ada", "MembershipGranted", "developer", "Active"),
+			edited("ada", "MembershipEdited", "ChoDomainMembership/ben", "2026-01-02T01:10:00Z "+dev),
+			member("carl", "MembershipChanged", "developer", "Active", "undone", "x", "takenBack", "2026-01-02T01:20:00Z "+admin),
+		}, []string{
+			dev + ": taken back by ada at 2026-01-02 01:10:00 (event 2), and given again before event 3 was written. No event says that it was gone",
+			admin + ": declared, and taken back by carl at 2026-01-02 01:20:00 (event 3). Nobody had it",
+		}, []string{"gone from"}},
+		"another role, and that is that": {[]audit.Event{
+			member("ada", "MembershipGranted", "developer", "Active"),
+			member("ada", "MembershipChanged", "viewer", "Active", "takenBack", "2026-01-02T01:59:00Z "+dev),
+			member("ada", "MembershipRemoved", "viewer", ""),
+		}, nil, []string{intro}},
+		"the log begins with it": {[]audit.Event{
+			member("ada", "MembershipChanged", "viewer", "Active", "takenBack", "2026-01-02T00:59:00Z "+dev),
+		}, nil, []string{intro}},
+		"the owner of a sandbox": {[]audit.Event{
+			sandbox("ben", "SandboxCreated", "ben"),
+			sandbox("ada", "SandboxOwnerRemoved", "ben", "state", "ownerless"),
+			sandbox("olga", "SandboxChanged", "ben"),
+		}, []string{owner + ": gone from 2026-01-02 02:00:00 to 2026-01-02 03:00:00. Taken away by ada at 2026-01-02 02:00:00 (event 2), given back by olga"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for i := range test.events {
+				test.events[i].Timestamp = start.Add(time.Duration(i+1) * time.Hour)
+			}
+			end := start.Add(24 * time.Hour)
+			s := newSummary(&Manifest{Application: shop, CollectedAt: end, Period: Period{From: start, To: end}},
+				&content{memberships: []choristerv1alpha1.ChoDomainMembership{}, log: periodLog(start, end, test.events)})
+			s.membershipSection()
+			expectText(t, s.String(), test.want, test.never)
+		})
+	}
+}

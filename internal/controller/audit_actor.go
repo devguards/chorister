@@ -43,7 +43,7 @@ const (
 	actorOffRecordReason = "the record of the controller could not be relied on, and the object has no note about its last change, so the log may have the name already"
 
 	undoneDetail = "undone"
-	undoneReason = "it was changed and changed back before the controller looked, so nothing differs from the last event"
+	undoneReason = "it was changed and changed back before the log had it, so nothing differs from the last event"
 )
 
 // byOwnAccount notes in the details of an event about obj that somebody used chorister's own

@@ -25,6 +25,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 )
 
 const (
@@ -44,7 +45,7 @@ const (
 // membershipEvents say what access a membership gives, or that it gives none anymore. Each
 // has all the facts, so the last one says everything.
 var membershipEvents = []string{"MembershipGranted", "MembershipChanged", membershipExpired,
-	"MembershipDeprovisioned", "MembershipInvalid", "MembershipRefused", "MembershipRemoved"}
+	"MembershipDeprovisioned", "MembershipReplaced", "MembershipInvalid", "MembershipRefused", "MembershipRemoved"}
 
 // membershipKey is what an event and its membership have in common.
 func membershipKey(m *choristerv1alpha1.ChoDomainMembership) string {
@@ -190,5 +191,102 @@ func (s *summary) findMemberships(f *findings) {
 				detail: fmt.Sprintf("%s as %s in domain %s. chorister recorded the end only then. Perhaps it or the audit log was not running",
 					e.Details["identity"], e.Details["role"], e.Details["domain"])})
 		}
+	}
+}
+
+// sandboxEvents say who owns a sandbox, or that its owner has no rights there any more.
+var sandboxEvents = []string{"SandboxCreated", "SandboxChanged", "SandboxOwnerRemoved", "SandboxRefused", "SandboxDestroyed", "SandboxAutoDestroyed"}
+
+// editsOfAccess tell of changes that no other event has.
+var editsOfAccess = []string{"MembershipEdited", "SandboxEdited"}
+
+// accessBy returns what somebody has after an event, or "" for nothing.
+func accessBy(e *audit.Record) string {
+	d := e.Details
+	switch {
+	case slices.Contains(membershipEvents, e.Action) && d[factState] == membershipActive:
+		return edits.Access(d["identity"], d["role"], d["application"], d["domain"])
+	case (e.Action == "SandboxCreated" || e.Action == "SandboxChanged") && d["owner"] != "" && d[factState] == "":
+		return edits.Ownership(d["owner"], d["name"], d["application"], d["domain"])
+	}
+	return ""
+}
+
+// comings says which access was gone for a while in the period, and which somebody took back and
+// gave again before chorister could note it.
+func (s *summary) comings() (all []string) {
+	type gone struct {
+		since time.Time
+		by    string
+	}
+	type story struct {
+		now      string
+		had      map[string]bool
+		lost     map[string]gone
+		closings []closing
+	}
+	of := map[string]*story{}
+	for _, e := range s.history() {
+		isEdit := slices.Contains(editsOfAccess, e.Action)
+		if !isEdit && !slices.Contains(membershipEvents, e.Action) && !slices.Contains(sandboxEvents, e.Action) {
+			continue
+		}
+		key := e.Namespace + "/" + e.Resource
+		if of[key] == nil {
+			of[key] = &story{had: map[string]bool{}, lost: map[string]gone{}}
+		}
+		o := of[key]
+		o.closings = append(o.closings, closingsIn(&e)...)
+		if isEdit {
+			continue
+		}
+		next := accessBy(&e)
+		if o.now != "" && next != o.now {
+			lost := gone{e.Timestamp, "Taken away " + by(&e)}
+			if e.Action == membershipExpired {
+				lost.by = fmt.Sprintf("Its end came (event %d)", e.Seq)
+			}
+			for _, c := range o.closings {
+				if c.what == o.now {
+					lost.by = "Taken away " + byAt(c.by, c.Time)
+				}
+			}
+			o.lost[o.now] = lost
+		}
+		if next != "" {
+			say := func(format string, values ...any) {
+				if !s.before(&e) {
+					all = append(all, fmt.Sprintf(format, values...))
+				}
+			}
+			lost, back := o.lost[next]
+			if back {
+				say("%s: gone from %s to %s. %s, given back %s", text(next), at(lost.since), at(e.Timestamp), lost.by, by(&e))
+				delete(o.lost, next)
+			}
+			said := map[string]bool{}
+			for _, c := range o.closings {
+				switch {
+				case said[c.what]:
+				case c.what == next && next == o.now:
+					say("%s: taken back %s, and given again before event %d was written. No event says that it was gone, so chorister may not have looked in between",
+						text(c.what), byAt(c.by, c.Time), e.Seq)
+				case c.what != next && len(o.had) > 0 && !o.had[c.what]:
+					say("%s: declared, and taken back %s. Nobody had it, because chorister gives access only after an event about it", text(c.what), byAt(c.by, c.Time))
+				}
+				said[c.what] = true
+			}
+			o.had[next], o.closings = true, nil
+		}
+		o.now = next
+	}
+	return all
+}
+
+// comingsAndGoings is the end of the part about access.
+func (s *summary) comingsAndGoings() {
+	if all := s.comings(); len(all) > 0 {
+		s.line("Access that was gone for a while, or that somebody took back and gave again. In production, what an old and a new role both allow stayed:\n")
+		s.list(all)
 	}
 }
