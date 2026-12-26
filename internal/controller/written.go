@@ -221,6 +221,13 @@ func compareValues(path string, want, got any, report func(field string, want, g
 				child = path + itemName(name)
 			}
 			wanted, there := w[name], g[name]
+			report := report
+			if name == "args" {
+				plain := report
+				report = func(field string, want, got any) {
+					plain(field, argumentsAfter(w["command"], want), argumentsAfter(g["command"], got))
+				}
+			}
 			switch {
 			case isEmpty(wanted) && isEmpty(there):
 				// A selector without conditions selects everything. Empty ones of these say nothing.

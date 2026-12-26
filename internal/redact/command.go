@@ -1,0 +1,786 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+	http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package redact
+
+import (
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Commands and arguments are on record because they are what ran, and people write passwords into them in many ways.
+// So this reads them like the program does that gets them: word by word, and a text for a shell like a shell. What may
+// be a secret is hidden up to the end of its word, never the words after it: else X_TOKEN=1 would hide the program that
+// comes next. If it isn't clear whether a word is a secret, it goes. docs/evidence.md says what this can't recognise.
+
+// maxDepth is how many scripts in scripts are read. What is deeper counts as one word.
+const maxDepth = 8
+
+var (
+	// secretArgument is secretName for a command, where the rest stays readable if one word too many goes.
+	secretArgument = regexp.MustCompile(secretName.String() + `|pass\d*$|keys?\d*$|auth$|creds?$|jwt|(?:^|[_.-])ps?w$|otp$|community$`)
+	// nameOf is a name and what stands between it and its value.
+	nameOf = regexp.MustCompile(`([\w.-]+)["'\]\\)]*[ \t]*(?:[+?:]?=[=>]?|:)["' \t]*`)
+	// lastNamed is a name at the end of a word, whose value is the next one.
+	lastNamed = regexp.MustCompile(`([\w.-]+)["'\]\\)]*$`)
+	between   = regexp.MustCompile(`^(?:[+?:]?=[=>]?|:)$`)
+	// A switch such as SKIP_AUTH=true is no secret, and matters. Neither is the path of a file.
+	isSwitch = regexp.MustCompile(`^(?i:true|false)(?:$|[\s,;&"'})\]])`)
+	// isHidden is a value that cleanAddress has hidden.
+	isHidden   = regexp.MustCompile(`^\*\*\*(?:$|[\s,;&#"')}\]])`)
+	namesAFile = regexp.MustCompile(`(?i)(?:file|path|dir)$`)
+
+	// name:secret@ without a scheme, as in the address of a database for a program in Go.
+	loginAt = regexp.MustCompile(`[^\s"'=,/@:]+:[^\s"'/][^\s"']*@`)
+	// A login with a space in it, which isn't a valid address.
+	loginWithSpace = regexp.MustCompile(`(://)[^/?#\s@:]*:[^/@]*@`)
+	knownToken     = regexp.MustCompile(`\b(?:[sr]k_(?:live|test)_|sk-|npm_|dckr_pat_|AIza|hvs\.|SG\.|AGE-SECRET-KEY-)[\w.-]{10,}`)
+	sqlFunction    = regexp.MustCompile(`(?i)(\bpassword\s*\(\s*)[^)]+`)
+	sqlSecret      = regexp.MustCompile(`(?i)(\b(?:password|identified(?:\s+with\s+\S+)?\s+(?:by|as))(?:\s+password)?\s*[=(]?\s*E?)(?:'(?:[^'\\]|''|\\.)*'|\$\$.*?\$\$)`)
+
+	option       = regexp.MustCompile(`^--?[A-Za-z][\w.-]*$`)
+	looksLikeOne = regexp.MustCompile(`^--?$|^--[A-Za-z]|^-.$`)
+	loginOption  = regexp.MustCompile(`^(?:-[A-Za-z]*[uU]|--[\w.-]*user(?:name)?|--cert)$`)
+	headerOption = regexp.MustCompile(`^(?:-[A-Za-z]*H|--?[\w.-]*header)$`)
+	headerName   = regexp.MustCompile(`^[\w-]+$`)
+	// These headers say what a request does.
+	plainHeader = regexp.MustCompile(`(?i)^(?:content-type|content-length|accept(?:-[a-z]+)?|host|user-agent|cache-control|connection|origin)$`)
+	// longP are options that begin with -p and are no password behind it.
+	longP = regexp.MustCompile(`^-(?:pass|passwd|password|passphrase|private|port|path|profile|print0?|prune|perm|pid|plugin|prefix|project|param|proto|protocol|policy|prod|pod|provider|peer|proxy|publish|process|period|parallel|page|platform|package|priority)(?:s|file)?(?:[-_.=].*)?$`)
+
+	scriptOption = regexp.MustCompile(`^(?:-c|--?(?:command|eval|execute|exec))$`)
+	shellOptions = regexp.MustCompile(`^(?:--?[\w-]*|\+[A-Za-z]+)$`)
+	shellOption  = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
+
+	// readsSecret is a word of a program that reads a password from what is piped to it.
+	readsSecret = regexp.MustCompile(`(?i)^-.*(?:pass|secret|token|key).*(?:stdin|fd)|^(?:\S*/)?(?:ch)?g?passwd$|^stdin$`)
+	secretFile  = regexp.MustCompile(`(?i)(?:pass|secret|token|cred|netrc|key)[^/]*$`)
+)
+
+// flags are the letters after which a program gets a secret. Without any it is p, unless the program is here.
+var flags = programs(map[string]string{
+	"p": "mysql mysqldump mysqladmin mysqlimport mysqlcheck mysqlshow mysqlpump mysqlsh mariadb mariadb-dump mariadb-admin mariadb-import mariadb-check " +
+		"mongo mongosh mongodump mongorestore mongoexport mongoimport mongostat sshpass 7z 7za login",
+	"a":   "redis-cli valkey-cli keydb-cli redis-benchmark valkey-benchmark",
+	"w":   "ldapsearch ldapadd ldapmodify ldapdelete ldapwhoami ldapcompare",
+	"was": "ldappasswd",
+	"P":   "sqlcmd bcp mosquitto_pub mosquitto_sub mosquitto_rr zip unzip", //nolint:misspell // that is its name
+	"NP":  "ssh-keygen",
+	"cAX": "snmpget snmpwalk snmpset snmpbulkwalk",
+	"b":   "curl",
+	"": "bash sh ash dash zsh ksh mkdir rmdir cp mv install tar ssh sshd scp sftp psql pg_dump pg_dumpall pg_restore pg_isready pg_basebackup createdb dropdb vacuumdb postgres " +
+		"redis-server valkey-server nats-server docker podman nerdctl crictl ctr ps top lsof netstat ss nc ncat netcat nmap iptables ip6tables nsenter unshare strace gdb perf taskset " +
+		"renice ionice chrt prlimit time command type trap set export declare test make patch sudo su doas python python3 perl ruby node java nginx kubectl oc helm wget openssl",
+})
+
+// languages are programs that get a text to run after these letters. A shell gets it after any that has a c in it.
+var languages = programs(map[string]string{
+	"c": "bash sh ash dash zsh ksh python python3 psql", "e": "ruby lua mysql mariadb", "eE": "perl", "ep": "node", "r": "php", "": "mongosh mongo eval trap ssh watch",
+})
+
+func programs(by map[string]string) map[string]string {
+	all := map[string]string{}
+	for letters, names := range by {
+		for name := range strings.FieldsSeq(names) {
+			all[name] = letters
+		}
+	}
+	return all
+}
+
+func isShell(name string) bool {
+	return slices.Contains([]string{"bash", "sh", "ash", "dash", "zsh", "ksh"}, name)
+}
+
+// Command returns a command or its arguments without what looks like a secret. before is the command that stands
+// before arguments: it says what they mean.
+func Command(before, value any) any {
+	switch v := value.(type) {
+	case string:
+		return script(v, 0, false)
+	case []any:
+		first := texts(before)
+		clean := listWords(append(first, texts(v)...), 0)[len(first):]
+		all := make([]any, len(v))
+		for i := range v {
+			if _, ok := v[i].(string); ok {
+				all[i] = clean[i]
+			} else {
+				all[i] = Secrets(v[i])
+			}
+		}
+		return all
+	}
+	return Secrets(value)
+}
+
+func texts(value any) []string {
+	switch v := value.(type) {
+	case string:
+		return strings.Fields(v)
+	case []any:
+		all := make([]string, len(v))
+		for i := range v {
+			all[i], _ = v[i].(string)
+		}
+		return all
+	}
+	return nil
+}
+
+// listWords returns the words of one command without secrets.
+func listWords(all []string, depth int) []string {
+	clean := make([]string, len(all))
+	r := reader{depth: depth, letters: "p"}
+	for i, is := range all {
+		how := r.next
+		r.next = nil
+		if how != nil && !looksLikeOne.MatchString(is) {
+			clean[i] = how(is)
+			if isSwitch.MatchString(is) {
+				clean[i] = is
+			}
+			continue
+		}
+		isOption := strings.HasPrefix(is, "-")
+		if r.isScript {
+			isOption = shellOptions.MatchString(is)
+		}
+		switch {
+		case isOption:
+			clean[i] = r.option(is)
+		case r.isScript:
+			clean[i], r.isScript = r.inside(is), false
+		default:
+			before := ""
+			if i > 0 {
+				before = all[i-1]
+			}
+			clean[i] = r.plainWord(before, is)
+		}
+	}
+	return clean
+}
+
+// reader knows what the words of a command so far say about the next one.
+type reader struct {
+	depth int
+	next  func(string) string // for the next word, if the one before it says what it is
+	// letters are those of flags, and runs those of languages, of the last program with a name in there.
+	letters, runs                     string
+	known, openssl, isLanguage, shell bool
+	sets, identified                  bool // after set, and after IDENTIFIED in SQL
+	isScript                          bool // the next word that is no option is a script
+}
+
+func hide(string) string { return Hidden }
+
+func (r *reader) inside(text string) string { return script(text, r.depth+1, false) }
+
+// plainWord returns a word that is no option. before is the one before it.
+func (r *reader) plainWord(before, is string) string {
+	program := path.Base(is)
+	if its, ok := flags[program]; ok {
+		r.letters, r.known, r.openssl = its, true, program == "openssl"
+	}
+	if its, ok := languages[program]; ok {
+		r.runs, r.isLanguage, r.shell = its, true, isShell(program)
+	}
+	switch lower := strings.ToLower(is); {
+	case lower == "password", r.identified && (lower == "by" || lower == "as"): // SQL
+		r.next = hide
+	case lower == "identified":
+		r.identified = true
+	case lower == "set", lower == "setenv":
+		r.sets = true
+	case r.sets && secretArgument.MatchString(is) && !strings.Contains(is, "="):
+		r.next = hide
+	case between.MatchString(is) && endsWithSecret(before), strings.HasSuffix(is, ":") && endsWithSecret(strings.TrimSuffix(is, ":")):
+		r.next = hide
+	case r.isLanguage && r.runs == "" && strings.ContainsAny(is, " \t\n"):
+		return r.inside(is)
+	}
+	return word(is)
+}
+
+// option returns an option, and says what the next word is.
+func (r *reader) option(is string) string {
+	if isLetter(is, r.letters) && len(is) > 2 && (r.known || !longP.MatchString(is)) { // -pPASSWORD
+		if !r.known && secretArgument.MatchString(is) {
+			r.next = hide // It could also be -pgToken x.
+		}
+		return is[:2] + Hidden
+	}
+	if name, value, found := strings.Cut(is, "="); found {
+		switch {
+		case loginOption.MatchString(name):
+			return name + "=" + login(value)
+		case headerOption.MatchString(name):
+			return name + "=" + header(value)
+		case scriptOption.MatchString(name):
+			return name + "=" + r.inside(value)
+		case name == literalOption:
+			return name + "=" + literal(value)
+		}
+	}
+	if len(is) > 2 && strings.Contains(is, ":") {
+		switch is[:2] {
+		case "-u", "-U":
+			return is[:2] + login(is[2:])
+		case "-H":
+			return is[:2] + header(is[2:])
+		}
+	}
+	r.next = r.after(is)
+	return word(is)
+}
+
+const literalOption = "--from-literal" // of kubectl create secret
+
+func literal(is string) string {
+	name, _, _ := strings.Cut(is, "=")
+	return name + "=" + Hidden
+}
+
+// after returns what to do with the word after an option.
+func (r *reader) after(is string) func(string) string {
+	switch {
+	case len(is) == 2 && isLetter(is, r.letters), r.openssl && is == "-k":
+		return hide
+	case r.shell && shellOption.MatchString(is), scriptOption.MatchString(is), r.isLanguage && len(is) == 2 && isLetter(is, r.runs):
+		r.isScript = true
+	case r.isScript && is == "-o":
+		return word // of a shell: -o pipefail
+	case is == literalOption:
+		return literal
+	case loginOption.MatchString(is), is == "-E" && r.letters == "b":
+		return login
+	case headerOption.MatchString(is):
+		return header
+	case !option.MatchString(is) || !secretArgument.MatchString(is) || strings.HasSuffix(is, "-stdin"):
+	case namesAFile.MatchString(is):
+		return func(is string) string {
+			if isPath(is) {
+				return word(is)
+			}
+			return Hidden
+		}
+	default:
+		return hide
+	}
+	return nil
+}
+
+func isLetter(is, letters string) bool {
+	return len(is) > 1 && is[0] == '-' && strings.IndexByte(letters, is[1]) >= 0
+}
+
+func isPath(is string) bool { return strings.HasPrefix(is, "/") || strings.HasPrefix(is, "./") }
+
+func endsWithSecret(is string) bool {
+	name := lastNamed.FindStringSubmatch(is)
+	return name != nil && secretArgument.MatchString(name[1])
+}
+
+// login hides the password in name:password.
+func login(is string) string {
+	at := strings.IndexAny(is, ":%")
+	switch {
+	case at < 0 || strings.Contains(is, "://"):
+		return word(is)
+	case at == len(is)-1: // Then the name is a token.
+		return Hidden + is[at:]
+	}
+	return word(is[:at]) + is[at:at+1] + Hidden
+}
+
+func header(is string) string {
+	name, value, found := strings.Cut(is, ":")
+	if !found || strings.TrimSpace(value) == "" || strings.HasPrefix(value, "//") || !headerName.MatchString(name) || plainHeader.MatchString(name) {
+		return word(is)
+	}
+	return name + ": " + Hidden
+}
+
+// word returns one word without secrets. What comes after the name of one goes up to the end.
+func word(is string) string {
+	if isJSON(is) {
+		return jsonText(is, word, true)
+	}
+	is = address.ReplaceAllStringFunc(loginWithSpace.ReplaceAllString(is, "${1}"+Hidden+"@"), cleanAddress)
+	if !strings.Contains(is, "@sha256:") { // of an image, see imageLogin
+		var clean strings.Builder
+		from := 0
+		for _, at := range loginAt.FindAllStringIndex(is, -1) {
+			if !strings.HasSuffix(is[:at[0]], "://") {
+				clean.WriteString(is[from:at[0]] + Hidden + "@")
+				from = at[1]
+			}
+		}
+		is = clean.String() + is[from:]
+	}
+	is = sqlFunction.ReplaceAllString(is, "${1}"+Hidden)
+	is = knownToken.ReplaceAllString(sqlSecret.ReplaceAllString(is, "${1}'"+Hidden+"'"), Hidden)
+	for from := 0; ; {
+		at := nameOf.FindStringSubmatchIndex(is[from:])
+		if at == nil {
+			break
+		}
+		name, rest := is[from+at[2]:from+at[3]], is[from+at[1]:]
+		if secretArgument.MatchString(name) && rest != "" && !strings.HasPrefix(rest, "//") && !isHidden.MatchString(rest) &&
+			!isSwitch.MatchString(rest) && (!namesAFile.MatchString(name) || !isPath(rest)) {
+			is = is[:from+at[1]] + Hidden
+			break
+		}
+		from += at[1]
+	}
+	return plain(is)
+}
+
+// piece is a word of a script, or what stands between two.
+type piece struct {
+	raw, clean string
+	kind       pieceKind
+	value      string   // what the shell makes of a word, with a mark for each of inside
+	inside     []string // $(...) and `...`
+}
+
+type pieceKind int
+
+const (
+	isGap pieceKind = iota // spaces and signs such as | and ;
+	isWord
+	isComment
+	isBody // the lines of a heredoc
+)
+
+// firstMark stands for the first script in a word, and those after it for the others. They are for private use.
+const (
+	firstMark = rune(0xF0000)
+	maxMarks  = 0xFFFD
+)
+
+// one command of a script.
+type simpleCommand struct {
+	words, files, fed, bodies []*piece // fed is what comes after <<<
+	from                      *simpleCommand
+}
+
+// script returns a text for a shell without secrets. All else in it stays as it is. makesSecret is true if what it
+// writes is one: then so is what it passes to echo.
+func script(text string, depth int, makesSecret bool) string {
+	if depth > maxDepth {
+		return word(text)
+	}
+	pieces := split(text)
+	now := &simpleCommand{}
+	all := []*simpleCommand{now}
+	var waiting []*simpleCommand // for the lines of a heredoc
+	redirect := ""
+	for i := range pieces {
+		one := &pieces[i]
+		one.clean = one.raw
+		switch one.kind {
+		case isWord:
+			switch {
+			case redirect == "":
+				now.words = append(now.words, one)
+			case redirect == "<<<":
+				now.fed = append(now.fed, one)
+			case strings.HasPrefix(redirect, "<<"): // how the heredoc ends
+				waiting = append(waiting, now)
+			default:
+				now.files = append(now.files, one)
+			}
+			redirect = ""
+		case isComment:
+			one.clean = lines(one.raw)
+		case isBody:
+			if len(waiting) > 0 {
+				waiting[0].bodies, waiting = append(waiting[0].bodies, one), waiting[1:]
+			}
+		case isGap:
+			switch sign := strings.TrimSpace(one.raw); {
+			case sign == "" && !strings.Contains(one.raw, "\n"):
+			case strings.ContainsAny(sign, "<>"):
+				redirect = sign
+			default:
+				next := &simpleCommand{}
+				if sign == "|" || sign == "|&" {
+					next.from = now
+				}
+				now, redirect = next, ""
+				all = append(all, now)
+			}
+		}
+	}
+	for _, one := range all {
+		one.hide(depth, makesSecret)
+	}
+	var clean strings.Builder
+	stuck := false
+	for i := range pieces {
+		is := pieces[i].write(depth)
+		if pieces[i].kind == isWord {
+			ends := Item(is)
+			if hidden := i+2 < len(pieces) && pieces[i+1].raw == " " && pieces[i+2].clean == Hidden; !hidden || strings.TrimRight(ends, `"`) != is {
+				is = ends // Before what is hidden already, as in --password ***, nothing needs an end.
+			}
+		}
+		// Whatever cleans the whole text later takes *** and what sticks to it for one secret.
+		if stuck && is != "" && !strings.ContainsAny(is[:1], " \t\n") {
+			clean.WriteByte(' ')
+		}
+		clean.WriteString(is)
+		stuck = strings.HasSuffix(is, Hidden)
+	}
+	return clean.String()
+}
+
+func (c *simpleCommand) hide(depth int, makesSecret bool) {
+	is := make([]string, len(c.words))
+	for i := range is {
+		is[i] = c.words[i].value
+	}
+	for i, clean := range listWords(is, depth) {
+		c.words[i].clean = clean
+	}
+	for _, file := range c.files {
+		file.clean = word(file.value)
+		makesSecret = makesSecret || secretFile.MatchString(file.value)
+	}
+	if makesSecret {
+		c.hideEcho()
+	}
+	reads := slices.ContainsFunc(is, readsSecret.MatchString)
+	if reads && c.from != nil {
+		c.from.hideEcho()
+	}
+	for _, text := range c.fed {
+		if text.clean = word(text.value); reads {
+			text.clean = Hidden
+		}
+	}
+	runs := slices.ContainsFunc(is, func(is string) bool { _, ok := languages[path.Base(is)]; return ok })
+	for _, body := range c.bodies {
+		switch {
+		case runs:
+			body.clean = script(body.raw, depth+1, false)
+		case reads:
+			body.clean = Hidden + "\n"
+		default:
+			body.clean = lines(body.raw)
+		}
+	}
+}
+
+// hideEcho hides what a command such as echo writes.
+func (c *simpleCommand) hideEcho() {
+	echo := slices.IndexFunc(c.words, func(one *piece) bool { return path.Base(one.value) == "echo" || path.Base(one.value) == "printf" })
+	if echo < 0 {
+		return
+	}
+	for _, one := range c.words[echo+1:] {
+		if !looksLikeOne.MatchString(one.value) {
+			one.clean = Hidden
+		}
+	}
+}
+
+// lines is for a text that isn't a command, such as the settings that a script writes into a file.
+func lines(text string) string {
+	all := strings.SplitAfter(plain(text), "\n")
+	for i, line := range all {
+		content := strings.TrimSuffix(line, "\n")
+		all[i] = Settings(word(content)) + line[len(content):]
+	}
+	return strings.Join(all, "")
+}
+
+// write returns the piece for the clean script. A word that nobody had to change stays as it was written.
+func (p *piece) write(depth int) string {
+	if p.kind != isWord {
+		return p.clean
+	}
+	if p.clean == p.value || p.clean == p.raw {
+		var is strings.Builder
+		rest := p.raw
+		for _, inside := range p.inside {
+			before, after, _ := strings.Cut(rest, inside)
+			is.WriteString(before + writeInside(inside, depth, false))
+			rest = after
+		}
+		is.WriteString(rest)
+		if p.raw == "KEY-----" { // Unquoted, it is a word of its own.
+			is.WriteString(`"`)
+		}
+		return is.String()
+	}
+	is, shown := p.clean, map[rune]bool{}
+	for _, one := range is {
+		shown[one] = true
+	}
+	for i := range p.inside { // What makes the secret is no secret, and it runs.
+		if mark := firstMark + rune(i); !shown[mark] {
+			is += " " + string(mark)
+		}
+	}
+	if !plainWord.MatchString(is) {
+		is = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(is) + `"`
+	}
+	var clean strings.Builder
+	for _, one := range is {
+		if i := int(one - firstMark); i >= 0 && i < len(p.inside) {
+			clean.WriteString(writeInside(p.inside[i], depth, !shown[one]))
+		} else {
+			clean.WriteRune(one)
+		}
+	}
+	return clean.String()
+}
+
+func writeInside(inside string, depth int, makesSecret bool) string {
+	open, end := inside[:1], inside[len(inside)-1:]
+	if open == "$" {
+		open = "$("
+	}
+	text := script(inside[len(open):len(inside)-1], depth+1, makesSecret)
+	if strings.HasSuffix(text, Hidden) {
+		text += " "
+	}
+	return open + text + end
+}
+
+// split returns the pieces of a script. If it isn't one that a shell would take, a quotation mark is a letter.
+func split(text string) []piece {
+	var all []piece
+	var ends []string // of the heredocs that begin in this line
+	var never lost
+	redirect := ""
+	add := func(kind pieceKind, end int) {
+		one := piece{raw: text[:end], kind: kind}
+		if kind == isWord {
+			one.value, one.inside = unquote(one.raw)
+			if strings.HasPrefix(redirect, "<<") && redirect != "<<<" {
+				ends = append(ends, one.value)
+			}
+			redirect = ""
+		}
+		all = append(all, one)
+		text = text[end:]
+	}
+	for text != "" {
+		switch c := text[0]; {
+		case c == '\n':
+			add(isGap, 1)
+			for _, end := range ends {
+				add(isBody, bodyEnd(text, end))
+			}
+			ends = nil
+		case strings.IndexByte(" \t\r", c) >= 0:
+			add(isGap, len(text)-len(strings.TrimLeft(text, " \t\r")))
+		case c == '#':
+			end := strings.IndexByte(text, '\n')
+			if end < 0 {
+				end = len(text)
+			}
+			add(isComment, end)
+		case strings.IndexByte(signs, c) >= 0:
+			sign := operator.FindString(text)
+			if strings.ContainsAny(sign, "<>") {
+				redirect = sign
+			}
+			add(isGap, len(sign))
+		default:
+			add(isWord, wordEnd(text, &never))
+		}
+	}
+	return all
+}
+
+const signs = ";&|()<>"
+
+var (
+	operator  = regexp.MustCompile(`^(?:<<<|<<-?|<>|<&|>>|>\||>&|&>>?|&&|\|\||\|&|;;?&?|[;&|()<>])`)
+	plainWord = regexp.MustCompile(`^[\w@%+=:,./*~^-]+$`)
+	// opensList is what a word with ( in it begins with.
+	opensList = regexp.MustCompile(`(?i)(?:=|password)$`)
+)
+
+// bodyEnd returns where the lines of a heredoc end, before the line that says so.
+func bodyEnd(text, end string) int {
+	at := 0
+	for _, line := range strings.SplitAfter(text, "\n") {
+		if strings.TrimRight(strings.TrimLeft(line, "\t"), "\n") == end {
+			break
+		}
+		at += len(line)
+	}
+	return at
+}
+
+// lost says that nothing ends what begins with a quotation mark, so that nobody looks for it again and again.
+type lost map[byte]bool
+
+func (l *lost) closing(text string, from int, end byte) int {
+	if (*l)[end] {
+		return -1
+	}
+	at := closing(text, from, end)
+	if at < 0 {
+		if *l == nil {
+			*l = lost{}
+		}
+		(*l)[end] = true
+	}
+	return at
+}
+
+func wordEnd(text string, never *lost) int {
+	at := 0
+	for at < len(text) {
+		c, next, end := text[at], at+1, byte(0)
+		switch {
+		case c == '(' && at > 0 && opensList.MatchString(text[max(0, at-8):at]):
+			end = ')'
+		case strings.IndexByte(" \t\r\n"+signs, c) >= 0:
+			return at
+		case c == '\\':
+			at += 2
+			continue
+		case c == '\'' || c == '"' || c == '`':
+			end = c
+		case strings.HasPrefix(text[at:], "$'"):
+			next, end = at+2, withEscapes
+		case strings.HasPrefix(text[at:], "$("):
+			next, end = at+2, ')'
+		case strings.HasPrefix(text[at:], "${"):
+			next, end = at+2, '}'
+		}
+		if end != 0 {
+			if is := never.closing(text, next, end); is >= 0 {
+				next = is + 1
+			}
+		}
+		at = next
+	}
+	return min(at, len(text))
+}
+
+// withEscapes is the end of $'...', where \' isn't one.
+const withEscapes = 1
+
+// closing returns where the text from there on has the end of what began before it, or -1.
+func closing(text string, from int, end byte) int {
+	open := []byte{end}
+	for at := from; at < len(text); at++ {
+		c, in := text[at], open[len(open)-1]
+		switch {
+		case in == '\'':
+			if c == in {
+				open = open[:len(open)-1]
+			}
+		case c == '\\':
+			at++
+		case c == in, in == withEscapes && c == '\'':
+			open = open[:len(open)-1]
+		case in == withEscapes:
+		case in != '"' && strings.HasPrefix(text[at:], "$'"):
+			open = append(open, withEscapes)
+			at++
+		case strings.HasPrefix(text[at:], "$("):
+			open = append(open, ')')
+			at++
+		case strings.HasPrefix(text[at:], "${"):
+			open = append(open, '}')
+			at++
+		case c == '`' && !slices.Contains(open[max(0, len(open)-4):], '`'):
+			open = append(open, '`')
+		case in == '"':
+		case c == '"', c == '\'':
+			open = append(open, c)
+		case c == '(' && in == ')':
+			open = append(open, ')')
+		case c == '#' && in == ')' && strings.IndexByte(" \t\n;(|&", text[max(at-1, 0)]) >= 0:
+			line := strings.IndexByte(text[at:], '\n')
+			if line < 0 {
+				return -1
+			}
+			at += line
+		}
+		if len(open) == 0 {
+			return at
+		}
+	}
+	return -1
+}
+
+var escapes = strings.NewReplacer(`\\`, `\`, `\n`, "\n", `\t`, "\t", `\r`, "\r", `\'`, "'", `\"`, `"`)
+
+// unquote returns what a shell makes of a word, with a mark for each script in it, and these scripts.
+func unquote(raw string) (string, []string) {
+	if !strings.ContainsAny(raw, "'\"\\`$") {
+		return raw, nil
+	}
+	var is strings.Builder
+	var inside []string
+	var never lost
+	double := false
+	for at := 0; at < len(raw); at++ {
+		c, next, end := raw[at], at+1, byte(0)
+		switch {
+		case c == '\\' && next < len(raw):
+			if at = next; double && strings.IndexByte("\"\\`$\n", raw[at]) < 0 {
+				is.WriteByte(c)
+			}
+			if raw[at] != '\n' {
+				is.WriteByte(raw[at])
+			}
+			continue
+		case c == '"' && (double || never.closing(raw, next, c) >= 0):
+			double = !double
+			continue
+		case c == '\'' && !double:
+			if close := never.closing(raw, next, c); close >= 0 {
+				is.WriteString(raw[next:close])
+				at = close
+				continue
+			}
+		case c == '`':
+			end = c
+		case strings.HasPrefix(raw[at:], "$("):
+			next, end = at+2, ')'
+		case !double && strings.HasPrefix(raw[at:], "$'"):
+			if close := never.closing(raw, at+2, withEscapes); close >= 0 {
+				is.WriteString(escapes.Replace(raw[at+2 : close]))
+				at = close
+				continue
+			}
+		}
+		if end != 0 && len(inside) < maxMarks {
+			if close := never.closing(raw, next, end); close >= 0 {
+				is.WriteRune(firstMark + rune(len(inside)))
+				inside = append(inside, raw[at:close+1])
+				at = close
+				continue
+			}
+		}
+		is.WriteByte(c)
+	}
+	return is.String(), inside
+}

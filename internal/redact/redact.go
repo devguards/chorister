@@ -33,48 +33,37 @@ const Hidden = "***"
 
 // Fields returns a copy of a decoded JSON value without the values of fields that often
 // hold a secret, and with Text applied to all others and to the names of all fields.
-func Fields(value any) any { return fields(value, func(any) any { return Hidden }) }
+func Fields(value any) any {
+	return fields(value, Text, func(any, any) any { return Hidden })
+}
 
 // Runs is Fields for something that somebody changed or made past chorister. Its commands and arguments
 // stay, like in Secrets: they are what it did.
-func Runs(value any) any { return hideInSQL(fields(value, Secrets)) }
-
-// hideInSQL hides the password in statements such as ALTER ROLE a PASSWORD '...'.
-func hideInSQL(value any) any {
-	switch v := value.(type) {
-	case string:
-		return sqlPassword.ReplaceAllString(v, "${1}"+Hidden)
-	case []any:
-		for i := range v {
-			v[i] = hideInSQL(v[i])
-		}
-	case map[string]any:
-		for key := range v {
-			v[key] = hideInSQL(v[key])
-		}
-	}
-	return value
+func Runs(value any) any {
+	return fields(value, func(text string) string { return Text(sqlSecret.ReplaceAllString(text, "${1}'"+Hidden+"'")) }, Command)
 }
 
-// fields is Fields. command returns what stands for a command or its arguments.
-func fields(value any, command func(any) any) any {
+// fields is Fields, with each for all texts. command returns what stands for a command, or for arguments after their command.
+func fields(value any, each func(string) string, command func(before, value any) any) any {
 	switch v := value.(type) {
 	case string:
-		return Text(v)
+		return each(v)
 	case []any:
 		all := make([]any, len(v))
 		for i := range v {
-			all[i] = fields(v[i], command)
+			all[i] = fields(v[i], each, command)
 		}
 		return all
 	case map[string]any:
 		clean, names := make(map[string]any, len(v)), make(taken, len(v))
 		for _, key := range slices.Sorted(maps.Keys(v)) {
 			field, name := v[key], names.add(Text(key))
-			clean[name] = fields(field, command)
+			clean[name] = fields(field, each, command)
 			switch key {
-			case "command", "args":
-				clean[name] = command(field)
+			case "command":
+				clean[name] = command(nil, field)
+			case "args":
+				clean[name] = command(v["command"], field)
 			case "value": // {name: DB_PASSWORD, value: ...}, also in HTTP headers
 				if v["name"] != nil && field != "" {
 					clean[name] = Hidden
@@ -130,7 +119,15 @@ func Secrets(value any) any {
 	case map[string]any:
 		fields := make(map[string]any, len(v))
 		for key, field := range v {
-			fields[key] = Secrets(field)
+			switch key {
+			case "command":
+				field = Command(nil, field)
+			case "args":
+				field = Command(v["command"], field)
+			default:
+				field = Secrets(field)
+			}
+			fields[key] = field
 			// A switch such as SKIP_AUTH=true is no secret, and matters.
 			if name, _ := v["name"].(string); key == "value" && secretName.MatchString(name) && field != "" && field != "true" && field != "false" {
 				fields[key] = Hidden
@@ -222,8 +219,6 @@ var (
 	// The name of a field in a JSON text whose value is hidden, if it is a string.
 	secretField = regexp.MustCompile(`(?i)(?:` + secretWord + `|authorization)$`)
 
-	sqlPassword = regexp.MustCompile(`(?i)(\bpassword\s+')[^'\n]+`)
-
 	// The rest of a line after the name of a secret.
 	secretSetting = regexp.MustCompile(`(?im)(` + secretWord + `[\w-]*["']?[ \t]*[:= \t][ \t]*)[^\s].*$`)
 
@@ -267,7 +262,7 @@ type pattern struct {
 // that takes away the ones after it, and an audit log wouldn't say what they were.
 func Text(text string) string {
 	if isJSON(text) {
-		return jsonText(text, Text)
+		return jsonText(text, Text, false)
 	}
 	return plain(text)
 }
@@ -280,7 +275,7 @@ func Item(text string) string { return item(text, whatFollows) }
 func item(text string, whatFollows []string) string {
 	clean := ""
 	if isJSON(text) {
-		clean = jsonText(text, func(text string) string { return item(text, whatFollowsInJSON) })
+		clean = jsonText(text, func(text string) string { return item(text, whatFollowsInJSON) }, false)
 	} else {
 		clean = plain(text)
 	}
@@ -401,15 +396,26 @@ func plain(text string) string {
 	return text
 }
 
-// jsonText is Text for a JSON text, with each for its strings. All but the strings stays as it is, also the order of the fields.
-func jsonText(text string, each func(string) string) string {
+// jsonText is Text for a JSON text, with each for its strings. All but the strings stays as it is, also the order of the
+// fields. In a command more names are those of a secret, which can be a number there, and {"name": "PASSWORD", "value": ...} counts.
+func jsonText(text string, each func(string) string, inCommand bool) string {
+	isSecret, called := secretField, ""
 	var clean strings.Builder
 	var names []taken // those of the fields so far, for each object and list that is open
-	secret := false
+	if inCommand {
+		isSecret = secretArgument
+	}
+	secret, isName := false, false
 	for at := 0; at < len(text); at++ {
 		switch text[at] {
+		case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+			if secret && inCommand {
+				clean.WriteString(`"` + Hidden + `"`)
+				at += len(text[at:]) - len(strings.TrimLeft(text[at:], "0123456789+-.eE")) - 1
+				continue
+			}
 		case '{', '[':
-			names, secret = append(names, nil), false
+			names, secret, called = append(names, nil), false, ""
 		case '}', ']':
 			names = names[:len(names)-1]
 		case ',':
@@ -427,7 +433,7 @@ func jsonText(text string, each func(string) string) string {
 			_ = json.Unmarshal([]byte(quoted), &is) // It is valid.
 			shown := each(is)
 			if strings.HasPrefix(strings.TrimLeft(text[end+1:], " \t\r\n"), ":") {
-				secret = secretField.MatchString(is)
+				secret, isName = isSecret.MatchString(is) || inCommand && is == "value" && isSecret.MatchString(called), is == "name"
 				in := &names[len(names)-1]
 				if *in == nil {
 					*in = taken{}
@@ -435,6 +441,8 @@ func jsonText(text string, each func(string) string) string {
 				shown = in.add(shown)
 			} else if secret && is != "" {
 				shown = Hidden
+			} else if isName {
+				called = is
 			}
 			if shown != is {
 				data, _ := json.Marshal(shown) // a string can't fail

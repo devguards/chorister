@@ -942,7 +942,9 @@ means:
   variables, commands, headers, annotations and logins in addresses are replaced by
   `***` before an event is written, and in the files of a bundle. Names stay. The commands
   and arguments of a Deployment, pod or the like that somebody changed or made past chorister are shown, because they are what ran, but not those of a
-  component (ChoCompute) that nobody promoted. In
+  component (ChoCompute) that nobody promoted. In them, what may be a secret is hidden up to the end of its word (`redact.Command` reads
+  them like a shell does): `NAME=value` if the name sounds like a secret, what comes after `-p`, `-u name:` and the like, logins in addresses,
+  headers. docs/evidence.md says what it can't recognise, such as a password that is only a word of its own. In
   free texts only the usual ways to write a password or token are recognised.
   In JSON each string is looked at on its own, so nobody can write something into one that takes others away
   with it, and a spec that the evidence can't read is named in part 1 as not known.

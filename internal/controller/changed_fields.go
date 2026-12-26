@@ -60,6 +60,16 @@ type changedField struct {
 	wasUnknown bool
 }
 
+// arguments are those of a container with its command, which says what they mean: after sh -c they are a script.
+type arguments struct{ command, are any }
+
+func argumentsAfter(command, are any) any {
+	if are == nil {
+		return nil
+	}
+	return arguments{command, are}
+}
+
 var (
 	// deciding are the fields that say what runs and what it may do, the first ones before all others.
 	deciding = [][]string{
@@ -194,7 +204,11 @@ func loggedValue(path string, value any) (string, bool) {
 		}
 		value = clean
 	default:
-		if redacted, ok := redact.Runs(map[string]any{last: value}).(map[string]any)[last]; ok {
+		object := map[string]any{last: value}
+		if args, ok := value.(arguments); ok {
+			object = map[string]any{"command": args.command, last: args.are}
+		}
+		if redacted, ok := redact.Runs(object).(map[string]any)[last]; ok {
 			value = redacted
 		}
 	}
