@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -38,10 +39,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -49,6 +53,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -1849,4 +1854,45 @@ func (c promotedEarlier) Get(ctx context.Context, key client.ObjectKey, obj clie
 		}
 	}
 	return err
+}
+
+// Somebody takes a domain out of the application and puts it back. chorister has just begun to delete the namespace, and
+// its cache doesn't have that yet. If it took this namespace for that of the new domain, it would miss it a moment later.
+func TestNamespaceThatGoesIsNotThatOfTheNextDomain(t *testing.T) {
+	ctx := context.Background()
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(choristerv1alpha1.AddToScheme(scheme))
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "bank", Namespace: "cho-system"},
+		Spec: choristerv1alpha1.ChoApplicationSpec{Domains: []choristerv1alpha1.DomainSpec{{Name: "api"}}}}
+	namespace := func(uid types.UID) *corev1.Namespace {
+		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bank-api", UID: uid, Finalizers: []string{"x/y"},
+			Annotations: map[string]string{ownership.Annotation: ownership.ApplicationOwner(app)}}}
+	}
+	holding := func(ns *corev1.Namespace) client.Client {
+		return fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns).Build()
+	}
+	cached, live := holding(namespace("first")), holding(namespace("first"))
+	if err := live.Delete(ctx, namespace("first")); err != nil {
+		t.Fatal(err)
+	}
+	r := &ChoApplicationReconciler{Client: cached, APIReader: live}
+	look := func(want map[string]string) {
+		t.Helper()
+		events, err := r.checkNamespaces(ctx, app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 0 {
+			t.Errorf("%s by %s: %v", events[0].Action, events[0].Actor, events[0].Details)
+		}
+		if !maps.Equal(app.Status.NamespaceUIDs, want) {
+			t.Errorf("on record are %v, want %v", app.Status.NamespaceUIDs, want)
+		}
+	}
+	look(nil)
+	r.Client = live // The cache has it now.
+	look(nil)
+	r.Client, r.APIReader = holding(namespace("second")), holding(namespace("second"))
+	look(map[string]string{"api": "second"})
 }

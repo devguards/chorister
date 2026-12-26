@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/edits"
@@ -214,6 +215,9 @@ func noteNetworkEditors(ctx context.Context, c client.Client, network *chorister
 	if err := c.List(ctx, list); err != nil {
 		return err
 	}
+	// It can be gone at any moment, and nobody puts its end on record: it came while the webhooks were off, and is being deleted
+	// before chorister could keep it. If the sandbox doesn't know it yet, it mustn't miss it later either.
+	goesUnseen := !network.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(network, choristerv1alpha1.NetworkFinalizer)
 	for i := range list.Items {
 		sandbox := &list.Items[i]
 		if ownership.ForSandbox(sandbox).Namespace != network.Namespace {
@@ -226,6 +230,8 @@ func noteNetworkEditors(ctx context.Context, c client.Client, network *chorister
 		old, there := sandbox.Status.Components[component]
 		if known == nil {
 			delete(sandbox.Status.Components, component)
+		} else if goesUnseen && old.UID != known.UID {
+			// One that it knows and that has lost its finalizer stays on the list: somebody took that away.
 		} else if !there || old.UID != known.UID || old.Generation != known.Generation {
 			noteComponent(sandbox, component, *known)
 		}

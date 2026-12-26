@@ -595,13 +595,18 @@ func (r *ChoApplicationReconciler) checkNamespaces(ctx context.Context, app *cho
 	}
 	if app.DeletionTimestamp.IsZero() {
 		for _, domain := range app.Spec.Domains {
+			if known[domain.Name] != "" {
+				continue
+			}
+			// Not from the cache: that can still have the one that chorister is deleting, if the domain was gone in between.
+			// Its end would look like the work of somebody else then.
 			ns := &corev1.Namespace{}
-			if err := r.Get(ctx, client.ObjectKey{Name: app.Name + "-" + domain.Name}, ns); apierrors.IsNotFound(err) {
+			if err := r.live().Get(ctx, client.ObjectKey{Name: app.Name + "-" + domain.Name}, ns); apierrors.IsNotFound(err) {
 				continue
 			} else if err != nil {
 				return nil, err
 			}
-			if known[domain.Name] == "" && ns.DeletionTimestamp.IsZero() && ownership.ForDomain(app, domain.Name).Check(ns) == nil {
+			if ns.DeletionTimestamp.IsZero() && ownership.ForDomain(app, domain.Name).Check(ns) == nil {
 				if known == nil {
 					known = map[string]string{}
 				}

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 
@@ -37,6 +38,30 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
 )
+
+// lagging is a client whose cache comes from an API server that is behind: it has one list and one object as they were. Whatever
+// is read as unstructured comes from the API server itself, as with the client of a manager.
+type lagging struct {
+	client.Client
+	list client.ObjectList
+	one  client.Object
+}
+
+func (c *lagging) List(ctx context.Context, list client.ObjectList, options ...client.ListOption) error {
+	if c.list != nil && reflect.TypeOf(list) == reflect.TypeOf(c.list) {
+		reflect.ValueOf(list).Elem().Set(reflect.ValueOf(c.list.DeepCopyObject()).Elem())
+		return nil
+	}
+	return c.Client.List(ctx, list, options...)
+}
+
+func (c *lagging) Get(ctx context.Context, key client.ObjectKey, one client.Object, options ...client.GetOption) error {
+	if c.one != nil && reflect.TypeOf(one) == reflect.TypeOf(c.one) && client.ObjectKeyFromObject(c.one) == key {
+		reflect.ValueOf(one).Elem().Set(reflect.ValueOf(c.one.DeepCopyObject()).Elem())
+		return nil
+	}
+	return c.Client.Get(ctx, key, one, options...)
+}
 
 var _ = Describe("Who changes what in a sandbox", func() {
 	ctx := context.Background()
@@ -194,6 +219,85 @@ var _ = Describe("Who changes what in a sandbox", func() {
 
 	// Else chorister would accuse somebody of what it did itself: "0.5" and "500m" are the same,
 	// but writing the one for the other is an edit.
+	// The process is new, and its cache comes from an API server that is behind. The sandbox has a cache of its own, and that is up to date.
+	It("accuses nobody when the list of components is older than what is on record", func() {
+		cached := &lagging{Client: k8sClient}
+		remember := func() {
+			cached.list = &choristerv1alpha1.ChoComputeList{}
+			Expect(k8sClient.List(ctx, cached.list, client.InNamespace(sandbox.Status.Namespace))).To(Succeed())
+		}
+		seeOld := func() reconcile.Result {
+			r := &ChoSandboxReconciler{Client: cached, APIReader: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+			result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(sandbox)})
+			ExpectWithOffset(1, err).NotTo(HaveOccurred())
+			return result
+		}
+		create("alice")
+		see()
+		remember()
+		edit("bob", "x:2")
+		later()
+		see()
+		was := append(make([]string, 0, 6), "SandboxComponentCreated by alice", "SandboxComponentChanged by bob")
+		Expect(events()).To(Equal(was))
+
+		By("an edit that the list doesn't have")
+		later()
+		again := seeOld().RequeueAfter
+		Expect(events()).To(Equal(was))
+		Expect(again).To(BeNumerically("<=", time.Minute))
+		later()
+		see()
+		Expect(events()).To(Equal(was))
+
+		By("an edit that is in neither")
+		edit("carol", "x:3")
+		later()
+		seeOld()
+		see()
+		was = append(was, "SandboxComponentChanged by carol")
+		Expect(events()).To(Equal(was))
+
+		By("a request, which would copy what is older than the log says")
+		later()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(sandbox), sandbox)).To(Succeed())
+		r := &ChoSandboxReconciler{Client: cached, APIReader: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		content, err := readPromotionContent(ctx, cached, sandbox.Status.Namespace)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = r.auditContent(ctx, sandbox, sandbox.Status.Namespace, cached, content, true)
+		Expect(err).To(MatchError(ContainSubstring("ChoCompute/web")))
+		Expect(events()).To(Equal(was))
+
+		By("a component that is gone")
+		remember()
+		remove("dave")
+		see()
+		was = append(was, "SandboxComponentDeleted by dave")
+		Expect(events()).To(Equal(was))
+		seeOld()
+		see()
+		Expect(events()).To(Equal(was))
+
+		By("another one with its name")
+		create("erin")
+		see()
+		was = append(was, "SandboxComponentCreated by erin")
+		seeOld()
+		see()
+		Expect(events()).To(Equal(was))
+
+		By("a record that somebody else wrote, which hides nothing")
+		edit("", "x:9")
+		later()
+		status(func(s *choristerv1alpha1.ChoSandboxStatus) {
+			known := s.Components["ChoCompute/web"]
+			known.Generation = 1000
+			s.Components["ChoCompute/web"] = known
+		})
+		see()
+		Expect(events()).To(Equal(append(was, "SandboxComponentChanged by unknown")))
+	})
+
 	It("has no edits by chorister's own account that come from its finalizers", func() {
 		web = &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "none", Namespace: "default"}}
 		half := map[string]any{"requests": map[string]any{"cpu": "0.5"}}

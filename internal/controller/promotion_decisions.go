@@ -146,6 +146,11 @@ func endLostApprovals(ctx context.Context, c client.Client, pr *choristerv1alpha
 		if err != nil {
 			return nil, nil, err
 		}
+		if standing.Lost != "" { // The cache can be older than the approval, and what ended doesn't come back.
+			if standing, err = approval.StandingOf(ctx, liveReader{c}, pr, a, time.Now()); err != nil {
+				return nil, nil, err
+			}
+		}
 		if standing.Lost == "" {
 			left = append(left, a)
 			continue

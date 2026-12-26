@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -128,7 +129,18 @@ func (r *ChoSandboxReconciler) auditContent(ctx context.Context, sandbox *choris
 			again = min(again, left)
 			continue
 		}
-		change, err := editsOfComponent(sandbox, component, c.object, known)
+		now, err := r.newer(ctx, sandbox, target, c.object, known)
+		if err != nil {
+			return again, err
+		}
+		if now == nil {
+			if atOnce {
+				return again, fmt.Errorf("%s in namespace %s isn't yet as the audit log has it, because what chorister read of it is older", component, namespace)
+			}
+			again = min(again, time.Minute) // The cache says so when it has it.
+			continue
+		}
+		change, err := editsOfComponent(sandbox, component, now, known)
 		if err != nil {
 			return again, err
 		}
@@ -219,6 +231,25 @@ func (r *ChoSandboxReconciler) recordComponents(ctx context.Context, sandbox *ch
 		}
 	}
 	return nil
+}
+
+// newer returns the component as the API server itself has it, or nil if there is nothing in it that isn't on record.
+// After a start, obj can come from an API server that is behind, and be older than known: then chorister recorded the
+// edits since, or that it is gone, and would find a change that nobody made.
+func (r *ChoSandboxReconciler) newer(ctx context.Context, sandbox *choristerv1alpha1.ChoSandbox, target client.Reader, obj client.Object,
+	known choristerv1alpha1.AuditedComponent) (client.Object, error) {
+	if sandbox.Status.Cluster == "" {
+		target = r.live(target)
+	}
+	now := reflect.New(reflect.TypeOf(obj).Elem()).Interface().(client.Object)
+	if err := target.Get(ctx, client.ObjectKeyFromObject(obj), now); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	// Not "older than known": whoever writes a high generation there would hide what comes after.
+	if now.GetUID() != obj.GetUID() || now.GetUID() == known.UID && editedGeneration(now) == known.Generation {
+		return nil, nil
+	}
+	return now, nil
 }
 
 // isGone asks the API server itself whether a component is gone, because a cache can be

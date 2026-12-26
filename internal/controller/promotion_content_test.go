@@ -1691,6 +1691,21 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(k8sClient.Update(ctx, m)).To(Succeed())
 	}
 	past := metav1.NewTime(time.Now().Add(-time.Hour))
+
+	It("ends no approval because the list of memberships is older than the one that it came from", func() {
+		settle()
+		approve("olga@example.com")
+		settle()
+		now := r.Client
+		r.Client = &lagging{Client: now, list: &choristerv1alpha1.ChoDomainMembershipList{}}
+		settle()
+		r.Client = now
+		settle()
+		Expect(pr.Status.Approvals).To(HaveLen(1))
+		Expect(stands()).To(BeEmpty())
+		Expect(actions()).NotTo(ContainSubstring("Ended"))
+	})
+
 	for name, test := range map[string]struct {
 		lose func()
 		why  string

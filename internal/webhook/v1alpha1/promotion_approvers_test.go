@@ -435,6 +435,45 @@ var _ = Describe("The approvers of a promotion", func() {
 		Expect(refusals()).To(BeZero())
 		Expect(log.GetEvents()).To(ContainElement(And(HaveField("Action", "NetworkDeleted"), HaveField("Resource", "ChoNetwork/plain"), HaveField("Actor", ada))))
 
+		// lets does the last step of a deletion in the foreground, which waits for what belongs to the object. Nobody does it here.
+		lets := func(network *choristerv1alpha1.ChoNetwork) {
+			ExpectWithOffset(1, k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
+			ExpectWithOffset(1, network.Finalizers).To(Equal([]string{metav1.FinalizerDeleteDependents}))
+			network.Finalizers = nil
+			withoutWebhooks(func() { ExpectWithOffset(2, k8sClient.Update(ctx, network)).To(Succeed()) })
+		}
+		inForeground := client.PropagationPolicy(metav1.DeletePropagationForeground)
+
+		By("deleting one like that in the foreground, while the webhooks are off and a request looks")
+		plain = &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "fore", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api"}}
+		withoutWebhooks(func() {
+			Expect(as(ada).Create(ctx, plain)).To(Succeed())
+			Expect(as(ada).Delete(ctx, plain, inForeground)).To(Succeed())
+		})
+		asks(ben)
+		Expect(sandboxNow().Status.Components).NotTo(HaveKey("ChoNetwork/fore"))
+		lets(plain)
+		settle(sandboxes, sandboxNow())
+		Expect(refusals()).To(BeZero())
+
+		By("somebody really removing the finalizer of one, and deleting it like that")
+		fore := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "fore2", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api"}}
+		Expect(as(ada).Create(ctx, fore)).To(Succeed())
+		asks(ben)
+		withoutWebhooks(func() {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(fore), fore)).To(Succeed())
+			fore.Finalizers = nil
+			fore.Spec.Egress = &choristerv1alpha1.NetworkEgressSpec{}
+			Expect(as(dana).Update(ctx, fore)).To(Succeed())
+			Expect(as(dana).Delete(ctx, fore, inForeground)).To(Succeed())
+		})
+		asks(ben)
+		lets(fore)
+		settle(sandboxes, sandboxNow())
+		Expect(refusals()).To(Equal(1))
+
 		By("somebody really removing the finalizer of one, after a request put it on record")
 		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "taken", Namespace: sandbox},
 			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api"}}
@@ -447,7 +486,7 @@ var _ = Describe("The approvers of a promotion", func() {
 			Expect(as(dana).Delete(ctx, network)).To(Succeed())
 		})
 		pr := asks(ben)
-		Expect(refusals()).To(Equal(1))
+		Expect(refusals()).To(Equal(2))
 		Expect(pr.Status.Content.Editors).To(ContainElement(HaveField("User", "unknown")))
 	})
 
