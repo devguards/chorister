@@ -221,5 +221,10 @@ func (content promotionContent) restorePoints(ctx context.Context, target client
 				db.Name, point.Time.UTC().Format(time.RFC3339), unread))
 		}
 	}
+	for _, r := range content.orphans(production) {
+		if says := replacing(r.object); says != "" {
+			warns = append(warns, says+". This promotion archives it, so it waits until that is done")
+		}
+	}
 	return points, warns, nil
 }

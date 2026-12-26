@@ -596,7 +596,8 @@ means:
     chorister deletes it with its volume claims. The same folder in another bucket counts as another backup, and an SGBackup that an
     earlier try left is written again before the next one begins, so StackGres gets the backup that was approved (tested only). It does so only if nothing says that it ever ran: not chorister's own status and record, not the notes of Patroni and
     StackGres, not its folder in the bucket (the one it was made with: another one in the ChoCluster by now is a doubt), not the age of its volumes, which a StorageClass has to have made for it, and only after a try to start it failed. Any doubt keeps it, and the refusal names the doubt. All of this again right before
-    it deletes. `DatabaseBeginsAgain` names what was deleted. Tried on a cluster on 2026-12-26 (StackGres 1.19.8, Patroni 4.1.5, one instance), after a wrong time and after a path with nothing in it: with the right
+    it deletes, and if a doubt comes up only then, the request is `Failed` (`NotReplaced`) with it. As long as chorister can't delete yet because the bucket is away, the request waits without a limit, and
+    a promotion that would archive the database waits until it is replaced (these three only tested). `DatabaseBeginsAgain` names what is deleted, before it is, also for a lost machine whose SGCluster was gone already. Tried on a cluster on 2026-12-26 (StackGres 1.19.8, Patroni 4.1.5, one instance), after a wrong time and after a path with nothing in it: with the right
     path all rows were there a minute and a half after the approval, and without one it began empty. Refused as they should be: during the first try, with the bucket away, for a database that ran, also while its pod was gone, and
     for an older request from before it ran. The Endpoints of Patroni can't be deleted by hand, `chorister-services` refuses that for administrators too. If the bucket is away when such a
     promotion is approved, it waits (`DatabasesSettled`), changes nothing, and goes on by itself. The approval is only for the beginning that the approvers read: while chorister deletes on it, a promotion
@@ -672,7 +673,7 @@ means:
   A promotion is `Completed` when the copied resources run in production. Until
   then it stays `Executing`, and the condition `RolledOut` says what it waits for. If a later request puts its own content into the domain in the meantime,
   the first one ends as `Replaced`, with the name of the later one (audit log: `PromotionReplaced`).
-  After 10 minutes it is `Failed`; the copied resources stay in production. So is a
+  After 10 minutes it is `Failed`; the copied resources stay in production. While a backup runs or a database is replaced, that time doesn't count. So is a
   promotion whose image somebody else changed before it ran. It waits for a database until a compute can log in. For
   storage nobody checks whether it is there, and the message says so.
   What counts are the rules of the application when it copies: stricter ones and an isolation

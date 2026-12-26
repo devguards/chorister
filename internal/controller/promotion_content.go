@@ -290,6 +290,9 @@ func (content promotionContent) archiveOrphans(ctx context.Context, target clien
 		if err := goOn(); err != nil {
 			return err
 		}
+		if says := replacing(r.object); says != "" { // since asRead looked
+			return apierrors.NewConflict(schema.GroupResource{Group: choristerv1alpha1.GroupVersion.Group, Resource: r.kind}, r.object.GetName(), errors.New(says))
+		}
 		now := metav1.Now()
 		until := metav1.NewTime(now.Add(archiveRetention(app)))
 		if shown := announced.DeletableAfter; shown != nil && until.Before(shown) {
@@ -610,6 +613,7 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 			noted := maps.Clone(obj.GetAnnotations())
 			delete(noted, givesUpAnnotation)
 			delete(noted, begunForAnnotation)
+			delete(noted, notReplacedAnnotation)
 			obj.SetAnnotations(noted)
 		}
 		if apierrors.IsNotFound(err) {

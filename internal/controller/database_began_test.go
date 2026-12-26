@@ -650,6 +650,7 @@ var _ = Describe("A database that never began with its backup", func() {
 		puts(wanted)
 		putOnRecord(app)
 		r := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: &switchLogger{without: "SandboxComponent"}, ClusterClients: oneCluster{c: c}}
+		r.RolloutLimit = time.Nanosecond // What waits for more than its rollout has to wait longer.
 		return wanted, func(name string) *choristerv1alpha1.ChoPromotionRequest {
 				GinkgoHelper()
 				pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name},
@@ -1003,5 +1004,160 @@ var _ = Describe("A database that never began with its backup", func() {
 		Expect(notes(c, metav1.ConditionTrue).Reason).To(Equal("NotRestored"))
 		Expect(w.db.Status.Restored).To(HaveField("Path", ContainSubstring("s3://lost/")))
 		Expect(log.GetEvents()).To(ConsistOf(HaveField("Details", And(HaveKeyWithValue("backup", ContainSubstring("s3://lost/")), Not(HaveKey("request"))))))
+	})
+
+	It("isn't archived while it is being replaced: the promotion waits, and its approvers read so", func() {
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1"}
+		w.db.Spec.RestoreTime = nil
+		c := starts()
+		pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "pay-2"}}
+		pr.Status.Content = &choristerv1alpha1.PromotionContent{Archives: []choristerv1alpha1.ArchivedResource{{Kind: kindDatabase, Name: "main"}}}
+		goOn := func() error { return nil }
+		none := promotionContent{}
+		Expect(none.copyTo(ctx, c, "bank-pay", pr, goOn)).To(Succeed(), "nothing is deleted yet")
+		Expect(round(c)).To(BeAssignableToTypeOf(restoreError(""))) // The SGCluster goes.
+		refresh(c)
+		_, warns, err := none.restorePoints(ctx, c, "bank-pay", promotionContent{{kindDatabase, w.db}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(warns).To(ConsistOf(replaced + ". This promotion archives it, so it waits until that is done"))
+		Expect(none.copyTo(ctx, c, "bank-pay", pr, goOn)).To(beWaiting(replaced))
+
+		By("also if chorister began to delete after the promotion looked")
+		Expect(apierrors.IsConflict(none.archiveOrphans(ctx, c, "bank-pay", pr, w.app, goOn))).To(BeTrue())
+		refresh(c)
+		Expect(w.db.Status.Lifecycle).NotTo(Equal(lifecycleArchived))
+
+		By("and not if it archives another one")
+		pr.Status.Content.Archives[0].Name = "ledger"
+		Expect(none.copyTo(ctx, c, "bank-pay", pr, goOn)).To(Succeed())
+
+		By("and goes on when that is done")
+		pr.Status.Content.Archives[0].Name = w.db.Name
+		for range 3 {
+			_ = round(c)
+		}
+		Expect(none.copyTo(ctx, c, "bank-pay", pr, goOn)).To(Succeed())
+		Expect(none.archiveOrphans(ctx, c, "bank-pay", pr, w.app, goOn)).To(Succeed())
+		refresh(c)
+		Expect(w.db.Status.Lifecycle).To(Equal(lifecycleArchived))
+	})
+
+	It("isn't noted as one that stays while its SGCluster goes and its volumes are gone already", func() {
+		runs()
+		loses()
+		w.db.Spec.RestoreFrom, w.claim = own, nil
+		w.cluster.SetDeletionTimestamp(&metav1.Time{Time: time.Now()})
+		w.cluster.SetFinalizers([]string{"example.com/keep"})
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1", begunForAnnotation: "pay-1/x"}
+		c := starts()
+		_ = round(c)
+		refresh(c)
+		Expect(w.db.Annotations).NotTo(HaveKey(notReplacedAnnotation))
+	})
+
+	It("says why it stays, also when it is a machine that came back, and not to a later promotion", func() {
+		runs()
+		w.db.Spec.RestoreFrom = own
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1", begunForAnnotation: "pay-1/x"}
+		c := starts()
+		Expect(round(c)).To(Succeed())
+		refresh(c)
+		Expect(w.db.Annotations).To(HaveKeyWithValue(notReplacedAnnotation, "pay-1/x pay-main-0 takes writes"))
+		Expect(claims(c)).To(ConsistOf("data-0"))
+		approves(c, wants("", nil))
+		refresh(c)
+		Expect(w.db.Annotations).NotTo(Or(HaveKey(notReplacedAnnotation), HaveKey(begunForAnnotation)))
+	})
+
+	It("says that it stays because it is another one than its approvers gave up", func() {
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u7 c1", begunForAnnotation: "pay-1/x"}
+		w.db.Spec.RestoreFrom, w.db.Spec.RestoreTime = "", nil
+		c := starts()
+		Expect(round(c)).To(Succeed())
+		refresh(c)
+		Expect(w.db.Annotations).To(HaveKeyWithValue(notReplacedAnnotation, "pay-1/x what production has of it now isn't what they gave up"))
+	})
+
+	It("is in the audit log as one that begins again, once, also if its SGCluster was gone before", func() {
+		runs()
+		loses()
+		w.db.Spec.RestoreFrom, w.cluster = own, nil
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1"}
+		c := starts()
+		stops := true
+		one := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.DeleteOption) error {
+			if stops {
+				return errors.New("chorister was stopped here")
+			}
+			return c.Delete(ctx, o, opts...)
+		}})
+		Expect(round(one)).To(MatchError(ContainSubstring("stopped here")))
+		stops = false
+		for range 3 {
+			_ = round(one)
+		}
+		_, with := begins(c)
+		Expect(with).To(Equal("pay-main-from-2026-12-26-10-01-17"))
+		Expect(log.GetEvents()).To(ConsistOf(And(HaveField("Action", "DatabaseBeginsAgain"), HaveField("Details", And(HaveKeyWithValue("request", "pay-1"),
+			HaveKeyWithValue("backup", own), HaveKeyWithValue("givenUp", ContainSubstring("claim data-0 is on the disk of the machine m2")))))))
+	})
+
+	Describe("after its replacement was approved and copied", func() {
+		var c client.Client
+		var pr *choristerv1alpha1.ChoPromotionRequest
+		var next func(*choristerv1alpha1.ChoPromotionRequest) string
+		tries := 0
+		BeforeEach(func() {
+			w.namespace.Annotations, w.app.Namespace = madeByChorister("bank-pay"), "default"
+			c = starts()
+			_, ask, goesOn := sandbox(c, "")
+			tries++ // Only the garbage collector deletes requests at the end, and it doesn't run here.
+			pr, next = ask(fmt.Sprintf("began-copied-%d", tries)), goesOn
+			Expect(next(pr)).To(Equal(choristerv1alpha1.PromotionPending), "%+v", pr.Status.Conditions)
+			Expect(pr.Status.Content.Warnings).To(ContainElement(HavePrefix("ChoDatabase main begins again empty")))
+			pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: "ben@example.com", Role: "developer", ApprovedAt: metav1.Now()}}
+			Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
+			Expect(next(pr)).To(Equal(choristerv1alpha1.PromotionExecuting))
+			Expect(isCopied(pr)).To(BeTrue())
+		})
+
+		It("has the request fail at once if it stays, because its last try succeeded after all", func() {
+			w.files = []string{unbornFolder + "/wal_005/00000002.history.lz4"}
+			Expect(round(c)).To(Succeed())
+			Expect(claims(c)).To(ConsistOf("data-0"))
+			Expect(next(pr)).To(Equal(choristerv1alpha1.PromotionFailed), "it isn't as the approvers read")
+			Expect(pr.Status.Conditions).To(ContainElement(And(HaveField("Type", choristerv1alpha1.PromotionFailed), HaveField("Reason", "NotReplaced"),
+				HaveField("Message", And(ContainSubstring("ChoDatabase main"), ContainSubstring("it has files in the bucket"))))))
+		})
+
+		It("has the same failure if that comes up when its SGCluster is gone already", func() {
+			Expect(round(c)).To(BeAssignableToTypeOf(restoreError("")))
+			w.files = []string{unbornFolder + "/wal_005/00000002.history.lz4"}
+			Expect(round(c)).To(Succeed())
+			Expect(claims(c)).To(ConsistOf("data-0"))
+			Expect(next(pr)).To(Equal(choristerv1alpha1.PromotionFailed))
+			Expect(pr.Status.Conditions).To(ContainElement(HaveField("Reason", "NotReplaced")))
+		})
+
+		It("has the request wait as long as chorister can't replace it, and both say so", func() {
+			w.away = true
+			Expect(round(c)).To(Succeed())
+			Expect(next(pr)).To(Equal(choristerv1alpha1.PromotionExecuting), "it is replaced later, so it hasn't failed")
+			Expect(query.PromotionState(pr)).To(ContainSubstring("ChoDatabase/main hasn't begun again yet"))
+			refresh(c)
+			said := notes(c, metav1.ConditionFalse).Message
+			Expect(said).To(And(ContainSubstring("begins again empty"), ContainSubstring("can't look into the bucket")))
+
+			By("until it is done")
+			w.away = false
+			for range 4 {
+				_ = round(c)
+			}
+			refresh(c)
+			Expect(w.db.Annotations).NotTo(HaveKey(givesUpAnnotation))
+			setCondition(&w.db.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Runs", ObservedGeneration: w.db.Generation})
+			Expect(c.Status().Update(ctx, w.db)).To(Succeed())
+			Expect(next(pr)).To(Equal(choristerv1alpha1.PromotionCompleted))
+		})
 	})
 })

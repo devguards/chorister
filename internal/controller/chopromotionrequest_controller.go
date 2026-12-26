@@ -417,7 +417,7 @@ func (r *ChoPromotionRequestReconciler) notAsRead(ctx context.Context, pr *chori
 		return ctrl.Result{}, err
 	}
 	if !why.waits {
-		return ctrl.Result{}, r.askAgain(ctx, pr, "NotReplaced", why.message)
+		return ctrl.Result{}, r.askAgain(ctx, pr, reasonNotReplaced, why.message)
 	}
 	if pr.Status.Phase == "" {
 		toPending(pr)

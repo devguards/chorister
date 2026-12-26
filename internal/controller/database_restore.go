@@ -279,7 +279,14 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 			db.Status.Restored = began
 		}
 		if db.Spec.RestoreFrom == "" {
-			return nil
+			if db.Annotations[givesUpAnnotation] == "" {
+				return nil
+			}
+			left, err := neverBegan(ctx, r.Client, db)
+			if err == nil && left != nil {
+				ready.Message = fmt.Sprintf("It is approved that it begins again empty, as soon as chorister can delete what never began (%s). %s", cmp.Or(left.doubt, "it looks again"), ready.Message)
+			}
+			return err
 		}
 		if from := beginningOf(cluster); from != restoredName(db) || began.Path != db.Spec.RestoreFrom {
 			ready.Status, ready.Reason = metav1.ConditionFalse, "NotRestored"
@@ -444,12 +451,27 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 			return nil // The approval stays until the next SGCluster is there, so that no other promotion comes in between.
 		case left.doubt == "":
 			claims, what, begun = left.claims, left.says(name.Name), begunMark+left.folder+" "+withMark+left.with
+		default:
+			what = cmp.Or(what, left.doubt)
 		}
 	}
 	_, approved := approvedBeginning(db)
 	if len(claims) == 0 || len(loose) > 0 || approved != howBegins(db) || cluster != nil && !gaveUp(db, string(cluster.GetUID())) ||
 		slices.ContainsFunc(claims, func(c corev1.PersistentVolumeClaim) bool { return !gaveUp(db, string(c.UID)) }) {
 		before := db.DeepCopy()
+		if request := db.Annotations[begunForAnnotation]; request != "" && !hasBegunAgain(db, cluster) {
+			stays := &corev1.PersistentVolumeClaimList{}
+			if err := (liveReader{r.Client}).List(ctx, stays, client.InNamespace(name.Namespace), client.MatchingLabels{"stackgres.io/cluster-name": name.Name}); err != nil {
+				return fmt.Errorf("look for volumes of %s: %w", name.Name, err)
+			}
+			why := "what production has of it now isn't what they gave up"
+			if len(claims) == 0 {
+				why = cmp.Or(what, why)
+			}
+			if !begins || len(stays.Items) > 0 {
+				db.Annotations[notReplacedAnnotation] = request + " " + why
+			}
+		}
 		delete(db.Annotations, givesUpAnnotation)
 		return r.Patch(ctx, db.DeepCopy(), client.MergeFrom(before)) // db keeps what isn't saved yet.
 	}
@@ -460,17 +482,23 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 	}
 	// Before the event and all that is deleted. And only as long as db is as it was read: another promotion can have changed its spec just now.
 	onlyApproved, _, _ := strings.Cut(db.Annotations[givesUpAnnotation], " "+begunMark)
-	onlyApproved = strings.TrimSuffix(onlyApproved, " "+lostMark)
-	if !isReplaced(db) {
+	onlyApproved, _, _ = strings.Cut(onlyApproved, " "+lostMark)
+	note := func(words string) error {
 		before, marked := db.DeepCopy(), db.DeepCopy()
-		marked.Annotations[givesUpAnnotation] += " " + cmp.Or(begun, lostMark)
+		marked.Annotations[givesUpAnnotation] += " " + words
 		if err := r.Patch(ctx, marked, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 			return fmt.Errorf("note that %s is replaced: %w", name.Name, err)
 		}
 		db.Annotations = marked.Annotations
 		db.SetResourceVersion(marked.GetResourceVersion()) // The rest of db isn't saved yet.
+		return nil
 	}
-	if !begins {
+	if !isReplaced(db) {
+		if err := note(cmp.Or(begun, lostMark)); err != nil {
+			return err
+		}
+	}
+	if !slices.Contains(strings.Fields(db.Annotations[givesUpAnnotation]), toldMark) {
 		details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "givenUp": what,
 			"request": strings.Fields(db.Annotations[givesUpAnnotation])[0]}
 		if db.Spec.RestoreFrom == "" {
@@ -488,6 +516,11 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 		if err := writeAudit(ctx, r.Client, r.AuditLogger, plan.app, event); err != nil {
 			return err
 		}
+		if err := note(toldMark); err != nil {
+			return err
+		}
+	}
+	if !begins {
 		uid := cluster.GetUID()
 		if err := r.Delete(ctx, cluster, client.Preconditions{UID: &uid}); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("delete SGCluster %s: %w", name.Name, err)

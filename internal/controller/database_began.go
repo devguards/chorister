@@ -62,6 +62,9 @@ const withMark = "with="
 // lostMark is there in place of begunMark once chorister deletes a database whose data can't come back.
 const lostMark = "data-lost"
 
+// toldMark is there once the audit log has it that the database begins again. Nothing is deleted before.
+const toldMark = "told"
+
 // beginsMark begins what is in givesUpAnnotation of how the approvers read that the database begins again, as howBegins says it.
 const (
 	beginsMark  = "begins="
@@ -71,6 +74,24 @@ const (
 // begunForAnnotation names the promotion that gave a database its latest approval to begin again. It stays when that is done or over, so that the same
 // promotion, when it has to copy once more, doesn't look for what it has replaced already.
 const begunForAnnotation = "chorister.dev/begins-again-for"
+
+// notReplacedAnnotation says why a database stays that its approvers read begins again: the promotion as in begunForAnnotation, and the reason. Something
+// came up between copying and deleting that chorister must not delete.
+const notReplacedAnnotation = "chorister.dev/not-replaced"
+
+// notReplaced returns the reason in notReplacedAnnotation, if it is of pr.
+func notReplaced(obj client.Object, pr *choristerv1alpha1.ChoPromotionRequest) string {
+	request, why, _ := strings.Cut(obj.GetAnnotations()[notReplacedAnnotation], " ")
+	if request != nameFor(pr) {
+		return ""
+	}
+	return why
+}
+
+// hasBegunAgain tells whether cluster is the SGCluster that came in place of what was given up of db, and begins as approved.
+func hasBegunAgain(db *choristerv1alpha1.ChoDatabase, cluster client.Object) bool {
+	return cluster != nil && cluster.GetDeletionTimestamp() == nil && !gaveUp(db, string(cluster.GetUID())) && beginningOf(cluster) == wantedBeginning(db)
+}
 
 // markOf returns what follows mark in givesUpAnnotation, or nothing.
 func markOf(obj client.Object, mark string) string {
@@ -122,11 +143,19 @@ func inWords(begins string) string {
 
 // anotherIsApproved says that chorister replaces there, a database in production, on the approval of another beginning than db wants, or nothing.
 func anotherIsApproved(there, db *choristerv1alpha1.ChoDatabase) string {
-	request, begins := approvedBeginning(there)
-	if !isReplaced(there) || begins == howBegins(db) {
+	if _, begins := approvedBeginning(there); begins == howBegins(db) {
 		return ""
 	}
-	return fmt.Sprintf("ChoDatabase %s in production is being replaced: it was approved in request %s that it begins again %s", db.Name, request, inWords(begins))
+	return replacing(there)
+}
+
+// replacing says that chorister replaces obj, if it is a database in production, and on which approval, or nothing.
+func replacing(obj client.Object) string {
+	if !isReplaced(obj) {
+		return ""
+	}
+	request, begins := approvedBeginning(obj)
+	return fmt.Sprintf("ChoDatabase %s in production is being replaced: it was approved in request %s that it begins again %s", obj.GetName(), request, inWords(begins))
 }
 
 // beginsAgain begins what the approvers read of a database that is replaced.
@@ -174,6 +203,11 @@ func (content promotionContent) asRead(ctx context.Context, target client.Client
 				why = left.doubt
 			}
 			return &notAsRead{message: fmt.Sprintf("The approvers read that ChoDatabase %s begins again, and it can't any more: %s", db.Name, why)}
+		}
+	}
+	for _, r := range content.orphans(production) { // Archived now, it would stay half deleted.
+		if says := replacing(r.object); says != "" && pr.Status.Content.WillArchive(r.kind, r.object.GetName()) != nil {
+			return &notAsRead{waits: true, message: says + ". This promotion archives it, so it waits until that is done, and changes nothing before"}
 		}
 	}
 	return nil

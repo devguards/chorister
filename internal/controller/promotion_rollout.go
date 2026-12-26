@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,10 +67,20 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionReplaced, "OvertakenByLater", message)
 	}
 	namespace := fmt.Sprintf("%s-%s", pr.Spec.Application, pr.Spec.Domain)
+	replaced, stays, err := replacedBy(ctx, production, namespace, pr)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if stays != "" {
+		setCondition(&pr.Status.Conditions, metav1.Condition{Type: choristerv1alpha1.PromotionRolledOut, Status: metav1.ConditionFalse,
+			Reason: reasonNotReplaced, Message: stays, ObservedGeneration: pr.Generation})
+		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reasonNotReplaced, "The approved resources are in production, but "+stays)
+	}
 	waiting, unchecked, paused, err := rolloutState(ctx, production, namespace, pr.Status.Content.Resources)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	waiting = append(slices.Clone(replaced), waiting...)
 	cond := metav1.Condition{
 		Type:               choristerv1alpha1.PromotionRolledOut,
 		Status:             metav1.ConditionTrue,
@@ -89,11 +100,13 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 	}
 
 	cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, reasonNotRunning, strings.Join(waiting, "; ")
-	if paused {
+	if len(replaced) > 0 {
+		cond.Status, cond.Reason = metav1.ConditionUnknown, "Replacing"
+	} else if paused {
 		cond.Status, cond.Reason = metav1.ConditionUnknown, reasonBackupRuns
 	}
 	setCondition(&pr.Status.Conditions, cond)
-	if paused { // A backup can take hours. The time counts from when it is over.
+	if cond.Status == metav1.ConditionUnknown { // A backup can take hours, and a bucket can be away as long. The time counts from when that is over.
 		return ctrl.Result{RequeueAfter: rolloutPoll}, r.Status().Update(ctx, pr)
 	}
 	limit := r.RolloutLimit
@@ -106,6 +119,31 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 			fmt.Sprintf("The approved resources are in production, but after %s they don't all run. %s", limit, cond.Message))
 	}
 	return ctrl.Result{RequeueAfter: rolloutPoll}, r.Status().Update(ctx, pr)
+}
+
+// reasonNotReplaced is why a promotion ends when its approvers read that a database begins again, and it can't.
+const reasonNotReplaced = "NotReplaced"
+
+// replacedBy returns the databases that pr has begin again and that haven't yet, and in stays what became of one that can't any more.
+func replacedBy(ctx context.Context, production client.Client, namespace string, pr *choristerv1alpha1.ChoPromotionRequest) (waiting []string, stays string, err error) {
+	for _, res := range pr.Status.Content.Resources {
+		if res.Kind != kindDatabase {
+			continue
+		}
+		db := &choristerv1alpha1.ChoDatabase{}
+		if err := production.Get(ctx, client.ObjectKey{Namespace: namespace, Name: res.Name}, db); errors.IsNotFound(err) {
+			continue // rolloutState says so.
+		} else if err != nil {
+			return nil, "", err
+		}
+		if why := notReplaced(db, pr); why != "" {
+			return nil, fmt.Sprintf("ChoDatabase %s stays, though the approvers read that it begins again: %s. Ask again to see what a promotion would do now", res.Name, why), nil
+		}
+		if db.Annotations[givesUpAnnotation] != "" && db.Annotations[begunForAnnotation] == nameFor(pr) {
+			waiting = append(waiting, "ChoDatabase/"+res.Name+" hasn't begun again yet")
+		}
+	}
+	return waiting, "", nil
 }
 
 // rolloutState looks at the promoted resources in production. It returns those that
