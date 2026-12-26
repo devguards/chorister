@@ -157,17 +157,17 @@ func hold(obj client.Object, r *choristerv1alpha1.RepeatedChange, e audit.Event,
 	}
 	data, _ := json.Marshal(audit.Shorten(asSaved(e))) // plain values can't fail
 	r.Held = string(data)
-	r.Seal = vouch.Seal(heldParts(obj, r.Held)...)
+	r.Seal = vouch.Seal(heldParts(obj, r.Held))
 }
 
-func heldParts(obj client.Object, line string) []string {
-	return append([]string{"held event"}, pendingParts(obj, line)...)
+func heldParts(obj client.Object, line string) vouch.Parts {
+	return vouch.Parts{{"held event", auditSubjectOf(obj).kind, string(obj.GetUID()), line}}
 }
 
 // release returns the event that waits, or one that says that chorister didn't write it.
 func release(obj client.Object, r *choristerv1alpha1.RepeatedChange) audit.Event {
 	e := eventIn(r.Held)
-	if !vouch.Good(r.Seal, heldParts(obj, r.Held)...) {
+	if !vouch.Good(r.Seal, heldParts(obj, r.Held)) {
 		e = eventsRefused(obj, fmt.Sprintf("%s by %s", e.Action, e.Actor))
 	}
 	r.Gone = slices.ContainsFunc(foreignKinds, func(what foreignKind) bool { return what.gone == e.Action }) ||

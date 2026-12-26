@@ -123,19 +123,19 @@ func generation(app *choristerv1alpha1.ChoApplication) int64 {
 	return app.Generation
 }
 
-func parts(app *choristerv1alpha1.ChoApplication, in *choristerv1alpha1.InForce) []string {
+func parts(app *choristerv1alpha1.ChoApplication, in *choristerv1alpha1.InForce) vouch.Parts {
 	since := ""
 	if in.Since != nil {
 		since = strconv.FormatInt(in.Since.Unix(), 10)
 	}
 	approvers, _ := json.Marshal(in.ApprovedBy)
 	others, _ := json.Marshal(in.Others)
-	return []string{"in force", strconv.FormatInt(in.Refused, 10), string(app.UID), app.Namespace, app.Name, in.Spec, strconv.FormatInt(in.Generation, 10), in.Request, string(approvers), since, string(others)}
+	return vouch.Parts{{"in force", strconv.FormatInt(in.Refused, 10), string(app.UID), app.Namespace, app.Name, in.Spec, strconv.FormatInt(in.Generation, 10), in.Request, string(approvers), since, string(others)}}
 }
 
 // Seal puts the seal on in, which app is about to get.
 func Seal(app *choristerv1alpha1.ChoApplication, in *choristerv1alpha1.InForce) error {
-	if in.Seal = vouch.Seal(parts(app, in)...); in.Seal == "" {
+	if in.Seal = vouch.Seal(parts(app, in)); in.Seal == "" {
 		return fmt.Errorf("there is no key for the seal on what is in force")
 	}
 	return nil
@@ -151,7 +151,7 @@ func Broken(app *choristerv1alpha1.ChoApplication) bool {
 	if in == nil { // Maybe chorister hasn't looked yet, and maybe somebody took it out of the status.
 		return !noted || t.Kept.hasWays()
 	}
-	return !vouch.Good(in.Seal, parts(app, in)...) || !noted && in.Generation != generation(app) && in.Refused < generation(app)
+	return !vouch.Good(in.Seal, parts(app, in)) || !noted && in.Generation != generation(app) && in.Refused < generation(app)
 }
 
 // InForce returns app with the spec that counts: what is in force and still wanted. The rest of
@@ -218,7 +218,7 @@ func MissingUnverified(app *choristerv1alpha1.ChoApplication) []choristerv1alpha
 // checksum is of all, but with the key: nobody can try out with it what is hidden.
 func Request(app *choristerv1alpha1.ChoApplication) choristerv1alpha1.ChoOpeningRequestSpec {
 	wanted := Wanted(app).Text()
-	return choristerv1alpha1.ChoOpeningRequestSpec{Application: app.Name, Opens: Missing(app), Wanted: redact.Text(wanted), Checksum: vouch.Seal("wanted", wanted)}
+	return choristerv1alpha1.ChoOpeningRequestSpec{Application: app.Name, Opens: Missing(app), Wanted: redact.Text(wanted), Checksum: vouch.Checksum("wanted", wanted)}
 }
 
 // IsServiceAccount tells whether user is no person.

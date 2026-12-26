@@ -482,7 +482,7 @@ func parseHead(cm *corev1.ConfigMap) (*Head, error) {
 	if err := json.Unmarshal([]byte(cm.Data[headKey]), head); err != nil {
 		return nil, fmt.Errorf("ConfigMap %s/%s holds the end of the audit chain and is damaged: %w", headNamespace, HeadName, err)
 	}
-	head.forged = !vouch.Good(head.Seal, head.sealParts()...)
+	head.forged = !vouch.Good(head.Seal, head.sealParts())
 	if head.Chain != "" && head.Seq == 0 && !head.Without.IsZero() && !head.forged {
 		return head, nil // No event yet, because they are discarded.
 	}
@@ -518,7 +518,7 @@ func (l *ChainLogger) load(ctx context.Context) (*corev1.ConfigMap, *Head, error
 
 func (l *ChainLogger) save(ctx context.Context, cm *corev1.ConfigMap, head *Head) error {
 	if !head.forged {
-		head.Seal = vouch.Seal(head.sealParts()...)
+		head.Seal = vouch.Seal(head.sealParts())
 	}
 	data, err := json.Marshal(head)
 	if err != nil {

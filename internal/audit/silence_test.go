@@ -116,7 +116,7 @@ func TestNone_WaitsAlsoWithoutTheEndOfTheLog(t *testing.T) {
 	since := metav1.NewTime(time.Now().Add(-time.Hour))
 	record := func(c *choristerv1alpha1.ChoCluster) {
 		c.Status.AuditLogSince = &since
-		c.Status.Seal = vouch.Seal(audit.ClusterRecordParts(c)...)
+		c.Status.Seal = vouch.Seal(audit.ClusterRecordParts(c))
 	}
 	for name, change := range map[string]func(*choristerv1alpha1.ChoCluster){
 		"on record": record,

@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"k8s.io/client-go/util/retry"
+
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // An application can disappear without its deletion in the log: whoever takes its finalizer
@@ -140,12 +142,12 @@ func (h *Head) end(event *Event) bool {
 }
 
 // sealParts are of this end of the chain only, so that an older list can't be put back.
-func (h *Head) sealParts() []string {
+func (h *Head) sealParts() vouch.Parts {
 	list := h.Applications
 	if len(list) == 0 {
 		list = nil // As it is when it is read again.
 	}
 	applications, _ := json.Marshal(list) // plain values can't fail
-	return []string{"applications on record", h.Chain, strconv.FormatUint(h.Seq, 10), h.Hash, string(applications),
-		strconv.FormatBool(h.Delivered), h.Without.UTC().Format(time.RFC3339Nano), h.Loki}
+	return vouch.Parts{{"applications on record", h.Chain, strconv.FormatUint(h.Seq, 10), h.Hash, string(applications),
+		strconv.FormatBool(h.Delivered), h.Without.UTC().Format(time.RFC3339Nano), h.Loki}}
 }

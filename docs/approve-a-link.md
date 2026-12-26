@@ -149,6 +149,10 @@ The audit log has `InForceRefused`, the condition `OpeningsApproved` says what t
 
 If a program applies the application from Git, do steps 2 and 4 there.
 
+### When chorister is updated
+
+An update closes nothing: a new version goes on with what an older one sealed. Going back to an older version can close ways, because that one can't check what the newer one sealed. Then the steps above help.
+
 ### When the key is lost
 
 The key is in the Secret `chorister-seal-key` in `cho-system`. Without the Secret nothing changes while chorister runs, because it has the key in memory. So put the same Secret back before it starts again, if you have a copy. Whoever has that copy can forge approvals.

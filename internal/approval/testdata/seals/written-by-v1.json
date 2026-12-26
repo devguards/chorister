@@ -1,0 +1,138 @@
+{
+ "bare": {
+  "membership": {
+   "metadata": {},
+   "spec": {
+    "application": "",
+    "domain": "",
+    "identity": "",
+    "role": ""
+   },
+   "status": {}
+  },
+  "note": {
+   "generation": 0,
+   "by": null,
+   "seal": "v1:9e275e10c78c0dd8e7a1052b102047bbdf95d6d2fd48571e909a78ffa80c93f6"
+  }
+ },
+ "filled": {
+  "membership": {
+   "kind": "Membership.TypeMeta.Kind",
+   "apiVersion": "Membership.TypeMeta.APIVersion",
+   "metadata": {
+    "name": "Membership.ObjectMeta.Name",
+    "generateName": "Membership.ObjectMeta.GenerateName",
+    "namespace": "Membership.ObjectMeta.Namespace",
+    "selfLink": "Membership.ObjectMeta.SelfLink",
+    "uid": "Membership.ObjectMeta.UID",
+    "resourceVersion": "Membership.ObjectMeta.ResourceVersion",
+    "generation": 1,
+    "creationTimestamp": "2026-03-02T12:00:00Z",
+    "deletionTimestamp": "2026-03-02T12:00:00Z",
+    "deletionGracePeriodSeconds": 1,
+    "labels": {
+     "Membership.ObjectMeta.Labels.key": "Membership.ObjectMeta.Labels"
+    },
+    "annotations": {
+     "Membership.ObjectMeta.Annotations.key": "Membership.ObjectMeta.Annotations"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "Membership.ObjectMeta.OwnerReferences.APIVersion",
+      "kind": "Membership.ObjectMeta.OwnerReferences.Kind",
+      "name": "Membership.ObjectMeta.OwnerReferences.Name",
+      "uid": "Membership.ObjectMeta.OwnerReferences.UID",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ],
+    "finalizers": [
+     "Membership.ObjectMeta.Finalizers"
+    ],
+    "managedFields": [
+     {
+      "manager": "Membership.ObjectMeta.ManagedFields.Manager",
+      "operation": "Membership.ObjectMeta.ManagedFields.Operation",
+      "apiVersion": "Membership.ObjectMeta.ManagedFields.APIVersion",
+      "time": "2026-03-02T12:00:00Z",
+      "fieldsType": "Membership.ObjectMeta.ManagedFields.FieldsType",
+      "fieldsV1": {},
+      "subresource": "Membership.ObjectMeta.ManagedFields.Subresource"
+     }
+    ]
+   },
+   "spec": {
+    "application": "Membership.Spec.Application",
+    "domain": "Membership.Spec.Domain",
+    "identity": "Membership.Spec.Identity",
+    "role": "Membership.Spec.Role",
+    "source": "Membership.Spec.Source",
+    "oidcGroup": "Membership.Spec.OIDCGroup",
+    "expiresAt": "2026-03-02T12:00:00Z"
+   },
+   "status": {
+    "conditions": [
+     {
+      "type": "Membership.Status.Conditions.Type",
+      "status": "Membership.Status.Conditions.Status",
+      "observedGeneration": 1,
+      "lastTransitionTime": "2026-03-02T12:00:00Z",
+      "reason": "Membership.Status.Conditions.Reason",
+      "message": "Membership.Status.Conditions.Message"
+     }
+    ],
+    "audited": {
+     "revision": 1,
+     "generation": 1,
+     "edits": 1,
+     "facts": [
+      "Membership.Status.Audited.Facts"
+     ],
+     "specParts": {
+      "Membership.Status.Audited.SpecParts.key": "Membership.Status.Audited.SpecParts"
+     },
+     "specKind": "Membership.Status.Audited.SpecKind",
+     "unedited": {
+      "Membership.Status.Audited.Unedited.key": "Membership.Status.Audited.Unedited"
+     },
+     "written": {
+      "Membership.Status.Audited.Written.key": "Membership.Status.Audited.Written"
+     },
+     "repeated": {
+      "Membership.Status.Audited.Repeated.key": {
+       "times": 1,
+       "last": "2026-03-02T12:00:00Z",
+       "gone": true,
+       "seen": [
+        "Membership.Status.Audited.Repeated.Seen"
+       ],
+       "held": "Membership.Status.Audited.Repeated.Held",
+       "heldTimes": 1,
+       "seal": "Membership.Status.Audited.Repeated.Seal"
+      }
+     },
+     "pending": [
+      "Membership.Status.Audited.Pending"
+     ],
+     "pendingSeals": [
+      "Membership.Status.Audited.PendingSeals"
+     ]
+    },
+    "phase": "Membership.Status.Phase",
+    "roleBindingRef": "Membership.Status.RoleBindingRef"
+   }
+  },
+  "note": {
+   "generation": 1,
+   "by": [
+    {
+     "user": "Note.By.User",
+     "at": "2026-03-02T12:00:00Z"
+    }
+   ],
+   "unknown": true,
+   "seal": "v1:5ec6af883fc9c761d8f153096446c145932d8290b2c6f285c159a0292d3663e2"
+  }
+ }
+}

@@ -285,7 +285,7 @@ func addPending(obj client.Object, e audit.Event) error {
 		return fmt.Errorf("marshal audit event: %w", err)
 	}
 	audited.Pending = append(audited.Pending, string(data))
-	audited.PendingSeals = append(audited.PendingSeals, vouch.Seal(pendingParts(obj, string(data))...))
+	audited.PendingSeals = append(audited.PendingSeals, vouch.Seal(pendingParts(obj, string(data))))
 	return nil
 }
 
@@ -295,8 +295,8 @@ func eventIn(line string) (e audit.Event) {
 	return e
 }
 
-func pendingParts(obj client.Object, line string) []string {
-	return []string{"pending event", auditSubjectOf(obj).kind, string(obj.GetUID()), line}
+func pendingParts(obj client.Object, line string) vouch.Parts {
+	return vouch.Parts{{"pending event", auditSubjectOf(obj).kind, string(obj.GetUID()), line}}
 }
 
 // refusePending takes out the waiting events without a good seal, and adds one that
@@ -311,7 +311,7 @@ func refusePending(obj client.Object) error {
 	audited.Pending, audited.PendingSeals = nil, nil
 	var refused []string
 	for i, line := range pending {
-		if i < len(seals) && vouch.Good(seals[i], pendingParts(obj, line)...) {
+		if i < len(seals) && vouch.Good(seals[i], pendingParts(obj, line)) {
 			audited.Pending, audited.PendingSeals = append(audited.Pending, line), append(audited.PendingSeals, seals[i])
 			continue
 		}

@@ -36,6 +36,15 @@ import (
 
 // The rules for who may approve a ChoOpeningRequest.
 
+func openingApprovalParts(req *choristerv1alpha1.ChoOpeningRequest, a *choristerv1alpha1.PromotionApproval) vouch.Parts {
+	return vouch.Parts{append(openingParts(req, "opening approval", a.Approver, a.Role, a.ApprovedAt), a.Remark)}
+}
+
+func openingRejectionParts(req *choristerv1alpha1.ChoOpeningRequest, r *choristerv1alpha1.PromotionRejection) vouch.Parts {
+	return vouch.Parts{openingParts(req, "opening rejection", r.RejectedBy, r.Role, r.RejectedAt)}
+}
+
+// openingParts are in version 1 of both.
 func openingParts(req *choristerv1alpha1.ChoOpeningRequest, what, who, role string, at metav1.Time) []string {
 	spec, _ := json.Marshal(req.Spec)
 	return []string{what, who, role, at.UTC().Format(time.RFC3339), string(req.UID), req.Namespace, req.Name, string(spec)}
@@ -43,24 +52,24 @@ func openingParts(req *choristerv1alpha1.ChoOpeningRequest, what, who, role stri
 
 // SealOpening marks a, an approval of req that the webhook is about to admit, as admitted.
 func SealOpening(req *choristerv1alpha1.ChoOpeningRequest, a *choristerv1alpha1.PromotionApproval) {
-	a.Seal = vouch.Seal(append(openingParts(req, "opening approval", a.Approver, a.Role, a.ApprovedAt), a.Remark)...)
+	a.Seal = vouch.Seal(openingApprovalParts(req, a))
 }
 
 // OpeningSealed reports whether the webhook admitted a, for req as it is now.
 func OpeningSealed(req *choristerv1alpha1.ChoOpeningRequest, a choristerv1alpha1.PromotionApproval) bool {
-	return vouch.Good(a.Seal, append(openingParts(req, "opening approval", a.Approver, a.Role, a.ApprovedAt), a.Remark)...)
+	return vouch.Good(a.Seal, openingApprovalParts(req, &a))
 }
 
 // SealOpeningRejection marks the rejection of req as admitted.
 func SealOpeningRejection(req *choristerv1alpha1.ChoOpeningRequest) {
 	r := req.Status.Rejection
-	r.Seal = vouch.Seal(openingParts(req, "opening rejection", r.RejectedBy, r.Role, r.RejectedAt)...)
+	r.Seal = vouch.Seal(openingRejectionParts(req, r))
 }
 
 // OpeningRejectionSealed reports whether the webhook admitted the rejection of req.
 func OpeningRejectionSealed(req *choristerv1alpha1.ChoOpeningRequest) bool {
 	r := req.Status.Rejection
-	return r != nil && vouch.Good(r.Seal, openingParts(req, "opening rejection", r.RejectedBy, r.Role, r.RejectedAt)...)
+	return r != nil && vouch.Good(r.Seal, openingRejectionParts(req, r))
 }
 
 // openingRoles returns, for each domain that req is about, the roles that identity has now to

@@ -1,0 +1,230 @@
+{
+ "bare": {
+  "metadata": {},
+  "spec": {},
+  "status": {
+   "cilium": {
+    "seal": "v1:b932e543f52a956084597be7484e43c41090a4aa43c157f54b11f2258c0ab7c3"
+   }
+  }
+ },
+ "filled": {
+  "kind": "TypeMeta.Kind",
+  "apiVersion": "TypeMeta.APIVersion",
+  "metadata": {
+   "name": "ObjectMeta.Name",
+   "generateName": "ObjectMeta.GenerateName",
+   "namespace": "ObjectMeta.Namespace",
+   "selfLink": "ObjectMeta.SelfLink",
+   "uid": "ObjectMeta.UID",
+   "resourceVersion": "ObjectMeta.ResourceVersion",
+   "generation": 1,
+   "creationTimestamp": "2026-03-02T12:00:00Z",
+   "deletionTimestamp": "2026-03-02T12:00:00Z",
+   "deletionGracePeriodSeconds": 1,
+   "labels": {
+    "ObjectMeta.Labels.key": "ObjectMeta.Labels"
+   },
+   "annotations": {
+    "ObjectMeta.Annotations.key": "ObjectMeta.Annotations"
+   },
+   "ownerReferences": [
+    {
+     "apiVersion": "ObjectMeta.OwnerReferences.APIVersion",
+     "kind": "ObjectMeta.OwnerReferences.Kind",
+     "name": "ObjectMeta.OwnerReferences.Name",
+     "uid": "ObjectMeta.OwnerReferences.UID",
+     "controller": true,
+     "blockOwnerDeletion": true
+    }
+   ],
+   "finalizers": [
+    "ObjectMeta.Finalizers"
+   ],
+   "managedFields": [
+    {
+     "manager": "ObjectMeta.ManagedFields.Manager",
+     "operation": "ObjectMeta.ManagedFields.Operation",
+     "apiVersion": "ObjectMeta.ManagedFields.APIVersion",
+     "time": "2026-03-02T12:00:00Z",
+     "fieldsType": "ObjectMeta.ManagedFields.FieldsType",
+     "fieldsV1": {},
+     "subresource": "ObjectMeta.ManagedFields.Subresource"
+    }
+   ]
+  },
+  "spec": {
+   "finops": {
+    "rates": {
+     "cpuPerHour": "1",
+     "memoryPerGBHour": "1",
+     "storagePerGBMonth": "1",
+     "postgresSmall": "1",
+     "postgresMedium": "1",
+     "postgresLarge": "1"
+    }
+   },
+   "gatewayClassName": "Spec.GatewayClassName",
+   "dns": {
+    "clusterDomain": "Spec.DNS.ClusterDomain",
+    "servers": [
+     {
+      "namespace": "Spec.DNS.Servers.Namespace",
+      "podLabels": {
+       "Spec.DNS.Servers.PodLabels.key": "Spec.DNS.Servers.PodLabels"
+      },
+      "port": 1
+     }
+    ]
+   },
+   "controllerRevision": "Spec.ControllerRevision",
+   "revisions": [
+    {
+     "name": "Spec.Revisions.Name",
+     "tag": "Spec.Revisions.Tag"
+    }
+   ],
+   "observability": {
+    "enabled": true,
+    "monitoringNamespace": "Spec.Observability.MonitoringNamespace",
+    "versions": {
+     "alloy": "Spec.Observability.Versions.Alloy",
+     "mimir": "Spec.Observability.Versions.Mimir",
+     "loki": "Spec.Observability.Versions.Loki",
+     "grafana": "Spec.Observability.Versions.Grafana"
+    },
+    "retention": {
+     "metrics": "Spec.Observability.Retention.Metrics",
+     "logs": "Spec.Observability.Retention.Logs"
+    }
+   },
+   "externalSecretBackend": {
+    "provider": "Spec.ExternalSecretBackend.Provider",
+    "secretStoreRef": "Spec.ExternalSecretBackend.SecretStoreRef"
+   },
+   "cloudProvider": {
+    "provider": "Spec.CloudProvider.Provider",
+    "region": "Spec.CloudProvider.Region"
+   },
+   "databaseBackups": {
+    "bucket": "Spec.DatabaseBackups.Bucket",
+    "endpoint": "Spec.DatabaseBackups.Endpoint",
+    "region": "Spec.DatabaseBackups.Region",
+    "credentialsSecret": "Spec.DatabaseBackups.CredentialsSecret"
+   },
+   "clusters": [
+    {
+     "name": "Spec.Clusters.Name",
+     "role": "Spec.Clusters.Role",
+     "secretRef": "Spec.Clusters.SecretRef"
+    }
+   ],
+   "withoutAuditLog": true
+  },
+  "status": {
+   "conditions": [
+    {
+     "type": "Status.Conditions.Type",
+     "status": "Status.Conditions.Status",
+     "observedGeneration": 1,
+     "lastTransitionTime": "2026-03-02T12:00:00Z",
+     "reason": "Status.Conditions.Reason",
+     "message": "Status.Conditions.Message"
+    }
+   ],
+   "audited": {
+    "revision": 1,
+    "generation": 1,
+    "edits": 1,
+    "facts": [
+     "Status.Audited.Facts"
+    ],
+    "specParts": {
+     "Status.Audited.SpecParts.key": "Status.Audited.SpecParts"
+    },
+    "specKind": "Status.Audited.SpecKind",
+    "unedited": {
+     "Status.Audited.Unedited.key": "Status.Audited.Unedited"
+    },
+    "written": {
+     "Status.Audited.Written.key": "Status.Audited.Written"
+    },
+    "repeated": {
+     "Status.Audited.Repeated.key": {
+      "times": 1,
+      "last": "2026-03-02T12:00:00Z",
+      "gone": true,
+      "seen": [
+       "Status.Audited.Repeated.Seen"
+      ],
+      "held": "Status.Audited.Repeated.Held",
+      "heldTimes": 1,
+      "seal": "Status.Audited.Repeated.Seal"
+     }
+    },
+    "pending": [
+     "Status.Audited.Pending"
+    ],
+    "pendingSeals": [
+     "Status.Audited.PendingSeals"
+    ]
+   },
+   "rules": {
+    "written": {
+     "Status.Rules.Written.key": "Status.Rules.Written"
+    },
+    "foreign": {
+     "Status.Rules.Foreign.key": "Status.Rules.Foreign"
+    },
+    "tried": {
+     "Status.Rules.Tried.key": "Status.Rules.Tried"
+    },
+    "repeated": {
+     "Status.Rules.Repeated.key": {
+      "times": 1,
+      "last": "2026-03-02T12:00:00Z",
+      "gone": true,
+      "seen": [
+       "Status.Rules.Repeated.Seen"
+      ],
+      "held": "Status.Rules.Repeated.Held",
+      "heldTimes": 1,
+      "seal": "Status.Rules.Repeated.Seal"
+     }
+    }
+   },
+   "auditLogSince": "2026-03-02T12:00:00Z",
+   "seal": "Status.Seal",
+   "phase": "Status.Phase",
+   "requirements": [
+    {
+     "name": "Status.Requirements.Name",
+     "required": true,
+     "state": "Status.Requirements.State",
+     "message": "Status.Requirements.Message",
+     "commands": [
+      "Status.Requirements.Commands"
+     ]
+    }
+   ],
+   "cisBenchmark": "Status.CISBenchmark",
+   "observabilityReady": true,
+   "clusterConnectivity": {
+    "Status.ClusterConnectivity.key": "Status.ClusterConnectivity"
+   },
+   "cilium": {
+    "agents": [
+     {
+      "settings": {
+       "Status.Cilium.Agents.Settings.key": "Status.Cilium.Agents.Settings"
+      },
+      "containers": {
+       "Status.Cilium.Agents.Containers.key": "2026-03-02T12:00:00Z"
+      }
+     }
+    ],
+    "seal": "v1:c5c693503d1d6694b1dd3346d78232f80220a759069128ad18cb7931b850d100"
+   }
+  }
+ }
+}

@@ -92,7 +92,7 @@ func (r *ChoApplicationReconciler) settleOpenings(ctx context.Context, app *chor
 	}
 
 	wanted := opening.Request(app)
-	name := fmt.Sprintf("%s-opens-%.10s", app.Name, vouch.Seal("request",
+	name := fmt.Sprintf("%s-opens-%.10s", app.Name, vouch.Checksum("request",
 		string(app.UID), wanted.Checksum, uids(in.Others), openingTexts(missing), in.Spec, in.Request, strconv.FormatInt(in.Generation, 10)))
 	list := &choristerv1alpha1.ChoOpeningRequestList{}
 	if err := r.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {

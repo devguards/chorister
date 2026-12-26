@@ -1,0 +1,12 @@
+{
+ "bare": {
+  "uid": "",
+  "line": "",
+  "seal": "v1:2cd111d3a37b80945dd5efba93ec75300ab86d0001c1c3843ff5fa05353698d8"
+ },
+ "filled": {
+  "uid": "UID",
+  "line": "Line",
+  "seal": "v1:0756bce49f95f71f6cc8f87ec6e67facae029156a48ca7bcd90b8b51455380b6"
+ }
+}

@@ -63,9 +63,10 @@ Here is only what somebody would notice, the most important first. Finished line
       - Deleting an application asks nobody about its databases there. A database there gives other domains no login.
       - Who deletes a component in a sandbox there is `unknown`, and changes come into the log up to an hour late.
       - A sandbox whose cluster is gone for good can be given up only while an administrator takes chorister's webhooks away.
-- [ ] **A new version that adds something to a seal closes every way in production, and blames somebody** (seen on a cluster). No seal from before
-      fits then, so all applications get the strictest rules, and the log says that somebody wrote past chorister or that the key was lost. `chorister
-      setup` says nothing of it. Before the first user: seals need a version, or chorister has to seal again what it can still check with the old rule.
+- [ ] **Going back to an older version of chorister closes ways, and blames somebody** (seen in a test). A newer version checks what an older
+      one sealed, but not the other way round. So after a version that added something to a seal, an older one finds no good seal on
+      what the new one sealed. The same goes for an application that somebody saves in the seconds of an update in which the old controller
+      still decides. Idea: a seal that names a later version closes, but isn't refused for good, and the log says that a later version may have made it.
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
 - [ ] **`kubectl apply -k config/samples` can't work.** Nine of the eleven samples have nothing in them but a TODO. Each kind that people

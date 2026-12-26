@@ -46,7 +46,7 @@ func isOurRecord(obj client.Object) bool {
 // sealRecord puts the seal on status.audited, if obj is a ChoCluster.
 func sealRecord(obj client.Object) {
 	if cluster, ok := obj.(*choristerv1alpha1.ChoCluster); ok {
-		cluster.Status.Seal = vouch.Seal(audit.ClusterRecordParts(cluster)...)
+		cluster.Status.Seal = vouch.Seal(audit.ClusterRecordParts(cluster))
 	}
 }
 

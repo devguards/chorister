@@ -1,0 +1,37 @@
+{
+ "bare": {
+  "chain": "",
+  "seq": 0,
+  "hash": "",
+  "time": "0001-01-01T00:00:00Z",
+  "began": "0001-01-01T00:00:00Z",
+  "seal": "v1:5a4844ce5344eec88fdf326004746fcaaee4f95847e46e66d88470c64bf21f5f"
+ },
+ "filled": {
+  "chain": "Chain",
+  "seq": 1,
+  "hash": "Hash",
+  "time": "2026-03-02T12:00:00Z",
+  "checked": "2026-03-02T12:00:00Z",
+  "began": "2026-03-02T12:00:00Z",
+  "recentIDs": [
+   "RecentIDs"
+  ],
+  "pending": [
+   "Pending"
+  ],
+  "delivered": true,
+  "stdoutOnly": 1,
+  "loki": "Loki",
+  "without": "2026-03-02T12:00:00Z",
+  "applications": [
+   {
+    "name": "Applications.Name",
+    "namespace": "Applications.Namespace",
+    "uid": "Applications.UID",
+    "seen": "2026-03-02T12:00:00Z"
+   }
+  ],
+  "seal": "v1:b05b2f8e9a39e57ee8557e057ad94197eeac822dbce63f838a6285839f62574e"
+ }
+}

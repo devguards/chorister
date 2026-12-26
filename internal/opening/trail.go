@@ -49,11 +49,11 @@ type trail struct {
 	Seal    string `json:"seal"`
 }
 
-func (t *trail) parts(app *choristerv1alpha1.ChoApplication) []string {
+func (t *trail) parts(app *choristerv1alpha1.ChoApplication) vouch.Parts {
 	authors, _ := json.Marshal(t.Authors)
 	uid, name := Identity(app, t.Generation)
-	return []string{"since approval", uid, app.Namespace, name, strconv.FormatInt(t.Generation, 10),
-		Wanted(app).Text(), t.Kept.Text(), string(authors), t.Since.UTC().Format(time.RFC3339Nano), strconv.FormatBool(t.Unknown)}
+	return vouch.Parts{{"since approval", uid, app.Namespace, name, strconv.FormatInt(t.Generation, 10),
+		Wanted(app).Text(), t.Kept.Text(), string(authors), t.Since.UTC().Format(time.RFC3339Nano), strconv.FormatBool(t.Unknown)}}
 }
 
 // trailOf returns what the annotation of app says. It isn't good if it is about another version of
@@ -62,7 +62,7 @@ func trailOf(app *choristerv1alpha1.ChoApplication, sealed bool) (t trail, good 
 	if err := json.Unmarshal([]byte(app.Annotations[Annotation]), &t); err != nil || t.Generation != generation(app) || t.Generation == 1 && !Created(app, t.Since) {
 		return trail{}, false
 	}
-	return t, !sealed || vouch.Good(t.Seal, t.parts(app)...)
+	return t, !sealed || vouch.Good(t.Seal, t.parts(app))
 }
 
 // Identity returns the UID and the name of obj that a note about generation goes with. The webhook writes
@@ -184,7 +184,7 @@ func Note(before, after *choristerv1alpha1.ChoApplication, user string) string {
 		t.Authors = append(t.Authors, user)
 		slices.Sort(t.Authors)
 	}
-	t.Seal = vouch.Seal(t.parts(after)...)
+	t.Seal = vouch.Seal(t.parts(after))
 	data, _ := json.Marshal(t) // plain values can't fail
 	return string(data)
 }

@@ -193,7 +193,7 @@ func (l *AgentLogs) recall(ctx context.Context, c client.Reader, pods []corev1.P
 	remembered := map[agentRun]map[string]string{}
 	for i := range clusters.Items {
 		cluster := &clusters.Items[i]
-		if cluster.Status.Cilium == nil || !l.Unverified && !vouch.Good(cluster.Status.Cilium.Seal, memoryParts(cluster, cluster.Status.Cilium.Agents)...) {
+		if cluster.Status.Cilium == nil || !l.Unverified && !vouch.Good(cluster.Status.Cilium.Seal, memoryParts(cluster, cluster.Status.Cilium.Agents)) {
 			continue
 		}
 		for _, agents := range cluster.Status.Cilium.Agents {
@@ -226,13 +226,13 @@ func (l *AgentLogs) Remember(ctx context.Context, c client.Client, refuse func(c
 	}
 	cluster := &clusters.Items[0]
 	memory := &choristerv1alpha1.CiliumStatus{Agents: l.agents()}
-	memory.Seal = vouch.Seal(memoryParts(cluster, memory.Agents)...)
+	memory.Seal = vouch.Seal(memoryParts(cluster, memory.Agents))
 	if equality.Semantic.DeepEqual(memory, cluster.Status.Cilium) || len(memory.Agents) == 0 && cluster.Status.Cilium == nil {
 		return nil
 	}
 	before := cluster.DeepCopy()
 	cluster.Status.Cilium = memory
-	if forged := before.Status.Cilium; forged != nil && !vouch.Good(forged.Seal, memoryParts(cluster, forged.Agents)...) {
+	if forged := before.Status.Cilium; forged != nil && !vouch.Good(forged.Seal, memoryParts(cluster, forged.Agents)) {
 		return refuse(cluster, forged)
 	}
 	return c.Status().Patch(ctx, cluster, client.MergeFrom(before))
@@ -295,9 +295,9 @@ func ClaimedInstead(forged, memory *choristerv1alpha1.CiliumStatus) string {
 	return strings.Join(said, "; ")
 }
 
-func memoryParts(cluster *choristerv1alpha1.ChoCluster, agents []choristerv1alpha1.CiliumAgents) []string {
+func memoryParts(cluster *choristerv1alpha1.ChoCluster, agents []choristerv1alpha1.CiliumAgents) vouch.Parts {
 	text, _ := json.Marshal(agents)
-	return []string{"agents of Cilium", string(cluster.UID), string(text)}
+	return vouch.Parts{{"agents of Cilium", string(cluster.UID), string(text)}}
 }
 
 // runOf says which start of an agent runs in pod, or nothing if none does.

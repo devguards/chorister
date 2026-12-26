@@ -42,7 +42,7 @@ func Seal(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromoti
 		return err
 	}
 	a.ApplicationGeneration, a.Remark = app.Generation, strings.Join(remarksOn(pr, standing), " ")
-	a.Seal = vouch.Seal(approvalParts(pr, *a)...)
+	a.Seal = vouch.Seal(approvalParts(pr, *a))
 	return nil
 }
 
@@ -67,26 +67,26 @@ func remarksOn(pr *choristerv1alpha1.ChoPromotionRequest, standing Standing) []s
 
 // Sealed reports whether the webhook admitted a, for pr as it is now.
 func Sealed(pr *choristerv1alpha1.ChoPromotionRequest, a choristerv1alpha1.PromotionApproval) bool {
-	return vouch.Good(a.Seal, approvalParts(pr, a)...)
+	return vouch.Good(a.Seal, approvalParts(pr, a))
 }
 
 // SealRejection marks the rejection of pr as admitted.
 func SealRejection(pr *choristerv1alpha1.ChoPromotionRequest) {
-	pr.Status.Rejection.Seal = vouch.Seal(rejectionParts(pr)...)
+	pr.Status.Rejection.Seal = vouch.Seal(rejectionParts(pr))
 }
 
 // RejectionSealed reports whether the webhook admitted the rejection of pr.
 func RejectionSealed(pr *choristerv1alpha1.ChoPromotionRequest) bool {
-	return vouch.Good(pr.Status.Rejection.Seal, rejectionParts(pr)...)
+	return vouch.Good(pr.Status.Rejection.Seal, rejectionParts(pr))
 }
 
-func approvalParts(pr *choristerv1alpha1.ChoPromotionRequest, a choristerv1alpha1.PromotionApproval) []string {
-	return append([]string{"approval", a.Approver, a.Role, a.ApprovedAt.UTC().Format(time.RFC3339), strconv.FormatInt(a.ApplicationGeneration, 10), a.Remark}, about(pr)...)
+func approvalParts(pr *choristerv1alpha1.ChoPromotionRequest, a choristerv1alpha1.PromotionApproval) vouch.Parts {
+	return vouch.Parts{append([]string{"approval", a.Approver, a.Role, a.ApprovedAt.UTC().Format(time.RFC3339), strconv.FormatInt(a.ApplicationGeneration, 10), a.Remark}, about(pr)...)}
 }
 
-func rejectionParts(pr *choristerv1alpha1.ChoPromotionRequest) []string {
+func rejectionParts(pr *choristerv1alpha1.ChoPromotionRequest) vouch.Parts {
 	r := pr.Status.Rejection
-	return append([]string{"rejection", r.RejectedBy, r.Role, r.RejectedAt.UTC().Format(time.RFC3339)}, about(pr)...)
+	return vouch.Parts{append([]string{"rejection", r.RejectedBy, r.Role, r.RejectedAt.UTC().Format(time.RFC3339)}, about(pr)...)}
 }
 
 // about is what a decision is about. The UID differs for a request that somebody makes again

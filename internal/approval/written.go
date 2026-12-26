@@ -48,17 +48,17 @@ type written struct {
 	Seal    string `json:"seal"`
 }
 
-func (w *written) parts(m *choristerv1alpha1.ChoDomainMembership) []string {
+func (w *written) parts(m *choristerv1alpha1.ChoDomainMembership) vouch.Parts {
 	uid, name := opening.Identity(m, w.Generation)
 	by, _ := json.Marshal(w.By) // plain values can't fail
-	return []string{"written by", uid, m.Namespace, name, strconv.FormatInt(w.Generation, 10),
-		m.Spec.Application, m.Spec.Domain, m.Spec.Identity, m.Spec.Role, string(by), strconv.FormatBool(w.Unknown)}
+	return vouch.Parts{{"written by", uid, m.Namespace, name, strconv.FormatInt(w.Generation, 10),
+		m.Spec.Application, m.Spec.Domain, m.Spec.Identity, m.Spec.Role, string(by), strconv.FormatBool(w.Unknown)}}
 }
 
 // writersOf returns who wrote m, and whether that is all of them.
 func writersOf(m *choristerv1alpha1.ChoDomainMembership) (by []writer, known bool) {
 	var w written
-	if json.Unmarshal([]byte(m.Annotations[WrittenAnnotation]), &w) != nil || w.Generation != m.Generation || !vouch.Good(w.Seal, w.parts(m)...) ||
+	if json.Unmarshal([]byte(m.Annotations[WrittenAnnotation]), &w) != nil || w.Generation != m.Generation || !vouch.Good(w.Seal, w.parts(m)) ||
 		w.Generation == 1 && (len(w.By) != 1 || !opening.Created(m, w.By[0].At)) {
 		return nil, false
 	}
@@ -74,7 +74,7 @@ func WrittenNote(before, after *choristerv1alpha1.ChoDomainMembership, user stri
 		w.By, w.Unknown = slices.DeleteFunc(slices.Clone(by), func(b writer) bool { return b.User == user }), !known
 	}
 	w.By = append(w.By, writer{user, time.Now().UTC()})
-	w.Seal = vouch.Seal(w.parts(after)...)
+	w.Seal = vouch.Seal(w.parts(after))
 	data, _ := json.Marshal(w) // plain values can't fail
 	return string(data)
 }

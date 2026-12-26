@@ -1,0 +1,100 @@
+{
+ "bare": {
+  "metadata": {},
+  "spec": {
+   "application": "",
+   "opens": null,
+   "checksum": "",
+   "wanted": ""
+  },
+  "status": {
+   "rejection": {
+    "rejectedBy": "",
+    "rejectedAt": null,
+    "seal": "v1:06aa6944c074e42318771796d04b3702cf4b36790cd17692afbf6ecdd0a2c1af"
+   }
+  }
+ },
+ "filled": {
+  "kind": "TypeMeta.Kind",
+  "apiVersion": "TypeMeta.APIVersion",
+  "metadata": {
+   "name": "ObjectMeta.Name",
+   "generateName": "ObjectMeta.GenerateName",
+   "namespace": "ObjectMeta.Namespace",
+   "selfLink": "ObjectMeta.SelfLink",
+   "uid": "ObjectMeta.UID",
+   "resourceVersion": "ObjectMeta.ResourceVersion",
+   "generation": 1,
+   "creationTimestamp": "2026-03-02T12:00:00Z",
+   "deletionTimestamp": "2026-03-02T12:00:00Z",
+   "deletionGracePeriodSeconds": 1,
+   "labels": {
+    "ObjectMeta.Labels.key": "ObjectMeta.Labels"
+   },
+   "annotations": {
+    "ObjectMeta.Annotations.key": "ObjectMeta.Annotations"
+   },
+   "ownerReferences": [
+    {
+     "apiVersion": "ObjectMeta.OwnerReferences.APIVersion",
+     "kind": "ObjectMeta.OwnerReferences.Kind",
+     "name": "ObjectMeta.OwnerReferences.Name",
+     "uid": "ObjectMeta.OwnerReferences.UID",
+     "controller": true,
+     "blockOwnerDeletion": true
+    }
+   ],
+   "finalizers": [
+    "ObjectMeta.Finalizers"
+   ],
+   "managedFields": [
+    {
+     "manager": "ObjectMeta.ManagedFields.Manager",
+     "operation": "ObjectMeta.ManagedFields.Operation",
+     "apiVersion": "ObjectMeta.ManagedFields.APIVersion",
+     "time": "2026-03-02T12:00:00Z",
+     "fieldsType": "ObjectMeta.ManagedFields.FieldsType",
+     "fieldsV1": {},
+     "subresource": "ObjectMeta.ManagedFields.Subresource"
+    }
+   ]
+  },
+  "spec": {
+   "application": "Spec.Application",
+   "opens": [
+    {
+     "domain": "Spec.Opens.Domain",
+     "text": "Spec.Opens.Text"
+    }
+   ],
+   "checksum": "Spec.Checksum",
+   "wanted": "Spec.Wanted"
+  },
+  "status": {
+   "phase": "Status.Phase",
+   "waitsFor": "Status.WaitsFor",
+   "writtenBy": [
+    "Status.WrittenBy"
+   ],
+   "remarks": "Status.Remarks",
+   "approvals": [
+    {
+     "approver": "Status.Approvals.Approver",
+     "role": "Status.Approvals.Role",
+     "approvedAt": "2026-03-02T12:00:00Z",
+     "applicationGeneration": 1,
+     "remark": "Status.Approvals.Remark",
+     "seal": "Status.Approvals.Seal"
+    }
+   ],
+   "rejection": {
+    "rejectedBy": "Status.Rejection.RejectedBy",
+    "role": "Status.Rejection.Role",
+    "rejectedAt": "2026-03-02T12:00:00Z",
+    "seal": "v1:3be6cb13dde7a484b22c91747f2656988462487b2968548841847010a163db98"
+   },
+   "recorded": 1
+  }
+ }
+}

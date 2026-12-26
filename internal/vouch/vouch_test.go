@@ -30,22 +30,22 @@ import (
 func TestKey(t *testing.T) {
 	ctx := context.Background()
 	key.Store(nil)
-	if Good("", "a") || Good(Seal("a"), "a") {
+	if Good("", Parts{{"a"}}) || Good(Seal(Parts{{"a"}}), Parts{{"a"}}) {
 		t.Fatal("a seal is good without a key")
 	}
 	c := fake.NewClientBuilder().Build()
 	if err := Load(ctx, c, "home"); err != nil {
 		t.Fatal(err)
 	}
-	seal := Seal("a", "bc")
-	if !Good(seal, "a", "bc") || Good(seal, "ab", "c") || Good("", "a", "bc") {
+	seal := Seal(Parts{{"a", "bc"}})
+	if !Good(seal, Parts{{"a", "bc"}}) || Good(seal, Parts{{"ab", "c"}}) || Good("", Parts{{"a", "bc"}}) {
 		t.Error("a seal is for its parts and nothing else")
 	}
 	key.Store(nil) // a restart
-	if err := Load(ctx, c, "home"); err != nil || !Good(seal, "a", "bc") {
+	if err := Load(ctx, c, "home"); err != nil || !Good(seal, Parts{{"a", "bc"}}) {
 		t.Errorf("the key isn't the one from before: %v", err)
 	}
-	if err := Load(ctx, fake.NewClientBuilder().Build(), "home"); err != nil || Good(seal, "a", "bc") {
+	if err := Load(ctx, fake.NewClientBuilder().Build(), "home"); err != nil || Good(seal, Parts{{"a", "bc"}}) {
 		t.Errorf("another cluster has the same key: %v", err)
 	}
 	short := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "home", Name: SecretName}, Data: map[string][]byte{secretKey: []byte("short")}}
@@ -102,5 +102,47 @@ func TestNoSeal(t *testing.T) {
 		if got := NoSeal(now); !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q doesn't say %q", name, got, c.want)
 		}
+	}
+}
+
+// An update of chorister that adds something to a seal has to go on with what is sealed already. And
+// nobody may use the older rule for something that it says nothing of.
+func TestVersions(t *testing.T) {
+	Use([]byte("the key of the tests"))
+	before := Parts{{"in force", "shop"}}
+	after := func(reviewed string) Parts { return append(Parts{}, before[0], []string{reviewed}) }
+	old, now, empty := Seal(before), Seal(after("yes")), Seal(after(""))
+	if Version(old) != 1 || Version(now) != 2 {
+		t.Fatalf("the seals %q and %q don't say which rule they go by", old, now)
+	}
+	sum := func(seal string) string { return strings.SplitN(seal, ":", 2)[1] }
+	for name, test := range map[string]struct {
+		seal  string
+		parts Parts
+		good  bool
+	}{
+		"from before the update":                      {old, after(""), true},
+		"from after the update":                       {now, after("yes"), true},
+		"nothing there, and that is known":            {empty, after(""), true},
+		"an old seal for something new":               {old, after("yes"), false},
+		"something new taken away":                    {now, after(""), false},
+		"something new taken away, by the old rule":   {"v1:" + sum(now), after(""), false},
+		"something new kept, by the old rule":         {"v1:" + sum(now), after("yes"), false},
+		"nothing new, by the old rule":                {"v1:" + sum(empty), after(""), false},
+		"an old seal that says it knows the new part": {"v2:" + sum(old), after(""), false},
+		"an old seal for something else":              {old, Parts{{"in force", "bank"}, {""}}, false},
+		"of a later version":                          {now, before, false},
+		"of no version":                               {sum(old), after(""), false},
+		"of version 0":                                {"v0:" + sum(old), after(""), false},
+		"of a version below":                          {"v-1:" + sum(old), after(""), false},
+		"written otherwise":                           {"v01:" + sum(old), after(""), false},
+	} {
+		if Good(test.seal, test.parts) != test.good {
+			t.Errorf("%s: good has to be %v", name, test.good)
+		}
+	}
+	// A version can change what is in a part, and add none.
+	if known := append(Parts{}, before[0], []string{}); !Good(old, known) || Seal(known) == old || Good("v2:"+sum(old), known) {
+		t.Error("a new version without a new part can't be told from the old one")
 	}
 }

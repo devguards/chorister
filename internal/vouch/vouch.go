@@ -30,6 +30,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -137,8 +140,67 @@ func (w *Watch) check(ctx context.Context) error {
 // Use sets the key.
 func Use(k []byte) { key.Store(&k) }
 
-// Seal returns the seal for parts, or "" without a key.
-func Seal(parts ...string) string {
+// Parts are what a seal is for, with one list for each version of the rule that says so. The first
+// list begins with a name for the kind of seal. Each later one has what its version added.
+//
+// What is in a list stays as it is, because seals from before go by it. Something new gets a list
+// of its own at the end:
+//   - A part has to be "" where an object has nothing for it. Only then does an older seal still count.
+//   - A new field in something that is one part as JSON needs an empty list, and omitempty. The new
+//     version is what tells "nothing" from "nobody knew this yet".
+//   - If it comes from what people write, such as the spec, it can be there although the seal is older.
+//     Then leave the lists that Version(seal) doesn't know out, and take it as not approved.
+//
+// Whoever reads the new part asks Version whether the seal knows it, and if not, takes the strictest
+// value for this part alone. So does whoever seals an old object again: the new seal says that
+// the part is right. A test with vouchtest.Keeps holds each kind of seal to this.
+type Parts [][]string
+
+// Seal returns the seal for parts by the newest rule, or "" without a key.
+func Seal(parts Parts) string { return sealAs(len(parts), parts) }
+
+// sealAs begins the seal with the version, and has it under the seal too: otherwise somebody could make
+// an old seal pass for a new one, and what nobody knew would pass for known.
+func sealAs(version int, parts Parts) string {
+	name := "v" + strconv.Itoa(version)
+	sum := Checksum(append([]string{name}, slices.Concat(parts[:version]...)...)...)
+	if sum == "" {
+		return ""
+	}
+	return name + ":" + sum
+}
+
+// Good reports whether chorister made this seal for parts, by the rule of the version that the seal
+// names. The seal of an older version doesn't count for something with a part that came later: it says
+// nothing of that part, so anybody could have put it there.
+func Good(seal string, parts Parts) bool {
+	version := Version(seal)
+	if version < 1 || version > len(parts) {
+		return false
+	}
+	for _, part := range slices.Concat(parts[version:]...) {
+		if part != "" {
+			return false
+		}
+	}
+	want := sealAs(version, parts)
+	return want != "" && hmac.Equal([]byte(seal), []byte(want))
+}
+
+// Version returns by which version of its rule a seal is made, or 0. Ask Good first: anybody can
+// write a number.
+func Version(seal string) int {
+	name, _, found := strings.Cut(seal, ":")
+	version, err := strconv.Atoi(strings.TrimPrefix(name, "v"))
+	if !found || err != nil {
+		return 0
+	}
+	return version
+}
+
+// Checksum returns a checksum of parts that only chorister can make, or "" without a key. It is no
+// seal: nobody checks it, and it has no version. It says whether two things are the same.
+func Checksum(parts ...string) string {
 	k := key.Load()
 	if k == nil || len(*k) == 0 {
 		return ""
@@ -147,12 +209,6 @@ func Seal(parts ...string) string {
 	mac := hmac.New(sha256.New, *k)
 	mac.Write(text)
 	return hex.EncodeToString(mac.Sum(nil))
-}
-
-// Good reports whether chorister made this seal for parts.
-func Good(seal string, parts ...string) bool {
-	want := Seal(parts...)
-	return want != "" && hmac.Equal([]byte(seal), []byte(want))
 }
 
 // NoSeal says what it means that no seal fits. It isn't proof that somebody did something:

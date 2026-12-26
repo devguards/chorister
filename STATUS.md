@@ -171,7 +171,10 @@ means:
   (`LinkedApplicationReplaced`), and so does one that wasn't there yet at the approval.
   A service account can't approve. What is in force and each approval have a seal of chorister: something else in the status, or a change
   while the webhooks were off, closes all ways of the application (`InForceRefused` in the audit log). Then the strictest rules hold until
-  2 people with the role org-admin approve easier ones. All of this was tried on a cluster
+  2 people with the role org-admin approve easier ones. Each seal says by which version of its rule it was made, so an
+  update of chorister that adds something to a seal closes nothing: what an older version sealed stays good, though not for
+  something that has a part which that version knew nothing of. Going back to an older version is not covered. This about updates
+  was tried in tests only, the rest on a cluster
   (Kind, one node, Cilium) with real requests between programs and people with certificates: closed before the approval, open within
   seconds after it, closed again once taken back, for links in one application and between two, a host outside and a public path. What was
   open stayed open while a new link waited, and while both pods of chorister were away. An application from before approvals had its link

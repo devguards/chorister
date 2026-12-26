@@ -55,17 +55,17 @@ const (
 )
 
 // ClusterRecordParts are what the seal of the ChoCluster is for.
-func ClusterRecordParts(cluster *choristerv1alpha1.ChoCluster) []string {
+func ClusterRecordParts(cluster *choristerv1alpha1.ChoCluster) vouch.Parts {
 	audited, _ := json.Marshal(cluster.Status.Audited) // plain values can't fail
 	since, _ := json.Marshal(cluster.Status.AuditLogSince)
-	return []string{"record of the cluster", string(cluster.UID), string(audited), string(since)}
+	return vouch.Parts{{"record of the cluster", string(cluster.UID), string(audited), string(since)}}
 }
 
 // IsClusterRecord tells whether chorister wrote what the ChoCluster has on record. A new one
 // has neither a record nor a seal.
 func IsClusterRecord(cluster *choristerv1alpha1.ChoCluster) bool {
 	status := &cluster.Status
-	return status.Audited == nil && status.AuditLogSince == nil && status.Seal == "" || vouch.Good(status.Seal, ClusterRecordParts(cluster)...)
+	return status.Audited == nil && status.AuditLogSince == nil && status.Seal == "" || vouch.Good(status.Seal, ClusterRecordParts(cluster))
 }
 
 // earlierLog is what the ChoClusters say about the log.

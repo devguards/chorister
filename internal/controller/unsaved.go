@@ -149,10 +149,10 @@ type putBackNote struct {
 	Seal    string `json:",omitempty"`
 }
 
-func (k *ruleKeeper) putBackSeal(key string, p putBackNote) string {
+func (k *ruleKeeper) putBackParts(key string, p putBackNote) vouch.Parts {
 	p.Seal = ""
 	data, _ := json.Marshal(p) // plain values can't fail
-	return vouch.Seal("put back", string(k.obj.GetUID()), key, string(data))
+	return vouch.Parts{{"put back", string(k.obj.GetUID()), key, string(data)}}
 }
 
 // putBackOn returns the changes in the annotation of a rule that the saved status doesn't have.
@@ -161,7 +161,7 @@ func (k *ruleKeeper) putBackOn(key string, found *unstructured.Unstructured) []r
 	if found == nil || json.Unmarshal([]byte(found.GetAnnotations()[putBackAnnotation]), &p) != nil {
 		return nil
 	}
-	if seal := k.putBackSeal(key, p); seal == "" || seal != p.Seal || p.Record != k.saved[key] {
+	if !vouch.Good(p.Seal, k.putBackParts(key, p)) || p.Record != k.saved[key] {
 		return nil
 	}
 	for i := range p.Changes {
@@ -172,7 +172,7 @@ func (k *ruleKeeper) putBackOn(key string, found *unstructured.Unstructured) []r
 
 func (k *ruleKeeper) notePutBack(key string, object *unstructured.Unstructured, changes []ruleChange) {
 	p := putBackNote{Record: k.saved[key], Changes: changes[max(0, len(changes)-maxPutBack):]}
-	p.Seal = k.putBackSeal(key, p)
+	p.Seal = vouch.Seal(k.putBackParts(key, p))
 	data, _ := json.Marshal(p)
 	annotations := maps.Clone(object.GetAnnotations())
 	if annotations == nil {
