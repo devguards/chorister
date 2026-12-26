@@ -70,7 +70,6 @@ Here is only what somebody would notice, the most important first. Finished line
       again afterwards? The other ways to work against chorister were tried, see gap 19 in STATUS.md.
 - [ ] **Attacks on an SGCluster, its Secrets and claims while StackGres runs.** They were tried with its definitions only. What StackGres itself
       does met no refusal.
-- [ ] **A database with two instances** (`ha`): a new size, a restore, and `ha` for one that runs already.
 - [ ] **A bucket outside the cluster**, over https, and one that is away for long: PostgreSQL then keeps its changes on its own volume until that is full.
 - [ ] **The list of links in the evidence**, from the log of a real cluster.
 - [ ] **Metrics that end:** isolate a domain with metrics, and take `metrics` away by a promotion. The way in, the Service and the line in the

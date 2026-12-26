@@ -396,8 +396,11 @@ means:
     not tried). Tried with both on the one node of the test cluster, which chorister itself never allows, and one write a second: when the
     primary's pod was deleted, the program could write again after 21 seconds, and when its processes were killed, after 29. No row was lost that
     the database had confirmed. That isn't promised: the second instance gets the changes a moment later (`async`), so when a node is lost with its
-    volume, the last moment can be missing. A new password, the isolation of the domain and the backup before a deletion work with two. Not tried:
-    a new size, a restore, and adding the second instance later.
+    volume, the last moment can be missing. A new password, the isolation of the domain and the backup before a deletion work with two.
+    Tried once each on 2026-12-26 with two machines and about eight writes a second, no confirmed row was missing on either instance: `ha` for one that runs already
+    (the first instance didn't start again, the second had all rows; `Ready` goes on saying that a change waits for the next start), a new size (writes were refused for six
+    seconds when the other instance took over; nobody grew the volume for real, the test only said that it had grown), and a restore into one with `ha`. While the
+    sandbox had a database of the same new size, no machine had room for the second instance, and the promotion waited until the sandbox was deleted.
   - **A lost machine:** tried on 2026-12-25 on a cluster with two worker machines, one of them stopped without warning (`docker stop -t 0`),
     with a few writes a second. Few runs on a busy computer, so the times are no limits:
 

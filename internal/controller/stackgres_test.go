@@ -1939,6 +1939,12 @@ var _ = Describe("A database with StackGres", func() {
 			says, refused := told(promotionContent{{kindDatabase, there}})
 			Expect(says).To(Equal([]string{away}))
 			Expect(refused).To(BeEmpty())
+			there.Spec.HA = true
+			says, _ = told(promotionContent{{kindDatabase, there}})
+			Expect(says).To(Equal([]string{"ChoDatabase main gets the size medium instead of small. The database is away for a few seconds while it starts again"}))
+			applied, err := appliedCondition(ctx, nil, there, true, false, "Only 1 of 2 instances runs: pod pay-main-1 has no node")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(applied.Message).To(HaveSuffix("a few seconds. Only 1 of 2 instances runs: pod pay-main-1 has no node"))
 			says, _ = told(nil)
 			Expect(says).To(BeEmpty(), "it is new")
 			class.AllowVolumeExpansion = nil

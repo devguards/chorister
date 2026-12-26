@@ -84,7 +84,10 @@ func appliedCondition(ctx context.Context, c client.Client, db *choristerv1alpha
 		return applied, nil
 	case old:
 		applied.Reason = "Restarts"
-		applied.Message = fmt.Sprintf("It starts again to get the size %s, and is away for about half a minute", size)
+		applied.Message = fmt.Sprintf("It starts again to get the size %s, and is %s", size, awayForSize(db))
+		if lacks != "" { // With ha the one that starts again can wait for a node with enough room.
+			applied.Message += ". " + lacks
+		}
 		return applied, nil
 	case lacks != "":
 		applied.Reason, applied.Message = "InstanceMissing", lacks
@@ -128,6 +131,14 @@ func (content promotionContent) cantResize(ctx context.Context, target client.Cl
 	return "", nil
 }
 
+// awayForSize says for how long nobody can use a database that starts again (tried, once with ha).
+func awayForSize(db *choristerv1alpha1.ChoDatabase) string {
+	if db.Spec.HA {
+		return "away for a few seconds"
+	}
+	return "away for about half a minute"
+}
+
 // resizes says which databases in production are away for a moment, because a promotion gives them another size.
 func (content promotionContent) resizes(production promotionContent) (says []string) {
 	for _, one := range content {
@@ -136,8 +147,8 @@ func (content promotionContent) resizes(production promotionContent) (says []str
 		if !isDatabase || !ok || validation.DatabaseSize(db) == validation.DatabaseSize(there) {
 			continue
 		}
-		says = append(says, fmt.Sprintf("ChoDatabase %s gets the size %s instead of %s. The database is away for about half a minute while it starts again",
-			db.Name, validation.DatabaseSize(db), validation.DatabaseSize(there)))
+		says = append(says, fmt.Sprintf("ChoDatabase %s gets the size %s instead of %s. The database is %s while it starts again",
+			db.Name, validation.DatabaseSize(db), validation.DatabaseSize(there), awayForSize(there)))
 	}
 	return says
 }
