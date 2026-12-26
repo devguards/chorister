@@ -58,8 +58,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **Nobody looked at a promotion that archives a database while it is being replaced** (its sandbox doesn't have the database any more). It doesn't wait, and no test covers it.
 - [ ] **Approvers aren't told that a path has no backup** (seen). Without `spec.restoreTime`, chorister doesn't look into the bucket, so a request with a path
       where nothing is has no warning, and the database never starts.
-- [ ] **After a change of the bucket in the ChoCluster, an empty new bucket counts as a sign that a database never ran** (seen in a test). So does a disk with
-      older data whose PersistentVolume somebody wrote by hand after the claim. Either should be a doubt.
 - [ ] **The SGBackup of an earlier try is used again** (seen in a test), also if it names another backup or bucket than the one that people approved.
 - [ ] **Going back to a certain time trusts the clock of the bucket, and takes a backup of which most files are gone** (seen in a test).
 - [ ] **Four conditions for beginning again have no test**: more than one backup folder is a doubt, the UID in the record of the application, the same beginning isn't

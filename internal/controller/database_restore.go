@@ -218,9 +218,7 @@ func (r *ChoDatabaseReconciler) beganWith(ctx context.Context, db *choristerv1al
 	if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: name}, backup); client.IgnoreNotFound(err) != nil {
 		return nil, fmt.Errorf("read which backup %s took: %w", cluster.GetName(), err)
 	}
-	folder, _, _ := unstructured.NestedString(backup.Object, "status", "backupPath")
-	in, _, _ := unstructured.NestedString(backup.Object, "status", "sgBackupConfig", "storage", "s3Compatible", "bucket")
-	switch {
+	switch in, _, folder := placeOf(backup); {
 	case folder != "" && in != "":
 		began.Path = "s3://" + in + "/" + folder
 	case name == wantedBeginning(db):
@@ -409,7 +407,7 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 			return err
 		}
 	}
-	folder := "" // of one that never began
+	begun := "" // the mark for one that never began
 	if len(claims) == 0 {
 		left, err := r.leftOf(ctx, db, begins)
 		switch {
@@ -426,7 +424,7 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 			}
 			return nil // The approval stays until the next SGCluster is there, so that no other promotion comes in between.
 		case left.doubt == "":
-			claims, what, folder = left.claims, left.says(name.Name), left.folder
+			claims, what, begun = left.claims, left.says(name.Name), begunMark+left.folder+" "+withMark+left.with
 		}
 	}
 	_, approved := approvedBeginning(db)
@@ -445,12 +443,8 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 	onlyApproved, _, _ := strings.Cut(db.Annotations[givesUpAnnotation], " "+begunMark)
 	onlyApproved = strings.TrimSuffix(onlyApproved, " "+lostMark)
 	if !isReplaced(db) {
-		before, mark := db.DeepCopy(), lostMark
-		if folder != "" {
-			mark = begunMark + folder
-		}
-		marked := db.DeepCopy()
-		marked.Annotations[givesUpAnnotation] += " " + mark
+		before, marked := db.DeepCopy(), db.DeepCopy()
+		marked.Annotations[givesUpAnnotation] += " " + cmp.Or(begun, lostMark)
 		if err := r.Patch(ctx, marked, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
 			return fmt.Errorf("note that %s is replaced: %w", name.Name, err)
 		}
@@ -523,12 +517,12 @@ func (r *ChoDatabaseReconciler) leftOf(ctx context.Context, db *choristerv1alpha
 		}
 		return left, err
 	}
-	left := &unborn{folder: markOf(db)}
+	left := &unborn{folder: markOf(db, begunMark)} // The rest was looked at before the mark.
 	if left.folder == "" {
 		return nil, nil
 	}
 	var err error
-	if left.doubt, left.unread, err = sentFiles(ctx, r.Client, left.folder); err != nil || left.doubt != "" {
+	if left.doubt, left.unread, err = sentFiles(ctx, r.Client, client.ObjectKey{Namespace: db.Namespace, Name: markOf(db, withMark)}, left.folder); err != nil || left.doubt != "" {
 		return left, err
 	}
 	claims := &corev1.PersistentVolumeClaimList{}

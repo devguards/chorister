@@ -75,8 +75,8 @@ This deletes a volume, so chorister does it only if **all** of this is true, whe
 - it never saw the database run (`status.restored` is empty), knows no backup and no changes of it, let no other domain in, and has nothing on record about it since it was made.
 - Patroni has no note of a system or a primary instance (`initialize` on the Endpoints `<domain>-<name>-config`, `leader` and others on `<domain>-<name>`), and StackGres ran no script in it.
 - its container `patroni` has tried since those notes were made, and ended. Before the first try has failed, chorister can't tell a wrong path from a big backup that takes long.
-- its volume claims are no older than its SGCluster, and its volumes no older than the claims. A volume that an administrator made beforehand can have older data, so with those this way isn't open.
-- its own folder in the bucket is empty. A database sends a file there as soon as it begins. If the bucket doesn't answer, chorister can't be sure.
+- its volume claims are no older than its SGCluster, and its volumes no older than the claims and made for them by a StorageClass (annotation `pv.kubernetes.io/provisioned-by`). A volume that an administrator made can have older data, also if it was written after the claim, so with those this way isn't open.
+- its own folder in the bucket is empty. A database sends a file there as soon as it begins. If the bucket doesn't answer, chorister can't be sure. Nor can it if the ChoCluster names another bucket or endpoint by now than when the database was made: its files would be in the one before. To use this way then, name that one again until it is done.
 
 The folder in the bucket is looked at once more before the volumes go, because the last try can still succeed while the database is being deleted. If it did, the volumes stay, and the database goes on with what is on them.
 

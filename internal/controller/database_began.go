@@ -54,6 +54,9 @@ type unborn struct {
 // has of that goes with its SGCluster. Only the bucket can still say before the volume claims follow whether its last try succeeded after all.
 const begunMark = "never-began="
 
+// withMark begins what is there beside begunMark: the SGBackup that the database was to begin with, which says in which bucket that folder is.
+const withMark = "with="
+
 // lostMark is there in place of begunMark once chorister deletes a database whose data can't come back.
 const lostMark = "data-lost"
 
@@ -67,11 +70,11 @@ const (
 // promotion, when it has to copy once more, doesn't look for what it has replaced already.
 const begunForAnnotation = "chorister.dev/begins-again-for"
 
-// markOf returns the folder in begunMark, or nothing.
-func markOf(obj client.Object) string {
+// markOf returns what follows mark in givesUpAnnotation, or nothing.
+func markOf(obj client.Object, mark string) string {
 	for field := range strings.FieldsSeq(obj.GetAnnotations()[givesUpAnnotation]) {
-		if folder, ok := strings.CutPrefix(field, begunMark); ok {
-			return folder
+		if says, ok := strings.CutPrefix(field, mark); ok {
+			return says
 		}
 	}
 	return ""
@@ -80,7 +83,7 @@ func markOf(obj client.Object) string {
 // isReplaced tells whether chorister has begun to delete what is left of obj, on the approval in givesUpAnnotation. From then on only that can go on:
 // what was deleted doesn't come back for another promotion.
 func isReplaced(obj client.Object) bool {
-	return markOf(obj) != "" || slices.Contains(strings.Fields(obj.GetAnnotations()[givesUpAnnotation]), lostMark)
+	return markOf(obj, begunMark) != "" || slices.Contains(strings.Fields(obj.GetAnnotations()[givesUpAnnotation]), lostMark)
 }
 
 // howBegins says for beginsMark how db begins, by its spec.
@@ -100,12 +103,7 @@ func approvedBeginning(obj client.Object) (request, begins string) {
 	if len(fields) == 0 {
 		return "", ""
 	}
-	for _, field := range fields {
-		if how, ok := strings.CutPrefix(field, beginsMark); ok {
-			begins = how
-		}
-	}
-	return fields[0], begins
+	return fields[0], markOf(obj, beginsMark)
 }
 
 // inWords says for people what howBegins says.
@@ -236,7 +234,7 @@ func neverBegan(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoD
 	if folders, _, _ := unstructured.NestedStringSlice(cluster.(*unstructured.Unstructured).Object, "status", "backupPaths"); len(folders) == 1 {
 		left.folder = strings.Trim(folders[0], "/")
 	}
-	if left.doubt, left.unread, err = sentFiles(ctx, c, left.folder); err != nil || left.doubt != "" {
+	if left.doubt, left.unread, err = sentFiles(ctx, c, client.ObjectKey{Namespace: db.Namespace, Name: left.with}, left.folder); err != nil || left.doubt != "" {
 		return left, err
 	}
 	left.claims = claims.Items
@@ -280,6 +278,9 @@ func ranOnce(ctx context.Context, c client.Client, db *choristerv1alpha1.ChoData
 	return "", nil
 }
 
+// provisionedByAnnotation has on a PersistentVolume which program made it for a claim. One that somebody wrote by hand has none.
+const provisionedByAnnotation = "pv.kubernetes.io/provisioned-by"
+
 // olderData says which of claims can have data from before cluster was made, or nothing.
 func olderData(ctx context.Context, c client.Client, cluster client.Object, claims []corev1.PersistentVolumeClaim) (string, error) {
 	since := cluster.GetCreationTimestamp()
@@ -298,6 +299,9 @@ func olderData(ctx context.Context, c client.Client, cluster client.Object, clai
 		}
 		if volume.CreationTimestamp.Before(&claim.CreationTimestamp) {
 			return "volume " + volume.Name + " was there before claim " + claim.Name + ", so it can have older data", nil
+		}
+		if volume.Annotations[provisionedByAnnotation] == "" { // An administrator can write it after the claim, for a disk that was in use before.
+			return "volume " + volume.Name + " wasn't made for claim " + claim.Name + " by a StorageClass, so it can have older data", nil
 		}
 	}
 	return "", nil
@@ -351,15 +355,36 @@ func noTry(ctx context.Context, c client.Client, key client.ObjectKey, claims []
 	return "", nil
 }
 
+// placeOf returns where the backup that an SGBackup stands for is: its bucket with its endpoint, and its folder there. What isn't known is empty.
+func placeOf(backup *unstructured.Unstructured) (in, endpoint, folder string) {
+	storage := []string{"status", "sgBackupConfig", "storage", "s3Compatible"}
+	in, _, _ = unstructured.NestedString(backup.Object, append(storage, "bucket")...)
+	endpoint, _, _ = unstructured.NestedString(backup.Object, append(storage, "endpoint")...)
+	folder, _, _ = unstructured.NestedString(backup.Object, "status", "backupPath")
+	return in, endpoint, folder
+}
+
 // sentFiles says that the bucket has files that the database with this folder sent there, or why nobody knows, or nothing. A database sends
-// some as soon as it begins, and each has a folder of its own there.
-func sentFiles(ctx context.Context, c client.Client, folder string) (doubt string, unread bool, err error) {
+// some as soon as it begins, and each has a folder of its own there. with is the SGBackup that it was to begin with, from the same bucket: once the
+// ChoCluster names another one, that says nothing about it.
+func sentFiles(ctx context.Context, c client.Client, with client.ObjectKey, folder string) (doubt string, unread bool, err error) {
 	in, err := compiler.DatabaseBucket(ctx, c)
 	if err != nil {
 		return "", false, err
 	}
 	if in == nil || folder == "" {
 		return "nobody knows which folder in the bucket is its own", false, nil
+	}
+	began := &unstructured.Unstructured{}
+	began.SetGroupVersionKind(sgBackupGVK)
+	if err := c.Get(ctx, with, began); client.IgnoreNotFound(err) != nil {
+		return "", false, fmt.Errorf("read which bucket %s is in: %w", with.Name, err)
+	}
+	switch name, endpoint, _ := placeOf(began); {
+	case name == "":
+		return "nobody knows which bucket has its files, because SGBackup " + with.Name + " doesn't say it", false, nil
+	case name != in.Bucket || endpoint != in.Endpoint:
+		return fmt.Sprintf("the ChoCluster names another bucket now (%s at %s) than the one that it was made with (%s at %s), which can have files of it", in.Bucket, in.Endpoint, name, endpoint), false, nil
 	}
 	const cant = "chorister can't look into the bucket whether it has files of it: "
 	plan := &backupPlan{bucket: in}

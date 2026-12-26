@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -73,6 +74,8 @@ type unbornWorld struct {
 	more      []client.Object
 	files     []string
 	away      bool
+	noBackup  bool           // The SGBackup that cluster was to begin with isn't there.
+	storage   map[string]any // what that SGBackup has of its bucket, where it differs from the one of the ChoCluster
 }
 
 const (
@@ -111,7 +114,8 @@ var _ = Describe("A database that never began with its backup", func() {
 		w.claim = &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "data-0", UID: "u1", CreationTimestamp: at("10:01:20"),
 			Labels: map[string]string{"stackgres.io/cluster-name": "pay-main"}}}
 		w.claim.Spec.VolumeName, w.claim.Status.Phase = "pv-0", corev1.ClaimBound
-		w.volume = &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "pv-0", CreationTimestamp: at("10:01:25")}}
+		w.volume = &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "pv-0", CreationTimestamp: at("10:01:25"),
+			Annotations: map[string]string{"pv.kubernetes.io/provisioned-by": "driver.longhorn.io"}}}
 		w.leader = &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main", CreationTimestamp: at("10:01:16")}}       //nolint:staticcheck // As above.
 		w.config = &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-config", CreationTimestamp: at("10:01:16"), //nolint:staticcheck // As above.
 			Annotations: map[string]string{"config": "{}"}}}
@@ -143,7 +147,18 @@ var _ = Describe("A database that never began with its backup", func() {
 		key := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace(), Name: "bucket"},
 			Data: map[string][]byte{backupAccessKey: []byte("me"), backupSecretKey: []byte("x")}}
 		writes := 0
-		all := []client.Object{bucket, key, ofStackGres(w.db, sgObjectStorageGVK, map[string]any{"type": "s3Compatible"})}
+		where := func() map[string]any {
+			return map[string]any{"type": "s3Compatible", "s3Compatible": map[string]any{"bucket": "safe", "endpoint": server.URL}}
+		}
+		all := []client.Object{bucket, key, ofStackGres(w.db, sgObjectStorageGVK, where())}
+		if w.cluster != nil && beginningOf(w.cluster) != "" && !w.noBackup {
+			began, storage := ofStackGres(w.db, sgBackupGVK, map[string]any{"sgCluster": "bank-pay.pay-main", "managedLifecycle": false}), where()
+			maps.Copy(storage["s3Compatible"].(map[string]any), w.storage)
+			began.SetName(beginningOf(w.cluster))
+			began.Object["status"] = map[string]any{"internalName": "base_000000010000000000000005", "backupPath": strings.TrimPrefix(unbornFrom, "s3://safe/"),
+				"sgBackupConfig": map[string]any{"storage": storage}}
+			all = append(all, began)
+		}
 		if gave := w.db.Annotations[givesUpAnnotation]; gave != "" && !strings.Contains(gave, beginsMark) { // It was for the spec as it is here.
 			w.db.Annotations[givesUpAnnotation] += " " + beginsMark + howBegins(w.db)
 		}
@@ -319,10 +334,14 @@ var _ = Describe("A database that never began with its backup", func() {
 			w.more = append(w.more, old)
 		})
 		entry("its volume was there before the claim", "volume pv-0 was there before", func() { w.volume.CreationTimestamp = at("10:01:19") })
+		entry("nobody made its volume for the claim", "volume pv-0 wasn't made for claim data-0", func() { w.volume.Annotations = nil })
 		entry("nobody knows its volume", "volume of claim data-0", func() { w.volume = nil })
 		entry("its claim has no volume yet", "volume of claim data-0", func() { w.claim.Spec.VolumeName = "" })
 		entry("it sent changes to the bucket", "files in the bucket", func() { w.files = []string{unbornFolder + "/wal_005/00000002.history.lz4"} })
 		entry("nobody knows its folder in the bucket", "which folder", func() { unstructured.RemoveNestedField(w.cluster.Object, "status", "backupPaths") })
+		entry("the ChoCluster names another bucket now", "the ChoCluster names another bucket now", func() { w.storage = map[string]any{"bucket": "old"} })
+		entry("the ChoCluster names another place of the bucket now", "the ChoCluster names another bucket now", func() { w.storage = map[string]any{"endpoint": "https://old.example.com"} })
+		entry("nobody knows its bucket", "nobody knows which bucket", func() { w.noBackup = true })
 		entry("the bucket doesn't answer", "can't look into the bucket", func() { w.away = true })
 		entry("it didn't begin with a backup", "has data in production", func() { unstructured.RemoveNestedField(w.cluster.Object, "spec", "initialData") })
 	}
@@ -404,6 +423,19 @@ var _ = Describe("A database that never began with its backup", func() {
 		Expect(claims(c)).To(ConsistOf("data-0"))
 		_, with := begins(c)
 		Expect(with).To(BeEmpty(), "it goes on with what is on its volume")
+	})
+
+	It("keeps its volume if the ChoCluster names another bucket while chorister deletes it, because that has nothing of it", func() {
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-2 u1 c1"}
+		w.db.Spec.RestoreFrom, w.db.Spec.RestoreTime = "", nil
+		c := starts()
+		Expect(round(c)).To(BeAssignableToTypeOf(restoreError("")))
+		all := &choristerv1alpha1.ChoClusterList{}
+		Expect(c.List(ctx, all)).To(Succeed())
+		all.Items[0].Spec.DatabaseBackups.Bucket = "new"
+		Expect(c.Update(ctx, &all.Items[0])).To(Succeed())
+		Expect(round(c)).To(Succeed())
+		Expect(claims(c)).To(ConsistOf("data-0"))
 	})
 
 	It("keeps its place while the bucket is away after the approval, and gives it when that is back", func() {
@@ -732,11 +764,6 @@ var _ = Describe("A database that never began with its backup", func() {
 	runs := func() {
 		w.db.Spec.RestoreFrom, w.db.Spec.RestoreTime = "", nil
 		Expect(unstructured.SetNestedField(w.cluster.Object, "2026-12-26T09:00:00Z", "spec", "initialData", "restore", "fromBackup", "pointInTimeRecovery", "restoreToTimestamp")).To(Succeed())
-		began := ofStackGres(w.db, sgBackupGVK, map[string]any{"sgCluster": "bank-pay.pay-main", "managedLifecycle": false})
-		began.SetName(beginningOf(w.cluster))
-		began.Object["status"] = map[string]any{"internalName": "base_000000010000000000000005", "backupPath": strings.TrimPrefix(unbornFrom, "s3://safe/"),
-			"sgBackupConfig": map[string]any{"storage": map[string]any{"type": "s3Compatible", "s3Compatible": map[string]any{"bucket": "safe"}}}}
-		w.more = append(w.more, began)
 		w.config.Annotations["initialize"] = "7588437711498739716"
 		w.leader.Annotations = map[string]string{"leader": "pay-main-0", "ttl": "30", "acquireTime": "2026-12-26T10:03:00Z", "renewTime": time.Now().UTC().Format(time.RFC3339)}
 		w.pod.Status.ContainerStatuses[0] = corev1.ContainerStatus{Name: "patroni", Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: at("10:02:00")}}}
@@ -780,7 +807,7 @@ var _ = Describe("A database that never began with its backup", func() {
 
 	It("isn't noted as restored if nobody can say with what, and that is no error", func() {
 		runs()
-		w.more = nil
+		w.noBackup = true
 		c := starts()
 		Expect(notes(c, metav1.ConditionTrue).Message).To(Equal("Runs"))
 		Expect(w.db.Status.Restored).To(BeNil())

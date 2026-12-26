@@ -580,7 +580,7 @@ means:
     note. Not tried: `ha`, and a machine that was lost.
   - **One that never began:** after a wrong path or time, another approved promotion with another `spec.restoreFrom` or `spec.restoreTime`, or without, takes its place, and
     chorister deletes it with its volume claims. It does so only if nothing says that it ever ran: not chorister's own status and record, not the notes of Patroni and
-    StackGres, not its folder in the bucket, not the age of its volumes, and only after a try to start it failed. Any doubt keeps it, and the refusal names the doubt. All of this again right before
+    StackGres, not its folder in the bucket (the one it was made with: another one in the ChoCluster by now is a doubt), not the age of its volumes, which a StorageClass has to have made for it, and only after a try to start it failed. Any doubt keeps it, and the refusal names the doubt. All of this again right before
     it deletes. `DatabaseBeginsAgain` names what was deleted. Tried on a cluster on 2026-12-26 (StackGres 1.19.8, Patroni 4.1.5, one instance), after a wrong time and after a path with nothing in it: with the right
     path all rows were there a minute and a half after the approval, and without one it began empty. Refused as they should be: during the first try, with the bucket away, for a database that ran, also while its pod was gone, and
     for an older request from before it ran. The Endpoints of Patroni can't be deleted by hand, `chorister-services` refuses that for administrators too. If the bucket is away when such a
