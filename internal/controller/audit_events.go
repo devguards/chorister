@@ -749,12 +749,24 @@ func auditMembership(ctx context.Context, c client.Client, logger audit.Logger, 
 	if state == membershipActive {
 		result = auditResultStarted
 	}
+	if state != membershipActive {
+		// The access is gone, and that shows at once, not only when the log has it.
+		m.Status.Phase, m.Status.RoleBindingRef = phaseOf(state), ""
+	}
 	next.Facts = append(facts, askedBy(m))
 	events := append(append(changed, others...), newAuditEvent(m, action, actor, result, details))
 	if len(changed) == 0 {
 		events = append(events, editedSince(m, &next, actor)...)
 	}
 	return recordChange(ctx, c, logger, m, next, events...)
+}
+
+// phaseOf returns the phase of a membership that gives nothing: none if it is refused or invalid.
+func phaseOf(state string) string {
+	if state == membershipStateInvalid || state == membershipStateRefused {
+		return ""
+	}
+	return state
 }
 
 // eventsWait tells whether the log doesn't have all events about obj yet.

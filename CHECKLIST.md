@@ -89,7 +89,6 @@ Here is only what somebody would notice, the most important first. Finished line
 
 - [ ] **A changed Deployment** (`AlteredObjectFound`) stands there about a minute longer than it was, because chorister waits whether it
       stays right. For it and for a pod that somebody started, "since" is when chorister looked, up to ten seconds late.
-- [ ] **A membership whose end came while the audit log was full still shows `Active`** in `kubectl get` (seen 16 seconds after its end), although the access is gone.
 - [ ] **When a host or a public path closed** while the audit log was full: the log has only the time of the event, not when it closed. Read in the code, not tried.
 - [ ] **One open path makes `network-default-deny` Unknown too**, so the evidence says once more that something couldn't be checked.
 

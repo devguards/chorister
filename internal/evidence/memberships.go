@@ -212,6 +212,10 @@ func accessBy(e *audit.Record) string {
 	return ""
 }
 
+// logLag is by how much an event has to come into the log after somebody took back what it gives, so that chorister
+// can't have given it: what chorister knows of an object can be a moment old.
+const logLag = 5 * time.Second
+
 // comings says which access was gone for a while in the period, and which somebody took back and
 // gave again before chorister could note it.
 func (s *summary) comings() (all []string) {
@@ -221,14 +225,26 @@ func (s *summary) comings() (all []string) {
 	}
 	type story struct {
 		now      string
-		had      map[string]bool
+		had      map[string]bool // false for what was only declared
 		lost     map[string]gone
 		closings []closing
 	}
 	of := map[string]*story{}
-	for _, e := range s.history() {
+	ownEvent := func(e *audit.Record) bool {
+		return slices.Contains(membershipEvents, e.Action) || slices.Contains(sandboxEvents, e.Action)
+	}
+	history := s.history()
+	// lateFor tells whether somebody took back what an event gives before the log had that event: chorister gives it only then.
+	lateFor := func(i int, access string) bool {
+		e := &history[i]
+		return slices.ContainsFunc(history[i+1:], func(later audit.Record) bool {
+			return later.Resource == e.Resource && later.Namespace == e.Namespace && (ownEvent(&later) || slices.Contains(editsOfAccess, later.Action)) &&
+				slices.ContainsFunc(closingsIn(&later), func(c closing) bool { return c.what == access && e.Logged.Sub(c.Time) > logLag })
+		})
+	}
+	for i, e := range history {
 		isEdit := slices.Contains(editsOfAccess, e.Action)
-		if !isEdit && !slices.Contains(membershipEvents, e.Action) && !slices.Contains(sandboxEvents, e.Action) {
+		if !isEdit && !ownEvent(&e) {
 			continue
 		}
 		key := e.Namespace + "/" + e.Resource
@@ -241,6 +257,9 @@ func (s *summary) comings() (all []string) {
 			continue
 		}
 		next := accessBy(&e)
+		if next != "" && next != o.now && lateFor(i, next) {
+			o.had[next], next = o.had[next], ""
+		}
 		if o.now != "" && next != o.now {
 			lost := gone{e.Timestamp, "Taken away " + by(&e)}
 			if e.Action == membershipExpired {

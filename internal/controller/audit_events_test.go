@@ -391,7 +391,7 @@ var _ = Describe("Audit events", func() {
 			Expect(k8sClient.Update(ctx, m)).To(Succeed())
 			refused(r, m)
 			Expect(bindings()).To(Equal(0))
-			Expect(m.Status.Phase).To(Equal("Active"), "not marked as expired before it is on record")
+			Expect(m.Status.Phase).To(Equal("Expired"), "the access is gone, whatever the log has")
 
 			By("removal")
 			m.Spec.ExpiresAt = nil
@@ -1086,6 +1086,19 @@ var _ = Describe("Audit events", func() {
 			Expect(rights()).To(Equal([]string{"ben edit"}))
 			Expect(said()).To(Equal([]string{"MembershipChanged by ada: ben developer", "MembershipReplaced by ada: ben developer",
 				"MembershipGranted by ada: ben developer"}))
+		})
+
+		It("is shown as over when its end comes", func() {
+			then = then.Add(2 * time.Hour)
+			for range 2 {
+				full(r, m)
+				Expect(rights()).To(BeEmpty())
+				Expect(m.Status.Phase).To(Equal("Expired"), "kubectl get shows that, and the access is gone")
+				Expect(m.Status.RoleBindingRef).To(BeEmpty())
+			}
+			settle(r, m)
+			Expect(m.Status.Phase).To(Equal("Expired"))
+			Expect(said()).To(Equal([]string{"MembershipExpired" + byController + ": ben developer"}))
 		})
 
 		It("has an end that came while a later one waited", func() {

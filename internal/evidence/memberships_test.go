@@ -197,9 +197,11 @@ func TestAccessThatWasGoneForAWhile(t *testing.T) {
 	edited := func(actor, action, resource, takenBack string) audit.Event {
 		return logged(actor, action, resource, "takenBack", takenBack)
 	}
+	const other = "olga as owner of sandbox try in domain shop/web"
 	for name, test := range map[string]struct {
 		events      []audit.Event // one an hour
 		want, never []string
+		logged      []string // when the log took the last ones, if later
 	}{
 		"taken and given back while the log was full": {[]audit.Event{
 			member("ada", "MembershipGranted", "developer", "Active"),
@@ -209,12 +211,12 @@ func TestAccessThatWasGoneForAWhile(t *testing.T) {
 		}, []string{
 			"- " + dev + ": gone from 2026-01-02 02:00:00 to 2026-01-02 04:00:00. Taken away by ada at 2026-01-02 01:59:00 (event 2), given back by carl at 2026-01-02 02:30:00 (event 4)",
 			"- ben as viewer in domain shop/web: declared, and taken back by carl at 2026-01-02 02:30:00 (event 4). Nobody had it",
-		}, []string{"No event says that it was gone"}},
+		}, []string{"No event says that it was gone"}, nil},
 		"its end came": {[]audit.Event{
 			member("ada", "MembershipGranted", "developer", "Active"),
 			member("system:chorister-controller", "MembershipExpired", "developer", "Expired"),
 			member("ada", "MembershipGranted", "developer", "Active"),
-		}, []string{dev + ": gone from 2026-01-02 02:00:00 to 2026-01-02 03:00:00. Its end came (event 2), given back by ada at 2026-01-02 03:00:00 (event 3)"}, nil},
+		}, []string{dev + ": gone from 2026-01-02 02:00:00 to 2026-01-02 03:00:00. Its end came (event 2), given back by ada at 2026-01-02 03:00:00 (event 3)"}, nil, nil},
 		"chorister saw only the end of it": {[]audit.Event{
 			member("ada", "MembershipGranted", "developer", "Active"),
 			edited("ada", "MembershipEdited", "ChoDomainMembership/ben", "2026-01-02T01:10:00Z "+dev),
@@ -222,28 +224,49 @@ func TestAccessThatWasGoneForAWhile(t *testing.T) {
 		}, []string{
 			dev + ": taken back by ada at 2026-01-02 01:10:00 (event 2), and given again before event 3 was written. No event says that it was gone",
 			admin + ": declared, and taken back by carl at 2026-01-02 01:20:00 (event 3). Nobody had it",
-		}, []string{"gone from"}},
+		}, []string{"gone from"}, nil},
 		"another role, and that is that": {[]audit.Event{
 			member("ada", "MembershipGranted", "developer", "Active"),
 			member("ada", "MembershipChanged", "viewer", "Active", "takenBack", "2026-01-02T01:59:00Z "+dev),
 			member("ada", "MembershipRemoved", "viewer", ""),
-		}, nil, []string{intro}},
+		}, nil, []string{intro}, nil},
 		"the log begins with it": {[]audit.Event{
 			member("ada", "MembershipChanged", "viewer", "Active", "takenBack", "2026-01-02T00:59:00Z "+dev),
-		}, nil, []string{intro}},
+		}, nil, []string{intro}, nil},
 		"the owner of a sandbox": {[]audit.Event{
 			sandbox("ben", "SandboxCreated", "ben"),
 			sandbox("ada", "SandboxOwnerRemoved", "ben", "state", "ownerless"),
 			sandbox("olga", "SandboxChanged", "ben"),
-		}, []string{owner + ": gone from 2026-01-02 02:00:00 to 2026-01-02 03:00:00. Taken away by ada at 2026-01-02 02:00:00 (event 2), given back by olga"}, nil},
+		}, []string{owner + ": gone from 2026-01-02 02:00:00 to 2026-01-02 03:00:00. Taken away by ada at 2026-01-02 02:00:00 (event 2), given back by olga"}, nil, nil},
+		"the owner of a sandbox, given to somebody and back while the log was full": {[]audit.Event{
+			sandbox("ben", "SandboxCreated", "ben"),
+			sandbox("ada", "SandboxChanged", "olga", "takenBack", "2026-01-02T01:59:00Z "+owner),
+			sandbox("ada", "SandboxChanged", "ben", "takenBack", "2026-01-02T02:10:00Z "+other),
+			sandbox("ada", "SandboxChanged", "olga", "takenBack", "2026-01-02T03:59:00Z "+owner),
+		}, []string{
+			"- " + other + ": declared, and taken back by ada at 2026-01-02 02:10:00 (event 3). Nobody had it, because",
+			"- " + owner + ": gone from 2026-01-02 02:00:00 to 2026-01-02 03:00:00",
+		}, []string{other + ": gone"}, []string{"2026-01-02T03:00:00Z", "2026-01-02T03:00:01Z", "2026-01-02T04:00:00Z"}},
+		"the log had room just before the owner lost it": {[]audit.Event{
+			sandbox("ben", "SandboxCreated", "ben"),
+			sandbox("ada", "SandboxChanged", "olga", "takenBack", "2026-01-02T01:59:00Z "+owner),
+			sandbox("ada", "SandboxChanged", "ben", "takenBack", "2026-01-02T02:10:00Z "+other),
+		}, nil, []string{"Nobody had it"}, []string{"2026-01-02T02:10:02Z", "2026-01-02T02:10:03Z"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for i := range test.events {
 				test.events[i].Timestamp = start.Add(time.Duration(i+1) * time.Hour)
 			}
 			end := start.Add(24 * time.Hour)
+			log := periodLog(start, end, test.events)
+			for i, at := range test.logged {
+				var err error
+				if log.Lines[len(log.Lines)-len(test.logged)+i].Time, err = time.Parse(time.RFC3339, at); err != nil {
+					t.Fatal(err)
+				}
+			}
 			s := newSummary(&Manifest{Application: shop, CollectedAt: end, Period: Period{From: start, To: end}},
-				&content{memberships: []choristerv1alpha1.ChoDomainMembership{}, log: periodLog(start, end, test.events)})
+				&content{memberships: []choristerv1alpha1.ChoDomainMembership{}, log: log})
 			s.membershipSection()
 			expectText(t, s.String(), test.want, test.never)
 		})

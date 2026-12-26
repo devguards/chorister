@@ -74,23 +74,25 @@ func (e *Excerpt) EarlierRecords() []Record { return (&Excerpt{Lines: e.Earlier}
 type Record struct {
 	Event
 	Seq uint64
+	// Logged is when Loki took it, which can be long after Timestamp. It is zero if Loki doesn't have it yet.
+	Logged time.Time
 }
 
 // Records returns the events, oldest first, also those that Loki doesn't have yet. One that
 // chorister wrote again after it died counts once, see repeats. Lines that aren't events are
 // left out: Verify names them.
 func (e *Excerpt) Records() []Record {
-	texts := make([]string, 0, len(e.Lines))
-	for _, line := range e.Lines {
-		texts = append(texts, line.Text)
-	}
+	lines := slices.Clone(e.Lines)
 	if e.Head != nil {
-		texts = append(texts, e.Head.Pending...)
+		for _, text := range e.Head.Pending {
+			lines = append(lines, Line{Text: text})
+		}
 	}
 	var records []Record
 	var links []link
 	seen := map[string]bool{}
-	for _, text := range texts {
+	for _, line := range lines {
+		text := line.Text
 		var c chained
 		if seen[text] || json.Unmarshal([]byte(text), &c) != nil {
 			continue
@@ -99,7 +101,7 @@ func (e *Excerpt) Records() []Record {
 		if hash, intact := unseal(text); intact {
 			links = append(links, link{chained: c, hash: hash})
 		}
-		records = append(records, Record{c.Event, c.Seq})
+		records = append(records, Record{Event: c.Event, Seq: c.Seq, Logged: line.Time})
 	}
 	slices.SortStableFunc(records, func(a, b Record) int {
 		if a.Seq > 0 && b.Seq > 0 {
