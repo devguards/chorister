@@ -145,6 +145,11 @@ var _ = Describe("The evidence of changes to production", func() {
 		create(ada, nil, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "backups", Namespace: system},
 			Data: map[string][]byte{"accessKeyId": []byte("AKIAEXAMPLE"), "secretAccessKey": []byte("of-the-bucket")}})
 		log := audit.NewChainLogger(k8sClient, audit.NewLokiLogger(loki.URL))
+		// Another test's ChoCluster would be one without a record beside a log that has events.
+		DeferCleanup(func() {
+			head := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: audit.HeadName, Namespace: system}}
+			Expect(k8sClient.Delete(ctx, head)).To(Succeed())
+		})
 		apps := &controller.ChoApplicationReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: log}
 		sandboxes := &controller.ChoSandboxReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: log}
 		members := &controller.ChoDomainMembershipReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: log}
