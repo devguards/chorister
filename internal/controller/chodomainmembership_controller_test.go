@@ -335,11 +335,48 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 			var found bool
 			for _, c := range membership.Status.Conditions {
 				if c.Type == "Ready" && c.Reason == "ExpiryRequired" {
+					Expect(c.Message).To(And(ContainSubstring("spec.expiresAt"), ContainSubstring("secrets is restricted")))
 					found = true
 					break
 				}
 			}
 			Expect(found).To(BeTrue(), "expected ExpiryRequired condition")
+		})
+
+		It("gives nothing in a regulated application without an end, and says so", func() {
+			defer setupAppAndNamespace("rbac-regulated-app", "books", "confidential")()
+			membership := &choristerv1alpha1.ChoDomainMembership{
+				ObjectMeta: metav1.ObjectMeta{Name: "regulated-no-expiry", Namespace: "default"},
+				Spec:       choristerv1alpha1.ChoDomainMembershipSpec{Application: "rbac-regulated-app", Domain: "books", Identity: "charlie@example.com", Role: "developer"},
+			}
+			Expect(k8sClient.Create(ctx, membership)).To(Succeed())
+			defer func() { _ = k8sClient.Delete(ctx, membership) }()
+			ready := func() *metav1.Condition {
+				GinkgoHelper()
+				key := client.ObjectKeyFromObject(membership)
+				_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k8sClient.Get(ctx, key, membership)).To(Succeed())
+				return meta.FindStatusCondition(membership.Status.Conditions, "Ready")
+			}
+			bindings := func() int {
+				GinkgoHelper()
+				list := &rbacv1.RoleBindingList{}
+				Expect(k8sClient.List(ctx, list, client.MatchingLabels{labelMembership: membership.Name})).To(Succeed())
+				return len(list.Items)
+			}
+			Expect(ready().Status).To(Equal(metav1.ConditionTrue))
+			Expect(bindings()).NotTo(BeZero())
+
+			By("the application becomes regulated")
+			app := &choristerv1alpha1.ChoApplication{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "rbac-regulated-app", Namespace: "default"}, app)).To(Succeed())
+			app.Spec.Policy.Compliance = "regulated"
+			Expect(k8sClient.Update(ctx, app)).To(Succeed())
+			condition := ready()
+			Expect(condition.Reason).To(Equal("ExpiryRequired"))
+			Expect(condition.Message).To(And(ContainSubstring("spec.expiresAt"), ContainSubstring("rbac-regulated-app is regulated")))
+			Expect(bindings()).To(BeZero())
 		})
 
 		It("should deprovision bindings when OIDC group removes subject", func() {

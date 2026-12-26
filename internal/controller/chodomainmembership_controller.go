@@ -47,6 +47,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 const (
@@ -180,11 +181,8 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 			fmt.Sprintf("Application %q has no domain %q", app.Name, spec.Domain))
 	}
 
-	// Restricted domains require expiresAt
-	counts := opening.InForce(app)
-	if counts.Spec.Domains[domain].Sensitivity == sensitivityRestricted && spec.ExpiresAt == nil {
-		return ctrl.Result{}, r.revokeMembership(ctx, membership, "", "ExpiryRequired",
-			"Restricted domain membership requires expiresAt to be set")
+	if why := validation.EndRequired(opening.InForce(app), spec.Domain); why != "" && spec.ExpiresAt == nil {
+		return ctrl.Result{}, r.revokeMembership(ctx, membership, "", "ExpiryRequired", why)
 	}
 
 	domainNs := fmt.Sprintf("%s-%s", spec.Application, spec.Domain)

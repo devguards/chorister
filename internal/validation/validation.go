@@ -357,15 +357,19 @@ func ValidateComplianceEscalation(app *choristerv1alpha1.ChoApplication) []strin
 	return errs
 }
 
-// ValidateRestrictedMembershipExpiry checks that restricted domain memberships have expiresAt set.
-func ValidateRestrictedMembershipExpiry(membership *choristerv1alpha1.ChoDomainMembership, domainSensitivity string) []string {
-	if domainSensitivity == "restricted" && membership.Spec.ExpiresAt == nil {
-		return []string{fmt.Sprintf(
-			"membership %q for restricted domain requires expiresAt to be set",
-			membership.Name,
-		)}
+// EndRequired says why a membership in a domain of app gives nothing without spec.expiresAt, or returns "". app has the
+// rules that are in force.
+func EndRequired(app *choristerv1alpha1.ChoApplication, domain string) string {
+	why := ""
+	switch {
+	case compiler.IsRestricted(app, domain):
+		why = "domain " + domain + " is restricted"
+	case app.Spec.Policy.Compliance == "regulated":
+		why = "application " + app.Name + " is regulated"
+	default:
+		return ""
 	}
-	return nil
+	return "No access without an end: set spec.expiresAt, because " + why
 }
 
 func complianceToLevel(c string) int {

@@ -692,43 +692,19 @@ func TestValidateArchiveRetentionMinimum(t *testing.T) {
 
 // --- Membership ---
 
-func TestValidateRestrictedMembershipExpiryRequired(t *testing.T) {
-	membership := &choristerv1alpha1.ChoDomainMembership{
-		ObjectMeta: metav1.ObjectMeta{Name: "no-expiry-membership"},
-		Spec: choristerv1alpha1.ChoDomainMembershipSpec{
-			Application: "myapp",
-			Domain:      "payments",
-			Identity:    "alice@example.com",
-			Role:        "developer",
-			// No ExpiresAt — should fail for restricted domain
-		},
-	}
-
-	domainSensitivity := "restricted"
-
-	errs := ValidateRestrictedMembershipExpiry(membership, domainSensitivity)
-	if len(errs) == 0 {
-		t.Fatal("expected validation error for restricted membership without expiry, got none")
-	}
-	if !contains(errs[0], "requires expiresAt") {
-		t.Fatalf("expected error about expiresAt, got: %v", errs)
-	}
-}
-
-func TestValidateRestrictedMembershipExpiryRequired_NonRestricted(t *testing.T) {
-	membership := &choristerv1alpha1.ChoDomainMembership{
-		ObjectMeta: metav1.ObjectMeta{Name: "internal-membership"},
-		Spec: choristerv1alpha1.ChoDomainMembershipSpec{
-			Application: "myapp",
-			Domain:      "payments",
-			Identity:    "alice@example.com",
-			Role:        "developer",
-		},
-	}
-
-	errs := ValidateRestrictedMembershipExpiry(membership, "internal")
-	if len(errs) != 0 {
-		t.Fatalf("expected no errors for non-restricted domain, got: %v", errs)
+func TestEndRequired(t *testing.T) {
+	for _, tt := range []struct{ compliance, sensitivity, want string }{
+		{"essential", "restricted", "domain pay is restricted"},
+		{"regulated", "restricted", "domain pay is restricted"},
+		{"regulated", "confidential", "application shop is regulated"},
+		{"standard", "confidential", ""},
+	} {
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop"}}
+		app.Spec.Policy.Compliance = tt.compliance
+		app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "hr"}, {Name: "pay", Sensitivity: tt.sensitivity}}
+		if got := EndRequired(app, "pay"); (got == "") != (tt.want == "") || !strings.HasSuffix(got, tt.want) {
+			t.Errorf("%s, %s: got %q, want %q", tt.compliance, tt.sensitivity, got, tt.want)
+		}
 	}
 }
 

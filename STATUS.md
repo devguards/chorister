@@ -719,9 +719,10 @@ means:
   changes on another cluster it takes up to an hour.
   Running pods, `kubectl exec` and traffic don't count as use.
 - **Access that ends**: when a membership is deleted, expires, changes identity,
-  role or domain, or stops being valid (its domain turned restricted or was
-  removed, its application is deleted), its RoleBindings are deleted in every namespace. A
-  finalizer keeps a deleted membership visible until that has happened.
+  role or domain, or stops being valid (it has no `expiresAt` and its domain turned restricted
+  or its application regulated, its domain was removed, its application is deleted), its RoleBindings are deleted in every namespace. A
+  finalizer keeps a deleted membership visible until that has happened. Who saves a membership without
+  `expiresAt` where it needs one gets a warning, and its `Ready` is False (`ExpiryRequired`).
   None of it waits for the audit log, and an end is kept to the second also when the last try
   failed. When a sandbox gets another owner, the rights of the old one in it end before the new owner is on record.
   Rights in an idle sandbox end the same way; its namespace goes once that is on record.

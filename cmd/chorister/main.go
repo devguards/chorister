@@ -2134,22 +2134,8 @@ func newAdminMemberAddCmd() *cobra.Command {
 			}
 
 			app = opening.InForceUnverified(app) // as the webhook does
-			isRestricted := false
-			for _, d := range app.Spec.Domains {
-				if d.Name == domainName {
-					if d.Sensitivity == "restricted" {
-						isRestricted = true
-					}
-					break
-				}
-			}
-
-			isRegulated := app.Spec.Policy.Compliance == "regulated"
-			if (isRestricted || isRegulated) && expiresAt == "" {
-				if isRestricted {
-					return fmt.Errorf("--expires-at is required for restricted domain %q", domainName)
-				}
-				return fmt.Errorf("--expires-at is required for regulated application %q", appName)
+			if why := validation.EndRequired(app, domainName); why != "" && expiresAt == "" {
+				return fmt.Errorf("--expires-at is required. %s", why)
 			}
 
 			// Build the ChoDomainMembership
