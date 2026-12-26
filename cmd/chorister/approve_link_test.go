@@ -51,7 +51,8 @@ func TestApproveALinkSaysWhatTheCommandsSay(t *testing.T) {
 	vouch.Use([]byte("the key of this test, 32 bytes long"))
 	before := testApp("shop", []choristerv1alpha1.DomainSpec{{Name: "pay"}, {Name: "web"}}, "", "essential")
 	before.Namespace, before.Generation = controlPlaneNamespace, 1
-	before.Spec.Policy.Promotion = choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}
+	before.Spec.Policy.Promotion = choristerv1alpha1.PromotionPolicy{
+		RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}
 	before.Status.InForce = &choristerv1alpha1.InForce{Spec: opening.Wanted(before).Text(), Generation: 1}
 	if err := opening.Seal(before, before.Status.InForce); err != nil {
 		t.Fatal(err)
@@ -63,7 +64,8 @@ func TestApproveALinkSaysWhatTheCommandsSay(t *testing.T) {
 	app.Annotations = map[string]string{opening.Annotation: opening.Note(before, app, "kubernetes-admin")}
 
 	req := &choristerv1alpha1.ChoOpeningRequest{
-		ObjectMeta: metav1.ObjectMeta{Name: "shop-opens-68c6550855", Namespace: controlPlaneNamespace, CreationTimestamp: metav1.NewTime(time.Now().Add(-2 * time.Minute))},
+		ObjectMeta: metav1.ObjectMeta{Name: "shop-opens-68c6550855", Namespace: controlPlaneNamespace,
+			CreationTimestamp: metav1.NewTime(time.Now().Add(-2 * time.Minute))},
 		Spec:       opening.Request(app)}
 	for _, o := range req.Spec.Opens {
 		shows("kubectl", "Warning: waits for approval: "+o.Text)
@@ -84,7 +86,11 @@ func TestApproveALinkSaysWhatTheCommandsSay(t *testing.T) {
 	for _, step := range []struct {
 		command string
 		fails   bool
-	}{{"requests --app shop --status pending", false}, {"approve shop-opens-68c6550855", true}, {"approve shop-opens-68c6550855 --confirm", false}} {
+	}{
+		{"requests --app shop --status pending", false},
+		{"approve shop-opens-68c6550855", true},
+		{"approve shop-opens-68c6550855 --confirm", false},
+	} {
 		out, err := executeCmdAs(c, "olga@example.com", strings.Fields(step.command)...)
 		if (err != nil) != step.fails {
 			t.Fatalf("chorister %s: %v\n%s", step.command, err, out)
