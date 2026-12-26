@@ -230,6 +230,7 @@ var _ = Describe("What was approved is what runs", func() {
 			vouch.AsLater(1)
 			Expect(approval.Seal(ctx, k8sClient, pr, &pr.Status.Approvals[0])).To(Succeed())
 			vouch.AsLater(0)
+			later, _, _ := strings.Cut(strings.TrimPrefix(pr.Status.Approvals[0].Seal, "v"), ":")
 			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
 			settle()
 			Expect(pr.Status.Phase).To(Equal("Pending"))
@@ -237,7 +238,7 @@ var _ = Describe("What was approved is what runs", func() {
 			condition := func() *metav1.Condition {
 				return meta.FindStatusCondition(pr.Status.Conditions, "DecisionsOfThisVersion")
 			}
-			Expect(condition()).To(HaveField("Message", And(ContainSubstring("an approval in the name of bob@example.com"), ContainSubstring("the seal there names version 2 of its rule"))))
+			Expect(condition()).To(HaveField("Message", And(ContainSubstring("an approval in the name of bob@example.com"), ContainSubstring("the seal there names version "+later+" of its rule"))))
 			decided := func() (said []string) {
 				for _, e := range log.GetEvents() {
 					if strings.HasPrefix(e.Action, "PromotionApproval") {
