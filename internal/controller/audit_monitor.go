@@ -87,7 +87,7 @@ func (m *AuditMonitor) check(ctx context.Context) {
 		switch {
 		case have == nil: // the first reconciliation sets it
 			continue
-		case have.Reason == want.Reason && (have.Status != metav1.ConditionTrue || have.Message == want.Message):
+		case have.Reason == want.Reason && have.Message == want.Message:
 			continue
 		case have.Reason == reasonAuditWriteFailed && want.Reason == string(audit.StateUnavailable):
 			continue // says more: a change is waiting

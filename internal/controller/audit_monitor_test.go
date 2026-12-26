@@ -146,3 +146,29 @@ func TestAuditMonitorSaysWhatLokiDoesNotSay(t *testing.T) {
 		t.Errorf("got %s %q", cond.Status, cond.Message)
 	}
 }
+
+// What people have to do depends on why nothing is written, and that can change while nothing is written.
+func TestAuditMonitorSaysTheReasonOfNow(t *testing.T) {
+	ctx, loki := context.Background(), lokitest.New(t)
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(choristerv1alpha1.AddToScheme(scheme))
+	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+	cluster.Status.Conditions = []metav1.Condition{{Type: conditionAuditReady, Status: metav1.ConditionFalse, Reason: string(audit.StateUnavailable),
+		Message: "Audit events can't be stored, so changes wait: the volume of the audit log has less than 512 MiB left"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(cluster).WithObjects(cluster,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
+	logger := audit.NewChainLogger(c, audit.NewLokiLogger(loki.URL))
+	if err := logger.Log(ctx, audit.Event{Action: "Before"}); err != nil {
+		t.Fatal(err)
+	}
+	loki.Fill(true)
+	_ = logger.Log(ctx, audit.Event{Action: "Lost"}) // From now on it waits for a checkpoint of Loki.
+	(&AuditMonitor{Client: c, APIReader: c, AuditLogger: logger}).check(ctx)
+	if err := c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster); err != nil {
+		t.Fatal(err)
+	}
+	if cond := meta.FindStatusCondition(cluster.Status.Conditions, conditionAuditReady); cond.Status != metav1.ConditionFalse || !strings.Contains(cond.Message, "the disk of Loki is full, or was") {
+		t.Errorf("got %s %q", cond.Status, cond.Message)
+	}
+}
