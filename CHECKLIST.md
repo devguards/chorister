@@ -80,8 +80,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
 
-- [ ] **A new chorister works for about five seconds before it updates its kinds** (seen in two updates on a cluster). What it seals then in a field that the old
-      kinds don't have is lost: a promotion that somebody asked for in these seconds failed with `ContentRefused`, though nobody touched it. It should wait until its kinds are there.
 - [ ] **After an update, a failed request says that somebody forged it** (seen). `RequesterUnknown` reads "this did not come from chorister", also if only the version before had no seal there yet.
 
 ## What the evidence still lacks (nine changes by hand on a cluster, 2026-12-26)
@@ -97,9 +95,8 @@ Here is only what somebody would notice, the most important first. Finished line
       writes there while the webhooks are off hides a change from the log, but can't approve more than before. The list is in `internal/vouch/records_test.go`.
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a
       computer whose kernel has IPv6; the one used so far starts with `ipv6.disable=1`.
-- [ ] **An update that brings a new field for a seal, on a cluster** with two pods of chorister and open links: nobody gets `SandboxEditorsRefused`, `ClusterRecordRefused`
-      or a request that failed with `ContentRefused`, and the controllers start about five seconds after the new version took over. Then with a kind that lacks a field and can't
-      be put right. So far only against the API server of the tests.
+- [ ] **A kind of chorister that loses a field while chorister runs, and one that lacks a field and can't be put right.** Both only against the API server of the tests. The update
+      that brings a new field was tried on a cluster.
 - [ ] **The CRDs of chorister are deleted** while the binding `chorister-schemas` is gone. What remains, does the evidence say it, and is all well
       again afterwards? The other ways to work against chorister were tried, see gap 19 in STATUS.md.
 - [ ] **Attacks on an SGCluster, its Secrets and claims while StackGres runs.** They were tried with its definitions only. What StackGres itself
