@@ -936,31 +936,3 @@ func (s *summary) linksSection() {
 	}
 	s.list(append(unclear, safe(l.unclear)...))
 }
-
-// outside lists the ways that opened or closed between the application and the world outside the cluster.
-func (s *summary) outside(first uint64) {
-	var items []string
-	for _, e := range s.events() {
-		if e.Seq < first || !strings.HasPrefix(e.Resource, "ChoNetwork/") {
-			continue
-		}
-		var did []string
-		for _, key := range []string{"closed", "opened"} {
-			if ways := e.Details[key]; ways != "" {
-				did = append(did, key+" "+text(ways))
-			}
-		}
-		if len(did) == 0 {
-			continue
-		}
-		who := by(&e)
-		if e.Actor == edits.Controller {
-			who = fmt.Sprintf("at %s (event %d), because the application changed. Who changed it is in the events before", at(e.Timestamp), e.Seq)
-		}
-		items = append(items, strings.Join(did, ", ")+", "+who)
-	}
-	if len(items) > 0 {
-		s.line("Ways to and from the world outside the cluster:\n")
-		s.list(items)
-	}
-}

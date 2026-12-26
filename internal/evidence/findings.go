@@ -918,7 +918,7 @@ func stillOpen(log *audit.Excerpt, application string, memberships []choristerv1
 			needed[said[len(said)-1].Seq] = true
 		}
 	}
-	for _, seq := range append(declarations(log, application), waitingBefore(log)...) {
+	for _, seq := range slices.Concat(declarations(log, application), waitingBefore(log), approvalsOfWays(log, application)) {
 		needed[seq] = true
 	}
 	for _, line := range log.Earlier {

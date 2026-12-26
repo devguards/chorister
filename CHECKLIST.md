@@ -17,8 +17,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **`test/e2e/network_test.go` can't pass.** Its tests start pods in production by hand and run commands in them, and chorister's admission
       policies refuse both. They have to do as `into_production` in `test/scenarios/lib/chorister.sh`. One of them also wants a ChoNetwork in a
       namespace before chorister has made it.
-- [ ] **The evidence gives a wrong reason for a way to the world outside.** A promotion brings a ChoNetwork into production, and the bundle says that the
-      way opened "because the application changed". It should name the promotion, and who approved the host or the path in the application.
 
 ## The owner decides
 
