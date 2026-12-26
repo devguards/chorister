@@ -55,7 +55,7 @@ In Grafana or with `curl`, these are the lines of event 17: ``{job="chorister-au
 
 What chorister lets in is limited, so that the log can hold it: an object can say 256 KiB, a request about what an application opens 1 MiB, and a promotion 256 KiB of changes and 1 MiB with everything else that its approvers see. More is refused, and the message says so. While the webhooks are off, somebody can store a bigger one. It isn't in force if chorister can't put it on record, and `AuditReady` says why.
 
-What the log doesn't have, although it is short: values that may be secret (`***` stands there), and what happened between two edits that chorister had no chance to look at. The event says how many those were.
+What the log doesn't have, although it is short: values that may be secret (`***` stands there, for that value only: what is written into one field never hides another one), and what happened between two edits that chorister had no chance to look at. The event says how many those were.
 
 A Loki of your own (`--loki-url`) needs `max_line_size` of at least 100 KB, and `max_line_size_truncate` has to stay off: a line that Loki cuts doesn't match its hash. chorister sets `grpc_server_max_recv_msg_size` and `grpc_server_max_send_msg_size` of its own Loki to 100 MiB, because the default of 4 MiB is less than the lines that Loki reads at once. With the default, the commands ask for shorter periods until the answer fits, which takes longer. Before there is a Loki, chorister keeps the newest 256 KiB for it. Older lines are in the controller's output only, and the check names their numbers.
 

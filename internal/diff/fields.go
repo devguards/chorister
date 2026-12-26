@@ -187,10 +187,14 @@ func (f fields) walk(path string, value, shown, logged any) {
 	f.fields[path] = field{text(value), printable(seen), logged == redact.Hidden || seen != text(logged)}
 }
 
-// within returns a field of an object. If *** stands for the object, it does for the field.
+// within returns a field of an object. If *** stands for the object, it does for the field, and
+// also if the name of the field has a secret in it, so that it has another one there.
 func within(object any, key string) any {
 	if fields, ok := object.(map[string]any); ok {
-		return fields[key]
+		if field, ok := fields[key]; ok {
+			return field
+		}
+		return redact.Hidden
 	}
 	return object
 }

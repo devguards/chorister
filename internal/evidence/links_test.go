@@ -142,7 +142,18 @@ func TestLinksDeclaredOrTakenBack(t *testing.T) {
 			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
 			logged(olga, changed, appShop, "spec", `{"owners":[ [cut, was 9000 bytes]`, "spec.domains[web]", webAlone, "changed", "domains[web]"),
 			logged(dana, changed, appShop, "spec", `{"owners":[ [cut, was 9000 bytes]`, "spec.domains[data]", `{"name [cut, was 9000 bytes]`, audit.DetailLinesMissing, "1 of its 3 lines"),
-		}, []string{"| by olga@example.com at 2025-03-03 12:00:00 (event 3) |", "Event 4 (Application changed) about application shop: 1 of its 3 lines. Its links may have opened, closed or been approved then without being here."}, []string{"had no room"}},
+		}, []string{"| by olga@example.com at 2025-03-03 12:00:00 (event 3) |", "Event 3 doesn't say all that changed in application shop", "Event 4 (Application changed) about application shop: 1 of its 3 lines. Its links may have opened, closed or been approved then without being here."}, []string{"Event 4 doesn't say"}},
+		"a line is missing, and what is left can be read": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, ""), audit.DetailLinesMissing, "1 of its 3 lines"),
+		}, []string{"Event 1 (Application created) about application shop: 1 of its 3 lines. Its links may have opened, closed or been approved then without being here."}, nil},
+		"parts that are only in a spec that nobody can read": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
+			logged(olga, changed, appShop, "spec", `{"owners":["***`, "onlyInSpec", "1 of 2 changed parts", "changed", "owners, domains[web]"),
+		}, []string{"Event 3 doesn't say all that changed in application shop"}, nil},
+		"parts that are too long to be there twice": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
+			logged(olga, changed, appShop, "spec", spec(webAlone+","+dataSells, ""), "onlyInSpec", "1 of 2 changed parts", "changed", "domains[web]"),
+		}, []string{"| by olga@example.com at 2025-03-03 12:00:00 (event 3) |"}, []string{"doesn't say all"}},
 		"nobody knows who": {200, []audit.Event{
 			logged("unknown", actionApplicationCreated, appShop, actorUnknown, "the webhook was off", "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
 		}, []string{"| by somebody whom chorister didn't see at 2025-03-01 12:00:00 or shortly before (event 1) |", "the webhooks were off"}, nil},
@@ -221,6 +232,23 @@ func TestLinksDeclaredOrTakenBack(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			expectText(t, strings.TrimSpace(linksOf(t, test.days, test.events...)), test.want, test.never)
 		})
+	}
+}
+
+// An event that nobody can read must not make an application look like one with nothing wrong.
+func TestASpecThatNobodyCanReadIsSaid(t *testing.T) {
+	for given, readable := range map[string]bool{
+		spec(webReads+","+dataSells, ""):                           true,
+		`{"owners":["***`:                                          false, // as older events were cut
+		`{"owners":"ada@example.com","policy":{"compliance":"x"}}`: false,
+		"": false,
+	} {
+		log := chainOf(t, 200, logged(ada, actionApplicationCreated, appShop, "spec", given))
+		s := newSummary(&Manifest{Application: shop, CollectedAt: log.Read, Period: Period{From: log.From, To: log.Read}}, &content{log: log})
+		s.findingsSection()
+		if said := strings.Contains(s.String(), "The audit log doesn't say what somebody declared**: event 1 about application shop"); said == readable {
+			t.Errorf("%.40q: the first part of the summary says that nobody can read it: %t\n%s", given, said, s.String())
+		}
 	}
 }
 

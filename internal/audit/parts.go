@@ -86,14 +86,15 @@ type Unfinished struct {
 
 // AsLogged returns the event as the log has it: without what may be a secret, because nobody can
 // take anything out of the log again. Every event goes through this, also on its way into a
-// status. Doing it again changes nothing.
+// status. Doing it again changes nothing. A secret in one string takes away nothing of the others: a
+// detail that is JSON stays JSON.
 func AsLogged(event Event) Event {
 	if event.Details != nil {
 		details := make(map[string]string, len(event.Details))
 		for k, v := range event.Details {
-			details[k] = redact.Text(strings.ToValidUTF8(v, "\ufffd"))
+			details[strings.ToValidUTF8(k, "\ufffd")] = strings.ToValidUTF8(v, "\ufffd")
 		}
-		event.Details = details
+		event.Details = redact.Details(details)
 	}
 	return event
 }

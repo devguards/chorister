@@ -279,3 +279,11 @@ func TestAsLogged_TwiceIsOnce(t *testing.T) {
 		t.Errorf("want a whole text without its password, got %q", once.Details["address"])
 	}
 }
+
+// A name that somebody chose can have a secret in it, and must neither show it nor hide another one.
+func TestAsLogged_Names(t *testing.T) {
+	details := AsLogged(Event{Details: map[string]string{"spec.domains[token=hunter2]": "removed", "spec.domains[token=hunter3]": "removed"}}).Details
+	if len(details) != 2 || strings.Contains(fmt.Sprint(details), "hunter") {
+		t.Errorf("want two details without a secret, got %v", details)
+	}
+}

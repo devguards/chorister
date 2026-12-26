@@ -242,6 +242,7 @@ func (s *summary) find() *findings {
 	}
 	s.findOwnApprovals(f)
 	s.findOpenings(f)
+	s.findUnread(f)
 	s.findUnknownAuthors(f)
 	s.findPaths(f)
 	s.findScans(f)

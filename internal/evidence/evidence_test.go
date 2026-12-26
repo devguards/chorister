@@ -770,7 +770,7 @@ func TestManyGapsStayReadable(t *testing.T) {
 	add := func(minute int, action string, details map[string]string) {
 		all = append(all, audit.Event{Action: action, Resource: "ChoCluster/cluster", Timestamp: began.Add(time.Duration(minute) * time.Minute), Details: details})
 	}
-	all = append(all, audit.Event{Action: "ApplicationCreated", Timestamp: began})
+	all = append(all, audit.Event{Action: "ApplicationCreated", Timestamp: began, Details: map[string]string{"spec": spec("", "")}})
 	objects := make([]string, 0, 5)
 	for i := range 5 { // They take turns, as in an attack.
 		add(60*i+1, "AdmissionRulesMissing", map[string]string{"problems": "ValidatingAdmissionPolicyBinding " + protected[i].rule + " is missing"})
@@ -973,7 +973,7 @@ func TestTheFirstAnswerNamesTheOpenWays(t *testing.T) {
 // The first page answers what an auditor signs, and says for which time nobody can.
 func TestWereOnlyDeclaredLinksOpen(t *testing.T) {
 	const now, period = "- When this was collected: ", "- In the period: "
-	made := logged(ada, actionApplicationCreated, "ChoApplication/store")
+	made := logged(ada, actionApplicationCreated, "ChoApplication/store", "spec", spec("", ""))
 	made.Application = "store"
 	for name, test := range map[string]struct {
 		change      func(m *Manifest, c *content)

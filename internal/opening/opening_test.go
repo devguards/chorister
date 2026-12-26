@@ -64,6 +64,20 @@ func approve(t *testing.T, app *v1.ChoApplication) {
 	}
 }
 
+// Approvers and the evidence read what is asked for in the request, so one string in it must not hide the rest.
+func TestARequestHasAllThatIsAskedFor(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	app := shop()
+	app.Spec.Policy.Promotion.AllowedRoles = append(app.Spec.Policy.Promotion.AllowedRoles, "-----BEGIN PRIVATE KEY-----")
+	wanted, err := Parse(Request(app).Wanted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equality.Semantic.DeepEqual(wanted.Links, app.Spec.Links) || wanted.Policy.Promotion.AllowedRoles[2] != "***" {
+		t.Errorf("got %s", wanted.Text())
+	}
+}
+
 // Every change that opens something has to be missing, and closed until it is approved.
 func TestWhatOpensWaits(t *testing.T) {
 	vouch.Use([]byte("the key of the tests"))

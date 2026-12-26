@@ -1646,6 +1646,35 @@ var _ = Describe("Audit events", func() {
 		Expect(undone.Details).NotTo(HaveKey("changed"))
 	})
 
+	It("shows all of a spec in which somebody wrote the first line of a private key", func() {
+		app := newApp("api", "web")
+		app.Spec.Owners = append(app.Spec.Owners, "-----BEGIN PRIVATE KEY-----")
+		app.Spec.Policy.Promotion.AllowedRoles = []string{"viewer"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
+		settle(r, app)
+		shown := &choristerv1alpha1.ChoApplicationSpec{}
+		created := audit.AsLogged(log.Events[0]).Details
+		Expect(json.Unmarshal([]byte(created["spec"]), shown)).To(Succeed(), created["spec"])
+		Expect(shown.Policy.Promotion.AllowedRoles).To(Equal([]string{"viewer"}))
+		Expect(shown.Domains).To(HaveLen(2))
+
+		By("changing it, with more than is shown twice")
+		log.Events = nil
+		app.Spec.Policy.Promotion.AllowedRoles = []string{"developer"}
+		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{}}
+		for i := range 1000 {
+			app.Spec.Policy.Network.Egress.Allowlist = append(app.Spec.Policy.Network.Egress.Allowlist,
+				choristerv1alpha1.EgressTarget{Host: fmt.Sprintf("host-%d.example.com", i), Port: 443})
+		}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(r, app)
+		changed := audit.AsLogged(log.Events[0]).Details
+		*shown = choristerv1alpha1.ChoApplicationSpec{}
+		Expect(json.Unmarshal([]byte(changed["spec"]), shown)).To(Succeed())
+		Expect(shown.Policy).To(Equal(app.Spec.Policy))
+	})
+
 	It("notices without an event that Loki breaks and comes back", func() {
 		loki := lokitest.New(GinkgoTB())
 		defer func() {

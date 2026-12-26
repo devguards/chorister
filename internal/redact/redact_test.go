@@ -17,6 +17,7 @@ limitations under the License.
 package redact
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -44,6 +45,19 @@ func TestText(t *testing.T) {
 		"got " + jwt + " from it":                                            "got *** from it",
 		"glpat-hunter2hunter2":                                               "***",
 		"-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----\nx": "***\nx",
+		// Nothing that somebody writes into one string may take away the next one.
+		`{"owners":["-----BEGIN PRIVATE KEY-----"],"policy":"open"}`:                                          `{"owners":["***"],"policy":"open"}`,
+		`["-----BEGIN PRIVATE KEY-----","open","-----END PRIVATE KEY-----"]`:                                  `["***","open","-----END PRIVATE KEY-----"]`,
+		`["token:","open","authorization:","open","password=","open"]`:                                        `["token:","open","authorization:","open","password=","open"]`,
+		"-----BEGIN PRIVATE KEY-----, evil.example.com, -----END PRIVATE KEY-----":                            "***, evil.example.com, -----END PRIVATE KEY-----",
+		"-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,AB12\n\nhunter2+/=\n": "***",
+		`echo "-----BEGIN PRIVATE KEY-----" "` + strings.Repeat("hunter2H", 8) + `" "ok"`:                     `echo "***" "ok"`,
+		`key: "-----BEGIN PRIVATE KEY-----\nhunter2\n" x: y`:                                                  `key: "***" x: y`,
+		// A text in a text, and a name that has a secret in it.
+		`{"spec":"{\"owners\":[\"-----BEGIN PRIVATE KEY-----\"],\"policy\":\"open\"}"}`: `{"spec":"{\"owners\":[\"***\"],\"policy\":\"open\"}"}`,
+		`{"token=hunter2":1, "token=hunter3":[2], "b":3}`:                               `{"token=***":1, "token=*** (2)":[2], "b":3}`,
+		`{"db-password":"hun\"ter2", "n":1.50, "secret": {"a":"<b>"}}`:                  `{"db-password":"***", "n":1.50, "secret": {"a":"<b>"}}`,
+		`{"Authorization" : "Basic aHVudGVyMg=="}`:                                      `{"Authorization" : "***"}`,
 	} {
 		if got := Text(text); got != want {
 			t.Errorf("%s\nbecame %s\nwant   %s", text, got, want)
@@ -67,7 +81,7 @@ func TestText(t *testing.T) {
 
 // A webhook reads what somebody sends before the schema limits how long it is.
 func TestTextInTime(t *testing.T) {
-	for _, part := range []string{"a://b:c@", "a://b:c", "a://", "https://user:pw@host/path?a=b&", "a", "@", "--token ", "password=", "-----BEGIN PRIVATE KEY-----", "a:b@c/"} {
+	for _, part := range []string{"a://b:c@", "a://b:c", "a://", "https://user:pw@host/path?a=b&", "a", "@", "--token ", "password=", "-----BEGIN PRIVATE KEY-----", "a:b@c/", `["`, `\"`} {
 		start := time.Now()
 		text := strings.Repeat(part, 1_000_000/len(part))
 		if got := Text(text); strings.Contains(got, "b:c@") {
@@ -76,6 +90,19 @@ func TestTextInTime(t *testing.T) {
 		if took := time.Since(start); took > 10*time.Second {
 			t.Errorf("%s took %s", part, took)
 		}
+	}
+}
+
+func TestManyNames(t *testing.T) {
+	start, details := time.Now(), map[string]string{}
+	for i := range 50_000 {
+		details[fmt.Sprintf("token=hunter%d", i)] = "x"
+	}
+	if got := Details(details); len(got) != len(details) || got["token=*** (50000)"] == "" {
+		t.Errorf("%d names became %d", len(details), len(got))
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("took %s", took)
 	}
 }
 
@@ -91,6 +118,7 @@ func TestFields(t *testing.T) {
 		"rules": m{"http": l{m{"path": "/a", "headers": l{"X-Token: hunter2", "X-There"}, "headerMatches": l{m{"name": "X-Key", "value": "hunter2"}}}},
 			"l7": l{m{"key": "hunter2"}}},
 		"podSelector": m{"matchLabels": m{"team": "a"}}, "port": int64(8080), "issuer": "https://hunter2@idp",
+		"token=hunter2": 1, "token=hunter3": 2,
 	}
 	want := m{
 		"metadata": m{"name": "x", "labels": m{"team": Hidden, "app.kubernetes.io/name": "api"},
@@ -101,6 +129,7 @@ func TestFields(t *testing.T) {
 		"rules": m{"http": l{m{"path": "/a", "headers": l{"X-Token: " + Hidden, "X-There"}, "headerMatches": l{m{"name": "X-Key", "value": Hidden}}}},
 			"l7": l{m{"key": Hidden}}},
 		"podSelector": m{"matchLabels": m{"team": "a"}}, "port": int64(8080), "issuer": "https://***@idp",
+		"token=***": 1, "token=*** (2)": 2,
 	}
 	if got := Fields(in); !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %v\nwant %v", got, want)

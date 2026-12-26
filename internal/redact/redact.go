@@ -19,16 +19,20 @@ limitations under the License.
 package redact
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 )
 
 // Hidden stands where a value was.
 const Hidden = "***"
 
 // Fields returns a copy of a decoded JSON value without the values of fields that often
-// hold a secret, and with Text applied to all others.
+// hold a secret, and with Text applied to all others and to the names of all fields.
 func Fields(value any) any {
 	switch v := value.(type) {
 	case string:
@@ -40,28 +44,29 @@ func Fields(value any) any {
 		}
 		return all
 	case map[string]any:
-		fields := make(map[string]any, len(v))
-		for key, field := range v {
-			fields[key] = Fields(field)
+		fields, names := make(map[string]any, len(v)), make(taken, len(v))
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			field, name := v[key], names.add(Text(key))
+			fields[name] = Fields(field)
 			switch key {
 			case "command", "args":
-				fields[key] = Hidden
+				fields[name] = Hidden
 			case "value": // {name: DB_PASSWORD, value: ...}, also in HTTP headers
 				if v["name"] != nil && field != "" {
-					fields[key] = Hidden
+					fields[name] = Hidden
 				}
 			case "from", "to": // in what a promotion changes
 				if v["private"] == true && field != "" {
-					fields[key] = Hidden
+					fields[name] = Hidden
 				}
 			case "headers": // "X-Token: ..." in a Cilium policy
-				fields[key] = headers(fields[key])
+				fields[name] = headers(fields[name])
 			case "l7": // for protocols that Cilium knows nothing about
-				fields[key] = hideAll(fields[key], func(string) bool { return true })
+				fields[name] = hideAll(fields[name], func(string) bool { return true })
 			case "annotations":
-				fields[key] = hideAll(fields[key], func(name string) bool { return !strings.HasPrefix(name, "chorister.dev/") })
+				fields[name] = hideAll(fields[name], func(name string) bool { return !strings.HasPrefix(name, "chorister.dev/") })
 			case "labels":
-				fields[key] = hideAll(fields[key], func(name string) bool {
+				fields[name] = hideAll(fields[name], func(name string) bool {
 					domain, _, _ := strings.Cut(name, "/")
 					return domain != "chorister.dev" && !strings.HasSuffix("."+domain, ".kubernetes.io")
 				})
@@ -70,6 +75,15 @@ func Fields(value any) any {
 		return fields
 	}
 	return value
+}
+
+// Details returns the details of something, with Text applied to each of them and to its name.
+func Details(details map[string]string) map[string]string {
+	clean, names := make(map[string]string, len(details)), make(taken, len(details))
+	for _, name := range slices.Sorted(maps.Keys(details)) {
+		clean[names.add(Text(name))] = Text(details[name])
+	}
+	return clean
 }
 
 // Secrets returns a copy of a decoded JSON value without what looks like a secret. Unlike
@@ -101,6 +115,21 @@ func Secrets(value any) any {
 		return fields
 	}
 	return value
+}
+
+// taken are the names of the fields in one object so far.
+type taken map[string]int
+
+// add returns name, with a number if it is there already: two names that differ only in a secret
+// must not become one, because then nobody sees that there are two.
+func (t taken) add(name string) string {
+	is := name
+	for n := max(t[name], 1); t[is] > 0; {
+		n++
+		is, t[name] = fmt.Sprintf("%s (%d)", name, n), n
+	}
+	t[is] = 1
+	return is
 }
 
 func headers(value any) any {
@@ -148,6 +177,9 @@ var (
 	secretName   = regexp.MustCompile(`(?i)` + secretWord + `|pass$|pass[_.-]|pwd|private|salt|cookie|signature|(?:^|[_.-])(?:auth|key)(?:$|[_.-])|authorization`)
 	secretOption = regexp.MustCompile(`(?i)^--?[\w.-]*(?:` + secretWord + `|pass|pwd|private[-_]?key)$`)
 
+	// The name of a field in a JSON text whose value is hidden, if it is a string.
+	secretField = regexp.MustCompile(`(?i)(?:` + secretWord + `|authorization)$`)
+
 	// What looks like a secret in a text. This finds the usual ways to write one, not all.
 	secrets = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)(` + secretWord + `\\*"?\s*[=:]\s*\\*")[^"\\]+`),
@@ -157,20 +189,76 @@ var (
 		regexp.MustCompile(`(?i)(\bbearer\s+)[\w.~+/=-]{16,}`),
 		regexp.MustCompile(`()\beyJ[\w-]{8,}\.[\w-]+\.[\w-]*`),
 		regexp.MustCompile(`()\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-)[\w-]{10,}`),
-		regexp.MustCompile(`()-----BEGIN [A-Z ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z ]*-----|$)`),
+		// Whoever writes only its first line must not hide what others wrote after it. So a key ends where
+		// something stands that no key has. Its lines can stand in quotes, each on its own.
+		regexp.MustCompile(`()-----BEGIN [A-Z ]*PRIVATE KEY-----` +
+			`(?:(?:Proc-Type|DEK-Info): ?[\w,-]+|[A-Za-z0-9+/=\\\s]|[^A-Za-z0-9]{1,8}[A-Za-z0-9+/=]{40,})*(?:-----END [A-Z ]*-----)?`),
 	}
 )
 
 // Text takes logins and the values of parameters out of the addresses in a text, and what
 // looks like a password or a token. Doing it again changes nothing. It has to come before
 // anything cuts the text, because half a login can't be recognised.
+//
+// In a JSON text, it looks at each string on its own. Else somebody could write something into one
+// that takes away the ones after it, and an audit log wouldn't say what they were.
 func Text(text string) string {
+	if start := strings.TrimLeftFunc(text, unicode.IsSpace); start != "" && strings.Contains(`{["`, start[:1]) && json.Valid([]byte(text)) {
+		return jsonText(text)
+	}
 	text = address.ReplaceAllStringFunc(text, cleanAddress)
 	text = imageLogin.ReplaceAllString(text, "${1}"+Hidden+"${2}")
 	for _, secret := range secrets {
 		text = secret.ReplaceAllString(text, "${1}"+Hidden)
 	}
 	return text
+}
+
+// jsonText is Text for a JSON text. All but the strings stays as it is, also the order of the fields.
+func jsonText(text string) string {
+	var clean strings.Builder
+	var names []taken // those of the fields so far, for each object and list that is open
+	secret := false
+	for at := 0; at < len(text); at++ {
+		switch text[at] {
+		case '{', '[':
+			names, secret = append(names, nil), false
+		case '}', ']':
+			names = names[:len(names)-1]
+		case ',':
+			secret = false
+		case '"':
+			end := at + 1
+			for ; text[end] != '"'; end++ {
+				if text[end] == '\\' {
+					end++
+				}
+			}
+			quoted := text[at : end+1]
+			at = end
+			var is string
+			_ = json.Unmarshal([]byte(quoted), &is) // It is valid.
+			shown := Text(is)
+			if strings.HasPrefix(strings.TrimLeft(text[end+1:], " \t\r\n"), ":") {
+				secret = secretField.MatchString(is)
+				in := &names[len(names)-1]
+				if *in == nil {
+					*in = taken{}
+				}
+				shown = in.add(shown)
+			} else if secret && is != "" {
+				shown = Hidden
+			}
+			if shown != is {
+				data, _ := json.Marshal(shown) // a string can't fail
+				quoted = string(data)
+			}
+			clean.WriteString(quoted)
+			continue
+		}
+		clean.WriteByte(text[at])
+	}
+	return clean.String()
 }
 
 // cleanAddress goes over a list of addresses without spaces only once. Somebody could make a webhook clean one with a

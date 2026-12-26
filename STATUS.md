@@ -937,6 +937,8 @@ means:
   variables, commands, headers, annotations and logins in addresses are replaced by
   `***` before an event is written, and in the files of a bundle. Names stay. In
   free texts only the usual ways to write a password or token are recognised.
+  In JSON each string is looked at on its own, so nobody can write something into one that takes others away
+  with it, and a spec that the evidence can't read is named in part 1 as not known.
 - **Audit**: events go to Loki synchronously, fail-closed once Loki has taken
   a first one; until then to stdout, delivered later (`--audit-sink=auto`).
   Started without the log it had (`--audit-sink=none`), or with another Loki that doesn't have the last event, chorister goes on as if

@@ -185,6 +185,8 @@ type links struct {
 	offersInForce map[offer]*audit.Record
 	// unclear says what the log can't tell.
 	unclear []string
+	// unread says which events don't say what an application declared, so that nobody can check it.
+	unread []string
 	// closings are those of each application that its next event has the result of.
 	closings map[string][]closing
 	// related are the other applications that a link ever led to, or came from.
@@ -293,8 +295,9 @@ func (l *links) play(e *audit.Record) {
 		delete(l.apps, e.Application)
 	} else {
 		l.apps[e.Application] = app
-		if lost && broken == "" {
-			l.unclear = append(l.unclear, fmt.Sprintf("Event %d had no room for all that changed in application %s. Its links may have changed then without being here.", e.Seq, app.Name))
+		if lost && broken == "" { // What isn't whole is named already, here and in part 1.
+			l.unclear = append(l.unclear, fmt.Sprintf("Event %d doesn't say all that changed in application %s, or not so that anybody can read it. Its links may have changed then without being here.", e.Seq, app.Name))
+			l.unread = append(l.unread, fmt.Sprintf("event %d about application %s", e.Seq, app.Name))
 		}
 		if _, err := opening.Parse(e.Details["inForce"]); err != nil && declares && stoodFor(e) > 1 {
 			l.unclear = append(l.unclear, fmt.Sprintf("Event %d stands for %d changes of application %s, and doesn't say what was in force after them. "+
@@ -550,15 +553,15 @@ func (a applications) links(application string) (asks []ask, ways []way) {
 	return asks, ways
 }
 
-// readSpec puts what an event says about an application into spec. If a line of it is missing in the log, what
-// is left of the changed parts has to do. lost says that something is missing there, too.
+// readSpec puts what an event says about an application into spec. If a line of it is missing in the log, or nobody
+// can read what stands there, what is left of the changed parts has to do. lost says that this happened: something
+// else may have changed too, so nothing may pass for right because it isn't here.
 func readSpec(e *audit.Record, spec *choristerv1alpha1.ChoApplicationSpec) (lost bool) {
 	var whole choristerv1alpha1.ChoApplicationSpec
 	if json.Unmarshal([]byte(e.Details["spec"]), &whole) == nil {
 		*spec = whole
-		return false
+		return e.Details[audit.DetailLinesMissing] != "" // It can lack the middle and still be JSON.
 	}
-	lost = e.Details[audit.DetailLinesMissing] != "" || e.Details[audit.DetailOmitted] != "" || e.Details["onlyInSpec"] != ""
 	for key, value := range e.Details {
 		part, ok := strings.CutPrefix(key, "spec.")
 		field, name, item := strings.Cut(strings.TrimSuffix(part, "]"), "[")
@@ -566,18 +569,18 @@ func readSpec(e *audit.Record, spec *choristerv1alpha1.ChoApplicationSpec) (lost
 			continue
 		}
 		if !item {
-			lost = readPart(value, field, spec) != nil || lost
+			_ = readPart(value, field, spec) // What it can't read is lost, as the rest is.
 			continue
 		}
 		spec.Domains = slices.DeleteFunc(spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return field == partDomains && d.Name == name })
 		spec.Links = slices.DeleteFunc(spec.Links, func(l choristerv1alpha1.LinkSpec) bool { return field == partLinks && l.Name == name })
 		if value != "removed" {
 			more := choristerv1alpha1.ChoApplicationSpec{}
-			lost = readPart("["+value+"]", field, &more) != nil || lost
+			_ = readPart("["+value+"]", field, &more)
 			spec.Domains, spec.Links = append(spec.Domains, more.Domains...), append(spec.Links, more.Links...)
 		}
 	}
-	return lost
+	return true
 }
 
 func readPart(value, field string, spec *choristerv1alpha1.ChoApplicationSpec) error {
@@ -609,10 +612,11 @@ func declarations(log *audit.Excerpt, application string) (needed []uint64) {
 			if e.Seq == 0 || !where.about(e, name) {
 				continue
 			}
-			app, _ = app.play(e)
+			var lost bool
+			app, lost = app.play(e)
 			switch e.Action {
 			case actionApplicationCreated, actionApplicationChanged:
-				if json.Valid([]byte(e.Details["spec"])) { // It has everything.
+				if !lost { // It has everything.
 					if _, waits := app.inForce(); len(waits) == 0 {
 						specs = specs[:approved] // This one says the same as those since then.
 					}
@@ -648,6 +652,18 @@ func (s *summary) linkHistory() (l *links, first uint64) {
 		first = s.life.before[n-1].deleted.Seq + 1
 	}
 	return playLinks(s.linkEvents(), s.m.Application), first
+}
+
+// findUnread says which events nobody can read. Without that, an application whose spec isn't in the log would
+// look like one that has nothing wrong.
+func (s *summary) findUnread(f *findings) {
+	if s.c.log == nil {
+		return
+	}
+	if l, _ := s.linkHistory(); len(l.unread) > 0 {
+		f.doubt("The audit log doesn't say what somebody declared", strings.Join(l.unread, ", ")+". What changed there can be wrong without being here. "+
+			"Read those events in the log, and compare with the application", "part 2")
+	}
 }
 
 // linkEvents are the events of all applications, up to the end of the one that the bundle is about.
