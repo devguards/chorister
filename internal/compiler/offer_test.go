@@ -17,6 +17,7 @@ limitations under the License.
 package compiler
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -152,7 +153,13 @@ func TestWrongPorts(t *testing.T) {
 			t.Errorf("%s on port %d: %q, want %q", tt.service, tt.port, got, tt.want)
 		}
 		link := choristerv1alpha1.LinkSpec{Name: "l", Target: "shop", TargetDomain: "auth", Port: tt.port, Consumers: []string{"web"}}
-		if got := WrongLinkPort(link, app, databases); (got == "") != (tt.link == "") || !strings.Contains(got, tt.link) {
+		from := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "bank"}}
+		app.Spec.Domains[1].Supplies.Consumers = []choristerv1alpha1.SupplyConsumer{{Application: "other", Domain: "web"}}
+		if got := WrongLinkPort(from, link, app, databases); (got == "") != (tt.link == "") || got != "" && got != fmt.Sprintf("nothing answers there on port %d", tt.port) {
+			t.Errorf("shop doesn't let bank in, and a link to %s on port %d tells it %q", tt.service, tt.port, got)
+		}
+		app.Spec.Domains[1].Supplies.Consumers[0].Application = "bank"
+		if got := WrongLinkPort(from, link, app, databases); (got == "") != (tt.link == "") || !strings.Contains(got, tt.link) {
 			t.Errorf("a link to %s on port %d: %q, want %q", tt.service, tt.port, got, tt.link)
 		}
 	}

@@ -171,9 +171,10 @@ func WrongSupplies(app *choristerv1alpha1.ChoApplication, databases Databases) (
 	return wrong, ofNoUse
 }
 
-// WrongLinkPort says on which ports the domain that link leads to supplies what it has, if nothing of
-// that is on the port of the link, or returns "".
-func WrongLinkPort(link choristerv1alpha1.LinkSpec, target *choristerv1alpha1.ChoApplication, databases Databases) string {
+// WrongLinkPort says on which ports the domain that link of app leads to supplies what it has, if nothing of that is
+// on the port of the link, or returns "". Whoever writes a link hears this at once, so it names nothing of target
+// that doesn't name app as a consumer: anybody could ask what is in there.
+func WrongLinkPort(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.LinkSpec, target *choristerv1alpha1.ChoApplication, databases Databases) string {
 	i := slices.IndexFunc(target.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return d.Name == link.TargetDomain && d.Supplies != nil })
 	if i < 0 {
 		return ""
@@ -193,8 +194,11 @@ func WrongLinkPort(link choristerv1alpha1.LinkSpec, target *choristerv1alpha1.Ch
 			others = append(others, at)
 		}
 	}
-	if len(others) == 0 {
+	switch {
+	case len(others) == 0:
 		return ""
+	case !slices.ContainsFunc(domain.Supplies.Consumers, func(c choristerv1alpha1.SupplyConsumer) bool { return c.Application == app.Name }):
+		return fmt.Sprintf("nothing answers there on port %d", link.Port)
 	}
 	return fmt.Sprintf("it uses port %d but %q supplies %s", link.Port, domain.Name, strings.Join(others, " and "))
 }

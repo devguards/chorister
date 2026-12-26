@@ -277,6 +277,14 @@ func TestAWayOnTheWrongPortIsRefused(t *testing.T) {
 	}
 	app := shop("api", 80)
 	app.Spec.Links = []choristerv1alpha1.LinkSpec{{Name: "l", Target: "bank", TargetDomain: "api", Port: 5555, Consumers: []string{"web"}}}
+	if warnings, err := v.ValidateCreate(t.Context(), app); err != nil || !slices.Contains(warnings, `link "l" opens nothing like this, also once it is approved: nothing answers there on port 5555`) ||
+		strings.Contains(strings.Join(warnings, " "), `"main"`) {
+		t.Errorf("bank doesn't let shop in, and whoever writes a link hears %q (%v)", warnings, err)
+	}
+	bank.Spec.Domains[0].Supplies.Consumers = []choristerv1alpha1.SupplyConsumer{{Application: "shop", Domain: "web"}}
+	if err := c.Update(t.Context(), bank); err != nil {
+		t.Fatal(err)
+	}
 	if warnings, err := v.ValidateCreate(t.Context(), app); err != nil || !slices.Contains(warnings, `link "l" opens nothing like this, also once it is approved: it uses port 5555 but "api" supplies ChoDatabase "main" on port 5432`) {
 		t.Errorf("warns %q (%v)", warnings, err)
 	}

@@ -392,8 +392,9 @@ func TestTheRequestSaysWhatCantOpen(t *testing.T) {
 		return metav1.ObjectMeta{Name: name, Namespace: namespace}
 	}
 	bank := &choristerv1alpha1.ChoApplication{ObjectMeta: at("bank", "default"), Spec: choristerv1alpha1.ChoApplicationSpec{
-		Domains: []choristerv1alpha1.DomainSpec{{Name: "api", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"ledger"}, Port: 8080}}, {Name: "web"}},
-		Links:   []choristerv1alpha1.LinkSpec{{Name: "back", Target: "shop", TargetDomain: "db", Port: 5555, Consumers: []string{"web"}}}}}
+		Domains: []choristerv1alpha1.DomainSpec{{Name: "api", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"ledger"}, Port: 8080,
+			Consumers: []choristerv1alpha1.SupplyConsumer{{Application: "other", Domain: "web"}}}}, {Name: "web"}},
+		Links: []choristerv1alpha1.LinkSpec{{Name: "back", Target: "shop", TargetDomain: "db", Port: 5555, Consumers: []string{"web"}}}}}
 	const (
 		says    = "This opens nothing as it is, also once it is approved: "
 		link    = says + `link "pay" of application shop: it uses port 8080 but "api" supplies ChoDatabase "ledger" on port 5432.`
@@ -411,6 +412,11 @@ func TestTheRequestSaysWhatCantOpen(t *testing.T) {
 	}
 	o.must(o.Create(o.Context(), &choristerv1alpha1.ChoDatabase{ObjectMeta: at("ledger", "bank-api")}))
 	o.must(o.Create(o.Context(), &choristerv1alpha1.ChoCache{ObjectMeta: at("main", "shop-db-sandbox-ann")}))
+	if got := remarks(); !strings.Contains(got, `link "pay" of application shop: nothing answers there on port 8080.`) || strings.Contains(got, "ledger") {
+		t.Errorf("bank doesn't let shop in, and the request says: %s", got)
+	}
+	bank.Spec.Domains[0].Supplies.Consumers[0].Application = o.app().Name
+	o.must(o.Update(o.Context(), bank))
 	if got := remarks(); !strings.Contains(got, link) {
 		t.Errorf("no word about the link: %s", got)
 	}

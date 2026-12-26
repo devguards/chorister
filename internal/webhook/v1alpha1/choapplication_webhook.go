@@ -342,7 +342,7 @@ func (v *ChoApplicationCustomValidator) wrongPorts(ctx context.Context, before, 
 		if i < 0 {
 			continue
 		}
-		if problem := compiler.WrongLinkPort(link, &others.Items[i], databases); problem != "" {
+		if problem := compiler.WrongLinkPort(app, link, &others.Items[i], databases); problem != "" {
 			warnings = append(warnings, fmt.Sprintf("link %q opens nothing like this, also once it is approved: %s", link.Name, problem))
 		}
 	}

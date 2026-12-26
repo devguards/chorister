@@ -264,7 +264,7 @@ func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.L
 	case len(closed) > 0:
 		return strings.Join(closed, ", ")
 	}
-	return cmp.Or(WrongLinkPort(link, target, databases), "nothing that is supplied there is on its port")
+	return cmp.Or(WrongLinkPort(app, link, target, databases), "nothing that is supplied there is on its port")
 }
 
 // LinkPaths returns what a link of app to a domain of target reaches on its port. A link names no

@@ -547,7 +547,7 @@ func (r *ChoApplicationReconciler) opensNothing(ctx context.Context, app *choris
 				}) {
 					continue
 				}
-				if problem := compiler.WrongLinkPort(link, to, databases); problem != "" {
+				if problem := compiler.WrongLinkPort(from, link, to, databases); problem != "" {
 					all = append(all, fmt.Sprintf("link %q of application %s: %s", link.Name, from.Name, problem))
 				}
 			}
