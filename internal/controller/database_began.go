@@ -272,7 +272,7 @@ func (left *unborn) isWanted(db *choristerv1alpha1.ChoDatabase) bool {
 // neverBegan looks whether anything ever ran in db, a database in production, or returns nil if it is no question: it didn't begin with a
 // backup, or chorister saw it run with that.
 //
-// Patroni (4.0.6, ha.py) writes the system that it runs into "initialize" on the Endpoints <cluster>-config before PostgreSQL takes
+// Patroni (4.1.5, ha.py, and the same in 4.0.6) writes the system that it runs into "initialize" on the Endpoints <cluster>-config before PostgreSQL takes
 // a login from anywhere else, and never takes it away again. While it tries, "initialize" is there and empty, and after a try that failed it is gone. If
 // somebody deleted those Endpoints, StackGres makes them again without it, but Patroni writes it back as soon as it starts and finds data. So only a
 // try that began after they were made says something. All else that would show that it ran has to be missing too, and its volumes have to be
