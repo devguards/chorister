@@ -1082,6 +1082,12 @@ Status fields only claim what the controller verified:
 
 ## What each field does
 
+**What a schema takes, chorister can read.** One object that Go can't read, and every list of its kind fails: chorister knows none of them any more.
+The API server took such values: times in small letters (`2027-01-01t00:00:00z`), with an offset like `+25:00` or a letter for the dot, and a list
+where a time belongs; a number of replicas over 2147483647; a quantity like `1e1.5`, or `1e2147483648`, with which Go is busy for hours. All schemas refuse them now, in
+the status, too. The last step of `make manifests` (`hack/crdvalues`) narrows what controller-gen writes, and `config/values_test.go` tries values on
+every field of every CRD. A time may have an offset up to 14 hours. From the year 9000 on it has to be in UTC.
+
 Every field of every kind, followed to what acts on it. "Partly" and "not built" are the
 early parts of chorister. `application` and `domain` of a component work in all kinds. A field that is set and marked with * is named in the condition
 `SpecEnforced` (False, reason `NotEnforced`) of its object, and the check `spec-enforced` of

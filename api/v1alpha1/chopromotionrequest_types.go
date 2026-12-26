@@ -144,6 +144,8 @@ type ContentEditor struct {
 	User string `json:"user"`
 
 	// since is when they first did, of what isn't in production yet.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern=`^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}[.][0-9]{6}Z$`
 	Since metav1.MicroTime `json:"since"`
 }
 
@@ -164,6 +166,8 @@ type PromotionContent struct {
 	// readAt is when chorister read the sandbox for this request. The audit log had all events
 	// about what is in the sandbox by then: a later one is about something that isn't in here.
 	// +optional
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern=`^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}[.][0-9]{6}Z$`
 	ReadAt *metav1.MicroTime `json:"readAt,omitempty"`
 
 	// editors are those who changed or deleted something in the sandbox since the last promotion from it

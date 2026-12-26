@@ -118,6 +118,9 @@ spec:
                     approvedAt:
                       description: approvedAt is when the approval was granted.
                       format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                       type: string
                     approver:
                       description: approver is the identity of the approver.
@@ -156,6 +159,9 @@ spec:
                   rejectedAt:
                     description: rejectedAt is when the request was rejected.
                     format: date-time
+                    maxItems: 0
+                    minItems: 1
+                    pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                     type: string
                   rejectedBy:
                     description: rejectedBy is the identity of the person who rejected

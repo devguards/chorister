@@ -445,19 +445,19 @@ spec:
                             anyOf:
                             - type: integer
                             - type: string
-                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                             x-kubernetes-int-or-string: true
                           memory:
                             anyOf:
                             - type: integer
                             - type: string
-                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                             x-kubernetes-int-or-string: true
                           storage:
                             anyOf:
                             - type: integer
                             - type: string
-                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                             x-kubernetes-int-or-string: true
                         type: object
                     type: object
@@ -503,6 +503,9 @@ spec:
                       checkedAt is when chorister last compared them. It does so about once a minute, and saves
                       the time when something changed or an hour has passed.
                     format: date-time
+                    maxItems: 0
+                    minItems: 1
+                    pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                     type: string
                   declaredAndOpen:
                     description: declaredAndOpen is the number of paths that are open
@@ -532,6 +535,9 @@ spec:
                         since:
                           description: since is when a comparison first found it.
                           format: date-time
+                          maxItems: 0
+                          minItems: 1
+                          pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                           type: string
                         verdict:
                           description: verdict is OPEN-BUT-NOT-DECLARED, declared-but-closed
@@ -612,6 +618,9 @@ spec:
                           description: last is when the last event about it was for
                             the log.
                           format: date-time
+                          maxItems: 0
+                          minItems: 1
+                          pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                           type: string
                         seal:
                           description: seal shows that chorister itself wrote held.
@@ -677,6 +686,9 @@ spec:
                   completeAt is when chorister last looked whether all of that is still there. It saves
                   the time about once an hour.
                 format: date-time
+                maxItems: 0
+                minItems: 1
+                pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                 type: string
               conditions:
                 description: conditions represent the current state of the ChoApplication.
@@ -689,6 +701,9 @@ spec:
                         lastTransitionTime is the last time the condition transitioned from one status to another.
                         This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
                       format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                       type: string
                     message:
                       description: |-
@@ -747,6 +762,9 @@ spec:
                       description: awaySince is there while nobody can use the database.
                         It is when the primary instance last said that it is one.
                       format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                       type: string
                     primary:
                       description: primary is the instance that takes writes, or did
@@ -756,6 +774,9 @@ spec:
                       description: primarySince is since when it does, as it says
                         itself.
                       format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                       type: string
                     problem:
                       description: problem is why nobody can use it, as chorister
@@ -788,6 +809,9 @@ spec:
                     at:
                       description: at is when.
                       format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                       type: string
                     object:
                       description: object is its kind, namespace and name, such as
@@ -823,6 +847,9 @@ spec:
                     lastChecked:
                       description: lastChecked is when the health was last evaluated.
                       format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                       type: string
                     status:
                       description: |-
@@ -845,6 +872,9 @@ spec:
                     at:
                       description: at is when chorister saw that it was gone.
                       format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                       type: string
                     database:
                       description: database is what was deleted, as "ChoDatabase/namespace/name".
@@ -898,6 +928,9 @@ spec:
                         since:
                           description: since is when it was made.
                           format: date-time
+                          maxItems: 0
+                          minItems: 1
+                          pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                           type: string
                         uid:
                           description: uid is the UID of the ChoApplication. Another
@@ -940,6 +973,9 @@ spec:
                   since:
                     description: since is when that came in force.
                     format: date-time
+                    maxItems: 0
+                    minItems: 1
+                    pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                     type: string
                   spec:
                     description: |-
@@ -983,6 +1019,9 @@ spec:
                         since:
                           description: since is when it was made.
                           format: date-time
+                          maxItems: 0
+                          minItems: 1
+                          pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                           type: string
                         uid:
                           description: uid is the UID of the ChoApplication. Another
@@ -1025,6 +1064,9 @@ spec:
                   since:
                     description: since is when that came in force.
                     format: date-time
+                    maxItems: 0
+                    minItems: 1
+                    pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                     type: string
                   spec:
                     description: |-
@@ -1076,12 +1118,18 @@ spec:
                             description: deletableAfter is there if it is archived,
                               and says until when chorister keeps it.
                             format: date-time
+                            maxItems: 0
+                            minItems: 1
+                            pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                             type: string
                           deletedAt:
                             description: |-
                               deletedAt is there if somebody has deleted it and it isn't gone yet, and says since when.
                               An archived database stays until it has its last backup.
                             format: date-time
+                            maxItems: 0
+                            minItems: 1
+                            pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                             type: string
                           hash:
                             description: hash is the SHA-256 over kind, name, labels
@@ -1106,6 +1154,9 @@ spec:
                               seenAt is when chorister saw it in production right after that promotion, so it can't
                               have gone before.
                             format: date-time
+                            maxItems: 0
+                            minItems: 1
+                            pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                             type: string
                           uid:
                             description: |-
@@ -1156,6 +1207,9 @@ spec:
                           description: last is when the last event about it was for
                             the log.
                           format: date-time
+                          maxItems: 0
+                          minItems: 1
+                          pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                           type: string
                         seal:
                           description: seal shows that chorister itself wrote held.
@@ -1241,12 +1295,18 @@ spec:
                         nothing on a disk. It says until when chorister keeps the claim. If it is used again
                         before somebody deletes it, this is gone.
                       format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                       type: string
                     deletedAt:
                       description: |-
                         deletedAt is there for an SGCluster that chorister itself deletes, because somebody deleted its
                         database: when that began. One that anybody else had deleted before doesn't get it.
                       format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                       type: string
                     request:
                       description: |-
@@ -1257,6 +1317,9 @@ spec:
                       description: seenAt is when chorister first saw it there, so
                         it can't have gone before.
                       format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                       type: string
                     uid:
                       description: uid is that of the volume claim or the SGCluster.

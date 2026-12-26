@@ -221,7 +221,7 @@ spec:
                         - type: integer
                         - type: string
                         description: cpuPerHour is the cost per CPU core per hour.
-                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                         x-kubernetes-int-or-string: true
                       memoryPerGBHour:
                         anyOf:
@@ -229,7 +229,7 @@ spec:
                         - type: string
                         description: memoryPerGBHour is the cost per GB memory per
                           hour.
-                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                         x-kubernetes-int-or-string: true
                       postgresLarge:
                         anyOf:
@@ -238,7 +238,7 @@ spec:
                         description: |-
                           postgresLarge is the flat monthly rate for a large PostgreSQL instance.
                           Not enforced yet: a database costs what its cpu, memory and storage cost.
-                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                         x-kubernetes-int-or-string: true
                       postgresMedium:
                         anyOf:
@@ -247,7 +247,7 @@ spec:
                         description: |-
                           postgresMedium is the flat monthly rate for a medium PostgreSQL instance.
                           Not enforced yet: a database costs what its cpu, memory and storage cost.
-                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                         x-kubernetes-int-or-string: true
                       postgresSmall:
                         anyOf:
@@ -256,7 +256,7 @@ spec:
                         description: |-
                           postgresSmall is the flat monthly rate for a small PostgreSQL instance.
                           Not enforced yet: a database costs what its cpu, memory and storage cost.
-                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                         x-kubernetes-int-or-string: true
                       storagePerGBMonth:
                         anyOf:
@@ -264,7 +264,7 @@ spec:
                         - type: string
                         description: storagePerGBMonth is the cost per GB storage
                           per month.
-                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?[0-9]{1,2}))?$
                         x-kubernetes-int-or-string: true
                     type: object
                 type: object
@@ -349,6 +349,9 @@ spec:
                   auditLogSince is when chorister began to write into an audit log in this cluster. From then
                   on it doesn't go on without one, unless withoutAuditLog says so.
                 format: date-time
+                maxItems: 0
+                minItems: 1
+                pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                 type: string
               audited:
                 description: audited is what the audit log already says about this
@@ -409,6 +412,9 @@ spec:
                           description: last is when the last event about it was for
                             the log.
                           format: date-time
+                          maxItems: 0
+                          minItems: 1
+                          pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                           type: string
                         seal:
                           description: seal shows that chorister itself wrote held.
@@ -484,6 +490,9 @@ spec:
                         containers:
                           additionalProperties:
                             format: date-time
+                            maxItems: 0
+                            minItems: 1
+                            pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                             type: string
                           description: containers says when the container of each
                             agent started, by the beginning of its ID.
@@ -528,6 +537,9 @@ spec:
                         lastTransitionTime is the last time the condition transitioned from one status to another.
                         This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
                       format: date-time
+                      maxItems: 0
+                      minItems: 1
+                      pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                       type: string
                     message:
                       description: |-
@@ -657,6 +669,9 @@ spec:
                           description: last is when the last event about it was for
                             the log.
                           format: date-time
+                          maxItems: 0
+                          minItems: 1
+                          pattern: ^([1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?Z|[1-8][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(\.[0-9]+)?[+-](0[0-9]|1[0-4]):[0-5][0-9])$
                           type: string
                         seal:
                           description: seal shows that chorister itself wrote held.

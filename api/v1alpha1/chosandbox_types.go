@@ -110,9 +110,13 @@ type ChoSandboxStatus struct {
 // SandboxEditor says when somebody changed a sandbox.
 type SandboxEditor struct {
 	// since is when they first did, of what isn't in production yet.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern=`^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}[.][0-9]{6}Z$`
 	Since metav1.MicroTime `json:"since"`
 
 	// last is when chorister last saw a change of theirs.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Pattern=`^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}[.][0-9]{6}Z$`
 	Last metav1.MicroTime `json:"last"`
 }
 
