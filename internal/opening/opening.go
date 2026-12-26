@@ -39,6 +39,17 @@ type Content struct {
 	Policy  choristerv1alpha1.ApplicationPolicy `json:"policy"`
 	Domains []choristerv1alpha1.DomainSpec      `json:"domains,omitempty"`
 	Links   []choristerv1alpha1.LinkSpec        `json:"links,omitempty"`
+	// Left are the domains that somebody took out, with their sensitivity, while their namespaces
+	// may be there. One that comes back is still as sensitive as it was. chorister forgets it when the namespace is gone.
+	Left []choristerv1alpha1.DomainSpec `json:"left,omitempty"`
+}
+
+// Approved returns what is in force once somebody approved all that app wants.
+func Approved(app *choristerv1alpha1.ChoApplication) Content {
+	counts, _ := Counts(app)
+	content := Wanted(app)
+	content.Left = counts.Left
+	return content
 }
 
 // Text returns the content as it is approved and sealed.

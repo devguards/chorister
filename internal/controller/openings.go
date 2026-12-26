@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -66,12 +67,16 @@ func (r *ChoApplicationReconciler) settleOpenings(ctx context.Context, app *chor
 			return err
 		}
 	}
+	var err error
 	counts, missing := opening.Counts(app)
 	in := app.Status.InForce.DeepCopy()
 	if in == nil {
 		in = &choristerv1alpha1.InForce{Spec: counts.Text()} // The rules that it begins with.
 	}
 	if len(missing) == 0 {
+		if counts.Left, err = r.stillThere(ctx, app, counts.Left); err != nil {
+			return err
+		}
 		in.Spec, in.Generation = counts.Text(), app.Generation
 	}
 	if err := opening.Seal(app, in); err != nil {
@@ -131,12 +136,28 @@ func (r *ChoApplicationReconciler) settleOpenings(ctx context.Context, app *chor
 		return nil
 	}
 	if current == nil {
-		var err error
 		if current, err = r.askForOpening(ctx, app, name, wanted); err != nil {
 			return err
 		}
 	}
 	return r.decideOpening(ctx, app, current)
+}
+
+// stillThere returns those of the domains that somebody took out of app whose namespaces are there.
+// What is in one can come back with its domain, and then it is as sensitive as it was. It asks the
+// API server: the cache could be behind.
+func (r *ChoApplicationReconciler) stillThere(ctx context.Context, app *choristerv1alpha1.ChoApplication, left []choristerv1alpha1.DomainSpec) ([]choristerv1alpha1.DomainSpec, error) {
+	var there []choristerv1alpha1.DomainSpec
+	for _, domain := range left {
+		err := r.live().Get(ctx, client.ObjectKey{Name: app.Name + "-" + domain.Name}, &corev1.Namespace{})
+		if client.IgnoreNotFound(err) != nil {
+			return nil, err
+		}
+		if err == nil {
+			there = append(there, domain)
+		}
+	}
+	return there, nil
 }
 
 // refuseInForce takes back what stands in the status without a good seal. Nobody knows then who wrote
@@ -312,7 +333,7 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 	req.Status.WrittenBy, req.Status.Remarks = authors, opening.Remarks(app)
 	if state.WaitsFor == "" {
 		rules := opening.InForce(app).Spec.Policy.Promotion
-		in := &choristerv1alpha1.InForce{Spec: opening.Wanted(app).Text(), Generation: app.Generation, Request: req.Name, ApprovedBy: state.By, Since: ptr.To(metav1.Now().Rfc3339Copy())}
+		in := &choristerv1alpha1.InForce{Spec: opening.Approved(app).Text(), Generation: app.Generation, Request: req.Name, ApprovedBy: state.By, Since: ptr.To(metav1.Now().Rfc3339Copy())}
 		if err := opening.Seal(app, in); err != nil {
 			return err
 		}

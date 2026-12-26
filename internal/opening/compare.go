@@ -30,14 +30,18 @@ import (
 func both(app string, wanted, approved Content) (Content, []choristerv1alpha1.Opening) {
 	c := &comparison{app: app}
 	counts := Content{Policy: c.policy(wanted.Policy, approved.Policy)}
+	known := slices.Concat(approved.Domains, approved.Left)
 	for _, d := range wanted.Domains {
-		var before *choristerv1alpha1.DomainSpec
-		if i := slices.IndexFunc(approved.Domains, func(a choristerv1alpha1.DomainSpec) bool { return a.Name == d.Name }); i >= 0 {
-			before = &approved.Domains[i]
-		} else {
-			before = &choristerv1alpha1.DomainSpec{Sensitivity: d.Sensitivity} // It is new, and nothing gets in or out.
+		before := &choristerv1alpha1.DomainSpec{Sensitivity: d.Sensitivity} // It is new, and nothing gets in or out.
+		if i := slices.IndexFunc(known, func(a choristerv1alpha1.DomainSpec) bool { return a.Name == d.Name }); i >= 0 {
+			before = &known[i]
 		}
 		counts.Domains = append(counts.Domains, c.domain(d, before))
+	}
+	for _, d := range known {
+		if !slices.ContainsFunc(wanted.Domains, func(w choristerv1alpha1.DomainSpec) bool { return w.Name == d.Name }) {
+			counts.Left = append(counts.Left, choristerv1alpha1.DomainSpec{Name: d.Name, Sensitivity: d.Sensitivity})
+		}
 	}
 	counts.Links = c.links(wanted.Links, approved.Links)
 	return counts, c.missing

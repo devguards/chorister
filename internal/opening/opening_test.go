@@ -200,3 +200,30 @@ func TestDeletionTakesNothingBack(t *testing.T) {
 		t.Error("an edit that nobody noted leaves everything open")
 	}
 }
+
+// saved does what the webhook does with an edit.
+func saved(app *v1.ChoApplication, user string, change func(*v1.ChoApplicationSpec)) {
+	before := app.DeepCopy()
+	change(&app.Spec)
+	app.Generation++
+	app.Annotations = map[string]string{Annotation: Note(before, app, user)}
+}
+
+// What a domain holds can still be there when it comes back.
+func TestDomainThatComesBackIsAsSensitiveAsBefore(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	app := shop()
+	app.Spec.Domains[0].Consumes = nil
+	approve(t, app)
+	domain := app.Spec.Domains[1]
+	saved(app, "ann", func(s *v1.ChoApplicationSpec) { s.Domains = s.Domains[:1] })
+	if missing := Missing(app); len(missing) != 0 {
+		t.Errorf("a domain that goes waits: %v", missing)
+	}
+	domain.Sensitivity, domain.Supplies = "public", nil
+	saved(app, "ann", func(s *v1.ChoApplicationSpec) { s.Domains = append(s.Domains, domain) })
+	missing := Missing(app)
+	if InForce(app).Spec.Domains[1].Sensitivity != "confidential" || len(missing) != 1 || !strings.Contains(missing[0].Text, "from confidential to public") {
+		t.Errorf("db was confidential and is now %s, and what waits is %v", InForce(app).Spec.Domains[1].Sensitivity, missing)
+	}
+}

@@ -537,4 +537,46 @@ var _ = Describe("Approval of what an application opens", func() {
 		settle()
 		Expect(waiting(shop).Name).NotTo(Equal(req.Name))
 	})
+
+	It("keeps a domain that leaves and comes back as sensitive as it was, until its namespace is gone", func() {
+		edit(ann, shop, func(s *choristerv1alpha1.ChoApplicationSpec) { s.Domains[1].Sensitivity = "restricted" })
+		settle()
+		db := shop.Spec.Domains[1]
+		db.Sensitivity = "internal"
+		leaves := func(s *choristerv1alpha1.ChoApplicationSpec) { s.Domains = s.Domains[:1] }
+		comesBack := func(s *choristerv1alpha1.ChoApplicationSpec) { s.Domains = append(s.Domains, db) }
+		namespace := func() *corev1.Namespace {
+			ns := &corev1.Namespace{}
+			Expect(chorister.Get(ctx, client.ObjectKey{Name: shop.Name + "-db"}, ns)).To(Succeed())
+			return ns
+		}
+		uid := namespace().UID
+
+		By("doing it faster than chorister looks")
+		edit(ann, shop, leaves)
+		edit(ann, shop, comesBack)
+		settle()
+		Expect(namespace().UID).To(Equal(uid), "the same namespace, with everything in it")
+		Expect(opening.InForce(shop).Spec.Domains[1].Sensitivity).To(Equal("restricted"))
+		Expect(waiting(shop).Spec.Opens).To(HaveExactElements(HaveField("Text", ContainSubstring("goes down from restricted to internal"))))
+
+		By("waiting until chorister deleted the namespace, but it isn't gone")
+		edit(ann, shop, leaves)
+		settle()
+		ns := namespace()
+		Expect(ns.DeletionTimestamp).NotTo(BeNil())
+		again := shop.DeepCopy()
+		comesBack(&again.Spec)
+		Expect(writes(ann).Update(ctx, again, client.DryRunAll)).To(Succeed())
+		Expect(opening.InForce(again).Spec.Domains[1].Sensitivity).To(Equal("restricted"))
+
+		By("waiting until it is gone")
+		ns.Spec.Finalizers = nil
+		Expect(chorister.SubResource("finalize").Update(ctx, ns)).To(Succeed())
+		settle()
+		edit(ann, shop, comesBack)
+		settle()
+		Expect(opening.Missing(shop)).To(BeEmpty(), "this one is new")
+		Expect(opening.InForce(shop).Spec.Domains[1].Sensitivity).To(Equal("internal"))
+	})
 })
