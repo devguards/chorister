@@ -53,22 +53,88 @@ type Excerpt struct {
 // Verify is VerifyChain with the clock at the time the log was read, so that the
 // result is the same whenever it is called.
 func (e *Excerpt) Verify() *ChainReport {
-	r := VerifyChain(e.Lines, e.Head, e.After, e.From, e.Read, e.Whole)
+	r := verifyChain(e.Lines, e.Earlier, e.Head, e.After, e.From, e.Read, e.Whole)
 	for _, line := range e.Earlier {
 		var c chained
 		if _, intact := unseal(line.Text); json.Unmarshal([]byte(line.Text), &c) != nil || !intact || e.Head != nil && c.Chain != e.Head.Chain {
 			r.problem("changed", "an event from before the period, filed at %s, does not match its hash or is from another cluster", stamp(line.Time))
 		}
 	}
-	if n := len(e.Earlier); n > 0 {
+	n := 0
+	for _, line := range e.Earlier {
+		if !IsRest(line.Text) {
+			n++
+		}
+	}
+	if n > 0 {
 		r.note("%d event(s) from before the period say what was wrong or who had access when it began. Each matches its hash or is named as a problem, "+
 			"but nothing shows whether others are missing there. A longer period does", n)
 	}
 	return r
 }
 
-// EarlierRecords returns the events from before the period, oldest first.
-func (e *Excerpt) EarlierRecords() []Record { return (&Excerpt{Lines: e.Earlier}).Records() }
+// EarlierRecords returns the events from before the period, oldest first. One that goes on in the
+// period is not among them, but among Records.
+func (e *Excerpt) EarlierRecords() []Record {
+	inside := map[uint64]bool{}
+	for _, line := range e.Lines {
+		inside[NumberOf(line.Text)] = true
+	}
+	return slices.DeleteFunc(recordsIn(e.Earlier, nil), func(r Record) bool { return r.Seq > 0 && inside[r.Seq] })
+}
+
+// Begun returns the numbers of the events of which the first lines are neither in the period nor
+// among the earlier ones.
+func (e *Excerpt) Begun() []uint64 {
+	there, begun := map[uint64]bool{}, map[uint64]bool{}
+	for _, line := range slices.Concat(e.Earlier, e.Lines) {
+		var c chained
+		if json.Unmarshal([]byte(line.Text), &c) != nil || c.Seq == 0 {
+			continue
+		}
+		there[c.Seq] = true
+		if c.First > 0 {
+			begun[c.First] = true
+		}
+	}
+	return slices.DeleteFunc(sortedKeys(begun), func(seq uint64) bool { return there[seq] })
+}
+
+// Unfinished returns the numbers of the events with several lines of which some aren't here.
+func (e *Excerpt) Unfinished() []uint64 {
+	has, needs := map[uint64]int{}, map[uint64]int{}
+	for _, line := range slices.Concat(e.Earlier, e.Lines) {
+		var c chained
+		if json.Unmarshal([]byte(line.Text), &c) == nil && c.Parts > 1 {
+			has[c.number()]++
+			needs[c.number()] = c.Parts
+		}
+	}
+	return slices.DeleteFunc(sortedKeys(needs), func(seq uint64) bool { return has[seq] >= needs[seq] })
+}
+
+// Event returns the event that begins in this line, with what its other lines in e say. ok is false
+// if the line is no event.
+func (e *Excerpt) Event(line string) (event Event, ok bool) {
+	var c chained
+	if json.Unmarshal([]byte(line), &c) != nil {
+		return Event{}, false
+	}
+	all := []link{{chained: c}}
+	if c.Parts > 1 {
+		for _, other := range e.Lines {
+			var o chained
+			if json.Unmarshal([]byte(other.Text), &o) != nil || o.Chain != c.Chain || o.First != c.Seq {
+				continue
+			}
+			if _, intact := unseal(other.Text); intact {
+				all = append(all, link{chained: o})
+			}
+		}
+	}
+	event, _ = together(all)
+	return event, true
+}
 
 // Record is an event with its number, which is 0 if it has none.
 type Record struct {
@@ -78,9 +144,9 @@ type Record struct {
 	Logged time.Time
 }
 
-// Records returns the events, oldest first, also those that Loki doesn't have yet. One that
-// chorister wrote again after it died counts once, see repeats. Lines that aren't events are
-// left out: Verify names them.
+// Records returns the events, oldest first, also those that Loki doesn't have yet. One with
+// several lines is put together. One that chorister wrote again after it died counts once, see
+// repeats. Lines that aren't events are left out: Verify names them.
 func (e *Excerpt) Records() []Record {
 	lines := slices.Clone(e.Lines)
 	if e.Head != nil {
@@ -88,20 +154,60 @@ func (e *Excerpt) Records() []Record {
 			lines = append(lines, Line{Text: text})
 		}
 	}
+	return recordsIn(lines, e.Earlier)
+}
+
+// recordsIn returns the events of the lines. Those that began before get the lines that are missing from earlier.
+func recordsIn(lines, earlier []Line) []Record {
+	type event struct{ chain, number string }
+	parts := map[event][]link{} // the lines of each event that has several
+	seen := map[string]bool{}
 	var records []Record
 	var links []link
-	seen := map[string]bool{}
-	for _, line := range lines {
-		text := line.Text
+	add := func(line Line, e event, c chained, hash string) {
+		parts[e] = append(parts[e], link{chained: c, hash: hash, filed: line.Time})
+	}
+	for i, line := range slices.Concat(lines, earlier) {
 		var c chained
-		if seen[text] || json.Unmarshal([]byte(text), &c) != nil {
+		if seen[line.Text] || json.Unmarshal([]byte(line.Text), &c) != nil {
 			continue
 		}
-		seen[text] = true
-		if hash, intact := unseal(text); intact {
+		seen[line.Text] = true
+		hash, intact := unseal(line.Text)
+		if c.Parts > 1 && c.Seq > 0 {
+			// One that was changed can say that it belongs anywhere. Only what it says of itself stays then.
+			e := event{c.Chain, fmt.Sprint(c.number())}
+			if intact && (i < len(lines) || parts[e] != nil) {
+				add(line, e, c, hash)
+			} else if i < len(lines) && c.First == 0 {
+				event, _ := together([]link{{chained: c}})
+				records = append(records, Record{Event: event, Seq: c.Seq, Logged: line.Time})
+			}
+			continue
+		}
+		if i >= len(lines) {
+			continue
+		}
+		if intact {
 			links = append(links, link{chained: c, hash: hash})
 		}
+		c.Event, _ = together([]link{{chained: c}})
 		records = append(records, Record{Event: c.Event, Seq: c.Seq, Logged: line.Time})
+	}
+	for _, all := range parts {
+		one := all[0]
+		one.Event, _ = together(all)
+		one.Seq = one.number()
+		logged := all[0].filed
+		for _, l := range all {
+			if l.filed.IsZero() || !logged.IsZero() && l.filed.After(logged) {
+				logged = l.filed
+			}
+		}
+		links = append(links, one)
+		if !slices.ContainsFunc(records, func(r Record) bool { return r.Seq == one.Seq }) { // else its first line was changed
+			records = append(records, Record{Event: one.Event, Seq: one.Seq, Logged: logged})
+		}
 	}
 	slices.SortStableFunc(records, func(a, b Record) int {
 		if a.Seq > 0 && b.Seq > 0 {
@@ -118,21 +224,33 @@ func (e *Excerpt) Records() []Record {
 // what it is about. They have the same ID then, and are about the same thing.
 //
 // Only events with an intact hash count, and none whose number occurs twice. Otherwise somebody
-// who can write to Loki could make others disappear by taking their ID.
+// who can write to Loki could make others disappear by taking their ID. Links are events that are
+// put together. One of which lines are missing repeats the one that has all of them, wherever that is.
 func repeats(links []link) map[uint64]uint64 {
 	links = slices.Clone(links)
 	slices.SortStableFunc(links, func(a, b link) int { return cmp.Compare(a.Seq, b.Seq) })
 	type incident struct{ chain, id, action, resource, domain string }
-	first, again := map[incident]uint64{}, map[uint64]uint64{}
+	first, partial, again := map[incident]uint64{}, map[incident]bool{}, map[uint64]uint64{}
 	for i, l := range links {
 		if l.ID == "" || l.Seq == 0 || i > 0 && links[i-1].Seq == l.Seq || i+1 < len(links) && links[i+1].Seq == l.Seq {
 			continue
 		}
 		about := incident{l.Chain, l.ID, l.Action, l.Resource, l.Domain}
-		if seq, ok := first[about]; ok {
-			again[l.Seq] = seq
-		} else {
+		seq, ok := first[about]
+		switch {
+		case !ok:
 			first[about] = l.Seq
+			partial[about] = l.Details[DetailLinesMissing] != ""
+		case partial[about] && l.Details[DetailLinesMissing] == "":
+			again[seq] = l.Seq
+			for other, of := range again {
+				if of == seq {
+					again[other] = l.Seq
+				}
+			}
+			first[about], partial[about] = l.Seq, false
+		default:
+			again[l.Seq] = seq
 		}
 	}
 	return again
@@ -141,7 +259,8 @@ func repeats(links []link) map[uint64]uint64 {
 // ChainReport is the result of checking a log against itself and its head.
 type ChainReport struct {
 	// Verified counts the events that carry an intact hash and that the cluster
-	// knows of. One that was written twice counts once.
+	// knows of. One that was written twice counts once, and so does one with several lines. One
+	// of which lines are missing doesn't.
 	Verified int `json:"verified"`
 	// Problems are signs that the log is not what chorister wrote.
 	Problems []ChainProblem `json:"problems"`
@@ -166,6 +285,7 @@ type ChainProblem struct {
 	//   - order: an event doesn't follow the one before it
 	//   - unchained: an event without a hash from a time when all had one
 	//   - unreadable: a line that isn't an event
+	//   - incomplete: an event has several lines, and some are not in the log
 	Kind   string `json:"kind"`
 	Detail string `json:"detail"`
 }
@@ -208,6 +328,11 @@ type link struct {
 // It finds events that were changed, removed, added or swapped in Loki. It can't
 // find a rewrite by someone who also changed the head in the cluster.
 func VerifyChain(lines []Line, head, after *Head, from, now time.Time, whole bool) *ChainReport {
+	return verifyChain(lines, nil, head, after, from, now, whole)
+}
+
+// verifyChain is VerifyChain with lines from before the period, for the events that began there.
+func verifyChain(lines, earlier []Line, head, after *Head, from, now time.Time, whole bool) *ChainReport {
 	r := &ChainReport{Problems: []ChainProblem{}, Notes: []string{}}
 	if head != nil {
 		r.HeadSeq, r.HeadHash = head.Seq, head.Hash
@@ -271,6 +396,7 @@ func VerifyChain(lines []Line, head, after *Head, from, now time.Time, whole boo
 	own := chains[head.Chain]
 	r.checkNewer(own, head, after)
 	r.checkLinks(own, changed[head.Chain])
+	r.checkParts(own, earlier, head)
 	r.checkStart(own, changed[head.Chain], head, from, now, whole)
 	r.checkEnd(own, changed[head.Chain], head, from)
 	r.checkPlain(plain, head.Began, from)
@@ -319,7 +445,14 @@ func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bo
 	seqs := sortedKeys(events)
 	links := make([]link, 0, len(seqs))
 	for _, seq := range seqs {
-		links = append(links, events[seq]...)
+		for _, l := range events[seq] {
+			if l.Parts <= 1 { // for the others see checkParts
+				links = append(links, l)
+			}
+			if l.First > 0 {
+				r.Verified-- // It is counted with its first line.
+			}
+		}
 	}
 	again := repeats(links)
 	r.Verified -= len(again)
@@ -348,6 +481,70 @@ func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bo
 			if !slices.ContainsFunc(events[before], func(l link) bool { return l.hash == e.Prev }) {
 				r.problem("order", "event %d does not follow the event %d that is in the log", seq, before)
 			}
+		}
+	}
+}
+
+// checkParts looks whether the events that have several lines are whole. A line that is missing is
+// missing in the chain, too. Without a gap there, chorister stopped before it had written the rest.
+func (r *ChainReport) checkParts(events map[uint64][]link, earlier []Line, head *Head) {
+	parts := map[uint64][]link{}
+	for _, seq := range sortedKeys(events) {
+		for _, l := range events[seq] {
+			if l.Parts > 1 {
+				parts[l.number()] = append(parts[l.number()], l)
+			}
+		}
+	}
+	for _, line := range earlier {
+		var c chained
+		if _, intact := unseal(line.Text); intact && json.Unmarshal([]byte(line.Text), &c) == nil && c.Chain == head.Chain && parts[c.number()] != nil && events[c.Seq] == nil {
+			parts[c.number()] = append(parts[c.number()], link{chained: c})
+		}
+	}
+	whole := make([]link, 0, len(parts))
+	for _, seq := range sortedKeys(parts) {
+		one := parts[seq][0]
+		one.Event, _ = together(parts[seq])
+		one.Seq = seq
+		whole = append(whole, one)
+	}
+	again := repeats(whole)
+	oldest := uint64(0)
+	if seqs := sortedKeys(events); len(seqs) > 0 {
+		oldest = seqs[0]
+	}
+	for _, one := range whole {
+		first := one.Seq
+		_, missing := together(parts[first])
+		if other := again[first]; missing == 0 && other > 0 {
+			r.Verified--
+			r.note("event %d is event %d once more, and counts once: chorister was stopped before it could save that it had written it", first, other)
+		}
+		if missing == 0 {
+			continue
+		}
+		if events[first] != nil {
+			r.Verified--
+		}
+		gap := false
+		for seq := max(first, oldest); seq <= head.Seq && !gap; seq++ {
+			gap = events[seq] == nil
+		}
+		has := one.Parts - missing
+		switch {
+		case gap || first >= oldest && events[first] == nil || len(parts[first]) > one.Parts:
+			r.problem("incomplete", "event %d (%q on %q) has %d lines, and %d of them are not in the log, or not as chorister wrote them. Nobody knows all that it said",
+				first, one.Action, one.Resource, one.Parts, missing)
+		case first < oldest:
+			r.note("event %d (%q on %q) has %d lines, and the first of them are older than the period or were removed. A longer period shows it", first, one.Action, one.Resource, one.Parts)
+		case head.Unfinished != nil && head.Unfinished.First == first:
+			r.note("event %d (%q on %q) is not written to its end yet: %d of its %d lines are in the log. What it is about waits until chorister has written the others, or all of it anew", first, one.Action, one.Resource, has, one.Parts)
+		case again[first] > 0:
+			r.note("event %d is not written to its end, %d of its %d lines are in the log: chorister was stopped, and it is in the log once more, as event %d", first, has, one.Parts, again[first])
+		default:
+			r.note("event %d (%q on %q) is not written to its end: %d of its %d lines are in the log, and nothing was taken out. "+
+				"chorister was stopped or could not reach Loki. What it is about waited for the log, and other events say what came of it", first, one.Action, one.Resource, has, one.Parts)
 		}
 	}
 }

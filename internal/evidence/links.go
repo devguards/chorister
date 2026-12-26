@@ -543,15 +543,15 @@ func (a applications) links(application string) (asks []ask, ways []way) {
 	return asks, ways
 }
 
-// readSpec puts what an event says about an application into spec. An event has room for a part of a
-// large one only, and then for each thing that changed. lost says that something had no room there either.
+// readSpec puts what an event says about an application into spec. If a line of it is missing in the log, what
+// is left of the changed parts has to do. lost says that something is missing there, too.
 func readSpec(e *audit.Record, spec *choristerv1alpha1.ChoApplicationSpec) (lost bool) {
 	var whole choristerv1alpha1.ChoApplicationSpec
 	if json.Unmarshal([]byte(e.Details["spec"]), &whole) == nil {
 		*spec = whole
 		return false
 	}
-	lost = e.Details["partsNotShown"] != ""
+	lost = e.Details[audit.DetailLinesMissing] != "" || e.Details[audit.DetailOmitted] != "" || e.Details["onlyInSpec"] != ""
 	for key, value := range e.Details {
 		part, ok := strings.CutPrefix(key, "spec.")
 		field, name, item := strings.Cut(strings.TrimSuffix(part, "]"), "[")

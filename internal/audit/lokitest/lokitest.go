@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +38,7 @@ const (
 	maxRange    = 30*24*time.Hour + time.Hour // max_query_length
 	maxLineSize = 256 << 10                   // max_line_size
 	maxAge      = 7 * 24 * time.Hour          // reject_old_samples_max_age
+	maxMessage  = 4 << 20                     // grpc_server_max_send_msg_size
 )
 
 // Line is one stored log line.
@@ -86,6 +88,17 @@ func New(t testing.TB) *Server {
 	}))
 	t.Cleanup(s.Close)
 	return s
+}
+
+// Behind is a server in front of s. It passes on what answer returns false for.
+func Behind(t testing.TB, s *Server, answer func(http.ResponseWriter, *http.Request) bool) (url string) {
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !answer(w, r) {
+			s.Config.Handler.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(front.Close)
+	return front.URL
 }
 
 // Add stores a line in the audit stream directly, without the push limits.
@@ -236,7 +249,7 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request) {
 var (
 	selector = regexp.MustCompile(`^\{([^}]*)\}`)
 	matcher  = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*")`)
-	line     = regexp.MustCompile("[|]~ `([^`]*)`")
+	line     = regexp.MustCompile("[|!]~ `([^`]*)`")
 )
 
 func (s *Server) query(w http.ResponseWriter, r *http.Request) {
@@ -253,17 +266,17 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 
 	logql := q.Get("query")
 	labels := matcher.FindAllStringSubmatch(selector.FindString(logql), -1)
-	text := regexp.MustCompile("")
-	if m := line.FindStringSubmatch(logql); m != nil {
-		text = regexp.MustCompile(m[1])
+	texts := line.FindAllStringSubmatch(logql, -1)
+	fits := func(text string) bool {
+		return !slices.ContainsFunc(texts, func(m []string) bool { return regexp.MustCompile(m[1]).MatchString(text) != (m[0][0] == '|') })
 	}
-	fields := matcher.FindAllStringSubmatch(selector.ReplaceAllString(logql, ""), -1)
+	fields := matcher.FindAllStringSubmatch(line.ReplaceAllString(selector.ReplaceAllString(logql, ""), ""), -1)
 
 	var hits []Line
 	for _, l := range s.lines {
 		var event map[string]any
 		_ = json.Unmarshal([]byte(l.Text), &event)
-		ok := l.Time >= start && l.Time < end && text.MatchString(l.Text)
+		ok := l.Time >= start && l.Time < end && fits(l.Text)
 		for _, m := range labels {
 			ok = ok && strconv.Quote(l.Labels[m[1]]) == m[2]
 		}
@@ -280,6 +293,15 @@ func (s *Server) query(w http.ResponseWriter, r *http.Request) {
 		// Loki cuts per group of lines with the same labels, and gives each line a level that it
 		// guesses from the text. So where it cuts, a newer line can be missing and an older one there.
 		hits = append(hits[:limit-1:limit-1], hits[limit])
+	}
+
+	size := 0
+	for _, l := range hits {
+		size += len(l.Text)
+	}
+	if size > maxMessage {
+		http.Error(w, fmt.Sprintf("rpc error: code = ResourceExhausted desc = grpc: trying to send message larger than max (%d vs. %d)", size, maxMessage), http.StatusInternalServerError)
+		return
 	}
 
 	// One stream per line, oldest first: nothing may rely on the stream order.

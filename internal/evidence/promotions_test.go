@@ -67,13 +67,15 @@ func TestWhoApprovedAPromotionChangedNothingOfIt(t *testing.T) {
 			[]string{start + "1. chorister checked for each " + checked}, []string{"don't show"}},
 		"one of them did": {200, []audit.Event{event(dana, requested, bob), approves("Bob@example.com", bob, ""), approves(ben, bob, "")},
 			[]string{start + "2. chorister checked for 1 " + checked + " **For 1 of them the events don't show"}, nil},
-		"too many names for the log": {200, []audit.Event{event(dana, requested, strings.Repeat(bob+", ", 2000)), approves(ben, strings.Repeat(bob+", ", 2000), "")},
+		"very many names": {200, []audit.Event{event(dana, requested, strings.Repeat(bob+", ", 2000)), approves(ben, strings.Repeat(bob+", ", 2000), "")},
+			[]string{start + "1. chorister checked for each " + checked}, []string{"don't show"}},
+		"a line of the approval is missing": {200, []audit.Event{event(dana, requested, bob), event(ben, approved, bob, "role", "org-admin", audit.DetailLinesMissing, "1 of its 2 lines")},
 			[]string{start + "1. **For 1 of them the events don't show"}, []string{"chorister checked"}},
 		"no approval": {200, []audit.Event{event(dana, requested, bob)}, []string{start + "0.\n"}, []string{"chorister checked", "emark"}},
 	} {
 		events := append([]audit.Event{logged(ada, actionApplicationCreated, appShop, "spec", "{}")}, test.events...)
 		for i := range events {
-			events[i] = audit.Shorten(events[i])
+			events[i] = audit.AsLogged(events[i])
 		}
 		t.Run(name, func(t *testing.T) {
 			p := choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "shop-7", Namespace: "cho-system"}, Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: shop, Domain: "web", RequestedBy: dana}}

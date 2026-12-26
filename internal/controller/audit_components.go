@@ -68,6 +68,8 @@ const (
 
 	// eventsAtOnce limits the events that are saved together in the status of a ChoSandbox.
 	eventsAtOnce = 20
+	// detailsAtOnce is the same for the length of their details. An object has 1.5 MiB at most.
+	detailsAtOnce = 256 << 10
 )
 
 // componentChange is the events about one component, and what the record says after them.
@@ -201,8 +203,11 @@ func (r *ChoSandboxReconciler) recordComponents(ctx context.Context, sandbox *ch
 	}
 	for len(changes) > 0 {
 		var events []audit.Event
-		for len(changes) > 0 && len(events) < eventsAtOnce {
+		for size := 0; len(changes) > 0 && len(events) < eventsAtOnce && size < detailsAtOnce; {
 			change := changes[0]
+			for _, e := range change.events {
+				size += len(e.Details["spec"])
+			}
 			changes = changes[1:]
 			events = append(events, change.events...)
 			noteEditors(sandbox, change.editors)

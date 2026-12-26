@@ -55,6 +55,8 @@ const (
 	mimirVolumeSize = "20Gi"
 	mimirDataDir    = "/data"
 
+	lokiMessageSize = 100 << 20
+
 	// monitoringUser is the user and group of Loki's image. Mimir's has none of its own.
 	monitoringUser = int64(10001)
 
@@ -119,6 +121,10 @@ func lokiConfig(storage objectStorage, logs, auditEvents time.Duration) (string,
 
 	out, err := yaml.Marshal(map[string]any{
 		"auth_enabled": false,
+		// The parts of Loki talk to each other in messages of 4 MiB at most by default. An event with
+		// a lot in it has lines of 64 KB, and Loki reads 128 of them at once. This is what the asking
+		// side of Loki takes by default (max_recv_msg_size).
+		"server": map[string]any{"grpc_server_max_recv_msg_size": lokiMessageSize, "grpc_server_max_send_msg_size": lokiMessageSize},
 		"common": map[string]any{
 			"path_prefix":        lokiDataDir,
 			"replication_factor": 1,

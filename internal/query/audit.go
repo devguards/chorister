@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,8 +106,12 @@ func (q *Querier) QueryAuditLog(ctx context.Context, lokiURL string, filters Aud
 
 	// Filter on the event itself, not on stream labels: the writer sets only the
 	// job label, and a selector on a label that doesn't exist matches nothing.
+	//
+	// The first line of an event counts. The others of a long one come after that, because
+	// they would take the place of other events. No text in an event looks like this one: there
+	// the quotation marks have a backslash.
 	var logql strings.Builder
-	fmt.Fprintf(&logql, "{job=%q}", audit.LokiJob)
+	fmt.Fprintf(&logql, "{job=%q} !~ `\"first\":[0-9]+,\"prev\"`", audit.LokiJob)
 	if filters.Domain != "" || filters.Actor != "" || filters.Action != "" {
 		logql.WriteString(" | json")
 	}
@@ -123,10 +128,44 @@ func (q *Querier) QueryAuditLog(ctx context.Context, lokiURL string, filters Aud
 	if err != nil {
 		return nil, false, err
 	}
+	log := &audit.Excerpt{}
 	for _, line := range lines {
-		entries = append(entries, parseAuditLine(line))
+		log.Lines = append(log.Lines, line.asLine())
+	}
+	if len(lines) > 0 {
+		rest, err := q.fetchParts(ctx, lokiURL, log.Unfinished(), time.Unix(0, lines[len(lines)-1].time), now.Add(lokiClockSkew))
+		if err != nil {
+			return nil, false, err
+		}
+		log.Lines = append(log.Lines, rest...)
+	}
+	for _, line := range lines {
+		entries = append(entries, parseAuditLine(line, log))
 	}
 	return entries, more, nil
+}
+
+func (l auditLine) asLine() audit.Line {
+	return audit.Line{Time: time.Unix(0, l.time).UTC(), Text: l.text}
+}
+
+// fetchParts reads the lines of the events with these numbers.
+func (q *Querier) fetchParts(ctx context.Context, lokiURL string, numbers []uint64, start, end time.Time) (lines []audit.Line, err error) {
+	const atOnce = 100 // They stand in the address of the question.
+	for some := range slices.Chunk(numbers, atOnce) {
+		all := make([]string, 0, len(some))
+		for _, number := range some {
+			all = append(all, strconv.FormatUint(number, 10))
+		}
+		found, _, err := q.fetchAuditLines(ctx, lokiURL, fmt.Sprintf("{job=%q} |~ `\"(seq|first)\":(%s),\"`", audit.LokiJob, strings.Join(all, "|")), start, end, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, line := range found {
+			lines = append(lines, line.asLine())
+		}
+	}
+	return lines, nil
 }
 
 // VerifyAuditLog checks that no audit event since the given time was changed,
@@ -165,11 +204,15 @@ func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.D
 	}
 	lines := make([]audit.Line, 0, len(found))
 	for _, line := range found {
-		lines = append(lines, audit.Line{Time: time.Unix(0, line.time).UTC(), Text: line.text})
+		lines = append(lines, line.asLine())
 	}
 	log := &audit.Excerpt{From: from.UTC(), Whole: since == 0, Read: now.UTC(), Head: head, After: after, Lines: lines}
-	if since == 0 || head == nil || len(earlier) == 0 {
+	if since == 0 || head == nil {
 		return log, nil
+	}
+	if len(earlier) == 0 {
+		log.Earlier, err = q.fetchParts(ctx, lokiURL, log.Begun(), head.Began.Add(-time.Hour), from)
+		return log, err
 	}
 	found, _, err = q.fetchAuditLines(ctx, lokiURL, fmt.Sprintf("{job=%q} |~ `\"action\":\"(%s)\"`", audit.LokiJob, strings.Join(earlier, "|")),
 		head.Began.Add(-beforeChain), from, 0)
@@ -177,9 +220,12 @@ func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.D
 		return nil, err
 	}
 	for _, line := range found {
-		log.Earlier = append(log.Earlier, audit.Line{Time: time.Unix(0, line.time).UTC(), Text: line.text})
+		log.Earlier = append(log.Earlier, line.asLine())
 	}
-	return log, nil
+	// The period can begin in the middle of an event.
+	begun, err := q.fetchParts(ctx, lokiURL, log.Begun(), head.Began.Add(-time.Hour), from)
+	log.Earlier = append(log.Earlier, begun...)
+	return log, err
 }
 
 // fetchAuditLines reads the lines filed in [start, end), newest first, up to
@@ -386,6 +432,15 @@ func (l *lokiClient) fetch(ctx context.Context, logql string, from, to int64) (l
 			l.progress(p.from)
 			continue
 		}
+		if tooMuch := (*lokiStatusError)(nil); errors.As(err, &tooMuch) && strings.Contains(tooMuch.body, "larger than max") {
+			// Loki sends 4 MiB at once by default (grpc_server_max_send_msg_size), which are 64 lines of a
+			// long event. A shorter period helps, however often that takes. chorister sets up its own Loki with more.
+			if p.to-p.from > 1 {
+				middle := p.from + (p.to-p.from)/2
+				left = append(left[:len(left)-1], period{p.from, middle}, period{middle, p.to})
+				continue
+			}
+		}
 		if err != nil {
 			failed++
 			if again := (*passing)(nil); !errors.As(err, &again) || ctx.Err() != nil {
@@ -448,11 +503,11 @@ func (l *lokiClient) fetchPage(ctx context.Context, logql string, from, to int64
 	return lines, nil
 }
 
-// parseAuditLine decodes a log line. A line that isn't an audit event is kept,
-// marked as unreadable, under the time Loki filed it.
-func parseAuditLine(line auditLine) AuditEntry {
-	var entry AuditEntry
-	if err := json.Unmarshal([]byte(line.text), &entry); err != nil || entry.Action == "" {
+// parseAuditLine decodes a log line, together with those in log that go on with the same event. A
+// line that isn't an audit event is kept, marked as unreadable, under the time Loki filed it.
+func parseAuditLine(line auditLine, log *audit.Excerpt) AuditEntry {
+	entry, ok := log.Event(line.text)
+	if !ok || entry.Action == "" {
 		return AuditEntry{
 			Timestamp: time.Unix(0, line.time).UTC(),
 			Action:    unreadable,

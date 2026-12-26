@@ -38,6 +38,13 @@ func mebibytes(bytes int) string { return fmt.Sprintf("%.1f MiB", float64(bytes)
 // ContentTooBig says why nobody could store what a promotion shows to its approvers, and what helps. Other applications
 // decide about some of it: each service that they supply is a line for each program that uses the link.
 func ContentTooBig(content *choristerv1alpha1.PromotionContent) error {
+	notShown := 0
+	for i := range content.Changes {
+		notShown += int(content.Changes[i].NotShown)
+	}
+	if notShown > 0 { // Somebody could hide what matters behind a lot that doesn't.
+		return fmt.Errorf("what it changes is more than the approvers can be shown: %d changed fields have no room in the request. Promote fewer changes at once, or shorter ones", notShown)
+	}
 	data, _ := json.Marshal(content) // plain values can't fail
 	if len(data) <= maxRequest {
 		return nil

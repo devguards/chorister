@@ -19,6 +19,7 @@ package controller
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1604,7 +1605,7 @@ var _ = Describe("Audit events", func() {
 		}
 	})
 
-	It("shows what changed in a spec that is too long for one event", func() {
+	It("shows what changed in a long spec, and all of it", func() {
 		app := newApp("api", "web")
 		for i := range 600 {
 			app.Spec.Owners = append(app.Spec.Owners, fmt.Sprintf("somebody-%d@example.com", i))
@@ -1612,10 +1613,8 @@ var _ = Describe("Audit events", func() {
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
 		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: log}
 		settle(r, app)
-		created := audit.Shorten(log.Events[0]).Details
-		Expect(created["spec"]).NotTo(ContainSubstring("requiredApprovers"))
-		Expect(created["spec.policy"]).To(ContainSubstring(`"requiredApprovers":1`))
-		Expect(created["spec.domains[web]"]).To(ContainSubstring(`"name":"web"`))
+		created := audit.AsLogged(log.Events[0]).Details
+		Expect(created["spec"]).To(And(ContainSubstring("requiredApprovers"), ContainSubstring("somebody-599@example.com"), ContainSubstring(`"name":"web"`)))
 		Expect(created).NotTo(HaveKey("changed"))
 
 		app.Annotations = map[string]string{"chorister.dev/isolate-api": "true"}
@@ -1626,8 +1625,9 @@ var _ = Describe("Audit events", func() {
 		app.Spec.Domains = app.Spec.Domains[:1]
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
 		settle(r, app)
-		changed := audit.Shorten(log.Events[0]).Details
+		changed := audit.AsLogged(log.Events[0]).Details
 		Expect(changed["changed"]).To(Equal("policy, domains[web]"))
+		Expect(changed["spec"]).To(ContainSubstring("somebody-599@example.com"))
 		Expect(changed["spec.policy"]).To(ContainSubstring("viewer"))
 		Expect(changed["spec.domains[web]"]).To(Equal("removed"))
 		Expect(changed["specHash"]).NotTo(Equal(created["specHash"]))
@@ -1673,6 +1673,84 @@ var _ = Describe("Audit events", func() {
 		loki.Refuse(0)
 		Expect(ready()).To(Equal("True Loki"))
 		Expect(loki.Texts()).To(HaveLen(1), "a check adds no events")
+	})
+
+	// Letters that nobody can pack, about size bytes of them.
+	noise := func(size int) (texts []string) {
+		for range size / 29 {
+			texts = append(texts, rand.Text())
+		}
+		return texts
+	}
+
+	It("has a change whole in Loki, however big somebody made it", func() {
+		loki := lokitest.New(GinkgoTB())
+		defer func() {
+			head := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: audit.HeadName}}
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, head))).To(Succeed())
+		}()
+		logger := audit.NewChainLogger(k8sClient, audit.NewLokiLogger(loki.URL))
+		recorded := func(action, resource string) audit.Record {
+			head, err := audit.ReadHead(ctx, k8sClient)
+			Expect(err).NotTo(HaveOccurred())
+			excerpt := &audit.Excerpt{Head: head, After: head, Whole: true, Read: time.Now()}
+			for _, text := range loki.Texts() {
+				excerpt.Lines = append(excerpt.Lines, audit.Line{Time: time.Now(), Text: text})
+			}
+			Expect(excerpt.Verify().Problems).To(BeEmpty())
+			all := slices.DeleteFunc(excerpt.Records(), func(e audit.Record) bool { return e.Action != action || e.Resource != resource })
+			Expect(all).NotTo(BeEmpty())
+			return all[len(all)-1]
+		}
+
+		By("editing an application twice, so that the event has what is in force, too")
+		app := newApp("api")
+		r := &ChoApplicationReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: logger}
+		settle(r, app)
+		const most = 250 << 10 // The webhook lets 256 KiB in.
+		app.Spec.Owners = append(noise(most), "owner@example.com")
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		app.Spec.Policy.Promotion.AllowedRoles = []string{"viewer"}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		settle(r, app)
+		spec, err := json.Marshal(app.Spec)
+		Expect(err).NotTo(HaveOccurred())
+		changed := recorded("ApplicationChanged", "ChoApplication/"+app.Name)
+		Expect(changed.Details["spec"]).To(Equal(string(spec)))
+		Expect(changed.Details).To(And(HaveKey("inForce"), HaveKeyWithValue("changed", "policy, owners"), Not(HaveKey(audit.DetailLinesMissing))))
+
+		By("filling a sandbox with big components at once")
+		namespace := SandboxNamespace(app.Name, "api", "big")
+		sb := &choristerv1alpha1.ChoSandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: choristerv1alpha1.ChoSandboxSpec{Application: name, Domain: "api", Name: "big", Owner: "alice"}}
+		Expect(k8sClient.Create(ctx, sb)).To(Succeed())
+		sandboxes := &ChoSandboxReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: logger}
+		settle(sandboxes, sb)
+		for i := range 6 {
+			c := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("web-%d", i), Namespace: namespace},
+				Spec: choristerv1alpha1.ChoComputeSpec{Application: name, Domain: "api", Image: "good:1"}}
+			for _, text := range noise(most / 2) { // with {"name":"","value":""} it is twice that
+				c.Spec.Env = append(c.Spec.Env, corev1.EnvVar{Name: text, Value: "x"})
+			}
+			Expect(k8sClient.Create(ctx, c)).To(Succeed())
+		}
+		settle(sandboxes, sb)
+		for i := range 6 {
+			c := &choristerv1alpha1.ChoCompute{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: fmt.Sprintf("web-%d", i)}, c)).To(Succeed())
+			created := recorded(actionComponentCreated, "ChoCompute/"+c.Name)
+			shown, err := shownSpec(c)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(created.Details["spec"] == shown && strings.Contains(shown, c.Spec.Env[len(c.Spec.Env)-1].Name)).To(BeTrue(), "the component isn't whole")
+		}
+
+		By("saying why a change isn't in force that came past the webhook and has no room in the status")
+		app.Spec.Owners = append(noise(1000<<10), "owner@example.com")
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		Expect(err).To(MatchError(ContainSubstring("audit write failed")))
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		Expect(meta.FindStatusCondition(app.Status.Conditions, conditionAuditReady).Message).To(ContainSubstring("the API server stores 1.5 MiB at most"))
 	})
 
 	It("says that an application is gone before another one gets its name", func() {

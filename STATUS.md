@@ -1012,8 +1012,10 @@ means:
   which change. If somebody else wrote the note, or it is about an earlier change, all three are `unknown`, `claimed` has what it said and
   `promotionUnknown` says why: somebody may have used chorister's own account. The same goes for who asked for a new password.
   Events about a spec name what changed and show each changed part on its own
-  (`changed`, `spec.policy`), with a hash over the whole spec. A single part above
-  8 KB is still cut.
+  (`changed`, `spec.policy`), with the whole spec and a hash over it. Nothing in an event is cut or left out because it is long: a
+  long one takes several lines in Loki, each with its number and hash in the chain, and the check of the log, `chorister admin audit` and
+  the evidence put them together. One line that is missing makes the check fail. Before, somebody could hide a change by adding 64 KB to it.
+  An object can say 256 KiB, and a promotion change 256 KiB; more is refused. Tested with an API server and a stand-in for Loki, not with a real Loki.
 - **Who did it**: a webhook notes the authenticated user of every edit of a spec,
   isolation and deletion in the annotation `chorister.dev/edits` of the object.
   Nobody else can write that, nor the status of these objects, where chorister

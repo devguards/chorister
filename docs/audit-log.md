@@ -11,7 +11,7 @@ The controller writes structured audit events to [Loki](https://grafana.com/oss/
 
 ## While Loki isn't there yet
 
-chorister deploys Loki, so at first there is none. With `--audit-sink=auto`, the controller looks for it again every minute and as events come in, at `http://loki.<monitoring-namespace>.svc:3100`. Until Loki has taken a first event, events go to the controller's standard output (its logs go to standard error), and the newest 128 KB are kept in the cluster and delivered as soon as Loki is up. After that first delivery, a missing Loki stops reconciliation, also after a restart.
+chorister deploys Loki, so at first there is none. With `--audit-sink=auto`, the controller looks for it again every minute and as events come in, at `http://loki.<monitoring-namespace>.svc:3100`. Until Loki has taken a first event, events go to the controller's standard output (its logs go to standard error), and the newest 256 KB are kept in the cluster and delivered as soon as Loki is up. After that first delivery, a missing Loki stops reconciliation, also after a restart.
 
 With `--audit-sink=loki`, a missing Loki stops reconciliation from the start.
 
@@ -40,6 +40,24 @@ The condition `AuditReady` on `ChoApplication` and `ChoCluster` says so. Every m
 If the controller stops, the condition stays as it was. So the controller also keeps the time of the last check that worked, as `checked` in ConfigMap `cho-system/chorister-audit-head`, and the check `audit-log-stored` in `chorister admin compliance report` is Unknown when that is more than 5 minutes ago.
 
 There is no health check for Loki: Kubernetes would restart the controller for as long as Loki is down, and the controller is what repairs it.
+
+## Events with a lot in them
+
+An event has everything it is about, however long that is. Otherwise somebody could hide a change by making it big. Loki refuses lines above 256 KB by default, so a long event takes several lines of about 64 KB:
+
+- Each line has a number and a hash of its own in the chain, and names the actor, the action and the object. `part` and `parts` say which one it is, and from the second on `first` is the number of the first. That is also the number of the event.
+- The details are spread over the lines, the short ones first. One that goes on in the next line has the same name there: put its texts one after the other in the order of `part`.
+- A name above 4 KB, such as that of the object or of a detail, is shortened in the lines and stands whole in a detail that begins with `in full: `.
+- `chorister admin audit`, `admin audit verify` and the evidence do that. If a line is missing or was changed, the check fails and names the event as `incomplete`, and the event has the detail `linesMissing`.
+- If chorister is stopped between two lines, the change waits, and the next try goes on with the next line. If it can't, because the change is another one by then, the whole event comes once more. The check says so in a note, because nothing was removed.
+
+In Grafana or with `curl`, these are the lines of event 17: ``{job="chorister-audit"} |~ `"(seq|first)":17,"` ``.
+
+What chorister lets in is limited, so that the log can hold it: an object can say 256 KiB, a request about what an application opens 1 MiB, and a promotion 256 KiB of changes and 1 MiB with everything else that its approvers see. More is refused, and the message says so. While the webhooks are off, somebody can store a bigger one. It isn't in force if chorister can't put it on record, and `AuditReady` says why.
+
+What the log doesn't have, although it is short: values that may be secret (`***` stands there), and what happened between two edits that chorister had no chance to look at. The event says how many those were.
+
+A Loki of your own (`--loki-url`) needs `max_line_size` of at least 100 KB, and `max_line_size_truncate` has to stay off: a line that Loki cuts doesn't match its hash. chorister sets `grpc_server_max_recv_msg_size` and `grpc_server_max_send_msg_size` of its own Loki to 100 MiB, because the default of 4 MiB is less than the lines that Loki reads at once. With the default, the commands ask for shorter periods until the answer fits, which takes longer. Before there is a Loki, chorister keeps the newest 256 KiB for it. Older lines are in the controller's output only, and the check names their numbers.
 
 ## How long events are kept
 
@@ -76,7 +94,7 @@ If the disk fills up faster than that, Loki counts what it couldn't write, and c
 
 If nobody can tell how full the volume is, because the container that says it doesn't answer, `AuditLogHasRoom` is Unknown and the evidence says so. chorister goes on, because Loki still counts. A Loki elsewhere (`--loki-url`) counts too if chorister gets to its `/metrics`; if not, the message of `AuditReady` says that nobody knows whether events reach its disk.
 
-Who can fill it: only chorister writes to this Loki. The output of applications doesn't go there, and a request that is refused leaves no event. An edit that is allowed does, with at most 64 KB, so somebody with the right to edit an application could fill the volume with very many edits, and is stopped by nothing but Loki's limit of 4 MB a second for all events together. The warning comes first, and closing goes on.
+Who can fill it: only chorister writes to this Loki. The output of applications doesn't go there, and a request that is refused leaves no event. An edit that is allowed does, with all of its content, so somebody with the right to edit an application could fill the volume with very many big edits: each takes up to about 1 MB before Loki packs it, and nothing but Loki's limit of 4 MB a second for all events together stops that. The warning comes first, and closing goes on.
 
 If an event is missing nevertheless, `admin audit verify` and the evidence fail, and name the times of the events before and after the gap.
 

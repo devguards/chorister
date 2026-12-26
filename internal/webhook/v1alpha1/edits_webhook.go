@@ -63,6 +63,10 @@ const (
 	// maxChanges is what one request may change, each with a note of its own. Every note is compared with all
 	// others, so ten thousand annotations would take longer than the API server waits.
 	maxChanges = 500
+
+	// maxContent is how much an object may say. The audit log has all of it, and until it does, the
+	// object has it once more in its status, with what is in force. etcd takes 1.5 MiB for all that.
+	maxContent = 256 << 10
 )
 
 // SetupEditsWebhookWithManager registers the webhooks that note who changes or
@@ -142,6 +146,10 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 	}
 	user := req.UserInfo.Username
 	own := byController(r.controllerUser, req.UserInfo)
+	if size := after.size(); !own && size > maxContent && size > before.size() {
+		return admission.Denied(fmt.Sprintf("this %s takes %d KiB, and it can have %d: the audit log has to hold all of it. Make it smaller, for instance by splitting it",
+			req.Kind.Kind, (size+1023)>>10, maxContent>>10))
+	}
 	if isComponent(req.Kind.Kind) {
 		return r.noteComponent(ctx, req, &before, &after, own)
 	}
@@ -534,6 +542,15 @@ func (o *auditedObject) parse(raw []byte) error {
 	delete(o.content, "status")
 	delete(o.content, "metadata")
 	return nil
+}
+
+// size is how much the object says, without its metadata and status.
+func (o *auditedObject) size() int {
+	if o.content == nil {
+		return 0
+	}
+	data, _ := json.Marshal(o.content) // it came from JSON
+	return len(data)
 }
 
 // databases returns those that an annotation names.

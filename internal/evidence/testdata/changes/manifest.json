@@ -1,5 +1,5 @@
 {
-  "format": 30,
+  "format": 31,
   "application": "bank",
   "collectedAt": "2026-12-26T05:52:15.719733543Z",
   "collectedBy": "ada@example.com",
@@ -13,13 +13,13 @@
   "files": [
     {
       "name": "SUMMARY.html",
-      "sha256": "23bf92f8287148eec2d89d84ce6b930a0c04660b4bc17b984722d8a76e2426c6",
+      "sha256": "10f71f9eeebea162e397d69c7a40b76f190c78938ce03f6eb10ba26b81d4104c",
       "size": 70455,
       "about": "What the other files say, in words, as a page for a browser. Start here"
     },
     {
       "name": "SUMMARY.md",
-      "sha256": "bd5039b44430c075398c7e3d85c865f6d807c3fee590f8414a16ab88726e289b",
+      "sha256": "f1eaaef4323b416ff319ae718a0f7ec23e43770d0aedd88b8e2be7093bff067b",
       "size": 44550,
       "about": "The same as plain text (Markdown)"
     },

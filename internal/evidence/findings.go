@@ -946,11 +946,12 @@ func stillOpen(log *audit.Excerpt, application string, memberships []choristerv1
 	for _, seq := range slices.Concat(declarations(log, application), waitingBefore(log), approvalsOfWays(log, application), lapsesBefore(log, application)) {
 		needed[seq] = true
 	}
+	for _, seq := range (&audit.Excerpt{Lines: log.Lines}).Begun() { // It goes on in the period.
+		needed[seq] = true
+	}
 	for _, line := range log.Earlier {
-		for _, r := range (&audit.Excerpt{Lines: []audit.Line{line}}).Records() {
-			if needed[r.Seq] {
-				lines = append(lines, line)
-			}
+		if needed[audit.NumberOf(line.Text)] {
+			lines = append(lines, line)
 		}
 	}
 	return lines

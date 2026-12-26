@@ -705,6 +705,36 @@ func TestANewPasswordIsForADatabaseInProduction(t *testing.T) {
 	}
 }
 
+// The audit log has all of an object, so nobody can make one that it can't hold.
+func TestObjectsHaveASizeThatTheLogCanHold(t *testing.T) {
+	const account = "system:serviceaccount:cho-system:chorister"
+	object := func(size int) runtime.RawExtension {
+		return runtime.RawExtension{Raw: []byte(`{"metadata":{"name":"a","namespace":"x"},"spec":{"owners":["` + strings.Repeat("x", size) + `"]}}`)}
+	}
+	dana := authenticationv1.UserInfo{Username: "dana"}
+	own := authenticationv1.UserInfo{Username: account, Extra: map[string]authenticationv1.ExtraValue{podOfToken: {"chorister-0"}}}
+	for _, tt := range []struct {
+		name          string
+		user          authenticationv1.UserInfo
+		before, after int
+		allowed       bool
+	}{
+		{"it fits", dana, 10, 255 << 10, true},
+		{"it doesn't", dana, 10, 256 << 10, false},
+		{"it gets smaller", dana, 300 << 10, 290 << 10, true},
+		{"a request that chorister makes", own, 0, 1 << 20, true},
+	} {
+		for _, kind := range []string{"ChoApplication", "ChoPromotionRequest", "ChoCompute"} {
+			req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Update, UserInfo: tt.user, Namespace: "x",
+				Kind: metav1.GroupVersionKind{Group: "chorister.dev", Version: "v1alpha1", Kind: kind}, OldObject: object(tt.before), Object: object(tt.after)}}
+			got := (&editRecorder{controllerUser: account, client: fake.NewClientBuilder().Build(), reader: fake.NewClientBuilder().Build()}).Handle(t.Context(), req)
+			if refused := !got.Allowed && strings.Contains(got.Result.Message, "the audit log has to hold all of it"); refused == tt.allowed {
+				t.Errorf("%s, %s: %v", tt.name, kind, got.Result)
+			}
+		}
+	}
+}
+
 func TestWhoGaveUpADatabaseIsNoted(t *testing.T) {
 	const recorded = `"status":{"audited":{"edits":9}}`
 	known := runtime.NewScheme()

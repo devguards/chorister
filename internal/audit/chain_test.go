@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -642,7 +643,7 @@ func TestChainLogger_HugeEvents(t *testing.T) {
 	loki, cluster := lokitest.New(t), newCluster("prod")
 	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
 	many := map[string]string{}
-	for i := range 40 {
+	for i := range 10 {
 		many[strings.Repeat("k", i+1)] = strings.Repeat("ä", 200_000)
 	}
 	mustLog(t, logger,
@@ -652,12 +653,12 @@ func TestChainLogger_HugeEvents(t *testing.T) {
 	long := strings.Repeat("\x01", 8<<10)
 	mustLog(t, logger, audit.Event{Actor: long, Action: long, Resource: long, Namespace: long,
 		Application: long, Domain: long, Result: long}, audit.Event{Action: "next"})
-	texts := loki.Texts()
-	if len(texts) != 4 {
-		t.Fatalf("want 4 events in Loki, got %d", len(texts))
+	records := recordsOf(t, cluster, loki)
+	if len(records) != 4 {
+		t.Fatalf("want 4 events in Loki, got %d", len(records))
 	}
-	if !strings.Contains(texts[0], "[cut, was 400000 bytes]") || !strings.Contains(texts[1], "too long for the audit log") {
-		t.Errorf("cut texts must say so")
+	if len(records[0].Actor) != 400_000 || !maps.Equal(records[1].Details, many) || records[2].Result != long {
+		t.Errorf("something is left out")
 	}
 	if r := verify(t, cluster, loki); len(r.Problems) != 0 {
 		t.Errorf("got %+v", r)

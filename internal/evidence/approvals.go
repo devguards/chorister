@@ -17,6 +17,7 @@ limitations under the License.
 package evidence
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -225,9 +226,9 @@ func (c *comparison) same(e *audit.Record, what, inRequest, inEvent string) {
 	}
 }
 
-// asLogged is how a text is in the log, where it can be shortened.
+// asLogged is how a text is in the log, which has no secrets.
 func asLogged(value string) string {
-	return audit.Shorten(audit.Event{Details: map[string]string{"": value}}).Details[""]
+	return audit.AsLogged(audit.Event{Details: map[string]string{"": value}}).Details[""]
 }
 
 func (c *comparison) compare() {
@@ -280,8 +281,8 @@ func (c *comparison) compareContent() {
 	says := content.Details()
 	for i := range c.events {
 		e := &c.events[i]
-		if e.Details["omitted"] != "" {
-			c.unknown = append(c.unknown, remark{"An event has no details to compare", c.about("is in event %d, whose details were too long for the audit log", e.Seq)})
+		if missing := cmp.Or(e.Details[audit.DetailLinesMissing], e.Details[audit.DetailOmitted]); missing != "" {
+			c.unknown = append(c.unknown, remark{"An event isn't whole", c.about("is in event %d, but %s", e.Seq, missing)})
 			continue
 		}
 		if e.Details["contentHash"] == "" {

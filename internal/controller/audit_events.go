@@ -309,7 +309,21 @@ func saveChange(ctx context.Context, c client.Client, obj client.Object, next ch
 		}
 	}
 	sealRecord(obj)
-	return c.Status().Update(ctx, obj)
+	err := c.Status().Update(ctx, obj)
+	if size, tooBig := tooBigToStore(obj); err != nil && tooBig {
+		// Nothing of the change happens then. Without this nobody would see why.
+		err = fmt.Errorf("%s with what the audit log has to say about it would take %.1f MiB, and the API server stores 1.5 MiB at most. "+
+			"Make it smaller. Until then its latest change isn't in force: %w", objectName(obj), float64(size)/(1<<20), err)
+		reportAuditFailure(ctx, c, obj, err)
+		return &auditWriteError{err}
+	}
+	return err
+}
+
+// tooBigToStore says how big obj is, and whether that is about what etcd refuses.
+func tooBigToStore(obj client.Object) (int, bool) {
+	data, _ := json.Marshal(obj) // it came from JSON
+	return len(data), len(data) > 1400<<10
 }
 
 // addPending adds an event to those that wait in the status of obj, sealed. A retry sends
@@ -324,18 +338,15 @@ func addPending(obj client.Object, e audit.Event) error {
 	} else if slices.ContainsFunc(audited.Pending, func(line string) bool { return eventIn(line).ID == e.ID }) {
 		return nil // The last try could not save it, and this one found it again.
 	}
-	data, err := json.Marshal(audit.Shorten(e))
-	if err != nil {
-		return fmt.Errorf("marshal audit event: %w", err)
-	}
-	audited.Pending = append(audited.Pending, string(data))
-	audited.PendingSeals = append(audited.PendingSeals, vouch.Seal(pendingParts(obj, string(data))))
+	line := audit.Pack(e)
+	audited.Pending = append(audited.Pending, line)
+	audited.PendingSeals = append(audited.PendingSeals, vouch.Seal(pendingParts(obj, line)))
 	return nil
 }
 
 // eventIn reads an event that waits in a status. What can't be read is an empty one.
-func eventIn(line string) (e audit.Event) {
-	_ = json.Unmarshal([]byte(line), &e)
+func eventIn(line string) audit.Event {
+	e, _ := audit.Unpack(line)
 	return e
 }
 
@@ -427,7 +438,8 @@ func writePending(ctx context.Context, c client.Client, logger audit.Logger, obj
 	audited := *auditSubjectOf(obj).audited
 	events := make([]audit.Event, len(audited.Pending))
 	for i, data := range audited.Pending {
-		if err := json.Unmarshal([]byte(data), &events[i]); err != nil {
+		var err error
+		if events[i], err = audit.Unpack(data); err != nil {
 			return fmt.Errorf("read status.audited.pending: %w", err)
 		}
 	}

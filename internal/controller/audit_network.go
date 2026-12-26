@@ -183,7 +183,7 @@ func auditNetwork(ctx context.Context, r *ChoNetworkReconciler, network *chorist
 	if len(events) == 0 && next.SpecParts == nil && len(opened)+len(closed) == 0 {
 		return nil
 	}
-	// A text that is too long gets cut, so many paths take more than one event.
+	// Many paths take more than one event, so that people can read each of them.
 	for part := 0; len(opened)+len(closed) > 0; part++ {
 		if part > 0 || len(events) == 0 {
 			events = append(events, newAuditEvent(network, "NetworkPathsChanged", auditActorController, auditResultSuccess, map[string]string{

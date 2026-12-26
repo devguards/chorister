@@ -71,7 +71,7 @@ func facts(m *choristerv1alpha1.ChoDomainMembership) map[string]string {
 	if m.Spec.ExpiresAt != nil {
 		facts[factEnd] = m.Spec.ExpiresAt.UTC().Format(time.RFC3339)
 	}
-	return audit.Shorten(audit.Event{Details: facts}).Details // as in the log
+	return audit.AsLogged(audit.Event{Details: facts}).Details // as in the log
 }
 
 // unlike says how an event differs from what a membership gives, or "" if it doesn't.

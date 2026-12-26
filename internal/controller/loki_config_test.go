@@ -69,6 +69,10 @@ func appKeeping(name, auditRetention string) *choristerv1alpha1.ChoApplication {
 }
 
 type lokiSettings struct {
+	Server struct {
+		Receives int `json:"grpc_server_max_recv_msg_size"`
+		Sends    int `json:"grpc_server_max_send_msg_size"`
+	} `json:"server"`
 	Ingester struct {
 		WAL struct {
 			CheckpointDuration string `json:"checkpoint_duration"`
@@ -227,6 +231,21 @@ func TestLokiRefusesRetentionItCannotStartWith(t *testing.T) {
 }
 
 // On a busy node a pod without a request for CPU stands still, and chorister with it.
+// A page of the audit log can have 1000 lines of 64 KB.
+func TestLokiSendsLongEvents(t *testing.T) {
+	config, err := lokiConfig(objectStorage{}, day, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings lokiSettings
+	if err := yaml.Unmarshal([]byte(config), &settings); err != nil {
+		t.Fatal(err)
+	}
+	if page := 1000 * 64 << 10; settings.Server.Receives < page || settings.Server.Sends < page {
+		t.Errorf("a page has no room: %+v", settings.Server)
+	}
+}
+
 func TestLokiHasAShareOfTheNode(t *testing.T) {
 	r := deployStack(t, choristerv1alpha1.ChoClusterSpec{})
 	requests := lokiDeployment(t, r).Spec.Template.Spec.Containers[0].Resources.Requests

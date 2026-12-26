@@ -17,7 +17,6 @@ limitations under the License.
 package controller
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -155,8 +154,7 @@ func hold(obj client.Object, r *choristerv1alpha1.RepeatedChange, e audit.Event,
 		e.Details = maps.Clone(e.Details)
 		e.Details[repeatedDetail] = fmt.Sprintf("%d times since %s", r.HeldTimes, r.Last.UTC().Format(time.RFC3339))
 	}
-	data, _ := json.Marshal(audit.Shorten(asSaved(e))) // plain values can't fail
-	r.Held = string(data)
+	r.Held = audit.Pack(asSaved(e))
 	r.Seal = vouch.Seal(heldParts(obj, r.Held))
 }
 

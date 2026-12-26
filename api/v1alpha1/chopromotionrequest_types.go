@@ -18,7 +18,6 @@ package v1alpha1
 
 import (
 	"cmp"
-	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strings"
@@ -341,37 +340,21 @@ func (c *PromotionContent) Restores() []string {
 	return all
 }
 
-// maxChangesText is how much of the changes an event shows. The audit log cuts a longer text.
-const maxChangesText = 6 << 10
-
-// changesText returns the changes as an event has them. It ends with the number of those that
-// have no room, and the checksum of all, so that nobody can change them in the request unseen.
+// changesText returns the changes as an event has them: all, so that nobody can hide one among many.
 func (c *PromotionContent) changesText() string {
 	var b strings.Builder
-	left, all := 0, sha256.New()
 	for i := range c.Changes {
 		change := &c.Changes[i]
-		left += int(change.NotShown)
-		for j, line := range append([]string{change.What()}, change.Logged()...) {
-			_, _ = fmt.Fprintf(all, "%q", line)
-			switch {
-			case b.Len()+len(line) > maxChangesText:
-				if j > 0 || len(change.Fields) == 0 {
-					left++
-				}
-			case b.Len() == 0:
-				b.WriteString(line)
-			case j == 0:
-				b.WriteString("; " + line)
-			case j == 1:
-				b.WriteString(": " + line)
-			default:
-				b.WriteString(", " + line)
-			}
+		if i > 0 {
+			b.WriteString("; ")
 		}
-	}
-	if left > 0 {
-		fmt.Fprintf(&b, "; and %d more changes, which the request shows as far as it has room (checksum of its list: %x)", left, all.Sum(nil))
+		b.WriteString(change.What())
+		if len(change.Fields) > 0 {
+			b.WriteString(": " + strings.Join(change.Logged(), ", "))
+		}
+		if change.NotShown > 0 { // Such a promotion is refused.
+			fmt.Fprintf(&b, ", and %d more fields for which the request has no room", change.NotShown)
+		}
 	}
 	return b.String()
 }

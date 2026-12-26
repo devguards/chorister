@@ -28,15 +28,14 @@ import (
 	"github.com/chorister-dev/chorister/internal/redact"
 )
 
-// An event has room for a small part of a large spec only. So the spec is split
+// An event has all of a spec. Nobody finds a change in a large one, so the spec is split
 // into parts, and an event about a change names the parts that changed and shows
-// each on its own. The hash over the whole spec tells even where a part is cut.
+// each on its own, too.
 
 const (
-	// maxPartLen is about where the audit package cuts a text.
+	// maxPartLen is how long a list in an event gets before the next event goes on with it.
 	maxPartLen = 8 << 10
-	// maxPartsLen limits all parts in one event, well below the length at which
-	// the audit package drops the details altogether.
+	// maxPartsLen limits all parts that an event shows besides the whole spec, so that it takes few lines.
 	maxPartsLen = 32 << 10
 
 	// wholeSpec is the name of the hash over the whole spec among those of its parts. No
@@ -131,8 +130,8 @@ func hashText(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// specDetails describes a spec in the details of an event: the whole, as far as it
-// fits, its hash, and the parts whose hashes differ from those on record.
+// specDetails describes a spec in the details of an event: the whole, its hash, and the parts
+// whose hashes differ from those on record.
 func specDetails(spec []byte, hashes, known map[string]string) (details map[string]string, err error) {
 	parts, err := specParts(spec)
 	if err != nil {
@@ -142,8 +141,8 @@ func specDetails(spec []byte, hashes, known map[string]string) (details map[stri
 	shown := redact.Text(string(spec))
 	details = map[string]string{"spec": shown, "specHash": hashText(shown)}
 	changed := changedParts(known, hashes, false)
-	if known == nil && len(spec) < maxPartLen/2 {
-		return details, nil // New, and it certainly fits as a whole.
+	if known == nil {
+		return details, nil // Everything is new.
 	}
 	// Short ones first, so that nobody can push one out by making another one long.
 	// Items of a list come last, because there can be any number of them.
@@ -160,7 +159,7 @@ func specDetails(spec []byte, hashes, known map[string]string) (details map[stri
 			value = "removed"
 		}
 		quoted, _ := json.Marshal(value) // a string can't fail
-		size := min(len(quoted), maxPartLen) + len(name) + len(`"spec.":,`)
+		size := len(quoted) + len(name) + len(`"spec.":,`)
 		if size > room {
 			left++
 			continue
@@ -169,10 +168,9 @@ func specDetails(spec []byte, hashes, known map[string]string) (details map[stri
 		details["spec."+name] = value
 	}
 	if left > 0 {
-		details["partsNotShown"] = fmt.Sprintf("%d of %d changed parts had no room", left, len(changed))
+		details["onlyInSpec"] = fmt.Sprintf("%d of %d changed parts are too long to be here twice, and stand in spec only", left, len(changed))
 	}
 	switch {
-	case known == nil:
 	case len(changed) > 0:
 		details["changed"] = strings.Join(changed, ", ")
 		if fields := changedParts(known, hashes, true); len(fields) > 0 {

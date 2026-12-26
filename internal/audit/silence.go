@@ -99,7 +99,7 @@ func (l *ChainLogger) earlier(ctx context.Context) (earlierLog, error) {
 // discard drops the event, and remembers since when that goes on. It is an error if there was
 // a log, unless a ChoCluster allows it. The events about the ChoCluster itself are kept then,
 // because they say who allowed it.
-func (l *ChainLogger) discard(ctx context.Context, cm *corev1.ConfigMap, head *Head, event *Event) error {
+func (l *ChainLogger) discard(ctx context.Context, cm *corev1.ConfigMap, head *Head, event *written) error {
 	log, err := l.earlier(ctx)
 	if err != nil {
 		return err
@@ -115,9 +115,11 @@ func (l *ChainLogger) discard(ctx context.Context, cm *corev1.ConfigMap, head *H
 	if changed {
 		head.Without = time.Now().UTC()
 	}
-	if event != nil && log.was && strings.HasPrefix(event.Resource, clusterKind) && head.isNew(event) && head.pendingSize() < maxPending {
-		if _, err := head.add(*event); err != nil {
-			return err
+	if event != nil && log.was && strings.HasPrefix(event.event.Resource, clusterKind) && head.isNew(event.event) && head.pendingSize() < maxPending {
+		for more := true; more; more = head.begun(event) {
+			if _, err := head.add(event); err != nil {
+				return err
+			}
 		}
 		changed = true
 	}

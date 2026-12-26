@@ -19,6 +19,7 @@ package controller
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -310,6 +311,36 @@ var _ = Describe("What was approved is what runs", func() {
 		})
 	})
 
+	It("has all of a big promotion in every event, and refuses one that is bigger", func() {
+		// Each is a line for the approvers, of letters that nobody can pack.
+		grow := func(size int) {
+			for range size / (len(`env[].value""`) + 26 + 100) {
+				compute.Spec.Env = append(compute.Spec.Env, corev1.EnvVar{Name: "X" + rand.Text(), Value: rand.Text() + rand.Text() + rand.Text() + rand.Text()})
+			}
+			Expect(k8sClient.Update(ctx, compute)).To(Succeed())
+		}
+		grow(200 << 10)
+		settle()
+		approve("bob@example.com")
+		approve("carol@example.com")
+		settle()
+		Expect(pr.Status.Phase).To(Equal("Completed"))
+		Expect(log.GetEvents()).To(HaveLen(6))
+		for _, e := range log.GetEvents() {
+			for _, env := range compute.Spec.Env {
+				Expect(strings.Contains(e.Details["changes"], env.Name)).To(BeTrue(), "%s hides %s", e.Action, env.Name)
+			}
+		}
+
+		grow(200 << 10)
+		pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: pr.Name + "-more", Namespace: ns}, Spec: pr.Spec}
+		compute.Name, compute.ResourceVersion = "web2", ""
+		Expect(k8sClient.Create(ctx, compute)).To(Succeed())
+		Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+		settle()
+		Expect(failure()).To(ContainSubstring("changed fields have no room in the request"))
+	})
+
 	It("names the content in every event and copies it", func() {
 		settle()
 		approve("bob@example.com")
@@ -406,15 +437,17 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(failure()).To(And(HavePrefix("Promotion blocked: "), ContainSubstring(`"other.example"`), Not(ContainSubstring(`"good.example"`))))
 	})
 
-	It("an event ends with the number of changes that have no room", func() {
+	It("an event has all changes of a promotion, and one with more than its approvers can see is refused", func() {
 		content := &choristerv1alpha1.PromotionContent{Changes: []choristerv1alpha1.ComponentChange{{Kind: "ChoCompute", Name: "web", NotShown: 2}}}
 		for i := range 1000 {
 			content.Changes[0].Fields = append(content.Changes[0].Fields, choristerv1alpha1.FieldChange{Path: fmt.Sprintf("env[A%03d]", i), To: `"some value"`})
 		}
 		text := content.Details()["changes"]
-		shown := strings.Count(text, "some value")
-		Expect(shown).To(BeNumerically(">", 100))
-		Expect(text).To(ContainSubstring("; and %d more changes, which the request shows", 1002-shown))
+		Expect(strings.Count(text, "some value")).To(Equal(1000))
+		Expect(text).To(HaveSuffix(", and 2 more fields for which the request has no room"))
+		Expect(opening.ContentTooBig(content)).To(MatchError(ContainSubstring("2 changed fields have no room in the request")))
+		content.Changes[0].NotShown = 0
+		Expect(opening.ContentTooBig(content)).To(Succeed())
 		content.Changes[0].Fields[999].To = "evil"
 		Expect(content.Details()["changes"]).NotTo(Equal(text))
 	})
