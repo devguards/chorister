@@ -715,6 +715,8 @@ means:
     If somebody changes or deletes a component while the webhooks are off and writes that somebody else did, that is `unknown` too: such a note has no seal.
   - `status.content` of a request has a seal of its own (`status.contentSeal`). If somebody takes their name out there while the webhooks are off, the webhook
     refuses every approval, and the request fails with `ContentRefused`. So does one that is open during the update that brought this seal: ask again.
+    On a cluster, also one that somebody asked for with the new version already, three seconds before the new controller had updated the kinds: it works for about five
+    seconds with the old ones, and the API server drops the seal.
   - The ChoPromotionRequest validating webhook intercepts **status**
     subresource writes: appended approvals must name the authenticated
     admission user, must be backed by a live membership holding the claimed
@@ -723,6 +725,9 @@ means:
     can't change afterwards. The webhook notes that user in the annotation `chorister.dev/asked-by`, with a seal, and keeps it. A request made while
     the webhooks are off has none: whoever made it can have written another name to approve it themselves. The audit log says then that `unknown` asked,
     with the name as `claimed`, nobody can approve it, and it fails with `RequesterUnknown`. So does one that waits during the update that brought this: ask again.
+    Seen on a cluster: all eleven that waited failed so, once each. The reason that such a request shows doesn't name the update: it says that the note "did not come from chorister".
+    What was deleted in a sandbox and not in the log yet when the update came is there once, by `unknown` with the name as `claimed`. After it, no event of a sandbox, a promotion, an approval or
+    a deletion named `unknown`, also with `generateName`.
     A rejection names the authenticated user in
     `status.rejection` and needs a live membership in a role that counts, as an
     approval does; requesters may withdraw their own request whatever their role. Nobody but the controller can

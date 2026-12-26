@@ -76,10 +76,16 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
 
+- [ ] **A new chorister works for about five seconds before it updates its kinds** (seen in two updates on a cluster). What it seals then in a field that the old
+      kinds don't have is lost: a promotion that somebody asked for in these seconds failed with `ContentRefused`, though nobody touched it. It should wait until its kinds are there.
+- [ ] **After an update, a failed request says that somebody forged it** (seen). `RequesterUnknown` reads "this did not come from chorister", also if only the version before had no seal there yet.
+
 ## What the evidence still lacks (nine changes by hand on a cluster, 2026-12-26)
 
 - [ ] **A changed Deployment** (`AlteredObjectFound`) stands there about a minute longer than it was, because chorister waits whether it
       stays right. For it and for a pod that somebody started, "since" is when chorister looked, up to ten seconds late.
+- [ ] **For a changed component, a note without a good seal counts as none** (seen after an update). The event says "chorister has no note about who made this change. The webhook ... may not
+      have been running", though there are notes that name somebody. A deletion says it right, with the name as `claimed`.
 - [ ] **A membership whose end came while the audit log was full still shows `Active`** in `kubectl get` (seen 16 seconds after its end), although the access is gone.
 - [ ] **When a host or a public path closed** while the audit log was full: the log has only the time of the event, not when it closed. Read in the code, not tried.
 - [ ] **For an application with the compliance `essential`, part 1 of the evidence doesn't say that the audit log is full** or that a change isn't in it
@@ -88,8 +94,6 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## Never tried on a cluster
 
-- [ ] **The seals on who changed something, on a cluster.** New: each note in `chorister.dev/edits` and in `status.deletions`, `status.content` of a
-      promotion, and who asked for one (`chorister.dev/asked-by`). To try: an update with pending requests (they fail once with `RequesterUnknown`), `generateName`, and that normal use never names `unknown`.
 - [ ] **Records without a seal.** `status.audited` of all objects but the ChoCluster, and `status.promoted`, `volumes`, `missing`, `namespaceUIDs` and `rules`. Whoever
       writes there while the webhooks are off hides a change from the log, but can't approve more than before. The list is in `internal/vouch/records_test.go`.
 - [ ] **Too many ways in a promotion.** `status.content.ways` has a line for each service that a link reaches and each program that uses it. If
