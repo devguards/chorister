@@ -33,13 +33,27 @@ func RequestSize(req choristerv1alpha1.ChoOpeningRequestSpec) int {
 	return len(data)
 }
 
+func mebibytes(bytes int) string { return fmt.Sprintf("%.1f MiB", float64(bytes)/(1<<20)) }
+
+// ContentTooBig says why nobody could store what a promotion shows to its approvers, and what helps. Other applications
+// decide about some of it: each service that they supply is a line for each program that uses the link.
+func ContentTooBig(content *choristerv1alpha1.PromotionContent) error {
+	data, _ := json.Marshal(content) // plain values can't fail
+	if len(data) <= maxRequest {
+		return nil
+	}
+	ways, _ := json.Marshal(content.Ways)
+	return fmt.Errorf("what the approvers have to see of this promotion would take %s, and a request can have %s. %s of it are the %d ways to programs in other domains, one line for each service and each program that uses it. "+
+		"Name fewer services or programs in consumes and in what the other application supplies, or let the whole domain use a way instead of many programs by name. If the ways aren't most of it, promote fewer changes at once",
+		mebibytes(len(data)), mebibytes(maxRequest), mebibytes(len(ways)), len(content.Ways))
+}
+
 // TooBig says why nobody could store a request, and what helps.
 func TooBig(req choristerv1alpha1.ChoOpeningRequestSpec) error {
 	size := RequestSize(req)
 	if size <= maxRequest {
 		return nil
 	}
-	mebibytes := func(bytes int) string { return fmt.Sprintf("%.1f MiB", float64(bytes)/(1<<20)) }
 	return fmt.Errorf("somebody has to approve what this opens, and the request for that would take %s. It can have %s: it has %d lines, and each names all programs that it is about. "+
 		"Name fewer programs or services at once, and add the others when these are approved", mebibytes(size), mebibytes(maxRequest), len(req.Opens))
 }

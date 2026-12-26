@@ -113,7 +113,8 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		log.Info("Promotion request waits for the digests of its images", "name", pr.Name, "reason", unresolved.message)
 		return ctrl.Result{RequeueAfter: imageRetryInterval}, r.Status().Update(ctx, pr)
 	}
-	if refusal != nil && !ownership.IsRefused(refusal) && !goerrors.Is(refusal, errUnedited) {
+	tooBig := (*tooBigError)(nil)
+	if refusal != nil && !ownership.IsRefused(refusal) && !goerrors.Is(refusal, errUnedited) && !goerrors.As(refusal, &tooBig) {
 		return ctrl.Result{}, refusal
 	}
 	if err := auditPromotionDecisions(ctx, r.Client, r.AuditLogger, pr); err != nil {
@@ -151,6 +152,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	if goerrors.Is(refusal, errUnedited) {
 		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, choristerv1alpha1.ReasonChangedWithoutEdit, "The sandbox can't be promoted: "+refusal.Error())
+	}
+	if tooBig != nil {
+		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "TooMuchToShow", "Promotion blocked: "+tooBig.Error())
 	}
 	if refusal != nil {
 		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reasonNamespaceRefused, refusal.Error())
@@ -521,10 +525,14 @@ func (r *ChoPromotionRequestReconciler) askAgain(ctx context.Context, pr *choris
 	return r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reason, message+", ask again")
 }
 
+// tooBigError is for a request that can't hold what its approvers have to see. Leaving a part out would let them
+// approve what they don't know of.
+type tooBigError struct{ error }
+
 // promotionContent reads what the promotion copies. The first time, it saves the
 // summary in the status, which the approvals then stand for. It returns a
 // RefusedError for somebody else's sandbox, before anything of it can be seen, and
-// an unresolvedError if the request has to wait for the digest of an image, and errUnedited
+// an unresolvedError if the request has to wait for the digest of an image, a tooBigError, and errUnedited
 // if something in the sandbox changed without an edit.
 func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, target client.Client, cluster string) (promotionContent, error) {
 	if isTerminalPromotion(pr) || isCopied(pr) {
@@ -604,6 +612,9 @@ func (r *ChoPromotionRequestReconciler) promotionContent(ctx context.Context, pr
 	}
 	if problem := approval.ImagesProblem(pr); problem != "" {
 		summary.Warnings = append(summary.Warnings, problem)
+	}
+	if err := opening.ContentTooBig(summary); err != nil {
+		return nil, &tooBigError{err}
 	}
 	pr.Status.Content, pr.Status.TargetCluster = summary, cluster
 	approval.SealContent(pr)

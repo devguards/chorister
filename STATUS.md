@@ -172,6 +172,8 @@ means:
   are enough as had to approve the last time. Closing needs nobody. What was taken back has to be approved again.
   Each line of a request names all programs that get a way, so a small application can make one that is too big to store. The webhook refuses a
   change whose request takes more than 1 MiB and says what helps: name fewer at once. One that makes such a request smaller is let through.
+  A promotion whose approvers would have to see more than that, such as 20000 ways to services of other domains, fails with `TooMuchToShow` and says how many ways it are
+  and what helps. Nothing is left out silently.
   Its remarks name at most ten of a kind and say how many more there are, because others decide about some, such as how many links lead to the application.
   A link is approved with the other application and not with its name: another one that is made with that name waits for a new approval
   (`LinkedApplicationReplaced`), and so does one that wasn't there yet at the approval. Whoever made that one can't approve it: the sealed note of each

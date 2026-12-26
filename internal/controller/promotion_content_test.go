@@ -1192,6 +1192,26 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(failure()).To(ContainSubstring("may reach pay in domain shop, port 80: ChoCompute mail of domain api"))
 	})
 
+	// The approvers have to see each way, and a request that is too big can't be saved. Then nothing went on, and nobody saw why.
+	It("refuses a promotion with more ways than a request can hold", func() {
+		names := func(kind string, count int) (all []string) {
+			for i := range count {
+				all = append(all, fmt.Sprintf("%s-%03d", kind, i))
+			}
+			return all
+		}
+		app.Spec.Domains = []choristerv1alpha1.DomainSpec{
+			{Name: "api", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "shop", Services: names("service", 200), Port: 80, Computes: names("compute", 100)}}},
+			{Name: "shop", Supplies: &choristerv1alpha1.SupplySpec{Services: names("service", 200), Port: 80}}}
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		putOnRecord(app)
+		settle()
+		Expect(failure()).To(And(ContainSubstring("of it are the 20000 ways to programs in other domains"), ContainSubstring("and a request can have 1.0 MiB")))
+		Expect(pr.Status.Content).To(BeNil())
+		Expect(pr.Status.Conditions).To(ContainElement(HaveField("Reason", "TooMuchToShow")))
+	})
+
 	DescribeTable("looks at what others have archived", func(agree, already, archived bool, fromOther bool) {
 		owner, domain, of := app, "shop", "domain shop"
 		if fromOther {
