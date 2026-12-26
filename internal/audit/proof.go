@@ -43,6 +43,7 @@ type entry struct {
 	real   bool // the cluster knows of it, see above
 	old    bool // from before the log had hashes
 	added  bool // chorister can't have written it, as it is
+	early  bool // from before there was a Loki, and nothing shows whether chorister wrote it, see checkEarly
 }
 
 // place is a number in the log of one cluster. An event has that of its first line.
@@ -89,6 +90,9 @@ func (e *Excerpt) trail() *trail {
 		if at := (place{one.Chain, one.Seq}); one.intact && one.Seq > 0 {
 			t.places[at] = append(t.places[at], one)
 		}
+	}
+	for _, one := range t.all {
+		one.early = e.Head != nil && !one.real && !one.added && one.intact && one.Seq > 0 && one.Seq <= e.Head.StdoutOnly
 	}
 	// A line whose hash doesn't fit was changed, or was never real. If there is another one with its number, it was the latter.
 	t.own = slices.DeleteFunc(t.own, func(one *entry) bool {
@@ -182,7 +186,7 @@ type version struct {
 	at      place
 	lines   []*entry
 	missing int
-	unsure  bool // another line has the number of one of these, and nothing shows which one is real
+	unsure  bool // nothing shows that one of these is real: another line has its number, or it is early
 }
 
 // isReal says that the cluster knows of all of its lines.
@@ -190,7 +194,7 @@ func (v *version) isReal() bool {
 	return !slices.ContainsFunc(v.lines, func(l *entry) bool { return !l.real })
 }
 
-// isUnsure says that no line of it shows who did what: each was changed, or another one has its number.
+// isUnsure says that no line of it shows who did what: each was changed, or somebody else can have written it.
 func (v *version) isUnsure() bool {
 	return v.unsure || !slices.ContainsFunc(v.lines, func(l *entry) bool { return l.intact })
 }
@@ -207,6 +211,10 @@ func (t *trail) versions(at place) []*version {
 
 func (t *trail) putTogether(at place) []*version {
 	lines := slices.Clone(t.events[at])
+	if slices.ContainsFunc(lines, func(l *entry) bool { return l.real }) {
+		// Each line says who did what. So the real ones need none that somebody can have added.
+		lines = slices.DeleteFunc(lines, func(l *entry) bool { return l.early })
+	}
 	slices.SortStableFunc(lines, func(a, b *entry) int { return cmp.Compare(a.Seq, b.Seq) })
 	if fit(lines) {
 		return []*version{t.version(at, lines)}
@@ -274,7 +282,7 @@ func (t *trail) version(at place, lines []*entry) *version {
 		if !l.intact {
 			changed++
 		}
-		v.unsure = v.unsure || len(t.places[place{l.Chain, l.Seq}]) > 1
+		v.unsure = v.unsure || l.early || len(t.places[place{l.Chain, l.Seq}]) > 1
 	}
 	v.event, v.missing = together(links)
 	v.missing += changed
@@ -282,6 +290,8 @@ func (t *trail) version(at place, lines []*entry) *version {
 	switch {
 	case v.missing > 0:
 		v.doubt(notWhole(v.missing, total))
+	case slices.ContainsFunc(lines, func(l *entry) bool { return l.early }):
+		v.doubt("it is from before there was a Loki, and nothing shows whether chorister wrote it or somebody else")
 	case v.unsure:
 		v.doubt("the log has other lines with the same number, and nothing here shows which ones chorister wrote")
 	}

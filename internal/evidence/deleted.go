@@ -208,7 +208,7 @@ func daysSince(log *audit.Excerpt, t time.Time) int { return int(log.Read.Sub(t)
 func goesBackTo(log *audit.Excerpt) time.Time {
 	oldest := log.From
 	for i, r := range append(log.EarlierRecords(), log.Records()...) {
-		if r.Seq > 0 && r.Seq <= log.Head.StdoutOnly+1 {
+		if r.Seq > 0 && r.Seq <= log.Head.StdoutOnly+1 && !r.Unsure {
 			return log.Head.Began
 		}
 		if i == 0 || r.Timestamp.Before(oldest) {

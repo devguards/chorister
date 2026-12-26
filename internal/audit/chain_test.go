@@ -748,9 +748,86 @@ func TestAutoLogger_LongWait(t *testing.T) {
 		t.Errorf("want note %q, got %q", want, r.Notes)
 	}
 
-	loki.Edit(func(l []lokitest.Line) []lokitest.Line { return append(l, forge("prod", 1, 1, "")...) })
-	if r := verify(t, cluster, loki); kinds(r) != missing {
-		t.Errorf("nothing ties an event to the log that should be on stdout only, got %+v", r)
+}
+
+// Loki comes up slowly: it takes the first line, but chorister doesn't wait that long for the answer. While nobody answers,
+// chorister gives the oldest events up. Nobody took anything out of the log then. A line that somebody adds there is named and
+// doesn't count, because it looks the same.
+func TestAutoLogger_FirstLokiAnswersLate(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	mode := "late"
+	front := lokitest.Behind(t, loki, func(w http.ResponseWriter, r *http.Request) bool {
+		if mode == "late" {
+			loki.Config.Handler.ServeHTTP(httptest.NewRecorder(), r)
+		}
+		if mode != "up" {
+			http.Error(w, "", http.StatusGatewayTimeout)
+		}
+		return mode != "up"
+	})
+	start := func() audit.Logger { return audit.NewAutoLogger(cluster, front, io.Discard) }
+	mustLog(t, start(), audit.Event{Action: "first", Actor: "ada"})
+	mode = "down"
+	mustLog(t, start(), audit.Event{Action: "second", Actor: "ada"}, padded(150<<10))
+	mode = "up"
+	mustLog(t, start(), audit.Event{Action: "after"})
+	stored := loki.Texts()
+	real := stored[0]
+	add := func(text string) string {
+		line, _ := sealed(`{"timestamp":"2026-12-26T00:00:00Z","actor":"eve","action":"added","resource":"","result":"success","chain":"prod",` + text + `}`)
+		return line
+	}
+	follows := add(`"seq":2,"prev":"` + strings.Trim(field(real, "hash"), `"`) + `"`)
+	last := field(stored[1], "seq")
+
+	for name, tc := range map[string]struct {
+		early  []string // the lines with a number of those that were given up
+		kinds  string
+		named  []string
+		unsure int // events that nobody can be sure of
+	}{
+		"nobody added anything":        {[]string{real}, "", []string{`event 1 ("first" on "" by "ada")`}, 1},
+		"not even that came":           {nil, "", nil, 0},
+		"somebody adds one":            {[]string{real, follows}, "", []string{"event 1 ", `event 2 ("added" on "" by "eve")`}, 2},
+		"it doesn't follow":            {[]string{real, add(`"seq":2,"prev":"x"`)}, "order", []string{"event 1 ", "event 2 "}, 2},
+		"only what was added":          {[]string{add(`"seq":2,"prev":"x"`)}, "", []string{`event 2 ("added" on "" by "eve")`}, 1},
+		"the start of the long one":    {[]string{add(`"seq":3,"part":1,"parts":6,"prev":"x"`)}, "", []string{`event 3 ("added" on "" by "eve")`}, 0},
+		"the last one that is missing": {[]string{add(`"seq":4,"part":2,"parts":6,"first":3,"prev":"x"`)}, "order", nil, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			loki.Edit(func(l []lokitest.Line) []lokitest.Line {
+				early := make([]lokitest.Line, 0, len(tc.early)+len(l))
+				for _, text := range tc.early {
+					early = append(early, auditLine(time.Now(), text))
+				}
+				return append(early, l[len(l)-len(stored)+1:]...)
+			})
+			r := verify(t, cluster, loki)
+			if kinds(r) != tc.kinds {
+				t.Errorf("want problems %q, got %+v", tc.kinds, r.Problems)
+			}
+			for _, want := range tc.named {
+				if !strings.Contains(notes(r), want) {
+					t.Errorf("nobody names %s: %q", want, r.Notes)
+				}
+			}
+			unsure := 0
+			for _, e := range recordsOf(t, cluster, loki) {
+				if e.Unsure {
+					unsure++
+				} else if e.Actor == "eve" || e.Actor == "ada" {
+					t.Errorf("nothing shows that chorister wrote event %d", e.Seq)
+				}
+			}
+			if unsure != tc.unsure || r.Verified != 1 {
+				t.Errorf("want %d events that nobody can be sure of and one that is whole, got %d and %d", tc.unsure, unsure, r.Verified)
+			}
+		})
+	}
+	// What is missing after those is still missed.
+	loki.Edit(func(l []lokitest.Line) []lokitest.Line { return l[len(l)-len(stored)+2:] })
+	if r := verify(t, cluster, loki); !strings.Contains(kinds(r), missing) || !strings.Contains(fmt.Sprint(r.Problems), "event "+last+" is not") {
+		t.Errorf("want a problem because event %s is gone, got %+v", last, r)
 	}
 }
 

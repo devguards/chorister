@@ -20,7 +20,9 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -400,7 +402,7 @@ func (x *Excerpt) verifyChain(t *trail) *ChainReport {
 		r.problem("missing", "the cluster has no end of a log in ConfigMap %s/%s, so nothing shows which events belong in the log",
 			headNamespace, HeadName)
 		for _, id := range sortedKeys(chains) {
-			r.checkLinks(chains[id], changed[id])
+			r.checkLinks(chains[id], changed[id], 0)
 			r.checkParts(t, id, chains[id], nil)
 		}
 		if len(plain) > 0 {
@@ -417,10 +419,14 @@ func (x *Excerpt) verifyChain(t *trail) *ChainReport {
 	}
 	own := chains[head.Chain]
 	r.checkNewer(own, head, after)
-	r.checkLinks(own, changed[head.Chain])
+	r.checkLinks(own, changed[head.Chain], head.StdoutOnly)
 	r.checkParts(t, head.Chain, own, head)
-	r.checkStart(own, changed[head.Chain], head, from, now, whole)
-	r.checkEnd(own, changed[head.Chain], head, from)
+	r.checkEarly(t, head)
+	// What is there from before there was a Loki shows nothing about the others.
+	since := maps.Clone(own)
+	maps.DeleteFunc(since, func(seq uint64, _ []link) bool { return seq <= head.StdoutOnly })
+	r.checkStart(since, changed[head.Chain], head, from, now, whole)
+	r.checkEnd(since, changed[head.Chain], head, from)
 	r.checkPlain(plain, head.Began, from)
 	for _, seq := range sortedKeys(own) {
 		for _, e := range own[seq] {
@@ -462,8 +468,33 @@ func (r *ChainReport) checkNewer(events map[uint64][]link, head, after *Head) {
 	}
 }
 
-// checkLinks checks that each event follows the one before.
-func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bool) {
+// checkEarly names the lines from before there was a Loki. chorister gives the oldest up while it waits for one
+// (StdoutOnly). Loki can have some of them all the same, if it took them and answered too late. Such a line looks the same
+// as one that somebody added: nothing leads to it, because others are missing between it and the ones that Loki has for sure.
+func (r *ChainReport) checkEarly(t *trail, head *Head) {
+	const most = 20
+	var names []string
+	n := 0
+	for _, one := range t.all {
+		if !one.early || one.proof {
+			continue
+		}
+		if n++; n <= most {
+			names = append(names, one.String())
+		}
+	}
+	if n > most {
+		names = append(names, fmt.Sprintf("and %d more", n-most))
+	}
+	if n > 0 {
+		r.note("%d line(s) in the log have a number up to %d. chorister gave those events up, because there was no Loki yet that said it has them. "+
+			"Either one took these and answered too late, or somebody added them: this check can't tell, so they don't count. Compare them with the controller's output: %s",
+			n, head.StdoutOnly, strings.Join(names, "; "))
+	}
+}
+
+// checkLinks checks that each event follows the one before. Those up to number early can be missing.
+func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bool, early uint64) {
 	seqs := sortedKeys(events)
 	for i, seq := range seqs {
 		if len(events[seq]) > 1 {
@@ -477,6 +508,9 @@ func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bo
 		}
 		before := seqs[i-1]
 		if seq != before+1 {
+			if before <= early {
+				continue // checkStart looks at the first one after those.
+			}
 			// Nobody else knows what happened between these two.
 			r.missing(before+1, seq-1, changed, fmt.Sprintf(". The one before is from %s, the one after from %s",
 				stamp(events[before][0].Timestamp), stamp(events[seq][0].Timestamp)))
@@ -498,8 +532,9 @@ func (r *ChainReport) checkParts(t *trail, chain string, events map[uint64][]lin
 		return
 	}
 	oldest, newest := seqs[0], seqs[len(seqs)-1]
+	early := uint64(0)
 	if head != nil {
-		newest = head.Seq
+		newest, early = head.Seq, head.StdoutOnly
 	}
 	again := t.repeats(head == nil)
 	for _, at := range t.eventPlaces() {
@@ -523,11 +558,13 @@ func (r *ChainReport) checkParts(t *trail, chain string, events map[uint64][]lin
 			continue // It was changed, which has been said.
 		}
 		gap := false
-		for seq := max(first, oldest); seq <= newest && !gap; seq++ {
+		for seq := max(first, oldest, early+1); seq <= newest && !gap; seq++ {
 			gap = t.places[place{chain, seq}] == nil
 		}
 		has := one.Parts - missing
 		switch {
+		case !gap && first <= early:
+			r.note("event %d (%q on %q) has %d lines, and %d of them are only in the controller's output, because there was no Loki yet", first, one.Action, one.Resource, one.Parts, missing)
 		case gap || first >= oldest && events[first] == nil || len(versions) > 1:
 			r.problem("incomplete", "event %d (%q on %q) has %d lines, and %d of them are not in the log, or not as chorister wrote them. Nobody knows all that it said",
 				first, one.Action, one.Resource, one.Parts, missing)

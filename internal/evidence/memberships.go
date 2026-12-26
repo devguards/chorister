@@ -110,7 +110,7 @@ func logHasAllSince(log *audit.Excerpt) time.Time {
 	}
 	if head.StdoutOnly > 0 {
 		for _, r := range log.Records() {
-			if r.Seq > 0 && r.Seq <= head.StdoutOnly+1 && r.Timestamp.After(since) {
+			if r.Seq > 0 && r.Seq <= head.StdoutOnly+1 && !r.Unsure && r.Timestamp.After(since) {
 				since = r.Timestamp
 			}
 		}
