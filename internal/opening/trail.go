@@ -149,7 +149,7 @@ const StrictRules = "every domain is restricted, the compliance is regulated, pr
 func strictest(wanted Content, left []choristerv1alpha1.DomainSpec) Content {
 	c := wanted.Rules()
 	c.Policy.Compliance = compliances[len(compliances)-1]
-	c.Policy.Promotion.RequiredApprovers = max(c.Policy.Promotion.RequiredApprovers, 2)
+	c.Policy.Promotion.RequiredApprovers, c.Approvers = max(c.Policy.Promotion.RequiredApprovers, 2), 2
 	c.Policy.Promotion.AllowedRoles = []string{"org-admin"}
 	c.Policy.Promotion.RequireSecurityScan = true
 	for i := range c.Domains {

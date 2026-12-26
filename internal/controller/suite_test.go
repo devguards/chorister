@@ -213,7 +213,7 @@ func approved(app *choristerv1alpha1.ChoApplication) { approvedIn(k8sClient, app
 
 func approvedIn(c client.Client, app *choristerv1alpha1.ChoApplication) {
 	GinkgoHelper()
-	in := &choristerv1alpha1.InForce{Spec: opening.Wanted(app).Text(), Generation: app.Generation}
+	in := &choristerv1alpha1.InForce{Spec: opening.AllOf(app).Text(), Generation: app.Generation}
 	Expect(opening.Seal(app, in)).To(Succeed())
 	live := &choristerv1alpha1.ChoApplication{}
 	Expect(c.Get(ctx, client.ObjectKeyFromObject(app), live)).To(Succeed())

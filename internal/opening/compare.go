@@ -29,7 +29,7 @@ import (
 // decides about both, so nothing can stay closed without anybody being asked. app is for the text.
 func both(app string, wanted, approved Content) (Content, []choristerv1alpha1.Opening) {
 	c := &comparison{app: app, wanted: wanted}
-	counts := Content{Policy: c.policy(wanted.Policy, approved.Policy)}
+	counts := Content{Policy: c.policy(wanted.Policy, approved.Policy), Approvers: approved.Approvers}
 	known := slices.Concat(approved.Domains, approved.Left)
 	for _, d := range wanted.Domains {
 		before := &choristerv1alpha1.DomainSpec{Sensitivity: d.Sensitivity} // It is new, and nothing gets in or out.

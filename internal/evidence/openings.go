@@ -85,8 +85,7 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 			default:
 				r.ended, r.authors = e, slices.Clone(authors[e.Application])
 				if app != nil {
-					counts, _ := app.inForce()
-					r.needed = counts.Spec.Policy.Promotion.RequiredApprovers
+					r.needed = app.approved.Needed(app.ChoApplication)
 				}
 				delete(current, key)
 			}

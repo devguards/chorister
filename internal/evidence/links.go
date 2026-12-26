@@ -181,13 +181,13 @@ func (d *declaration) play(e *audit.Record) (now *declaration, lost bool) {
 		} else if e.Action == actionApplicationCreated { // The rules that it begins with are those it declares.
 			d.approved = opening.Wanted(d.ChoApplication).Rules()
 		}
-		inForce, _ := d.inForce()
-		d.approved = opening.Wanted(inForce) // What was taken out has to be approved again.
+		d.approved = d.approved.Kept(d.ChoApplication) // What was taken out has to be approved again.
+		d.approved.Left = nil                          // When its namespace went, the log doesn't say here.
 	case actionApplicationDeleted, actionApplicationGone:
 		return nil, false
 	case actionInForce:
 		if d != nil {
-			d.approved = opening.Wanted(d.ChoApplication)
+			d.approved = opening.AllOf(d.ChoApplication)
 		}
 	case actionInForceRefused:
 		if d != nil {

@@ -56,7 +56,7 @@ func shop() *v1.ChoApplication {
 // approve puts what app wants in force.
 func approve(t *testing.T, app *v1.ChoApplication) {
 	t.Helper()
-	app.Status.InForce = &v1.InForce{Spec: Wanted(app).Text(), Generation: 1}
+	app.Status.InForce = &v1.InForce{Spec: AllOf(app).Text(), Generation: app.Generation}
 	if err := Seal(app, app.Status.InForce); err != nil {
 		t.Fatal(err)
 	}
@@ -368,5 +368,71 @@ func TestRulesDontGetEasierWithoutStatus(t *testing.T) {
 		if rules := InForce(app).Spec.Policy.Promotion; Broken(app) || rules.RequiredApprovers != 1 || rules.AllowedRoles[0] != "viewer" {
 			t.Errorf("an application doesn't begin with its own rules: %+v", rules)
 		}
+	})
+}
+
+// Whoever may edit can ask for 1000 approvals. That holds at once, but it takes no 1000 people to go back.
+func TestTooManyApprovers(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	ask := func(app *v1.ChoApplication, user string, approvers int) {
+		saved(app, user, func(s *v1.ChoApplicationSpec) { s.Policy.Promotion.RequiredApprovers = approvers })
+	}
+	settle := func(app *v1.ChoApplication) { // as the controller does if nothing waits
+		counts, missing := Counts(app)
+		if len(missing) > 0 {
+			t.Fatalf("this waits: %v", missing)
+		}
+		app.Status.InForce = &v1.InForce{Spec: counts.Text(), Generation: app.Generation}
+		if err := Seal(app, app.Status.InForce); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(app *v1.ChoApplication, needed, holds int) {
+		t.Helper()
+		if n := Approvers(app); n != needed {
+			t.Errorf("%d have to approve, not %d", n, needed)
+		}
+		if n := InForce(app).Spec.Policy.Promotion.RequiredApprovers; n != holds {
+			t.Errorf("a promotion takes %d approvals, not %d", n, holds)
+		}
+	}
+	for name, looks := range map[string]bool{"the controller looks in between": true, "it doesn't": false} {
+		t.Run(name, func(t *testing.T) {
+			app := shop() // 2 were asked for when it was approved
+			approve(t, app)
+			ask(app, "mallory", 1000)
+			if looks {
+				settle(app)
+			}
+			check(app, 1000, 1000) // For anything else that opens, the higher number counts.
+			ask(app, "ann", 1)
+			check(app, 2, 1000)
+			if missing := Missing(app); len(missing) != 1 || !strings.Contains(missing[0].Text, "1 instead of 1000 people") {
+				t.Errorf("fewer approvals wait for nobody: %v", missing)
+			}
+			if remarks := Remarks(app); !strings.Contains(remarks, "asks for 1000 approvals") || !strings.Contains(remarks, "2 of them are enough") {
+				t.Errorf("the approvers read %q", remarks)
+			}
+			approve(t, app)
+			check(app, 1, 1)
+		})
+	}
+	t.Run("nobody approved anything yet", func(t *testing.T) {
+		app := shop()
+		app.Spec.Links, app.Spec.Policy.Network, app.Spec.Domains = nil, nil, nil
+		app.Spec.Policy.Promotion.RequiredApprovers = 1000
+		settle(app)
+		check(app, 1000, 1000)
+		ask(app, "ann", 2)
+		check(app, 1, 1000)
+	})
+	t.Run("chorister doesn't know what was approved", func(t *testing.T) {
+		app := shop()
+		approve(t, app)
+		app.Spec.Policy.Promotion.RequiredApprovers = 1000
+		app.Generation++ // with the webhooks off
+		check(app, 1000, 1000)
+		ask(app, "ann", 1)
+		check(app, 2, 1000)
 	})
 }

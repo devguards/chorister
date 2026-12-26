@@ -521,9 +521,16 @@ var _ = Describe("Approval of what an application opens", func() {
 		edit(ann, bank, letIn)
 		settle()
 		Expect(approves(bob, bank)).To(Succeed())
-		edit(ann, shop, func(s *choristerv1alpha1.ChoApplicationSpec) { s.Policy.Promotion.RequiredApprovers = 2 })
+		edit(ann, shop, func(s *choristerv1alpha1.ChoApplicationSpec) {
+			s.Policy.Promotion.RequiredApprovers = 2
+			s.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "a.example.com", Port: 443}}}}
+		})
 		settle()
 		member("cleo@x", "developer", shop)
+		member("dora@x", "org-admin", shop)
+		Expect(approves(ben, shop)).To(Succeed())
+		Expect(approves("dora@x", shop)).To(Succeed())
+		settle()
 		edit(ann, shop, func(s *choristerv1alpha1.ChoApplicationSpec) {
 			s.Policy.Promotion.RequiredApprovers = 1
 			s.Policy.Promotion.AllowedRoles = append(s.Policy.Promotion.AllowedRoles, "developer")
@@ -537,10 +544,21 @@ var _ = Describe("Approval of what an application opens", func() {
 		settle()
 		Expect(ends()).To(BeEmpty())
 		Expect(waiting(shop).Status.WaitsFor).To(HavePrefix("1 more person"))
-		member("dora@x", "org-admin", shop)
 		Expect(approves("dora@x", shop)).To(Succeed())
 		settle()
 		Expect(ends()).To(ConsistOf("in", "out"))
+		Expect(opening.InForce(shop).Spec.Policy.Promotion.RequiredApprovers).To(Equal(1))
+
+		By("asking for more people than there are, which nobody has to approve")
+		edit("mallory@x", shop, func(s *choristerv1alpha1.ChoApplicationSpec) { s.Policy.Promotion.RequiredApprovers = 1000 })
+		settle()
+		Expect(opening.InForce(shop).Spec.Policy.Promotion.RequiredApprovers).To(Equal(1000))
+		edit(ann, shop, func(s *choristerv1alpha1.ChoApplicationSpec) { s.Policy.Promotion.RequiredApprovers = 1 })
+		settle()
+		Expect(waiting(shop).Status.WaitsFor).To(HavePrefix("1 more person"))
+		Expect(opening.InForce(shop).Spec.Policy.Promotion.RequiredApprovers).To(Equal(1000), "it takes somebody else to go back")
+		Expect(approves(ben, shop)).To(Succeed())
+		settle()
 		Expect(opening.InForce(shop).Spec.Policy.Promotion.RequiredApprovers).To(Equal(1))
 
 		By("putting other roles in the place of those that count")

@@ -249,7 +249,7 @@ type OpeningState struct {
 // StateOf counts the approvals of req that are in the audit log, under the rules that app has in
 // force. Each domain that something opens for needs enough people who may decide about it.
 func StateOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest, now time.Time) (OpeningState, error) {
-	rules := opening.InForce(app).Spec.Policy.Promotion
+	rules, needed := opening.InForce(app).Spec.Policy.Promotion, opening.Approvers(app)
 	var state OpeningState
 	count := map[string]int{}
 	var ignored []string
@@ -284,7 +284,7 @@ func StateOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 	}
 	var waits []string
 	for _, domain := range req.Spec.Domains() {
-		if left := max(rules.RequiredApprovers, 1) - count[domain]; left > 0 {
+		if left := needed - count[domain]; left > 0 {
 			where := "any domain of " + app.Name
 			if domain != "" {
 				where = "domain " + domain

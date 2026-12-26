@@ -42,14 +42,46 @@ type Content struct {
 	// Left are the domains that somebody took out, with their sensitivity, while their namespaces
 	// may be there. One that comes back is still as sensitive as it was. chorister forgets it when the namespace is gone.
 	Left []choristerv1alpha1.DomainSpec `json:"left,omitempty"`
+	// Approvers is how many people had to approve when somebody approved the last time, or 0 if nobody ever
+	// did. The policy can ask for more since then: that takes nobody's approval.
+	Approvers int `json:"approvers,omitempty"`
 }
 
 // Approved returns what is in force once somebody approved all that app wants.
 func Approved(app *choristerv1alpha1.ChoApplication) Content {
 	counts, _ := Counts(app)
-	content := Wanted(app)
+	content := AllOf(app)
 	content.Left = counts.Left
 	return content
+}
+
+// AllOf returns what counts of app if somebody approved the whole spec.
+func AllOf(app *choristerv1alpha1.ChoApplication) Content {
+	content := Wanted(app)
+	content.Approvers = max(content.Policy.Promotion.RequiredApprovers, 1)
+	return content
+}
+
+// Kept returns what of c is still wanted by app.
+func (c Content) Kept(app *choristerv1alpha1.ChoApplication) Content {
+	counts, _ := both(app.Name, Wanted(app), c)
+	return counts
+}
+
+// Needed returns how many people have to approve what app wants, if c is in force. Whoever may edit an
+// application can ask for 1000. To take that back, as many are enough as people approved the last time:
+// otherwise nobody could ever do it. It still takes them, because somebody may have asked for more with a reason.
+func (c Content) Needed(app *choristerv1alpha1.ChoApplication) int {
+	if app.Spec.Policy.Promotion.RequiredApprovers < c.Policy.Promotion.RequiredApprovers {
+		return max(c.Approvers, 1)
+	}
+	return max(c.Policy.Promotion.RequiredApprovers, 1)
+}
+
+// Approvers returns how many people have to approve what app wants to open.
+func Approvers(app *choristerv1alpha1.ChoApplication) int {
+	counts, _ := Counts(app)
+	return counts.Needed(app)
 }
 
 // Text returns the content as it is approved and sealed.
@@ -196,6 +228,9 @@ func Remarks(app *choristerv1alpha1.ChoApplication) string {
 	if in := app.Status.InForce; in != nil && in.Refused > 0 { // Until the next approval.
 		remarks = append(remarks, fmt.Sprintf("chorister doesn't know what was approved for %s before its generation %d, because its webhooks were off, or its record was changed, or its key is new. "+
 			"So it asks for all of it again, and took the strictest rules where nothing trustworthy says which ones held.", app.Name, in.Refused))
+	}
+	if needed, holds := Approvers(app), InForce(app).Spec.Policy.Promotion.RequiredApprovers; needed < holds {
+		remarks = append(remarks, fmt.Sprintf("%s asks for %d approvals since somebody raised that, which took nobody's approval. To lower it, %d of them are enough, as before.", app.Name, holds, needed))
 	}
 	wanted, rules := app.Spec.Policy.Promotion.AllowedRoles, InForce(app).Spec.Policy.Promotion.AllowedRoles
 	if len(rules) > 0 && !slices.ContainsFunc(wanted, func(role string) bool { return slices.Contains(rules, role) }) {

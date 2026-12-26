@@ -362,7 +362,7 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 	req.Status.WrittenBy = authors
 	req.Status.Remarks = strings.TrimSpace(opening.Remarks(app) + " " + strings.Join(state.Remarks, " "))
 	if state.WaitsFor == "" {
-		rules := opening.InForce(app).Spec.Policy.Promotion
+		rules, needed := opening.InForce(app).Spec.Policy.Promotion, opening.Approvers(app)
 		in := &choristerv1alpha1.InForce{Spec: opening.Approved(app).Text(), Generation: app.Generation, Request: req.Name, ApprovedBy: state.By, Since: ptr.To(metav1.Now().Rfc3339Copy())}
 		if err := opening.Seal(app, in); err != nil {
 			return err
@@ -377,7 +377,7 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 		if req.Status.Remarks != "" {
 			details["remarks"] = req.Status.Remarks
 		}
-		details["rules"] = fmt.Sprintf("%d of %s, for each domain", rules.RequiredApprovers, strings.Join(rules.AllowedRoles, ", "))
+		details["rules"] = fmt.Sprintf("%d of %s, for each domain", needed, strings.Join(rules.AllowedRoles, ", "))
 		if err := r.recordOpening(ctx, app, newAuditEvent(app, actionOpeningInForce, edits.Controller, auditResultSuccess, details)); err != nil {
 			return err
 		}
