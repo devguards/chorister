@@ -494,10 +494,14 @@ var _ = Describe("The approvers of a promotion", func() {
 			now.Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: dana, Role: "org-admin", ApprovedAt: metav1.Now()}}
 			Expect(as(dana).Status().Update(ctx, now)).To(MatchError(ContainSubstring("nobody knows who asked for this promotion")), pr.Name)
 
+			why := "none fits here, so this did not come from chorister"
+			if len(pr.Annotations) == 0 {
+				why = "it has no note of chorister's webhook"
+			}
 			settle(promotions, pr)
 			Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionFailed), pr.Name)
 			Expect(log.GetEvents()).To(ContainElement(And(HaveField("Action", "PromotionRequested"), HaveField("Resource", "ChoPromotionRequest/"+pr.Name), HaveField("Actor", "unknown"),
-				HaveField("Details", And(HaveKeyWithValue("requestedBy", "unknown"), HaveKeyWithValue("claimed", ben), HaveKeyWithValue("actorUnknown", ContainSubstring("seal")))))))
+				HaveField("Details", And(HaveKeyWithValue("requestedBy", "unknown"), HaveKeyWithValue("claimed", ben), HaveKeyWithValue("actorUnknown", ContainSubstring(why)))))))
 			Expect(log.GetEvents()).To(ContainElement(And(HaveField("Action", "PromotionFailed"), HaveField("Resource", "ChoPromotionRequest/"+pr.Name),
 				HaveField("Details", HaveKeyWithValue("reason", ContainSubstring("RequesterUnknown"))))))
 		}
