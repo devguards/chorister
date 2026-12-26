@@ -264,14 +264,16 @@ func (v *ChoPromotionRequestCustomValidator) validateApprovalChanges(ctx context
 		if !approval.HasRole(roles, a.Role) {
 			return apierrors.NewForbidden(
 				schema.GroupResource{Group: "chorister.dev", Resource: "chopromotionrequests"},
-				newPR.Name, fmt.Errorf("role %q is not granted to %q by any active ChoDomainMembership for application %q domain %q that the audit log knows", a.Role, a.Approver, newPR.Spec.Application, newPR.Spec.Domain))
+				newPR.Name, fmt.Errorf("role %q is not granted to %q by any active ChoDomainMembership for application %q domain %q that the audit log knows%s", a.Role, a.Approver, newPR.Spec.Application, newPR.Spec.Domain,
+					approval.WhyNoRole(ctx, v.Client, newPR, a.Approver, true, time.Now())))
 		}
 		allowed, err := approval.AllowedRoles(ctx, v.Client, newPR)
 		if err != nil {
 			return err
 		}
 		if !approval.HasRole(allowed, a.Role) {
-			return forbidPromotion(newPR, "%w", approval.NotCounted(newPR, a.Approver, []string{a.Role}, allowed))
+			return forbidPromotion(newPR, "%w", approval.NotCounted(newPR, a.Approver, []string{a.Role}, allowed,
+				approval.WhyNoRole(ctx, v.Client, newPR, a.Approver, true, time.Now())))
 		}
 		if !approval.Sealed(newPR, a) && !wouldHaveSeal(req, a.Seal) {
 			return forbidPromotion(newPR, notSealed, "approval")

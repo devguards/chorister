@@ -66,24 +66,33 @@ func toRenew(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 	return text, nil
 }
 
-// endedOnes says why the memberships that identity has in the application of req give no role at now, or
-// returns "". It goes behind a refusal, so an error here doesn't matter.
-func endedOnes(ctx context.Context, c client.Client, req *choristerv1alpha1.ChoOpeningRequest, identity string, now time.Time) string {
-	memberships, err := readableMemberships(ctx, c, req.Namespace)
+// whyNone says why those memberships in namespace that are about somebody give them no role at now, or
+// returns "". logged tells whether the audit log has to know them. It goes behind a refusal, so an error
+// here doesn't matter.
+func whyNone(ctx context.Context, c client.Client, namespace string, about func(*choristerv1alpha1.ChoDomainMembership) bool, logged bool, now time.Time) string {
+	memberships, err := readableMemberships(ctx, c, namespace)
 	if err != nil {
 		return ""
 	}
 	var text strings.Builder
 	for i := range memberships {
 		m := &memberships[i]
-		if m.Spec.Application != req.Spec.Application || m.Spec.Identity != identity {
+		if !about(m) {
 			continue
 		}
 		if why := ended(m, now); why != "" {
 			text.WriteString(". The membership " + m.Name + " " + why)
+		} else if logged && waitsForLog(m) {
+			text.WriteString(". The membership " + m.Name + " gives no role until the audit log has its latest change")
 		}
 	}
 	return text.String()
+}
+
+// WhyNoRole says what became of the memberships that could let identity decide about pr, to put behind a
+// refusal, or returns "".
+func WhyNoRole(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, identity string, approves bool, now time.Time) string {
+	return whyNone(ctx, c, pr.Namespace, func(m *choristerv1alpha1.ChoDomainMembership) bool { return isFor(m, pr, identity) }, approves, now)
 }
 
 // some names the first of names, and how many more there are.

@@ -84,7 +84,7 @@ An approval is for the application that is there, and not for its name. If `bank
 
 ## Who may approve
 
-Somebody with an active membership in the domain, in one of the roles in `policy.promotion.allowedRoles`. `requiredApprovers` says how many. If the change is about these rules, the ones from before decide. Asking for more people counts at once and takes nobody's approval, so somebody could write 1000. To go back, as many are enough as had to approve the last time, or 1 if nobody ever approved anything. Promotions wait for 1000 until that is approved. These can't approve:
+Somebody with an active membership in the domain, in one of the roles in `policy.promotion.allowedRoles`. Whoever is refused reads why if they had such a membership: that it ended, needs an end, or has a change that the audit log doesn't have yet. Refusals for promotions say that too. `requiredApprovers` says how many. If the change is about these rules, the ones from before decide. Asking for more people counts at once and takes nobody's approval, so somebody could write 1000. To go back, as many are enough as had to approve the last time, or 1 if nobody ever approved anything. Promotions wait for 1000 until that is approved. These can't approve:
 
 - **Whoever changed the application since the last approval**, whatever they changed. If that is everybody who could approve, take the change back, wait for `kubectl wait choapplication/shop -n cho-system --for=condition=OpeningsApproved`, and let somebody else declare it.
 - **A service account.** It takes a person.

@@ -167,7 +167,10 @@ func MayDecide(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoA
 		if app == nil {
 			counts = "" // This person can't read which ones do.
 		}
-		return "", fmt.Errorf("%q has no active ChoDomainMembership in application %q%s%s that the audit log knows%s", identity, req.Spec.Application, domains, counts, endedOnes(ctx, c, req, identity, now))
+		why := whyNone(ctx, c, req.Namespace, func(m *choristerv1alpha1.ChoDomainMembership) bool {
+			return m.Spec.Application == req.Spec.Application && m.Spec.Identity == identity
+		}, true, now)
+		return "", fmt.Errorf("%q has no active ChoDomainMembership in application %q%s%s that the audit log knows%s", identity, req.Spec.Application, domains, counts, why)
 	}
 	return counted, nil
 }

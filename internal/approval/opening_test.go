@@ -349,4 +349,10 @@ func TestMayDecideSaysWhyAMembershipGivesNoRole(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "that the audit log knows. The membership m-ben gives no rights: Restricted domain membership requires expiresAt to be set") {
 		t.Errorf("says %v", err)
 	}
+	changed := admin("ben", nil)
+	changed.Generation++
+	c = newClient(t, changed).Build()
+	if _, err := MayDecide(t.Context(), c, app, req, "ben", "", true, time.Now()); err == nil || !strings.Contains(err.Error(), "The membership m-ben gives no role until the audit log has its latest change") {
+		t.Errorf("says %v", err)
+	}
 }

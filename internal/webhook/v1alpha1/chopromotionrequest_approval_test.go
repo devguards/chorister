@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"strings"
@@ -222,6 +223,62 @@ func TestApprovalWebhook_RejectsRoleWithoutMembership(t *testing.T) {
 
 	if _, err := v.ValidateUpdate(approvalCtx("bob@chorister.dev"), oldPR, newPR); err == nil {
 		t.Fatal("a claimed role not granted by any membership must be rejected")
+	}
+}
+
+// Whoever had a role reads what became of it, from the command line and from the webhook, for an approval and a rejection.
+func TestARefusedDecisionSaysWhatBecameOfTheMembership(t *testing.T) {
+	const bob = "bob@chorister.dev"
+	past := metav1.NewTime(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	ended := func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = &past }
+	const endedText = "The membership old ended at 2026-01-02T03:04:05Z"
+	for name, tt := range map[string]struct {
+		role    string // that the other membership gives
+		change  func(*choristerv1alpha1.ChoDomainMembership)
+		want    string
+		rejects bool   // go through
+		not     string // may be in it
+	}{
+		"ended": {change: ended, want: endedText},
+		"ended, and another one that doesn't count": {role: "viewer", change: ended, want: endedText},
+		"without an end where it needs one": {change: func(m *choristerv1alpha1.ChoDomainMembership) {
+			m.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: "ExpiryRequired", Message: "No access without an end"}}
+		}, want: "The membership old gives no rights: No access without an end"},
+		"not in the audit log yet": {change: func(m *choristerv1alpha1.ChoDomainMembership) { m.Generation = 2 },
+			want: "The membership old gives no role until the audit log has its latest change", rejects: true},
+		"for another domain": {change: func(m *choristerv1alpha1.ChoDomainMembership) {
+			ended(m)
+			m.Spec.Domain = "web"
+			m.Spec.Role = "domain-admin"
+		}, not: "old"},
+	} {
+		old := approverMembership(bob, "org-admin")
+		old.Name = "old"
+		tt.change(old)
+		all := []*choristerv1alpha1.ChoDomainMembership{old}
+		if tt.role != "" {
+			all = append(all, approverMembership(bob, tt.role))
+		}
+		v := approvalValidator(t, all...)
+		rejected := approvalPR()
+		rejected.Status.Phase = choristerv1alpha1.PromotionRejected
+		rejected.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: bob, Role: cmp.Or(tt.role, "org-admin"), RejectedAt: metav1.Now()}
+		_, approves := approval.Approve(t.Context(), v.Client, approvalPR(), bob, time.Now())
+		_, admits := v.ValidateUpdate(approvalCtx(bob), approvalPR(),
+			sealed(t, v, approvalPR(choristerv1alpha1.PromotionApproval{Approver: bob, Role: cmp.Or(tt.role, "org-admin"), ApprovedAt: metav1.Now()})))
+		_, admitsRejection := v.ValidateUpdate(approvalCtx(bob), approvalPR(), sealed(t, v, rejected))
+		for what, err := range map[string]error{"approve": approves, "webhook": admits,
+			"reject": approval.Reject(t.Context(), v.Client, approvalPR(), bob, "a test", time.Now()), "webhook for a rejection": admitsRejection} {
+			if tt.rejects && strings.Contains(what, "reject") {
+				if err != nil {
+					t.Errorf("%s: %s: %v", name, what, err)
+				}
+				continue
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.want) || tt.not != "" && strings.Contains(err.Error(), "membership "+tt.not) {
+				t.Errorf("%s: %s says %v", name, what, err)
+			}
+		}
 	}
 }
 
