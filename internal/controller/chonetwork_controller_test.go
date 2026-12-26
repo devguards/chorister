@@ -416,6 +416,68 @@ var _ = Describe("ChoNetwork Controller", func() {
 		})
 	})
 
+	It("says what only lacks an approval, and what the application doesn't allow", func() {
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "network-approval"}}
+		Expect(k8sClient.Create(ctx, ns)).To(Succeed())
+		hosts := func(names ...string) *choristerv1alpha1.AppNetworkPolicy {
+			policy := &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{}}
+			for _, name := range names {
+				policy.Egress.Allowlist = append(policy.Egress.Allowlist, choristerv1alpha1.EgressTarget{Host: name, Port: 443})
+			}
+			return policy
+		}
+		app := &choristerv1alpha1.ChoApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: "waits", Namespace: ns.Name},
+			Spec: choristerv1alpha1.ChoApplicationSpec{
+				Owners: []string{"owner@example.com"},
+				Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Network: hosts("old.example.com"),
+					Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}},
+				Domains: []choristerv1alpha1.DomainSpec{{Name: "pay"}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, app) })
+		approved(app)
+		app.Spec.Policy.Network = hosts("old.example.com", "new.example.com")
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		putOnRecord(app)
+
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "out", Namespace: ns.Name},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "pay",
+				Egress: &choristerv1alpha1.NetworkEgressSpec{Allowlist: []string{"old.example.com", "new.example.com"}}}}
+		Expect(k8sClient.Create(ctx, network)).To(Succeed())
+		DeferCleanup(func() { _ = k8sClient.Delete(ctx, network) })
+		ready := func() *metav1.Condition {
+			GinkgoHelper()
+			key := client.ObjectKeyFromObject(network)
+			_, err := (&ChoNetworkReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewMemoryLogger()}).Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(k8sClient.Get(ctx, key, network)).To(Succeed())
+			return meta.FindStatusCondition(network.Status.Conditions, "Ready")
+		}
+
+		By("one host that is approved and one that isn't yet")
+		condition := ready()
+		Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+		Expect(condition.Reason).To(Equal("NotApproved"))
+		Expect(condition.Message).To(And(ContainSubstring("new.example.com"), ContainSubstring("chorister requests --app waits"),
+			Not(ContainSubstring("old.example.com")), Not(ContainSubstring("not in the application's approved allowlist"))))
+
+		By("and one that the application doesn't name")
+		network.Spec.Egress.Allowlist = append(network.Spec.Egress.Allowlist, "other.example.com")
+		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		condition = ready()
+		Expect(condition.Reason).To(Equal("ValidationFailed"))
+		Expect(condition.Message).To(And(ContainSubstring(`"other.example.com" is not in the application's approved allowlist`),
+			Not(ContainSubstring(`"new.example.com" is not in`)), ContainSubstring("no approval for it is in force")))
+
+		By("after the approval")
+		approved(app)
+		network.Spec.Egress.Allowlist = network.Spec.Egress.Allowlist[:2]
+		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		Expect(ready().Status).To(Equal(metav1.ConditionTrue))
+	})
+
 	It("closes what a ChoNetwork no longer declares", func() {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "network-closing"}}
 		Expect(k8sClient.Create(ctx, ns)).To(Succeed())

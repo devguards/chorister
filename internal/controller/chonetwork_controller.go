@@ -127,12 +127,17 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// host off the allowlist means the open path too, not only the next edit.
 	var validationErrors []string
 	var wanted, left []*unstructured.Unstructured
-	var waiting []string
+	var waiting, unapproved []string
 	open := network // as far as its paths may be open
 	if refused {
 		validationErrors = []string{err.Error()}
 	} else {
 		wanted, validationErrors = validation.CompileNetwork(network, allowed, dns)
+		// The same by what the application declares, for the message only: what that allows and is closed waits for an approval.
+		rules, forbidden := validation.CompileNetwork(network, app, dns)
+		if unapproved = without(openedBy(network, app, rules), openedBy(network, allowed, wanted)); len(unapproved) > 0 {
+			validationErrors = forbidden
+		}
 		// What is still declared of the paths that the audit log has.
 		known, knownApp := onlyPaths(network, allowed, pathsOnRecord(network))
 		left, _ = validation.CompileNetwork(known, knownApp, dns)
@@ -141,8 +146,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			declared := openedBy(network, allowed, wanted)
 			open, allowed = known, knownApp
 			wanted, _ = validation.CompileNetwork(open, allowed, dns)
-			paths := openedBy(open, allowed, wanted)
-			waiting = slices.DeleteFunc(declared, func(path string) bool { return slices.Contains(paths, path) })
+			waiting = without(declared, openedBy(open, allowed, wanted))
 		}
 	}
 	for _, object := range slices.Concat(wanted, left) {
@@ -193,6 +197,11 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if jwt != nil {
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "JWTNotEnforced", jwt.Message+". "+ready.Message
 	}
+	if len(unapproved) > 0 {
+		ready.Status, ready.Reason = metav1.ConditionFalse, "NotApproved"
+		ready.Message = fmt.Sprintf("Application %[1]s declares this, but no approval for it is in force, so it is closed: %[2]s. Who can approve: chorister requests --app %[1]s",
+			app.Name, strings.Join(unapproved, ", "))
+	}
 	if len(waiting) > 0 {
 		ready.Status, ready.Reason = metav1.ConditionFalse, reasonWaitingForAuditLog
 		ready.Message = fmt.Sprintf("Closed until the audit log has the latest change of application %s: %s", app.Name, strings.Join(waiting, ", "))
@@ -205,7 +214,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, reason, changed
 	}
 	if len(validationErrors) > 0 {
-		if len(waiting) > 0 {
+		if len(waiting)+len(unapproved) > 0 {
 			validationErrors = append(validationErrors, ready.Message)
 		}
 		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "ValidationFailed", strings.Join(validationErrors, "; ")
@@ -230,6 +239,11 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{RequeueAfter: uneditedInterval}, nil
 	}
 	return lookAgain(network, ctrl.Result{}), nil
+}
+
+// without returns the paths that aren't in others.
+func without(paths, others []string) []string {
+	return slices.DeleteFunc(paths, func(path string) bool { return slices.Contains(others, path) })
 }
 
 // jwtCondition says that nobody checks the login an ingress asks for, and what is published in

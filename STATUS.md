@@ -194,7 +194,8 @@ means:
   every other closing doesn't wait for the audit log, nor for somebody who keeps writing the
   same object (chorister saves its status also when the rest changed meanwhile); a deleted ChoNetwork itself stays until
   the log has it. A path that its spec or its application adds opens when the log has that change;
-  until then `Ready` is False (`WaitingForAuditLog`) and names it. What the application adds has to be approved first. `ingress.from`
+  until then `Ready` is False (`WaitingForAuditLog`) and names it. What the application adds has to be approved first: `Ready` is False (`NotApproved`) and names
+  the path. A host that the application doesn't name at all is `ValidationFailed`. `ingress.from`
   can only be `internet`. That opens one port on
   the pods of the service with the name of the ChoNetwork, for Cilium's gateway and nobody
   else. chorister makes that gateway, `chorister-internet-gateway`, one for each production
