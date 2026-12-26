@@ -350,11 +350,17 @@ func TestApplicationTakenAwayPastChorister(t *testing.T) {
 }
 
 func TestChangedListOfApplications(t *testing.T) {
-	refused := logged("unknown", "ApplicationRecordRefused", "ConfigMap/chorister-audit-head", "claimed", "blog", "reason", "no seal")
-	refused.Application = ""
-	s := newSummary(&Manifest{Application: shop}, &content{log: chainOf(t, 120, founded(aLife()[:3], []audit.Event{refused})...), declared: &declared{}})
-	s.findingsSection()
-	expectText(t, s.String(), []string{"The end of the audit log that chorister keeps, with its list of applications, was changed, and not by chorister", "the list named blog", "The reason: no seal"}, nil)
+	for claimed, says := range map[string]string{
+		"blog":       "the list had only the application blog",
+		"blog, shop": "the list had only the applications blog, shop",
+		"":           "the list of applications was empty",
+	} {
+		refused := logged("unknown", "ApplicationRecordRefused", "ConfigMap/chorister-audit-head", "claimed", claimed, "reason", "no seal")
+		refused.Application = ""
+		s := newSummary(&Manifest{Application: shop}, &content{log: chainOf(t, 120, founded(aLife()[:3], []audit.Event{refused})...), declared: &declared{}})
+		s.findingsSection()
+		expectText(t, s.String(), []string{"The end of the audit log that chorister keeps, with its list of applications, was changed, and not by chorister", says + ". chorister made", "The reason: no seal"}, nil)
+	}
 }
 
 // Whoever may make applications in a namespace of their own can't end what is wrong here.

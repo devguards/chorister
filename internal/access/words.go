@@ -28,6 +28,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
+// OpensNothing is what Opens says of a policy that opens no way.
+const OpensNothing = "opens nothing"
+
 // Opens says in words what one policy opens, like "lets in namespace outside, any port".
 // It is for policies that are gone, which Compare can't look at any more. An empty text
 // means that nobody can tell, not that it opens nothing.
@@ -64,7 +67,7 @@ func Opens(o *unstructured.Unstructured) string {
 		}
 	}
 	if len(words) == 0 {
-		return "opens nothing"
+		return OpensNothing
 	}
 	return strings.Join(words, "; ")
 }

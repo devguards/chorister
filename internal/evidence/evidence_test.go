@@ -497,6 +497,14 @@ func TestFindingsFromEvents(t *testing.T) {
 		"a policy next to the audit log": {events: []audit.Event{event("MonitoringGuestFound", "guest", "NetworkPolicy cho-monitoring/x", "found", everybody)}, holds: []string{
 			"**Something next to the audit log and the metrics that is not from chorister**: NetworkPolicy cho-monitoring/x lets in namespace outside, any port. " +
 				"It can let others reach them. The check audit-log-access says whether the network is open now. Since 2026-01-01 01:00:00 (see event 1)"}},
+		"a policy next to the audit log that opens nothing": {events: []audit.Event{event("MonitoringGuestFound", "guest", "NetworkPolicy cho-monitoring/x", "found", `{"spec":{"podSelector":{},"policyTypes":["Ingress"]}}`)}, holds: []string{
+			"**Something next to the audit log and the metrics that is not from chorister**: NetworkPolicy cho-monitoring/x opens nothing now. " +
+				"Rules like this one can let others reach them, so look at who made it. The check audit-log-access says whether the network is open now. Since 2026-01-01 01:00:00 (see event 1)"}},
+		"a policy next to the audit log that opened nothing": {events: []audit.Event{
+			event("MonitoringGuestFound", "guest", "NetworkPolicy cho-monitoring/x", "found", `{"spec":{"podSelector":{},"policyTypes":["Ingress"]}}`),
+			event("MonitoringGuestGone", "guest", "NetworkPolicy cho-monitoring/x")}, ended: []string{
+			"From 2026-01-01 01:00:00 to 02:00:00: **Something next to the audit log and the metrics that is not from chorister**: NetworkPolicy cho-monitoring/x opened nothing. " +
+				"Rules like this one can let others reach them, so look at who made it. The check audit-log-access says whether the network is open now (see events 1 and 2)"}},
 		"rights and components": {events: []audit.Event{
 			event("UnpromotedComponentFound", "component", "ChoCompute shop-web/api", "found", "{}"),
 			event("ForeignRoleBindingFound", "binding", "RoleBinding shop-web/x", "found", `{"spec":{"roleRef":{"name":"admin"},"subjects":[{"name":"eve"}]}}`),

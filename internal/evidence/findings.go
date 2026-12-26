@@ -1016,9 +1016,13 @@ func (s *summary) findForeign(f *findings) (strays []stray) {
 					strays = append(strays, stray{found, name, opened})
 				}
 			case ofGuest:
+				opened, advice := opens(name, e.detail("found")), "It can let others reach them"
+				if opened == access.OpensNothing {
+					opened, advice = map[bool]string{false: "opens nothing now", true: "opened nothing"}[e.ended()], "Rules like this one can let others reach them, so look at who made it"
+				}
 				found := e.finding(pathOpen, "Something next to the audit log and the metrics that is not from chorister",
-					strings.TrimSuffix(name+" "+opens(name, e.detail("found")), " ")+rights(e.detail("found")))
-				found.about, found.advice = []string{name}, "It can let others reach them. The check audit-log-access says whether the network is open now"
+					strings.TrimSuffix(name+" "+opened, " ")+rights(e.detail("found")))
+				found.about, found.advice = []string{name}, advice+". The check audit-log-access says whether the network is open now"
 				f.add(found)
 			case "binding":
 				found := e.finding(otherRights, "Rights that no membership gives", name+where+rights(e.detail("found")))
@@ -1211,8 +1215,14 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			found.about, found.advice = []string{e.Resource}, whoDidIt
 		case "ApplicationRecordRefused":
 			found.title = "The end of the audit log that chorister keeps, with its list of applications, was changed, and not by chorister"
-			found.detail = fmt.Sprintf("the list named %s. chorister made a new one of those that were there. One that somebody took away before that can be missing in the log. The reason: %s",
-				cmp.Or(e.Details["claimed"], "none"), e.Details["reason"])
+			claimed := e.Details["claimed"]
+			had := "the list of applications was empty"
+			if strings.Contains(claimed, ", ") {
+				had = "the list had only the applications " + claimed
+			} else if claimed != "" {
+				had = "the list had only the application " + claimed
+			}
+			found.detail = had + ". chorister made a new one of those that were there. One that somebody took away before that can be missing in the log. The reason: " + e.Details["reason"]
 			found.about, found.advice = []string{e.Resource}, whoDidIt
 		case "DomainNamespaceDeleted", "ArchivedComponentDeleted":
 			databases := e.Details["withoutBackup"]
