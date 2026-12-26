@@ -198,28 +198,50 @@ func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *chorist
 	return unstructured.SetNestedField(own.Object, from, "spec", "initialData", "restore", "fromBackup")
 }
 
-// tookBackup returns what wal-g calls the backup that db began with for its spec.restoreTime. That was fixed when chorister made the database.
-func (r *ChoDatabaseReconciler) tookBackup(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (string, error) {
-	if db.Spec.RestoreTime == nil {
-		return "", nil
+// beganWith returns the backup that cluster, the SGCluster of db, was made to begin with, or nil if it began empty or nobody can say it any more. It goes by the
+// SGBackup, because a promotion can have changed the spec of db since. Its name in the bucket was fixed then, if db goes back to a certain time.
+func (r *ChoDatabaseReconciler) beganWith(ctx context.Context, db *choristerv1alpha1.ChoDatabase, cluster *unstructured.Unstructured) (*choristerv1alpha1.RestoredBackup, error) {
+	name := beginningOf(cluster)
+	if name == "" {
+		return nil, nil
 	}
-	took := &unstructured.Unstructured{}
-	took.SetGroupVersionKind(sgBackupGVK)
-	if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: restoredName(db)}, took); err != nil {
-		return "", client.IgnoreNotFound(err)
+	began := &choristerv1alpha1.RestoredBackup{}
+	if at, _, _ := unstructured.NestedString(cluster.Object, "spec", "initialData", "restore", "fromBackup", "pointInTimeRecovery", "restoreToTimestamp"); at != "" {
+		to, err := time.Parse(time.RFC3339, at)
+		if err != nil {
+			return nil, fmt.Errorf("read to which time %s goes back: %w", cluster.GetName(), err)
+		}
+		began.Time = &metav1.Time{Time: to}
 	}
-	name, _, _ := unstructured.NestedString(took.Object, "status", "internalName")
-	return name, nil
+	backup := &unstructured.Unstructured{}
+	backup.SetGroupVersionKind(sgBackupGVK)
+	if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: name}, backup); client.IgnoreNotFound(err) != nil {
+		return nil, fmt.Errorf("read which backup %s took: %w", cluster.GetName(), err)
+	}
+	folder, _, _ := unstructured.NestedString(backup.Object, "status", "backupPath")
+	in, _, _ := unstructured.NestedString(backup.Object, "status", "sgBackupConfig", "storage", "s3Compatible", "bucket")
+	switch {
+	case folder != "" && in != "":
+		began.Path = "s3://" + in + "/" + folder
+	case name == wantedBeginning(db):
+		began.Path, began.Time = db.Spec.RestoreFrom, db.Spec.RestoreTime.DeepCopy()
+	default:
+		return nil, nil
+	}
+	if began.Time != nil {
+		began.Backup, _, _ = unstructured.NestedString(backup.Object, "status", "internalName")
+	}
+	return began, nil
 }
 
-// sayRestored adds to ready, the condition of db, what became of the backup that db names, and
-// notes in its status once it runs with it. noNode is whether its pod has none: the backup isn't the reason then.
+// sayRestored adds to ready, the condition of db, what became of the backup that db names, and notes in its status once it runs with the one that it
+// began with. That can be another one than in its spec, or none is there any more: a promotion can change the spec while a big backup is still being read.
+// noNode is whether its pod has none: the backup isn't the reason then.
 func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan, noNode bool, ready *metav1.Condition) error {
-	if db.Spec.RestoreFrom == "" {
-		return nil
-	}
 	if plan.app == nil {
-		ready.Message += ". It began empty: only production begins with the backup in spec.restoreFrom"
+		if db.Spec.RestoreFrom != "" {
+			ready.Message += ". It began empty: only production begins with the backup in spec.restoreFrom"
+		}
 		return nil
 	}
 	if !hasRestored(db) {
@@ -228,7 +250,21 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 		if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}, cluster); err != nil {
 			return err
 		}
-		if from, _, _ := unstructured.NestedString(cluster.Object, "spec", "initialData", "restore", "fromBackup", "name"); from != restoredName(db) {
+		began, err := r.beganWith(ctx, db, cluster)
+		if err != nil {
+			return err
+		}
+		if began != nil && db.Status.Restored == nil && ready.Status == metav1.ConditionTrue {
+			if err := r.recordRestored(ctx, plan.app, db, cluster, began); err != nil {
+				return err
+			}
+			began.At = metav1.Now()
+			db.Status.Restored = began
+		}
+		if db.Spec.RestoreFrom == "" {
+			return nil
+		}
+		if from := beginningOf(cluster); from != restoredName(db) {
 			ready.Status, ready.Reason = metav1.ConditionFalse, "NotRestored"
 			if left, err := neverBegan(ctx, r.Client, db); err != nil {
 				return err
@@ -243,27 +279,19 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 			ready.Message = "It had data already, so it didn't begin with the backup in spec.restoreFrom. " + ready.Message
 			return nil
 		}
-		if noNode && ready.Status != metav1.ConditionTrue {
-			return nil
-		}
-		took, err := r.tookBackup(ctx, db)
-		if err != nil {
-			return fmt.Errorf("read which backup %s took: %w", cluster.GetName(), err)
-		}
 		if ready.Status != metav1.ConditionTrue {
+			if noNode {
+				return nil
+			}
 			ready.Message += ". It begins with the backup " + db.Spec.RestoreFrom + asOf(db.Spec.RestoreTime) + ", and doesn't start if that isn't in the bucket"
 			if db.Spec.RestoreTime != nil {
-				ready.Message += ". For that time it takes " + cmp.Or(took, "a backup") + ` and the changes after it. If the log of its container patroni says "recovery ended before configured recovery target was reached", ` +
+				ready.Message += ". For that time it takes " + cmp.Or(began.Backup, "a backup") + ` and the changes after it. If the log of its container patroni says "recovery ended before configured recovery target was reached", ` +
 					"PostgreSQL found no change after that time, and never starts like this. Then all changes that it can read are from before that time, and it gets those without spec.restoreTime"
 			}
 			ready.Message += fmt.Sprintf(". If it never starts (kubectl logs -n %s %s-0 -c patroni --previous), promote it with another spec.restoreFrom or spec.restoreTime, or without. "+
 				"As long as nothing ever ran in it, that takes its place", db.Namespace, cluster.GetName())
 			return nil
 		}
-		if err := r.recordRestored(ctx, plan.app, db, cluster, took); err != nil {
-			return err
-		}
-		db.Status.Restored = &choristerv1alpha1.RestoredBackup{Path: db.Spec.RestoreFrom, Time: db.Spec.RestoreTime.DeepCopy(), Backup: took, At: metav1.Now()}
 	}
 	ready.Message += ". It began with the backup " + db.Status.Restored.Path + asOf(db.Status.Restored.Time)
 	return nil
@@ -271,13 +299,14 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 
 // recordRestored writes to the audit log that db runs with its backup, once for each SGCluster. Only this event has for certain which backup it
 // was: the bucket can be away when somebody asks for the promotion.
-func (r *ChoDatabaseReconciler) recordRestored(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, cluster client.Object, took string) error {
-	details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "backup": db.Spec.RestoreFrom}
-	if at := db.Spec.RestoreTime; at != nil {
-		details["asItWasAt"], details["tookBackup"] = at.UTC().Format(time.RFC3339), took
+func (r *ChoDatabaseReconciler) recordRestored(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, cluster client.Object, began *choristerv1alpha1.RestoredBackup) error {
+	details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "backup": began.Path}
+	if at := began.Time; at != nil {
+		details["asItWasAt"], details["tookBackup"] = at.UTC().Format(time.RFC3339), began.Backup
 	}
 	last := app.Status.Promoted[db.Spec.Domain].Resources
-	if i := slices.IndexFunc(last, func(c choristerv1alpha1.PromotedComponent) bool { return c.Kind == kindDatabase && c.Name == db.Name }); i >= 0 && last[i].Request != "" {
+	if i := slices.IndexFunc(last, func(c choristerv1alpha1.PromotedComponent) bool { return c.Kind == kindDatabase && c.Name == db.Name }); i >= 0 && last[i].Request != "" &&
+		beginningOf(cluster) == wantedBeginning(db) { // Else a promotion after the one that brought it.
 		details["request"] = last[i].Request
 	}
 	event := newAuditEvent(app, "DatabaseRestored", auditActorController, auditResultSuccess, details, string(db.UID), string(cluster.GetUID()))
@@ -529,8 +558,8 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 		}
 		if left, err := neverBegan(ctx, target, there); err != nil {
 			return nil, err
-		} else if left != nil {
-			if left.doubt == "" && left.with != wantedBeginning(db) {
+		} else if left != nil && left.doubt == "" {
+			if left.with != wantedBeginning(db) {
 				one := givenUp{says: fmt.Sprintf("%s%s. What production has of it is deleted: %s", beginsAgain(db.Name), inWords(howBegins(db)), left.says(sgClusterName(db)))}
 				for i := range left.claims {
 					one.uids = append(one.uids, string(left.claims[i].UID))
@@ -546,6 +575,7 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 			}
 			continue
 		}
+		// One that ran, or can have: then it can still have lost its data since.
 		if there.Status.LastBackup == nil || there.Status.LastBackup.Path != db.Spec.RestoreFrom {
 			continue
 		}
@@ -644,16 +674,17 @@ func (content promotionContent) cantRestore(ctx context.Context, target client.C
 				continue
 			}
 			if there, ok := production.get(r.kind, db.Name).(*choristerv1alpha1.ChoDatabase); ok {
-				if left, err := neverBegan(ctx, target, there); err != nil {
-					return "", err
-				} else if left != nil && left.doubt != "" {
-					return fmt.Sprintf("ChoDatabase/%s in production was to begin with SGBackup %s. A promotion can take its place only as long as chorister is sure that it never began, and it isn't: %s. "+
-						"Ask again if that changes. Else take out spec.restoreFrom, or have the one in production archived and deleted first", db.Name, left.with, left.doubt), nil
-				}
 				claims, what, loose, err := lostForGood(ctx, target, namespace, sgClusterName(db))
 				if err != nil {
 					return "", err
-				} else if len(loose) > 0 && there.Status.LastBackup != nil && there.Status.LastBackup.Path == db.Spec.RestoreFrom {
+				}
+				if left, err := neverBegan(ctx, target, there); err != nil {
+					return "", err
+				} else if left != nil && left.doubt != "" && (len(claims) == 0 || there.Status.LastBackup == nil) {
+					return fmt.Sprintf("ChoDatabase/%s in production was to begin with SGBackup %s. A promotion can take its place only as long as chorister is sure that it never began, and it isn't: %s. "+
+						"Ask again if that changes. Else take out spec.restoreFrom, or have the one in production archived and deleted first", db.Name, left.with, left.doubt), nil
+				}
+				if len(loose) > 0 && there.Status.LastBackup != nil && there.Status.LastBackup.Path == db.Spec.RestoreFrom {
 					return fmt.Sprintf("ChoDatabase/%s can begin again with its backup (%s), but Kubernetes would delete the data on that disk if the machine comes back. "+
 						`First keep it: kubectl patch pv %s -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'. Then make a new request`, db.Name, what, strings.Join(loose, " ")), nil
 				} else if len(claims) > 0 && there.Status.LastBackup == nil {

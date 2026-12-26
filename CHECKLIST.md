@@ -56,8 +56,6 @@ Here is only what somebody would notice, the most important first. Finished line
       succeeds in those seconds, the database stays with that data, which is right, but the request then ends as `Completed`. If the bucket goes away in them, chorister waits, and
       without `spec.restoreFrom` `Ready` doesn't say so.
 - [ ] **Nobody looked at a promotion that archives a database while it is being replaced** (its sandbox doesn't have the database any more). It doesn't wait, and no test covers it.
-- [ ] **A database that runs with its backup isn't noted as restored if a promotion took `spec.restoreFrom` out before it ran** (tested). Later requests then say that it goes on to
-      begin, no event names the backup, and if its machine is lost, its last backup can't be promoted: the data can only come back by hand.
 - [ ] **Approvers aren't told that a path has no backup** (seen). Without `spec.restoreTime`, chorister doesn't look into the bucket, so a request with a path
       where nothing is has no warning, and the database never starts.
 - [ ] **After a change of the bucket in the ChoCluster, an empty new bucket counts as a sign that a database never ran** (seen in a test). So does a disk with

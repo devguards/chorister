@@ -567,7 +567,8 @@ means:
     reached the bucket, also with everything else gone, the application too. Only a backup of the same application, domain and
     database is taken, and never over data that is there (for data that can't come back, see "A machine that never comes back"): then the promotion fails and says how to go on, also if only the volume claim is left. With a path that isn't in the bucket the database doesn't
     start, and never begins empty. Approvers see the path first, the events of the promotion and part 3 of the evidence name it, and `status.restored`
-    says when it was done. A sandbox begins empty.
+    says when it was done. That goes by what the database began with, also if another promotion took `spec.restoreFrom` out or changed it while the backup was still being read
+    (tested only). `DatabaseRestored` then names the backup and no request, because the latest promotion isn't the one that brought it. A sandbox begins empty.
   - **As it was at a certain time:** with `spec.restoreTime` beside it, chorister takes the newest backup in that folder that was complete by then and still has its
     data, and StackGres has PostgreSQL stop at that time (`pointInTimeRecovery`). The request (`restorePoints`), the page, the CLI, the events and the evidence name
     the time and the backup, and `status.restored` keeps both. A time in the future, before the end of every backup, after the last file in the bucket, or behind a missing file is refused.

@@ -725,4 +725,114 @@ var _ = Describe("A database that never began with its backup", func() {
 		Expect((&ChoDatabaseReconciler{Client: c}).sayRestored(ctx, w.db, &backupPlan{app: w.app}, false, &ready)).To(Succeed())
 		Expect(ready.Message).To(ContainSubstring("promote it with another spec.restoreFrom or spec.restoreTime, or without"))
 	})
+
+	// runs makes w one that began with its backup and has been running since, but that chorister hasn't noted as restored. Another promotion took
+	// spec.restoreFrom out while the backup was still being read.
+	const own = "s3://safe/" + unbornFolder
+	runs := func() {
+		w.db.Spec.RestoreFrom, w.db.Spec.RestoreTime = "", nil
+		Expect(unstructured.SetNestedField(w.cluster.Object, "2026-12-26T09:00:00Z", "spec", "initialData", "restore", "fromBackup", "pointInTimeRecovery", "restoreToTimestamp")).To(Succeed())
+		began := ofStackGres(w.db, sgBackupGVK, map[string]any{"sgCluster": "bank-pay.pay-main", "managedLifecycle": false})
+		began.SetName(beginningOf(w.cluster))
+		began.Object["status"] = map[string]any{"internalName": "base_000000010000000000000005", "backupPath": strings.TrimPrefix(unbornFrom, "s3://safe/"),
+			"sgBackupConfig": map[string]any{"storage": map[string]any{"type": "s3Compatible", "s3Compatible": map[string]any{"bucket": "safe"}}}}
+		w.more = append(w.more, began)
+		w.config.Annotations["initialize"] = "7588437711498739716"
+		w.leader.Annotations = map[string]string{"leader": "pay-main-0", "ttl": "30", "acquireTime": "2026-12-26T10:03:00Z", "renewTime": time.Now().UTC().Format(time.RFC3339)}
+		w.pod.Status.ContainerStatuses[0] = corev1.ContainerStatus{Name: "patroni", Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: at("10:02:00")}}}
+		w.db.Status.LastBackup = &choristerv1alpha1.DatabaseBackup{Path: own, StartedAt: at("10:20:00")}
+	}
+	// notes has chorister look at w once, and returns what it says.
+	notes := func(c client.Client, status metav1.ConditionStatus) metav1.Condition {
+		GinkgoHelper()
+		ready := metav1.Condition{Status: status, Message: "Runs"}
+		w.app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{
+			{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "main"}, Request: "pay-2"}}}}
+		Expect((&ChoDatabaseReconciler{Client: c, AuditLogger: log}).sayRestored(ctx, w.db, &backupPlan{app: w.app}, false, &ready)).To(Succeed())
+		return ready
+	}
+
+	It("is noted as restored once it runs, by what it began with, when a promotion took spec.restoreFrom out in between", func() {
+		runs()
+		c := starts()
+		Expect(notes(c, metav1.ConditionFalse).Message).To(Equal("Runs"))
+		Expect(w.db.Status.Restored).To(BeNil(), "it doesn't run yet")
+		for range 2 {
+			Expect(notes(c, metav1.ConditionTrue)).To(And(HaveField("Status", metav1.ConditionTrue), HaveField("Message", "Runs")))
+		}
+		Expect(w.db.Status.Restored).To(And(HaveField("Path", unbornFrom), HaveField("Time.Time", BeTemporally("==", at("09:00:00").Time)), HaveField("Backup", "base_000000010000000000000005")))
+		Expect(log.GetEvents()).To(ConsistOf(And(HaveField("Action", "DatabaseRestored"), HaveField("Details", Equal(map[string]string{ // not pay-2, which brought no backup
+			"database": "pay/main", "backup": unbornFrom, "asItWasAt": "2026-12-26T09:00:00Z", "tookBackup": "base_000000010000000000000005"})))))
+		_, warns, _ := asks(c, wants("", nil))
+		Expect(warns).To(BeEmpty(), "it runs, and doesn't begin any more")
+	})
+
+	It("is noted as restored with what it began with, and not with another backup in its spec", func() {
+		runs()
+		w.db.Spec.RestoreFrom = unbornOther
+		c := starts()
+		ready := notes(c, metav1.ConditionTrue)
+		Expect([]any{ready.Status, ready.Reason}).To(Equal([]any{metav1.ConditionFalse, "NotRestored"}))
+		Expect(ready.Message).To(And(ContainSubstring("had data already"), Not(ContainSubstring("goes on to begin"))))
+		Expect(w.db.Status.Restored).To(HaveField("Path", unbornFrom))
+		Expect(log.GetEvents()).To(ConsistOf(HaveField("Details", And(HaveKeyWithValue("backup", unbornFrom), Not(HaveKey("request"))))))
+	})
+
+	It("isn't noted as restored if nobody can say with what, and that is no error", func() {
+		runs()
+		w.more = nil
+		c := starts()
+		Expect(notes(c, metav1.ConditionTrue).Message).To(Equal("Runs"))
+		Expect(w.db.Status.Restored).To(BeNil())
+		Expect(log.GetEvents()).To(BeEmpty())
+	})
+
+	// loses takes the machine of w away.
+	loses := func() {
+		w.leader.Annotations["renewTime"], w.pod = "2026-12-26T11:00:00Z", nil
+		w.volume.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimRetain
+		w.volume.Spec.NodeAffinity = &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+			MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: []string{"m2"}}}}}}}
+		w.more = append(w.more, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "m1", Labels: map[string]string{corev1.LabelHostname: "m1"}}})
+	}
+	DescribeTable("that ran after all begins again with its last backup when its machine is lost", func(noted bool) {
+		runs()
+		if noted {
+			w.db.Status.Restored = &choristerv1alpha1.RestoredBackup{Path: unbornFrom, At: at("10:03:00")}
+		}
+		By("not while it runs")
+		gives, _, problem := asks(starts(), wants(own, nil))
+		Expect(gives).To(BeEmpty())
+		Expect(problem).NotTo(BeEmpty())
+
+		By("not with another backup than its last one")
+		loses()
+		gives, _, problem = asks(starts(), wants(unbornOther, nil))
+		Expect(gives).To(BeEmpty())
+		Expect(problem).To(And(ContainSubstring("its last backup is another one"), ContainSubstring(own)))
+
+		By("not if Kubernetes would delete its data when the machine comes back")
+		w.volume.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimDelete
+		gives, _, problem = asks(starts(), wants(own, nil))
+		Expect(gives).To(BeEmpty())
+		Expect(problem).To(ContainSubstring("First keep it"))
+
+		By("but with that one")
+		w.volume.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimRetain
+		c := starts()
+		gives, _, problem = asks(c, wants(own, nil))
+		Expect(problem).To(BeEmpty())
+		Expect(gives).To(And(ContainSubstring("which isn't in the cluster any more"), Not(ContainSubstring("never began"))))
+		approves(c, wants(own, nil), gives)
+		for range 3 {
+			_ = round(c)
+		}
+		uid, with := begins(c)
+		Expect(uid).NotTo(Equal("c1"))
+		Expect(with).To(Equal("pay-main-from-2026-12-26-10-01-17"))
+		Expect(log.GetEvents()).To(ConsistOf(And(HaveField("Action", "DatabaseBeginsAgain"), HaveField("Details", And(HaveKeyWithValue("backup", own), HaveKeyWithValue("request", "pay-2"))))))
+	},
+		Entry("noted as restored", true),
+		Entry("not noted as restored", false),
+	)
 })
