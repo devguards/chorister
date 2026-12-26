@@ -106,6 +106,9 @@ func restoredName(db *choristerv1alpha1.ChoDatabase) string {
 	return sgClusterName(db) + "-from-" + path.Base(path.Dir(db.Spec.RestoreFrom))
 }
 
+// wouldBeEmpty begins what a restoreError says while the backup can't be read.
+const wouldBeEmpty = "It isn't made, because it would begin empty and not with its backup: "
+
 // beginWithBackup makes own, the SGCluster of db, begin with the backup that db names, if db is in
 // production and has no data yet. Only the files in the bucket have to be there: it writes the
 // SGBackup that StackGres wants to see for them.
@@ -120,13 +123,10 @@ func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *chorist
 	if there, err := lastbackup.WithData(ctx, liveReader{r.Client}, db.Namespace); err != nil {
 		return err
 	} else if slices.Contains(there, own.GetName()) {
-		if problem != "" {
-			return nil
-		}
-		return r.makeRoom(ctx, db, plan)
+		return r.makeRoom(ctx, db, plan, problem)
 	}
 	if problem != "" {
-		return restoreError("It isn't made, because it would begin empty and not with its backup: " + problem)
+		return restoreError(wouldBeEmpty + problem)
 	}
 	before := db.DeepCopy()
 	storage := &unstructured.Unstructured{} // with the defaults of StackGres
@@ -265,8 +265,9 @@ func podWith(ctx context.Context, c client.Client, claim *corev1.PersistentVolum
 
 // makeRoom deletes what is left of db, so that it can begin again with its backup. It does so only with the volume claims that
 // the approvers gave up, and only as long as their data can't come back. It returns a restoreError until all of it is gone, and
-// nothing if there is data that stays. Then nothing is given up any more: a later loss needs another approval.
-func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan) error {
+// nothing if there is data that stays. Then nothing is given up any more: a later loss needs another approval. problem is why
+// the backup can't be read now, or empty: it deletes nothing then.
+func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan, problem string) error {
 	name := client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}
 	cluster, err := clusterNow(ctx, r.Client, name)
 	if err != nil || db.Annotations[givesUpAnnotation] == "" {
@@ -282,7 +283,13 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 		delete(db.Annotations, givesUpAnnotation)
 		return r.Patch(ctx, db.DeepCopy(), client.MergeFrom(before)) // db keeps what isn't saved yet.
 	}
-	if cluster != nil && cluster.GetDeletionTimestamp() == nil {
+	begins := cluster == nil || cluster.GetDeletionTimestamp() != nil
+	if problem != "" && begins {
+		return restoreError(wouldBeEmpty + problem)
+	} else if problem != "" {
+		return nil
+	}
+	if !begins {
 		details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "backup": db.Spec.RestoreFrom, "givenUp": what,
 			"request": strings.Fields(db.Annotations[givesUpAnnotation])[0]}
 		if last := db.Status.LastBackup; last != nil && last.Path == db.Spec.RestoreFrom {
@@ -342,7 +349,7 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 	for _, r := range content {
 		db, ok := r.object.(*choristerv1alpha1.ChoDatabase)
 		there, isThere := production.get(r.kind, r.object.GetName()).(*choristerv1alpha1.ChoDatabase)
-		if !ok || !isThere || db.Spec.RestoreFrom == there.Spec.RestoreFrom ||
+		if !ok || !isThere ||
 			there.Status.LastBackup == nil || there.Status.LastBackup.Path != db.Spec.RestoreFrom {
 			continue
 		}
@@ -386,7 +393,12 @@ func (content promotionContent) cantRestore(ctx context.Context, target client.C
 			continue
 		}
 		if there, ok := production.get(r.kind, db.Name).(*choristerv1alpha1.ChoDatabase); ok && there.Spec.RestoreFrom == db.Spec.RestoreFrom {
-			continue // An earlier promotion brought it.
+			claims, _, _, err := lostForGood(ctx, target, namespace, sgClusterName(db))
+			if err != nil {
+				return "", err
+			} else if len(claims) == 0 {
+				continue // An earlier promotion brought it. If its data is lost since then, it needs another approval.
+			}
 		}
 		bucket, err := compiler.DatabaseBucket(ctx, target)
 		if err != nil {

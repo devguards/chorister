@@ -1292,6 +1292,53 @@ var _ = Describe("A database with StackGres", func() {
 				Entry("but not with a claim without a volume", "", "has data in production", of, []client.Object{claim.DeepCopy(), node("m1")}),
 			)
 
+			It("and needs another approval when there was one, the machine came back, and it is lost again", func() {
+				namespace, db := databaseAtWork()
+				there := inProduction(of)
+				there.Spec.RestoreFrom, db.Spec.RestoreFrom = of, of // since the first approval; the folder is that of the SGCluster
+				content, production, writes := promotionContent{{"ChoDatabase", db}}, promotionContent{{"ChoDatabase", there}}, 0
+				c := withStackGres(&writes, append(append(on("data", "u1", "m2"), node("m1")), namespace, there, bucket.DeepCopy())...)
+				gives, err := content.givesUp(ctx, c, "bank-pay", production)
+				Expect(err).NotTo(HaveOccurred())
+				problem, err := content.cantRestore(ctx, c, "bank-pay", production)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(problem).To(BeEmpty())
+				Expect(gives).To(HaveKey("main"), "the promotion completes, says nothing, and changes nothing")
+
+				c = withStackGres(&writes, append(append(unsafe(on("data", "u1", "m2")), node("m1")), namespace, there, bucket.DeepCopy())...)
+				problem, err = content.cantRestore(ctx, c, "bank-pay", production)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(problem).To(ContainSubstring("kubectl patch pv pv-data -p"))
+			})
+
+			It("and an approval doesn't outlive the return of the machine when the bucket has a problem", func() {
+				namespace, db := databaseAtWork()
+				db.UID, db.Spec.RestoreFrom, db.Status.LastBackup = "d", of, inProduction(of).Status.LastBackup
+				db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1"}
+				writes := 0
+				app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank", UID: "a"}}
+				c := withStackGres(&writes, append(append(on("data", "u1", "m2"), node("m1"), node("m2")), namespace, db, app,
+					ofStackGres(db, sgObjectStorageGVK, map[string]any{"type": "s3Compatible"}))...)
+				Expect(c.Create(ctx, cluster("c1"))).To(Succeed())
+				r := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: audit.NewMemoryLogger()}
+				broken := &backupPlan{app: app, bucket: plan.bucket, storage: plan.storage, problem: "the Secret has no key"}
+				Expect(r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", broken)).To(Succeed()) // m2 is back, the database works for weeks
+				Expect(c.Delete(ctx, node("m2"))).To(Succeed())
+				fixed := &backupPlan{app: app, bucket: plan.bucket, storage: plan.storage}
+				err := r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", fixed)
+				Expect(err).NotTo(HaveOccurred(), "it deletes on the approval from weeks ago")
+
+				By("and with one, it is deleted once the backup can be read, and not made again before that")
+				db.Annotations = map[string]string{givesUpAnnotation: "pay-2 u1 c1"}
+				key, there := client.ObjectKey{Namespace: "bank-pay", Name: "pay-main"}, &unstructured.Unstructured{}
+				there.SetGroupVersionKind(sgClusterGVK)
+				Expect(r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", broken)).To(Succeed())
+				Expect(c.Get(ctx, key, there)).To(Succeed())
+				Expect(r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", fixed)).To(BeAssignableToTypeOf(restoreError("")))
+				Expect(r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", broken)).To(MatchError(ContainSubstring("the Secret has no key")))
+				Expect(apierrors.IsNotFound(c.Get(ctx, key, there))).To(BeTrue())
+			})
+
 			DescribeTable("and deletes only what they gave up", func(gone bool, gaveUp string, more []client.Object) {
 				namespace, db := databaseAtWork()
 				db.UID, db.Spec.RestoreFrom, db.Status.LastBackup = "d", of, inProduction(of).Status.LastBackup

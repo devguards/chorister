@@ -65,4 +65,6 @@ If it was the only instance, what it had is gone, but for what is in the bucket 
 
 If the machine is listed again before chorister begins, also after the approval, the promotion fails and the data stays. The same goes for a machine that is only off, for a volume that isn't on the disk of one machine, for a claim without a volume, and if any other instance may still have the data.
 
+An approval is over as soon as the data is there again, also if chorister can't read the bucket just then. If the machine is lost again later, make a new request, also if `spec.restoreFrom` is the same: somebody has to approve it anew.
+
 **A claim that is `Lost`** is something else. Somebody deleted its PersistentVolume, which is only the entry in Kubernetes. The disk may still have everything, and the database goes on running with it until its pod stops (tried). So a promotion with `spec.restoreFrom` is refused while a pod with that claim is on a machine. Put the entry back first, if you have it from a copy or can write it again: without `uid`, `resourceVersion` and `status`, with the same path or disk, and with the name and the `uid` of the claim in `claimRef`. The claim is `Bound` again then. Only if the disk is gone as well, delete the pod and ask for the backup: the approvers read that the disk may still have the data.
