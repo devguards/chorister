@@ -689,8 +689,23 @@ var _ = Describe("A database that never began with its backup", func() {
 		Expect(w.db.Annotations).NotTo(HaveKey(givesUpAnnotation))
 	})
 
+	It("is still replaced when another promotion that wants the same comes in between", func() {
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1"}
+		w.db.Spec.RestoreTime = nil
+		c := starts()
+		Expect(round(c)).To(BeAssignableToTypeOf(restoreError(""))) // The SGCluster goes.
+		approves(c, wants(unbornFrom, nil))
+		Expect(round(c)).To(BeAssignableToTypeOf(restoreError("")))
+		Expect(claims(c)).To(BeEmpty(), "else it goes on with a volume on which it never began")
+		Expect(round(c)).To(Succeed())
+		_, with := begins(c)
+		Expect(with).To(Equal("pay-main-from-2026-12-25-04-24-21"))
+	})
+
 	It("isn't deleted after the approval if it tries what is approved already", func() {
 		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-2 u1 c1"}
+		w.db.Spec.RestoreTime = nil // With one, the look for a backup of that time would keep it too.
+		Expect(unstructured.SetNestedField(w.cluster.Object, restoredName(w.db), "spec", "initialData", "restore", "fromBackup", "name")).To(Succeed())
 		c := starts()
 		Expect(round(c)).To(Succeed())
 		uid, _ := begins(c)
