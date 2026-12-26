@@ -284,7 +284,13 @@ func StateOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 		return state, err
 	}
 	var waits []string
-	for _, domain := range req.Spec.Domains() {
+	domains := req.Spec.Domains()
+	orgAdmins := HasRole(rules.AllowedRoles, "org-admin") // They count for every domain, see openingRoles.
+	if orgAdmins && len(domains) > 1 && len(rules.AllowedRoles) == 1 {
+		least := slices.MinFunc(domains, func(a, b string) int { return count[a] - count[b] })
+		domains, count[""] = []string{""}, count[least]
+	}
+	for _, domain := range domains {
 		if left := needed - count[domain]; left > 0 {
 			where := "any domain of " + app.Name
 			if domain != "" {
@@ -297,7 +303,11 @@ func StateOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 			waits = append(waits, fmt.Sprintf("%d more %s with the role %s in %s", left, people, strings.Join(rules.AllowedRoles, " or "), where))
 		}
 	}
-	if state.WaitsFor = strings.Join(waits, ", and "); len(waits) > 0 && len(ignored) > 0 {
+	state.WaitsFor = strings.Join(waits, ", and ")
+	if orgAdmins && len(waits) > 1 {
+		state.WaitsFor += ". The same org-admin counts for each of these, whatever domain they have the role in"
+	}
+	if len(waits) > 0 && len(ignored) > 0 {
 		state.WaitsFor += ". One approval doesn't count: " + strings.Join(ignored, "; ")
 	}
 	return state, nil

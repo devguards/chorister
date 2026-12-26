@@ -41,10 +41,8 @@ Warning: until somebody else approves, production stays as it was. See who can: 
 **2. Find the request.** `chorister requests --app shop` lists it below the promotions. Its name is like `shop-opens-68c6550855`. Under `WAITS-FOR` it says who is missing:
 
 ```
-1 more person with the role org-admin in domain pay, and 1 more person with the role org-admin in domain web
+1 more person with the role org-admin in any domain of shop
 ```
-
-One person can be both. Whoever is `org-admin` in one domain counts for all domains of the application.
 
 **3. Look at it.** Olga runs `chorister approve shop-opens-68c6550855`. That approves nothing yet:
 

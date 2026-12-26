@@ -131,6 +131,30 @@ func TestStateOfCountsOnlyGoodApprovals(t *testing.T) {
 	}
 }
 
+// An org-admin counts for every domain, so nobody should look for one person for each.
+func TestStateOfSaysThatOneOrgAdminIsEnough(t *testing.T) {
+	const both = "1 more person with the role domain-admin or org-admin in domain db, and 1 more person with the role domain-admin or org-admin in domain web"
+	for name, test := range map[string]struct {
+		roles []string
+		want  string
+	}{
+		"only org-admins": {[]string{"org-admin"}, "1 more person with the role org-admin in any domain of shop"},
+		"other roles too": {[]string{"domain-admin", "org-admin"}, both + ". The same org-admin counts for each of these, whatever domain they have the role in"},
+		"no org-admin":    {[]string{"domain-admin"}, strings.ReplaceAll(both, " or org-admin", "")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app, req := waits(t)
+			app.Spec.Policy.Promotion.AllowedRoles, app.Spec.Policy.Promotion.RequiredApprovers = test.roles, 1
+			app.Annotations[opening.Annotation] = opening.Note(nil, app, "ann")
+			req.Spec.Opens = append(req.Spec.Opens, choristerv1alpha1.Opening{Domain: "db", Text: "something"})
+			state, err := StateOf(context.Background(), newClient(t).Build(), app, req, time.Now())
+			if err != nil || state.WaitsFor != test.want {
+				t.Errorf("waits for %q, %v, want %q", state.WaitsFor, err, test.want)
+			}
+		})
+	}
+}
+
 // Whoever writes to the status of a request by hand can copy a good approval there from another one. It is good
 // only where it was given, and as it was given.
 func TestDecisionsAreSealedAsAWhole(t *testing.T) {
