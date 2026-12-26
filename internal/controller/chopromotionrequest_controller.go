@@ -127,6 +127,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 		return ctrl.Result{}, nil
 	}
+	if err := approval.CheckRequester(pr); err != nil {
+		return ctrl.Result{}, r.askAgain(ctx, pr, "RequesterUnknown", err.Error())
+	}
 	if err := approval.CheckContent(pr); err != nil {
 		return ctrl.Result{}, r.askAgain(ctx, pr, "ContentRefused", err.Error())
 	}

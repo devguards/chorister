@@ -171,6 +171,7 @@ func TestCanApprove(t *testing.T) {
 	}
 	approved := pr("Pending", "alice", "bob")
 	vouch.Use([]byte("the key of the tests"))
+	approved.Annotations = map[string]string{AskedAnnotation: AskedNote(approved, "alice")}
 	approved.Status.Approvals[0].Seal = vouch.Seal(approvalParts(approved, approved.Status.Approvals[0]))
 	for _, name := range []string{"Alice", " alice ", "BOB"} {
 		if err := CanApprove(approved, name); err == nil {
@@ -188,6 +189,7 @@ func TestCanApprove(t *testing.T) {
 		t.Error("without the key, nobody can tell whether bob did")
 	}
 	vouch.Use([]byte("the key of the tests"))
+	forged.Annotations = map[string]string{AskedAnnotation: AskedNote(forged, "alice")}
 	if err := CanApprove(forged, "bob"); err != nil {
 		t.Errorf("an approval without a good seal keeps the real one away: %v", err)
 	}

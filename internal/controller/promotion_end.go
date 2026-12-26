@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 )
 
 // finalizePromotion records that a promotion request was deleted and then lets it
@@ -46,7 +47,7 @@ func (r *ChoPromotionRequestReconciler) finalizePromotion(ctx context.Context, p
 			return err
 		}
 	}
-	details := contentDetails(pr, map[string]string{"sandbox": pr.Spec.Sandbox, "requestedBy": pr.Spec.RequestedBy, "phase": pr.Status.Phase})
+	details := contentDetails(pr, map[string]string{"sandbox": pr.Spec.Sandbox, "requestedBy": approval.Requester(pr), "phase": pr.Status.Phase})
 	if pr.Status.Phase == choristerv1alpha1.PromotionExecuting && !isCopied(pr) {
 		state, err := r.leaveHalfway(ctx, pr)
 		if err != nil {

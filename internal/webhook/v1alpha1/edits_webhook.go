@@ -246,7 +246,24 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 			return admission.Errored(http.StatusBadRequest, err)
 		}
 	}
+	if req.Kind.Kind == "ChoPromotionRequest" {
+		if annotations[approval.AskedAnnotation], err = requestedBy(req, &before, user); err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+	}
 	return patchAnnotations(&after.Metadata, annotations)
+}
+
+// requestedBy returns who made a promotion request, see approval.AskedAnnotation. Later nothing changes that.
+func requestedBy(req admission.Request, before *auditedObject, user string) (string, error) {
+	if req.Operation != admissionv1.Create {
+		return before.Metadata.Annotations[approval.AskedAnnotation], nil
+	}
+	pr := &choristerv1alpha1.ChoPromotionRequest{}
+	if err := json.Unmarshal(req.Object.Raw, pr); err != nil {
+		return "", err
+	}
+	return noteFor(req, approval.AskedNote(pr, user))
 }
 
 // writtenBy returns who wrote a membership, see approval.WrittenAnnotation.

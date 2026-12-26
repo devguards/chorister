@@ -96,6 +96,7 @@ func approvalPR(approvals ...choristerv1alpha1.PromotionApproval) *choristerv1al
 	}
 	vouch.Use([]byte("the key of the tests"))
 	approval.SealContent(pr)
+	metav1.SetMetaDataAnnotation(&pr.ObjectMeta, approval.AskedAnnotation, approval.AskedNote(pr, pr.Spec.RequestedBy))
 	return pr
 }
 

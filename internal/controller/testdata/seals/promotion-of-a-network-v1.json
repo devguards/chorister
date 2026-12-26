@@ -1,0 +1,173 @@
+{
+ "bare": {
+  "network": {
+   "metadata": {},
+   "spec": {
+    "application": "",
+    "domain": ""
+   },
+   "status": {}
+  },
+  "note": null,
+  "seal": "v1:60ca76d9f3222f30c0ff3d8ea7e66d575765e7a6df22a470125fccdf94cd5893"
+ },
+ "filled": {
+  "network": {
+   "kind": "Network.TypeMeta.Kind",
+   "apiVersion": "Network.TypeMeta.APIVersion",
+   "metadata": {
+    "name": "Network.ObjectMeta.Name",
+    "generateName": "Network.ObjectMeta.GenerateName",
+    "namespace": "Network.ObjectMeta.Namespace",
+    "selfLink": "Network.ObjectMeta.SelfLink",
+    "uid": "Network.ObjectMeta.UID",
+    "resourceVersion": "Network.ObjectMeta.ResourceVersion",
+    "generation": 1,
+    "creationTimestamp": "2026-03-02T12:00:00Z",
+    "deletionTimestamp": "2026-03-02T12:00:00Z",
+    "deletionGracePeriodSeconds": 1,
+    "labels": {
+     "Network.ObjectMeta.Labels.key": "Network.ObjectMeta.Labels"
+    },
+    "annotations": {
+     "Network.ObjectMeta.Annotations.key": "Network.ObjectMeta.Annotations"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "Network.ObjectMeta.OwnerReferences.APIVersion",
+      "kind": "Network.ObjectMeta.OwnerReferences.Kind",
+      "name": "Network.ObjectMeta.OwnerReferences.Name",
+      "uid": "Network.ObjectMeta.OwnerReferences.UID",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ],
+    "finalizers": [
+     "Network.ObjectMeta.Finalizers"
+    ],
+    "managedFields": [
+     {
+      "manager": "Network.ObjectMeta.ManagedFields.Manager",
+      "operation": "Network.ObjectMeta.ManagedFields.Operation",
+      "apiVersion": "Network.ObjectMeta.ManagedFields.APIVersion",
+      "time": "2026-03-02T12:00:00Z",
+      "fieldsType": "Network.ObjectMeta.ManagedFields.FieldsType",
+      "fieldsV1": {},
+      "subresource": "Network.ObjectMeta.ManagedFields.Subresource"
+     }
+    ]
+   },
+   "spec": {
+    "application": "Network.Spec.Application",
+    "domain": "Network.Spec.Domain",
+    "ingress": {
+     "from": "Network.Spec.Ingress.From",
+     "port": 1,
+     "auth": {
+      "jwt": {
+       "jwksUri": "Network.Spec.Ingress.Auth.JWT.JWKSUri",
+       "issuer": "Network.Spec.Ingress.Auth.JWT.Issuer",
+       "audience": [
+        "Network.Spec.Ingress.Auth.JWT.Audience"
+       ]
+      }
+     },
+     "routes": [
+      {
+       "path": "Network.Spec.Ingress.Routes.Path",
+       "auth": "Network.Spec.Ingress.Routes.Auth",
+       "claims": {
+        "Network.Spec.Ingress.Routes.Claims.key": "Network.Spec.Ingress.Routes.Claims"
+       },
+       "hmac": true
+      }
+     ]
+    },
+    "egress": {
+     "allowlist": [
+      "Network.Spec.Egress.Allowlist"
+     ]
+    }
+   },
+   "status": {
+    "conditions": [
+     {
+      "type": "Network.Status.Conditions.Type",
+      "status": "Network.Status.Conditions.Status",
+      "observedGeneration": 1,
+      "lastTransitionTime": "2026-03-02T12:00:00Z",
+      "reason": "Network.Status.Conditions.Reason",
+      "message": "Network.Status.Conditions.Message"
+     }
+    ],
+    "audited": {
+     "revision": 1,
+     "generation": 1,
+     "edits": 1,
+     "facts": [
+      "Network.Status.Audited.Facts"
+     ],
+     "specParts": {
+      "Network.Status.Audited.SpecParts.key": "Network.Status.Audited.SpecParts"
+     },
+     "specKind": "Network.Status.Audited.SpecKind",
+     "unedited": {
+      "Network.Status.Audited.Unedited.key": "Network.Status.Audited.Unedited"
+     },
+     "written": {
+      "Network.Status.Audited.Written.key": "Network.Status.Audited.Written"
+     },
+     "repeated": {
+      "Network.Status.Audited.Repeated.key": {
+       "times": 1,
+       "last": "2026-03-02T12:00:00Z",
+       "gone": true,
+       "seen": [
+        "Network.Status.Audited.Repeated.Seen"
+       ],
+       "held": "Network.Status.Audited.Repeated.Held",
+       "heldTimes": 1,
+       "seal": "Network.Status.Audited.Repeated.Seal"
+      }
+     },
+     "pending": [
+      "Network.Status.Audited.Pending"
+     ],
+     "pendingSeals": [
+      "Network.Status.Audited.PendingSeals"
+     ]
+    },
+    "rules": {
+     "written": {
+      "Network.Status.Rules.Written.key": "Network.Status.Rules.Written"
+     },
+     "foreign": {
+      "Network.Status.Rules.Foreign.key": "Network.Status.Rules.Foreign"
+     },
+     "tried": {
+      "Network.Status.Rules.Tried.key": "Network.Status.Rules.Tried"
+     },
+     "repeated": {
+      "Network.Status.Rules.Repeated.key": {
+       "times": 1,
+       "last": "2026-03-02T12:00:00Z",
+       "gone": true,
+       "seen": [
+        "Network.Status.Rules.Repeated.Seen"
+       ],
+       "held": "Network.Status.Rules.Repeated.Held",
+       "heldTimes": 1,
+       "seal": "Network.Status.Rules.Repeated.Seal"
+      }
+     }
+    },
+    "ready": true,
+    "compiledWithRevision": "Network.Status.CompiledWithRevision"
+   }
+  },
+  "note": {
+   "Note.key": "Note"
+  },
+  "seal": "v1:a2930a88a6979329001673e7340ef7465a3834d2f0031c371a4544b3c05883f9"
+ }
+}

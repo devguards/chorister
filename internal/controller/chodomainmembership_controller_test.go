@@ -646,6 +646,7 @@ var _ = Describe("ChoDomainMembership Controller", func() {
 
 			pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "rights", Namespace: ns},
 				Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: name, Domain: "eng", Sandbox: "s", RequestedBy: "asks"}}
+			pr.Annotations = map[string]string{approval.AskedAnnotation: approval.AskedNote(pr, "asks")}
 			Expect(as("asks").Create(ctx, pr)).To(Succeed())
 			promotions := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), AuditLogger: audit.NewNoopLogger()}
 			key := client.ObjectKeyFromObject(pr)

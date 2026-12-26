@@ -33,6 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
@@ -187,10 +188,11 @@ func (r *ChoDatabaseReconciler) writeLogins(ctx context.Context, db *choristerv1
 		secret, before := login.secret, login.secret.DeepCopy()
 		if password := []byte(login.password); string(secret.Data["password"]) != login.password {
 			secret.Data = map[string][]byte{"password": password}
-			metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordChangedAnnotation, time.Now().UTC().Format(time.RFC3339))
+			changed := time.Now().UTC().Format(time.RFC3339)
+			metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordChangedAnnotation, changed)
 			delete(secret.Annotations, passwordAskedByAnnotation)
 			if login.askedBy != "" {
-				metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordAskedByAnnotation, login.askedBy)
+				notePasswordAsker(secret, changed, login.askedBy)
 			}
 		}
 		setLogin(secret, sgClusterName(db), db.Namespace, login.status.User, login.password)
@@ -330,7 +332,7 @@ func (r *ChoDatabaseReconciler) recordLogin(ctx context.Context, app *choristerv
 		if err := r.Get(ctx, client.ObjectKey{Namespace: app.Namespace, Name: record.Request}, request); client.IgnoreNotFound(err) != nil {
 			return err
 		} else if err == nil {
-			details["promotedBy"] = request.Spec.RequestedBy
+			details["promotedBy"] = approval.Requester(request)
 		}
 	}
 	if one.Application != app.Name {

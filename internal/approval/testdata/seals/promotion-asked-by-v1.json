@@ -1,0 +1,238 @@
+{
+ "bare": {
+  "promotion": {
+   "metadata": {},
+   "spec": {
+    "application": "",
+    "domain": "",
+    "sandbox": "",
+    "requestedBy": ""
+   },
+   "status": {}
+  },
+  "note": {
+   "user": "",
+   "at": "0001-01-01T00:00:00Z",
+   "seal": "v1:e3a6de082cb9e662b976ed6bbcf4343b9412f0d041108275ca8fc158b792c4a3"
+  }
+ },
+ "filled": {
+  "promotion": {
+   "kind": "Promotion.TypeMeta.Kind",
+   "apiVersion": "Promotion.TypeMeta.APIVersion",
+   "metadata": {
+    "name": "Promotion.ObjectMeta.Name",
+    "generateName": "Promotion.ObjectMeta.GenerateName",
+    "namespace": "Promotion.ObjectMeta.Namespace",
+    "selfLink": "Promotion.ObjectMeta.SelfLink",
+    "uid": "Promotion.ObjectMeta.UID",
+    "resourceVersion": "Promotion.ObjectMeta.ResourceVersion",
+    "generation": 1,
+    "creationTimestamp": "2026-03-02T12:00:00Z",
+    "deletionTimestamp": "2026-03-02T12:00:00Z",
+    "deletionGracePeriodSeconds": 1,
+    "labels": {
+     "Promotion.ObjectMeta.Labels.key": "Promotion.ObjectMeta.Labels"
+    },
+    "annotations": {
+     "Promotion.ObjectMeta.Annotations.key": "Promotion.ObjectMeta.Annotations"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "Promotion.ObjectMeta.OwnerReferences.APIVersion",
+      "kind": "Promotion.ObjectMeta.OwnerReferences.Kind",
+      "name": "Promotion.ObjectMeta.OwnerReferences.Name",
+      "uid": "Promotion.ObjectMeta.OwnerReferences.UID",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ],
+    "finalizers": [
+     "Promotion.ObjectMeta.Finalizers"
+    ],
+    "managedFields": [
+     {
+      "manager": "Promotion.ObjectMeta.ManagedFields.Manager",
+      "operation": "Promotion.ObjectMeta.ManagedFields.Operation",
+      "apiVersion": "Promotion.ObjectMeta.ManagedFields.APIVersion",
+      "time": "2026-03-02T12:00:00Z",
+      "fieldsType": "Promotion.ObjectMeta.ManagedFields.FieldsType",
+      "fieldsV1": {},
+      "subresource": "Promotion.ObjectMeta.ManagedFields.Subresource"
+     }
+    ]
+   },
+   "spec": {
+    "application": "Promotion.Spec.Application",
+    "domain": "Promotion.Spec.Domain",
+    "sandbox": "Promotion.Spec.Sandbox",
+    "requestedBy": "Promotion.Spec.RequestedBy",
+    "diff": "Promotion.Spec.Diff",
+    "externalRef": "Promotion.Spec.ExternalRef",
+    "compiledWithRevision": "Promotion.Spec.CompiledWithRevision"
+   },
+   "status": {
+    "conditions": [
+     {
+      "type": "Promotion.Status.Conditions.Type",
+      "status": "Promotion.Status.Conditions.Status",
+      "observedGeneration": 1,
+      "lastTransitionTime": "2026-03-02T12:00:00Z",
+      "reason": "Promotion.Status.Conditions.Reason",
+      "message": "Promotion.Status.Conditions.Message"
+     }
+    ],
+    "audited": {
+     "revision": 1,
+     "generation": 1,
+     "edits": 1,
+     "facts": [
+      "Promotion.Status.Audited.Facts"
+     ],
+     "specParts": {
+      "Promotion.Status.Audited.SpecParts.key": "Promotion.Status.Audited.SpecParts"
+     },
+     "specKind": "Promotion.Status.Audited.SpecKind",
+     "unedited": {
+      "Promotion.Status.Audited.Unedited.key": "Promotion.Status.Audited.Unedited"
+     },
+     "written": {
+      "Promotion.Status.Audited.Written.key": "Promotion.Status.Audited.Written"
+     },
+     "repeated": {
+      "Promotion.Status.Audited.Repeated.key": {
+       "times": 1,
+       "last": "2026-03-02T12:00:00Z",
+       "gone": true,
+       "seen": [
+        "Promotion.Status.Audited.Repeated.Seen"
+       ],
+       "held": "Promotion.Status.Audited.Repeated.Held",
+       "heldTimes": 1,
+       "seal": "Promotion.Status.Audited.Repeated.Seal"
+      }
+     },
+     "pending": [
+      "Promotion.Status.Audited.Pending"
+     ],
+     "pendingSeals": [
+      "Promotion.Status.Audited.PendingSeals"
+     ]
+    },
+    "phase": "Promotion.Status.Phase",
+    "content": {
+     "hash": "Promotion.Status.Content.Hash",
+     "readAt": "2026-03-02T12:00:00.000000Z",
+     "editors": [
+      {
+       "user": "Promotion.Status.Content.Editors.User",
+       "since": "2026-03-02T12:00:00.000000Z"
+      }
+     ],
+     "archives": [
+      {
+       "kind": "Promotion.Status.Content.Archives.Kind",
+       "name": "Promotion.Status.Content.Archives.Name",
+       "deletableAfter": "2026-03-02T12:00:00Z"
+      }
+     ],
+     "resources": [
+      {
+       "kind": "Promotion.Status.Content.Resources.Kind",
+       "name": "Promotion.Status.Content.Resources.Name",
+       "image": "Promotion.Status.Content.Resources.Image",
+       "hash": "Promotion.Status.Content.Resources.Hash"
+      }
+     ],
+     "changes": [
+      {
+       "kind": "Promotion.Status.Content.Changes.Kind",
+       "name": "Promotion.Status.Content.Changes.Name",
+       "replaces": "Promotion.Status.Content.Changes.Replaces",
+       "archived": true,
+       "fields": [
+        {
+         "path": "Promotion.Status.Content.Changes.Fields.Path",
+         "from": "Promotion.Status.Content.Changes.Fields.From",
+         "to": "Promotion.Status.Content.Changes.Fields.To",
+         "private": true
+        }
+       ],
+       "notShown": 1
+      }
+     ],
+     "removes": [
+      {
+       "kind": "Promotion.Status.Content.Removes.Kind",
+       "name": "Promotion.Status.Content.Removes.Name",
+       "image": "Promotion.Status.Content.Removes.Image",
+       "hash": "Promotion.Status.Content.Removes.Hash"
+      }
+     ],
+     "leaves": [
+      {
+       "component": "Promotion.Status.Content.Leaves.Component",
+       "claim": "Promotion.Status.Content.Leaves.Claim",
+       "deletableAfter": "2026-03-02T12:00:00Z"
+      }
+     ],
+     "startsWith": [
+      {
+       "component": "Promotion.Status.Content.StartsWith.Component",
+       "claim": "Promotion.Status.Content.StartsWith.Claim",
+       "uid": "Promotion.Status.Content.StartsWith.UID",
+       "createdAt": "2026-03-02T12:00:00Z",
+       "dataOf": "Promotion.Status.Content.StartsWith.DataOf"
+      }
+     ],
+     "restorePoints": [
+      {
+       "database": "Promotion.Status.Content.RestorePoints.Database",
+       "path": "Promotion.Status.Content.RestorePoints.Path",
+       "time": "2026-03-02T12:00:00Z",
+       "backup": "Promotion.Status.Content.RestorePoints.Backup",
+       "completedAt": "2026-03-02T12:00:00Z"
+      }
+     ],
+     "warnings": [
+      "Promotion.Status.Content.Warnings"
+     ],
+     "ways": [
+      "Promotion.Status.Content.Ways"
+     ],
+     "archived": [
+      {
+       "kind": "Promotion.Status.Content.Archived.Kind",
+       "name": "Promotion.Status.Content.Archived.Name",
+       "deletableAfter": "2026-03-02T12:00:00Z"
+      }
+     ]
+    },
+    "contentSeal": "Promotion.Status.ContentSeal",
+    "approvals": [
+     {
+      "approver": "Promotion.Status.Approvals.Approver",
+      "role": "Promotion.Status.Approvals.Role",
+      "approvedAt": "2026-03-02T12:00:00Z",
+      "applicationGeneration": 1,
+      "remark": "Promotion.Status.Approvals.Remark",
+      "seal": "Promotion.Status.Approvals.Seal"
+     }
+    ],
+    "rejection": {
+     "rejectedBy": "Promotion.Status.Rejection.RejectedBy",
+     "role": "Promotion.Status.Rejection.Role",
+     "rejectedAt": "2026-03-02T12:00:00Z",
+     "seal": "Promotion.Status.Rejection.Seal"
+    },
+    "compiledWithRevision": "Promotion.Status.CompiledWithRevision",
+    "targetCluster": "Promotion.Status.TargetCluster"
+   }
+  },
+  "note": {
+   "user": "Note.User",
+   "at": "2026-03-02T12:00:00Z",
+   "seal": "v1:9f74c59a773c698bf2902a188dd1830022276e06da3bd21f9c1892f7cc16dd7b"
+  }
+ }
+}

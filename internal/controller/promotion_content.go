@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -47,6 +48,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/registry"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // promotionContent is what a promotion copies: the resources of a sandbox, read
@@ -459,6 +461,14 @@ func (content promotionContent) removeLeftovers(ctx context.Context, target clie
 // spec or deleted it, and who was behind that. To the webhook it was the controller.
 const promotionAnnotation = "chorister.dev/promotion"
 
+// noteSeal is the field of that note with its seal: without one, somebody could write there, while the webhooks are
+// off, that another person asked for a change of the network.
+const noteSeal = "seal"
+
+func promotionNoteParts(obj client.Object, note map[string]string) vouch.Parts {
+	return vouch.Parts{{"promotion of a network", obj.GetNamespace(), obj.GetName(), note["promotion"], note["requestedBy"], note["approvedBy"]}}
+}
+
 func notePromotion(obj client.Object, pr *choristerv1alpha1.ChoPromotionRequest) {
 	approvers := make([]string, 0, len(pr.Status.Approvals))
 	for _, a := range pr.Status.Approvals {
@@ -467,8 +477,9 @@ func notePromotion(obj client.Object, pr *choristerv1alpha1.ChoPromotionRequest)
 		}
 		approvers = append(approvers, a.Approver)
 	}
-	note, _ := json.Marshal(map[string]string{ // texts can't fail
-		"promotion": pr.Namespace + "/" + pr.Name, "requestedBy": pr.Spec.RequestedBy, "approvedBy": strings.Join(approvers, ", ")})
+	fields := map[string]string{"promotion": pr.Namespace + "/" + pr.Name, "requestedBy": approval.Requester(pr), "approvedBy": strings.Join(approvers, ", ")}
+	fields[noteSeal] = vouch.Seal(promotionNoteParts(obj, fields))
+	note, _ := json.Marshal(fields) // texts can't fail
 	annotations := maps.Clone(obj.GetAnnotations())
 	if annotations == nil {
 		annotations = map[string]string{}
@@ -482,9 +493,17 @@ func notePromotion(obj client.Object, pr *choristerv1alpha1.ChoPromotionRequest)
 // the controller do: that changes and deletes components for promotions only.
 func addPromotion(obj client.Object, actor string, details map[string]string) {
 	note := map[string]string{}
-	if actor == auditActorController && json.Unmarshal([]byte(obj.GetAnnotations()[promotionAnnotation]), &note) == nil {
-		maps.Copy(details, note)
+	if actor != auditActorController || json.Unmarshal([]byte(obj.GetAnnotations()[promotionAnnotation]), &note) != nil {
+		return
 	}
+	seal, parts := note[noteSeal], promotionNoteParts(obj, note)
+	if !vouch.Good(seal, parts) {
+		details[claimedDetail] = fmt.Sprintf("promotion %s, requested by %s, approved by %s", note["promotion"], note["requestedBy"], note["approvedBy"])
+		details["promotionUnknown"] = "there is a note about the promotion, but " + vouch.NoSeal(time.Now(), seal, parts)
+		note = map[string]string{"promotion": auditActorUnknown, "requestedBy": auditActorUnknown, "approvedBy": auditActorUnknown}
+	}
+	delete(note, noteSeal)
+	maps.Copy(details, note)
 }
 
 // promotedSpec returns the spec of a promoted resource and the image it runs.
@@ -578,6 +597,8 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 		}
 		setSpec()
 		if r.kind == kindNetwork && !equality.Semantic.DeepEqual(before, obj) {
+			obj.SetNamespace(namespace) // A new one doesn't have them yet, and the note is for this one only.
+			obj.SetName(r.object.GetName())
 			notePromotion(obj, pr)
 		}
 		obj.SetLabels(r.object.GetLabels())

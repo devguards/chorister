@@ -19,6 +19,7 @@ package controller
 import (
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -46,6 +47,32 @@ func TestSealsFromBefore(t *testing.T) {
 
 	vouchtest.Keeps(t, "sandbox-editors", choristerv1alpha1.ChoSandbox{},
 		func(s *choristerv1alpha1.ChoSandbox) string { sealEditors(s); return s.Status.EditorsSeal }, editorsSealed)
+
+	type password struct {
+		Secret  metav1.ObjectMeta `json:"secret"`
+		Changed string            `json:"changed"`
+		Who     string            `json:"who"`
+		Seal    string            `json:"seal"`
+	}
+	vouchtest.Keeps(t, "password-asked-by", password{},
+		func(p *password) string {
+			p.Seal = vouch.Seal(passwordAskerParts(&corev1.Secret{ObjectMeta: p.Secret}, p.Changed, p.Who))
+			return p.Seal
+		},
+		func(p *password) bool {
+			return vouch.Good(p.Seal, passwordAskerParts(&corev1.Secret{ObjectMeta: p.Secret}, p.Changed, p.Who))
+		})
+	type promoted struct {
+		Network choristerv1alpha1.ChoNetwork `json:"network"`
+		Note    map[string]string            `json:"note"`
+		Seal    string                       `json:"seal"`
+	}
+	vouchtest.Keeps(t, "promotion-of-a-network", promoted{},
+		func(p *promoted) string {
+			p.Seal = vouch.Seal(promotionNoteParts(&p.Network, p.Note))
+			return p.Seal
+		},
+		func(p *promoted) bool { return vouch.Good(p.Seal, promotionNoteParts(&p.Network, p.Note)) })
 
 	type noted struct {
 		UID  types.UID   `json:"uid"`

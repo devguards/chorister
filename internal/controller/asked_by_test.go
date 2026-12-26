@@ -17,11 +17,15 @@ limitations under the License.
 package controller
 
 import (
+	"maps"
+	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/vouch"
 	"github.com/chorister-dev/chorister/internal/vouch/vouchtest"
@@ -59,6 +63,44 @@ func TestNobodyElseWritesWhoAskedForAccess(t *testing.T) {
 			return seal
 		},
 		func(m *v1.ChoDomainMembership) bool { return asker(m) == m.Name })
+}
+
+// Whose password works, and who asked for the promotion that changed the network, are on a Secret and on the ChoNetwork.
+func TestNobodyElseWritesWhoAskedForAPasswordOrAPromotion(t *testing.T) {
+	vouch.Use([]byte("the key of the tests"))
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-pay", Name: "login", Annotations: map[string]string{passwordChangedAnnotation: "today"}}}
+	notePasswordAsker(secret, "today", "ann x")
+	note := secret.Annotations[passwordAskedByAnnotation]
+	for name, tt := range map[string]struct{ note, changed, who, claimed string }{
+		"as chorister wrote it":  {note, "today", "ann x", ""},
+		"nobody asked":           {"", "today", "", ""},
+		"without a seal":         {"bob", "today", auditActorUnknown, "bob"},
+		"another name":           {strings.Replace(note, "ann x", "bob", 1), "today", auditActorUnknown, strings.Replace(note, "ann x", "bob", 1)},
+		"about another password": {note, "tomorrow", auditActorUnknown, note},
+	} {
+		secret.Annotations = map[string]string{passwordChangedAnnotation: tt.changed, passwordAskedByAnnotation: tt.note}
+		if who, claimed := passwordAsker(secret); who != tt.who || claimed != tt.claimed {
+			t.Errorf("%s: %q asked for it and %q is claimed, want %q and %q", name, who, claimed, tt.who, tt.claimed)
+		}
+	}
+
+	pr := &v1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "p"}, Spec: v1.ChoPromotionRequestSpec{RequestedBy: "ann"}}
+	pr.Annotations = map[string]string{approval.AskedAnnotation: approval.AskedNote(pr, "ann")}
+	pr.Status.Approvals = []v1.PromotionApproval{{Approver: "olga"}}
+	network := &v1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Namespace: "shop-pay", Name: "ways"}}
+	notePromotion(network, pr)
+	good := map[string]string{}
+	addPromotion(network, auditActorController, good)
+	if want := map[string]string{"promotion": "cho-system/p", "requestedBy": "ann", "approvedBy": "olga"}; !maps.Equal(good, want) {
+		t.Errorf("as chorister wrote it: %v, want %v", good, want)
+	}
+	network.Annotations[promotionAnnotation] = strings.Replace(network.Annotations[promotionAnnotation], "ann", "bob", 1)
+	forged := map[string]string{}
+	addPromotion(network, auditActorController, forged)
+	if forged["requestedBy"] != auditActorUnknown || forged["approvedBy"] != auditActorUnknown || forged["promotion"] != auditActorUnknown ||
+		forged[claimedDetail] != "promotion cho-system/p, requested by bob, approved by olga" || forged["promotionUnknown"] == "" {
+		t.Errorf("another name: %v", forged)
+	}
 }
 
 // Who deletes something in production is in the status of the application, where somebody can write another name.

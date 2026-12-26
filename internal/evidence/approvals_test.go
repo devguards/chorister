@@ -52,9 +52,16 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 		change      func(m *Manifest, c *content, p *request)
 		wrong, open string
 	}{
-		"as it was":      {func(*Manifest, *content, *request) {}, nothing, nothing},
-		"no log":         {func(_ *Manifest, c *content, _ *request) { c.log = nil }, nothing, "the log is missing"},
-		"somebody else":  {func(_ *Manifest, _ *content, p *request) { p.Spec.RequestedBy = "mallory" }, "says that mallory asked for it, but there is no event", nothing},
+		"as it was":     {func(*Manifest, *content, *request) {}, nothing, nothing},
+		"no log":        {func(_ *Manifest, c *content, _ *request) { c.log = nil }, nothing, "the log is missing"},
+		"somebody else": {func(_ *Manifest, _ *content, p *request) { p.Spec.RequestedBy = "mallory" }, "says that mallory asked for it, but there is no event", nothing},
+		"nobody knows who asked": {func(_ *Manifest, c *content, _ *request) {
+			for i, l := range c.log.Lines {
+				if strings.Contains(l.Text, `"action":"PromotionRequested"`) {
+					c.log.Lines[i].Text = strings.Replace(l.Text, `"actor":"dana@example.com"`, `"actor":"unknown"`, 1)
+				}
+			}
+		}, "names dana@example.com, but chorister didn't see who made it, see event 16. So nobody could approve it", nothing},
 		"another domain": {func(_ *Manifest, _ *content, p *request) { p.Spec.Domain = "auth" }, `the domain "auth", and event 16 has "payments"`, nothing},
 		"another role":   {func(_ *Manifest, _ *content, p *request) { p.Status.Approvals[0].Role = "viewer" }, `the role of olga@example.com "viewer", and event 17 has "org-admin"`, nothing},
 		"an approval of a later version": {func(_ *Manifest, _ *content, p *request) {

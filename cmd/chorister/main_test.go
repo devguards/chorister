@@ -1970,6 +1970,7 @@ func TestApprove_WithoutReadAccessToApplication(t *testing.T) {
 				t.Cleanup(func() { vouch.Use(nil) })
 				pr := testPendingPR("pr-1", "someone-else@chorister.dev")
 				approval.SealContent(pr)
+				metav1.SetMetaDataAnnotation(&pr.ObjectMeta, approval.AskedAnnotation, approval.AskedNote(pr, pr.Spec.RequestedBy))
 				member := testApproverMembership(testUsername, "domain-admin")
 				metav1.SetMetaDataAnnotation(&member.ObjectMeta, approval.WrittenAnnotation,
 					approval.WrittenNote(nil, member, "admin@chorister.dev"))

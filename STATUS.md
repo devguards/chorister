@@ -720,7 +720,10 @@ means:
     admission user, must be backed by a live membership holding the claimed
     role, and existing approvals are append-only.
   - `spec.requestedBy` must be the user who creates the request, and the spec
-    can't change afterwards. A rejection names the authenticated user in
+    can't change afterwards. The webhook notes that user in the annotation `chorister.dev/asked-by`, with a seal, and keeps it. A request made while
+    the webhooks are off has none: whoever made it can have written another name to approve it themselves. The audit log says then that `unknown` asked,
+    with the name as `claimed`, nobody can approve it, and it fails with `RequesterUnknown`. So does one that waits during the update that brought this: ask again.
+    A rejection names the authenticated user in
     `status.rejection` and needs a live membership in a role that counts, as an
     approval does; requesters may withdraw their own request whatever their role. Nobody but the controller can
     set any other phase or status field.
@@ -937,7 +940,8 @@ means:
   objects, or stop chorister: only the log of the API server shows that. What happened while the webhooks were off has the actor `unknown`, and so
   does a deletion in a sandbox on a second cluster. Tested with an API server, not on a real cluster.
 - **The network in production**: only promotions change a ChoNetwork, so its events also name the promotion and
-  who requested and approved it (`promotion`, `requestedBy`, `approvedBy`).
+  who requested and approved it (`promotion`, `requestedBy`, `approvedBy`). chorister notes these on the ChoNetwork, with a seal. If somebody else
+  wrote the note, all three are `unknown`, `claimed` has what it said and `promotionUnknown` says why. The same goes for who asked for a new password.
   Events about a spec name what changed and show each changed part on its own
   (`changed`, `spec.policy`), with a hash over the whole spec. A single part above
   8 KB is still cut.

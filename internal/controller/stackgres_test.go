@@ -56,6 +56,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/edits"
@@ -2340,7 +2341,7 @@ var _ = Describe("A database with StackGres", func() {
 			}
 			made := &corev1.Secret{}
 			Expect(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: strings.TrimSuffix(secret, "=")}, made)).To(Succeed())
-			made.Annotations[passwordAskedByAnnotation] = "dana"
+			notePasswordAsker(made, made.Annotations[passwordChangedAnnotation], "dana")
 			Expect(c.Update(ctx, made)).To(Succeed())
 			Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
 			active := db.DeepCopy()
@@ -2411,6 +2412,7 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(err).NotTo(HaveOccurred())
 			bank.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{{PromotedResource: promoted.Resources[0], Request: "bank-pay-x"}}}}
 			request := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank-pay-x"}, Spec: choristerv1alpha1.ChoPromotionRequestSpec{RequestedBy: "dana"}}
+			request.Annotations = map[string]string{approval.AskedAnnotation: approval.AskedNote(request, "dana")}
 			writes := 0
 			c := withStackGres(&writes, namespace, owned("bank-web", "bank"), owned("shop-web", "shop"), db, bank, shop, request, cart("bank-web"), cart("shop-web"))
 			approvedIn(c, bank)

@@ -44,6 +44,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/validation"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // ensureLogin writes the Secret that opens the database, and returns it. The
@@ -169,18 +170,40 @@ const (
 	passwordChangedAnnotation = "chorister.dev/password-changed"
 	// passwordWorksAnnotation is the time of the password that opens the database.
 	passwordWorksAnnotation = "chorister.dev/password-works"
-	// passwordAskedByAnnotation is who asked for the password in the Secret, until the audit log has that it works.
+	// passwordAskedByAnnotation is who asked for the password in the Secret, with a seal, until the audit log has that it works.
 	passwordAskedByAnnotation = "chorister.dev/password-asked-by"
 	// passwordCheck is how often chorister looks whether a new password works. Until the programs
 	// start again after that, the database refuses their new connections.
 	passwordCheck = 2 * time.Second
 )
 
+func passwordAskerParts(secret *corev1.Secret, changed, who string) vouch.Parts {
+	return vouch.Parts{{"asked for a password", secret.Namespace, secret.Name, changed, who}}
+}
+
+// notePasswordAsker notes on the Secret who asked for the password that is from changed.
+func notePasswordAsker(secret *corev1.Secret, changed, who string) {
+	metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordAskedByAnnotation, who+" "+vouch.Seal(passwordAskerParts(secret, changed, who)))
+}
+
+// passwordAsker returns who asked for the password in the Secret, or "" if nobody did. If chorister didn't write
+// that name, it is "unknown", and claimed has what is there.
+func passwordAsker(secret *corev1.Secret) (who, claimed string) {
+	note := secret.Annotations[passwordAskedByAnnotation]
+	if note == "" {
+		return "", ""
+	}
+	if at := strings.LastIndex(note, " "); at >= 0 && vouch.Good(note[at+1:], passwordAskerParts(secret, secret.Annotations[passwordChangedAnnotation], note[:at])) {
+		return note[:at], ""
+	}
+	return auditActorUnknown, note
+}
+
 // notePassword says on the Secret when its password changed, who asked for that, and if it works already.
 func (r *ChoDatabaseReconciler) notePassword(ctx context.Context, secret *corev1.Secret, changed, askedBy string, works bool) error {
 	before := secret.DeepCopy()
 	if askedBy != "" {
-		metav1.SetMetaDataAnnotation(&secret.ObjectMeta, passwordAskedByAnnotation, askedBy)
+		notePasswordAsker(secret, changed, askedBy)
 	} else if secret.Annotations[passwordChangedAnnotation] != changed {
 		delete(secret.Annotations, passwordAskedByAnnotation) // Nobody asked for this one.
 	}
@@ -197,12 +220,15 @@ func (r *ChoDatabaseReconciler) notePassword(ctx context.Context, secret *corev1
 // recordPassword writes to the audit log that a password somebody asked for opens the database. The
 // programs don't wait for that: until they start again, the database refuses them.
 func (r *ChoDatabaseReconciler) recordPassword(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, secret *corev1.Secret, name string) error {
-	askedBy := secret.Annotations[passwordAskedByAnnotation]
+	askedBy, claimed := passwordAsker(secret)
 	if askedBy == "" || app == nil {
 		return nil
 	}
 	changed := secret.Annotations[passwordChangedAnnotation]
 	details := map[string]string{databaseDetail: name, "requestedBy": askedBy, "changedAt": changed}
+	if claimed != "" {
+		details[claimedDetail] = claimed
+	}
 	event := newAuditEvent(app, "DatabasePasswordWorks", auditActorController, auditResultSuccess, details, string(db.UID), changed, name)
 	event.Domain = db.Spec.Domain
 	if err := writeAudit(ctx, r.Client, r.AuditLogger, app, event); err != nil {
@@ -280,8 +306,11 @@ func (r *ChoDatabaseReconciler) endPasswordRequest(ctx context.Context, db *chor
 		return true, err
 	}
 	name := db.Spec.Domain + "/" + db.Name
-	end := func(login, askedBy, before string, id ...string) error {
+	end := func(login, askedBy, claimed, before string, id ...string) error {
 		details := map[string]string{databaseDetail: login, "requestedBy": askedBy, "reason": "The database was " + what + " before " + before}
+		if claimed != "" {
+			details[claimedDetail] = claimed
+		}
 		event := newAuditEvent(plan.app, "DatabasePasswordRequestEnded", auditActorController, auditResultFailure, details, append(id, string(db.UID))...)
 		event.Domain = db.Spec.Domain
 		return writeAudit(ctx, r.Client, r.AuditLogger, plan.app, event)
@@ -291,8 +320,8 @@ func (r *ChoDatabaseReconciler) endPasswordRequest(ctx context.Context, db *chor
 	if err := r.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: loginSecret(db)}, secret); client.IgnoreNotFound(err) != nil {
 		return false, err
 	}
-	if askedBy := secret.Annotations[passwordAskedByAnnotation]; askedBy != "" {
-		if err := end(name, askedBy, "chorister saw that the new password opens it", secret.Annotations[passwordChangedAnnotation]); err != nil {
+	if askedBy, claimed := passwordAsker(secret); askedBy != "" {
+		if err := end(name, askedBy, claimed, "chorister saw that the new password opens it", secret.Annotations[passwordChangedAnnotation]); err != nil {
 			return false, err
 		}
 		before := secret.DeepCopy()
@@ -318,7 +347,7 @@ func (r *ChoDatabaseReconciler) endPasswordRequest(ctx context.Context, db *chor
 		if app.Status.Audited == nil || asked.Seq > app.Status.Audited.Edits {
 			return false, nil
 		}
-		if err := end(login, asked.User, "it got a new password", strconv.FormatInt(asked.Seq, 10)); err != nil {
+		if err := end(login, asked.User, "", "it got a new password", strconv.FormatInt(asked.Seq, 10)); err != nil {
 			return false, err
 		}
 		if err := r.passwordMade(ctx, app, login); err != nil {

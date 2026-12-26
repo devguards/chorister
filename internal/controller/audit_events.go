@@ -961,9 +961,10 @@ func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.
 		}
 	}
 
+	requester := approval.Requester(pr)
 	requested := contentDetails(pr, map[string]string{
 		"sandbox":     pr.Spec.Sandbox,
-		"requestedBy": pr.Spec.RequestedBy,
+		"requestedBy": requester,
 		"requestedAt": pr.CreationTimestamp.UTC().Format(time.RFC3339),
 	})
 	if pr.Spec.ExternalRef != "" {
@@ -972,7 +973,10 @@ func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.
 	if slices.ContainsFunc(edits.Of(pr), func(e edits.Edit) bool { return e.What == edits.Spec && e.User == auditActorController }) {
 		requested["account"] = edits.OwnAccount // chorister asks for no promotion.
 	}
-	record("requested", newAuditEvent(pr, "PromotionRequested", pr.Spec.RequestedBy, auditResultSuccess, requested))
+	if err := approval.CheckRequester(pr); err != nil {
+		requested[claimedDetail], requested[actorUnknownDetail] = pr.Spec.RequestedBy, err.Error()
+	}
+	record("requested", newAuditEvent(pr, "PromotionRequested", requester, auditResultSuccess, requested))
 
 	before := slices.Clone(pr.Status.Conditions)
 	events = append(events, refuseUnsealed(pr, known)...)

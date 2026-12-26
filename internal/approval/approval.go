@@ -252,6 +252,9 @@ func Independent(pr *choristerv1alpha1.ChoPromotionRequest, approver string) err
 	if opening.IsServiceAccount(approver) {
 		return fmt.Errorf("%q is a service account, and this takes a person", approver)
 	}
+	if err := CheckRequester(pr); err != nil {
+		return err
+	}
 	if SamePerson(pr.Spec.RequestedBy, approver) {
 		return fmt.Errorf("requester %q cannot approve their own promotion request", approver)
 	}

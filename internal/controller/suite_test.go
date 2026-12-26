@@ -256,7 +256,8 @@ func approvedIn(c client.Client, app *choristerv1alpha1.ChoApplication) {
 
 // asWebhook does with each change of an application what chorister's webhook does, which these tests don't
 // have: it notes what is kept of what was approved. Without that note chorister takes the strictest rules.
-// Of a membership, it notes who wrote it. A sandbox namespace gets the labels that go with its owner.
+// Of a membership, it notes who wrote it, and of a promotion request, who asked. A sandbox namespace gets the
+// labels that go with its owner.
 type asWebhook struct{ client.Client }
 
 func (c asWebhook) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
@@ -273,6 +274,9 @@ func (c asWebhook) Create(ctx context.Context, obj client.Object, opts ...client
 		after := m.DeepCopy()
 		after.Generation = 1
 		metav1.SetMetaDataAnnotation(&m.ObjectMeta, approval.WrittenAnnotation, approval.WrittenNote(nil, after, "granter@example.com"))
+	}
+	if pr, ok := obj.(*choristerv1alpha1.ChoPromotionRequest); ok {
+		metav1.SetMetaDataAnnotation(&pr.ObjectMeta, approval.AskedAnnotation, approval.AskedNote(pr, pr.Spec.RequestedBy))
 	}
 	return c.Client.Create(ctx, obj, opts...)
 }

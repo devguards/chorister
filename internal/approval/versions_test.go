@@ -55,6 +55,13 @@ func TestSealsFromBefore(t *testing.T) {
 		Membership v1.ChoDomainMembership `json:"membership"`
 		Note       written                `json:"note"`
 	}
+	type askedFor struct {
+		Promotion promotion `json:"promotion"`
+		Note      asked     `json:"note"`
+	}
+	vouchtest.Keeps(t, "promotion-asked-by", askedFor{},
+		func(r *askedFor) string { r.Note.Seal = vouch.Seal(r.Note.parts(&r.Promotion)); return r.Note.Seal },
+		func(r *askedFor) bool { return vouch.Good(r.Note.Seal, r.Note.parts(&r.Promotion)) })
 	vouchtest.Keeps(t, "written-by", noted{},
 		func(n *noted) string { n.Note.Seal = vouch.Seal(n.Note.parts(&n.Membership)); return n.Note.Seal },
 		func(n *noted) bool { return vouch.Good(n.Note.Seal, n.Note.parts(&n.Membership)) })

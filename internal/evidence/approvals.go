@@ -232,7 +232,13 @@ func asLogged(value string) string {
 
 func (c *comparison) compare() {
 	p := c.p
-	if e := c.find(requested, p.Spec.RequestedBy); e == nil {
+	e := c.find(requested, p.Spec.RequestedBy)
+	if e == nil {
+		if e = c.find(requested, choristerv1alpha1.UnknownEditor); e != nil {
+			c.wrong = append(c.wrong, remark{"Nobody knows who asked for this", c.about("names %s, but chorister didn't see who made it, see event %d. So nobody could approve it", p.Spec.RequestedBy, e.Seq)})
+		}
+	}
+	if e == nil {
 		c.missing(p.CreationTimestamp.Time, "says that "+p.Spec.RequestedBy+" asked for it")
 	} else {
 		c.same(e, "the domain", p.Spec.Domain, e.Domain)

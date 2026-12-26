@@ -467,6 +467,50 @@ var _ = Describe("The approvers of a promotion", func() {
 		Expect(log.GetEvents()).To(ContainElement(And(HaveField("Action", "PromotionFailed"), HaveField("Details", HaveKeyWithValue("reason", ContainSubstring("ContentRefused"))))))
 	})
 
+	It("takes no approval of a request in which somebody wrote that another person asked", func() {
+		begins(1)
+		gives(admin, dana)
+		deploys(ada, "jobs", "medium")
+		real := asks(ben)
+		Expect(real.Annotations).To(HaveKey("chorister.dev/asked-by"))
+		var forged []*choristerv1alpha1.ChoPromotionRequest
+		withoutWebhooks(func() {
+			for name, note := range map[string]map[string]string{
+				"-none":    nil,
+				"-another": {"chorister.dev/asked-by": real.Annotations["chorister.dev/asked-by"]},
+				"-made-up": {"chorister.dev/asked-by": fmt.Sprintf(`{"user":%q,"at":%q,"seal":"made up"}`, ben, time.Now().UTC().Format(time.RFC3339))},
+			} {
+				pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: app.Name + name, Namespace: "default", Annotations: note}, Spec: real.Spec}
+				Expect(as(dana).Create(ctx, pr)).To(Succeed())
+				forged = append(forged, pr)
+			}
+		})
+		for _, pr := range forged {
+			// Before chorister looks at it, as the webhook sees it.
+			pr.Status.Phase, pr.Status.Content = choristerv1alpha1.PromotionPending, real.Status.Content
+			approval.SealContent(pr)
+			Expect(k8sClient.Status().Update(ctx, pr)).To(Succeed())
+			now := pr.DeepCopy()
+			now.Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: dana, Role: "org-admin", ApprovedAt: metav1.Now()}}
+			Expect(as(dana).Status().Update(ctx, now)).To(MatchError(ContainSubstring("nobody knows who asked for this promotion")), pr.Name)
+
+			settle(promotions, pr)
+			Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionFailed), pr.Name)
+			Expect(log.GetEvents()).To(ContainElement(And(HaveField("Action", "PromotionRequested"), HaveField("Resource", "ChoPromotionRequest/"+pr.Name), HaveField("Actor", "unknown"),
+				HaveField("Details", And(HaveKeyWithValue("requestedBy", "unknown"), HaveKeyWithValue("claimed", ben), HaveKeyWithValue("actorUnknown", ContainSubstring("seal")))))))
+			Expect(log.GetEvents()).To(ContainElement(And(HaveField("Action", "PromotionFailed"), HaveField("Resource", "ChoPromotionRequest/"+pr.Name),
+				HaveField("Details", HaveKeyWithValue("reason", ContainSubstring("RequesterUnknown"))))))
+		}
+
+		By("keeping who asked, whatever others write there later")
+		for _, note := range []string{`null`, `"somebody"`} {
+			Expect(as(dana).Patch(ctx, real.DeepCopy(), client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"annotations":{"chorister.dev/asked-by":`+note+`}}}`)))).To(Succeed())
+		}
+		Expect(approves(ben, real)).To(MatchError(ContainSubstring("cannot approve their own promotion request")))
+		Expect(approves(dana, real)).To(Succeed())
+		Expect(real.Status.Phase).To(Equal(choristerv1alpha1.PromotionExecuting))
+	})
+
 	It("doesn't take an old status of the sandbox, from before somebody changed it", func() {
 		begins(1)
 		gives(admin, dana)

@@ -520,7 +520,11 @@ func (s *summary) promotionSection() {
 		if failed := whyFailed(p); failed != "" {
 			state += ". The reason: " + text(failed)
 		}
-		rows = append(rows, []string{at(p.CreationTimestamp.Time), text(p.Spec.Domain), text(p.Spec.RequestedBy) + s.d.event(p, requested, p.Spec.RequestedBy),
+		asker := text(p.Spec.RequestedBy) + s.d.event(p, requested, p.Spec.RequestedBy)
+		if event := s.d.event(p, requested, choristerv1alpha1.UnknownEditor); event != "" && p.Spec.RequestedBy != choristerv1alpha1.UnknownEditor {
+			asker = choristerv1alpha1.UnknownEditor + event + ", the request names " + text(p.Spec.RequestedBy)
+		}
+		rows = append(rows, []string{at(p.CreationTimestamp.Time), text(p.Spec.Domain), asker,
 			text(cmp.Or(editors, notNoted)), strings.Join(decided, "; "), state, texts(what), text(p.Name)})
 	}
 	s.table([]string{"Asked at", "Domain", "Asked by", editorsColumn, "Decided", "State", "What", "Request"}, rows)
