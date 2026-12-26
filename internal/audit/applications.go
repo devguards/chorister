@@ -90,7 +90,7 @@ func (l *ChainLogger) CheckApplications(ctx context.Context, there func(context.
 	forged := head.forged
 	if forged {
 		event := refused(head.Applications, vouch.NoSeal(now, head.Seal, head.sealParts()))
-		if err := l.run(ctx, &event); err != nil {
+		if err := l.logNow(ctx, event); err != nil {
 			return err
 		}
 	} else {
@@ -99,7 +99,7 @@ func (l *ChainLogger) CheckApplications(ctx context.Context, there func(context.
 				continue
 			}
 			event := gone(app)
-			if err := l.run(ctx, &event); err != nil {
+			if err := l.logNow(ctx, event); err != nil {
 				return err
 			}
 		}

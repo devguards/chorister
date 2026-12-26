@@ -34,3 +34,10 @@ func SetMaxPending(t *testing.T, n int) {
 	maxPending = n
 	t.Cleanup(func() { maxPending = old })
 }
+
+// Waiting is how many calls of Log have no answer yet.
+func (l *ChainLogger) Waiting() int {
+	l.waitingMu.Lock()
+	defer l.waitingMu.Unlock()
+	return len(l.waiting)
+}

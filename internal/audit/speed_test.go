@@ -180,3 +180,28 @@ func TestLokiMovesDuringAnEvent(t *testing.T) {
 		t.Errorf("want nothing in the wrong one, got %d lines", n)
 	}
 }
+
+// Loki is at another address, with a copy of the log and a disk that was full. That the one before was well says nothing
+// about this one.
+func TestLokiMovesToAFullOne(t *testing.T) {
+	before, after, cluster := lokitest.New(t), lokitest.New(t), newCluster("prod")
+	inCluster(t, map[string]string{"after": after.URL, "cho-monitoring": before.URL})
+	choCluster(t, cluster, func(*choristerv1alpha1.ChoCluster) {})
+	logger := audit.NewAutoLogger(cluster, "", nil)
+	mustLog(t, logger, audit.Event{ID: "a", Action: "a"})
+
+	before.Edit(func(lines []lokitest.Line) []lokitest.Line {
+		copied := slices.Clone(lines)
+		after.Edit(func([]lokitest.Line) []lokitest.Line { return copied })
+		return lines
+	})
+	after.Fill(true)
+	_ = audit.NewLokiLogger(after.URL).Log(context.Background(), audit.Event{Action: "something else"})
+	sent := len(after.Texts())
+	choCluster(t, cluster, func(c *choristerv1alpha1.ChoCluster) {
+		c.Spec.Observability = &choristerv1alpha1.ObservabilitySpec{MonitoringNamespace: "after"}
+	})
+	if err := logger.Log(context.Background(), audit.Event{ID: "b", Action: "b"}); err == nil || len(after.Texts()) != sent {
+		t.Errorf("got %v and %d lines, want an error and nothing sent", err, len(after.Texts())-sent)
+	}
+}

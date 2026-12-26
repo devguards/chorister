@@ -185,11 +185,9 @@ func writeAudit(ctx context.Context, c client.Client, logger audit.Logger, obj c
 	if err := placeEvents(ctx, c, obj, events); err != nil {
 		return err
 	}
-	for _, event := range events {
-		if err := logger.Log(ctx, event); err != nil {
-			reportAuditFailure(ctx, c, obj, err)
-			return &auditWriteError{err}
-		}
+	if err := audit.LogAll(ctx, logger, events...); err != nil {
+		reportAuditFailure(ctx, c, obj, err)
+		return &auditWriteError{err}
 	}
 	conditions := auditSubjectOf(obj).conditions
 	for _, kind := range []string{conditionAuditReady, "Ready"} {

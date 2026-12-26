@@ -55,6 +55,10 @@ const (
 	// maxRecent is how many event IDs are remembered to recognise a retry. A
 	// retry comes soon after the first try, but other events get in between.
 	maxRecent = 256
+
+	// maxTogether is how many events go into the log at once. If that fails, all of them are tried again, and
+	// others come in between, so it is well below maxRecent.
+	maxTogether = maxRecent / 4
 )
 
 // maxPending limits the lines that wait for a first Loki. They are saved with
@@ -118,6 +122,9 @@ type Head struct {
 // It keeps the end of the chain in a ConfigMap and saves an event there before
 // it sends it. If it stops in between, the next event sends the same line again
 // first: an event may arrive twice, but never leaves a gap.
+//
+// Events that wait at the same time go there together, in the order in which they came: what an event
+// costs is the way to the API server and to Loki and back, several times, and not its length.
 type ChainLogger struct {
 	client client.Client
 	// locate returns the URL of Loki.
@@ -130,6 +137,11 @@ type ChainLogger struct {
 	// room is an error if the Loki at this address has too little of it. Without it nobody looks.
 	room func(ctx context.Context, lokiURL string) error
 
+	// waiting are the calls of LogAll without an answer, oldest first. Only the owner of mu gives one, to
+	// itself and to others. Each of them waits for mu, so one of them is always there to go on.
+	waiting   []*waiter
+	waitingMu sync.Mutex
+
 	mu      sync.Mutex
 	nextTry time.Time
 	hangs   atomic.Pointer[hang]
@@ -139,6 +151,17 @@ type ChainLogger struct {
 	stateErr  error
 	checkedAt time.Time
 	seen      seen
+}
+
+// waiter is somebody who can't go on until its events are in the log.
+type waiter struct {
+	ctx    context.Context
+	events []*written // those that aren't there yet, in their order
+	done   bool
+	err    error
+	// What the round that is under way does for it. That counts only once the round is through.
+	added   int   // how many of its events are in the chain
+	refused error // why the one after them can't be
 }
 
 // hang is an attempt that Loki left without an answer.
@@ -209,34 +232,87 @@ func (l *ChainLogger) Check(ctx context.Context, maxAge time.Duration) (State, e
 // While Loki hangs, most calls return the error of the last attempt at once. The caller
 // tries again later, as after any error.
 func (l *ChainLogger) Log(ctx context.Context, event Event) error {
+	return l.LogAll(ctx, event)
+}
+
+// LogAll is Log for several events, which get into the chain in this order. After an error the first ones can be
+// there, and the caller tries all of them again.
+func (l *ChainLogger) LogAll(ctx context.Context, events ...Event) error {
+	if len(events) == 0 {
+		return nil
+	}
 	if err := l.hanging(); err != nil {
 		return err
 	}
+	w := newWaiter(ctx, events...)
+	l.waitingMu.Lock()
+	l.waiting = append(l.waiting, w)
+	l.waitingMu.Unlock()
+
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if err := l.hanging(); err != nil { // found out while this one waited
-		return err
+	for !w.done { // Otherwise somebody before this one took its events along.
+		if err := l.hanging(); err != nil { // found out while this one waited
+			w.done, w.err = true, err
+		}
+		if all := l.stillWaiting(); !w.done {
+			_ = l.run(ctx, all) // Each has its own error.
+		}
 	}
-	return l.run(ctx, &event)
+	l.stillWaiting() // Those with an answer needn't be in the list any more.
+	return w.err
 }
 
-// run calls log and remembers how it went.
-func (l *ChainLogger) run(ctx context.Context, event *Event) error {
+func newWaiter(ctx context.Context, events ...Event) *waiter {
+	w := &waiter{ctx: ctx}
+	for i := range events {
+		w.events = append(w.events, write(&events[i]))
+	}
+	return w
+}
+
+// stillWaiting returns those without an answer. Whoever gave up waiting gets one here.
+func (l *ChainLogger) stillWaiting() []*waiter {
+	l.waitingMu.Lock()
+	defer l.waitingMu.Unlock()
+	l.waiting = slices.DeleteFunc(l.waiting, func(w *waiter) bool {
+		if err := w.ctx.Err(); err != nil && !w.done {
+			w.done, w.err = true, err
+		}
+		return w.done
+	})
+	return slices.Clone(l.waiting)
+}
+
+// logNow is Log for the owner of mu.
+func (l *ChainLogger) logNow(ctx context.Context, event Event) error {
+	w := newWaiter(ctx, event)
+	for !w.done && ctx.Err() == nil {
+		_ = l.run(ctx, []*waiter{w})
+	}
+	if !w.done {
+		return ctx.Err()
+	}
+	return w.err
+}
+
+// run does one round of log, remembers how it went, and answers those whose events are in the log now. After an error
+// it answers all of them: none of their events may count as written. An event with many lines takes several rounds.
+func (l *ChainLogger) run(ctx context.Context, all []*waiter) error {
 	// The error is kept here because RetryOnConflict returns nil for a timeout: it
 	// takes any context.DeadlineExceeded for the end of its own waiting.
 	var err error
-	var start time.Time
-	written := write(event)
-	for more := true; more && err == nil; { // An event with many lines takes several rounds.
-		start = time.Now()
-		if h := l.hangs.Load(); h != nil {
-			l.hangs.Store(&hang{h.err, start.Add(2 * lokiTimeout)}) // nobody has to wait for this attempt
-		}
-		_ = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-			more, err = l.log(ctx, written)
-			return err
-		})
+	start := time.Now()
+	if h := l.hangs.Load(); h != nil {
+		l.hangs.Store(&hang{h.err, start.Add(2 * lokiTimeout)}) // nobody has to wait for this attempt
 	}
+	_ = retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		for _, w := range all {
+			w.added, w.refused = 0, nil
+		}
+		err = l.log(ctx, all)
+		return err
+	})
 	if err != nil {
 		l.setState(StateUnavailable, err)
 	}
@@ -245,6 +321,15 @@ func (l *ChainLogger) run(ctx context.Context, event *Event) error {
 	} else {
 		l.hangs.Store(nil)
 	}
+	for _, w := range all {
+		switch {
+		case err == nil:
+			w.events = w.events[w.added:]
+			w.done, w.err = len(w.events) == 0 || w.refused != nil, w.refused
+		case ctx.Err() == nil:
+			w.done, w.err = true, err
+		} // Otherwise only the one that did the work gave up. The others go on without it.
+	}
 	return err
 }
 
@@ -252,16 +337,15 @@ func (l *ChainLogger) setState(state State, reason error) {
 	l.state, l.stateErr, l.checkedAt = state, reason, time.Now()
 }
 
-// log adds the event, if there is a new one, and delivers what is waiting. If
-// nothing is, it sends a test line, to find out whether Loki still takes any. more says that the
-// event has more lines, which another call adds.
-func (l *ChainLogger) log(ctx context.Context, event *written) (more bool, err error) {
+// log adds the events that are new, as many as go at once, and delivers what is waiting. If
+// nothing is, it sends a test line, to find out whether Loki still takes any.
+func (l *ChainLogger) log(ctx context.Context, all []*waiter) error {
 	cm, head, err := l.load(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if l.none {
-		return false, l.discard(ctx, cm, head, event)
+		return l.discard(ctx, cm, head, all)
 	}
 	mayWait := l.stdout != nil && !head.Delivered && !head.forged
 	// Asked once, so that all of this is about one Loki, also if it moves meanwhile.
@@ -269,34 +353,24 @@ func (l *ChainLogger) log(ctx context.Context, event *written) (more bool, err e
 	var events []Event
 	if !mayWait {
 		if events, err = l.moved(ctx, head, address); err != nil {
-			return false, err
+			return err
 		}
 	}
 	if !mayWait && len(head.Pending) > 0 {
 		if err := l.deliver(ctx, cm, head, address, LokiJob, head.Pending); err != nil {
-			return false, err
+			return err
 		}
 		head.Pending = nil
 	}
-	isLast := event != nil && (head.begun(event) || head.isNew(event.event) && head.end(event.event))
-	if isLast {
-		events = append(events, *event.event)
+	if events, err = l.withGaps(ctx, head, events, len(all) > 0); err != nil {
+		return err
 	}
-	if events, err = l.withGaps(ctx, head, events); err != nil {
-		return false, err
-	}
-	if len(events) > 0 {
-		var last *written
-		if isLast {
-			last = event
-		}
-		if more, err = l.extend(ctx, cm, head, events, last, mayWait); err != nil {
-			return false, err
-		}
+	if err := l.extend(ctx, cm, head, events, all, mayWait); err != nil {
+		return err
 	}
 	if mayWait && time.Now().Before(l.nextTry) {
 		l.state = StateStdout
-		return more, nil
+		return nil
 	}
 	if len(head.Pending) > 0 {
 		err = l.deliver(ctx, cm, head, address, LokiJob, head.Pending)
@@ -309,61 +383,87 @@ func (l *ChainLogger) log(ctx context.Context, event *written) (more bool, err e
 			logf.FromContext(ctx).Info("Audit events go to stdout only, no Loki has taken one yet", "reason", err.Error())
 		}
 		l.setState(StateStdout, err)
-		return more, nil
+		return nil
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	if cm.ResourceVersion == "" {
 		// Only an event may start a chain. An empty one in place of a chain whose
 		// end was deleted would hide that.
 		l.setState(StateLoki, head.Disk.unsaid())
-		return more, nil
+		return nil
 	}
 	head.Pending, head.Delivered, head.Checked = nil, true, time.Now().UTC()
 	if url, err := address(); err == nil {
 		head.Loki = withoutLogin(url)
 	}
 	err = l.save(ctx, cm, head)
-	if err != nil && event == nil {
-		return false, err // the next event could not be saved either
+	if err != nil && len(all) == 0 {
+		return err // the next event could not be saved either
 	}
 	if err != nil {
-		// Loki has the event. The next one will send it again, which is harmless.
-		logf.FromContext(ctx).Info("Could not mark audit event as delivered", "error", err.Error())
+		// Loki has the events. The next one will send them again, which is harmless.
+		logf.FromContext(ctx).Info("Could not mark audit events as delivered", "error", err.Error())
 	}
 	l.setState(StateLoki, head.Disk.unsaid())
-	return more, nil
+	return nil
 }
 
-// extend adds the events to the chain, saves it, and writes them to stdout if that is where they go
-// for now. last is the last of them if it can have lines in the chain already. more says that it
-// has some left.
-func (l *ChainLogger) extend(ctx context.Context, cm *corev1.ConfigMap, head *Head, events []Event, last *written, mayWait bool) (more bool, err error) {
+// extend adds to the chain first the events about the log itself and then those of all that wait, until there are
+// enough for once. It saves the chain, and writes the events to stdout if that is where they go for now.
+func (l *ChainLogger) extend(ctx context.Context, cm *corev1.ConfigMap, head *Head, first []Event, all []*waiter, mayWait bool) error {
 	var lines []string
-	for i := range events {
-		next := last
-		if last == nil || i < len(events)-1 {
-			next = write(&events[i])
-		}
-		added, err := head.add(next)
-		if err != nil {
-			return false, err
+	size := 0
+	add := func(next *written) error {
+		added, err := head.add(next, size)
+		for _, line := range added {
+			size += len(line)
 		}
 		lines = append(lines, added...)
+		return err
+	}
+	for i := range first {
+		if err := add(write(&first[i])); err != nil {
+			return err
+		}
+	}
+	for _, w := range all { // First, because the new ones push old IDs out of what is remembered.
+		for w.added < len(w.events) && !head.isNew(w.events[w.added].event) {
+			w.added++
+		}
+	}
+	events := 0
+	for _, w := range all {
+		for w.added < len(w.events) && size < maxBatchLen && events < maxTogether {
+			next := w.events[w.added]
+			if head.begun(next) || head.isNew(next.event) && head.end(next.event) {
+				if w.refused = add(next); w.refused != nil {
+					break // Its fault, and not that of the others.
+				}
+				events++
+			}
+			if head.begun(next) {
+				break // The next round goes on with it.
+			}
+			w.added++
+		}
+	}
+	if len(lines) == 0 {
+		return nil
 	}
 	if mayWait { // else Loki has to take every line, so none may be given up
 		head.trim()
 	}
 	if err := l.save(ctx, cm, head); err != nil {
-		return false, err
+		return err
 	}
 	if mayWait {
 		if _, err := fmt.Fprintln(l.stdout, strings.Join(lines, "\n")); err != nil {
-			return false, fmt.Errorf("write audit event to stdout: %w", err)
+			return fmt.Errorf("write audit event to stdout: %w", err)
 		}
 	}
-	return head.begun(last), nil
+	return nil
 }
 
 // trim drops the oldest pending lines if they take up too much room.

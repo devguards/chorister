@@ -214,3 +214,32 @@ func TestAuditMonitorSaysThatTheLogFillsUp(t *testing.T) {
 		}
 	}
 }
+
+// An object can have several events, and everybody waits behind each time that some go into the log.
+func TestEventsOfOneObjectGoTogether(t *testing.T) {
+	ctx, loki := context.Background(), lokitest.New(t)
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(choristerv1alpha1.AddToScheme(scheme))
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "bank", Namespace: "default"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(app).WithObjects(app,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
+	pushes := 0
+	front := lokitest.Behind(t, loki, func(_ http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/push") {
+			pushes++
+		}
+		return false
+	})
+	logger := audit.NewChainLogger(c, audit.NewLokiLogger(front))
+	if err := writeAudit(ctx, c, logger, app, audit.Event{ID: "1", Action: "a"}, audit.Event{ID: "2", Action: "b"}, audit.Event{ID: "3", Action: "c"}); err != nil {
+		t.Fatal(err)
+	}
+	said := ""
+	for _, text := range loki.Texts() {
+		said += eventIn(text).Action
+	}
+	if pushes != 1 || said != "abc" {
+		t.Errorf("got %s in %d pushes, want abc in one", said, pushes)
+	}
+}

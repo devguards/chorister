@@ -96,10 +96,10 @@ func (l *ChainLogger) earlier(ctx context.Context) (earlierLog, error) {
 	return log, nil
 }
 
-// discard drops the event, and remembers since when that goes on. It is an error if there was
+// discard drops the events, and remembers since when that goes on. It is an error if there was
 // a log, unless a ChoCluster allows it. The events about the ChoCluster itself are kept then,
 // because they say who allowed it.
-func (l *ChainLogger) discard(ctx context.Context, cm *corev1.ConfigMap, head *Head, event *written) error {
+func (l *ChainLogger) discard(ctx context.Context, cm *corev1.ConfigMap, head *Head, all []*waiter) error {
 	log, err := l.earlier(ctx)
 	if err != nil {
 		return err
@@ -115,13 +115,17 @@ func (l *ChainLogger) discard(ctx context.Context, cm *corev1.ConfigMap, head *H
 	if changed {
 		head.Without = time.Now().UTC()
 	}
-	if event != nil && log.was && strings.HasPrefix(event.event.Resource, clusterKind) && head.isNew(event.event) && head.pendingSize() < maxPending {
-		for more := true; more; more = head.begun(event) {
-			if _, err := head.add(event); err != nil {
-				return err
+	for _, w := range all {
+		for ; w.added < len(w.events) && w.refused == nil; w.added++ {
+			event := w.events[w.added]
+			if !log.was || !strings.HasPrefix(event.event.Resource, clusterKind) || !head.isNew(event.event) || head.pendingSize() >= maxPending {
+				continue
 			}
+			for more := true; more && w.refused == nil; more = head.begun(event) {
+				_, w.refused = head.add(event, 0)
+			}
+			changed = true
 		}
-		changed = true
 	}
 	if changed {
 		if err := l.save(ctx, cm, head); err != nil {
@@ -238,10 +242,10 @@ func aboutLog(action string, details map[string]string) Event {
 		Resource: "ConfigMap/" + HeadName, Namespace: headNamespace, Result: "success", Details: details}
 }
 
-// withGaps puts before the events those that say what isn't in the log.
-func (l *ChainLogger) withGaps(ctx context.Context, head *Head, events []Event) ([]Event, error) {
+// withGaps puts before the events those that say what isn't in the log. more says that others follow.
+func (l *ChainLogger) withGaps(ctx context.Context, head *Head, events []Event, more bool) ([]Event, error) {
 	var gaps []Event
-	if head.Seq == 0 && (len(events) > 0 || !head.Without.IsZero()) {
+	if head.Seq == 0 && (more || !head.Without.IsZero()) {
 		log, err := l.earlier(ctx)
 		if err != nil {
 			return nil, err

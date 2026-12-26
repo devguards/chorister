@@ -65,6 +65,21 @@ type Logger interface {
 	Log(ctx context.Context, event Event) error
 }
 
+// LogAll logs the events in order, all at once if l can do that. After an error the caller tries all of them again.
+func LogAll(ctx context.Context, l Logger, events ...Event) error {
+	if all, ok := l.(interface {
+		LogAll(ctx context.Context, events ...Event) error
+	}); ok {
+		return all.LogAll(ctx, events...)
+	}
+	for _, event := range events {
+		if err := l.Log(ctx, event); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // State says where audit events end up.
 type State string
 
@@ -224,9 +239,30 @@ func (l *LokiLogger) send(ctx context.Context, job string, lines []string) error
 
 	// Loki confirms with 204. A blocked tenant gets 260, which is no success.
 	if resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("loki returned status %d", resp.StatusCode)
+		return refusedError(resp.StatusCode)
 	}
 
+	return nil
+}
+
+// refusedError is the status with which Loki, or a gateway before it, didn't take lines.
+type refusedError int
+
+func (e refusedError) Error() string { return fmt.Sprintf("loki returned status %d", int(e)) }
+
+// sendAll delivers the lines, one after the other if they are refused together. Otherwise a gateway that takes each of
+// them, and not that much at once, would hold up the log for good: they are in the chain, so no other may come before.
+func (l *LokiLogger) sendAll(ctx context.Context, job string, lines []string) error {
+	err := l.send(ctx, job, lines)
+	var status refusedError
+	if len(lines) < 2 || !errors.As(err, &status) || status < 400 || status >= 500 || status == http.StatusTooManyRequests {
+		return err // More requests would not help.
+	}
+	for i := range lines {
+		if err := l.send(ctx, job, lines[i:i+1]); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

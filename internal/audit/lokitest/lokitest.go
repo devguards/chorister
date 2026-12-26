@@ -195,7 +195,7 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 loki_ingester_wal_disk_full_failures_total %d
 loki_ingester_checkpoint_creations_failed_total 0
 loki_ingester_checkpoint_creations_total %d
-process_start_time_seconds 1.7982740394%de+09
+process_start_time_seconds 1.798274%03d41e+09
 `, s.disk.failures, s.disk.checkpoints, s.disk.starts)
 }
 

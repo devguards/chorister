@@ -221,8 +221,9 @@ func (h *Head) begun(w *written) bool {
 }
 
 // add seals the event as the next in the chain and returns its lines. If there is no room for all
-// of them at once, h.Unfinished says so, and the same event again adds the next ones.
-func (h *Head) add(w *written) ([]string, error) {
+// of them at once, h.Unfinished says so, and the same event again adds the next ones. size is how long the lines are
+// that go with them.
+func (h *Head) add(w *written, size int) ([]string, error) {
 	at := w.event.Timestamp
 	if at.IsZero() {
 		at = time.Now()
@@ -232,7 +233,7 @@ func (h *Head) add(w *written) ([]string, error) {
 		rest = h.Unfinished
 	}
 	var lines []string
-	for size := 0; rest.Lines < len(w.lines) && size < maxBatchLen; rest.Lines++ {
+	for ; rest.Lines < len(w.lines) && size < maxBatchLen; rest.Lines++ {
 		e := chained{Event: w.lines[rest.Lines], Chain: h.Chain, Seq: h.Seq + 1, Prev: h.Hash}
 		e.Timestamp = rest.Time
 		if len(w.lines) > 1 {

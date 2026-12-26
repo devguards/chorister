@@ -125,7 +125,7 @@ func (l *ChainLogger) deliver(ctx context.Context, cm *corev1.ConfigMap, head *H
 	}
 	for ; ; known = false {
 		started := head.Disk.Started
-		if err := loki.send(ctx, job, lines); err != nil {
+		if err := loki.sendAll(ctx, job, lines); err != nil {
 			return err
 		}
 		if err := l.checkDisk(ctx, loki, cm, head); err != nil {

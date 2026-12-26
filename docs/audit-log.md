@@ -49,6 +49,7 @@ An event has everything it is about, however long that is. Otherwise somebody co
 - The details are spread over the lines, the short ones first. One that goes on in the next line has the same name there: put its texts one after the other in the order of `part`.
 - A name above 4 KB, such as that of the object or of a detail, is shortened in the lines and stands whole in a detail that begins with `in full: `.
 - `chorister admin audit`, `admin audit verify` and the evidence do that. If a line is missing or was changed, the check fails and names the event as `incomplete`, and the event has the detail `linesMissing`.
+- Events that wait at the same time go to Loki together, up to 64 of them. Each has its own line and number in the chain, in the order in which they came, and each change waits until all of them are there.
 - If chorister is stopped between two lines, the change waits, and the next try goes on with the next line. If it can't, because the change is another one by then, the whole event comes once more. The check says so in a note, because nothing was removed.
 
 In Grafana or with `curl`, these are the lines of event 17: ``{job="chorister-audit"} |~ `"(seq|first)":17,"` ``.
@@ -94,7 +95,7 @@ Enlarge the claim before it is full, for example `kubectl -n cho-monitoring patc
 2. A shorter retention helps only with old events: lower `chorister.dev/audit-retention` on ConfigMap `loki-config` (see above), if you may delete them. Loki deletes them two to three hours later. `observability.retention.logs` doesn't help, because there are only audit events in this Loki.
 3. Nothing else. About a minute after there is room, chorister writes what it kept, and changes go on.
 
-If the disk fills up faster than that, Loki counts what it couldn't write, and chorister reads that number before and after each event. An event counts as written only if it didn't rise. After that it takes up to four minutes from when there is room until changes go on: what Loki writes next to the damaged end of its own log would be lost too, so chorister waits until Loki has written that log anew. Don't delete Loki's volume or its files for this, as that would lose the log.
+If the disk fills up faster than that, Loki counts what it couldn't write, and chorister reads that number after the events that it sends, and also before them if the last time is more than 10 seconds ago. An event counts as written only if it didn't rise. After that it takes up to four minutes from when there is room until changes go on: what Loki writes next to the damaged end of its own log would be lost too, so chorister waits until Loki has written that log anew. Don't delete Loki's volume or its files for this, as that would lose the log.
 
 If nobody can tell how full the volume is, because the container that says it doesn't answer, `AuditLogHasRoom` is Unknown and the evidence says so. chorister goes on, because Loki still counts. A Loki elsewhere (`--loki-url`) counts too if chorister gets to its `/metrics`; if not, the message of `AuditReady` says that nobody knows whether events reach its disk.
 
