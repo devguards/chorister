@@ -162,10 +162,8 @@ func (s *summary) findUnrecordedOpenings(f *findings, unproven []claim) {
 	app := &s.c.declared.Application
 	l, _ := s.linkHistory()
 	recorded, log := l.apps[app.Name], newStanding(app, s.linkEvents())
-	unclear := recorded == nil // Only events from before a gap say that it is gone.
-	if unclear && (len(log.before) == 0 || len(log.after) > 0) {
-		return
-	}
+	silent := recorded == nil && (len(log.before) == 0 || len(log.after) > 0)
+	unclear := recorded == nil && !silent // Only events from before a gap say that it is gone.
 	waits := opening.MissingUnverified(app)
 	inForce := func(missing []choristerv1alpha1.Opening) []choristerv1alpha1.Opening {
 		return slices.DeleteFunc(missing, func(o choristerv1alpha1.Opening) bool { return slices.Contains(waits, o) })
@@ -175,6 +173,10 @@ func (s *summary) findUnrecordedOpenings(f *findings, unproven []claim) {
 	says := ". The cluster says that it is approved"
 	if in.Request != "" {
 		says += fmt.Sprintf(" by %s with request %s", strings.Join(in.ApprovedBy, ", "), in.Request)
+	}
+	if silent {
+		s.nothingApproved(f, log, missing, says)
+		return
 	}
 	if len(log.before) > 0 {
 		unproven = append(unproven, s.unprovenOpenings(log, missing, inForce, says)...)
@@ -206,6 +208,24 @@ func (s *summary) findUnrecordedOpenings(f *findings, unproven []claim) {
 	}
 }
 
+// nothingApproved names what the cluster has in force in an application of which the log says nothing. Somebody can have taken that out,
+// and from before the period no line would be missing here. That nothing speaks against a link isn't that somebody approved it.
+func (s *summary) nothingApproved(f *findings, log *standing, missing []choristerv1alpha1.Opening, says string) {
+	why := fmt.Sprintf("The log has no event that says what application %s declared, or what was approved", log.app.Name)
+	if n := len(log.after); n > 0 {
+		why += fmt.Sprintf(", since event %d (%s)", log.after[n-1].Seq, words(log.after[n-1].Action))
+	}
+	why += ". It can be older than the log, or Loki's retention removed it, or somebody took it out"
+	what := fmt.Sprintf("that a promotion takes %s", number(opening.InForceUnverified(log.app).Spec.Policy.Promotion.RequiredApprovers, "approval", "approvals"))
+	if len(missing) > 0 {
+		what = openingTexts(missing) + "; and " + what
+	}
+	if since := log.app.Status.InForce.Since; since != nil {
+		says += ", in force since " + when(since)
+	}
+	f.doubt("The audit log doesn't say who approved what is in force", what+says+". "+why, "part 2", "part 7")
+}
+
 // unprovenOpenings names what is in force, and approved only by what the log has from before a gap, with the event that says so.
 func (s *summary) unprovenOpenings(log *standing, missing []choristerv1alpha1.Opening, inForce func([]choristerv1alpha1.Opening) []choristerv1alpha1.Opening, says string) (all []claim) {
 	opened, rules := log.proven()
@@ -221,4 +241,31 @@ func (s *summary) unprovenOpenings(log *standing, missing []choristerv1alpha1.Op
 			number(opening.InForceUnverified(log.app).Spec.Policy.Promotion.RequiredApprovers, "approval", "approvals"), e.Seq), e.Seq})
 	}
 	return all
+}
+
+// isolatedBy returns the last event that says that a domain is isolated, or nil if the log doesn't say so.
+func (s *summary) isolatedBy(domain string) (by *audit.Record) {
+	for _, e := range s.history() {
+		switch {
+		case e.Unsure:
+		case e.Action == actionIsolated && e.Domain == domain:
+			by = &e
+		case e.Action == actionRestored && e.Domain == domain, isEnd(e.Action):
+			by = nil
+		}
+	}
+	return by
+}
+
+// findUnrecordedIsolation names the domains that the cluster has as isolated, and the log doesn't.
+func (s *summary) findUnrecordedIsolation(f *findings) {
+	if s.c.log == nil || s.c.declared == nil {
+		return
+	}
+	for _, domain := range s.c.declared.Application.Spec.Domains {
+		if s.c.declared.Application.IsIsolated(domain.Name) && s.isolatedBy(domain.Name) == nil {
+			f.doubt("The audit log doesn't say who isolated a domain", fmt.Sprintf("domain %s is cut off from everything outside it, and the log has no event about that. "+
+				"It can be older than the log, or only just written, or somebody took it out", domain.Name), applicationFile, "part 7") // It closes ways, so it leaves the answer about open ones as it is.
+		}
+	}
 }

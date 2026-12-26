@@ -448,7 +448,11 @@ func (s *summary) accessNow() {
 	if d := s.c.declared; d != nil {
 		for _, domain := range d.Application.Spec.Domains {
 			if d.Application.IsIsolated(domain.Name) {
-				s.line("Domain %s is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the tables say. The audit log says who did it.\n", text(domain.Name))
+				who := "The audit log doesn't say who did it."
+				if s.isolatedBy(domain.Name) != nil {
+					who = "The audit log says who did it."
+				}
+				s.line("Domain %s is isolated: somebody cut it off on purpose from everything outside it. Its own programs still reach each other, as the tables say. %s\n", text(domain.Name), who)
 			}
 		}
 	}
