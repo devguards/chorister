@@ -17,9 +17,11 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -721,10 +723,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		if why == "" {
 			why = "StackGres doesn't say why. That happens when its pod is lost, for example with its node"
 		}
-		// The rest is the log of wal-g, and stays in the SGBackup.
-		if at := strings.LastIndex(why, "\nERROR: "); at >= 0 {
-			why, _, _ = strings.Cut(why[at+1:], "\n")
-		}
+		why = reasonIn(why)
 		if rests {
 			why += next
 		}
@@ -738,4 +737,32 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 		return say(metav1.ConditionFalse, "BackupTooOld", last+", although chorister makes one every day while the database runs")
 	}
 	return say(metav1.ConditionTrue, "Recent", last)
+}
+
+// afterFailure is what wal-g (3.0.5 and later) logs as errors only because another one came before.
+var afterFailure = []string{"unable to complete uploads", "unable to continue the backup process because of the loss of a part", "upload: could not upload '",
+	"wal-g could not complete upload", "uploading failed during '", "read/write on closed pipe"}
+
+var logLevel = regexp.MustCompile(`(?m)^([A-Z]+: |command terminated )`)
+
+// reasonIn returns the last error in log, what wal-g wrote about a backup that failed, that isn't there only because of another one, with all its
+// lines. Without any, it returns log. The rest stays in the SGBackup.
+func reasonIn(log string) string {
+	last, reason := "", ""
+	starts := logLevel.FindAllStringIndex(log, -1)
+	for i, start := range starts {
+		end := len(log)
+		if i+1 < len(starts) {
+			end = starts[i+1][0]
+		}
+		entry := strings.Join(strings.Fields(log[start[0]:end]), " ")
+		if !strings.HasPrefix(entry, "ERROR: ") {
+			continue
+		}
+		last = entry
+		if !slices.ContainsFunc(afterFailure, func(text string) bool { return strings.Contains(strings.ToLower(entry), text) }) {
+			reason = entry
+		}
+	}
+	return shortened(cmp.Or(reason, last, log))
 }

@@ -834,6 +834,21 @@ var _ = Describe("A database with StackGres", func() {
 					"failure": "INFO: one\nERROR: two\nERROR: the bucket is away\ncommand terminated with exit code 1\n"})}
 			}, metav1.ConditionFalse, "BackupFailed",
 				"failed: ERROR: the bucket is away", false),
+			// As wal-g 3 writes it, by its source.
+			Entry("one that the bucket refused, which wal-g says some lines before its last one", func() []client.Object {
+				return []client.Object{backup("b", 25*time.Hour, done()), backup("h", 26*time.Minute, map[string]any{"status": "Failed",
+					"failure": "Backup failed while perfroming backup-push:\nINFO: 2026/12/26 15:10:57.000000 Starting part 1 ...\n" +
+						"ERROR: 2026/12/26 15:10:58.100000 failed to upload 'folder/part_001.tar.lz4' to bucket 'safe': AccessDenied: no key\n\tstatus code: 403, request id: 7\n" +
+						"ERROR: 2026/12/26 15:10:58.100001 upload: could not upload 'base_1/tar_partitions/part_001.tar.lz4'\n" +
+						"ERROR: 2026/12/26 15:10:58.100002 failed to upload 'folder/part_001.tar.lz4' to bucket 'safe': AccessDenied: no key\n\tstatus code: 403, request id: 7\n" +
+						"ERROR: 2026/12/26 15:10:58.100003 Unable to continue the backup process because of the loss of a part 1.\n" +
+						"ERROR: 2026/12/26 15:10:58.108063 unable to complete uploads\ncommand terminated with exit code 1\n"})}
+			}, metav1.ConditionFalse, "BackupFailed",
+				"failed: ERROR: 2026/12/26 15:10:58.100002 failed to upload 'folder/part_001.tar.lz4' to bucket 'safe': AccessDenied: no key status code: 403, request id: 7", false),
+			Entry("one of which wal-g says only that it failed", func() []client.Object {
+				return []client.Object{backup("b", 25*time.Hour, done()), backup("h", 26*time.Minute, map[string]any{"status": "Failed",
+					"failure": "INFO: one\nERROR: unable to complete uploads\ncommand terminated with exit code 1\n"})}
+			}, metav1.ConditionFalse, "BackupFailed", "failed: ERROR: unable to complete uploads", false),
 			Entry("one that nobody stops, although one failed before", func() []client.Object {
 				return []client.Object{backup("b", 25*time.Hour, done()), backup("f", 2*time.Hour, failed()),
 					backup("h", 31*time.Minute, running())}
