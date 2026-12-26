@@ -113,7 +113,7 @@ func page(summary []byte) []byte {
 				body.WriteString("<tr>")
 				for i, value := range cells(line) {
 					_, _ = fmt.Fprintf(&body, "<td data-label=\"%s\">%s</td>", tags.ReplaceAllString(inline(labels[min(i, len(labels)-1)]), ""),
-						longWord.ReplaceAllString(inline(value), `<span class="long">$0</span>`))
+						longWord.ReplaceAllStringFunc(inline(value), breakable))
 				}
 				body.WriteString("</tr>\n")
 			}
@@ -176,6 +176,11 @@ func cells(line string) (all []string) {
 		}
 	}
 	return append(all, strings.TrimSpace(line[start:]))
+}
+
+// breakable lets a long word break where it has to, an image rather before its checksum than within.
+func breakable(word string) string {
+	return `<span class="long">` + strings.ReplaceAll(word, "@", "@<wbr/>") + `</span>`
 }
 
 // inline writes what is within a line. It takes back what text did to a name, and makes it safe for HTML.

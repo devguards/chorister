@@ -1072,6 +1072,32 @@ func TestWhatWasBeforeTheApplicationIsApart(t *testing.T) {
 	}
 }
 
+// The same can have happened many times before the application was made and after. Two lists with one title would
+// leave the reader to guess which is which, and what the rules protect counts for the second alone.
+func TestEverySingleTimeSaysWhichWereBefore(t *testing.T) {
+	const title = "### The rules that let only chorister change the network, access and production were not all in force: "
+	missing := func(rule string) []audit.Event {
+		return []audit.Event{logged("unknown", "AdmissionRulesMissing", "ChoCluster/main", "problems", "ValidatingAdmissionPolicy "+rule+" is missing"),
+			logged("unknown", "AdmissionRulesRestored", "ChoCluster/main")}
+	}
+	made := logged(ada, actionApplicationCreated, "ChoApplication/store")
+	made.Application = "store"
+	other := logged(ada, actionApplicationCreated, appShop) // Before the first one it is the installation.
+	b := sample(t)
+	c, err := read(b.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quiet(t, c, slices.Concat([]audit.Event{other}, slices.Repeat(missing("chorister-volumes"), 4), []audit.Event{made},
+		missing("chorister-rights"), missing("chorister-rights"))...)
+	c.declared.Application.CreationTimestamp.Time = firstDay.AddDate(0, 0, 10).Add(-time.Second)
+	b.Manifest.Period.From = c.log.From
+	s := newSummary(b.Manifest, c)
+	s.timesSection()
+	expectText(t, s.String(), []string{title + "over\n", title + "over before the application was made\n",
+		"What each of the rules protects that were off since the application was made:\n\n- chorister-rights: "}, []string{"- chorister-volumes: "})
+}
+
 // The bundle of a deleted application is about that one alone, and its first line counts too.
 func TestWhatWasBeforeADeletedApplicationIsApart(t *testing.T) {
 	log := chainOf(t, 200, founded(wentWrong(1), aLife())...)

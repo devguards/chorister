@@ -31,7 +31,7 @@ import (
 // attribute that chorister doesn't write itself: a script, a picture, a link to somewhere else.
 func readPage(t *testing.T, page []byte) string {
 	t.Helper()
-	elements := strings.Fields("html head meta title style body nav a h1 h2 h3 p ul li div table thead tbody tr th td strong code span")
+	elements := strings.Fields("html head meta title style body nav a h1 h2 h3 p ul li div table thead tbody tr th td strong code span wbr")
 	var said strings.Builder
 	var open []string
 	d := xml.NewDecoder(bytes.NewReader(page))
@@ -127,6 +127,12 @@ func TestCellsCarryTheirColumn(t *testing.T) {
 	s.table([]string{"Who", "When"}, [][]string{{text("a|b"), "by ada at 2026-12-25 15:09:14 (event 1)"}})
 	expectText(t, string(page([]byte(s.String()))), []string{
 		`<td data-label="Who">a|b</td><td data-label="When">by ada at <span class="time">2026-12-25 15:09:14</span> (event 1)</td>`}, nil)
+}
+
+// The last digits of a checksum alone on a line look like something else.
+func TestAnImageBreaksBeforeItsChecksum(t *testing.T) {
+	got := string(page([]byte("# x\n\n| What |\n|---|\n| busybox:1.36@sha256:73aaf090f3d8 |\n")))
+	expectText(t, got, []string{`<span class="long">busybox:1.36@<wbr/>sha256:73aaf090f3d8</span>`}, nil)
 }
 
 // Whoever only has the page can be given a wrong one, so it is under the checksums, and is made again to compare.

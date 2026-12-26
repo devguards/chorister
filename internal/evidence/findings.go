@@ -433,6 +433,12 @@ func (s *summary) timesSection() {
 		parts = fmt.Sprintf("Parts 1 and %d have", s.partBefore())
 	}
 	s.line("%s one line for what happened several times. Here is each time. The events are in part 7 and in `%s`.\n", parts, auditLogFile)
+	before := 0 // They are the last ones.
+	for i := range s.f.earlier {
+		if len(s.f.earlier[i].times) > 0 {
+			before++
+		}
+	}
 	var gaps *gap
 	for _, f := range many {
 		if f.gap != nil && f.gap.what == ofRules {
@@ -440,12 +446,19 @@ func (s *summary) timesSection() {
 		}
 	}
 	if gaps != nil {
-		s.line("What each of the rules protects that are named here:\n")
+		since := "are named here"
+		if before > 0 {
+			since = "were off since the application was made"
+		}
+		s.line("What each of the rules protects that %s:\n", since)
 		s.list(gaps.protects())
 	}
 	for i := range many {
 		f := &many[i]
 		state := "over"
+		if i >= len(many)-before {
+			state = "over before the application was made"
+		}
 		if f.until.IsZero() {
 			state = "wrong now"
 		}

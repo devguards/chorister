@@ -68,7 +68,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **A changed Deployment** (`AlteredObjectFound`) stands there about a minute longer than it was, because chorister waits whether it
       stays right. For it and for a pod that somebody started, "since" is when chorister looked, up to ten seconds late.
 - [ ] **One open path makes `network-default-deny` Unknown too**, so the evidence says once more that something couldn't be checked.
-- [ ] **SUMMARY.html in a browser**: wide, on a phone, light, dark and printed.
 
 ## Never tried on a cluster
 
