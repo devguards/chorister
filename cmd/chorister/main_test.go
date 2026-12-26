@@ -1787,6 +1787,39 @@ func TestApproveALinkSaysBeforeConfirmThatItWillBeRefused(t *testing.T) {
 	}
 }
 
+// Kubernetes lets somebody whose membership has ended read neither kind of request. What they hear isn't about a
+// promotion, because it can as well be a link that they were asked to approve.
+func TestDecideWithoutRightsToTheRequests(t *testing.T) {
+	forbidden := func(kind, name string) error {
+		return apierrors.NewForbidden(schema.GroupResource{Group: "chorister.dev", Resource: kind}, name,
+			errors.New(`User "ben" cannot get resource`))
+	}
+	c := fake.NewClientBuilder().WithScheme(testScheme()).WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(_ context.Context, _ client.WithWatch, key client.ObjectKey, obj client.Object,
+			_ ...client.GetOption) error {
+			return forbidden(strings.ToLower(fmt.Sprintf("%Ts", obj)[len("*v1alpha1."):]), key.Name)
+		},
+		List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+			return forbidden("chopromotionrequests", "")
+		},
+	}).Build()
+	for _, command := range []string{"approve", "reject"} {
+		_, err := executeCmdAs(c, "ben", command, "shop-opens-1")
+		if err == nil {
+			t.Fatal(command, "goes through")
+		}
+		if text := err.Error(); strings.Contains(strings.ToLower(text), "promotionrequest") {
+			t.Errorf("%s speaks of a kind that this may not be: %s", command, text)
+		}
+		for _, want := range []string{`"shop-opens-1"`, "ben has no active membership", "namespace cho-system",
+			"--namespace"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s doesn't say %q: %v", command, want, err)
+			}
+		}
+	}
+}
+
 func TestCLI_Approve_RejectsWithoutMembership(t *testing.T) {
 	s := testScheme()
 	pr := testPendingPR("pr-1", "someone-else@chorister.dev")

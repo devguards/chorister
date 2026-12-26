@@ -1110,6 +1110,8 @@ You need an active membership in the domain with one of the roles that the appli
 			err = c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, pr)
 			if apierrors.IsNotFound(err) {
 				return decideOpening(cmd, c, namespace, name, approver, true)
+			} else if apierrors.IsForbidden(err) {
+				return noRightToRequest(name, namespace, approver)
 			} else if err != nil {
 				return fmt.Errorf("get ChoPromotionRequest %q: %w", name, err)
 			}
@@ -1139,6 +1141,15 @@ You need an active membership in the domain with one of the roles that the appli
 	cmd.Flags().String("namespace", "", "Namespace of the request (found by itself if not given)")
 	cmd.Flags().Bool("confirm", false, "Confirm the approval")
 	return cmd
+}
+
+// noRightToRequest is what somebody hears who may not read a request. What Kubernetes says names the
+// first kind that was looked for, a promotion, and the request can be one to open something.
+func noRightToRequest(name, namespace, user string) error {
+	return fmt.Errorf("%s has no active membership that lets them decide about request %q in namespace %s: "+
+		"it takes one in a role that the application's promotion policy counts, and it may have expired. "+
+		"Whoever administers the application gives it with chorister admin member add. "+
+		"If the application is in another namespace, name that with --namespace", user, name, namespace)
 }
 
 // decideOpening approves or rejects what an application wants to open.
@@ -1282,6 +1293,8 @@ until it wants something else, or somebody deletes the request.`,
 			err = c.Get(cmd.Context(), types.NamespacedName{Name: name, Namespace: namespace}, pr)
 			if apierrors.IsNotFound(err) {
 				return decideOpening(cmd, c, namespace, name, user, false)
+			} else if apierrors.IsForbidden(err) {
+				return noRightToRequest(name, namespace, user)
 			} else if err != nil {
 				return fmt.Errorf("get ChoPromotionRequest %q: %w", name, err)
 			}
