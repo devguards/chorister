@@ -110,12 +110,25 @@ func logHasAllSince(log *audit.Excerpt) time.Time {
 	}
 	if head.StdoutOnly > 0 {
 		for _, r := range log.Records() {
-			if r.Seq > 0 && r.Seq <= head.StdoutOnly+1 && !r.Unsure && r.Timestamp.After(since) {
+			if r.Seq > 0 && r.Seq <= head.StdoutOnly+1 && !r.Unsure && !r.Unproven && r.Timestamp.After(since) {
 				since = r.Timestamp
 			}
 		}
 	}
 	return since
+}
+
+// onlyLacks says whether an event has a gap, and nothing in what is left of it differs from what a membership gives.
+func onlyLacks(e *audit.Record, facts map[string]string) bool {
+	if notWhole(e) == "" {
+		return false
+	}
+	for key, now := range facts {
+		if said, ok := e.Details[key]; ok && said != now {
+			return false
+		}
+	}
+	return true
 }
 
 // findMemberships adds access that went on after its end, and access that the audit log
@@ -165,9 +178,18 @@ func (s *summary) findMemberships(f *findings) {
 				broken = append(broken, &said[i])
 			}
 		}
-		switch {
-		case len(broken) > 0:
+		if len(broken) > 0 {
 			f.doubt(doubt, who+". "+begin(arentWhole(broken)), "part 4", "part 7")
+			// Those that anybody can have added answer nothing. Without them, the log says this.
+			said = slices.DeleteFunc(slices.Clone(said), func(e audit.Record) bool { return e.Unsure })
+			for first = 0; first+1 < len(said) && said[first+1].Timestamp.Before(s.m.CollectedAt.Add(-readWithin)); {
+				first++
+			}
+			if n := len(said); n > 0 && (slices.ContainsFunc(said[first:], func(e audit.Record) bool { return notWhole(&e) == "" && unlike(&e, now) == "" }) || onlyLacks(&said[n-1], now)) {
+				continue
+			}
+		}
+		switch {
 		case waits:
 			f.doubt(doubt, who+". Its latest change is not on record yet", "part 4")
 		case len(said) > 0:
@@ -176,6 +198,9 @@ func (s *summary) findMemberships(f *findings) {
 				look: []string{"part 4"}, events: []uint64{last.Seq}})
 		case m.CreationTimestamp.After(logHasAllSince(s.c.log)):
 			detail := who + ". No event says who gave it"
+			if len(broken) > 0 {
+				detail = who + ". No event of which that is sure says who gave it. " + begin(arentWhole(broken))
+			}
 			if off := offAt(s.c.log, m.CreationTimestamp.Time); off != "" {
 				detail += ". " + off
 			}
@@ -186,7 +211,8 @@ func (s *summary) findMemberships(f *findings) {
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(about)) {
-		said := about[key]
+		// One that anybody can have added in between changes nothing about the others.
+		said := slices.DeleteFunc(slices.Clone(about[key]), func(e audit.Record) bool { return e.Unsure })
 		for i := 1; i < len(said); i++ {
 			e, before := &said[i], &said[i-1]
 			end, err := time.Parse(time.RFC3339, e.Details[factEnd])
@@ -260,6 +286,9 @@ func (s *summary) comings() (all []string) {
 			of[key] = &story{had: map[string]bool{}, lost: map[string]gone{}}
 		}
 		o := of[key]
+		if e.Unsure {
+			continue
+		}
 		o.closings = append(o.closings, closingsIn(&e)...)
 		if isEdit {
 			continue

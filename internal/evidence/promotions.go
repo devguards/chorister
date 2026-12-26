@@ -17,6 +17,7 @@ limitations under the License.
 package evidence
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -55,12 +56,15 @@ func noted(r *loggedRequest) string {
 	if r == nil {
 		return ""
 	}
+	added := ""
 	for i := range r.events {
-		if editors := r.events[i].Details[choristerv1alpha1.EditorsDetail]; editors != "" {
+		editors := r.events[i].Details[choristerv1alpha1.EditorsDetail]
+		if editors != "" && !r.events[i].Unsure {
 			return editors
 		}
+		added = cmp.Or(added, editors)
 	}
-	return ""
+	return added
 }
 
 // check tells it about e, which is an approval of r. It compares the names itself, so that it says no more than the

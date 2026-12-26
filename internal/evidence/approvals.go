@@ -91,12 +91,20 @@ func (s *summary) decisions() *decisions {
 	}
 
 	// By request: its events since it was made. An older one can have had the same name.
-	events := map[string][]audit.Record{}
+	events, gone := map[string][]audit.Record{}, map[string]uint64{}
 	for _, e := range s.c.log.Records() {
 		if kind, name, _ := strings.Cut(e.Resource, "/"); kind == "ChoPromotionRequest" && e.Application == s.m.Application && e.Seq > 0 {
 			key := e.Namespace + "/" + name
-			if events[key] = append(events[key], e); e.Action == deleted {
+			events[key] = append(events[key], e)
+			switch {
+			case e.Action == deleted && e.Unproven && !e.Unsure:
+				gone[key] = e.Seq // Whoever took a line out can have written it.
+			case e.Action == deleted && !e.Unsure:
 				delete(events, key)
+				delete(gone, key)
+			case e.Action == requested && !e.Unsure && gone[key] > 0:
+				events[key] = []audit.Record{e} // the next one with this name
+				delete(gone, key)
 			}
 		}
 	}
@@ -120,15 +128,27 @@ func (s *summary) decisions() *decisions {
 		d.unknown = append(d.unknown, remark{"Requests from before the audit log of this bundle were not compared with it", text})
 	}
 	for _, key := range slices.Sorted(maps.Keys(events)) {
-		first := events[key][0]
+		first, sure := events[key][0], true
+		if at := slices.IndexFunc(events[key], func(e audit.Record) bool { return !e.Unsure }); at >= 0 {
+			first = events[key][at]
+		} else {
+			sure = false
+		}
 		name := first.Resource[strings.Index(first.Resource, "/")+1:]
 		if s.m.CollectedAt.Sub(first.Timestamp) < justNow {
 			d.unknown = append(d.unknown, remark{"A request for production is in the audit log only",
 				fmt.Sprintf("request %s for domain %s was made while this was collected, see event %d", name, first.Domain, first.Seq)})
 			continue
 		}
-		d.wrong = append(d.wrong, remark{"A request for production is gone, and nothing says who deleted it",
-			fmt.Sprintf("request %s for domain %s is in the audit log, see event %d, but not in the cluster", name, first.Domain, first.Seq)})
+		said := fmt.Sprintf("request %s for domain %s is in the audit log, see event %d, but not in the cluster", name, first.Domain, first.Seq)
+		if !sure { // Then there may never have been one.
+			d.unknown = append(d.unknown, remark{"Whether there was a request for production", said + ". Nothing shows whether chorister wrote that event or somebody else"})
+			continue
+		}
+		if seq := gone[key]; seq > 0 {
+			said += fmt.Sprintf(". Event %d says who deleted it, but a line after that one is missing in the log or was changed, so nothing shows that chorister wrote it", seq)
+		}
+		d.wrong = append(d.wrong, remark{"A request for production is gone, and nothing says who deleted it", said})
 	}
 	return d
 }
@@ -148,15 +168,21 @@ func (s *summary) logFrom() time.Time {
 		return from
 	}
 	// The first events are missing for a reason that is known, see unrecorded and Verify.
+	first := log.Read
 	for _, e := range log.Records() {
-		if e.Seq > log.Head.StdoutOnly {
-			if e.Timestamp.After(from) {
-				return e.Timestamp
+		if e.Seq > log.Head.StdoutOnly && !e.Unsure {
+			if e.Timestamp.Before(first) {
+				first = e.Timestamp
 			}
-			return from
+			if !e.Unproven { // Whoever took a line out can have written those before with a later time.
+				break
+			}
 		}
 	}
-	return log.Read
+	if first.After(from) {
+		return first
+	}
+	return from
 }
 
 // comparison is about one request.
@@ -192,6 +218,9 @@ func (c *comparison) missing(t time.Time, what string) {
 		if off := offAt(c.log, t); off != "" {
 			why = off
 		}
+		if added := slices.DeleteFunc(slices.Clone(c.events), func(e audit.Record) bool { return !e.Unsure }); len(added) > 0 {
+			why += fmt.Sprintf(". Event %d doesn't count: nothing shows whether chorister wrote it or somebody else", added[0].Seq)
+		}
 		c.wrong = append(c.wrong, remark{"The audit log knows nothing of this", c.about("%s, but there is no event about it. %s", what, why)})
 	}
 }
@@ -209,7 +238,7 @@ func (c *comparison) mayWait() bool {
 // find returns the last event with this action by this person, and remembers its number.
 func (c *comparison) find(action, who string) *audit.Record {
 	for i, e := range slices.Backward(c.events) {
-		if e.Action == action && asLogged(e.Actor) == asLogged(who) {
+		if e.Action == action && !e.Unsure && asLogged(e.Actor) == asLogged(who) {
 			c.decisions.events[decisionKey(c.p, action, who)] = e.Seq
 			return &c.events[i]
 		}
@@ -325,8 +354,13 @@ func (c *comparison) compareLog() {
 		e := &c.events[i]
 		isAbout := func(a choristerv1alpha1.PromotionApproval) bool { return asLogged(a.Approver) == asLogged(e.Actor) }
 		endedLater := func(later audit.Record) bool {
-			return later.Action == ended && (later.Details["named"] == asLogged(e.Actor) && later.Details["approvedAt"] == e.Details["approvedAt"] ||
-				notWhole(&later) != "" || notWhole(e) != "") // which compareContent says
+			// What is gone from an event can say anything, and compareContent says that. What is there counts.
+			same := func(said, of string, broken bool) bool { return said == of || broken && (said == "" || of == "") }
+			broken := notWhole(&later) != "" || notWhole(e) != ""
+			return later.Action == ended && !later.Unsure && same(later.Details["named"], asLogged(e.Actor), notWhole(&later) != "") && same(later.Details["approvedAt"], e.Details["approvedAt"], broken)
+		}
+		if e.Unsure {
+			continue // Anybody can have added it.
 		}
 		if e.Action == approved && !slices.ContainsFunc(c.p.Status.Approvals, isAbout) && !slices.ContainsFunc(c.events[i:], endedLater) {
 			report(e, e.Actor+" approved it")

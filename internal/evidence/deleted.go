@@ -110,6 +110,10 @@ type homes map[string]*home
 type home struct {
 	namespace string
 	over      bool // that one was deleted
+	unproven  bool // only events say so that somebody can have written who took a line out, see audit.Record.Unproven
+	// several is set if such events say another namespace than those that chorister wrote for sure. Nobody knows then which
+	// of them is about which application, so all count, and none ends anything.
+	several bool
 }
 
 // about says whether an event is about the application itself. It has to see all events, the oldest first.
@@ -123,14 +127,23 @@ func (h homes) about(e *audit.Record, application string) bool {
 	if e.Seq == 0 { // Anybody can write one, so it says nothing about where the application is.
 		return now == nil || now.namespace == e.Namespace
 	}
+	if e.Unsure { // Anybody can have added it.
+		return now == nil || now.several || now.namespace == e.Namespace
+	}
 	if now == nil || now.over && (e.Action == actionApplicationCreated || e.Namespace != now.namespace) {
-		now = &home{namespace: e.Namespace}
+		now = &home{namespace: e.Namespace, unproven: e.Unproven}
 		h[application] = now
+	}
+	if now.unproven && !e.Unproven {
+		now.unproven, now.several = false, now.several || e.Namespace != now.namespace
+	}
+	if now.several {
+		return !isEnd(e.Action)
 	}
 	if e.Namespace != now.namespace {
 		return false
 	}
-	now.over = now.over || isEnd(e.Action) && !e.Unsure
+	now.over = now.over || isEnd(e.Action) && !e.Unproven
 	return true
 }
 
@@ -139,10 +152,10 @@ func lives(events []audit.Record, application string) (all []*life) {
 	where := homes{}
 	for i := range events {
 		e := &events[i]
-		if e.Seq == 0 || !where.about(e, application) { // Anybody can have written one without a number.
+		if e.Seq == 0 || !where.about(e, application) || e.Unsure { // Anybody can have written one without a number.
 			continue
 		}
-		if len(all) == 0 || e.Action == actionApplicationCreated && !e.Unsure || all[len(all)-1].first.Namespace != e.Namespace {
+		if len(all) == 0 || e.Action == actionApplicationCreated || all[len(all)-1].first.Namespace != e.Namespace {
 			all = append(all, &life{first: e})
 		}
 		now := all[len(all)-1]
@@ -267,8 +280,10 @@ func (s *summary) lifetime() (t lifetime) {
 		}
 		all = all[:i]
 	} else if t.began = s.madeAt(); len(all) > 0 && all[0].first.Timestamp.Before(t.began) {
+		made := t.began
 		t.began = time.Time{}
-		if first := all[0].created; first != nil {
+		// What was over before that is listed apart, so only what chorister wrote for sure says so.
+		if first := all[0].created; first != nil && !first.Unproven && first.Timestamp.Before(made) {
 			t.began = first.Timestamp
 		}
 	}
@@ -384,13 +399,19 @@ func (s *summary) findDeleted(f *findings) {
 		}
 	}
 	for _, r := range s.requests() {
-		if r.asked != nil && r.began != nil && !r.approved {
+		if r.asked != nil && r.began != nil && !r.approved && r.began.Unsure {
+			f.doubt("Whether production was changed without an approval", fmt.Sprintf("request %s for domain %s. Event %d says that it was carried out, and nothing shows whether chorister wrote that",
+				nameIn(r.began), r.began.Domain, r.began.Seq), "part 3", "part 7")
+		} else if r.asked != nil && r.began != nil && !r.approved {
 			f.add(finding{rank: notApproved, title: "Production was changed, and the audit log has no approval", from: r.began.Timestamp, until: r.began.Timestamp,
 				detail: fmt.Sprintf("request %s for domain %s", nameIn(r.began), r.began.Domain), look: []string{"part 3"}, events: []uint64{r.began.Seq}})
 		}
 	}
 	for _, a := range s.accessGiven() {
-		if a.end == nil {
+		if a.end != nil && a.end.Unproven && a.end.Details[factState] != membershipActive {
+			f.doubt("When access ended", fmt.Sprintf("%s as %s in domain %s. Event %d says when, but a line after it is missing in the log or was changed, so nothing shows that chorister wrote it",
+				a.Details["identity"], a.Details["role"], a.Details["domain"], a.end.Seq), "part 4", "part 7")
+		} else if a.end == nil {
 			f.doubt("When access ended", fmt.Sprintf("%s as %s in domain %s, and no event says that it ended", a.Details["identity"], a.Details["role"], a.Details["domain"]), "part 4")
 		}
 	}
@@ -433,6 +454,7 @@ type loggedRequest struct {
 	// asked is nil if that was before the period. began is when it was carried out.
 	asked, began *audit.Record
 	approved     bool // before it was carried out
+	gone         bool // says an event
 }
 
 // requests returns those that the log has events about, the oldest first.
@@ -444,20 +466,33 @@ func (s *summary) requests() (all []*loggedRequest) {
 		}
 		key := e.Namespace + "/" + e.Resource
 		r := open[key]
-		if r == nil {
+		if r == nil || r.gone && e.Action == requested && !e.Unsure {
 			r = &loggedRequest{}
 			open[key], all = r, append(all, r)
 		}
 		r.events = append(r.events, e)
+		if e.Unsure { // Anybody can have added it, so it takes nothing from what the others say.
+			switch {
+			case e.Action == requested && r.asked == nil:
+				r.asked = &e
+			case (e.Action == "PromotionExecuting" || e.Action == completed) && r.began == nil:
+				r.began = &e
+			}
+			continue
+		}
 		switch e.Action {
 		case requested:
 			r.asked = &e
 		case approved:
-			r.approved = r.approved || r.began == nil
+			r.approved = r.approved || r.began == nil || r.began.Unsure
 		case "PromotionExecuting", completed:
-			r.began = cmp.Or(r.began, &e)
-		case deleted:
-			delete(open, key) // Another one can get its name.
+			if r.began == nil || r.began.Unsure {
+				r.began = &e
+			}
+		case deleted: // Another one can get its name.
+			if r.gone = true; !e.Unproven {
+				delete(open, key)
+			}
 		}
 	}
 	return all
@@ -564,8 +599,8 @@ func (s *summary) accessGiven() (all []given) {
 				continue
 			}
 			a := given{Record: said[i]}
-			if i+1 < len(said) {
-				a.end = &said[i+1]
+			if next := slices.IndexFunc(said[i+1:], func(e audit.Record) bool { return !e.Unsure }); next >= 0 {
+				a.end = &said[i+1+next]
 			}
 			all = append(all, a)
 		}

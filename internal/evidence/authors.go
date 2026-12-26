@@ -52,6 +52,31 @@ type authorship struct {
 	ended bool
 	// broken are the events it rests on that aren't whole.
 	broken []*audit.Record
+	// by says which events this goes by.
+	by reading
+	// perhaps is the same by other readings, which nothing shows to be right or wrong.
+	perhaps []*authorship
+}
+
+// reading says which events count. Somebody who can write into the log can add events to it, and one who can also take out a
+// line can write other ones below that gap. What such an event says must not make anything better than it is by the others.
+type reading int
+
+const (
+	// bySure leaves out the events that anybody can have added. An accusation goes by this one.
+	bySure reading = iota
+	// byAll has those too.
+	byAll
+	// byProven is bySure, but what makes something better counts only if the end of the log leads to it: that a sandbox was
+	// new, that a promotion was complete, that an approval ended, that somebody else approved.
+	byProven
+)
+
+func (by reading) counts(e *audit.Record) bool { return by == byAll || !e.Unsure }
+
+// excuses says the same about an event that makes something better.
+func (by reading) excuses(e *audit.Record) bool {
+	return by.counts(e) && (by != byProven || !e.Unproven)
 }
 
 var componentVerbs = map[string]string{
@@ -63,9 +88,18 @@ var componentVerbs = map[string]string{
 func (s *summary) authorships() (all []*authorship) {
 	requests := s.requests()
 	for _, r := range requests {
-		if r.asked != nil && (r.asked.Details["sandbox"] != "" || notWhole(r.asked) != "") {
-			all = append(all, s.authorsOf(r, requests))
+		if r.asked == nil || r.asked.Details["sandbox"] == "" && notWhole(r.asked) == "" {
+			continue
 		}
+		by, others := bySure, []reading{byAll, byProven}
+		if r.asked.Unsure {
+			by, others = byAll, nil
+		}
+		a := s.authorsOf(r, requests, by)
+		for _, other := range others {
+			a.perhaps = append(a.perhaps, s.authorsOf(r, requests, other))
+		}
+		all = append(all, a)
 	}
 	return all
 }
@@ -92,9 +126,9 @@ func ofEarlierSandbox(e, start *audit.Record) bool {
 	return err == nil && deletedAt.Before(start.Timestamp)
 }
 
-func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest) *authorship {
+func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest, by reading) *authorship {
 	sandbox, domain := r.asked.Details["sandbox"], r.asked.Domain
-	a := &authorship{request: r, before: true}
+	a := &authorship{request: r, before: true, by: by}
 
 	// It begins with the last request from this sandbox that was carried out before somebody asked
 	// for this one, or with the sandbox: there can have been others of this name. One that was still open then doesn't count: this request
@@ -107,13 +141,13 @@ func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest) *author
 			continue
 		}
 		for _, e := range other.events {
-			if e.Action == completed && e.Seq < r.asked.Seq && e.Seq > ended {
+			if e.Action == completed && by.excuses(&e) && e.Seq < r.asked.Seq && e.Seq > ended {
 				last, ended = other, e.Seq
 			}
 		}
 	}
 	for _, e := range s.history() {
-		if (e.Action == "SandboxCreated" || isSandboxEnd(&e)) && e.Domain == domain && e.Details["name"] == sandbox && r.has(&e) && (last == nil || !last.has(&e)) {
+		if (e.Action == "SandboxCreated" || isSandboxEnd(&e)) && e.Domain == domain && e.Details["name"] == sandbox && by.excuses(&e) && r.has(&e) && (last == nil || !last.has(&e)) {
 			start = &e
 		}
 	}
@@ -135,7 +169,7 @@ func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest) *author
 	made := map[string]bool{}
 	for _, e := range s.history() {
 		verb := componentVerbs[e.Action]
-		if verb == "" || e.Namespace != namespace || !r.has(&e) ||
+		if verb == "" || !by.counts(&e) || e.Namespace != namespace || !r.has(&e) ||
 			last != nil && last.has(&e) || start != nil && ofEarlierSandbox(&e, start) {
 			continue
 		}
@@ -183,10 +217,13 @@ func (a *authorship) unknown() string {
 func (a *authorship) ownApprovers() (own, others []string) {
 	var approvers []string
 	for _, e := range a.request.events {
-		switch e.Action {
-		case approved:
+		isAuthor := func(name string) bool {
+			return slices.ContainsFunc(a.authors, func(w author) bool { return w.name == name })
+		}
+		switch {
+		case e.Action == approved && (isAuthor(e.Actor) && a.by.counts(&e) || a.by.excuses(&e)):
 			approvers = append(approvers, e.Actor)
-		case ended:
+		case e.Action == ended && a.by.excuses(&e):
 			approvers = slices.DeleteFunc(approvers, func(name string) bool { return name == e.Details["named"] })
 		}
 	}
@@ -206,7 +243,7 @@ func (a *authorship) ownApprovers() (own, others []string) {
 func (s *summary) approversAt(t time.Time) int {
 	needed, wanted, later := 0, 0, false
 	for _, e := range s.history() {
-		if e.Resource != "ChoApplication/"+s.m.Application {
+		if e.Unsure || e.Resource != "ChoApplication/"+s.m.Application { // Whoever adds one could make the rules easier.
 			continue
 		}
 		if e.Timestamp.After(t) {
@@ -308,39 +345,48 @@ func (s *summary) findOwnApprovals(f *findings) {
 	if s.c.log == nil {
 		return
 	}
-	var allowed []string
+	var allowed, unproven []string
 	var events []uint64
 	for _, a := range s.authorships() {
 		own, others := a.ownApprovers()
-		var last audit.Record
-		for _, e := range a.request.events {
-			if e.Action == approved {
-				last = e
-			}
-		}
-		needed := s.approversAt(last.Timestamp)
+		needed, last := s.judge(a)
+		request := fmt.Sprintf("%s for domain %s", nameIn(a.request.asked), a.request.asked.Domain)
+		// What is wrong stays wrong if events about it aren't whole: somebody can have made them so.
+		beside := ""
 		if len(own) > 0 && len(a.broken) > 0 {
-			f.doubt("Whether somebody approved their own change to production", fmt.Sprintf("%s in request %s for domain %s. %s", strings.Join(own, ", "),
-				nameIn(a.request.asked), a.request.asked.Domain, begin(arentWhole(a.broken))), "part 3", "part 7")
-			continue
+			if gaps := onlySure(a.broken); len(gaps) > 0 {
+				beside = ". Not all of it is in the log as chorister wrote it: " + arentWhole(gaps)
+			}
+			f.doubt("Whether somebody approved their own change to production", fmt.Sprintf("%s in request %s. %s", strings.Join(own, ", "),
+				request, begin(arentWhole(a.broken))), "part 3", "part 7")
 		}
-		if len(own) > 0 && len(others) == 0 && needed < 2 {
+		verdict := a.verdict(needed)
+		switch {
+		case a.request.asked.Unsure: // Nothing shows that there was such a request.
+		case verdict == ownAllowed:
 			rule := "The application asked for 1 approval"
 			if needed == 0 {
 				rule = "The log doesn't say how many approvals the application asked for"
 			}
-			allowed = append(allowed, fmt.Sprintf("%s in request %s for domain %s, which %s asked for. %s", some(own, 5), nameIn(a.request.asked),
-				a.request.asked.Domain, a.request.asked.Actor, rule))
+			allowed = append(allowed, fmt.Sprintf("%s in request %s, which %s asked for. %s%s", some(own, 5), request, a.request.asked.Actor, rule, beside))
 			events = append(events, last.Seq)
-			continue
+		case verdict == ownWrong:
+			f.add(finding{rank: notApproved, title: "Somebody approved their own change to production",
+				detail: fmt.Sprintf("the application asks for %d approvals. Request %s has %s by somebody who changed nothing of it in the sandbox. %s changed it and approved it%s",
+					needed, request, number(len(others), "approval", "approvals"), strings.Join(own, ", "), beside),
+				from: last.Timestamp, look: []string{"part 3"}, events: []uint64{last.Seq}})
 		}
-		if len(own) == 0 || needed < 2 || len(others) >= needed || len(own)+len(others) < needed {
-			continue
+		for _, other := range a.perhaps {
+			needed, _ := s.judge(other)
+			if worse := other.verdict(needed); worse > verdict {
+				own, _ := other.ownApprovers()
+				unproven = append(unproven, fmt.Sprintf("%s in request %s may have: that depends on events of which nothing shows that chorister wrote them", some(own, 5), request))
+				break
+			}
 		}
-		f.add(finding{rank: notApproved, title: "Somebody approved their own change to production",
-			detail: fmt.Sprintf("the application asks for %d approvals. Request %s for domain %s has %s by somebody who changed nothing of it in the sandbox. %s changed it and approved it",
-				needed, nameIn(a.request.asked), a.request.asked.Domain, number(len(others), "approval", "approvals"), strings.Join(own, ", ")),
-			from: last.Timestamp, look: []string{"part 3"}, events: []uint64{last.Seq}})
+	}
+	if len(unproven) > 0 {
+		f.doubt("Whether somebody approved their own change to production", firstOf(unproven), "part 3", "part 7")
 	}
 	if len(allowed) > 0 {
 		f.allowed = append(f.allowed, finding{title: "Whoever approved a change to production also wrote it", detail: firstOf(allowed),
@@ -348,6 +394,36 @@ func (s *summary) findOwnApprovals(f *findings) {
 				"chorister now refuses the approval of anybody whom it has on record as having changed the sandbox",
 			look: []string{"part 3"}, events: events})
 	}
+}
+
+// ownVerdict is what it means that somebody approved what they had changed, the worst last.
+type ownVerdict int
+
+const (
+	ownNothing ownVerdict = iota
+	ownAllowed
+	ownWrong
+)
+
+func (a *authorship) verdict(needed int) ownVerdict {
+	own, others := a.ownApprovers()
+	switch {
+	case len(own) > 0 && len(others) == 0 && needed < 2:
+		return ownAllowed
+	case len(own) == 0 || needed < 2 || len(others) >= needed || len(own)+len(others) < needed:
+		return ownNothing
+	}
+	return ownWrong
+}
+
+// judge returns how many approvals the request needed, and the last one it got.
+func (s *summary) judge(a *authorship) (needed int, last audit.Record) {
+	for _, e := range a.request.events {
+		if e.Action == approved && a.by.counts(&e) {
+			last = e
+		}
+	}
+	return s.approversAt(last.Timestamp), last
 }
 
 // firstOf joins what is said about the first requests, and says how many more there are.
@@ -368,7 +444,9 @@ func (s *summary) findUnknownAuthors(f *findings) {
 	var requests []string
 	for _, a := range s.authorships() {
 		why := a.unknown()
-		if !slices.ContainsFunc(a.request.events, func(e audit.Record) bool { return e.Action == approved && a.request.check(&e) != approverChecked }) {
+		if !slices.ContainsFunc(a.request.events, func(e audit.Record) bool {
+			return e.Action == approved && a.by.counts(&e) && a.request.check(&e) != approverChecked
+		}) {
 			why = ""
 		}
 		for _, w := range a.authors {

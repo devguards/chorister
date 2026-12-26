@@ -185,6 +185,8 @@ type links struct {
 	offersInForce map[offer]*audit.Record
 	// unclear says what the log can't tell.
 	unclear []string
+	// gaps are those of the events in unclear that aren't whole.
+	gaps []*audit.Record
 	// unread says which events don't say what an application declared, so that nobody can check it.
 	unread []string
 	// closings are those of each application that its next event has the result of.
@@ -278,7 +280,7 @@ func playLinks(events []audit.Record, application string) *links {
 
 func (l *links) play(e *audit.Record) {
 	declares := e.Action == actionApplicationCreated || e.Action == actionApplicationChanged
-	if declares || e.Action == actionApplicationEdited {
+	if (declares || e.Action == actionApplicationEdited) && !e.Unsure {
 		l.closings[e.Application] = append(l.closings[e.Application], closingsIn(e)...)
 	}
 	if !slices.Contains(declaring, e.Action) && !isEnd(e.Action) {
@@ -289,6 +291,7 @@ func (l *links) play(e *audit.Record) {
 	app, lost := app.play(e)
 	broken := notWhole(e)
 	if broken != "" {
+		l.gaps = append(l.gaps, e)
 		l.unclear = append(l.unclear, fmt.Sprintf("Event %d (%s) about application %s: %s. Its links may have opened, closed or been approved then without being here.", e.Seq, words(e.Action), e.Application, broken))
 	}
 	if app == nil {
@@ -757,13 +760,23 @@ func by(e *audit.Record) string { return byAt(e, edited(e)) }
 func byAt(e *audit.Record, when time.Time) string {
 	switch {
 	case e.Action == actionApplicationGone:
-		return fmt.Sprintf("by somebody past chorister, noticed at %s (event %d)", at(e.Timestamp), e.Seq)
+		return fmt.Sprintf("by somebody past chorister, noticed at %s (event %s)", at(e.Timestamp), numberOf(e))
 	case e.Details[actorUnknown] != "":
-		return fmt.Sprintf("by somebody whom chorister didn't see at %s or shortly before (event %d)", at(e.Timestamp), e.Seq)
+		return fmt.Sprintf("by somebody whom chorister didn't see at %s or shortly before (event %s)", at(e.Timestamp), numberOf(e))
 	case e.Actor == edits.Controller:
-		return fmt.Sprintf("by somebody who used chorister's own account at %s (event %d)", at(when), e.Seq)
+		return fmt.Sprintf("by somebody who used chorister's own account at %s (event %s)", at(when), numberOf(e))
 	}
-	return fmt.Sprintf("by %s at %s (event %d)", text(e.Actor), at(when), e.Seq)
+	return fmt.Sprintf("by %s at %s (event %s)", text(e.Actor), at(when), numberOf(e))
+}
+
+const notProven = "not proven"
+
+// numberOf names an event, and says so if nothing shows that chorister wrote it.
+func numberOf(e *audit.Record) string {
+	if e.Unsure || e.Unproven {
+		return fmt.Sprintf("%d, %s", e.Seq, notProven)
+	}
+	return fmt.Sprint(e.Seq)
 }
 
 func (s *summary) sinceWhen(e since) string {
@@ -850,6 +863,9 @@ func (s *summary) wasOpen(l *link) string {
 		}
 		if end := cmp.Or(span.to, l.ended); end != nil {
 			text = strings.Replace(text, "since", "from", 1) + " to " + at(end.Timestamp)
+		}
+		if span.from.Unproven {
+			text += fmt.Sprintf(" (event %s)", numberOf(span.from))
 		}
 		shut = append(shut, text)
 	}

@@ -127,8 +127,13 @@ func TestNothingFollowsFromAnEventThatIsNotWhole(t *testing.T) {
 				list[4] = about("chorister", actionInForce, "approvedBy", ben, "writtenBy", "zoe")
 			}
 			expectText(t, findingsOf(changedLine(chainOf(t, 200, list...), event, change[0], change[1]), nil),
-				[]string{nobodyKnows, "the log doesn't have it as chorister wrote it", "**What follows from events that aren't whole**"}, []string{"without an approval"})
+				[]string{nobodyKnows, "the log doesn't have it as chorister wrote it", "**What follows from events that aren't whole**"}, map[int][]string{5: {"without an approval"}}[event])
 		}
+	})
+	// Whoever changes the one line that says who approved it must not get rid of what the others say: that there is no such event.
+	t.Run("the approval was changed", func(t *testing.T) {
+		said := findingsOf(changedLine(chainOf(t, 200, nothing, declares, asked, about(eve, actionOpeningApproved), inForce), 4, eve, ben), nil)
+		expectText(t, said, []string{"**A link is in force without an approval in the audit log**", "it says that " + ben + " approved it, but no event about that is sure to be from chorister"}, nil)
 	})
 	t.Run("an author", func(t *testing.T) { // Ben changed the application, and somebody put another name there.
 		said := findingsOf(changedLine(chainOf(t, 200, nothing, logged(ben, actionApplicationChanged, appShop, "spec", spec(webReads+","+dataSells, "")), asked, approves, inForce), 2, ben, dana), nil)

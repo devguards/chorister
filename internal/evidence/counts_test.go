@@ -243,10 +243,10 @@ func TestWhyNoSealFitted(t *testing.T) {
 		"an update long ago": {[]audit.Event{update, made, inForce("a"), refused("all of it", "2025-03-01 06:00:00")}, []string{"A lost key isn't the reason"}, []string{"it is another version"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			log := chainOf(t, 200, test.events...)
 			if name == "noted a moment later" {
-				log.Lines[3].Text = strings.Replace(log.Lines[3].Text, "2025-03-04T12:00:00", "2025-03-03T12:00:03", 1)
+				test.events[3].Timestamp = firstDay.AddDate(0, 0, 2).Add(3 * time.Second)
 			}
+			log := chainOf(t, 200, test.events...)
 			s := newSummary(&Manifest{Application: shop, CollectedAt: log.Read, Period: Period{From: log.From, To: log.Read}}, &content{log: log})
 			s.findingsSection()
 			s.linksSection()

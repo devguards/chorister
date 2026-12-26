@@ -54,7 +54,9 @@ func chainOf(t *testing.T, days int, all ...audit.Event) *audit.Excerpt {
 	var steps audit.Steps
 	head := &audit.Head{Chain: "cluster-1", Began: firstDay, Seq: uint64(len(all)), Delivered: true}
 	for i, e := range all {
-		e.Timestamp = firstDay.AddDate(0, 0, i)
+		if e.Timestamp.IsZero() {
+			e.Timestamp = firstDay.AddDate(0, 0, i)
+		}
 		body, err := json.Marshal(struct {
 			audit.Event
 			Chain string `json:"chain"`

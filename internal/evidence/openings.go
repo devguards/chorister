@@ -57,6 +57,8 @@ type openingRequest struct {
 	ended             *audit.Record
 	// authors are those who changed the application since nothing waited, going by the events about it.
 	authors []string
+	// perhaps are those who may have, going by events that somebody can have added, or taken out.
+	perhaps []string
 	needed  int // approvals, by the rules in force when it ended
 	// broken are the events that this rests on, and that aren't in the log as chorister wrote them.
 	broken []*audit.Record
@@ -74,10 +76,33 @@ func arentWhole(events []*audit.Record) string {
 	return some(all, 3)
 }
 
+// onlySure returns those that chorister wrote, as far as the log shows it: not the ones that anybody can have added.
+func onlySure(events []*audit.Record) []*audit.Record {
+	return slices.DeleteFunc(slices.Clone(events), func(e *audit.Record) bool { return e.Unsure })
+}
+
 // openingRequests plays events, the oldest first, and returns the requests in the order in which they began.
 func openingRequests(events []audit.Record) (all []*openingRequest) {
 	current := map[string]*openingRequest{}
 	apps, authors, where := map[string]*declaration{}, map[string][]string{}, homes{}
+	perhaps := map[string][]string{}
+	wrote := func(e *audit.Record, names ...string) {
+		if e.Unsure {
+			perhaps[e.Application] = append(perhaps[e.Application], names...)
+		} else {
+			authors[e.Application] = append(authors[e.Application], names...)
+		}
+	}
+	// done forgets who changed the application, unless nothing shows that e, which says that it was approved or deleted, is
+	// from chorister.
+	done := func(e *audit.Record) {
+		if e.Unproven {
+			perhaps[e.Application] = append(perhaps[e.Application], authors[e.Application]...)
+		} else {
+			delete(perhaps, e.Application)
+		}
+		delete(authors, e.Application)
+	}
 	broken := map[string][]*audit.Record{} // of each application, since nothing waited
 	for i := range events {
 		e := &events[i]
@@ -87,8 +112,11 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 		app := apps[e.Application]
 		if notWhole(e) != "" && (e.Unsure || isEnd(e.Action) || e.Action == actionApplicationEdited || slices.Contains(slices.Concat(declaring, asking, ending), e.Action)) {
 			broken[e.Application] = append(broken[e.Application], e)
-			if e.Unsure && slices.Contains(ending, e.Action) && e.Action != actionInForce {
-				continue // It may wait still.
+			if e.Unsure && (slices.Contains(ending, e.Action) || slices.Contains(asking, e.Action)) {
+				if e.Action == actionInForce { // Nothing shows that this one is in force, and it takes nothing from another one.
+					all = append(all, &openingRequest{name: e.Details[ofRequest], application: e.Application, ended: e, broken: slices.Clone(broken[e.Application])})
+				}
+				continue // It may wait still, and nobody asked for it, or approved it.
 			}
 		}
 		if name := e.Details[ofRequest]; slices.Contains(asking, e.Action) || slices.Contains(ending, e.Action) {
@@ -107,6 +135,7 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 				r.rejected = e
 			default:
 				r.ended, r.authors, r.broken = e, slices.Clone(authors[e.Application]), slices.Clone(broken[e.Application])
+				r.perhaps = slices.Clone(perhaps[e.Application])
 				if app != nil {
 					r.needed = app.approved.Needed(app.ChoApplication)
 				}
@@ -114,29 +143,37 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 			}
 		}
 		if e.Action == actionApplicationEdited && e.Details["change"] == edits.Spec {
-			authors[e.Application] = append(authors[e.Application], e.Actor)
+			wrote(e, e.Actor)
 		}
 		if !slices.Contains(declaring, e.Action) && !isEnd(e.Action) {
 			continue
 		}
 		if app, _ = app.play(e); app == nil {
 			delete(apps, e.Application)
-			delete(authors, e.Application)
-			delete(broken, e.Application)
+			if !e.Unsure {
+				done(e)
+				delete(broken, e.Application)
+			}
 			continue
 		}
 		apps[e.Application] = app
 		if e.Action == actionApplicationCreated || e.Action == actionApplicationChanged {
-			authors[e.Application] = append(authors[e.Application], e.Actor)
+			wrote(e, e.Actor)
 		} else if e.Action == actionOtherReplaced { // Who made it wrote what waits because of that.
-			authors[e.Application] = append(authors[e.Application], strings.Split(e.Details["writtenBy"], ", ")...)
+			wrote(e, strings.Split(e.Details["writtenBy"], ", ")...)
 		}
 		if _, waits := app.inForce(); len(waits) == 0 && notWhole(e) == "" {
-			delete(authors, e.Application)
+			done(e)
 			delete(broken, e.Application)
 		}
 	}
 	return all
+}
+
+// logHasGaps says whether lines are missing, or were changed. Then what isn't in the log isn't simply from before it: somebody
+// can have taken it out.
+func (s *summary) logHasGaps() bool {
+	return slices.ContainsFunc(s.c.log.Verify().Problems, func(p audit.ChainProblem) bool { return p.Kind == "missing" || p.Kind == "changed" })
 }
 
 // waitingBefore returns the events in log.Earlier about requests that had no end when the period began.
@@ -181,16 +218,35 @@ func (s *summary) findOpenings(f *findings) {
 			found.title, found.detail = title, fmt.Sprintf("request %s of application %s: ", r.name, r.application)+fmt.Sprintf(format, args...)+". It opened: "+e.Details["opens"]
 			f.add(found)
 		}
+		// Each line of an event says who did what. So one that has a gap still shows that somebody approved something, even
+		// if the name of the request is gone.
+		approvals := slices.Clone(r.approvals)
+		for _, b := range r.broken {
+			if b.Action == actionOpeningApproved && b.Details[ofRequest] == "" && !b.Unsure {
+				approvals = append(approvals, b)
+			}
+		}
+		if notWhole(e) != "" {
+			by = ""
+			for _, a := range approvals {
+				if !has(by, a.Actor) {
+					by = strings.TrimPrefix(by+", "+a.Actor, ", ")
+				}
+			}
+		}
 		unseen, count := ", "+by+", ", 0
-		for _, a := range r.approvals {
-			if !has(by, a.Actor) || a.Unsure {
+		for _, a := range approvals {
+			if !has(by, a.Actor) {
 				continue
 			}
-			if at := strings.Index(unseen, ", "+a.Actor+", "); at >= 0 && notWhole(a) == "" {
+			if at := strings.Index(unseen, ", "+a.Actor+", "); at >= 0 {
 				unseen, count = unseen[:at]+unseen[at+len(", "+a.Actor):], count+1
 			}
 			if has(e.Details["writtenBy"], a.Actor) || slices.Contains(r.authors, a.Actor) {
 				add("Somebody approved a link that they declared", "%s approved it, and changed the application since the last approval", a.Actor)
+			} else if slices.Contains(r.perhaps, a.Actor) {
+				f.doubt("Whether somebody approved a link that they declared", fmt.Sprintf("%s approved request %s of application %s, see event %d, and may have changed the application since the last approval: "+
+					"that depends on events of which nothing shows that chorister wrote them", a.Actor, r.name, r.application, e.Seq), "part 2", "part 7")
 			}
 			if opening.IsServiceAccount(a.Actor) {
 				add("No person approved a link", "the service account %s did", a.Actor)
@@ -199,12 +255,19 @@ func (s *summary) findOpenings(f *findings) {
 		if len(r.broken) > 0 {
 			f.doubt("Whether somebody else approved a link", fmt.Sprintf("request %s of application %s is in force, see event %d, but the log can't show who approved what. %s",
 				r.name, r.application, e.Seq, begin(arentWhole(r.broken))), "part 2", "part 7")
-		} else if unseen = strings.Trim(unseen, ", "); unseen != "" || count < max(1, r.needed) {
+		}
+		if e.Unsure {
+			continue
+		}
+		if unseen = strings.Trim(unseen, ", "); unseen != "" || count < max(1, r.needed) {
 			says := fmt.Sprintf("the log has %s of %d that it took", number(count, "approval", "approvals"), max(1, r.needed))
 			if unseen != "" {
 				says = "it says that " + unseen + " approved it, but there is no event about that"
+				if slices.ContainsFunc(r.broken, func(b *audit.Record) bool { return b.Unsure && b.Action == actionOpeningApproved }) {
+					says = "it says that " + unseen + " approved it, but no event about that is sure to be from chorister"
+				}
 			}
-			if r.asked == nil && !s.logFrom().Equal(s.c.log.Head.Began) {
+			if r.asked == nil && !s.logFrom().Equal(s.c.log.Head.Began) && !s.logHasGaps() {
 				f.doubt("An approval of a link can be from before the audit log", "request "+r.name+": "+says, "part 2")
 			} else {
 				add("A link is in force without an approval in the audit log", "%s", says)
@@ -236,9 +299,12 @@ func (s *summary) findUnrecordedOpenings(f *findings) {
 	switch {
 	case in.Since != nil && s.c.log.Read.Sub(in.Since.Time).Abs() < justNow:
 		f.doubt("The audit log doesn't have the approval of a link yet", detail+", but only just before this was collected. Collect again to know", "part 2")
-	case len(l.unclear) > 0:
+	case len(l.unclear) > len(l.gaps):
 		f.doubt("The audit log can't confirm the approval of a link", detail+". An event had no room for all that changed", "part 2")
 	default:
+		if len(l.gaps) > 0 {
+			f.doubt("The audit log can't confirm the approval of a link", openingTexts(missing)+". "+begin(arentWhole(l.gaps)), "part 2", "part 7")
+		}
 		if in.Request != "" {
 			detail += fmt.Sprintf(" by %s with request %s", strings.Join(in.ApprovedBy, ", "), in.Request)
 		}

@@ -71,9 +71,17 @@ func (s *summary) approversOf(e *audit.Record) (who, rest string) {
 	if notWhole(e) != "" {
 		broken = append(broken, e)
 	}
-	for _, a := range append(s.c.log.EarlierRecords(), s.c.log.Records()...) {
+	records := append(s.c.log.EarlierRecords(), s.c.log.Records()...)
+	// One that anybody can have added says nothing if there is one from chorister.
+	isAbout := func(a *audit.Record) bool {
+		return a.Seq > 0 && a.Seq <= e.Seq && a.Action == actionOpeningApproved && a.Application == e.Application && a.Details[ofRequest] == e.Details[ofRequest]
+	}
+	added := func(a *audit.Record) bool {
+		return a.Unsure && slices.ContainsFunc(records, func(b audit.Record) bool { return !b.Unsure && isAbout(&b) && b.Actor == a.Actor })
+	}
+	for _, a := range records {
 		remark := a.Details["remarks"]
-		if a.Seq == 0 || a.Seq > e.Seq || a.Action != actionOpeningApproved || a.Application != e.Application || a.Details[ofRequest] != e.Details[ofRequest] {
+		if !isAbout(&a) || added(&a) {
 			continue
 		}
 		if notWhole(&a) != "" {
@@ -121,7 +129,7 @@ func lapses(events []audit.Record, application string) (all []*lapse) {
 	apps, where := map[string]*declaration{}, homes{}
 	for i := range events {
 		e := &events[i]
-		if e.Seq == 0 || !where.about(e, e.Application) || !slices.Contains(declaring, e.Action) && !isEnd(e.Action) {
+		if e.Seq == 0 || e.Unsure || !where.about(e, e.Application) || !slices.Contains(declaring, e.Action) && !isEnd(e.Action) {
 			continue
 		}
 		app := apps[e.Application]
@@ -273,7 +281,7 @@ func (s *summary) whyRefused(e *audit.Record) string {
 	for i := range records {
 		a := &records[i]
 		switch {
-		case a.Seq == 0 || a.Seq == e.Seq || a.Timestamp.After(e.Timestamp.Add(updateNoted)):
+		case a.Seq == 0 || a.Unsure || a.Seq == e.Seq || a.Timestamp.After(e.Timestamp.Add(updateNoted)):
 		case strings.HasPrefix(a.Details["reason"], "this is another version of chorister"):
 			updated = a
 		case a.Seq > e.Seq:

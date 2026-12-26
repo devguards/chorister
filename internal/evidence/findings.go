@@ -661,6 +661,8 @@ type episode struct {
 	problems []string
 	// repeated says how often it came and went without an event of its own each time.
 	repeated string
+	// says are the events that say that it is over, and that somebody can have written who took a line out.
+	says []*audit.Record
 }
 
 func (e *episode) finding(rank rank, title, detail string) finding {
@@ -690,6 +692,9 @@ func (e *episode) finding(rank rank, title, detail string) finding {
 		f.detail += ". It was over when this was collected, and no event says when it ended"
 	case e.first == nil:
 		f.detail += ". No event in the bundle says since when"
+	}
+	if n := len(e.says); n > 0 && e.end == nil {
+		f.detail += fmt.Sprintf(". Event %d says that it was over, but a line after that one is missing in the log or was changed, so nothing shows that chorister wrote it", e.says[n-1].Seq)
 	}
 	return f
 }
@@ -877,6 +882,14 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 		if e.Unsure && (e.Action == gone || isEnd(e.Action)) {
 			continue // What was wrong may be so still.
 		}
+		if e.Unproven && (e.Action == gone || isEnd(e.Action) && mine) && (now != nil || e.Action != gone) {
+			for _, one := range open {
+				if one == now || isEnd(e.Action) && one.first.Application != "" {
+					one.says, one.events = append(one.says, e), append(one.events, e.Seq)
+				}
+			}
+			continue // The same.
+		}
 		if isEnd(e.Action) && mine {
 			// Another application with its name begins anew.
 			for key, now := range open {
@@ -900,7 +913,16 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 			if now.first == nil {
 				now.first, open[key] = e, now
 			}
-			now.last = e
+			switch { // What anybody can have added must not say what it is, if there is something else.
+			case now.last != nil && now.last.Unsure && !e.Unsure:
+				now.first, now.last, now.problems = e, e, nil
+			case now.last == nil || now.last.Unsure || !e.Unsure:
+				now.last = e
+			}
+			if e != now.last {
+				now.events = append(now.events, e.Seq)
+				continue
+			}
 			now.addProblems(e.Details["problems"])
 			now.events = append(now.events, e.Seq)
 		case e.Action == gone:
@@ -1557,7 +1579,7 @@ func (s *summary) clusterDeletedBefore(missing *audit.Record) *audit.Record {
 			last = &records[i]
 		}
 	}
-	if last == nil || last.Action != "ClusterDeleted" || last.Unsure {
+	if last == nil || last.Action != "ClusterDeleted" || last.Unsure || last.Unproven {
 		return nil
 	}
 	return last
@@ -1843,7 +1865,7 @@ func (s *summary) findHindered(f *findings, e *episode, found string) {
 func isSetup(events []audit.Record, end *audit.Record) bool {
 	created := false
 	for i := range events {
-		created = created || events[i].Action == "ClusterCreated" && !events[i].Unsure
+		created = created || events[i].Action == "ClusterCreated" && !events[i].Unsure && !events[i].Unproven
 		if events[i].Seq == end.Seq {
 			return created
 		}
@@ -2453,7 +2475,7 @@ func offAt(log *audit.Excerpt, t time.Time) string {
 	for _, r := range log.Records() {
 		from, _ := time.Parse(time.RFC3339, r.Details[audit.DetailFrom])
 		until, _ := time.Parse(time.RFC3339, r.Details[audit.DetailUntil])
-		if r.Action == audit.ActionLogOff && t.After(from.Add(-time.Minute)) && t.Before(until) {
+		if r.Action == audit.ActionLogOff && !r.Unsure && t.After(from.Add(-time.Minute)) && t.Before(until) {
 			return fmt.Sprintf("%s. See event %d", nobody, r.Seq)
 		}
 	}
