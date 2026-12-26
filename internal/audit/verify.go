@@ -48,18 +48,20 @@ type Excerpt struct {
 	// Earlier are events from before the period that say what was wrong and who had access when
 	// it began, and whether an application with the same name was deleted. They are picked out, so nothing shows whether others are missing between them.
 	Earlier []Line `json:"earlier,omitempty"`
+	// Proof are all lines from the first number in Earlier that two lines have up to the period. They
+	// show which of the two is real, and count as no events.
+	Proof []Line `json:"proof,omitempty"`
 }
 
-// Verify is VerifyChain with the clock at the time the log was read, so that the
-// result is the same whenever it is called.
+// Verify checks the lines, with the clock at the time the log was read, so that the result is the
+// same whenever it is called. Head must have been read before the lines, and After once they were
+// read: what the first knows must be in the log, and what the second doesn't know must not be.
+//
+// It finds events that were changed, removed, added or swapped in Loki. It can't
+// find a rewrite by someone who also changed the head in the cluster.
 func (e *Excerpt) Verify() *ChainReport {
-	r := verifyChain(e.Lines, e.Earlier, e.Head, e.After, e.From, e.Read, e.Whole)
-	for _, line := range e.Earlier {
-		var c chained
-		if _, intact := unseal(line.Text); json.Unmarshal([]byte(line.Text), &c) != nil || !intact || e.Head != nil && c.Chain != e.Head.Chain {
-			r.problem("changed", "an event from before the period, filed at %s, does not match its hash or is from another cluster", stamp(line.Time))
-		}
-	}
+	t := e.trail()
+	r := e.verifyChain(t)
 	n := 0
 	for _, line := range e.Earlier {
 		if !IsRest(line.Text) {
@@ -68,72 +70,154 @@ func (e *Excerpt) Verify() *ChainReport {
 	}
 	if n > 0 {
 		r.note("%d event(s) from before the period say what was wrong or who had access when it began. Each matches its hash or is named as a problem, "+
-			"but nothing shows whether others are missing there. A longer period does", n)
+			"but nothing shows whether chorister wrote all of them, and whether others are missing there. A longer period does", n)
+	}
+	if e.Head == nil {
+		return r
+	}
+	for _, one := range t.doubtful() {
+		switch {
+		case !one.intact || one.Chain != e.Head.Chain:
+			r.problem("changed", "an event from before the period, filed at %s, does not match its hash or is from another cluster", stamp(one.filed))
+		case one.Seq == 0 || one.Seq > t.last:
+			r.problem("added", "%s, from before the period, is in the log, but the cluster wrote no event with that number", one)
+		case one.added && t.known[one.Seq] == "":
+			r.problem("added", "%s, from before the period, says that it goes on with event %d, which can't be", one, one.First)
+		case one.added:
+			r.problem("conflict", "%s, from before the period, isn't the event %d that the cluster wrote: somebody added it. It doesn't count", one, one.Seq)
+		default:
+			r.problem("conflict", "%s, from before the period, has the number of another event, and nothing here shows which one the cluster wrote", one)
+		}
 	}
 	return r
+}
+
+// doubtful returns the lines from before the period that Verify names as a problem.
+func (t *trail) doubtful() (lines []*entry) {
+	for _, one := range t.earlier {
+		if !one.old && (one.added || !one.intact || len(t.places[place{one.Chain, one.Seq}]) > 1) {
+			lines = append(lines, one)
+		}
+	}
+	return lines
+}
+
+// Doubtful returns the lines of Earlier that Verify names as a problem.
+func (e *Excerpt) Doubtful() map[string]bool {
+	lines := map[string]bool{}
+	for _, one := range e.trail().doubtful() {
+		lines[one.text] = true
+	}
+	return lines
+}
+
+// String says which line it is, for somebody who looks for it in the log.
+func (e *entry) String() string {
+	return fmt.Sprintf("the line filed at %s that says it is event %d (%q on %q by %q)", stamp(e.filed), e.Seq, e.Action, e.Resource, e.Actor)
 }
 
 // EarlierRecords returns the events from before the period, oldest first. One that goes on in the
 // period is not among them, but among Records.
 func (e *Excerpt) EarlierRecords() []Record {
-	inside := map[uint64]bool{}
-	for _, line := range e.Lines {
-		inside[NumberOf(line.Text)] = true
-	}
-	return slices.DeleteFunc(recordsIn(e.Earlier, nil), func(r Record) bool { return r.Seq > 0 && inside[r.Seq] })
+	return e.trail().records(e.Head == nil, false)
 }
 
 // Begun returns the numbers of the events of which the first lines are neither in the period nor
 // among the earlier ones.
-func (e *Excerpt) Begun() []uint64 {
-	there, begun := map[uint64]bool{}, map[uint64]bool{}
-	for _, line := range slices.Concat(e.Earlier, e.Lines) {
-		var c chained
-		if json.Unmarshal([]byte(line.Text), &c) != nil || c.Seq == 0 {
+func (e *Excerpt) Begun() (begun []uint64) {
+	t := e.trail()
+	for _, at := range t.eventPlaces() {
+		goesOn := slices.ContainsFunc(t.events[at], func(l *entry) bool { return l.inside && l.First > 0 })
+		// One in the period that nothing connects with the end of the log can be invented.
+		if goesOn && !slices.ContainsFunc(t.events[at], func(l *entry) bool { return l.First == 0 && l.intact && (!l.inside || l.real || e.Head == nil) }) {
+			begun = append(begun, at.seq)
+		}
+	}
+	return begun
+}
+
+// Beginnings returns the events by the text of the line they begin in. There is more than one for a line if
+// lines were added that say that they go on with it. A line that isn't as chorister wrote it says so in its event.
+func (e *Excerpt) Beginnings() map[string][]Event {
+	t, begin := e.trail(), map[string][]Event{}
+	for _, at := range t.eventPlaces() {
+		for _, v := range t.versions(at) {
+			for _, l := range v.lines {
+				if l.First == 0 {
+					begin[l.text] = append(begin[l.text], v.event)
+				}
+			}
+		}
+	}
+	for _, one := range t.all {
+		if begin[one.text] == nil {
+			begin[one.text] = []Event{t.version(place{one.Chain, one.Seq}, []*entry{one}).event}
+		}
+	}
+	return begin
+}
+
+// Between returns numbers of lines that aren't here and stand between those of one event. They are needed to
+// put an event together if there are more lines than it has.
+func (e *Excerpt) Between() (numbers []uint64) {
+	const most = 500 // An invented line can have any number.
+	t := e.trail()
+	for _, at := range t.eventPlaces() {
+		if len(t.versions(at)) < 2 {
 			continue
 		}
-		there[c.Seq] = true
-		if c.First > 0 {
-			begun[c.First] = true
+		last := at.seq
+		for _, l := range t.events[at] {
+			last = max(last, min(l.Seq, at.seq+most))
+		}
+		for seq := at.seq + 1; seq < last; seq++ {
+			if t.places[place{at.chain, seq}] == nil {
+				numbers = append(numbers, seq)
+			}
 		}
 	}
-	return slices.DeleteFunc(sortedKeys(begun), func(seq uint64) bool { return there[seq] })
+	return numbers
 }
 
-// Unfinished returns the numbers of the events with several lines of which some aren't here.
-func (e *Excerpt) Unfinished() []uint64 {
-	has, needs := map[uint64]int{}, map[uint64]int{}
-	for _, line := range slices.Concat(e.Earlier, e.Lines) {
+// Long returns the numbers of the events that have several lines.
+func (e *Excerpt) Long() (numbers []uint64) {
+	t := e.trail()
+	for _, at := range t.eventPlaces() {
+		if t.events[at][0].Parts > 1 {
+			numbers = append(numbers, at.seq)
+		}
+	}
+	return numbers
+}
+
+// EarlierNumbers returns the numbers of the lines in Earlier. Another line with such a number
+// shows that somebody added one of them.
+func (e *Excerpt) EarlierNumbers() []uint64 {
+	numbers := map[uint64]bool{}
+	for _, line := range e.Earlier {
 		var c chained
-		if json.Unmarshal([]byte(line.Text), &c) == nil && c.Parts > 1 {
-			has[c.number()]++
-			needs[c.number()] = c.Parts
+		if json.Unmarshal([]byte(line.Text), &c) == nil && c.Seq > 0 {
+			numbers[c.Seq] = true
 		}
 	}
-	return slices.DeleteFunc(sortedKeys(needs), func(seq uint64) bool { return has[seq] >= needs[seq] })
+	return sortedKeys(numbers)
 }
 
-// Event returns the event that begins in this line, with what its other lines in e say. ok is false
-// if the line is no event.
-func (e *Excerpt) Event(line string) (event Event, ok bool) {
-	var c chained
-	if json.Unmarshal([]byte(line), &c) != nil {
-		return Event{}, false
-	}
-	all := []link{{chained: c}}
-	if c.Parts > 1 {
-		for _, other := range e.Lines {
-			var o chained
-			if json.Unmarshal([]byte(other.Text), &o) != nil || o.Chain != c.Chain || o.First != c.Seq {
-				continue
-			}
-			if _, intact := unseal(other.Text); intact {
-				all = append(all, link{chained: o})
+// Unclear returns since when the log has lines from before the period that have the number of another
+// one, if nothing in e shows which is the real one. The whole log since then does.
+func (e *Excerpt) Unclear() (since time.Time) {
+	t := e.trail()
+	for _, lines := range t.places {
+		if len(lines) < 2 || !slices.ContainsFunc(lines, func(l *entry) bool { return !l.inside }) {
+			continue
+		}
+		for _, l := range lines {
+			if !l.filed.IsZero() && (since.IsZero() || l.filed.Before(since)) {
+				since = l.filed
 			}
 		}
 	}
-	event, _ = together(all)
-	return event, true
+	return since
 }
 
 // Record is an event with its number, which is 0 if it has none.
@@ -146,77 +230,9 @@ type Record struct {
 
 // Records returns the events, oldest first, also those that Loki doesn't have yet. One with
 // several lines is put together. One that chorister wrote again after it died counts once, see
-// repeats. Lines that aren't events are left out: Verify names them.
+// repeats. Lines that chorister can't have written are left out: Verify names them. See trail.
 func (e *Excerpt) Records() []Record {
-	lines := slices.Clone(e.Lines)
-	if e.Head != nil {
-		for _, text := range e.Head.Pending {
-			lines = append(lines, Line{Text: text})
-		}
-	}
-	return recordsIn(lines, e.Earlier)
-}
-
-// recordsIn returns the events of the lines. Those that began before get the lines that are missing from earlier.
-func recordsIn(lines, earlier []Line) []Record {
-	type event struct{ chain, number string }
-	parts := map[event][]link{} // the lines of each event that has several
-	seen := map[string]bool{}
-	var records []Record
-	var links []link
-	add := func(line Line, e event, c chained, hash string) {
-		parts[e] = append(parts[e], link{chained: c, hash: hash, filed: line.Time})
-	}
-	for i, line := range slices.Concat(lines, earlier) {
-		var c chained
-		if seen[line.Text] || json.Unmarshal([]byte(line.Text), &c) != nil {
-			continue
-		}
-		seen[line.Text] = true
-		hash, intact := unseal(line.Text)
-		if c.Parts > 1 && c.Seq > 0 {
-			// One that was changed can say that it belongs anywhere. Only what it says of itself stays then.
-			e := event{c.Chain, fmt.Sprint(c.number())}
-			if intact && (i < len(lines) || parts[e] != nil) {
-				add(line, e, c, hash)
-			} else if i < len(lines) && c.First == 0 {
-				event, _ := together([]link{{chained: c}})
-				records = append(records, Record{Event: event, Seq: c.Seq, Logged: line.Time})
-			}
-			continue
-		}
-		if i >= len(lines) {
-			continue
-		}
-		if intact {
-			links = append(links, link{chained: c, hash: hash})
-		}
-		c.Event, _ = together([]link{{chained: c}})
-		records = append(records, Record{Event: c.Event, Seq: c.Seq, Logged: line.Time})
-	}
-	for _, all := range parts {
-		one := all[0]
-		one.Event, _ = together(all)
-		one.Seq = one.number()
-		logged := all[0].filed
-		for _, l := range all {
-			if l.filed.IsZero() || !logged.IsZero() && l.filed.After(logged) {
-				logged = l.filed
-			}
-		}
-		links = append(links, one)
-		if !slices.ContainsFunc(records, func(r Record) bool { return r.Seq == one.Seq }) { // else its first line was changed
-			records = append(records, Record{Event: one.Event, Seq: one.Seq, Logged: logged})
-		}
-	}
-	slices.SortStableFunc(records, func(a, b Record) int {
-		if a.Seq > 0 && b.Seq > 0 {
-			return cmp.Compare(a.Seq, b.Seq)
-		}
-		return a.Timestamp.Compare(b.Timestamp)
-	})
-	again := repeats(links)
-	return slices.DeleteFunc(records, func(r Record) bool { return r.Seq > 0 && again[r.Seq] > 0 })
+	return e.trail().records(e.Head == nil, true)
 }
 
 // repeats returns the numbers of the events that chorister wrote a second time, with the number
@@ -320,19 +336,15 @@ type link struct {
 	filed time.Time // when Loki got it
 }
 
-// VerifyChain checks the lines filed since from. head must have been read before
-// the lines, and after once they were read: what the first knows must be in the
-// log, and what the second doesn't know must not be. now is when that was. whole
+// VerifyChain checks the lines filed since from, see Excerpt.Verify. now is when they were read. whole
 // says that event 1 has to be there too, however old it is.
-//
-// It finds events that were changed, removed, added or swapped in Loki. It can't
-// find a rewrite by someone who also changed the head in the cluster.
 func VerifyChain(lines []Line, head, after *Head, from, now time.Time, whole bool) *ChainReport {
-	return verifyChain(lines, nil, head, after, from, now, whole)
+	return (&Excerpt{Lines: lines, Head: head, After: after, From: from, Read: now, Whole: whole}).Verify()
 }
 
-// verifyChain is VerifyChain with lines from before the period, for the events that began there.
-func verifyChain(lines, earlier []Line, head, after *Head, from, now time.Time, whole bool) *ChainReport {
+// verifyChain checks the lines of the period.
+func (x *Excerpt) verifyChain(t *trail) *ChainReport {
+	lines, head, after, from, now, whole := slices.Clone(x.Lines), x.Head, x.After, x.From, x.Read, x.Whole
 	r := &ChainReport{Problems: []ChainProblem{}, Notes: []string{}}
 	if head != nil {
 		r.HeadSeq, r.HeadHash = head.Seq, head.Hash
@@ -343,6 +355,7 @@ func verifyChain(lines, earlier []Line, head, after *Head, from, now time.Time, 
 			}
 		}
 	}
+	isReal := func(seq uint64) bool { return t.known[seq] != "" && t.byHash[t.known[seq]] != nil }
 
 	chains := map[string]map[uint64][]link{} // by cluster, then number
 	changed := map[string]map[uint64]bool{}
@@ -358,12 +371,18 @@ func verifyChain(lines, earlier []Line, head, after *Head, from, now time.Time, 
 		case e.Seq == 0 && e.Chain == "":
 			plain = append(plain, line)
 			continue
+		case !intact && head != nil && e.Chain == head.Chain && isReal(e.Seq):
+			r.problem("changed", "%s does not match its hash. The real event %d is in the log, so somebody added this one. It doesn't count", &entry{link: link{chained: e, filed: line.Time}}, e.Seq)
+			continue
 		case !intact:
 			r.problem("changed", "event %d (%q on %q, %s) does not match its hash", e.Seq, e.Action, e.Resource, stamp(e.Timestamp))
 			if changed[e.Chain] == nil {
 				changed[e.Chain] = map[uint64]bool{}
 			}
 			changed[e.Chain][e.Seq] = true
+			continue
+		case head != nil && e.Chain == head.Chain && isReal(e.Seq) && t.known[e.Seq] != hash:
+			r.problem("conflict", "%s isn't the event %d that the cluster wrote, which is in the log too: somebody added it. It doesn't count", &entry{link: link{chained: e, filed: line.Time}}, e.Seq)
 			continue
 		}
 		if chains[e.Chain] == nil {
@@ -380,6 +399,7 @@ func verifyChain(lines, earlier []Line, head, after *Head, from, now time.Time, 
 			headNamespace, HeadName)
 		for _, id := range sortedKeys(chains) {
 			r.checkLinks(chains[id], changed[id])
+			r.checkParts(t, id, chains[id], nil)
 		}
 		if len(plain) > 0 {
 			r.note("%d event(s) have no hash", len(plain))
@@ -396,7 +416,7 @@ func verifyChain(lines, earlier []Line, head, after *Head, from, now time.Time, 
 	own := chains[head.Chain]
 	r.checkNewer(own, head, after)
 	r.checkLinks(own, changed[head.Chain])
-	r.checkParts(own, earlier, head)
+	r.checkParts(t, head.Chain, own, head)
 	r.checkStart(own, changed[head.Chain], head, from, now, whole)
 	r.checkEnd(own, changed[head.Chain], head, from)
 	r.checkPlain(plain, head.Began, from)
@@ -443,24 +463,7 @@ func (r *ChainReport) checkNewer(events map[uint64][]link, head, after *Head) {
 // checkLinks checks that each event follows the one before.
 func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bool) {
 	seqs := sortedKeys(events)
-	links := make([]link, 0, len(seqs))
-	for _, seq := range seqs {
-		for _, l := range events[seq] {
-			if l.Parts <= 1 { // for the others see checkParts
-				links = append(links, l)
-			}
-			if l.First > 0 {
-				r.Verified-- // It is counted with its first line.
-			}
-		}
-	}
-	again := repeats(links)
-	r.Verified -= len(again)
-	for _, seq := range sortedKeys(again) {
-		r.note("event %d is event %d once more, and counts once: chorister was stopped before it could save that it had written it", seq, again[seq])
-	}
 	for i, seq := range seqs {
-		r.Verified += len(events[seq])
 		if len(events[seq]) > 1 {
 			r.problem("conflict", "there are %d different events with number %d", len(events[seq]), seq)
 		}
@@ -485,60 +488,50 @@ func (r *ChainReport) checkLinks(events map[uint64][]link, changed map[uint64]bo
 	}
 }
 
-// checkParts looks whether the events that have several lines are whole. A line that is missing is
+// checkParts counts the events, and looks whether those that have several lines are whole. A line that is missing is
 // missing in the chain, too. Without a gap there, chorister stopped before it had written the rest.
-func (r *ChainReport) checkParts(events map[uint64][]link, earlier []Line, head *Head) {
-	parts := map[uint64][]link{}
-	for _, seq := range sortedKeys(events) {
-		for _, l := range events[seq] {
-			if l.Parts > 1 {
-				parts[l.number()] = append(parts[l.number()], l)
-			}
-		}
+func (r *ChainReport) checkParts(t *trail, chain string, events map[uint64][]link, head *Head) {
+	seqs := sortedKeys(events)
+	if len(seqs) == 0 {
+		return
 	}
-	for _, line := range earlier {
-		var c chained
-		if _, intact := unseal(line.Text); intact && json.Unmarshal([]byte(line.Text), &c) == nil && c.Chain == head.Chain && parts[c.number()] != nil && events[c.Seq] == nil {
-			parts[c.number()] = append(parts[c.number()], link{chained: c})
-		}
+	oldest, newest := seqs[0], seqs[len(seqs)-1]
+	if head != nil {
+		newest = head.Seq
 	}
-	whole := make([]link, 0, len(parts))
-	for _, seq := range sortedKeys(parts) {
-		one := parts[seq][0]
-		one.Event, _ = together(parts[seq])
-		one.Seq = seq
-		whole = append(whole, one)
-	}
-	again := repeats(whole)
-	oldest := uint64(0)
-	if seqs := sortedKeys(events); len(seqs) > 0 {
-		oldest = seqs[0]
-	}
-	for _, one := range whole {
-		first := one.Seq
-		_, missing := together(parts[first])
-		if other := again[first]; missing == 0 && other > 0 {
-			r.Verified--
-			r.note("event %d is event %d once more, and counts once: chorister was stopped before it could save that it had written it", first, other)
-		}
-		if missing == 0 {
+	again := t.repeats(head == nil)
+	for _, at := range t.eventPlaces() {
+		first := at.seq
+		if at.chain != chain || !slices.ContainsFunc(t.events[at], func(l *entry) bool { return l.inside && l.Seq <= newest }) {
 			continue
 		}
-		if events[first] != nil {
-			r.Verified--
+		versions := t.versions(at)
+		v := versions[0]
+		one, missing := v.lines[0], v.missing
+		one.Event = v.event
+		if missing == 0 {
+			if of := again[first]; of > 0 {
+				r.note("event %d is event %d once more, and counts once: chorister was stopped before it could save that it had written it", first, of)
+			} else if events[first] != nil && !v.unsure {
+				r.Verified++
+			}
+			continue
+		}
+		if one.Parts <= 1 {
+			continue // It was changed, which has been said.
 		}
 		gap := false
-		for seq := max(first, oldest); seq <= head.Seq && !gap; seq++ {
-			gap = events[seq] == nil
+		for seq := max(first, oldest); seq <= newest && !gap; seq++ {
+			gap = t.places[place{chain, seq}] == nil
 		}
 		has := one.Parts - missing
 		switch {
-		case gap || first >= oldest && events[first] == nil || len(parts[first]) > one.Parts:
+		case gap || first >= oldest && events[first] == nil || len(versions) > 1:
 			r.problem("incomplete", "event %d (%q on %q) has %d lines, and %d of them are not in the log, or not as chorister wrote them. Nobody knows all that it said",
 				first, one.Action, one.Resource, one.Parts, missing)
 		case first < oldest:
 			r.note("event %d (%q on %q) has %d lines, and the first of them are older than the period or were removed. A longer period shows it", first, one.Action, one.Resource, one.Parts)
-		case head.Unfinished != nil && head.Unfinished.First == first:
+		case head != nil && head.Unfinished != nil && head.Unfinished.First == first:
 			r.note("event %d (%q on %q) is not written to its end yet: %d of its %d lines are in the log. What it is about waits until chorister has written the others, or all of it anew", first, one.Action, one.Resource, has, one.Parts)
 		case again[first] > 0:
 			r.note("event %d is not written to its end, %d of its %d lines are in the log: chorister was stopped, and it is in the log once more, as event %d", first, has, one.Parts, again[first])
@@ -627,7 +620,7 @@ func (r *ChainReport) checkPlain(plain []Line, began, from time.Time) {
 	for _, line := range plain {
 		var e Event
 		_ = json.Unmarshal([]byte(line.Text), &e) // it could be read before
-		if line.Time.Before(began) && e.Timestamp.Before(began) {
+		if isOld(line.Time, e.Timestamp, began) {
 			old++
 			continue
 		}

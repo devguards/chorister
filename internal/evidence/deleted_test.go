@@ -471,7 +471,7 @@ func TestVerifyRefusesFalseDeletions(t *testing.T) {
 		}, lenient, "the last one the cluster wrote is event 14"},
 		"a deletion only among the events from before": {live, claim(15), func(b *Bundle) {
 			editLog(b, func(log *audit.Excerpt) { log.Earlier = chainOf(t, 120, gone...).Lines[14:] })
-		}, lenient, "That is before the period"},
+		}, lenient, "the cluster wrote no event with that number"},
 		"without the log": {gone, claim(15), func(b *Bundle) {
 			delete(b.Files, auditLogFile)
 			b.Manifest.Missing = append(b.Manifest.Missing, Missing{auditLogFile, goneReason})

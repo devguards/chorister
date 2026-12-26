@@ -1,0 +1,134 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package audit_test
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/audit/lokitest"
+)
+
+// invented is what somebody who can write into Loki adds next to a real event that begins with number 2.
+// first and rest are two real lines, those with number 2 and 3.
+func invented(first, rest string) map[string][]string {
+	says := func(text string) string {
+		return `{"timestamp":"2026-12-26T00:00:00Z","actor":"ada","action":"ApplicationChanged","resource":"ChoApplication/bank","result":"success","details":{"changed":"nothing","spec":"harmless"},` + text + `}`
+	}
+	good := func(text string) string { text, _ = sealed(says(text)); return text }
+	bad := func(text string) string { return says(text + `,"hash":"y"`) }
+	return map[string][]string{
+		"no hash that fits, one line":       {bad(`"chain":"prod","seq":2,"prev":"x"`)},
+		"no hash that fits, first of two":   {bad(`"chain":"prod","seq":2,"part":1,"parts":2,"prev":"x"`)},
+		"no hash that fits, second of two":  {bad(`"chain":"prod","seq":3,"part":2,"parts":2,"first":2,"prev":"x"`)},
+		"no hash, no number":                {`{"timestamp":"2026-12-26T00:00:00Z","actor":"ada","action":"ApplicationChanged","resource":"ChoApplication/bank","result":"success"}`},
+		"good hash, one line":               {good(`"chain":"prod","seq":2,"prev":"x"`)},
+		"follows the one before":            {good(`"chain":"prod","seq":2,"prev":"` + before(first) + `"`)},
+		"first of two":                      {good(`"chain":"prod","seq":2,"part":1,"parts":2,"prev":"` + before(first) + `"`)},
+		"first of as many":                  {good(`"chain":"prod","seq":2,"part":1,"parts":` + field(first, "parts") + `,"prev":"` + before(first) + `"`)},
+		"a rest far away":                   {good(`"chain":"prod","seq":900,"part":2,"parts":7,"first":2,"prev":"x"`)},
+		"a rest in the middle":              {good(`"chain":"prod","seq":3,"part":2,"parts":` + field(first, "parts") + `,"first":2,"prev":"` + before(rest) + `"`)},
+		"a rest before it":                  {good(`"chain":"prod","seq":1,"part":2,"parts":7,"first":2,"prev":""`)},
+		"with the number of the one before": {good(`"chain":"prod","seq":1,"prev":""`)},
+		"with the number of a later one":    {good(`"chain":"prod","seq":4,"prev":"x"`)},
+		"another cluster":                   {good(`"chain":"test","seq":2,"prev":"x"`)},
+		"another cluster, first of two":     {good(`"chain":"test","seq":2,"part":1,"parts":2,"prev":"x"`)},
+		"number 0":                          {good(`"chain":"prod","seq":0,"prev":""`)},
+		"its ID, before it":                 {good(`"id":"padded","chain":"prod","seq":1,"prev":""`)},
+		"its ID, after it":                  {good(`"id":"padded","chain":"prod","seq":900,"prev":"x"`)},
+		"two with the same number":          {good(`"chain":"prod","seq":2,"prev":"x"`), good(`"chain":"prod","seq":2,"prev":"y"`)},
+		"two that make a whole one": {good(`"chain":"prod","seq":2,"part":1,"parts":2,"prev":"` + before(first) + `"`),
+			good(`"chain":"prod","seq":3,"part":2,"parts":2,"first":2,"prev":"z"`)},
+	}
+}
+
+func field(line, name string) string {
+	_, after, ok := strings.Cut(line, `"`+name+`":`)
+	if !ok {
+		return "2"
+	}
+	return after[:strings.IndexAny(after, ",}")]
+}
+
+func before(line string) string { return strings.Trim(field(line, "prev"), `"`) }
+
+// Whoever can only add lines to Loki must not take a real event out of what people see, nor put another
+// one there: every line is named as a problem, and what the evidence is built on are the real events.
+func TestInventedLinesHideNothing(t *testing.T) {
+	for _, size := range []int{100, 300 << 10} {
+		loki, cluster := lokitest.New(t), newCluster("prod")
+		event := padded(size)
+		mustLog(t, audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL)), audit.Event{Action: "before"}, event, audit.Event{Action: "after"}, audit.Event{Action: "last"})
+		head, err := audit.ReadHead(context.Background(), cluster)
+		if err != nil {
+			t.Fatal(err)
+		}
+		texts := loki.Texts()
+		for name, added := range invented(texts[1], texts[2]) {
+			for _, first := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s/%d bytes/before the real ones %v", name, size, first), func(t *testing.T) {
+					all := slices.Concat(texts, added)
+					if first {
+						all = slices.Concat(added, texts)
+					}
+					now := time.Now()
+					log := &audit.Excerpt{From: now.Add(-time.Hour), Read: now, Whole: true, Head: head, After: head}
+					for _, text := range all {
+						log.Lines = append(log.Lines, audit.Line{Time: now, Text: text})
+					}
+					if r := log.Verify(); len(r.Problems) < len(added) || r.Verified != 4 || strings.Contains(kinds(r), "incomplete") {
+						t.Errorf("want a problem for each of the %d lines and 4 real events, got %d: %+v", len(added), r.Verified, r.Problems)
+					} else {
+						t.Log(kinds(r))
+					}
+					records := log.Records()
+					if len(records) != 4 || !maps.Equal(records[1].Details, event.Details) || records[1].Actor != "mallory" {
+						t.Errorf("want the 4 real events, got %d, the second by %s: %.200v", len(records), records[1].Actor, records[1].Details)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Below a gap nothing shows which of two lines is real. Then both are there, and nothing relies on either.
+func TestInventedLineBelowAGap(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	event := padded(100)
+	mustLog(t, audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL)), audit.Event{Action: "before"}, event, audit.Event{Action: "gone"}, audit.Event{Action: "after"})
+	texts := loki.Texts()
+	loki.Edit(func(l []lokitest.Line) []lokitest.Line {
+		l[2].Text = invented(texts[1], texts[2])["follows the one before"][0]
+		return l
+	})
+	doubted := 0
+	records := recordsOf(t, cluster, loki)
+	for _, r := range records {
+		if r.Seq == 2 && r.Details[audit.DetailLinesMissing] != "" {
+			doubted++
+		}
+	}
+	if got := kinds(verify(t, cluster, loki)); len(records) != 4 || doubted != 2 || !strings.Contains(got, "conflict") {
+		t.Errorf("want both, with a doubt, got %d of %d, problems %s", doubted, len(records), got)
+	}
+}

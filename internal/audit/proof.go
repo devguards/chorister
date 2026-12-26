@@ -1,0 +1,386 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package audit
+
+import (
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"time"
+)
+
+// Whoever can write into Loki can add lines that look like those of chorister, with a hash that
+// fits. So what a line says of itself shows nothing. What shows that a line is real is the cluster:
+// it knows the hash of the last line, that line names the hash of the one before, and so on. A line
+// that has the number of such a one and another hash was added by somebody. It is a problem that
+// Verify names, and no event: Records has the real one, whole, and not the other.
+//
+// This goes on down to the first line that is missing. Below that, and in what was picked out from
+// before the period, nobody can tell which of two lines is the real one. Then Records has both, and
+// each says so.
+
+// entry is one line of the log.
+type entry struct {
+	link
+	text   string
+	intact bool // its hash fits
+	inside bool // in the period, or waiting in the cluster, and not from before the period
+	proof  bool // only there to show which of the others are real
+	real   bool // the cluster knows of it, see above
+	old    bool // from before the log had hashes
+	added  bool // chorister can't have written it, as it is
+}
+
+// place is a number in the log of one cluster. An event has that of its first line.
+type place struct {
+	chain string
+	seq   uint64
+}
+
+// trail is the log with what shows which of its lines are real.
+type trail struct {
+	last   uint64            // the newest number that the cluster knows of
+	known  map[uint64]string // the hash that the line with a number has to have
+	byHash map[string]*entry
+	all    []*entry             // that can be read
+	put    map[place][]*version // see versions
+	own    []*entry             // what may be of this cluster, in the order of the log
+	places map[place][]*entry   // of those, the ones with an intact hash
+	events map[place][]*entry   // of all in own, by the event that they belong to
+
+	earlier []*entry // all lines from before the period that can be read
+}
+
+// trail finds out which lines are real.
+func (e *Excerpt) trail() *trail {
+	t := &trail{known: map[uint64]string{}, byHash: map[string]*entry{},
+		places: map[place][]*entry{}, events: map[place][]*entry{}, put: map[place][]*version{}}
+	t.read(e)
+	if e.Head != nil {
+		t.follow(e.Head)
+		if e.After != nil && e.After.Chain == e.Head.Chain && e.After.Seq > e.Head.Seq {
+			t.follow(e.After)
+		}
+	}
+	for _, one := range t.all {
+		one.old = e.Head != nil && one.Seq == 0 && one.Chain == "" && isOld(one.filed, one.Timestamp, e.Head.Began)
+		if !one.proof && !one.inside {
+			t.earlier = append(t.earlier, one)
+		}
+		if one.added = !e.mayBeOwn(one, t); !one.proof && !one.added {
+			t.own = append(t.own, one)
+		}
+	}
+	for _, one := range t.own {
+		if at := (place{one.Chain, one.Seq}); one.intact && one.Seq > 0 {
+			t.places[at] = append(t.places[at], one)
+		}
+	}
+	// A line whose hash doesn't fit was changed, or was never real. If there is another one with its number, it was the latter.
+	t.own = slices.DeleteFunc(t.own, func(one *entry) bool {
+		one.added = !one.intact && one.Seq > 0 && (len(t.places[place{one.Chain, one.Seq}]) > 0 || one.First > 0)
+		return one.added
+	})
+	for _, one := range t.own {
+		if one.Seq > 0 {
+			at := place{one.Chain, one.number()}
+			t.events[at] = append(t.events[at], one)
+		}
+	}
+	return t
+}
+
+// read reads each line once.
+func (t *trail) read(e *Excerpt) {
+	seen := map[string]*entry{}
+	add := func(line Line, inside, proof bool) {
+		if known := seen[line.Text]; known != nil {
+			known.inside, known.proof = known.inside || inside, known.proof && proof
+			return
+		}
+		one := &entry{text: line.Text, inside: inside, proof: proof}
+		seen[line.Text] = one
+		if json.Unmarshal([]byte(line.Text), &one.chained) != nil {
+			return
+		}
+		one.hash, one.intact = unseal(line.Text)
+		one.filed = line.Time
+		t.all = append(t.all, one)
+		if one.intact {
+			t.byHash[one.hash] = one
+		}
+	}
+	for _, line := range e.Lines {
+		add(line, true, false)
+	}
+	if e.Head != nil {
+		for _, text := range e.Head.Pending {
+			add(Line{Text: text}, true, false)
+		}
+	}
+	for _, line := range e.Earlier {
+		add(line, false, false)
+	}
+	for _, line := range e.Proof {
+		add(line, false, true)
+	}
+}
+
+// follow goes from the last line that the cluster knows of to the ones before it.
+func (t *trail) follow(head *Head) {
+	t.last = max(t.last, head.Seq)
+	for seq, hash := head.Seq, head.Hash; seq > 0 && t.known[seq] == ""; seq-- {
+		t.known[seq] = hash
+		one := t.byHash[hash]
+		if one == nil || one.Seq != seq || one.Chain != head.Chain {
+			return
+		}
+		one.real = true
+		hash = one.Prev
+	}
+}
+
+// mayBeOwn says whether the line can be one that this cluster wrote. If it can't, it is none of the events.
+func (e *Excerpt) mayBeOwn(one *entry, t *trail) bool {
+	switch {
+	case one.First > 0 && (one.First >= one.Seq || one.Part < 2) && one.intact:
+		return false // The first line comes before the others.
+	case e.Head == nil:
+		return true // Nothing shows what belongs in the log.
+	case one.old:
+		return true
+	case one.Chain != e.Head.Chain, one.Seq == 0, one.Seq > t.last:
+		return false
+	case one.intact && t.known[one.Seq] != "" && t.known[one.Seq] != one.hash:
+		return false
+	}
+	return true
+}
+
+// isOld says whether an event without a hash can be from before chorister added them.
+func isOld(filed, timestamp, began time.Time) bool {
+	return filed.Before(began) && timestamp.Before(began)
+}
+
+// version is an event as some of the lines have it that say they belong to it.
+type version struct {
+	event   Event
+	at      place
+	lines   []*entry
+	missing int
+	unsure  bool // another line has the number of one of these, and nothing shows which one is real
+}
+
+// isReal says that the cluster knows of all of its lines.
+func (v *version) isReal() bool {
+	return !slices.ContainsFunc(v.lines, func(l *entry) bool { return !l.real })
+}
+
+// versions puts an event together. Nearly always there is one version of it. If there are lines
+// that can't all belong to it, each has those that lead to one last line. The first version is the
+// one that most speaks for.
+func (t *trail) versions(at place) []*version {
+	if t.put[at] == nil {
+		t.put[at] = t.putTogether(at)
+	}
+	return t.put[at]
+}
+
+func (t *trail) putTogether(at place) []*version {
+	lines := slices.Clone(t.events[at])
+	slices.SortStableFunc(lines, func(a, b *entry) int { return cmp.Compare(a.Seq, b.Seq) })
+	if fit(lines) {
+		return []*version{t.version(at, lines)}
+	}
+	in, below := map[*entry]bool{}, map[*entry]bool{}
+	for _, l := range lines {
+		in[l] = true
+	}
+	var all []*version
+	for _, last := range slices.Backward(lines) {
+		if below[last] {
+			continue
+		}
+		var some []*entry
+		// Lines of other events can stand in between.
+		for l := last; l != nil && l.Seq >= at.seq; {
+			if in[l] {
+				some = append(some, l)
+				below[l] = l != last || below[l]
+			}
+			before := t.byHash[l.Prev]
+			if before != nil && before.Seq+1 != l.Seq {
+				break
+			}
+			l = before
+		}
+		all = append(all, t.version(at, some))
+	}
+	slices.SortStableFunc(all, func(a, b *version) int {
+		return cmp.Or(compareBool(b.isReal(), a.isReal()), cmp.Compare(a.missing, b.missing))
+	})
+	if all[0].isReal() && all[0].missing == 0 {
+		return all[:1] // It has all of its lines, so the others belong to nothing.
+	}
+	return all
+}
+
+func compareBool(a, b bool) int {
+	if a == b {
+		return 0
+	}
+	if a {
+		return 1
+	}
+	return -1
+}
+
+// fit says whether nothing speaks against that these lines, in the order of their numbers, are of one event.
+func fit(lines []*entry) bool {
+	for i, l := range lines[1:] {
+		before := lines[i]
+		if l.Part <= before.Part || l.Parts != before.Parts || l.Seq == before.Seq || l.Seq == before.Seq+1 && before.intact && l.Prev != before.hash {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *trail) version(at place, lines []*entry) *version {
+	v := &version{at: at, lines: lines}
+	links := make([]link, 0, len(lines))
+	changed := 0
+	for _, l := range lines {
+		links = append(links, l.link)
+		if !l.intact {
+			changed++
+		}
+		v.unsure = v.unsure || len(t.places[place{l.Chain, l.Seq}]) > 1
+	}
+	v.event, v.missing = together(links)
+	v.missing += changed
+	total := max(1, lines[0].Parts)
+	switch {
+	case v.missing > 0:
+		v.doubt("%d of its %d lines aren't in the log as chorister wrote them, so nobody knows all that it says", min(v.missing, total), total)
+	case v.unsure:
+		v.doubt("the log has other lines with the same number, and nothing here shows which ones chorister wrote")
+	}
+	return v
+}
+
+// doubt adds to the event why nothing may rely on what it says.
+func (v *version) doubt(format string, args ...any) {
+	if v.event.Details == nil {
+		v.event.Details = map[string]string{}
+	}
+	v.event.Details[DetailLinesMissing] = fmt.Sprintf(format, args...)
+}
+
+// records returns the events, oldest first: those of the period, or those from before it. One that
+// goes on in the period is of the period.
+func (t *trail) records(trusted, inside bool) []Record {
+	var records []Record
+	for _, one := range t.own {
+		if one.Seq == 0 && one.inside == inside {
+			event, _ := together([]link{one.link})
+			records = append(records, Record{Event: event, Logged: one.filed})
+		}
+	}
+	for _, at := range t.eventPlaces() {
+		for _, v := range t.versions(at) {
+			if inside != slices.ContainsFunc(v.lines, func(l *entry) bool { return l.inside }) {
+				continue
+			}
+			records = append(records, Record{Event: v.event, Seq: at.seq, Logged: v.logged()})
+		}
+	}
+	slices.SortStableFunc(records, func(a, b Record) int {
+		if a.Seq > 0 && b.Seq > 0 {
+			return cmp.Compare(a.Seq, b.Seq)
+		}
+		return a.Timestamp.Compare(b.Timestamp)
+	})
+	again := t.repeats(trusted)
+	return slices.DeleteFunc(records, func(r Record) bool { return r.Seq > 0 && again[r.Seq] > 0 })
+}
+
+// repeats returns the numbers of the events that are there once more, see the function.
+func (t *trail) repeats(trusted bool) map[uint64]uint64 {
+	links := make([]link, 0, len(t.events))
+	for _, at := range t.eventPlaces() {
+		for _, v := range t.versions(at) {
+			links = append(links, v.link(trusted))
+		}
+	}
+	return repeats(links)
+}
+
+// eventPlaces returns where events begin, the oldest first.
+func (t *trail) eventPlaces() []place {
+	all := make([]place, 0, len(t.events))
+	for at := range t.events {
+		all = append(all, at)
+	}
+	slices.SortFunc(all, func(a, b place) int { return cmp.Or(cmp.Compare(a.seq, b.seq), cmp.Compare(a.chain, b.chain)) })
+	return all
+}
+
+// link is the event for repeats, without an ID if nothing shows that it is real: somebody who can write to
+// Loki could make others disappear by taking their ID.
+func (v *version) link(trusted bool) link {
+	l := v.lines[0].link
+	l.Event, l.Seq = v.event, v.at.seq
+	if !trusted && !v.isReal() || slices.ContainsFunc(v.lines, func(l *entry) bool { return !l.intact }) {
+		l.ID = ""
+	}
+	return l
+}
+
+// logged is when Loki had all of it, or zero if it doesn't yet.
+func (v *version) logged() time.Time {
+	logged := v.lines[0].filed
+	for _, l := range v.lines {
+		if l.filed.IsZero() || !logged.IsZero() && l.filed.After(logged) {
+			logged = l.filed
+		}
+	}
+	return logged
+}
+
+// AddEarlier adds to Earlier those of the lines that belong to one of the events with these numbers, or have
+// the number of a line that is there.
+func (e *Excerpt) AddEarlier(lines []Line, events []uint64) {
+	taken := map[uint64]bool{}
+	for _, seq := range e.EarlierNumbers() {
+		taken[seq] = true
+	}
+	there := map[string]bool{}
+	for _, line := range slices.Concat(e.Earlier, e.Lines) {
+		there[line.Text] = true
+	}
+	for _, line := range lines {
+		var c chained
+		if there[line.Text] || json.Unmarshal([]byte(line.Text), &c) != nil {
+			continue
+		}
+		if taken[c.Seq] || slices.Contains(events, c.number()) {
+			e.Earlier = append(e.Earlier, line)
+		}
+	}
+}

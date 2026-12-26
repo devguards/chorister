@@ -18,6 +18,8 @@ package evidence
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -390,7 +392,7 @@ func TestLogSectionSaysThatThereWasNoLog(t *testing.T) {
 	}
 }
 
-// events makes a log of these events, a minute apart, without the hashes.
+// events makes a log of these events, an hour apart.
 func events(began time.Time, all ...audit.Event) *audit.Excerpt {
 	head := audit.Head{Chain: "c", Seq: uint64(len(all)), Began: began, Time: began}
 	log := &audit.Excerpt{From: began, Read: began.Add(48 * time.Hour), Head: &head, After: &head}
@@ -407,12 +409,16 @@ func events(began time.Time, all ...audit.Event) *audit.Excerpt {
 		}
 		data, err := json.Marshal(struct {
 			audit.Event
-			Seq int `json:"seq"`
-		}{e, i + 1})
+			Chain string `json:"chain"`
+			Seq   int    `json:"seq"`
+			Prev  string `json:"prev"`
+		}{e, head.Chain, i + 1, head.Hash})
 		if err != nil {
 			panic(err)
 		}
-		log.Lines = append(log.Lines, audit.Line{Time: e.Timestamp, Text: string(data)})
+		sum := sha256.Sum256(data)
+		head.Hash = hex.EncodeToString(sum[:])
+		log.Lines = append(log.Lines, audit.Line{Time: e.Timestamp, Text: strings.TrimSuffix(string(data), "}") + `,"hash":"` + head.Hash + `"}`})
 	}
 	return log
 }
@@ -1280,5 +1286,33 @@ func TestEvidenceGoesByTheNamespace(t *testing.T) {
 		if !regexp.MustCompile(kind + ` shop-web/foreign .*another application or domain`).Match(mine.Files[SummaryFile]) {
 			t.Errorf("the summary doesn't say that a %s names another application", kind)
 		}
+	}
+}
+
+// Somebody adds a line from before the period that says a problem was over. The bundle has it, so that whoever
+// checks the bundle sees it, and still says that the problem is there.
+func TestAnInventedEndEndsNothing(t *testing.T) {
+	stray := func(action string) audit.Event {
+		return logged("chorister", action, appShop, "policy", "NetworkPolicy shop-web/emergency", "opens", "everything")
+	}
+	all := []audit.Event{logged(ada, actionApplicationCreated, appShop), stray("ForeignNetworkPolicyFound"), logged("chorister", "Other", appShop), logged("chorister", "Other", appShop)}
+	whole, log := chainOf(t, 200, all...), chainOf(t, 97, all...)
+	other := chainOf(t, 200, all[0], all[1], stray("ForeignNetworkPolicyGone")).Lines[2]
+	log.Earlier = append(log.Earlier, whole.Lines[2], other)
+	log.Proof = whole.Lines
+	log.Earlier = stillOpen(log, shop, nil)
+	if !slices.Contains(log.Earlier, other) {
+		t.Error("the bundle hasn't got the line that was added")
+	}
+	if r := log.Verify(); len(r.Problems) != 1 || !strings.Contains(r.Problems[0].Detail, "ForeignNetworkPolicyGone") {
+		t.Errorf("want the line that was added, got %+v", r.Problems)
+	}
+	for _, r := range log.EarlierRecords() {
+		if r.Action == "ForeignNetworkPolicyGone" {
+			t.Error("the line that was added counts")
+		}
+	}
+	if !slices.ContainsFunc(log.EarlierRecords(), func(r audit.Record) bool { return r.Action == "ForeignNetworkPolicyFound" }) {
+		t.Error("what was found is gone")
 	}
 }

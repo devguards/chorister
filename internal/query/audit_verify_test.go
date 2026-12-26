@@ -18,7 +18,11 @@ package query
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -171,6 +175,123 @@ func TestReadAuditLog_BigEvents(t *testing.T) {
 		}
 		if r := log.Verify(); len(r.Problems) != 0 {
 			t.Errorf("got %+v", r)
+		}
+	}
+}
+
+// Somebody adds a line from before the period that says a problem was over, or that takes the place of the first
+// line of a long event. What really happened is still among the events, and the line is named.
+func TestReadAuditLog_InventedEarlier(t *testing.T) {
+	ctx := context.Background()
+	loki := lokitest.New(t)
+	cluster := fake.NewClientBuilder().WithScheme(withChorister(t)).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
+	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	spec := strings.Repeat("0123456789 ", 200<<10/11)
+	for _, e := range []audit.Event{{Action: "Found"}, {Action: "Other"}, {Action: "Other"}, {Action: "Big", Actor: "mallory", Details: map[string]string{"spec": spec}}} {
+		if err := logger.Log(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var cut time.Time // after the first line of the long event, number 4
+	var real []lokitest.Line
+	loki.Edit(func(stored []lokitest.Line) []lokitest.Line {
+		for i := range stored {
+			stored[i].Time = time.Now().Add(time.Duration(i-10) * time.Minute).UnixNano()
+		}
+		cut, real = time.Unix(0, stored[3].Time).Add(30*time.Second), slices.Clone(stored)
+		return stored
+	})
+	cm := &corev1.ConfigMap{}
+	if err := cluster.Get(ctx, client.ObjectKey{Namespace: "cho-system", Name: audit.HeadName}, cm); err != nil {
+		t.Fatal(err)
+	}
+	head := map[string]any{}
+	if err := json.Unmarshal([]byte(cm.Data["head"]), &head); err != nil {
+		t.Fatal(err)
+	}
+	head["began"] = time.Now().Add(-30 * time.Minute)
+	data, err := json.Marshal(head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.Data["head"] = string(data)
+	if err := cluster.Update(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	seal := func(seq int, action, more string, good bool) string {
+		body := fmt.Sprintf(`{"timestamp":"2026-12-26T00:00:00Z","actor":"ada","action":%q,"resource":"x","result":"success","chain":"prod","seq":%d%s,"prev":"x"}`, action, seq, more)
+		sum := sha256.Sum256([]byte(body))
+		hash := hex.EncodeToString(sum[:])
+		if !good {
+			hash = "y"
+		}
+		return strings.TrimSuffix(body, "}") + `,"hash":"` + hash + `"}`
+	}
+	for name, added := range map[string]struct {
+		at   time.Duration
+		text string
+	}{
+		"it is over":                    {-7 * time.Minute, seal(3, "Gone", "", true)},
+		"it is over, bad hash":          {-7 * time.Minute, seal(3, "Gone", "", false)},
+		"it was never found":            {-9 * time.Minute, seal(1, "Found", "", true)},
+		"first line of the long one":    {-time.Minute, seal(4, "Big", `,"part":1,"parts":4`, true)},
+		"first line of it, bad hash":    {-time.Minute, seal(4, "Big", `,"part":1,"parts":4`, false)},
+		"first line of it, before that": {-8 * time.Minute, seal(4, "Big", `,"part":1,"parts":4`, true)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			loki.Edit(func([]lokitest.Line) []lokitest.Line {
+				line := real[0]
+				line.Time, line.Text = time.Now().Add(added.at).UnixNano(), added.text
+				return append([]lokitest.Line{line}, real...)
+			})
+			log, err := NewQuerier(cluster).ReadAuditLog(ctx, loki.URL, time.Since(cut), "Found", "Gone")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			for _, r := range append(log.EarlierRecords(), log.Records()...) {
+				got += fmt.Sprintf("%s %d %s, ", r.Action, r.Seq, r.Actor)
+				if r.Action == "Big" && !maps.Equal(r.Details, map[string]string{"spec": spec}) {
+					t.Errorf("the long event isn't whole: %.300q", r.Details[audit.DetailLinesMissing])
+				}
+			}
+			if want := "Found 1 , Big 4 mallory, "; strings.ReplaceAll(got, "Other 3 , ", "") != want {
+				t.Errorf("want %q, got %q", want, got)
+			}
+			if r := log.Verify(); len(r.Problems) != 1 || r.Problems[0].Kind != "conflict" && r.Problems[0].Kind != "changed" {
+				t.Errorf("want one problem, the line that was added, got %+v", r)
+			}
+		})
+	}
+}
+
+// "admin audit" shows a real event whole, whatever somebody adds to it.
+func TestQueryAuditLog_Invented(t *testing.T) {
+	ctx := context.Background()
+	loki := lokitest.New(t)
+	cluster := fake.NewClientBuilder().WithScheme(withChorister(t)).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
+	spec := strings.Repeat("0123456789 ", 200<<10/11)
+	if err := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL)).Log(ctx, audit.Event{Action: "Big", Actor: "mallory", Details: map[string]string{"spec": spec}}); err != nil {
+		t.Fatal(err)
+	}
+	real := loki.Texts()
+	for name, text := range map[string]string{
+		"a rest":         `"seq":2,"part":2,"parts":4,"first":1`,
+		"a rest later":   `"seq":900,"part":2,"parts":4,"first":1`,
+		"a rest, hidden": `"seq":900,"part":2,"parts":4,"First":1`,
+		"a first line":   `"seq":1,"part":1,"parts":4`,
+	} {
+		body := `{"timestamp":"2026-12-26T00:00:00Z","actor":"ada","action":"Big","resource":"","result":"success","details":{"spec":"harmless"},"chain":"prod",` + text + `,"prev":"x"}`
+		sum := sha256.Sum256([]byte(body))
+		loki.Edit(func([]lokitest.Line) []lokitest.Line { return nil })
+		for _, line := range append([]string{strings.TrimSuffix(body, "}") + `,"hash":"` + hex.EncodeToString(sum[:]) + `"}`}, real...) {
+			loki.Add(time.Now(), line)
+		}
+		entries, _, err := NewQuerier(cluster).QueryAuditLog(ctx, loki.URL, AuditFilter{})
+		if err != nil || !slices.ContainsFunc(entries, func(e AuditEntry) bool { return e.Actor == "mallory" && e.Details["spec"] == spec }) {
+			t.Errorf("%s: the real event isn't there as a whole, got %d entries, %v", name, len(entries), err)
 		}
 	}
 }

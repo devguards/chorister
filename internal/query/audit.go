@@ -133,14 +133,20 @@ func (q *Querier) QueryAuditLog(ctx context.Context, lokiURL string, filters Aud
 		log.Lines = append(log.Lines, line.asLine())
 	}
 	if len(lines) > 0 {
-		rest, err := q.fetchParts(ctx, lokiURL, log.Unfinished(), time.Unix(0, lines[len(lines)-1].time), now.Add(lokiClockSkew))
+		rest, err := q.fetchParts(ctx, lokiURL, log.Long(), time.Unix(0, lines[len(lines)-1].time), now.Add(lokiClockSkew))
 		if err != nil {
 			return nil, false, err
 		}
 		log.Lines = append(log.Lines, rest...)
+		between, err := q.fetchParts(ctx, lokiURL, log.Between(), time.Unix(0, lines[len(lines)-1].time), now.Add(lokiClockSkew))
+		if err != nil {
+			return nil, false, err
+		}
+		log.Proof = between
 	}
+	begin := log.Beginnings()
 	for _, line := range lines {
-		entries = append(entries, parseAuditLine(line, log))
+		entries = append(entries, entriesOf(line, begin[line.text])...)
 	}
 	return entries, more, nil
 }
@@ -151,7 +157,7 @@ func (l auditLine) asLine() audit.Line {
 
 // fetchParts reads the lines of the events with these numbers.
 func (q *Querier) fetchParts(ctx context.Context, lokiURL string, numbers []uint64, start, end time.Time) (lines []audit.Line, err error) {
-	const atOnce = 100 // They stand in the address of the question.
+	const atOnce = 500 // They stand in the address of the question.
 	for some := range slices.Chunk(numbers, atOnce) {
 		all := make([]string, 0, len(some))
 		for _, number := range some {
@@ -210,22 +216,35 @@ func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.D
 	if since == 0 || head == nil {
 		return log, nil
 	}
-	if len(earlier) == 0 {
-		log.Earlier, err = q.fetchParts(ctx, lokiURL, log.Begun(), head.Began.Add(-time.Hour), from)
-		return log, err
+	if len(earlier) > 0 {
+		found, _, err = q.fetchAuditLines(ctx, lokiURL, fmt.Sprintf("{job=%q} |~ `\"action\":\"(%s)\"`", audit.LokiJob, strings.Join(earlier, "|")),
+			head.Began.Add(-beforeChain), from, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, line := range found {
+			log.Earlier = append(log.Earlier, line.asLine())
+		}
 	}
-	found, _, err = q.fetchAuditLines(ctx, lokiURL, fmt.Sprintf("{job=%q} |~ `\"action\":\"(%s)\"`", audit.LokiJob, strings.Join(earlier, "|")),
-		head.Began.Add(-beforeChain), from, 0)
+	// The period can begin in the middle of an event. And somebody can have added what was picked out: then
+	// there are two lines with one number, because a real one never goes away before a newer one does.
+	begun := log.Begun()
+	numbers := append(log.EarlierNumbers(), begun...)
+	same, err := q.fetchParts(ctx, lokiURL, numbers, head.Began.Add(-time.Hour), from)
 	if err != nil {
 		return nil, err
 	}
-	for _, line := range found {
-		log.Earlier = append(log.Earlier, line.asLine())
+	log.AddEarlier(same, begun)
+	if since := log.Unclear(); !since.IsZero() {
+		found, _, err = q.fetchAuditLines(ctx, lokiURL, fmt.Sprintf("{job=%q}", audit.LokiJob), since.Add(-lokiClockSkew), from, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, line := range found {
+			log.Proof = append(log.Proof, line.asLine())
+		}
 	}
-	// The period can begin in the middle of an event.
-	begun, err := q.fetchParts(ctx, lokiURL, log.Begun(), head.Began.Add(-time.Hour), from)
-	log.Earlier = append(log.Earlier, begun...)
-	return log, err
+	return log, nil
 }
 
 // fetchAuditLines reads the lines filed in [start, end), newest first, up to
@@ -503,17 +522,16 @@ func (l *lokiClient) fetchPage(ctx context.Context, logql string, from, to int64
 	return lines, nil
 }
 
-// parseAuditLine decodes a log line, together with those in log that go on with the same event. A
-// line that isn't an audit event is kept, marked as unreadable, under the time Loki filed it.
-func parseAuditLine(line auditLine, log *audit.Excerpt) AuditEntry {
-	entry, ok := log.Event(line.text)
-	if !ok || entry.Action == "" {
-		return AuditEntry{
+// entriesOf returns the events that begin in a log line. A line that isn't an audit event is kept,
+// marked as unreadable, under the time Loki filed it.
+func entriesOf(line auditLine, events []audit.Event) []AuditEntry {
+	if len(events) == 0 || events[0].Action == "" {
+		return []AuditEntry{{
 			Timestamp: time.Unix(0, line.time).UTC(),
 			Action:    unreadable,
 			Result:    unreadable,
 			Details:   map[string]string{"line": line.text},
-		}
+		}}
 	}
-	return entry
+	return events
 }

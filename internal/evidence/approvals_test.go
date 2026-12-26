@@ -17,6 +17,9 @@ limitations under the License.
 package evidence
 
 import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
@@ -61,6 +64,7 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 					c.log.Lines[i].Text = strings.Replace(l.Text, `"actor":"dana@example.com"`, `"actor":"unknown"`, 1)
 				}
 			}
+			chainAgain(c.log)
 		}, "names dana@example.com, but chorister didn't see who made it, see event 16. So nobody could approve it", nothing},
 		"another domain": {func(_ *Manifest, _ *content, p *request) { p.Spec.Domain = "auth" }, `the domain "auth", and event 16 has "payments"`, nothing},
 		"another role":   {func(_ *Manifest, _ *content, p *request) { p.Status.Approvals[0].Role = "viewer" }, `the role of olga@example.com "viewer", and event 17 has "org-admin"`, nothing},
@@ -106,8 +110,8 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 		"an approval that ended with the role": {func(_ *Manifest, c *content, p *request) {
 			approval := p.Status.Approvals[0]
 			p.Status.Approvals = nil
-			c.log.Lines[0].Text = `{"seq":99,"action":"PromotionApprovalEnded","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-hccbq",` +
-				`"details":{"named":"olga@example.com","approvedAt":"` + approval.ApprovedAt.UTC().Format(time.RFC3339) + `"}}`
+			happened(c.log, `{"action":"PromotionApprovalEnded","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-hccbq",`+
+				`"details":{"named":"olga@example.com","approvedAt":"`+approval.ApprovedAt.UTC().Format(time.RFC3339)+`"}}`)
 		}, nothing, nothing},
 		"another state": {func(_ *Manifest, _ *content, p *request) { p.Status.Phase = "Failed" }, "doesn't show that it got to the state Completed, see event 20", nothing},
 		"a state that nobody recorded": {func(_ *Manifest, c *content, _ *request) {
@@ -135,7 +139,7 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 			c.promotions = c.promotions[:0]
 		}, nothing, "was made while this was collected, see event 16"},
 		"a request of another application": {func(_ *Manifest, c *content, _ *request) {
-			c.log.Lines[0].Text = `{"seq":99,"action":"PromotionRequested","application":"bank","namespace":"cho-system","resource":"ChoPromotionRequest/x"}`
+			happened(c.log, `{"action":"PromotionRequested","application":"bank","namespace":"cho-system","resource":"ChoPromotionRequest/x"}`)
 		}, nothing, nothing},
 		"an event without a number": {func(_ *Manifest, c *content, p *request) { // Everybody who reaches Loki can add one.
 			mallory(p, p.CreationTimestamp.Time)
@@ -143,10 +147,10 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 		}, "says that mallory (org-admin) approved it", nothing},
 		"a request that somebody deleted": {func(_ *Manifest, c *content, _ *request) {
 			c.promotions = c.promotions[:0]
-			c.log.Lines[0].Text = `{"seq":99,"action":"PromotionDeleted","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-hccbq"}`
+			happened(c.log, `{"action":"PromotionDeleted","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-hccbq"}`)
 		}, nothing, nothing},
 		"a new request with the name of a deleted one": {func(_ *Manifest, c *content, _ *request) {
-			c.log.Lines[0].Text = `{"seq":99,"action":"PromotionDeleted","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-hccbq"}`
+			happened(c.log, `{"action":"PromotionDeleted","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-hccbq"}`)
 		}, "says that dana@example.com asked for it, but there is no event", nothing},
 		"an approval while the log was off": {func(_ *Manifest, c *content, p *request) {
 			mallory(p, p.CreationTimestamp.Time)
@@ -288,4 +292,26 @@ func TestMembershipChangedWithoutEdit(t *testing.T) {
 	if got := newSummary(&Manifest{}, c).foreignNow()[ofObject]; !slices.Equal(got, []string{"ChoDomainMembership cho-system/dana"}) {
 		t.Errorf("got %q", got)
 	}
+}
+
+// chainAgain is for a test that wants chorister to have written something else: it makes the hashes anew.
+func chainAgain(log *audit.Excerpt) {
+	slices.SortFunc(log.Lines, func(a, b audit.Line) int { return cmp.Compare(audit.NumberOf(a.Text), audit.NumberOf(b.Text)) })
+	last := ""
+	for i, line := range log.Lines {
+		body := line.Text[:strings.LastIndex(line.Text, `,"prev":"`)] + `,"prev":"` + last + `"}`
+		sum := sha256.Sum256([]byte(body))
+		last = hex.EncodeToString(sum[:])
+		log.Lines[i].Text = strings.TrimSuffix(body, "}") + `,"hash":"` + last + `"}`
+	}
+	head := *log.Head
+	head.Seq, head.Hash, head.Pending = audit.NumberOf(log.Lines[len(log.Lines)-1].Text), last, nil
+	log.Head, log.After = &head, &head
+}
+
+// happened adds an event that chorister wrote as the last one.
+func happened(log *audit.Excerpt, event string) {
+	log.Lines = append(log.Lines, audit.Line{Time: log.Read,
+		Text: fmt.Sprintf(`%s,"chain":"%s","seq":%d,"prev":"","hash":""}`, strings.TrimSuffix(event, "}"), log.Head.Chain, log.Head.Seq+1)})
+	chainAgain(log)
 }

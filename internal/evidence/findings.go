@@ -946,11 +946,12 @@ func stillOpen(log *audit.Excerpt, application string, memberships []choristerv1
 	for _, seq := range slices.Concat(declarations(log, application), waitingBefore(log), approvalsOfWays(log, application), lapsesBefore(log, application)) {
 		needed[seq] = true
 	}
-	for _, seq := range (&audit.Excerpt{Lines: log.Lines}).Begun() { // It goes on in the period.
+	for _, seq := range (&audit.Excerpt{Lines: log.Lines, Head: log.Head, After: log.After}).Begun() { // It goes on in the period.
 		needed[seq] = true
 	}
+	doubtful := log.Doubtful() // Whoever checks the bundle has to see these, too.
 	for _, line := range log.Earlier {
-		if needed[audit.NumberOf(line.Text)] {
+		if needed[audit.NumberOf(line.Text)] || doubtful[line.Text] {
 			lines = append(lines, line)
 		}
 	}
