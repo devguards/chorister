@@ -83,6 +83,7 @@ func render(m *Manifest, files map[string][]byte) ([]byte, error) {
 	s.complianceSection()
 	s.logSection()
 	s.timesSection()
+	s.beforeSection()
 	s.about()
 	s.howToCheck()
 	return []byte(s.String()), nil
@@ -328,7 +329,7 @@ func (s *summary) sayLinks() {
 		period = "chorister recorded nothing else, but " + nobody + "."
 	}
 	if len(s.f.earlier) > 0 {
-		period += " The application was made at " + at(s.madeAt()) + ". What was wrong or not known in the cluster before that is listed apart in part 1, because nothing of this application was there yet."
+		period += " The application was made at " + at(s.madeAt()) + fmt.Sprintf(". What was wrong or not known in the cluster before that is listed apart in part %d, because nothing of this application was there yet.", s.partBefore())
 	}
 	s.line("- In the period: %s\n", period)
 }
@@ -866,12 +867,13 @@ func words(name string) string {
 	return out.String()
 }
 
-// afterEvents numbers the parts that come after part 7. Part 8, with every single time, isn't always there.
+// afterEvents numbers the parts at the end. Those with every single time and with what was before the
+// application aren't always there.
 func (s *summary) afterEvents(n int) int {
-	if len(s.manyTimes()) > 0 {
-		n++
+	if len(s.f.earlier) > 0 {
+		return s.partBefore() + n
 	}
-	return 7 + n
+	return s.partBefore() - 1 + n
 }
 
 func (s *summary) about() {

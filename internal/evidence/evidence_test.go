@@ -353,7 +353,7 @@ func TestNoEmptyPart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectText(t, string(summary), []string{"\n## 8. About this bundle\n", "\n## 9. How to check that this bundle is genuine\n"}, []string{"Every single time"})
+	expectText(t, string(summary), []string{"\n## 8. Before the application was made\n", "\n## 9. About this bundle\n", "\n## 10. How to check that this bundle is genuine\n"}, []string{"Every single time"})
 }
 
 // A log can be intact and still not have everything.
@@ -1002,7 +1002,8 @@ func wentWrong(first int) []audit.Event {
 // counts it answers "not all the time" for a time in which there was nothing to open.
 func TestWhatWasBeforeTheApplicationIsApart(t *testing.T) {
 	const (
-		apart = "Wrong or not known in the cluster before the application was made"
+		apart = "\n## 8. Before the application was made\n"
+		one   = "wrong or not known in the cluster before the application was made at "
 		yes   = "- In the period: **yes**, as far as chorister recorded."
 	)
 	titles := []string{"were not all in force", "didn't have all the rights that it needs", "Something next to the audit log and the metrics",
@@ -1045,8 +1046,13 @@ func TestWhatWasBeforeTheApplicationIsApart(t *testing.T) {
 			s := newSummary(b.Manifest, c)
 			s.head()
 			s.findingsSection()
+			s.beforeSection()
 			got := s.String()
-			top, _, _ := strings.Cut(got, "\n## 1. ")
+			top, part1, _ := strings.Cut(got, "\n## 1. ")
+			// These five and the time before the log. What counts was there once before, too.
+			if test.counts < 5 && strings.Count(part1, "\n6 things were "+one) != 1 {
+				t.Error("part 1 doesn't say how many were before")
+			}
 			counted, before, _ := strings.Cut(got, apart)
 			if strings.Contains(top, yes) != (test.counts == 0) || strings.Contains(top, "**Nothing was found wrong.**") != (test.counts == 0) {
 				t.Errorf("top: %s", top)
@@ -1079,7 +1085,10 @@ func TestWhatWasBeforeADeletedApplicationIsApart(t *testing.T) {
 	if first(got) == "" || first(got) != first(alone) {
 		t.Errorf("counts %q, without what was before %q", first(got), first(alone))
 	}
-	expectText(t, got, []string{"is listed apart in part 1.", "Nothing of this application was there yet, so this doesn't count in what stands above. The worst first:"}, nil)
+	expectText(t, got, []string{"is listed apart in part 8.",
+		"\n6 things were wrong or not known in the cluster before the application was made at ", "They don't count above, because nothing of this application was there yet. Part 8 has them.",
+		": 2 about the audit log, 2 about the network, or whether somebody watched it, 1 about the rules and webhooks that keep others out, 1 about the rights of chorister.",
+		"\n## 8. Before the application was made\n", "\n## 9. About this bundle\n", "\n## 10. How to check"}, nil)
 }
 
 // "Yes" is only for the time in which chorister looked, could act and wrote down what it saw. Every kind of time in

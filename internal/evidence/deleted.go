@@ -292,7 +292,7 @@ func (s *summary) sayDeleted() {
 	}
 	apart := ""
 	if len(s.f.earlier) > 0 {
-		apart = " What was wrong or not known in the cluster before the application was made is listed apart in part 1."
+		apart = fmt.Sprintf(" What was wrong or not known in the cluster before the application was made is listed apart in part %d.", s.partBefore())
 	}
 	s.line("%s. Who could reach what, the results of the scans and the checks can't be shown any more, so this doesn't say that everything else was right.%s\n", line, apart)
 }

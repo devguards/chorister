@@ -729,7 +729,7 @@ means:
   out and one that lets in, is one line, open while both were there. chorister compares within seconds after a policy of somebody else comes or
   goes, so a path that was open for a minute is on record; one that was open for about ten seconds or less may be there only as the policy.
   Nine changes that an administrator made past the rules were tried on a cluster on 2026-12-26; CHECKLIST.md has what the evidence still lacks.
-  What was wrong or not known in the cluster and over before the application was made has a list of its own at the end of part 1, and counts neither in the
+  What was wrong or not known in the cluster and over before the application was made is one sentence in part 1, with the number and the kinds, and has a part of its own near the end. It counts neither in the
   first lines nor in the answer. If there was an earlier application with that name, everything since that one was made counts.
   The answer for the period is a plain "yes" only for the time in which chorister looked: it isn't if chorister was away, lacked rights or couldn't check
   every path, if its rules, webhooks or kinds were changed, or if the audit log has a gap. One table of tests has each of these.

@@ -428,7 +428,11 @@ func (s *summary) timesSection() {
 		return // Part 1 has them all.
 	}
 	s.line("## 8. Every single time\n")
-	s.line("Part 1 has one line for what happened several times. Here is each time. The events are in part 7 and in `%s`.\n", auditLogFile)
+	parts := "Part 1 has"
+	if len(s.f.earlier) > 0 {
+		parts = fmt.Sprintf("Parts 1 and %d have", s.partBefore())
+	}
+	s.line("%s one line for what happened several times. Here is each time. The events are in part 7 and in `%s`.\n", parts, auditLogFile)
 	var gaps *gap
 	for _, f := range many {
 		if f.gap != nil && f.gap.what == ofRules {
@@ -522,17 +526,69 @@ func (s *summary) findingsSection() {
 		s.line("Good to know:\n")
 		s.list(f.setup)
 	}
-	part(s.apart(), f.earlier)
+	s.sayEarlier()
 }
 
-// apart is the title of what was over before the application was made.
-func (s *summary) apart() string {
-	title := "Wrong or not known in the cluster before the application was made at " + at(s.life.began) +
-		", and over by then. Nothing of this application was there yet, so this doesn't count in what stands above."
-	if s.m.Deleted == nil {
-		title += " The audit log of this bundle has no earlier application with this name. What somebody did to the cluster then can still be there, and the other parts show how it is now."
+// abouts says in a few words what the findings of a rank are about.
+var abouts = map[rank]string{
+	logBroken:    "the audit log",
+	notApproved:  "approvals and records that nobody can rely on",
+	pathOpen:     "the network, or whether somebody watched it",
+	rulesOff:     "the rules and webhooks that keep others out",
+	hindered:     "the rights of chorister",
+	otherRights:  "the rights of people",
+	notPromoted:  "what ran in production",
+	vulnerable:   "vulnerabilities",
+	checkFailed:  "checks",
+	changeFailed: "other changes",
+}
+
+// sayEarlier says how much was over before the application was made. The lines themselves would bury what
+// is about the application, in a cluster that had a life before.
+func (s *summary) sayEarlier() {
+	count := map[rank]int{}
+	for _, one := range s.f.earlier {
+		count[one.rank]++
 	}
-	return title + " The worst first:"
+	if len(count) == 0 {
+		return
+	}
+	var kinds []string
+	for _, r := range slices.Sorted(maps.Keys(count)) {
+		kinds = append(kinds, fmt.Sprintf("%d about %s", count[r], abouts[r]))
+	}
+	what, them := ": "+strings.Join(kinds, ", ")+". They don't count above", "them"
+	if len(s.f.earlier) == 1 {
+		what, them = ". It was about "+abouts[s.f.earlier[0].rank]+", and doesn't count above", "it"
+	}
+	s.line("%s wrong or not known in the cluster before the application was made at %s, and over by then%s, "+
+		"because nothing of this application was there yet. Part %d has %s.\n",
+		number(len(s.f.earlier), "thing was", "things were"), at(s.life.began), what, s.partBefore(), them)
+}
+
+// partBefore is the number of the part with what was over before the application was made.
+func (s *summary) partBefore() int {
+	if len(s.manyTimes()) > 0 {
+		return 9
+	}
+	return 8
+}
+
+func (s *summary) beforeSection() {
+	if len(s.f.earlier) == 0 {
+		return
+	}
+	s.line("## %d. Before the application was made\n", s.partBefore())
+	line := "This was wrong or not known in the cluster, and over when the application was made at " + at(s.life.began) + "."
+	if s.m.Deleted == nil {
+		line += " The audit log of this bundle has no earlier application with this name. What somebody did to the cluster then can still be there, and the other parts show how it is now."
+	}
+	s.line("%s The worst first:\n", line)
+	lines := make([]string, len(s.f.earlier))
+	for i := range s.f.earlier {
+		lines[i] = s.f.earlier[i].markdown()
+	}
+	s.list(lines)
 }
 
 // episode is a state that began, and perhaps ended.
