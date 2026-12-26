@@ -160,7 +160,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		} else if !done {
 			return ctrl.Result{RequeueAfter: appliedCheck}, nil
 		}
-		leaves, running, err := r.backUpLast(ctx, db)
+		leaves, running, err := r.backUpAsItIs(ctx, db)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -213,6 +213,14 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		again := diskCheckInterval
 		if slices.ContainsFunc(db.Status.Consumers, func(c choristerv1alpha1.DatabaseConsumer) bool { return c.Gone }) {
 			again = appliedCheck
+		}
+		// Its data is still worth a backup, and the deletion of its domain waits for the last one.
+		if meta.FindStatusCondition(db.Status.Conditions, conditionBackedUp) != nil {
+			if leaves, _, err := r.backUpAsItIs(ctx, db); err != nil {
+				log.Error(err, "Failed to see to the backups", "name", db.Name)
+			} else if leaves {
+				again = lastBackupCheck
+			}
 		}
 		return ctrl.Result{RequeueAfter: again}, r.Status().Update(ctx, db)
 	}
@@ -454,7 +462,7 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		wait := deletionCheckInterval
 		if len(unsaved.Waiting) > 0 {
 			wait = lastBackupCheck
-			if _, _, err := r.backUpLast(ctx, db); err != nil {
+			if _, _, err := r.backUpAsItIs(ctx, db); err != nil {
 				return ctrl.Result{}, err
 			}
 		}

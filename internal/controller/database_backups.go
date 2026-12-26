@@ -596,15 +596,16 @@ func (p *backupPlan) leaves(db *choristerv1alpha1.ChoDatabase) time.Time {
 	return asked
 }
 
-// backUpLast sees to the last backup of a database that is archived or being deleted, if somebody
-// wants it or its domain gone, and says in its status how that is. It returns whether there is one to see to.
-// Without that an archived one gets no backup, but one can still run from before: then running is true.
-func (r *ChoDatabaseReconciler) backUpLast(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (leaves, running bool, err error) {
+// backUpAsItIs sees to the backups of a database that is otherwise left alone, and says in its status how they are.
+// It returns whether somebody wants it or its domain gone: then it gets a last one. If it is only archived it gets
+// none, but one can still run from before: then running is true.
+func (r *ChoDatabaseReconciler) backUpAsItIs(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (leaves, running bool, err error) {
 	plan, err := r.planBackups(ctx, db)
 	if err != nil {
 		return false, false, err
 	}
-	if plan.leaves(db).IsZero() {
+	leaves = !plan.leaves(db).IsZero()
+	if !leaves && lifecycleOf(db).archived() {
 		_, err = r.backUp(ctx, db, plan, false)
 		return false, plan.running, err
 	}
@@ -613,7 +614,7 @@ func (r *ChoDatabaseReconciler) backUpLast(ctx context.Context, db *choristerv1a
 		return false, false, err
 	}
 	_, err = r.backUp(ctx, db, plan, problem == "")
-	return true, plan.running, err
+	return leaves, plan.running, err
 }
 
 // backUp starts the next backup when it is time and the database runs, and says in the status of db

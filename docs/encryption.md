@@ -50,6 +50,6 @@ If the parameter says `"false"`, or `"true"` with one of the drivers above, the 
 
 A cache or storage uses the `storageClass` in its spec. Without one, a sensitive domain gets the default class if that encrypts, else another one that does. Databases do the same in every domain.
 
-A volume can't change its class. When a domain becomes sensitive while its data is on a plain disk, chorister says so, leaves what runs alone, and applies no further changes to it until the data has moved.
+A volume can't change its class. When a domain becomes sensitive while its data is on a plain disk, chorister says so, leaves what runs alone, and applies no further changes to it until the data has moved. A database goes on getting its backups.
 
 Not checked: object storage, backups, the volume of the audit log, and the disks of the nodes, where containers keep temporary files.

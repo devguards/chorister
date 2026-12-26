@@ -997,6 +997,64 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(said()).To(Equal([]string{"DatabaseNotBackedUp NoBackups", "DatabaseNotBackedUp FirstBackup", "DatabaseBackedUpAgain Recent"}))
 		})
 
+		It("still gets one each day, and a last one, while it is left as it is because its volume isn't encrypted", func() {
+			domains[0].Sensitivity = "restricted" // As when chorister doesn't know any more what somebody approved.
+			w := start(same, bucket, key, backup("b", 25*time.Hour, done()))
+			round(w)
+			for _, one := range list(w, sgBackupGVK) {
+				if one.GetName() != "b" {
+					Expect(w.client.Delete(ctx, &one)).To(Succeed())
+				}
+			}
+			app := &choristerv1alpha1.ChoApplication{}
+			Expect(w.client.Get(ctx, client.ObjectKey{Namespace: "cho-system", Name: "bank"}, app)).To(Succeed())
+			app.Status.Audited = &choristerv1alpha1.AuditedState{Revision: 1}
+			promoted, err := promotionContent{{kindDatabase, w.db}}.summary()
+			Expect(err).NotTo(HaveOccurred())
+			app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{{PromotedResource: promoted.Resources[0], Request: "req-7"}}}}
+			sealRecord(app)
+			Expect(w.client.Update(ctx, app)).To(Succeed())
+			_, err = (&ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme}).ensureSGScript(ctx, w.db, "secret", nil)
+			Expect(err).NotTo(HaveOccurred())
+			about := metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main"}
+			Expect(w.client.Create(ctx, &appsv1.StatefulSet{ObjectMeta: about, Spec: appsv1.StatefulSetSpec{Replicas: ptr.To(int32(1))}, Status: appsv1.StatefulSetStatus{ReadyReplicas: 1}})).To(Succeed())
+			about.Annotations = map[string]string{"leader": "pay-main-0", "ttl": "45", "renewTime": time.Now().UTC().Format("2006-01-02T15:04:05.000000+00:00")}
+			Expect(w.client.Create(ctx, &corev1.Endpoints{ObjectMeta: about})).To(Succeed()) //nolint:staticcheck // Patroni writes to this kind.
+			cluster := list(w, sgClusterGVK)[0]
+			script := map[string]any{"completedAt": "2026-12-25T01:39:55Z", "scripts": []any{map[string]any{"id": int64(0), "version": int64(0)}, map[string]any{"id": int64(1), "version": int64(0)}}}
+			script0, script1 := maps.Clone(script), maps.Clone(script)
+			script0["id"], script1["id"] = int64(0), int64(1)
+			Expect(unstructured.SetNestedSlice(cluster.Object, []any{script0, script1}, "status", "managedSql", "scripts")).To(Succeed())
+			Expect(w.client.Update(ctx, &cluster)).To(Succeed())
+			Expect(w.client.Status().Update(ctx, w.db)).To(Succeed())
+			look := func() (time.Duration, []unstructured.Unstructured) {
+				GinkgoHelper()
+				r := &ChoDatabaseReconciler{Client: w.client, Scheme: scheme.Scheme, AuditLogger: log}
+				result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(w.db)})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(w.client.Get(ctx, client.ObjectKeyFromObject(w.db), w.db)).To(Succeed())
+				Expect(meta.FindStatusCondition(w.db.Status.Conditions, "Ready")).To(HaveField("Reason", "DiskNotEncrypted"))
+				return result.RequeueAfter, list(w, sgBackupGVK)
+			}
+			_, backups := look()
+			Expect(backups).To(HaveLen(2))
+
+			By("somebody deleting the application, when the one of today is complete")
+			for _, one := range backups {
+				Expect(w.client.Delete(ctx, &one)).To(Succeed())
+			}
+			Expect(w.client.Create(ctx, backup("b", time.Hour, done()))).To(Succeed())
+			_, backups = look()
+			Expect(backups).To(HaveLen(1))
+			Expect(w.client.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+			app.Finalizers = []string{"test/keep"}
+			Expect(w.client.Update(ctx, app)).To(Succeed())
+			Expect(w.client.Delete(ctx, app)).To(Succeed())
+			again, backups := look()
+			Expect(backups).To(HaveLen(2))
+			Expect(again).To(Equal(lastBackupCheck))
+		})
+
 		It("says how the one that ran ended when the database was archived meanwhile", func() {
 			w := start(same, bucket, key, backup("h", time.Minute, running()))
 			_, condition := round(w)
