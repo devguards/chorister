@@ -11,9 +11,10 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## Decided, being built
 
-- [ ] **Links that wait for approval: what the trial on a cluster didn't cover.** Not run yet: `test/quick-start.sh` on an empty cluster,
-      promotions where the requester or an author of the sandbox tries to approve, names that exist already in another namespace, and the
-      evidence of an application that was deleted after such a trial.
+- [ ] **Links that wait for approval: what the trial on a cluster didn't cover.** Not run yet:
+      promotions where the requester or an author of the sandbox tries to approve, names that exist already in another namespace, the examples
+      in `config/samples` on a cluster, an update to a chorister whose seals have a second version, and the first block of the quick start,
+      which builds the image with the Dockerfile.
 - [ ] **`test/e2e/network_test.go` can't pass.** Its tests start pods in production by hand and run commands in them, and chorister's admission
       policies refuse both. They have to do as `into_production` in `test/scenarios/lib/chorister.sh`. One of them also wants a ChoNetwork in a
       namespace before chorister has made it.

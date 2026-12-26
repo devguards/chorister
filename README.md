@@ -142,7 +142,7 @@ Queues (NATS), caches (Dragonfly) and image scans (Trivy) need no operator.
 
 ## Quick start
 
-You need a cluster with Kubernetes 1.33 or later and [Cilium](https://docs.cilium.io/en/v1.18/gettingstarted/k8s-install-default/), and a kubeconfig of a cluster administrator. The commands below are all it takes; `test/quick-start.sh` runs exactly these.
+You need a cluster with Kubernetes 1.33 or later and [Cilium](https://docs.cilium.io/en/v1.18/gettingstarted/k8s-install-default/), and a kubeconfig of a cluster administrator. The commands below are all it takes; `test/quick-start.sh` runs exactly these, but for the build.
 
 **Build it.** Nobody publishes chorister yet, so you build the program and the image of the controller, in this repository:
 

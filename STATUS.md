@@ -507,7 +507,8 @@ means:
     Without a bucket there are no backups. When `databaseBackups` is taken out again, the database goes on without a restart, the key of the bucket goes from
     its namespace, and what is in the bucket stays there, for good.
   - **What says so:** `BackedUp` and `Ready` have the last complete backup and where it lies, that one failed and why, that it is older than two days,
-    or that there are none. For an archived database, `BackedUp` says how a backup that was running ended, and that the next one comes when
+    or that there are none. While a database is left alone because its volume isn't encrypted, its backups go on (seen on 2026-12-26 for the last
+    one before a deletion; the daily one only in a test). For an archived database, `BackedUp` says how a backup that was running ended, and that the next one comes when
     somebody deletes it. The audit log has `DatabaseNotBackedUp` with the reason, and `DatabaseBackedUpAgain` when that is over; part 1 of the
     evidence says from when to when. The check `databases-backed-up` fails without a recent backup or when a later one failed. Whoever asks for a promotion
     or approves it reads which database gets no backups, or has a problem with them.
@@ -737,7 +738,9 @@ means:
 - **`chorister setup`** installs all of chorister from the binary alone: the objects of
   `config/default`, then the ChoCluster `default` if there is none. It needs a cluster administrator
   and checks that and the requirements before it changes anything. It ends when the API server reaches the webhooks, the new controller
-  has taken over the work from the one before it and the audit log takes events. Run again, it changes nothing; a newer one updates, and puts back rules that
+  has taken over the work from the one before it and the audit log takes events. If the log doesn't within two minutes, for example because no node
+  can pull the image of Loki, it says that the log isn't there yet, though not why, and ends without an error. The whole quick start of the README but for the build of the image ran on 2026-12-26 on
+  an empty Kind cluster with a plain Cilium. Run again, it changes nothing; a newer one updates, and puts back rules that
   are missing or changed. An existing ChoCluster stays as it is, and so do the image, replicas, arguments,
   environment and resources that people set on the controller's Deployment (`--force` puts
   back all but the image). Any other change to that Deployment stops it. `--dry-run` says what it would do.
