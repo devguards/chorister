@@ -66,7 +66,7 @@ func TestApproveALinkSaysWhatTheCommandsSay(t *testing.T) {
 	req := &choristerv1alpha1.ChoOpeningRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: "shop-opens-68c6550855", Namespace: controlPlaneNamespace,
 			CreationTimestamp: metav1.NewTime(time.Now().Add(-2 * time.Minute))},
-		Spec:       opening.Request(app)}
+		Spec: opening.Request(app)}
 	for _, o := range req.Spec.Opens {
 		shows("kubectl", "Warning: waits for approval: "+o.Text)
 	}
