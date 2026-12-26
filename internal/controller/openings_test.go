@@ -1,0 +1,378 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
+	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/vouch"
+)
+
+// openingsTest has an application of ann, whose link waits until ben approves it, and only the part of the
+// controller that decides about that. What a person or the webhook does, it writes itself: some of it can only
+// happen while the webhooks are off.
+type openingsTest struct {
+	*testing.T
+	client.Client
+	log      *audit.MemoryLogger
+	r        *ChoApplicationReconciler
+	failSave error // for the next status of a request
+}
+
+func (o *openingsTest) must(err error) {
+	o.Helper()
+	if err != nil {
+		o.Fatal(err)
+	}
+}
+
+func newOpeningsTest(t *testing.T) *openingsTest {
+	t.Helper()
+	vouch.Use([]byte("the key of the tests"))
+	scheme := runtime.NewScheme()
+	o := &openingsTest{T: t, log: audit.NewMemoryLogger()}
+	o.must(choristerv1alpha1.AddToScheme(scheme))
+	o.must(corev1.AddToScheme(scheme))
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: "default", UID: "1", Generation: 1, CreationTimestamp: metav1.Now()},
+		Spec: choristerv1alpha1.ChoApplicationSpec{
+			Policy:  choristerv1alpha1.ApplicationPolicy{Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"domain-admin"}}},
+			Domains: []choristerv1alpha1.DomainSpec{{Name: "web"}},
+			Links:   []choristerv1alpha1.LinkSpec{{Name: "pay", Target: "bank", TargetDomain: "api", Port: 8080, Consumers: []string{"web"}}}},
+		Status: choristerv1alpha1.ChoApplicationStatus{Audited: &choristerv1alpha1.AuditedState{Generation: 1}}}
+	app.Annotations = map[string]string{opening.Annotation: opening.Note(nil, app, "ann")}
+	ben := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: "ben", Namespace: "default", UID: "2", Generation: 1, CreationTimestamp: metav1.Now()},
+		Spec:   choristerv1alpha1.ChoDomainMembershipSpec{Application: "shop", Domain: "web", Identity: "ben", Role: "domain-admin"},
+		Status: choristerv1alpha1.ChoDomainMembershipStatus{Audited: &choristerv1alpha1.AuditedState{Generation: 1}}}
+	ben.Annotations = map[string]string{approval.WrittenAnnotation: approval.WrittenNote(nil, ben, "root")}
+	made := 0
+	o.Client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(app, ben).
+		WithStatusSubresource(&choristerv1alpha1.ChoApplication{}, &choristerv1alpha1.ChoOpeningRequest{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				made++
+				obj.SetUID(types.UID(fmt.Sprintf("made-%d", made)))
+				return c.Create(ctx, obj, opts...)
+			},
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if _, ok := obj.(*choristerv1alpha1.ChoOpeningRequest); ok && o.failSave != nil {
+					err := o.failSave
+					o.failSave = nil
+					return err
+				}
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			}}).Build()
+	o.r = &ChoApplicationReconciler{Client: o.Client, Scheme: scheme, AuditLogger: o.log}
+	return o
+}
+
+func (o *openingsTest) app() *choristerv1alpha1.ChoApplication {
+	o.Helper()
+	app := &choristerv1alpha1.ChoApplication{}
+	o.must(o.Get(o.Context(), client.ObjectKey{Namespace: "default", Name: "shop"}, app))
+	return app
+}
+
+// settle lets the controller look, as often as it would be woken.
+func (o *openingsTest) settle() {
+	o.Helper()
+	for range 3 {
+		o.must(o.r.settleOpenings(o.Context(), o.app()))
+	}
+}
+
+// edit saves a change of user as it is with the webhooks on.
+func (o *openingsTest) edit(user string, change func(*choristerv1alpha1.ChoApplicationSpec)) {
+	o.Helper()
+	before := o.app()
+	after := before.DeepCopy()
+	change(&after.Spec)
+	after.Generation++
+	after.Annotations[opening.Annotation] = opening.Note(before, after, user)
+	o.must(o.Update(o.Context(), after))
+}
+
+func (o *openingsTest) requests(phase string) []choristerv1alpha1.ChoOpeningRequest {
+	o.Helper()
+	list := &choristerv1alpha1.ChoOpeningRequestList{}
+	o.must(o.List(o.Context(), list))
+	return slices.DeleteFunc(list.Items, func(r choristerv1alpha1.ChoOpeningRequest) bool { return r.Status.Phase != phase })
+}
+
+// waiting returns the only request that waits.
+func (o *openingsTest) waiting() *choristerv1alpha1.ChoOpeningRequest {
+	o.Helper()
+	list := o.requests(choristerv1alpha1.OpeningPending)
+	if len(list) != 1 {
+		o.Fatalf("%d requests wait: %+v", len(list), list)
+	}
+	return &list[0]
+}
+
+// approve puts an approval of ben into req, with the seal of the webhook or without.
+func (o *openingsTest) approve(req *choristerv1alpha1.ChoOpeningRequest, sealed bool) {
+	o.Helper()
+	a := choristerv1alpha1.PromotionApproval{Approver: "ben", Role: "domain-admin", ApprovedAt: metav1.Now()}
+	if sealed {
+		approval.SealOpening(req, &a)
+	}
+	req.Status.Approvals = append(req.Status.Approvals, a)
+	o.must(o.Status().Update(o.Context(), req))
+}
+
+func (o *openingsTest) open() bool {
+	o.Helper()
+	return len(opening.InForce(o.app()).Spec.Links) > 0
+}
+
+func (o *openingsTest) wantOpen(want bool) {
+	o.Helper()
+	if o.open() != want {
+		o.Fatalf("the link is open: %v, want %v", !want, want)
+	}
+}
+
+func (o *openingsTest) logged(action string) (count int) {
+	for _, e := range o.log.GetEvents() {
+		if e.Action == action {
+			count++
+		}
+	}
+	return count
+}
+
+func (o *openingsTest) wantLogged(action string, want int) {
+	o.Helper()
+	if n := o.logged(action); n != want {
+		o.Errorf("%d events %s, want %d", n, action, want)
+	}
+}
+
+// noLink takes the link of ann back.
+func noLink(s *choristerv1alpha1.ChoApplicationSpec) { s.Links = nil }
+
+func TestOpeningNeedsAGoodApproval(t *testing.T) {
+	o := newOpeningsTest(t)
+	o.settle()
+	o.wantOpen(false)
+
+	// Somebody writes it into the status while the webhooks are off.
+	o.approve(o.waiting(), false)
+	o.settle()
+	o.wantOpen(false)
+	o.wantLogged(actionOpeningIgnored, 1)
+	o.wantLogged(actionOpeningApproved, 0)
+
+	o.approve(o.waiting(), true)
+	o.settle()
+	o.wantOpen(true)
+	o.wantLogged(actionOpeningIgnored, 1)
+	o.wantLogged(actionOpeningApproved, 1)
+}
+
+type fullLog struct{}
+
+func (fullLog) Log(context.Context, audit.Event) error { return errors.New("no space left") }
+
+func TestNothingOpensWithoutTheAuditLog(t *testing.T) {
+	o := newOpeningsTest(t)
+	o.settle()
+	o.approve(o.waiting(), true)
+	o.r.AuditLogger = fullLog{}
+	for range 3 {
+		if err := o.r.settleOpenings(o.Context(), o.app()); err == nil {
+			t.Error("the approval isn't in the log, and the controller goes on")
+		}
+	}
+	o.wantOpen(false)
+	o.r.AuditLogger = o.log
+	o.settle()
+	o.wantOpen(true)
+}
+
+// The note about the last edit is chorister's own and good. It still says what was in force before somebody
+// wrote into the status, so without a mark for the refusal, it would open the link again at the next look.
+func TestRefusedStatusStaysRefused(t *testing.T) {
+	o := newOpeningsTest(t)
+	o.settle()
+	o.approve(o.waiting(), true)
+	o.settle()
+	o.edit("ann", func(s *choristerv1alpha1.ChoApplicationSpec) { s.Owners = []string{"b@x"} })
+	o.settle()
+	o.wantOpen(true)
+
+	app := o.app()
+	if in := app.Status.InForce; in.Generation != app.Generation {
+		t.Errorf("nothing waits in generation %d, and %d is in force", app.Generation, in.Generation)
+	}
+	app.Status.InForce.ApprovedBy = []string{"zoe"}
+	o.must(o.Status().Update(o.Context(), app))
+	o.settle()
+	o.wantOpen(false)
+	o.wantLogged(actionInForceRefused, 1)
+}
+
+// Only the request that chorister made itself, for what is wanted now, can stand for it. Any other
+// one in its place goes, and a new one comes.
+func TestRequestInThePlaceOfTheRealOne(t *testing.T) {
+	for name, change := range map[string]func(*choristerv1alpha1.ChoOpeningRequest){
+		"with another text":      func(r *choristerv1alpha1.ChoOpeningRequest) { r.Spec.Opens[0].Text = "nothing much" },
+		"without its owner":      func(r *choristerv1alpha1.ChoOpeningRequest) { r.OwnerReferences = nil },
+		"replaced before":        func(r *choristerv1alpha1.ChoOpeningRequest) { r.Status.Phase = choristerv1alpha1.OpeningReplaced },
+		"said to be in force":    func(r *choristerv1alpha1.ChoOpeningRequest) { r.Status.Phase = choristerv1alpha1.OpeningInForce },
+		"the real one, for once": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newOpeningsTest(t)
+			o.settle()
+			real := o.waiting()
+			other := &choristerv1alpha1.ChoOpeningRequest{ObjectMeta: metav1.ObjectMeta{Name: real.Name, Namespace: real.Namespace, OwnerReferences: real.OwnerReferences},
+				Spec: *real.Spec.DeepCopy(), Status: *real.Status.DeepCopy()}
+			if change != nil {
+				change(other)
+			}
+			real.Finalizers = nil
+			o.must(o.Update(o.Context(), real))
+			o.must(o.Delete(o.Context(), real))
+			status := other.Status
+			o.must(o.Create(o.Context(), other))
+			other.Status = status
+			o.approve(other, true)
+			o.settle()
+			if change == nil {
+				o.wantOpen(true)
+				return
+			}
+			o.wantOpen(false)
+			now := o.waiting()
+			if now.UID == other.UID || len(now.Status.Approvals) != 0 || !strings.Contains(now.Spec.Opens[0].Text, "may reach") || !metav1.IsControlledBy(now, o.app()) {
+				t.Errorf("the request is %+v", now)
+			}
+		})
+	}
+}
+
+func TestRejectionByHandDoesntCount(t *testing.T) {
+	o := newOpeningsTest(t)
+	o.settle()
+	req := o.waiting()
+	req.Status.Phase = choristerv1alpha1.OpeningRejected
+	req.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "ben", Role: "domain-admin", RejectedAt: metav1.Now()}
+	o.must(o.Status().Update(o.Context(), req))
+	o.settle()
+	o.wantLogged(actionOpeningRejected, 0)
+	req = o.waiting()
+
+	req.Status.Phase = choristerv1alpha1.OpeningRejected
+	req.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "ben", Role: "domain-admin", RejectedAt: metav1.Now()}
+	approval.SealOpeningRejection(req)
+	o.must(o.Status().Update(o.Context(), req))
+	o.settle()
+	o.wantLogged(actionOpeningRejected, 1)
+	if n := len(o.requests(choristerv1alpha1.OpeningRejected)); n != 1 {
+		t.Errorf("%d rejected requests, want 1", n)
+	}
+	o.wantOpen(false)
+}
+
+// The request that was approved stays as it is, for whoever looks later, and doesn't count a second time.
+func TestLinkThatComesBackGetsARequestOfItsOwn(t *testing.T) {
+	o := newOpeningsTest(t)
+	o.settle()
+	first := o.waiting()
+	o.approve(first, true)
+	o.settle()
+	links := o.app().Spec.Links
+	o.edit("ann", noLink)
+	o.settle()
+	o.edit("ann", func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links = links })
+	o.settle()
+	o.wantOpen(false)
+	if second := o.waiting(); second.Name == first.Name || len(second.Status.Approvals) != 0 {
+		t.Errorf("the second request is %s with %v", second.Name, second.Status.Approvals)
+	}
+	if old := o.requests(choristerv1alpha1.OpeningInForce); len(old) != 1 || old[0].Name != first.Name {
+		t.Errorf("the approved request isn't there any more: %+v", old)
+	}
+}
+
+// Another application in the same namespace has a request too, and that is none of our business.
+func TestRequestOfAnotherApplicationIsLeftAlone(t *testing.T) {
+	o := newOpeningsTest(t)
+	other := &choristerv1alpha1.ChoOpeningRequest{ObjectMeta: metav1.ObjectMeta{Name: "bank-opens", Namespace: "default"}, Spec: choristerv1alpha1.ChoOpeningRequestSpec{Application: "bank"}}
+	o.must(o.Create(o.Context(), other))
+	o.settle()
+	o.must(o.Get(o.Context(), client.ObjectKeyFromObject(other), other))
+	if other.Status.Phase != "" {
+		t.Errorf("it is %s", other.Status.Phase)
+	}
+}
+
+// chorister stops after it put the link in force, and before it could say so in the request.
+func TestRequestInForceIsNotCalledReplaced(t *testing.T) {
+	o := newOpeningsTest(t)
+	o.settle()
+	req := o.waiting()
+	o.approve(req, true)
+	o.must(o.r.recordDecisions(o.Context(), o.app(), req))
+	o.failSave = errors.New("stopped")
+	if err := o.r.settleOpenings(o.Context(), o.app()); err == nil {
+		t.Fatal("the status of the request was saved")
+	}
+	o.wantOpen(true)
+	if phase := o.waiting().Status.Phase; phase != choristerv1alpha1.OpeningPending {
+		t.Fatalf("the request is %s already", phase)
+	}
+	o.settle()
+	if n := len(o.requests(choristerv1alpha1.OpeningInForce)); n != 1 {
+		t.Errorf("%d requests in force: %+v", n, o.requests(choristerv1alpha1.OpeningReplaced))
+	}
+	o.wantLogged(actionOpeningReplaced, 0)
+}
+
+// Other applications have to look again when more or less of one is in force, and only then.
+func TestComesInForceWakesOthers(t *testing.T) {
+	before := &choristerv1alpha1.ChoApplication{}
+	before.Status.InForce = &choristerv1alpha1.InForce{Spec: "a", Generation: 1}
+	other, same := before.DeepCopy(), before.DeepCopy()
+	other.Status.InForce.Spec = "b"
+	same.Status.Conditions = []metav1.Condition{{Type: "Ready", LastTransitionTime: metav1.NewTime(time.Unix(5, 0))}}
+	if !comesInForce.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: other}) {
+		t.Error("something else is in force, and nobody looks")
+	}
+	if comesInForce.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: same}) {
+		t.Error("everybody looks, and nothing else is in force")
+	}
+}

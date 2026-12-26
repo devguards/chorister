@@ -1,0 +1,212 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package approval
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/vouch"
+)
+
+// waits is an application that ann wrote, with a link of web that waits for two people, and the request for it.
+func waits(t *testing.T) (*choristerv1alpha1.ChoApplication, *choristerv1alpha1.ChoOpeningRequest) {
+	t.Helper()
+	vouch.Use([]byte("the key of the tests"))
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: ns, UID: "1", Generation: 1, CreationTimestamp: metav1.Now()},
+		Spec: choristerv1alpha1.ChoApplicationSpec{
+			Policy:  choristerv1alpha1.ApplicationPolicy{Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 2, AllowedRoles: []string{"org-admin", "domain-admin"}}},
+			Domains: []choristerv1alpha1.DomainSpec{{Name: "web"}, {Name: "db"}},
+			Links:   []choristerv1alpha1.LinkSpec{{Name: "pay", Target: "bank", TargetDomain: "api", Port: 8080, Consumers: []string{"web"}}}}}
+	app.Annotations = map[string]string{opening.Annotation: opening.Note(nil, app, "ann")}
+	req := &choristerv1alpha1.ChoOpeningRequest{ObjectMeta: metav1.ObjectMeta{Name: "shop-opens", Namespace: ns, UID: "r1"}, Spec: opening.Request(app)}
+	return app, req
+}
+
+// admin is a membership that lets user decide about web.
+func admin(user string, change func(*choristerv1alpha1.ChoDomainMembership)) *choristerv1alpha1.ChoDomainMembership {
+	m := membership("m-"+strings.ToLower(user), "shop", "web", user, "domain-admin", change)
+	m.Generation, m.CreationTimestamp, m.Status.Audited.Generation = 1, metav1.Now(), 1
+	m.Annotations = map[string]string{WrittenAnnotation: WrittenNote(nil, m, "root")}
+	return m
+}
+
+// admitted puts approvals into req as the webhook and the audit log leave them.
+func admitted(req *choristerv1alpha1.ChoOpeningRequest, users ...string) {
+	for _, user := range users {
+		a := choristerv1alpha1.PromotionApproval{Approver: user, Role: "domain-admin", ApprovedAt: metav1.Now()}
+		SealOpening(req, &a)
+		req.Status.Approvals = append(req.Status.Approvals, a)
+	}
+	req.Status.Recorded = len(req.Status.Approvals)
+}
+
+// Two people have to approve. ben has, and here the second one counts, or there is something wrong with them.
+func TestStateOfCountsOnlyGoodApprovals(t *testing.T) {
+	past := &metav1.Time{Time: time.Now().Add(-time.Minute)}
+	for name, test := range map[string]struct {
+		change func(*choristerv1alpha1.ChoApplication, *choristerv1alpha1.ChoOpeningRequest)
+		dora   func(*choristerv1alpha1.ChoDomainMembership)
+		waits  string
+	}{
+		"two people": {},
+		"the same person twice": {change: func(_ *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest) {
+			req.Status.Approvals = nil
+			admitted(req, "ben", "ben")
+		}, waits: "1 more person"},
+		"the same person in another spelling": {change: func(_ *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest) {
+			req.Status.Approvals = nil
+			admitted(req, "ben", "Ben")
+		}, waits: "1 more person"},
+		"not in the audit log yet": {change: func(_ *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest) {
+			req.Status.Recorded = 1
+		}, waits: "1 more person"},
+		"written by hand": {change: func(_ *choristerv1alpha1.ChoApplication, req *choristerv1alpha1.ChoOpeningRequest) {
+			req.Status.Approvals[1].Seal = req.Status.Approvals[0].Seal
+		}, waits: "1 more person"},
+		"by an author": {change: func(app *choristerv1alpha1.ChoApplication, _ *choristerv1alpha1.ChoOpeningRequest) {
+			app.Annotations[opening.Annotation] = opening.Note(nil, app, "dora")
+		}, waits: "1 more person"},
+		"role taken out of those that count": {change: func(app *choristerv1alpha1.ChoApplication, _ *choristerv1alpha1.ChoOpeningRequest) {
+			app.Spec.Policy.Promotion.AllowedRoles = []string{"org-admin"}
+			app.Annotations[opening.Annotation] = opening.Note(nil, app, "ann")
+		}, waits: "2 more people with the role org-admin in domain web"},
+		"role that ended since":  {dora: func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = past }, waits: "1 more person"},
+		"role that is changed":   {dora: func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Role = "viewer" }, waits: "1 more person"},
+		"role in another domain": {dora: func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Domain = "db" }, waits: "1 more person"},
+		"role in another app":    {dora: func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Application = "bank" }, waits: "1 more person"},
+		"org-admin of all of it": {dora: func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Domain, m.Spec.Role = "db", "org-admin" }},
+		"authors that nobody knows": {change: func(app *choristerv1alpha1.ChoApplication, _ *choristerv1alpha1.ChoOpeningRequest) {
+			app.Annotations = nil
+		}, waits: "doesn't know everybody"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app, req := waits(t)
+			admitted(req, "ben", "dora")
+			if test.change != nil {
+				test.change(app, req)
+			}
+			c := newClient(t, admin("ben", nil), admin("Ben", func(m *choristerv1alpha1.ChoDomainMembership) { m.Name = "m-ben2" }), admin("dora", test.dora)).Build()
+			state, err := StateOf(context.Background(), c, app, req, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.waits == "" && state.WaitsFor != "" || !strings.Contains(state.WaitsFor, test.waits) {
+				t.Errorf("waits for %q, want %q", state.WaitsFor, test.waits)
+			}
+			if want := []string{"ben", "dora"}; test.waits == "" && !slices.Equal(state.By, want) {
+				t.Errorf("by %v, want %v", state.By, want)
+			}
+		})
+	}
+}
+
+// Whoever writes to the status of a request by hand can copy a good approval there from another one. It is good
+// only where it was given, and as it was given.
+func TestDecisionsAreSealedAsAWhole(t *testing.T) {
+	type decision struct {
+		name     string
+		approval func(*choristerv1alpha1.PromotionApproval)
+		reject   func(*choristerv1alpha1.PromotionRejection)
+		request  func(*choristerv1alpha1.ChoOpeningRequest)
+	}
+	for _, test := range []decision{
+		{name: "nothing"},
+		{name: "who", approval: func(a *choristerv1alpha1.PromotionApproval) { a.Approver = "zoe" }, reject: func(r *choristerv1alpha1.PromotionRejection) { r.RejectedBy = "zoe" }},
+		{name: "role", approval: func(a *choristerv1alpha1.PromotionApproval) { a.Role = "viewer" }, reject: func(r *choristerv1alpha1.PromotionRejection) { r.Role = "viewer" }},
+		{name: "time", approval: func(a *choristerv1alpha1.PromotionApproval) { a.ApprovedAt = metav1.Unix(5, 0) }, reject: func(r *choristerv1alpha1.PromotionRejection) { r.RejectedAt = metav1.Unix(5, 0) }},
+		{name: "remark", approval: func(a *choristerv1alpha1.PromotionApproval) { a.Remark = "" }},
+		{name: "a request made again", request: func(r *choristerv1alpha1.ChoOpeningRequest) { r.UID = "r2" }},
+		{name: "a request with another name", request: func(r *choristerv1alpha1.ChoOpeningRequest) { r.Name = "other" }},
+		{name: "a request in another namespace", request: func(r *choristerv1alpha1.ChoOpeningRequest) { r.Namespace = "other" }},
+		{name: "a request that says something else", request: func(r *choristerv1alpha1.ChoOpeningRequest) { r.Spec.Opens[0].Text = "other" }},
+		{name: "a request for something else", request: func(r *choristerv1alpha1.ChoOpeningRequest) { r.Spec.Checksum = "other" }},
+	} {
+		_, req := waits(t)
+		a := choristerv1alpha1.PromotionApproval{Approver: "ben", Role: "domain-admin", ApprovedAt: metav1.Unix(9, 0), Remark: "ann made ben an approver"}
+		SealOpening(req, &a)
+		req.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "ben", Role: "domain-admin", RejectedAt: metav1.Unix(9, 0)}
+		SealOpeningRejection(req)
+		if test.request != nil {
+			test.request(req)
+		}
+		if test.approval != nil {
+			test.approval(&a)
+		}
+		if test.reject != nil {
+			test.reject(req.Status.Rejection)
+		}
+		same := test.request == nil
+		if good, want := OpeningSealed(req, a), same && test.approval == nil; good != want {
+			t.Errorf("%s changed: the seal of the approval is good: %v", test.name, good)
+		}
+		if good, want := OpeningRejectionSealed(req), same && test.reject == nil; good != want {
+			t.Errorf("%s changed: the seal of the rejection is good: %v", test.name, good)
+		}
+	}
+	// A rejection and an approval by the same person are not the same.
+	_, req := waits(t)
+	req.Status.Rejection = &choristerv1alpha1.PromotionRejection{RejectedBy: "ben", Role: "domain-admin", RejectedAt: metav1.Unix(9, 0)}
+	SealOpeningRejection(req)
+	if OpeningSealed(req, choristerv1alpha1.PromotionApproval{Approver: "ben", Role: "domain-admin", ApprovedAt: metav1.Unix(9, 0), Seal: req.Status.Rejection.Seal}) {
+		t.Error("the seal of a rejection is good for an approval")
+	}
+}
+
+// Who approves has read one request. If somebody makes it again meanwhile, they have to look again.
+func TestSaveOpeningDecidesAgainOnlyAboutTheSameRequest(t *testing.T) {
+	for _, uid := range []types.UID{"r1", "r2"} {
+		_, req := waits(t)
+		saves, decides := 0, 0
+		c := newClient(t).WithObjects(func() client.Object { now := req.DeepCopy(); now.UID = uid; return now }()).
+			WithStatusSubresource(&choristerv1alpha1.ChoOpeningRequest{}).WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if saves++; saves == 1 { // Somebody wrote to it since.
+					return apierrors.NewConflict(schema.GroupResource{Resource: "choopeningrequests"}, obj.GetName(), nil)
+				}
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			}}).Build()
+		err := SaveOpening(context.Background(), c, req, func() error {
+			decides++
+			req.Status.WaitsFor = fmt.Sprint("decided ", decides)
+			return nil
+		})
+		now := &choristerv1alpha1.ChoOpeningRequest{}
+		if err := c.Get(context.Background(), client.ObjectKeyFromObject(req), now); err != nil {
+			t.Fatal(err)
+		}
+		if uid == "r1" && (err != nil || saves != 2 || decides != 1 || now.Status.WaitsFor != "decided 1") {
+			t.Errorf("the same request: %v, saved %d times, decided %d times, now %q", err, saves, decides, now.Status.WaitsFor)
+		}
+		if uid == "r2" && (err == nil || !strings.Contains(err.Error(), "was made again") || decides != 0 || now.Status.WaitsFor != "") {
+			t.Errorf("another request: %v, decided %d times, now %q", err, decides, now.Status.WaitsFor)
+		}
+	}
+}
