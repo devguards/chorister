@@ -2157,6 +2157,11 @@ func newAdminMemberAddCmd() *cobra.Command {
 
 			// Validate: check if domain is restricted → require --expires-at
 			app, err := q.GetApplication(cmd.Context(), appName)
+			unread := apierrors.IsForbidden(err)
+			if unread { // Whoever may write memberships may not see applications. The webhook can, and warns.
+				app = &choristerv1alpha1.ChoApplication{}
+				app.Namespace, err = q.Home(cmd.Context(), appName, domainName)
+			}
 			if err != nil {
 				return fmt.Errorf("get application %q: %w", appName, err)
 			}
@@ -2192,6 +2197,10 @@ func newAdminMemberAddCmd() *cobra.Command {
 
 			given := membership.Spec.Role
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Membership added: %s as %s in %s/%s\n", identity, given, appName, domainName)
+			if unread {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "You may not read applications, so nothing here checked that there is an application %s with the domain %s. "+
+					"The condition Ready says whether the membership gives the role: kubectl describe chodomainmembership %s -n %s\n", appName, domainName, membership.Name, membership.Namespace)
+			}
 			if given != role {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "You asked for %s. Something in the cluster made %s of it, "+
 					"such as a mutating webhook of another program. If that is too much, take it away again: "+

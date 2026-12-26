@@ -2611,6 +2611,39 @@ func TestCLI_AdminMemberAdd_SaysWhatWasGiven(t *testing.T) {
 	}
 }
 
+// The role chorister-chodomainmembership-editor-role lets somebody write memberships, and see no application.
+func TestCLI_AdminMemberAdd_WithoutTheRightToSeeApplications(t *testing.T) {
+	const team = "team"
+	domain := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "myproduct-payments", Annotations: map[string]string{ownership.Annotation: "ChoApplication/" + team + "/myproduct"}}}
+	for name, test := range map[string]struct {
+		readsNamespaces bool
+		want            string
+	}{"nothing else": {false, "cho-system"}, "namespaces too": {true, team}} {
+		t.Run(name, func(t *testing.T) {
+			no := func(resource string) error {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: resource}, "", errors.New("no access"))
+			}
+			all := fake.NewClientBuilder().WithScheme(testScheme()).WithObjects(domain.DeepCopy()).Build()
+			editor := interceptor.NewClient(all, interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, namespace := obj.(*corev1.Namespace); namespace && test.readsNamespaces {
+						return c.Get(ctx, key, obj, opts...)
+					}
+					return no("choapplications")
+				},
+				List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error { return no("choapplications") }})
+			out, err := executeCmdWithClient(editor, "admin", "member", "add", "--app", "myproduct", "--domain", "payments", "--identity", "a@co.com", "--role", "viewer")
+			if err != nil || !strings.Contains(out, "Membership added: a@co.com as viewer") || !strings.Contains(out, "nothing here checked that there is an application myproduct with the domain payments") {
+				t.Fatalf("got %v:\n%s", err, out)
+			}
+			made := &choristerv1alpha1.ChoDomainMembershipList{}
+			if err := all.List(t.Context(), made); err != nil || len(made.Items) != 1 || made.Items[0].Namespace != test.want {
+				t.Errorf("want one in %s, got %v, %+v", test.want, err, made.Items)
+			}
+		})
+	}
+}
+
 func TestCLI_AdminMemberAdd_RestrictedRequiresExpiry(t *testing.T) {
 	s := testScheme()
 	app := testApp("myproduct", []choristerv1alpha1.DomainSpec{{Name: "payments", Sensitivity: "restricted"}}, "Ready", "essential")
