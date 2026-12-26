@@ -67,8 +67,13 @@ func (s *ChoOpeningRequestSpec) Domains() []string {
 // Phases of an opening request. An empty one is the same as pending.
 const (
 	OpeningPending = "Pending"
-	// OpeningInForce is for one that enough people approved.
-	OpeningInForce  = "InForce"
+	// OpeningInForce is for one that enough people approved, as long as all of it holds.
+	OpeningInForce = "InForce"
+	// OpeningPartlyInForce is for one of which something was taken back since.
+	OpeningPartlyInForce = "PartlyInForce"
+	// OpeningClosed is for one of which nothing holds any more. It stays closed, also if somebody
+	// declares the same again: that takes a request of its own.
+	OpeningClosed   = "Closed"
 	OpeningRejected = "Rejected"
 	// OpeningReplaced is for one whose application wants something else now, or nothing.
 	OpeningReplaced = "Replaced"
@@ -76,13 +81,18 @@ const (
 
 // ChoOpeningRequestStatus says who decided what.
 type ChoOpeningRequestStatus struct {
-	// phase is Pending, InForce, Rejected or Replaced.
+	// phase is Pending, InForce, PartlyInForce, Closed, Rejected or Replaced. InForce says that all of
+	// opens is approved and still declared. A link to another application also takes the consent of that one.
 	// +optional
 	Phase string `json:"phase,omitempty"`
 
 	// waitsFor says what is missing until it is in force.
 	// +optional
 	WaitsFor string `json:"waitsFor,omitempty"`
+
+	// closed says what of opens was taken back after it was approved.
+	// +optional
+	Closed string `json:"closed,omitempty"`
 
 	// writtenBy are those who changed the application since the last approval. Their own approvals
 	// don't count. Nor do those of whoever made another application that it has a link with: remarks names them.

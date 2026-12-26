@@ -146,8 +146,14 @@ spec:
                   type: object
                 type: array
                 x-kubernetes-list-type: atomic
+              closed:
+                description: closed says what of opens was taken back after it was
+                  approved.
+                type: string
               phase:
-                description: phase is Pending, InForce, Rejected or Replaced.
+                description: |-
+                  phase is Pending, InForce, PartlyInForce, Closed, Rejected or Replaced. InForce says that all of
+                  opens is approved and still declared. A link to another application also takes the consent of that one.
                 type: string
               recorded:
                 description: recorded is how many of the approvals are in the audit

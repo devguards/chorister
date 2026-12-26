@@ -116,6 +116,7 @@ func (o *openingsTest) app() *choristerv1alpha1.ChoApplication {
 func (o *openingsTest) settle() {
 	o.Helper()
 	for range 3 {
+		o.must(o.r.closeRequests(o.Context(), o.app()))
 		o.must(o.r.settleOpenings(o.Context(), o.app()))
 	}
 }
@@ -591,9 +592,62 @@ func TestLinkThatComesBackGetsARequestOfItsOwn(t *testing.T) {
 	if second := o.waiting(); second.Name == first.Name || len(second.Status.Approvals) != 0 {
 		t.Errorf("the second request is %s with %v", second.Name, second.Status.Approvals)
 	}
-	if old := o.requests(choristerv1alpha1.OpeningInForce); len(old) != 1 || old[0].Name != first.Name {
+	if old := o.requests(choristerv1alpha1.OpeningClosed); len(old) != 1 || old[0].Name != first.Name {
 		t.Errorf("the approved request isn't there any more: %+v", old)
 	}
+	// Somebody approves it again, and it is that one which holds.
+	second := o.waiting()
+	o.approve(second, true)
+	o.settle()
+	o.wantOpen(true)
+	if old := o.requests(choristerv1alpha1.OpeningInForce); len(old) != 1 || old[0].Name != second.Name {
+		t.Errorf("in force are %+v", old)
+	}
+}
+
+// Whoever reads InForce believes that the way is open. A request says it only as long as all of what it opened is.
+func TestARequestSaysWhatWasClosedSince(t *testing.T) {
+	o := newOpeningsTest(t)
+	o.settle()
+	first := o.waiting()
+	o.approve(first, true)
+	o.settle()
+	wants := func(name, phase string, closed ...string) {
+		t.Helper()
+		req := &choristerv1alpha1.ChoOpeningRequest{}
+		o.must(o.Get(o.Context(), client.ObjectKey{Namespace: "default", Name: name}, req))
+		if req.Status.Phase != phase || (req.Status.Closed == "") != (len(closed) == 0) {
+			t.Errorf("%s is %s, want %s: %q", name, req.Status.Phase, phase, req.Status.Closed)
+		}
+		for _, text := range closed {
+			if !strings.Contains(req.Status.Closed, text) {
+				t.Errorf("%s doesn't say that %q closed: %q", name, text, req.Status.Closed)
+			}
+		}
+	}
+	o.edit("ann", func(s *choristerv1alpha1.ChoApplicationSpec) {
+		s.Links = append(s.Links, choristerv1alpha1.LinkSpec{Name: "mail", Target: "post", TargetDomain: "out", Port: 25, Consumers: []string{"web"}})
+		s.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Egress: &choristerv1alpha1.EgressPolicy{Allowlist: []choristerv1alpha1.EgressTarget{{Host: "example.com", Port: 443}}}}
+	})
+	o.settle()
+	second := o.waiting()
+	o.approve(second, true)
+	o.settle()
+	wants(first.Name, choristerv1alpha1.OpeningInForce)
+	wants(second.Name, choristerv1alpha1.OpeningInForce)
+
+	o.edit("ann", func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links = s.Links[1:] })
+	// The way closes before anything is on record, so the request says so then, too.
+	o.must(o.r.closeRequests(o.Context(), o.app()))
+	wants(first.Name, choristerv1alpha1.OpeningClosed, "bank/api on port 8080")
+	wants(second.Name, choristerv1alpha1.OpeningInForce)
+
+	o.edit("ann", func(s *choristerv1alpha1.ChoApplicationSpec) { s.Policy.Network = nil })
+	o.settle()
+	wants(second.Name, choristerv1alpha1.OpeningPartlyInForce, "example.com on port 443")
+	o.edit("ann", noLink)
+	o.settle()
+	wants(second.Name, choristerv1alpha1.OpeningClosed, "example.com on port 443", "post/out on port 25")
 }
 
 // Another application in the same namespace has a request too, and that is none of our business.
@@ -831,9 +885,15 @@ func TestHalfApprovedBeforeAnOlderVersion(t *testing.T) {
 		!strings.Contains(said, "what was open then counts again without an approval") || !strings.Contains(said, "What still waited then has lost the approvals that it had") {
 		t.Errorf("the request says %q", said)
 	}
+	if closed := o.requests(choristerv1alpha1.OpeningClosed); len(closed) != 1 || !strings.Contains(closed[0].Status.Closed, "a later version of chorister may have sealed it") {
+		t.Errorf("closed are %+v", closed)
+	}
 	vouch.AsLater(1)
 	o.settle()
 	o.wantOpen(true)
+	if holds := o.requests(choristerv1alpha1.OpeningInForce); len(holds) != 1 || holds[0].Status.Closed != "" {
+		t.Errorf("in force are %+v", holds)
+	}
 	o.wantLogged(actionInForceAgain, 1)
 	if got := o.waiting().Status.Approvals; len(got) != 0 {
 		t.Errorf("the approvals count again after all: %+v", got)

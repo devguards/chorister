@@ -197,6 +197,10 @@ means:
   closed until somebody approved it. The author, a member, and an account made an approver after the change were refused. The request says how many of
   those who have the role can't approve, why, and what helps, without names of people or memberships: members of all applications in the namespace read it.
   `chorister requests` names them to whoever may read the application and list the memberships, and the audit log has the memberships behind an approval.
+  A request that was approved says what became of it: `InForce` only while all of it is still declared, else `PartlyInForce` or `Closed`, with what was taken back
+  (`status.closed`), also before the audit log has that. It is about this application: whether the other side of a link still agrees, `chorister admin access` says.
+  While the audit log doesn't have a change yet, there is no request for it. `chorister requests` then says so below its tables, with who changed the application, what will have to
+  be approved, and why it waits (tested, not on a cluster).
   The command has no key for the seals, so the condition `WritersKnown` of a ChoDomainMembership is False if chorister doesn't know who wrote it. A request still names who changed
   the applications (`writtenBy`, `remarks`), because an approver has to know that (tested, not on a cluster). How to use it, and
   what it can't prevent: [docs/approve-a-link.md](docs/approve-a-link.md). The evidence names who approved each link, each host and each public

@@ -19,6 +19,7 @@ package opening
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -28,6 +29,11 @@ import (
 // both returns what is in wanted and in approved, and what wanted has beyond that. The same test
 // decides about both, so nothing can stay closed without anybody being asked. app is for the text.
 func both(app string, wanted, approved Content) (Content, []choristerv1alpha1.Opening) {
+	c := compare(app, wanted, approved)
+	return c.counts, c.missing
+}
+
+func compare(app string, wanted, approved Content) *comparison {
 	c := &comparison{app: app, wanted: wanted}
 	counts := Content{Policy: c.policy(wanted.Policy, approved.Policy), Approvers: approved.Approvers}
 	known := slices.Concat(approved.Domains, approved.Left)
@@ -47,20 +53,42 @@ func both(app string, wanted, approved Content) (Content, []choristerv1alpha1.Op
 	for name, uid := range approved.Others {
 		counts.approve(name, uid)
 	}
-	return counts, c.missing
+	c.counts = counts
+	return c
 }
 
 type comparison struct {
 	app     string
 	wanted  Content
+	counts  Content
 	missing []choristerv1alpha1.Opening
+	frames  []frame // one for each of missing
 }
 
 func (c *comparison) add(domain, format string, args ...any) {
-	opening := choristerv1alpha1.Opening{Domain: domain, Text: fmt.Sprintf(format, args...)}
+	c.addFrame(frame{domain: domain, before: fmt.Sprintf(format, args...), names: []string{""}})
+}
+
+func (c *comparison) addFrame(f frame) {
+	opening := choristerv1alpha1.Opening{Domain: f.domain, Text: f.before + strings.Join(f.names, namesBetween) + f.after}
 	if !slices.Contains(c.missing, opening) {
-		c.missing = append(c.missing, opening)
+		c.missing, c.frames = append(c.missing, opening), append(c.frames, f)
 	}
+}
+
+// addRule is for a rule that is easier than the one before.
+func (c *comparison) addRule(domain, text, before, after string) {
+	c.addFrame(frame{domain: domain, before: text, names: []string{before}, after: after, rule: true})
+}
+
+// addUsers is for a way that these programs of a domain get, or everything in it. others tells whether some have it.
+func (c *comparison) addUsers(domain string, computes []string, others bool, format string, args ...any) {
+	if slices.Contains(computes, "") {
+		computes = []string{"everything"}
+	} else {
+		others = false // The request names them itself.
+	}
+	c.addFrame(frame{domain: domain, names: computes, after: fmt.Sprintf(" in %s/%s ", c.app, domain) + fmt.Sprintf(format, args...), others: others})
 }
 
 var (
@@ -86,12 +114,12 @@ func (c *comparison) policy(wanted, approved choristerv1alpha1.ApplicationPolicy
 	counts := *wanted.DeepCopy()
 	var lower bool
 	if counts.Compliance, lower = stricter(compliances, "essential", wanted.Compliance, approved.Compliance); lower {
-		c.add("", "the compliance of %s goes down from %s to %s", c.app, approved.Compliance, wanted.Compliance)
+		c.addRule("", fmt.Sprintf("the compliance of %s goes down from ", c.app), approved.Compliance, " to "+wanted.Compliance)
 	}
 
 	rules, before := &counts.Promotion, approved.Promotion
 	if rules.RequiredApprovers < before.RequiredApprovers {
-		c.add("", "%d instead of %d people have to approve what changes in %s", rules.RequiredApprovers, before.RequiredApprovers, c.app)
+		c.addRule("", fmt.Sprintf("%d instead of ", rules.RequiredApprovers), strconv.Itoa(before.RequiredApprovers), " people have to approve what changes in "+c.app)
 		rules.RequiredApprovers = before.RequiredApprovers
 	}
 	if before.RequireSecurityScan && !rules.RequireSecurityScan {
@@ -155,7 +183,9 @@ func (c *comparison) domain(wanted choristerv1alpha1.DomainSpec, approved *chori
 		if now == "" {
 			now = "internal"
 		}
-		c.add(wanted.Name, "%s/%s goes down from %s to %s, so what protects it as %s ends", c.app, wanted.Name, approved.Sensitivity, now, approved.Sensitivity)
+		// The first of the three texts is all that ClosedSince needs, because a domain has one sensitivity.
+		c.addFrame(frame{domain: wanted.Name, before: fmt.Sprintf("%s/%s goes down from ", c.app, wanted.Name), rule: true,
+			names: []string{fmt.Sprintf("%s to %s, so what protects it as %s ends", approved.Sensitivity, now, approved.Sensitivity)}})
 	}
 	counts.Consumes = nil
 	for _, consume := range wanted.Consumes {
@@ -186,14 +216,6 @@ func users(wanted []string, approved [][]string) (counts, missing []string, ok b
 	return counts, missing, len(counts) > 0
 }
 
-// who names those of a domain who get a way.
-func (c *comparison) who(domain string, computes []string) string {
-	if len(computes) == 0 || slices.Contains(computes, "") {
-		return fmt.Sprintf("everything in %s/%s", c.app, domain)
-	}
-	return fmt.Sprintf("%s in %s/%s", strings.Join(computes, ", "), c.app, domain)
-}
-
 // consume returns what counts of one entry. That can take several, if its services have other users.
 func (c *comparison) consume(domain string, wanted choristerv1alpha1.ConsumeRef, approved []choristerv1alpha1.ConsumeRef) []choristerv1alpha1.ConsumeRef {
 	var counts []choristerv1alpha1.ConsumeRef
@@ -206,7 +228,7 @@ func (c *comparison) consume(domain string, wanted choristerv1alpha1.ConsumeRef,
 		}
 		computes, missing, ok := users(wanted.Computes, before)
 		if len(missing) > 0 {
-			c.add(domain, "%s may reach %s in %s/%s on port %d", c.who(domain, missing), service, c.app, wanted.Domain, wanted.Port)
+			c.addUsers(domain, missing, ok, "may reach %s in %s/%s on port %d", service, c.app, wanted.Domain, wanted.Port)
 		}
 		if !ok {
 			continue
@@ -262,7 +284,7 @@ func (c *comparison) supplies(domain string, wanted, approved *choristerv1alpha1
 	})
 	if len(missing) > 0 {
 		inside, outside := c.reach(domain, wanted, missing...)
-		text := fmt.Sprintf("other domains of %s that declare it may reach %s in %s/%s, on port %d if it is a ChoCompute", c.app, strings.Join(missing, ", "), c.app, domain, wanted.Port)
+		text := fmt.Sprintf(" in %s/%s, on port %d if it is a ChoCompute", c.app, domain, wanted.Port)
 		if len(inside) > 0 {
 			text += fmt.Sprintf(". Those that declare it now: %s", strings.Join(inside, ", "))
 		} else {
@@ -272,7 +294,7 @@ func (c *comparison) supplies(domain string, wanted, approved *choristerv1alpha1
 		if len(outside) > 0 {
 			text += fmt.Sprintf(". It opens for other applications too: %s. A link reaches all that a domain supplies, so nobody there is asked again", strings.Join(outside, ", "))
 		}
-		c.add(domain, "%s", text)
+		c.addFrame(frame{domain: domain, before: fmt.Sprintf("other domains of %s that declare it may reach ", c.app), names: missing, after: text})
 	}
 	for i := range counts.Databases {
 		db := &counts.Databases[i]
@@ -313,8 +335,8 @@ func (c *comparison) links(wanted, approved []choristerv1alpha1.LinkSpec) []chor
 			}
 			computes, missing, ok := users(link.Computes, before)
 			if len(missing) > 0 {
-				c.add(consumer, "%s may reach %s/%s on port %d, once %s lets it in too. That is all that is supplied there, also what %s adds later",
-					c.who(consumer, missing), link.Target, link.TargetDomain, link.Port, link.Target, link.Target)
+				c.addUsers(consumer, missing, ok, "may reach %s/%s on port %d, once %s lets it in too. That is all that is supplied there, also what %s adds later",
+					link.Target, link.TargetDomain, link.Port, link.Target, link.Target)
 			}
 			if !ok {
 				continue

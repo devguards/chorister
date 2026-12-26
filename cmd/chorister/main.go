@@ -1333,7 +1333,13 @@ func newRequestsCmd() *cobra.Command {
 		Use:   "requests",
 		Short: "List promotion requests, and what applications want to open",
 		Long: `Lists ChoPromotionRequests with their current phase, approval count, and age, and then what applications want
-to open in production, with who has to approve it. Supports filtering by application, domain, and status.`,
+to open in production, with who has to approve it. Supports filtering by application, domain, and status.
+
+InForce means that all of what the request opened is approved and still declared, PartlyInForce that somebody took a
+part of it back since, and Closed that nothing of it holds any more. A link to another application is open only while
+that one declares it too: chorister admin access shows what is open.
+
+A change that isn't in the audit log yet has no request. It stands below the tables, with the reason.`,
 		Example: `  chorister requests
   chorister requests --status pending
   chorister requests --domain payments --app myproduct`,
@@ -1366,7 +1372,15 @@ to open in production, with who has to approve it. Supports filtering by applica
 				return err
 			}
 
-			if len(promotions)+len(openings) == 0 && namespace == "" {
+			waiting, err := q.ListWaiting(cmd.Context(), filters)
+			if apierrors.IsForbidden(err) {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "You may not list applications, so this doesn't say whether a change of "+
+					"one waits for the audit log. Until the log has it, there is no request for it")
+			} else if err != nil {
+				return err
+			}
+
+			if len(promotions)+len(openings)+len(waiting) == 0 && namespace == "" {
 				sayOverlooked(cmd, q, app, domain, ", or --namespace")
 			}
 			td := report.PromotionListReport(promotions)
@@ -1374,8 +1388,13 @@ to open in production, with who has to approve it. Supports filtering by applica
 			if err := renderOutput(cmd.OutOrStdout(), format, struct {
 				Promotions []query.PromotionInfo
 				Openings   []query.OpeningInfo
-			}{promotions, openings}, &td); err != nil || format != "table" || len(openings) == 0 {
+				Waiting    []query.WaitingInfo `json:",omitempty" yaml:",omitempty"`
+			}{promotions, openings, waiting}, &td); err != nil || format != "table" {
 				return err
+			}
+			defer sayWaiting(cmd.OutOrStdout(), waiting)
+			if len(openings) == 0 {
+				return nil
 			}
 			td = report.OpeningListReport(openings)
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nWhat applications want to open in production:")
@@ -1387,6 +1406,10 @@ to open in production, with who has to approve it. Supports filtering by applica
 				for _, why := range o.Cant {
 					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", safeText(why))
 				}
+				if o.Closed != "" {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nTaken back since %s was approved: %s\n",
+						safeText(o.Name), safeText(o.Closed))
+				}
 			}
 			return nil
 		},
@@ -1394,10 +1417,36 @@ to open in production, with who has to approve it. Supports filtering by applica
 	cmd.Flags().String("app", "", "Filter by application name")
 	cmd.Flags().String("domain", "", "Filter by domain name")
 	cmd.Flags().String("status", "",
-		"Filter by status: pending, approved, executing, completed, rejected, failed, replaced, inforce, all")
+		"Filter by status: pending, approved, executing, completed, rejected, failed, replaced, inforce, partlyinforce, "+
+			"closed, all")
 	cmd.Flags().String("namespace", "", "Look only in this namespace (if not given, in all that you may read)")
 	addOutputFlag(cmd)
 	return cmd
+}
+
+// sayWaiting says which changes nobody can approve yet, because the audit log doesn't have them.
+func sayWaiting(out io.Writer, waiting []query.WaitingInfo) {
+	for _, w := range waiting {
+		if !w.Changed {
+			_, _ = fmt.Fprintf(out, "\nThe audit log takes no events, so approvals for application %s don't count yet, "+
+				"and a new change waits: %s\n",
+				safeText(w.Application), safeText(w.Why))
+			continue
+		}
+		_, _ = fmt.Fprintf(out, "\nThe latest change of application %s waits until the audit log has it. "+
+			"Before that, nothing new opens and nobody can approve it.\n",
+			safeText(w.Application))
+		if w.Why == "" {
+			w.Why = "chorister hasn't said. It takes a few seconds. If it stays, see whether the controller runs"
+		}
+		_, _ = fmt.Fprintf(out, "  Why: %s\n", safeText(w.Why))
+		if len(w.ChangedBy) > 0 {
+			_, _ = fmt.Fprintf(out, "  Changed by: %s\n", safeText(strings.Join(w.ChangedBy, ", ")))
+		}
+		for _, o := range w.Opens {
+			_, _ = fmt.Fprintf(out, "  To be approved: %s\n", safeText(o))
+		}
+	}
 }
 
 // --- admin ---

@@ -221,6 +221,9 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, inspectErr
 	}
 	closeErr := goerrors.Join(inspectErr, r.closePaths(ctx, app, neighbours, owners))
+	if err := r.closeRequests(ctx, app); err != nil {
+		return ctrl.Result{}, r.notRecorded(ctx, app, closeErr, err)
+	}
 	if app.Status.Audited == nil {
 		// Another one can have had the name until a moment ago, and its end has to come first.
 		if err := checkApplications(ctx, r.live(), r.AuditLogger); err != nil {

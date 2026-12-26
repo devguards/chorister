@@ -127,7 +127,7 @@ func (r *ChoApplicationReconciler) settleOpenings(ctx context.Context, app *chor
 			return err
 		}
 		if len(missing) > 0 && req.Name == name && equality.Semantic.DeepEqual(req.Spec, wanted) && metav1.IsControlledBy(req, app) &&
-			req.Status.Phase != choristerv1alpha1.OpeningReplaced && req.Status.Phase != choristerv1alpha1.OpeningInForce {
+			!slices.Contains([]string{choristerv1alpha1.OpeningReplaced, choristerv1alpha1.OpeningInForce, choristerv1alpha1.OpeningPartlyInForce, choristerv1alpha1.OpeningClosed}, req.Status.Phase) {
 			current = req
 			continue
 		}
@@ -167,6 +167,53 @@ func (r *ChoApplicationReconciler) settleOpenings(ctx context.Context, app *chor
 		}
 	}
 	return r.decideOpening(ctx, app, current)
+}
+
+// lateSealClosed is what a request says for as long as this chorister can't check what a later one sealed.
+const lateSealClosed = "everything, because a later version of chorister may have sealed it, and this one can't check that. It holds again once that one is back"
+
+// closeRequests says in the requests that were approved what of them doesn't hold any more. Whoever reads InForce there
+// believes that a way is open. Ways close before the change is on record, so this doesn't wait for that either.
+func (r *ChoApplicationReconciler) closeRequests(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
+	list := &choristerv1alpha1.ChoOpeningRequestList{}
+	if err := r.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
+		return err
+	}
+	later := app.Status.InForceOfLater != nil || opening.Broken(app) && opening.OfLater(app)
+	counts, _ := opening.Counts(app)
+	for i := range list.Items {
+		req := &list.Items[i]
+		if req.Spec.Application != app.Name || !req.DeletionTimestamp.IsZero() {
+			continue
+		}
+		before := req.Status.DeepCopy()
+		if before.Closed == lateSealClosed && !later {
+			req.Status.Phase, req.Status.Closed = choristerv1alpha1.OpeningInForce, ""
+		}
+		if req.Status.Phase != choristerv1alpha1.OpeningInForce && req.Status.Phase != choristerv1alpha1.OpeningPartlyInForce {
+			continue // One that is closed stays that: if the same is open again, another request opened it.
+		}
+		closed, all, err := opening.ClosedSince(&req.Spec, counts)
+		if err != nil {
+			logf.FromContext(ctx).Error(err, "Could not read what ChoOpeningRequest wanted", "name", req.Name)
+			continue
+		}
+		switch {
+		case all && later:
+			req.Status.Phase, req.Status.Closed = choristerv1alpha1.OpeningClosed, lateSealClosed
+		case all:
+			req.Status.Phase, req.Status.Closed = choristerv1alpha1.OpeningClosed, opening.Some(closed, "; ")
+		case len(closed) > 0:
+			req.Status.Phase, req.Status.Closed = choristerv1alpha1.OpeningPartlyInForce, opening.Some(closed, "; ")
+		}
+		if equality.Semantic.DeepEqual(before, &req.Status) {
+			continue
+		}
+		if err := r.Status().Update(ctx, req); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // lookAtOthers notes which applications are at the other end of what app declares. If one has the name of

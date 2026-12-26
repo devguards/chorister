@@ -243,7 +243,7 @@ These are the most-used commands for day-to-day development.
 
 - [x] **CLI-4.1b — Links that wait for approval** (`docs/approve-a-link.md`)
   - The controller makes a ChoOpeningRequest for what an application wants to open in production. No command makes one
-  - `requests` lists them in a table of their own below the promotions: `(q *Querier) ListOpeningRequests`, `report.OpeningListReport` — columns: NAME, APPLICATION, STATUS, AGE, WAITS-FOR, OPENS. `--domain` finds those that open something for that domain. `--status` also takes `replaced` and `inforce`. With `--output json|yaml` the command prints an object with `Promotions` and `Openings`
+  - `requests` lists them in a table of their own below the promotions: `(q *Querier) ListOpeningRequests`, `report.OpeningListReport` — columns: NAME, APPLICATION, STATUS, AGE, WAITS-FOR, OPENS. `--domain` finds those that open something for that domain. `--status` also takes `replaced`, `inforce`, `partlyinforce` and `closed`. With `--output json|yaml` the command prints an object with `Promotions` and `Openings`, and `Waiting` if a change isn't in the audit log yet
   - `approve` and `reject` take the name of either kind. For a link, `approve` prints what opens, who changed the application and what else to know, and fails without `--confirm`. The rules are in `internal/approval`
   - `status --app` ends with the condition `OpeningsApproved` while something waits
   - **Test:** `cmd/chorister/approve_link_test.go` compares what the commands print with the page in `docs/`

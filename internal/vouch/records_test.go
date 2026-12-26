@@ -128,6 +128,7 @@ var records = map[string]string{
 	"ChoPromotionRequest.status.targetCluster":        "none: compared with where production is before anything is copied",
 
 	"ChoOpeningRequest.status.waitsFor":  "none: for people. The webhook judges by the application itself",
+	"ChoOpeningRequest.status.closed":    "none: for people. What is open is in status.inForce of the application",
 	"ChoOpeningRequest.status.writtenBy": "none: for people. The webhook judges by chorister.dev/since-approval of the application",
 	"ChoOpeningRequest.status.remarks":   "none: for people. The webhook judges by the application itself",
 	"ChoOpeningRequest.status.approvals": "seal: package approval",

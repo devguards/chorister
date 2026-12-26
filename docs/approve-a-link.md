@@ -95,6 +95,17 @@ supplies: {services: [api], port: 8080, consumers: [{application: shop, domain: 
 
 There are two requests: `chorister requests --app shop` and `chorister requests --app bank`. The link opens when both are approved. It closes as soon as one side takes it back.
 
+## What became of a request
+
+`STATUS` in `chorister requests` says it, and `kubectl get choopeningrequests -n cho-system` too:
+
+- `InForce`: all of it is approved and still declared. A link to another application is open only while that one declares it too, so look with `chorister admin access`.
+- `PartlyInForce`: somebody took a part of it back since. The command says which part.
+- `Closed`: nothing of it holds any more. It stays closed: if somebody declares the same again, that has a request of its own. While an older chorister can't check what a later one sealed, it is `Closed` too, and says so.
+- `Rejected`: somebody said no. `Replaced`: the application wants something else now.
+
+If you just declared a link and there is no request, look below the tables. chorister asks only once the audit log has the change. Until then the command says who changed the application, what will have to be approved and why the log doesn't take it. You have to be allowed to read the application for that.
+
 An approval is for the application that is there, and not for its name. If `bank` is deleted and somebody makes another `bank`, the link stays closed, and the request in `shop` says who made the new one and when. Whoever made it counts as somebody who changed `shop`, so they can't approve it there, also if others changed `bank` since. Each application keeps a sealed note of who made it. If somebody changed it while chorister's webhooks were off, or the key below is new, chorister doesn't know that any more. Then nobody can approve the link to it until somebody has taken it out of `shop` and declared it again. If you approved the link before there was a `bank` at all, chorister asks once more when there is one. So make both applications first, and then approve.
 
 ## Who may approve
