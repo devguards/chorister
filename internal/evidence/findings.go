@@ -1018,21 +1018,7 @@ func (s *summary) findForeign(f *findings) {
 			case ofItself:
 				s.findHindered(f, e, kind.found)
 			case ofPolicy:
-				opened := opens(name, e.detail("found"))
-				found := e.finding(pathOpen, "A network policy that is not from chorister", strings.TrimSuffix(name+" "+opened, " "))
-				if fields := e.detail("altered"); fields != "" {
-					found.title = "A network policy of chorister that something changed on its way into the cluster"
-					found.detail += ". Changed: " + fields
-				}
-				found.about = []string{name}
-				if e.ofTheCluster() {
-					found.advice = "It is there to keep others out of the audit log and the metrics. The check audit-log-access says whether the network is open now"
-				}
-				if e.ofTheCluster() {
-					f.add(found)
-				} else {
-					s.strays = append(s.strays, stray{episode: e, finding: found, policy: name, opens: opened})
-				}
+				s.addPolicy(f, e)
 			case ofGuest:
 				opened, advice := opens(name, e.detail("found")), "It can let others reach them"
 				if opened == access.OpensNothing {
@@ -1077,27 +1063,7 @@ func (s *summary) findForeign(f *findings) {
 				found.about = []string{name}
 				f.add(found)
 			case ofClaim, ofCluster:
-				if component := e.detail("component"); component != "" {
-					where = ", with the data of " + component
-					if e.detail("dataStillOn") != "" {
-						where = " of " + component
-					}
-				}
-				text := name + where + lost(e.who(), e.detail)
-				if state := e.detail("state"); state != "" {
-					text += ". It " + state
-				}
-				text += stillOn(e.detail)
-				what := "The volume of a component"
-				if kind.detail == ofCluster {
-					what = "The SGCluster of a database"
-				}
-				found := e.finding(notPromoted, what+" in production was deleted, or is another one", text)
-				found.about, found.advice = []string{name}, whoDidIt
-				if e.who() != "" {
-					found.advice = ""
-				}
-				f.add(found)
+				addDeleted(f, e, kind.detail == ofCluster, where)
 			case ofDatabase, ofChanges:
 				title := "A database in production had no backups, or they had a problem"
 				if kind.detail == ofChanges {
@@ -1111,21 +1077,7 @@ func (s *summary) findForeign(f *findings) {
 				found.about = []string{name}
 				f.add(found)
 			case ofObject:
-				text := name + where
-				if changed := e.detail("changed"); changed != "" {
-					text += ": " + changed
-				}
-				found := e.finding(changeFailed, "The content of an object changed, and nobody edited it", text)
-				found.about = []string{name}
-				found.advice = "Look for changes to the kinds of chorister (SchemasMissing) at that time"
-				if strings.HasPrefix(name, "ChoCluster ") {
-					found.rank, found.advice = rulesOff, "What changed in dns, observability, databaseBackups or withoutAuditLog counted for nothing. chorister went by the rest. "+found.advice
-				} else if strings.HasPrefix(name, "ChoDomainMembership ") {
-					found.advice = "The access went on, and ended, as somebody wrote it last. " + found.advice
-				} else {
-					found.advice = "No path opened because of it. " + found.advice
-				}
-				f.add(found)
+				addUnedited(f, e, where)
 			case ofMissing:
 				found := e.finding(notPromoted, "Something is missing in production that no promotion took away", name+where+lost(e.who(), e.detail)+stillOn(e.detail))
 				found.about, found.advice = []string{name}, whoDidIt
@@ -1138,6 +1090,72 @@ func (s *summary) findForeign(f *findings) {
 	}
 	s.findChanges(f, events)
 	s.findRefused(f, events)
+}
+
+// addPolicy adds a network policy that isn't from chorister. findPaths and findDifferences go on with it.
+func (s *summary) addPolicy(f *findings, e *episode) {
+	name := e.name
+	opened := opens(name, e.detail("found"))
+	found := e.finding(pathOpen, "A network policy that is not from chorister", strings.TrimSuffix(name+" "+opened, " "))
+	if fields := e.detail("altered"); fields != "" {
+		found.title = "A network policy of chorister that something changed on its way into the cluster"
+		found.detail += ". Changed: " + fields
+	}
+	found.about = []string{name}
+	if e.ofTheCluster() {
+		found.advice = "It is there to keep others out of the audit log and the metrics. The check audit-log-access says whether the network is open now"
+	}
+	if e.ofTheCluster() {
+		f.add(found)
+	} else {
+		s.strays = append(s.strays, stray{episode: e, finding: found, policy: name, opens: opened})
+	}
+}
+
+// addDeleted adds the volume of a component, or the SGCluster of a database, that somebody deleted.
+func addDeleted(f *findings, e *episode, isCluster bool, where string) {
+	name := e.name
+	if component := e.detail("component"); component != "" {
+		where = ", with the data of " + component
+		if e.detail("dataStillOn") != "" {
+			where = " of " + component
+		}
+	}
+	text := name + where + lost(e.who(), e.detail)
+	if state := e.detail("state"); state != "" {
+		text += ". It " + state
+	}
+	text += stillOn(e.detail)
+	what := "The volume of a component"
+	if isCluster {
+		what = "The SGCluster of a database"
+	}
+	found := e.finding(notPromoted, what+" in production was deleted, or is another one", text)
+	found.about, found.advice = []string{name}, whoDidIt
+	if e.who() != "" {
+		found.advice = ""
+	}
+	f.add(found)
+}
+
+// addUnedited adds an object that has another content without an edit.
+func addUnedited(f *findings, e *episode, where string) {
+	name := e.name
+	text := name + where
+	if changed := e.detail("changed"); changed != "" {
+		text += ": " + changed
+	}
+	found := e.finding(changeFailed, "The content of an object changed, and nobody edited it", text)
+	found.about = []string{name}
+	found.advice = "Look for changes to the kinds of chorister (SchemasMissing) at that time"
+	if strings.HasPrefix(name, "ChoCluster ") {
+		found.rank, found.advice = rulesOff, "What changed in dns, observability, databaseBackups or withoutAuditLog counted for nothing. chorister went by the rest. "+found.advice
+	} else if strings.HasPrefix(name, "ChoDomainMembership ") {
+		found.advice = "The access went on, and ended, as somebody wrote it last. " + found.advice
+	} else {
+		found.advice = "No path opened because of it. " + found.advice
+	}
+	f.add(found)
 }
 
 const ownAccountLine = "\"" + edits.Controller + "\" is somebody who used chorister's own account: chorister changes nothing in a sandbox and gives nobody access by itself.\n"
