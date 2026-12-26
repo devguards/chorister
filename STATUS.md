@@ -963,7 +963,10 @@ means:
   as nobody got anything, a sandbox `SandboxEdited` and `SandboxDeleted`, as there was no namespace, and
   a promotion request `PromotionRequested` and `PromotionDeleted`. A sandbox that was refused has `SandboxDeleted` as well when
   it goes. A dry run and a refused creation leave nothing. What is made while the webhooks are off, and deleted before the
-  controller sees it, leaves nothing either. (Tested with an API server, not tried on a cluster.)
+  controller sees it, leaves nothing either. Tried on a cluster on 2026-12-26: 80 ChoNetworks and 20 each of memberships, requests and sandboxes, made and
+  deleted at once, and the same during an update. Each creation and each deletion was in the log once and nothing was left over. But the log can also name `unknown` for a membership or a
+  sandbox that came and went, beside who really made it (see CHECKLIST.md). The log takes such a burst one event after the other, two to four a second
+  on a busy machine, and a request for a promotion made meanwhile waits for it: a minute and a half to almost three minutes.
 - **What people do in a sandbox**: making, editing or deleting a ChoDatabase, ChoCompute, ChoQueue,
   ChoCache or ChoStorage there is `SandboxComponentCreated`, `...Changed` or `...Deleted`, with who, when, the
   names of the fields that changed and the content, without values of variables, commands and labels. Several edits
@@ -973,7 +976,7 @@ means:
   and one after it are never the same event, and a request waits while the log is down.
   A component that is made and deleted within a second is in the log too, with who did both: for a ChoNetwork the webhook adds the finalizer
   at the creation, so the object stays until the log has its `NetworkCreated`, with the content, and `NetworkDeleted`. (Before that a cluster
-  had 31 of 80 such ChoNetworks in its log. Tested with an API server, not tried on a cluster since.) For the other kinds the note about the deletion names both,
+  had 31 of 80 such ChoNetworks in its log. On 2026-12-26 it had all 80, three times.) For the other kinds the note about the deletion names both,
   but the content isn't in the log then: `the controller did not see the component as this person left it`. Only while the webhooks are off can a component come and go unseen.
   Labels and annotations of the component aren't content. Nothing in the sandbox waits for this: while the log is
   down, the names wait on the objects and in the status of the ChoSandbox. Only the namespace
