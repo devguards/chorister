@@ -126,3 +126,66 @@ func TestAnotherApplicationWithTheNameOfTheLinkedOne(t *testing.T) {
 		})
 	}
 }
+
+// If nothing trustworthy says what was approved, everything closes and the strictest rules hold, until people
+// approve easier ones by these rules. The evidence has the whole course: from when to when, and who approved it.
+func TestTheStrictestRulesHoldAfterARefusal(t *testing.T) {
+	const cleo, dora = "cleo@example.com", "dora@example.com"
+	const strict, easy = `"policy":{"compliance":"regulated","promotion":{"requiredApprovers":2,"allowedRoles":["org-admin"],"requireSecurityScan":true}}`,
+		`"policy":{"compliance":"standard","promotion":{"requiredApprovers":1,"allowedRoles":["developer"]}}`
+	says := func(rules, domains string) string {
+		return strings.Replace(spec(domains, ""), `"owners"`, rules+`,"owners"`, 1)
+	}
+	restricted := strings.NewReplacer(`"web"`, `"web","sensitivity":"restricted"`, `{"name":"data"`, `{"name":"data","sensitivity":"restricted"`)
+	const easier = "1 instead of 2 people have to approve what changes in shop; promotions in shop don't wait for a scan of their images any more; everybody with the role developer can approve what changes in shop"
+	const holds = "- In application shop, nothing trustworthy said any more at 2025-03-05 12:00:00 (event 5) what was approved. chorister closed all of its ways then, and the strictest rules hold since: " +
+		"2 approvals for each domain, by somebody with one of these roles: org-admin; a scan before each promotion; compliance regulated; restricted: web, data. "
+	about := func(actor, action, request string, details ...string) audit.Event {
+		return logged(actor, action, appShop, append([]string{"request", request}, details...)...)
+	}
+	begins := []audit.Event{
+		logged(dana, actionApplicationCreated, appShop, "spec", says(easy, webReads+","+dataSells)), about(dana, actionOpeningAsked, "shop-opens-1"),
+		about(cleo, actionOpeningApproved, "shop-opens-1"), about(edits.Controller, actionInForce, "shop-opens-1", "approvedBy", cleo, "writtenBy", dana),
+		logged("unknown", actionInForceRefused, appShop, "claims", "all of it", "reason", "no seal", "inForce",
+			`{`+strict+`,"domains":[{"name":"web","sensitivity":"restricted"},{"name":"data","sensitivity":"restricted"}],"approvers":2}`),
+	}
+	declaresStrict := logged(dana, actionApplicationChanged, appShop, "spec", says(strict, restricted.Replace(webAlone+","+dataAlone)))
+	asksAgain := []audit.Event{declaresStrict,
+		logged(dana, actionApplicationChanged, appShop, "spec", says(easy, webReads+","+dataSells)),
+		about(dana, actionOpeningAsked, "shop-opens-2")}
+	approves := func(rules string, who ...string) (events []audit.Event) {
+		for _, one := range who {
+			events = append(events, about(one, actionOpeningApproved, "shop-opens-2"))
+		}
+		return append(events, about(edits.Controller, actionInForce, "shop-opens-2", "approvedBy", strings.Join(who, ", "), "writtenBy", dana, "rules", rules))
+	}
+	wrong := []string{"Somebody approved a link", "without an approval", "No person approved"}
+	for name, test := range map[string]struct {
+		days        int
+		later       []audit.Event
+		want, never []string
+	}{
+		"easier ones wait": {200, nil, []string{holds + "Nobody has approved easier ones since then. These wait for approval: the compliance of shop goes down from regulated to standard; " + easier,
+			"chorister closed it at 2025-03-05 12:00:00 (event 5)"}, wrong},
+		"the application asks for nothing easier": {200, []audit.Event{declaresStrict}, []string{holds + "Nobody has approved easier ones since then, and the application asks for none"}, wrong},
+		"two approved easier ones": {200, append(asksAgain, approves("2 of org-admin, for each domain", cleo, dora)...),
+			[]string{holds + "They held until 2025-03-11 12:00:00 (event 11). Then cleo@example.com, dora@example.com had approved easier ones with request shop-opens-2, by the rules \"2 of org-admin, for each domain\": the compliance of shop goes down from regulated to standard; " + easier,
+				"| by cleo@example.com, dora@example.com with request shop-opens-2 of application shop at 2025-03-11 12:00:00 (event 11) | no | since 2025-03-11 12:00:00",
+				"Part 2 says which rules held after that"}, append(wrong, "Nobody has approved")},
+		"one alone approved them": {200, append(asksAgain, approves("2 of org-admin, for each domain", cleo)...), []string{"the log has 1 approval of 2 that it took"}, nil},
+		"again":                   {200, []audit.Event{begins[4]}, []string{holds + "They held until 2025-03-06 12:00:00 (event 6), when it happened again", "said any more at 2025-03-06 12:00:00 (event 6)"}, wrong},
+		"they hold since before the period, and the application declares them": {93, append(asksAgain[:1:1], logged(ada, "NothingElse", appShop), logged(ada, "NothingElse", appShop), asksAgain[1], asksAgain[2]),
+			[]string{holds + "Nobody has approved easier ones since then. These wait"}, wrong},
+		"over before the period": {86, append(append(asksAgain, approves("2 of org-admin", cleo, dora)...), logged(ada, "NothingElse", appShop), logged(ada, "NothingElse", appShop), logged(ada, "NothingElse", appShop)),
+			nil, append(wrong, "nothing trustworthy")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log := chainOf(t, test.days, append(begins[:5:5], test.later...)...)
+			log.Earlier = stillOpen(log, shop, nil)
+			s := newSummary(&Manifest{Application: shop, CollectedAt: log.Read, Period: Period{From: log.From, To: log.Read}}, &content{log: log})
+			s.findingsSection()
+			s.linksSection()
+			expectText(t, s.String(), test.want, test.never)
+		})
+	}
+}

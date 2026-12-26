@@ -926,6 +926,7 @@ func (s *summary) linksSection() {
 		s.list(waited)
 	}
 	s.sayWaits()
+	s.sayRefused(first)
 	s.sayReplaced(first)
 	s.outside(first)
 

@@ -23,6 +23,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/opening"
 )
 
 // What an approval is worth: what chorister remarked about whoever gave it, and since when it counts no more.
@@ -74,62 +75,166 @@ func (s *summary) approversOf(e *audit.Record) (who, rest string) {
 	return text(strings.TrimSuffix(strings.TrimPrefix(who, ", "), ", ")), text(strings.Join(strings.Fields(rest), " "))
 }
 
-// lapse is about approvals that count no more since an event.
+// lapse is about approvals that count no more since an event: those of links with an application that isn't the
+// same any more, or after a refusal all of them.
 type lapse struct {
 	since *audit.Record
-	// what isn't approved any more, as requests say it.
+	// what waits for approval because of it, as requests say it. After a refusal that are the rules only.
 	what []string
-	// over is the event after which none of it waits, or it waits because of yet another application.
+	// over is the event after which none of it waits, or it waits because of something that happened later.
 	over *audit.Record
 }
 
-// lapses plays the log, and returns when approvals ended that count for links of the application.
-func (s *summary) lapses() (all []*lapse) {
+// easier returns the rules of what d declares that aren't in force, because they are easier than those that are.
+func (d *declaration) easier() []choristerv1alpha1.Opening {
+	rules := d.DeepCopy()
+	rules.Spec.Links, rules.Spec.Policy.Network = nil, nil
+	for i := range rules.Spec.Domains {
+		rules.Spec.Domains[i].Consumes, rules.Spec.Domains[i].Supplies = nil, nil
+	}
+	_, missing := opening.Within(rules, d.approved)
+	return missing
+}
+
+// lapses plays events, the oldest first, and returns when approvals ended that count for application.
+func lapses(events []audit.Record, application string) (all []*lapse) {
 	apps := map[string]*declaration{}
-	events := s.linkEvents()
 	for i := range events {
 		e := &events[i]
 		if e.Seq == 0 || !about(e, e.Application) || !slices.Contains(declaring, e.Action) && !isEnd(e.Action) {
 			continue
 		}
 		app := apps[e.Application]
-		var before, now []choristerv1alpha1.Opening
+		var before, now, eased, easier []choristerv1alpha1.Opening
 		if app != nil {
 			_, before = app.inForce()
+			eased = app.easier()
 		}
 		if app, _ = app.play(e); app != nil {
 			_, now = app.inForce()
+			easier = app.easier()
 		}
 		apps[e.Application] = app
 		for _, l := range all {
 			if l.over != nil || l.since.Application != e.Application {
 				continue
 			}
-			again := e.Action == actionOtherReplaced && e.Details["otherApplication"] == l.since.Details["otherApplication"]
-			if again || !slices.ContainsFunc(now, func(o choristerv1alpha1.Opening) bool { return slices.Contains(l.what, o.Text) }) {
+			again := e.Action == l.since.Action && e.Details["otherApplication"] == l.since.Details["otherApplication"]
+			if l.since.Action == actionInForceRefused { // Taking out what is easier doesn't end the rules that hold.
+				if again || isEnd(e.Action) || e.Action == actionInForce && len(eased) > 0 {
+					l.over = e
+				} else {
+					l.what = nil
+					for _, o := range easier {
+						l.what = append(l.what, o.Text)
+					}
+				}
+			} else if again || !slices.ContainsFunc(now, func(o choristerv1alpha1.Opening) bool { return slices.Contains(l.what, o.Text) }) {
 				l.over = e
 			}
 		}
-		if e.Action != actionOtherReplaced || e.Application != s.m.Application && e.Details["otherApplication"] != s.m.Application {
-			continue
-		}
 		l := &lapse{since: e}
-		for _, o := range now {
-			if !slices.Contains(before, o) {
+		switch {
+		case e.Action == actionInForceRefused && e.Application == application:
+			for _, o := range easier {
 				l.what = append(l.what, o.Text)
 			}
+		case e.Action == actionOtherReplaced && (e.Application == application || e.Details["otherApplication"] == application):
+			for _, o := range now {
+				if !slices.Contains(before, o) {
+					l.what = append(l.what, o.Text)
+				}
+			}
+		default:
+			continue
 		}
 		all = append(all, l)
 	}
 	return all
 }
 
+// lapsesBefore returns the events in log.Earlier since when approvals counted no more when the period began.
+func lapsesBefore(log *audit.Excerpt, application string) (needed []uint64) {
+	for _, l := range lapses(append(log.EarlierRecords(), log.Records()...), application) {
+		if l.over == nil || !l.over.Timestamp.Before(log.From) {
+			needed = append(needed, l.since.Seq)
+		}
+	}
+	return needed
+}
+
+// rulesText says which rules are in content, and whether these are the strictest ones there are.
+func rulesText(c opening.Content) (said string, strictest bool) {
+	rules := c.Policy.Promotion
+	parts := []string{fmt.Sprintf("%s for each domain, by somebody with one of these roles: %s", number(max(rules.RequiredApprovers, 1), "approval", "approvals"), strings.Join(rules.AllowedRoles, ", "))}
+	if rules.RequireSecurityScan {
+		parts = append(parts, "a scan before each promotion")
+	}
+	if c.Policy.Compliance != "" {
+		parts = append(parts, "compliance "+c.Policy.Compliance)
+	}
+	strictest = rules.RequiredApprovers > 1 && slices.Equal(rules.AllowedRoles, []string{"org-admin"}) && rules.RequireSecurityScan && c.Policy.Compliance == "regulated"
+	var restricted []string
+	for _, d := range c.Domains {
+		if d.Sensitivity == "restricted" {
+			restricted = append(restricted, d.Name)
+		}
+	}
+	if len(restricted) > 0 {
+		parts = append(parts, "restricted: "+strings.Join(restricted, ", "))
+	}
+	return strings.Join(parts, "; "), strictest && len(restricted) == len(c.Domains)
+}
+
+// sayRefused says which rules held after chorister refused what was said to be approved, and who approved easier ones.
+func (s *summary) sayRefused(first uint64) {
+	var items []string
+	for _, l := range lapses(s.linkEvents(), s.m.Application) {
+		e := l.since
+		if e.Action != actionInForceRefused || e.Seq < first || l.over != nil && s.before(l.over) {
+			continue
+		}
+		said := fmt.Sprintf("In application %s, nothing trustworthy said any more at %s (event %d) what was approved. chorister closed all of its ways then, and ",
+			text(e.Application), at(e.Timestamp), e.Seq)
+		if rules, err := opening.Parse(e.Details["inForce"]); err != nil {
+			said += "the event doesn't show which rules hold since"
+		} else if rules, strictest := rulesText(rules); strictest {
+			said += "the strictest rules hold since: " + text(rules)
+		} else {
+			said += "these rules hold since: " + text(rules)
+		}
+		what := text(strings.Join(l.what, "; "))
+		switch over := l.over; {
+		case over == nil && what == "":
+			said += ". Nobody has approved easier ones since then, and the application asks for none"
+		case over == nil:
+			said += ". Nobody has approved easier ones since then. These wait for approval: " + what
+		case over.Action == actionInForce:
+			who, _ := s.approversOf(over)
+			said += fmt.Sprintf(". They held until %s (event %d). Then %s had approved easier ones with request %s", at(over.Timestamp), over.Seq, who, text(over.Details[ofRequest]))
+			if rules := over.Details["rules"]; rules != "" {
+				said += `, by the rules "` + text(rules) + `"`
+			}
+			said += ": " + what
+		case isEnd(over.Action):
+			said += ". They held until the application was deleted " + by(over)
+		default:
+			said += fmt.Sprintf(". They held until %s (event %d), when it happened again", at(over.Timestamp), over.Seq)
+		}
+		items = append(items, said)
+	}
+	if len(items) > 0 {
+		s.line("When what was approved counted no more:\n")
+		s.list(items)
+	}
+}
+
 // sayReplaced lists the links that closed because another application has the name of the one they were approved for.
 func (s *summary) sayReplaced(first uint64) {
 	var items []string
-	for _, l := range s.lapses() {
+	for _, l := range lapses(s.linkEvents(), s.m.Application) {
 		e := l.since
-		if e.Seq < first || l.over != nil && s.before(l.over) {
+		if e.Action != actionOtherReplaced || e.Seq < first || l.over != nil && s.before(l.over) {
 			continue
 		}
 		said := []string{fmt.Sprintf("In application %s, what was approved for links with %s counts no more since %s (event %d), so they are closed. %s",

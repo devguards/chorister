@@ -918,7 +918,7 @@ func stillOpen(log *audit.Excerpt, application string, memberships []choristerv1
 			needed[said[len(said)-1].Seq] = true
 		}
 	}
-	for _, seq := range slices.Concat(declarations(log, application), waitingBefore(log), approvalsOfWays(log, application)) {
+	for _, seq := range slices.Concat(declarations(log, application), waitingBefore(log), approvalsOfWays(log, application), lapsesBefore(log, application)) {
 		needed[seq] = true
 	}
 	for _, line := range log.Earlier {
@@ -1303,7 +1303,11 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			found.detail = fmt.Sprintf("in the name of %s in request %s, which ended as failed. The reason: %s", e.Details["named"], name, e.Details["reason"])
 		case actionInForceRefused:
 			found.title = "Nothing trustworthy said any more what was approved in an application"
-			found.detail = fmt.Sprintf("The status of %s said that this is approved: %s. chorister closed all links of the application. The reason: %s", e.Resource, e.Details["claims"], e.Details["reason"])
+			found.detail = fmt.Sprintf("The status of %s said that this is approved: %s. chorister closed all links of the application. The reason: %s", e.Resource, e.Details["claims"], strings.TrimSuffix(e.Details["reason"], "."))
+			if about(e, s.m.Application) {
+				found.detail += ". Part 2 says which rules held after that, and who approved easier ones"
+				found.look = []string{"part 2"}
+			}
 			found.about, found.advice = []string{e.Resource}, whoDidIt
 		case actionOpeningIgnored:
 			found.title = "An approval that chorister did not count"

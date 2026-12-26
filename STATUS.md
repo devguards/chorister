@@ -168,7 +168,9 @@ means:
   seconds after it, closed again once taken back, for links in one application and between two, a host outside and a public path. What was
   open stayed open while a new link waited, and while both pods of chorister were away. An application from before approvals had its link
   closed until somebody approved it. The author, a member, and an account made an approver after the change were refused. How to use it, and
-  what it can't prevent: [docs/approve-a-link.md](docs/approve-a-link.md).
+  what it can't prevent: [docs/approve-a-link.md](docs/approve-a-link.md). The evidence names who approved each link, each host and each public
+  path in the application, and the promotion that brought the ChoNetwork, with what chorister remarked about an approver. It says when an approval counted no
+  more and why, and after `InForceRefused` which rules held from when to when, and who approved easier ones (tested with events, not on a cluster).
 - **ChoNetwork** → internet ingress and an egress allowlist for a domain. What it no longer
   declares, or isn't valid any more (an administrator took the host off the application's
   allowlist, say), is closed; the other direction stays. Deleting it closes both. That and
