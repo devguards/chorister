@@ -134,6 +134,22 @@ func mustCollectDeleted(t *testing.T, log *audit.Excerpt, event uint64) *Bundle 
 	return b
 }
 
+// It can take long until the application is gone, because its databases get a last backup first. Nobody shall take
+// the time when chorister was done for the time when somebody deleted it.
+func TestDeletionThatTookLong(t *testing.T) {
+	for asked, want := range map[string]string{
+		"2025-03-03T11:51:00Z": "deleted at 2025-03-03 12:00:00 by ada@example.com (event 3, asked for at 2025-03-03 11:51:00).",
+		"2025-03-03T11:59:30Z": "deleted at 2025-03-03 12:00:00 by ada@example.com (event 3).",
+	} {
+		b := mustCollectDeleted(t, chainOf(t, 120, founded([]audit.Event{logged(ada, actionApplicationCreated, appShop),
+			logged(ada, actionApplicationDeleted, appShop, "deletedAt", asked)})...), 0)
+		if r := Verify(b.Files, Trust{Digest: b.Digest()}); len(r.Problems) > 0 {
+			t.Fatalf("got %q", r.Problems)
+		}
+		expectText(t, string(b.Files[SummaryFile]), []string{want}, nil)
+	}
+}
+
 func expectText(t *testing.T, text string, want []string, never []string) {
 	t.Helper()
 	for _, want := range want {

@@ -278,7 +278,7 @@ func (r *Result) checkDeletion(m *Manifest, log *audit.Excerpt, allowPartial boo
 		r.problem("%s says that the application was deleted, but: %v", ManifestFile, err)
 		return
 	}
-	if said := all[found].deletion(); said.Event != m.Deleted.Event || said.By != m.Deleted.By || said.Gone != m.Deleted.Gone || !said.At.Equal(m.Deleted.At) {
+	if said := all[found].deletion(); said.Event != m.Deleted.Event || said.By != m.Deleted.By || said.Gone != m.Deleted.Gone || !said.At.Equal(m.Deleted.At) || !said.Asked.Equal(m.Deleted.Asked) {
 		r.problem("%s says that the application was deleted %s, but the audit log says %s", ManifestFile, m.Deleted, said)
 		return
 	}

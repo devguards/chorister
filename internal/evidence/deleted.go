@@ -53,6 +53,9 @@ type Deletion struct {
 	Event uint64    `json:"event"`
 	At    time.Time `json:"at"`
 	By    string    `json:"by"`
+	// Asked is when somebody asked for it, if chorister took more than a minute: first a production database gets its
+	// last backup, for instance.
+	Asked time.Time `json:"asked,omitzero"`
 	// Gone is there if somebody took it away past chorister. It says when, as far as that is
 	// known, and At is when chorister noticed.
 	Gone string `json:"gone,omitempty"`
@@ -62,7 +65,11 @@ func (d *Deletion) String() string {
 	if d.Gone != "" {
 		return fmt.Sprintf("past chorister %s, nobody knows by whom (event %d)", d.Gone, d.Event)
 	}
-	return fmt.Sprintf("at %s by %s (event %d)", at(d.At), d.By, d.Event)
+	asked := ""
+	if !d.Asked.IsZero() {
+		asked = ", asked for at " + at(d.Asked)
+	}
+	return fmt.Sprintf("at %s by %s (event %d%s)", at(d.At), d.By, d.Event, asked)
 }
 
 // goneFiles is what the manifest of a deleted application has to say is missing: this and nothing else.
@@ -85,6 +92,8 @@ func (l *life) deletion() *Deletion {
 	d := &Deletion{Event: l.deleted.Seq, At: l.deleted.Timestamp, By: l.deleted.Actor}
 	if l.deleted.Action == actionApplicationGone {
 		d.Gone = cmp.Or(whenGone(func(key string) string { return l.deleted.Details[key] }), "before "+at(d.At))
+	} else if asked, err := time.Parse(time.RFC3339, l.deleted.Details["deletedAt"]); err == nil && d.At.Sub(asked) > time.Minute {
+		d.Asked = asked
 	}
 	return d
 }
