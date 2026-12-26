@@ -119,7 +119,7 @@ func TestMembershipRoles(t *testing.T) {
 			if !approves && tc.rejects != nil {
 				want = tc.rejects
 			}
-			roles, err := MembershipRoles(context.Background(), c, pr, tc.identity, approves, now)
+			roles, _, err := MembershipRoles(context.Background(), c, pr, tc.identity, approves, now)
 			if err != nil {
 				t.Fatalf("%s: %v", tc.identity, err)
 			}

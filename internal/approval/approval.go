@@ -39,6 +39,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 // rolePreference orders membership roles from most to least privileged.
@@ -71,22 +72,34 @@ func ImagesProblem(pr *choristerv1alpha1.ChoPromotionRequest) string {
 // application and domain of pr, based on ChoDomainMembership resources in its namespace.
 // An org-admin membership counts for every domain of its application. Expired,
 // deprovisioned, invalid or deleted memberships never grant a role.
-// For an approval the audit log must have the latest change of the membership. A rejection
-// opens nothing, so it doesn't wait for that.
-func MembershipRoles(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, identity string, approves bool, now time.Time) ([]string, error) {
+// For an approval the audit log must have the latest change of the membership, and it may not be the
+// work of whoever asked, after they did: refused says so. A rejection opens nothing, so it doesn't wait for that.
+func MembershipRoles(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, identity string, approves bool, now time.Time) (roles []string, refused, err error) {
 	memberships, err := readableMemberships(ctx, c, pr.Namespace)
 	if err != nil {
-		return nil, fmt.Errorf("list ChoDomainMemberships: %w", err)
+		return nil, nil, fmt.Errorf("list ChoDomainMemberships: %w", err)
 	}
-
-	var roles []string
 	for _, m := range memberships {
 		if !isFor(&m, pr, identity) || ended(&m, now) != "" || approves && waitsForLog(&m) {
 			continue
 		}
+		if approves {
+			if _, no := byPromoter(pr, &m); no != nil {
+				refused = no
+				continue
+			}
+		}
 		roles = append(roles, m.Spec.Role)
 	}
-	return roles, nil
+	return roles, refused, nil
+}
+
+// byPromoter is byAuthor for the promotion pr. Without the key it says nothing: the webhook judges.
+func byPromoter(pr *choristerv1alpha1.ChoPromotionRequest, m *choristerv1alpha1.ChoDomainMembership) (remark string, refused error) {
+	if !vouch.HasKey() {
+		return "", nil
+	}
+	return byAuthor(promotedBy(pr), m)
 }
 
 // isFor tells whether m is about identity and the application and domain of pr.
@@ -127,6 +140,8 @@ type Standing struct {
 	Waits string
 	// Until is when the membership ends, or nil.
 	Until *metav1.Time
+	// Remark is what others should know about the membership.
+	Remark string
 }
 
 // StandingOf returns where a, an approval of pr, stands at now. Another role that the approver
@@ -144,10 +159,12 @@ func StandingOf(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoP
 		}
 		if why := ended(&m, now); why != "" {
 			lost = append(lost, fmt.Sprintf("their membership %s %s", m.Name, why))
+		} else if remark, no := byPromoter(pr, &m); no != nil {
+			lost = append(lost, no.Error())
 		} else if waitsForLog(&m) {
-			waits = &Standing{Waits: m.Name, Until: m.Spec.ExpiresAt}
+			waits = &Standing{Waits: m.Name, Until: m.Spec.ExpiresAt, Remark: remark}
 		} else {
-			return Standing{Until: m.Spec.ExpiresAt}, nil
+			return Standing{Until: m.Spec.ExpiresAt, Remark: remark}, nil
 		}
 	}
 	switch {
@@ -228,15 +245,27 @@ func HasRole(roles []string, role string) bool {
 	return false
 }
 
-// CanApprove checks the identity-independent approval rules: the request must
-// be pending and say what it covers, the approver must not be the requester
+// Independent says why approver can't approve pr, whatever their role: it takes a person, and
+// another one than whoever asked.
+func Independent(pr *choristerv1alpha1.ChoPromotionRequest, approver string) error {
+	if opening.IsServiceAccount(approver) {
+		return fmt.Errorf("%q is a service account, and this takes a person", approver)
+	}
+	if SamePerson(pr.Spec.RequestedBy, approver) {
+		return fmt.Errorf("requester %q cannot approve their own promotion request", approver)
+	}
+	return nil
+}
+
+// CanApprove checks the approval rules that don't depend on roles: the request must
+// be pending and say what it covers, the approver must be Independent
 // (separation of duties), and each identity may approve at most once.
 func CanApprove(pr *choristerv1alpha1.ChoPromotionRequest, approver string) error {
 	if err := checkPending(pr); err != nil {
 		return err
 	}
-	if SamePerson(pr.Spec.RequestedBy, approver) {
-		return fmt.Errorf("requester %q cannot approve their own promotion request", approver)
+	if err := Independent(pr, approver); err != nil {
+		return err
 	}
 	for _, a := range pr.Status.Approvals {
 		if SamePerson(a.Approver, approver) {
@@ -260,9 +289,12 @@ func Approve(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoProm
 	if err := CanApprove(pr, identity); err != nil {
 		return "", err
 	}
-	roles, err := MembershipRoles(ctx, c, pr, identity, true, now)
+	roles, refused, err := MembershipRoles(ctx, c, pr, identity, true, now)
 	if err != nil {
 		return "", err
+	}
+	if len(roles) == 0 && refused != nil {
+		return "", refused
 	}
 	if len(roles) == 0 {
 		return "", fmt.Errorf("%q has no active ChoDomainMembership for application %q domain %q that the audit log knows, and approval rights come from memberships",
@@ -353,7 +385,7 @@ func Reject(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromo
 	rejection := &choristerv1alpha1.PromotionRejection{RejectedBy: identity, RejectedAt: metav1.NewTime(now)}
 	message := fmt.Sprintf("Withdrawn by the requester %s via %s", identity, via)
 	if identity != pr.Spec.RequestedBy {
-		roles, err := MembershipRoles(ctx, c, pr, identity, false, now)
+		roles, _, err := MembershipRoles(ctx, c, pr, identity, false, now)
 		if err != nil {
 			return err
 		}
@@ -386,7 +418,7 @@ func CheckRejection(ctx context.Context, c client.Client, pr *choristerv1alpha1.
 	if rejection.Role == "" && rejection.RejectedBy == pr.Spec.RequestedBy {
 		return nil
 	}
-	roles, err := MembershipRoles(ctx, c, pr, rejection.RejectedBy, false, now)
+	roles, _, err := MembershipRoles(ctx, c, pr, rejection.RejectedBy, false, now)
 	if err != nil {
 		return err
 	}

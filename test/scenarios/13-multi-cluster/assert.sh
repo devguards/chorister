@@ -196,7 +196,7 @@ assert_promotion_to_production_cluster() {
   _assert_pass "ChoPromotionRequest created"
 
   # Approve as a second identity — the requester cannot self-approve.
-  cho_grant_approver "$APP_NAME" "$DOMAIN" >/dev/null 2>&1 || true
+  grant_approver default "$APP_NAME" "$DOMAIN" >/dev/null 2>&1 || true
   output="$(cho_approve "$PR_NAME" 2>&1)" || true
 
   # Wait for completion.

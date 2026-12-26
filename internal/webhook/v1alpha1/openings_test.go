@@ -858,7 +858,7 @@ var _ = Describe("Approval of what an application opens", func() {
 		edit(account, shop, link)
 		settle()
 		cat := gives(account, "cat@x", "cat")
-		says := And(ContainSubstring("The same service account wrote the change and made cat@x an approver"), ContainSubstring("can't tell who was behind it"))
+		says := And(ContainSubstring("The same service account changed application \""+shop.Name+"\" and made cat@x an approver"), ContainSubstring("can't tell who was behind it"))
 		Expect(approves("cat@x", shop)).To(Succeed())
 		settle()
 		Expect(shop.Status.InForce.ApprovedBy).To(Equal([]string{"cat@x"}))

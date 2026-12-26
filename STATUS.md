@@ -636,8 +636,13 @@ means:
   - An approval by a role that the application's `allowedRoles` don't count is
     refused with the roles that count. CLI and web say so before they send
     it, if the approver may read the `ChoApplication`; else the webhook does.
-  - The requester can never approve their own request; each identity counts
-    at most once (enforced in CLI, web, controller counting, and webhook). Somebody who changed the content in the
+  - The requester can never approve their own request, and no service account can: it takes a person. Each identity counts
+    at most once (enforced in CLI, web, controller counting, and webhook).
+  - An approver whom the requester made with a membership after the request doesn't count, also if the requester only
+    changed that membership then. If they did it before, the approval counts, and `status.approvals[].remark` and the event
+    `PromotionApprovalGiven` say so. A service account that asks and writes the memberships too (GitOps) gets the same remark, whenever
+    that was. If chorister doesn't know who wrote a membership, it counts for nobody until it is made again.
+  - Somebody who changed the content in the
     sandbox and didn't ask for the promotion can approve it. Part 1 of the evidence has that
     under "Allowed, but look at it" if nobody else approved it and one approval was enough.
   - The ChoPromotionRequest validating webhook intercepts **status**

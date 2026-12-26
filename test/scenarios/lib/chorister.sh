@@ -116,23 +116,16 @@ cho_as() {
 # cho_approve <id>
 # Approves as the dedicated scenario approver identity. The approver must
 # hold an active ChoDomainMembership — create one first with
-# cho_grant_approver <app> <domain>.
+# grant_approver <home namespace> <app> <domain>.
 SCENARIO_APPROVER="${SCENARIO_APPROVER:-approver@scenario.test}"
 
 cho_approve() {
   cho_as "$SCENARIO_APPROVER" approve "$1" --confirm
 }
 
-# cho_grant_approver <app> <domain>
-# Grants the scenario approver an org-admin membership so it can approve.
-cho_grant_approver() {
-  local app="$1" domain="$2"
-  cho admin member add --app "$app" --domain "$domain" \
-    --identity "$SCENARIO_APPROVER" --role org-admin
-}
-
-# grant_approver <home namespace> <app> <domain>: as cho_grant_approver, for an application in any
-# namespace. Another administrator does it than the one who runs the scenario and declares the ways.
+# grant_approver <home namespace> <app> <domain>: makes the scenario approver an org-admin, so it can
+# approve. Another administrator does it than the one who runs the scenario, declares the ways and asks
+# for promotions: an approver whom that one makes afterwards doesn't count.
 grant_approver() {
   kctl --as=granter@scenario.test --as-group=system:masters --as-group=system:authenticated apply -f - >/dev/null <<Y
 apiVersion: chorister.dev/v1alpha1

@@ -97,7 +97,7 @@ type PromotionApproval struct {
 	ApplicationGeneration int64 `json:"applicationGeneration,omitempty"`
 
 	// remark is what others should know about the approver, such as that an author of the change made
-	// them one. The webhook fills it in, for what an application opens.
+	// them one, or whoever asked. The webhook fills it in.
 	// +optional
 	Remark string `json:"remark,omitempty"`
 

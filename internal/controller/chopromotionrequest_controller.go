@@ -789,14 +789,13 @@ func (r *ChoPromotionRequestReconciler) recordedApprovals(ctx context.Context, p
 }
 
 // validApprovals returns the approvals that the webhook admitted, from allowed
-// roles. Each approver counts at most once, and the requester can never approve
-// their own request.
+// roles. Each approver counts at most once, and only if they are independent.
 func validApprovals(pr *choristerv1alpha1.ChoPromotionRequest, allowedRoles []string) []choristerv1alpha1.PromotionApproval {
 	var valid []choristerv1alpha1.PromotionApproval
 	seen := map[string]bool{}
 	for _, a := range pr.Status.Approvals {
 		who := strings.ToLower(strings.TrimSpace(a.Approver))
-		if seen[who] || approval.SamePerson(a.Approver, pr.Spec.RequestedBy) || !approval.Sealed(pr, a) {
+		if seen[who] || approval.Independent(pr, a.Approver) != nil || !approval.Sealed(pr, a) {
 			continue
 		}
 		seen[who] = true

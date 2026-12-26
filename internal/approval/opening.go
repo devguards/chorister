@@ -78,7 +78,7 @@ func openingRoles(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 			continue
 		}
 		if app != nil && vouch.HasKey() { // Without the key, the webhook judges.
-			said, no := byAuthor(app, &m)
+			said, no := byAuthor(changedBy(app), &m)
 			if no != nil {
 				refused = no
 				continue

@@ -245,9 +245,26 @@ func approvedIn(c client.Client, app *choristerv1alpha1.ChoApplication) {
 
 // asWebhook does with each change of an application what chorister's webhook does, which these tests don't
 // have: it notes what is kept of what was approved. Without that note chorister takes the strictest rules.
+// Of a membership, it notes who wrote it.
 type asWebhook struct{ client.Client }
 
+func (c asWebhook) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if m, ok := obj.(*choristerv1alpha1.ChoDomainMembership); ok {
+		after := m.DeepCopy()
+		after.Generation = 1
+		metav1.SetMetaDataAnnotation(&m.ObjectMeta, approval.WrittenAnnotation, approval.WrittenNote(nil, after, "granter@example.com"))
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
 func (c asWebhook) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	if m, ok := obj.(*choristerv1alpha1.ChoDomainMembership); ok {
+		before, after := &choristerv1alpha1.ChoDomainMembership{}, m.DeepCopy()
+		if c.Get(ctx, client.ObjectKeyFromObject(m), before) == nil && !equality.Semantic.DeepEqual(before.Spec, m.Spec) {
+			after.Generation = before.Generation + 1
+			metav1.SetMetaDataAnnotation(&m.ObjectMeta, approval.WrittenAnnotation, approval.WrittenNote(before, after, "granter@example.com"))
+		}
+	}
 	app, ok := obj.(*choristerv1alpha1.ChoApplication)
 	before, after := &choristerv1alpha1.ChoApplication{}, app.DeepCopy()
 	if ok && c.Get(ctx, client.ObjectKeyFromObject(app), before) == nil && c.Client.Update(ctx, after, client.DryRunAll) == nil { // This one has the defaults.

@@ -128,7 +128,7 @@ assert_approve_promotes() {
   # Approve via chorister CLI. The requester cannot approve their own
   # request, so approval happens as a second (impersonated) identity. It has no
   # rights but those of its org-admin membership.
-  cho_grant_approver "$APP_NAME" "$DOMAIN" >/dev/null
+  grant_approver "$HOME_NS" "$APP_NAME" "$DOMAIN" >/dev/null
   local waited=0
   until kctl auth can-i update chopromotionrequests.chorister.dev --subresource=status -n "$HOME_NS" --as "$SCENARIO_APPROVER" >/dev/null 2>&1; do
     if [[ "$waited" -ge 30 ]]; then

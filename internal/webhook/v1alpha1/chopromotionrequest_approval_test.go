@@ -92,7 +92,7 @@ func approvalPR(approvals ...choristerv1alpha1.PromotionApproval) *choristerv1al
 }
 
 func approverMembership(identity, role string) *choristerv1alpha1.ChoDomainMembership {
-	return &choristerv1alpha1.ChoDomainMembership{
+	m := &choristerv1alpha1.ChoDomainMembership{
 		ObjectMeta: metav1.ObjectMeta{Name: "m-" + identity, Namespace: approvalTestNS},
 		Spec: choristerv1alpha1.ChoDomainMembershipSpec{
 			Application: "myproduct",
@@ -102,6 +102,9 @@ func approverMembership(identity, role string) *choristerv1alpha1.ChoDomainMembe
 		},
 		Status: choristerv1alpha1.ChoDomainMembershipStatus{Audited: &choristerv1alpha1.AuditedState{}},
 	}
+	vouch.Use([]byte("the key of the tests"))
+	metav1.SetMetaDataAnnotation(&m.ObjectMeta, approval.WrittenAnnotation, approval.WrittenNote(nil, m, "admin@chorister.dev"))
+	return m
 }
 
 // sealed is pr with the seals that the first webhook puts on.

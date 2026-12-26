@@ -89,32 +89,54 @@ func isOneOf(names []string, name string) bool {
 	return slices.ContainsFunc(names, func(n string) bool { return SamePerson(n, name) })
 }
 
-// byAuthor says why m makes nobody an approver of what waits in app, because one of its authors wrote
-// m after the change. If they did before it, m counts, and remark is what the approvers should know. So it
+// author is somebody who has a part in what waits for approval.
+type author struct {
+	name  string
+	did   string    // what part, such as: changed application "shop"
+	since time.Time // since when
+}
+
+// byAuthor says why m makes nobody an approver of what waits, because one of its authors wrote m
+// afterwards. If they did before, m counts, and remark is what the approvers should know. So it
 // does if the author is a service account: with GitOps the same one writes everything, whoever wanted it.
-func byAuthor(app *choristerv1alpha1.ChoApplication, m *choristerv1alpha1.ChoDomainMembership) (remark string, refused error) {
+func byAuthor(authors []author, m *choristerv1alpha1.ChoDomainMembership) (remark string, refused error) {
 	by, known := writersOf(m)
 	if !known {
 		return "", fmt.Errorf("chorister doesn't know everybody who wrote the membership %s of %q, because its webhook was off or its key is new. Delete that membership and make it again",
 			m.Name, m.Spec.Identity)
 	}
-	authors, _ := opening.Authors(app)
-	since := opening.ChangedSince(app)
 	var remarks []string
 	for _, w := range by {
-		if !isOneOf(authors, w.User) {
+		i := slices.IndexFunc(authors, func(a author) bool { return SamePerson(a.name, w.User) })
+		if i < 0 {
 			continue
 		}
+		a := authors[i]
 		if opening.IsServiceAccount(w.User) { // It writes all that is in Git, again and again, so the times say nothing.
-			remarks = append(remarks, fmt.Sprintf("The same service account wrote the change and made %s an approver (%s, membership %s): chorister can't tell who was behind it. A required review in the repository does.",
-				m.Spec.Identity, w.User, m.Name))
+			remarks = append(remarks, fmt.Sprintf("The same service account %s and made %s an approver (%s, membership %s): chorister can't tell who was behind it. A required review in the repository does.",
+				a.did, m.Spec.Identity, w.User, m.Name))
 			continue
 		}
-		if !w.At.Before(since) {
-			return "", fmt.Errorf("the membership %s of %q doesn't count for this: %s wrote it, and also changed application %q, before that. Somebody whom no author made an approver has to approve",
-				m.Name, m.Spec.Identity, w.User, app.Name)
+		if !w.At.Before(a.since) {
+			return "", fmt.Errorf("the membership %s of %q doesn't count for this: %s wrote it, and also %s, before that. Somebody whom no author made an approver has to approve",
+				m.Name, m.Spec.Identity, w.User, a.did)
 		}
-		remarks = append(remarks, fmt.Sprintf("%s may approve because of the membership %s, which %s wrote, who also changed the application. That was before the change.", m.Spec.Identity, m.Name, w.User))
+		remarks = append(remarks, fmt.Sprintf("%s may approve because of the membership %s, which %s wrote, who also %s. The membership was there before.", m.Spec.Identity, m.Name, w.User, a.did))
 	}
 	return strings.Join(remarks, " "), nil
+}
+
+// changedBy returns those who changed app since the last approval.
+func changedBy(app *choristerv1alpha1.ChoApplication) []author {
+	names, _ := opening.Authors(app)
+	authors := make([]author, 0, len(names))
+	for _, name := range names {
+		authors = append(authors, author{name, fmt.Sprintf("changed application %q", app.Name), opening.ChangedSince(app)})
+	}
+	return authors
+}
+
+// promotedBy returns those who have a part in the promotion pr.
+func promotedBy(pr *choristerv1alpha1.ChoPromotionRequest) []author {
+	return []author{{pr.Spec.RequestedBy, "asked for this promotion", pr.CreationTimestamp.Time}}
 }

@@ -1869,9 +1869,14 @@ func TestApprove_WithoutReadAccessToApplication(t *testing.T) {
 	for name, approve := range map[string]func(client.Client) error{"CLI": approveCLI, "web UI": approveWeb} {
 		t.Run(name, func(t *testing.T) {
 			try := func(countedRole string) (*choristerv1alpha1.ChoPromotionRequest, error) {
+				vouch.Use([]byte("the key of the tests"))
+				t.Cleanup(func() { vouch.Use(nil) })
 				pr := testPendingPR("pr-1", "someone-else@chorister.dev")
+				member := testApproverMembership(testUsername, "domain-admin")
+				metav1.SetMetaDataAnnotation(&member.ObjectMeta, approval.WrittenAnnotation,
+					approval.WrittenNote(nil, member, "admin@chorister.dev"))
 				server := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(pr).
-					WithObjects(pr, testApprovalApp(countedRole), testApproverMembership(testUsername, "domain-admin")).Build()
+					WithObjects(pr, testApprovalApp(countedRole), member).Build()
 				err := approve(approverClient(server))
 				if getErr := server.Get(context.Background(), client.ObjectKeyFromObject(pr), pr); getErr != nil {
 					t.Fatal(getErr)
@@ -1894,7 +1899,6 @@ func TestApprove_WithoutReadAccessToApplication(t *testing.T) {
 // and the real webhook checks each write to a status.
 func approverClient(server client.WithWatch) client.Client {
 	hook := &webhookv1alpha1.ChoPromotionRequestCustomValidator{Client: server}
-	vouch.Use([]byte("the key of the tests"))
 	return interceptor.NewClient(server, interceptor.Funcs{
 		Get: func(
 			ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption,

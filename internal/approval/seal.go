@@ -29,13 +29,17 @@ import (
 )
 
 // Seal marks a, an approval of pr that the webhook is about to admit, as admitted, under the
-// rules that the application has now.
+// rules that the application has now, with what others should know about the approver.
 func Seal(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, a *choristerv1alpha1.PromotionApproval) error {
 	app, err := applicationOf(ctx, c, pr)
 	if err != nil {
 		return err
 	}
-	a.ApplicationGeneration = app.Generation
+	standing, err := StandingOf(ctx, c, pr, *a, time.Now())
+	if err != nil {
+		return err
+	}
+	a.ApplicationGeneration, a.Remark = app.Generation, standing.Remark
 	a.Seal = vouch.Seal(approvalParts(pr, *a)...)
 	return nil
 }
@@ -56,7 +60,7 @@ func RejectionSealed(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 }
 
 func approvalParts(pr *choristerv1alpha1.ChoPromotionRequest, a choristerv1alpha1.PromotionApproval) []string {
-	return append([]string{"approval", a.Approver, a.Role, a.ApprovedAt.UTC().Format(time.RFC3339), strconv.FormatInt(a.ApplicationGeneration, 10)}, about(pr)...)
+	return append([]string{"approval", a.Approver, a.Role, a.ApprovedAt.UTC().Format(time.RFC3339), strconv.FormatInt(a.ApplicationGeneration, 10), a.Remark}, about(pr)...)
 }
 
 func rejectionParts(pr *choristerv1alpha1.ChoPromotionRequest) []string {

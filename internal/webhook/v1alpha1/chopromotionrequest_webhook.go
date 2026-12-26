@@ -254,9 +254,12 @@ func (v *ChoPromotionRequestCustomValidator) validateApprovalChanges(ctx context
 				newPR.Name, err)
 		}
 
-		roles, err := approval.MembershipRoles(ctx, v.Client, newPR, a.Approver, true, time.Now())
+		roles, refused, err := approval.MembershipRoles(ctx, v.Client, newPR, a.Approver, true, time.Now())
 		if err != nil {
 			return err
+		}
+		if !approval.HasRole(roles, a.Role) && refused != nil {
+			return forbidPromotion(newPR, "%w", refused)
 		}
 		if !approval.HasRole(roles, a.Role) {
 			return apierrors.NewForbidden(
@@ -314,6 +317,7 @@ func (s *decisionSealer) Handle(ctx context.Context, req admission.Request) admi
 		a.Seal = sealFor(req, a.Seal)
 		path := fmt.Sprintf("/status/approvals/%d/", i)
 		patches = append(patches, jsonpatch.NewOperation("add", path+"applicationGeneration", a.ApplicationGeneration),
+			jsonpatch.NewOperation("add", path+"remark", a.Remark),
 			jsonpatch.NewOperation("add", path+"seal", a.Seal))
 	}
 	if after.Status.Rejection != nil && before.Status.Rejection == nil {

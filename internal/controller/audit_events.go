@@ -805,9 +805,12 @@ func auditPromotionDecisions(ctx context.Context, c client.Client, logger audit.
 
 	events = append(events, refuseUnsealed(pr, known)...)
 	for _, a := range pr.Status.Approvals {
-		record("approval="+a.Approver, newAuditEvent(pr, "PromotionApprovalGiven", a.Approver, auditResultSuccess,
-			contentDetails(pr, map[string]string{"role": a.Role, "approvedAt": a.ApprovedAt.UTC().Format(time.RFC3339),
-				"rules": rulesIn(a.ApplicationGeneration, pr.Spec.Application)}), a.Approver))
+		details := map[string]string{"role": a.Role, "approvedAt": a.ApprovedAt.UTC().Format(time.RFC3339),
+			"rules": rulesIn(a.ApplicationGeneration, pr.Spec.Application)}
+		if a.Remark != "" {
+			details["remarks"] = a.Remark
+		}
+		record("approval="+a.Approver, newAuditEvent(pr, "PromotionApprovalGiven", a.Approver, auditResultSuccess, contentDetails(pr, details), a.Approver))
 	}
 	if rej := pr.Status.Rejection; rej != nil {
 		record(factRejected, newAuditEvent(pr, "PromotionRejected", rej.RejectedBy, auditResultSuccess,
