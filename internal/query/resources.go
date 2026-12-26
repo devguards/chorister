@@ -126,7 +126,7 @@ func (q *Querier) GetResource(ctx context.Context, kind, name, namespace string)
 		return obj, q.get(ctx, key, obj)
 	case "sandbox":
 		var list choristerv1alpha1.ChoSandboxList
-		err := q.listSandboxes(ctx, &list, namespace)
+		err := q.listSandboxes(ctx, &list, namespace, "", "")
 		if apierrors.IsForbidden(err) {
 			return nil, fmt.Errorf("you may not read sandbox %s. You may once your membership works and if you own it. "+
 				"If its application isn't in %s, name the namespace: %w", name, ControlPlaneNamespace, err)

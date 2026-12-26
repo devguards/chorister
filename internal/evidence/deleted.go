@@ -30,7 +30,6 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
-	"github.com/chorister-dev/chorister/internal/query"
 	"github.com/chorister-dev/chorister/internal/redact"
 )
 
@@ -79,7 +78,7 @@ func goneFiles() (gone []Missing) {
 // life is one application, from the event that it was made to the one that it was deleted.
 // The next one can have the same name.
 type life struct {
-	first, created, deleted, last *audit.Record // nil if the events don't have it
+	first, created, deleted, last *audit.Record // nil if the events don't have it, but first always is there
 }
 
 func (l *life) deletion() *Deletion {
@@ -95,20 +94,46 @@ func isEnd(action string) bool {
 	return action == actionApplicationDeleted || action == actionApplicationGone
 }
 
-// about says whether an event is about the application itself. One in another namespace can
-// have the same name, and whoever may make and delete that must not end this one.
-func about(e *audit.Record, application string) bool {
-	return e.Resource == "ChoApplication/"+application && e.Namespace == query.ControlPlaneNamespace
+// homes says in which namespace the application with each name is, by the events so far. Only one can have
+// a name at a time, and the next one can be somewhere else.
+type homes map[string]*home
+
+type home struct {
+	namespace string
+	over      bool // that one was deleted
+}
+
+// about says whether an event is about the application itself. It has to see all events, the oldest first.
+// While one has the name, a second one in another namespace can only have come past the webhook. It gets none
+// of the namespaces, and whoever may make and delete that must not end the first one.
+func (h homes) about(e *audit.Record, application string) bool {
+	if e.Resource != "ChoApplication/"+application {
+		return false
+	}
+	now := h[application]
+	if e.Seq == 0 { // Anybody can write one, so it says nothing about where the application is.
+		return now == nil || now.namespace == e.Namespace
+	}
+	if now == nil || now.over && (e.Action == actionApplicationCreated || e.Namespace != now.namespace) {
+		now = &home{namespace: e.Namespace}
+		h[application] = now
+	}
+	if e.Namespace != now.namespace {
+		return false
+	}
+	now.over = now.over || isEnd(e.Action)
+	return true
 }
 
 // lives returns all applications that had the name, the oldest first.
 func lives(events []audit.Record, application string) (all []*life) {
+	where := homes{}
 	for i := range events {
 		e := &events[i]
-		if e.Seq == 0 || !about(e, application) { // Anybody can have written one without a number.
+		if e.Seq == 0 || !where.about(e, application) { // Anybody can have written one without a number.
 			continue
 		}
-		if len(all) == 0 || e.Action == actionApplicationCreated {
+		if len(all) == 0 || e.Action == actionApplicationCreated || all[len(all)-1].first.Namespace != e.Namespace {
 			all = append(all, &life{first: e})
 		}
 		now := all[len(all)-1]
@@ -256,7 +281,7 @@ func (s *summary) inLife(events []audit.Record) []audit.Record {
 		first = s.life.before[n-1].deleted.Seq + 1
 	}
 	if next := s.life.next; next != nil {
-		last = next.created.Seq - 1
+		last = next.first.Seq - 1
 	}
 	return slices.DeleteFunc(events, func(r audit.Record) bool {
 		if r.Application == "" {
@@ -284,7 +309,7 @@ func (s *summary) sayDeleted() {
 		if next.deleted != nil {
 			what = "**There was a newer application with this name"
 		}
-		s.line("%s, made at %s by %s (event %d). This bundle says nothing about it.**\n", what, at(next.created.Timestamp), text(next.created.Actor), next.created.Seq)
+		s.line("%s, made in namespace %s at %s by %s (event %d). This bundle says nothing about it.**\n", what, text(next.first.Namespace), at(next.first.Timestamp), text(next.first.Actor), next.first.Seq)
 	}
 	line := "The audit log has nothing that was wrong in the period"
 	if n := len(s.f.holds) + len(s.f.ended); n > 0 {
@@ -305,7 +330,7 @@ func (s *summary) sayBefore() {
 	}
 	said := make([]string, 0, len(before))
 	for _, l := range slices.Backward(before) {
-		said = append(said, l.deletion().String())
+		said = append(said, "in namespace "+l.first.Namespace+" "+l.deletion().String())
 	}
 	what := "Another application with this name was deleted " + some(said, 3)
 	if s.m.Deleted == nil {

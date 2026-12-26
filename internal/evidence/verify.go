@@ -290,7 +290,7 @@ func (r *Result) checkDeletion(m *Manifest, log *audit.Excerpt, allowPartial boo
 	r.NotShown = append(r.NotShown, "Who could reach what, the checks, and what else only the cluster could show while the application was there. These files are missing for that reason: "+
 		strings.Join(gone, ", ")+".")
 	if found+1 < len(all) {
-		next := all[found+1].created
+		next := all[found+1].first
 		text := fmt.Sprintf("there is a newer application %s, made at %s (event %d), and this bundle says nothing about it", m.Application, at(next.Timestamp), next.Seq)
 		if allowPartial {
 			r.NotShown = append(r.NotShown, "Anything about the application that has the name now: "+text+".")

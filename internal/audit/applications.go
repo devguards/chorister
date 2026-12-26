@@ -44,8 +44,9 @@ const (
 
 // Application is one that the log knows, and that has no end there yet.
 type Application struct {
-	Name string `json:"name"`
-	UID  string `json:"uid"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	UID       string `json:"uid"`
 	// Seen is when it was last there.
 	Seen time.Time `json:"seen"`
 	// New says that chorister hasn't taken it on yet. Its deletion wouldn't get into the log,
@@ -128,12 +129,12 @@ func (l *ChainLogger) CheckApplications(ctx context.Context, there func(context.
 // event says that one is gone that isn't on the list: its deletion came first.
 func (h *Head) end(event *Event) bool {
 	name, ok := strings.CutPrefix(event.Resource, applicationKind)
-	if !ok || event.Namespace != headNamespace || event.Action != ActionApplicationDeleted && event.Action != ActionApplicationGone {
+	if !ok || event.Action != ActionApplicationDeleted && event.Action != ActionApplicationGone {
 		return true
 	}
 	before := len(h.Applications)
 	h.Applications = slices.DeleteFunc(h.Applications, func(a Application) bool {
-		return a.Name == name && (event.Action == ActionApplicationDeleted || a.UID == event.Details["uid"])
+		return a.Name == name && a.Namespace == event.Namespace && (event.Action == ActionApplicationDeleted || a.UID == event.Details["uid"])
 	})
 	return event.Action == ActionApplicationDeleted || len(h.Applications) < before
 }

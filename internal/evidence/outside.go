@@ -55,6 +55,7 @@ func needsApproval(application, way string) string {
 // then of what a request says about a way. events are the oldest first.
 func waysApproved(events []audit.Record, application string, each func(e *audit.Record, approval func(asked string) *audit.Record)) {
 	var approvals []*audit.Record
+	where := homes{}
 	for i := range events {
 		e := &events[i]
 		switch {
@@ -68,7 +69,7 @@ func waysApproved(events []audit.Record, application string, each func(e *audit.
 				}
 				return nil
 			})
-		case !about(e, application):
+		case !where.about(e, application):
 		case e.Action == actionInForce:
 			approvals = append(approvals, e)
 		case e.Action == actionInForceRefused || isEnd(e.Action):

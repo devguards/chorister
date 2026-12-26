@@ -22,9 +22,6 @@ import (
 	"strings"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
 
@@ -43,11 +40,7 @@ type OpeningInfo struct {
 // ListOpeningRequests returns the opening requests that filters let through.
 func (q *Querier) ListOpeningRequests(ctx context.Context, filters PromotionFilter) ([]OpeningInfo, error) {
 	var list choristerv1alpha1.ChoOpeningRequestList
-	err := q.list(ctx, &list)
-	if apierrors.IsForbidden(err) { // As in ListPromotionRequests.
-		err = q.list(ctx, &list, client.InNamespace(ControlPlaneNamespace))
-	}
-	if err != nil {
+	if err := q.listRequests(ctx, &list, filters); err != nil {
 		return nil, wrapError("ChoOpeningRequest", "", "", err)
 	}
 	var result []OpeningInfo

@@ -45,13 +45,13 @@ func checkApplications(ctx context.Context, c client.Reader, logger audit.Logger
 	}
 	apps := &choristerv1alpha1.ChoApplicationList{}
 	there := func(ctx context.Context) ([]audit.Application, error) {
-		if err := c.List(ctx, apps, client.InNamespace(query.ControlPlaneNamespace)); err != nil {
+		if err := c.List(ctx, apps); err != nil {
 			return nil, err
 		}
 		all := make([]audit.Application, 0, len(apps.Items))
 		for i := range apps.Items {
 			app := &apps.Items[i]
-			all = append(all, audit.Application{Name: app.Name, UID: string(app.UID), New: !controllerutil.ContainsFinalizer(app, applicationFinalizerName)})
+			all = append(all, audit.Application{Name: app.Name, Namespace: app.Namespace, UID: string(app.UID), New: !controllerutil.ContainsFinalizer(app, applicationFinalizerName)})
 		}
 		return all, nil
 	}
@@ -66,7 +66,7 @@ func checkApplications(ctx context.Context, c client.Reader, logger audit.Logger
 		seen := metav1.NewTime(known.Seen)
 		details := goneDetails(&seen, nil, replaced)
 		details["uid"], details["state"] = known.UID, state
-		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: known.Name, Namespace: query.ControlPlaneNamespace, UID: types.UID(known.UID)}}
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: known.Name, Namespace: known.Namespace, UID: types.UID(known.UID)}}
 		return newAuditEvent(app, audit.ActionApplicationGone, auditActorUnknown, auditResultSuccess, details)
 	}
 	refused := func(claimed []audit.Application) audit.Event {

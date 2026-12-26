@@ -820,9 +820,10 @@ func (s *summary) findDifferences(f *findings) {
 
 func episodes(events []audit.Record, found, gone, detail string) []*episode {
 	var all []*episode
-	open := map[string]*episode{}
+	open, where := map[string]*episode{}, homes{}
 	for i := range events {
 		e := &events[i]
+		mine := where.about(e, e.Application)
 		name := e.Details[detail]
 		if detail == ofMissing {
 			name = e.Details["component"]
@@ -831,7 +832,7 @@ func episodes(events []audit.Record, found, gone, detail string) []*episode {
 		}
 		key := e.Resource + "\x00" + name
 		now := open[key]
-		if isEnd(e.Action) && about(e, e.Application) {
+		if isEnd(e.Action) && mine {
 			// Another application with its name begins anew.
 			for key, now := range open {
 				if now.first.Application != "" {
@@ -1282,9 +1283,16 @@ func timeIn(detail string) string {
 // findRefused adds what chorister didn't recognise as its own. It counted none of that. The
 // event has the reason, also whether the key for the seals was new.
 func (s *summary) findRefused(f *findings, events []audit.Record) {
-	told := map[string]bool{}
+	if len(events) == 0 {
+		return // Maybe there is no log.
+	}
+	told, where := map[string]bool{}, homes{}
+	for _, e := range s.earlier() {
+		where.about(&e, e.Application)
+	}
 	for i := range events {
 		e := &events[i]
+		mine := where.about(e, e.Application)
 		found := finding{rank: notApproved, from: e.Timestamp, until: e.Timestamp, events: []uint64{e.Seq}}
 		if e.Details["account"] == edits.OwnAccount {
 			own := found
@@ -1304,7 +1312,7 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 		case actionInForceRefused:
 			found.title = "Nothing trustworthy said any more what was approved in an application"
 			found.detail = fmt.Sprintf("The status of %s said that this is approved: %s. chorister closed all links of the application. The reason: %s", e.Resource, e.Details["claims"], strings.TrimSuffix(e.Details["reason"], "."))
-			if about(e, s.m.Application) {
+			if mine {
 				found.detail += ". Part 2 says which rules held after that, and who approved easier ones"
 				found.look = []string{"part 2"}
 			}
@@ -1321,7 +1329,7 @@ func (s *summary) findRefused(f *findings, events []audit.Record) {
 			found.detail = e.Details["namespace"] + ", with everything in it" + lost("", func(name string) string { return e.Details[name] })
 			found.about, found.advice = []string{e.Details["namespace"]}, whoDidIt
 		case actionApplicationGone:
-			if !about(e, e.Application) {
+			if !mine {
 				continue
 			}
 			found.rank = notPromoted

@@ -145,6 +145,22 @@ func TestApplicationTakenAwayPastChorister(t *testing.T) {
 	}
 }
 
+// Else the next one of the name, in whatever namespace, would look like a second one.
+func TestApplicationInAnotherNamespaceTakenAway(t *testing.T) {
+	g := newGoneTest(t)
+	app := g.app("one")
+	app.Namespace = "team-a"
+	g.must(g.Create(t.Context(), app))
+	g.check()
+	g.takeAway(app)
+	g.add("two")
+	g.check()
+	g.check()
+	if e := g.expect("ApplicationGone")[0]; e.Namespace != "team-a" || e.Details["uid"] != "one" || e.Details["state"] != missingReplaced {
+		t.Errorf("the event says something else: %+v", e)
+	}
+}
+
 func TestMonitorLooksForApplicationsThatAreGone(t *testing.T) {
 	g := newGoneTest(t)
 	app := g.add("one")

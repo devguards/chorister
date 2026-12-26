@@ -18,6 +18,7 @@ package query
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -33,6 +34,8 @@ type PromotionFilter struct {
 	App    string
 	Domain string
 	Status string
+	// Namespace is where to look, or all namespaces if it is empty.
+	Namespace string
 }
 
 // PromotionInfo provides summary info about a promotion request.
@@ -54,13 +57,26 @@ type PromotionInfo struct {
 	ImagesProblem string
 }
 
+// listRequests lists where filters says. Members may only read them where their application is.
+func (q *Querier) listRequests(ctx context.Context, list client.ObjectList, filters PromotionFilter) error {
+	err := q.list(ctx, list, client.InNamespace(filters.Namespace))
+	if !apierrors.IsForbidden(err) || filters.Namespace != "" {
+		return err
+	}
+	home, err := q.Home(ctx, filters.App, filters.Domain)
+	if err != nil {
+		return err
+	}
+	if err = q.list(ctx, list, client.InNamespace(home)); err != nil {
+		err = fmt.Errorf("%w. If the application is in another namespace, name it with --namespace, or give --app and --domain", err)
+	}
+	return err
+}
+
 // ListPromotionRequests returns promotion requests matching the given filters.
 func (q *Querier) ListPromotionRequests(ctx context.Context, filters PromotionFilter) ([]PromotionInfo, error) {
 	var list choristerv1alpha1.ChoPromotionRequestList
-	err := q.list(ctx, &list)
-	if apierrors.IsForbidden(err) { // Members may read them in the control plane's namespace only.
-		err = q.list(ctx, &list, client.InNamespace(ControlPlaneNamespace))
-	}
+	err := q.listRequests(ctx, &list, filters)
 	if err != nil {
 		return nil, wrapError("ChoPromotionRequest", "", "", err)
 	}

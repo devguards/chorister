@@ -218,8 +218,9 @@ func (d *declaration) inForce() (*choristerv1alpha1.ChoApplication, []choristerv
 func playLinks(events []audit.Record, application string) *links {
 	l := &links{application: application, apps: map[string]*declaration{}, offers: map[offer]since{}, related: map[string]bool{},
 		asksInForce: map[ask]*audit.Record{}, offersInForce: map[offer]*audit.Record{}}
+	where := homes{}
 	for i := range events {
-		if e := &events[i]; e.Seq > 0 && about(e, e.Application) { // Anybody can write an event without a number.
+		if e := &events[i]; e.Seq > 0 && where.about(e, e.Application) { // Anybody can write an event without a number.
 			l.play(e)
 		}
 	}
@@ -528,10 +529,10 @@ func declarations(log *audit.Excerpt, application string) (needed []uint64) {
 		var app *declaration
 		// whole is where the last complete spec stands in specs, and approved where the last approval ends.
 		whole, approved := 0, 0
-		isolated := map[string]uint64{}
+		isolated, where := map[string]uint64{}, homes{}
 		for i := range before {
 			e := &before[i]
-			if e.Seq == 0 || !about(e, name) {
+			if e.Seq == 0 || !where.about(e, name) {
 				continue
 			}
 			app, _ = app.play(e)

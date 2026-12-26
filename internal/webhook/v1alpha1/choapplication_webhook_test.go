@@ -23,7 +23,9 @@ import (
 	. "github.com/onsi/gomega"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/ownership"
@@ -35,7 +37,7 @@ var _ = Describe("ChoApplication Webhook", func() {
 	)
 
 	BeforeEach(func() {
-		validator = ChoApplicationCustomValidator{Reader: k8sClient}
+		validator = ChoApplicationCustomValidator{Reader: k8sClient, APIReader: k8sClient}
 	})
 
 	Context("When creating or updating ChoApplication under Validating Webhook", func() {
@@ -88,6 +90,35 @@ var _ = Describe("ChoApplication Webhook", func() {
 			// An application that already has the domain must be able to close other paths.
 			_, err = validator.ValidateUpdate(ctx, with("whbank", "team", "web", "pricing"), with("whbank", "team", "pricing"))
 			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("Should refuse a second application of one name, wherever the first one is", func() {
+			for _, namespace := range []string{"team-a", "team-b"} {
+				Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
+			}
+			app := func(namespace string) *choristerv1alpha1.ChoApplication {
+				return &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "onlyone", Namespace: namespace, Finalizers: []string{"test/stays"}},
+					Spec: choristerv1alpha1.ChoApplicationSpec{Owners: []string{"o@example.com"}, Domains: []choristerv1alpha1.DomainSpec{{Name: "web"}},
+						Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}}}}
+			}
+			first := app("team-a")
+			Expect(k8sClient.Create(ctx, first)).To(Succeed())
+			// The domain is another one, so that no namespace is taken yet.
+			second := app("team-b")
+			second.Spec.Domains[0].Name = "pay"
+			Expect(k8sClient.Create(ctx, second)).To(MatchError(ContainSubstring("there already is an application onlyone, in namespace team-a")))
+			// In its own namespace the API server says what is wrong.
+			Expect(apierrors.IsAlreadyExists(k8sClient.Create(ctx, app("team-a")))).To(BeTrue())
+
+			Expect(k8sClient.Delete(ctx, first)).To(Succeed())
+			Expect(k8sClient.Create(ctx, second)).To(MatchError(ContainSubstring("still being deleted")))
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(first), first)).To(Succeed())
+			first.Finalizers = nil
+			Expect(k8sClient.Update(ctx, first)).To(Succeed())
+			Expect(k8sClient.Create(ctx, second)).To(Succeed())
+			second.Finalizers = nil
+			Expect(k8sClient.Update(ctx, second)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, second)).To(Succeed())
 		})
 
 		It("Should deny creation when consumes reference is unresolved", func() {

@@ -61,10 +61,10 @@ type openingRequest struct {
 // openingRequests plays events, the oldest first, and returns the requests in the order in which they began.
 func openingRequests(events []audit.Record) (all []*openingRequest) {
 	current := map[string]*openingRequest{}
-	apps, authors := map[string]*declaration{}, map[string][]string{}
+	apps, authors, where := map[string]*declaration{}, map[string][]string{}, homes{}
 	for i := range events {
 		e := &events[i]
-		if e.Seq == 0 || !about(e, e.Application) {
+		if e.Seq == 0 || !where.about(e, e.Application) {
 			continue
 		}
 		app := apps[e.Application]

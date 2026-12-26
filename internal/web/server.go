@@ -151,7 +151,11 @@ func (s *Server) handlePromotionApprove(w http.ResponseWriter, r *http.Request) 
 	approver := s.defaultUser
 
 	pr := &choristerv1alpha1.ChoPromotionRequest{}
-	if err := s.client.Get(r.Context(), types.NamespacedName{Name: name, Namespace: controlPlaneNamespace}, pr); err != nil {
+	home, err := s.querier.HomeOfRequest(r.Context(), name)
+	if err == nil {
+		err = s.client.Get(r.Context(), types.NamespacedName{Name: name, Namespace: home}, pr)
+	}
+	if err != nil {
 		http.Error(w, fmt.Sprintf("promotion request not found: %v", err), http.StatusNotFound)
 		return
 	}
@@ -178,7 +182,11 @@ func (s *Server) handlePromotionReject(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 
 	pr := &choristerv1alpha1.ChoPromotionRequest{}
-	if err := s.client.Get(r.Context(), types.NamespacedName{Name: name, Namespace: controlPlaneNamespace}, pr); err != nil {
+	home, err := s.querier.HomeOfRequest(r.Context(), name)
+	if err == nil {
+		err = s.client.Get(r.Context(), types.NamespacedName{Name: name, Namespace: home}, pr)
+	}
+	if err != nil {
 		http.Error(w, fmt.Sprintf("promotion request not found: %v", err), http.StatusNotFound)
 		return
 	}

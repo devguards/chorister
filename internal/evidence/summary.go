@@ -752,8 +752,9 @@ func (s *summary) logSection() {
 		shown = shown[len(shown)-maxEvents:]
 		s.line("The table has the newest %d of %d events.\n", maxEvents, len(events))
 	}
+	where := homes{}
 	earlier := slices.DeleteFunc(s.earlier(), func(r audit.Record) bool {
-		return slices.Contains(membershipEvents, r.Action) || about(&r, s.m.Application) && (slices.Contains(declaring, r.Action) || isEnd(r.Action))
+		return where.about(&r, s.m.Application) && (slices.Contains(declaring, r.Action) || isEnd(r.Action)) || slices.Contains(membershipEvents, r.Action)
 	})
 	if len(earlier) > 0 {
 		s.line("The first %s from before the period, and about what was still wrong when it began.\n", number(len(earlier), "event is", "events are"))

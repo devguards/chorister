@@ -280,7 +280,7 @@ func TestDeletedApplicationWithoutLog(t *testing.T) {
 // Two applications can have had the same name, and nobody may take one for the other.
 func TestSameNameTwice(t *testing.T) {
 	first, second := aLife(), aLife()[:4]
-	const before = "Another application with this name was deleted at 2025-03-15 12:00:00 by ada@example.com (event 15)."
+	const before = "Another application with this name was deleted in namespace cho-system at 2025-03-15 12:00:00 by ada@example.com (event 15)."
 
 	t.Run("the live one", func(t *testing.T) {
 		for _, days := range []int{120, 80} { // with the deletion in the period, and before it
@@ -300,7 +300,7 @@ func TestSameNameTwice(t *testing.T) {
 	})
 	t.Run("the old one", func(t *testing.T) {
 		b := mustCollectDeleted(t, chainOf(t, 120, founded(first, second)...), 15)
-		expectText(t, string(b.Files[SummaryFile]), []string{"There is a newer application with this name, made at 2025-03-16 12:00:00 by ada@example.com (event 16). This bundle says nothing about it.",
+		expectText(t, string(b.Files[SummaryFile]), []string{"There is a newer application with this name, made in namespace cho-system at 2025-03-16 12:00:00 by ada@example.com (event 16). This bundle says nothing about it.",
 			"3 things were wrong in the period"}, []string{before, "event 17)"})
 		// Whoever asked about the live one must not get this and think that it passed.
 		expectRefused(t, b.Files, Trust{}, "there is a newer application shop, made at 2025-03-16 12:00:00 (event 16)")
@@ -317,6 +317,39 @@ func TestSameNameTwice(t *testing.T) {
 		expectText(t, string(b.Files[SummaryFile]), []string{before + " This bundle is not about that one"},
 			[]string{"Rights that no membership gives", "ChoPromotionRequest", "newer application"})
 	})
+}
+
+// in puts the events of a namespace into another one.
+func in(namespace string, events []audit.Event) []audit.Event {
+	events = slices.Clone(events)
+	for i := range events {
+		if events[i].Namespace == "cho-system" {
+			events[i].Namespace = namespace
+		}
+	}
+	return events
+}
+
+// The next application with a name can be in another namespace than the one before. A second one, that came
+// past the webhook while the first had the name, is neither of them.
+func TestSameNameInAnotherNamespace(t *testing.T) {
+	const before = "Another application with this name was deleted in namespace team-a at 2025-03-15 12:00:00 by ada@example.com (event 15)."
+	first, second := in("team-a", aLife()), aLife()[:4]
+	past := in("eve", []audit.Event{logged("eve", actionApplicationCreated, appShop), logged("eve", actionApplicationDeleted, appShop)})
+	for _, days := range []int{120, 80} { // with the deletion in the period, and before it
+		log := chainOf(t, days, founded(first, second, past)...)
+		log.Earlier = stillOpen(log, shop, nil)
+		s := newSummary(&Manifest{Application: shop, CollectedAt: log.Read, Period: Period{log.From, log.Read}}, &content{log: log, declared: &declared{}})
+		s.head()
+		expectText(t, s.String(), []string{before}, []string{"by eve"})
+	}
+	b := mustCollectDeleted(t, chainOf(t, 120, founded(first, second)...), 15)
+	expectText(t, string(b.Files[SummaryFile]), []string{"There is a newer application with this name, made in namespace cho-system at 2025-03-16 12:00:00",
+		"3 things were wrong in the period"}, nil)
+
+	// Without the first one, the one from past the webhook gets the namespaces.
+	b = mustCollectDeleted(t, chainOf(t, 120, founded(first[:1], past[:1], first[13:], past[1:])...), 4)
+	expectText(t, string(b.Files[SummaryFile]), []string{"There was a newer application with this name, made in namespace eve"}, nil)
 }
 
 // takenAway is an application that somebody took away past chorister on day 12: the
@@ -346,7 +379,7 @@ func TestApplicationTakenAwayPastChorister(t *testing.T) {
 	expectRefused(t, b.Files, Trust{AllowPartial: true}, "but the audit log says past chorister")
 
 	b = mustCollectDeleted(t, chainOf(t, 120, founded(takenAway(), aLife())...), 0)
-	expectText(t, string(b.Files[SummaryFile]), []string{"Another application with this name was " + gone}, nil)
+	expectText(t, string(b.Files[SummaryFile]), []string{"Another application with this name was " + strings.Replace(gone, "deleted", "deleted in namespace cho-system", 1)}, nil)
 }
 
 func TestChangedListOfApplications(t *testing.T) {

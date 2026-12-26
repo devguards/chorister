@@ -528,10 +528,14 @@ func newSandboxCreateCmd() *cobra.Command {
 				owner = "cli-user"
 			}
 
+			home, err := q.Home(cmd.Context(), app, domain)
+			if err != nil {
+				return err
+			}
 			sb := &choristerv1alpha1.ChoSandbox{
 				ObjectMeta: metav1.ObjectMeta{
 					GenerateName: app + "-" + domain + "-",
-					Namespace:    controlPlaneNamespace,
+					Namespace:    home,
 				},
 				Spec: choristerv1alpha1.ChoSandboxSpec{
 					Application: app,
@@ -996,10 +1000,14 @@ The controller handles approval gating (if configured) and security scan require
 				return fmt.Errorf("resolving caller identity: %w", err)
 			}
 
+			home, err := q.Home(cmd.Context(), app, domain)
+			if err != nil {
+				return err
+			}
 			pr := &choristerv1alpha1.ChoPromotionRequest{
 				ObjectMeta: metav1.ObjectMeta{
 					GenerateName: fmt.Sprintf("%s-%s-", app, domain),
-					Namespace:    controlPlaneNamespace,
+					Namespace:    home,
 				},
 				Spec: choristerv1alpha1.ChoPromotionRequestSpec{
 					Application: app,
@@ -1083,13 +1091,14 @@ You need an active membership in the domain with one of the roles that the appli
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			namespace, _ := cmd.Flags().GetString("namespace")
-			if namespace == "" {
-				namespace = controlPlaneNamespace
-			}
-
 			c, err := getClient(cmd)
 			if err != nil {
 				return err
+			}
+			if namespace == "" {
+				if namespace, err = query.NewQuerier(c).HomeOfRequest(cmd.Context(), name); err != nil {
+					return err
+				}
 			}
 
 			approver, err := currentUsername(cmd)
@@ -1127,7 +1136,7 @@ You need an active membership in the domain with one of the roles that the appli
 			return nil
 		},
 	}
-	cmd.Flags().String("namespace", "", "Namespace of the promotion request (defaults to cho-system)")
+	cmd.Flags().String("namespace", "", "Namespace of the request (found by itself if not given)")
 	cmd.Flags().Bool("confirm", false, "Confirm the approval")
 	return cmd
 }
@@ -1250,13 +1259,14 @@ until it wants something else, or somebody deletes the request.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			namespace, _ := cmd.Flags().GetString("namespace")
-			if namespace == "" {
-				namespace = controlPlaneNamespace
-			}
-
 			c, err := getClient(cmd)
 			if err != nil {
 				return err
+			}
+			if namespace == "" {
+				if namespace, err = query.NewQuerier(c).HomeOfRequest(cmd.Context(), name); err != nil {
+					return err
+				}
 			}
 
 			user, err := currentUsername(cmd)
@@ -1284,7 +1294,7 @@ until it wants something else, or somebody deletes the request.`,
 			return nil
 		},
 	}
-	cmd.Flags().String("namespace", "", "Namespace of the promotion request (defaults to cho-system)")
+	cmd.Flags().String("namespace", "", "Namespace of the request (found by itself if not given)")
 	return cmd
 }
 
@@ -1309,11 +1319,13 @@ to open in production, with who has to approve it. Supports filtering by applica
 			app, _ := cmd.Flags().GetString("app")
 			domain, _ := cmd.Flags().GetString("domain")
 			status, _ := cmd.Flags().GetString("status")
+			namespace, _ := cmd.Flags().GetString("namespace")
 
 			filters := query.PromotionFilter{
-				App:    app,
-				Domain: domain,
-				Status: status,
+				App:       app,
+				Domain:    domain,
+				Status:    status,
+				Namespace: namespace,
 			}
 
 			promotions, err := q.ListPromotionRequests(cmd.Context(), filters)
@@ -1344,6 +1356,7 @@ to open in production, with who has to approve it. Supports filtering by applica
 	cmd.Flags().String("domain", "", "Filter by domain name")
 	cmd.Flags().String("status", "",
 		"Filter by status: pending, approved, executing, completed, rejected, failed, replaced, inforce, all")
+	cmd.Flags().String("namespace", "", "Look only in this namespace (if not given, in all that you may read)")
 	addOutputFlag(cmd)
 	return cmd
 }
@@ -1752,9 +1765,9 @@ func newAdminDomainCreateCmd() *cobra.Command {
 				return err
 			}
 
-			app := &choristerv1alpha1.ChoApplication{}
-			if err := c.Get(cmd.Context(), types.NamespacedName{Name: appName, Namespace: controlPlaneNamespace}, app); err != nil {
-				return fmt.Errorf("get ChoApplication %s: %w", appName, err)
+			app, err := query.NewQuerier(c).GetApplication(cmd.Context(), appName)
+			if err != nil {
+				return err
 			}
 
 			// Check if domain already exists
@@ -2125,7 +2138,7 @@ func newAdminMemberAddCmd() *cobra.Command {
 			// Build the ChoDomainMembership
 			membership := &choristerv1alpha1.ChoDomainMembership{}
 			membership.GenerateName = appName + "-" + domainName + "-"
-			membership.Namespace = controlPlaneNamespace
+			membership.Namespace = app.Namespace
 			membership.Spec.Application = appName
 			membership.Spec.Domain = domainName
 			membership.Spec.Identity = identity

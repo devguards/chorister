@@ -28,7 +28,7 @@ The same command makes a bundle about an application that is gone, from the audi
 - `--since` has to reach back to before the deletion. The error says how many days that takes. The summary says so if the application is older than the period.
 - It also works after `chorister uninstall`, while nobody deletes the namespaces `cho-system` and `cho-monitoring`. Nothing in the cluster says then where the log is, so say it: `--loki-url http://localhost:3100` with the port-forward above. `uninstall` prints the commands, also without `--confirm`. `admin audit` and `admin audit verify` have the same flag.
 - `verify` looks for the deletion in the log of the bundle: the application, the person, the time and the number of the event. Exactly the files that need the live application may be missing.
-- If a new application has the name, you get the bundle of the new one, and its summary names the old one with the number of the event. `--deletion NUMBER` collects the old one. `verify` fails on that bundle without `--allow-partial`, so that nobody takes it for evidence about the application that is there now.
+- If a new application has the name, you get the bundle of the new one, and its summary names the old one with its namespace, when it was deleted, and the number of the event. The new one can be in another namespace. A name is there once at a time, so nobody has to say in which. `--deletion NUMBER` collects the old one. `verify` fails on that bundle without `--allow-partial`, so that nobody takes it for evidence about the application that is there now.
 
 You need the rights that `admin access` needs, and must be able to read chorister's own resources and ConfigMap `chorister-audit-head` in `cho-system`.
 

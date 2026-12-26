@@ -47,7 +47,7 @@ var choapplicationlog = logf.Log.WithName("choapplication-resource")
 // SetupChoApplicationWebhookWithManager registers the webhook for ChoApplication in the manager.
 func SetupChoApplicationWebhookWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &choristerv1alpha1.ChoApplication{}).
-		WithValidator(&ChoApplicationCustomValidator{Reader: mgr.GetClient()}).
+		WithValidator(&ChoApplicationCustomValidator{Reader: mgr.GetClient(), APIReader: mgr.GetAPIReader()}).
 		Complete()
 }
 
@@ -64,15 +64,44 @@ func SetupChoApplicationWebhookWithManager(mgr ctrl.Manager) error {
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type ChoApplicationCustomValidator struct {
 	Reader client.Reader
+	// APIReader doesn't read from the cache, which may not have an application that was only just made.
+	APIReader client.Reader
 }
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ChoApplication.
 func (v *ChoApplicationCustomValidator) ValidateCreate(ctx context.Context, obj *choristerv1alpha1.ChoApplication) (admission.Warnings, error) {
 	choapplicationlog.Info("Validation for ChoApplication upon creation", "name", obj.GetName())
+	if err := v.nameTaken(ctx, obj); err != nil {
+		return nil, err
+	}
 	if err := v.newPasswords(ctx, nil, obj); err != nil {
 		return nil, err
 	}
 	return v.validate(ctx, nil, obj)
+}
+
+// nameTaken refuses a second application of one name. The namespaces of the domains are made of the name, so
+// only one of the two could have them. If two are made in the same moment, both can get past this. Then
+// chorister gives the second one no namespace that the first one has, see ownership.
+func (v *ChoApplicationCustomValidator) nameTaken(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
+	list := &choristerv1alpha1.ChoApplicationList{}
+	if err := v.APIReader.List(ctx, list); err != nil {
+		return err
+	}
+	for i := range list.Items {
+		other := &list.Items[i]
+		if other.Name != app.Name || other.Namespace == app.Namespace {
+			continue // The API server says itself that one is there in the same namespace.
+		}
+		problem := fmt.Sprintf("there already is an application %s, in namespace %s. A name is for one application in the whole cluster, "+
+			"because the namespaces of its domains begin with it: take another name, or delete that one first", app.Name, other.Namespace)
+		if other.DeletionTimestamp != nil {
+			problem = fmt.Sprintf("the application %s in namespace %s is still being deleted: try again when it is gone", app.Name, other.Namespace)
+		}
+		return apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: applicationKind}, app.Name,
+			field.ErrorList{field.Invalid(field.NewPath("metadata", "name"), app.Name, problem)})
+	}
+	return nil
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ChoApplication.

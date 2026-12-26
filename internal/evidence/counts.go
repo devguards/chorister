@@ -98,10 +98,10 @@ func (d *declaration) easier() []choristerv1alpha1.Opening {
 
 // lapses plays events, the oldest first, and returns when approvals ended that count for application.
 func lapses(events []audit.Record, application string) (all []*lapse) {
-	apps := map[string]*declaration{}
+	apps, where := map[string]*declaration{}, homes{}
 	for i := range events {
 		e := &events[i]
-		if e.Seq == 0 || !about(e, e.Application) || !slices.Contains(declaring, e.Action) && !isEnd(e.Action) {
+		if e.Seq == 0 || !where.about(e, e.Application) || !slices.Contains(declaring, e.Action) && !isEnd(e.Action) {
 			continue
 		}
 		app := apps[e.Application]

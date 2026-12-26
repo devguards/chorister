@@ -49,6 +49,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -2426,6 +2427,49 @@ func TestCLI_AdminMemberAdd(t *testing.T) {
 	}
 	if !strings.Contains(out, "alice@co.com") {
 		t.Errorf("output should contain identity:\n%s", out)
+	}
+}
+
+// Whoever names an application needn't say in which namespace it is.
+func TestCLI_ApplicationInAnotherNamespace(t *testing.T) {
+	app := testApprovalApp("domain-admin")
+	app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "payments"}}
+	pr, m := testPendingPR("pr-1", "someone-else@chorister.dev"), testApproverMembership(testUsername, "domain-admin")
+	const team = "team"
+	app.Namespace, pr.Namespace, m.Namespace = team, team, team
+	fc := fake.NewClientBuilder().WithScheme(testScheme()).WithStatusSubresource(pr).WithObjects(app, pr, m).Build()
+	for _, args := range [][]string{
+		{"status", "--app", "myproduct"},
+		{"requests", "--app", "myproduct"},
+		{"approve", "pr-1", "--confirm"},
+		{"admin", "member", "add", "--app", "myproduct", "--domain", "payments", "--identity", "a@co.com",
+			"--role", "developer"},
+		{"admin", "domain", "create", "orders", "--app", "myproduct"},
+		{"promote", "--app", "myproduct", "--domain", "payments", "--sandbox", "alice"},
+		{"sandbox", "create", "--app", "myproduct", "--domain", "payments", "--name", "alice"},
+	} {
+		out, err := executeCmdWithClient(fc, args...)
+		if err != nil {
+			t.Errorf("%v: %v", args, err)
+		}
+		if args[0] == "requests" && !strings.Contains(out, "pr-1") {
+			t.Errorf("the request isn't in the list: %s", out)
+		}
+	}
+	for _, list := range []client.ObjectList{&choristerv1alpha1.ChoDomainMembershipList{},
+		&choristerv1alpha1.ChoPromotionRequestList{}, &choristerv1alpha1.ChoSandboxList{}} {
+		if err := fc.List(t.Context(), list); err != nil {
+			t.Fatal(err)
+		}
+		if n := meta.LenList(list); n == 0 {
+			t.Errorf("%T: nothing was made", list)
+		}
+		_ = meta.EachListItem(list, func(o runtime.Object) error {
+			if namespace := o.(client.Object).GetNamespace(); namespace != team {
+				t.Errorf("%T is in %s, want it where the application is", o, namespace)
+			}
+			return nil
+		})
 	}
 }
 
