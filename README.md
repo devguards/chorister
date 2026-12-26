@@ -244,6 +244,7 @@ chorister uninstall --confirm
 
 | To know | Read |
 |---|---|
+| Who has to approve a link before it opens, and how that goes | [docs/approve-a-link.md](docs/approve-a-link.md) |
 | Which ways are open, what the verdicts mean, and what nobody can see | [docs/access.md](docs/access.md) |
 | What the evidence holds, how to hand it over, sign and check it, also after an application was deleted | [docs/evidence.md](docs/evidence.md) |
 | Where the audit log is, how long it stays, who reaches it, what happens without it, and the login of Grafana | [docs/audit-log.md](docs/audit-log.md) |

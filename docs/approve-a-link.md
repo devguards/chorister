@@ -1,0 +1,127 @@
+# Who approves a link
+
+A link lets one program reach another, or something outside the cluster. In production it opens only after a second person has approved it. Until then it stays closed, and what was open before stays open.
+
+You declare links in the ChoApplication. You don't have to ask for the approval: as soon as something waits, chorister makes a request itself.
+
+## What needs a second person
+
+- a way between two domains (`consumes` and `supplies`) or two applications (`links` and `supplies.consumers`), also to another service or port, for more programs, or for writing into a database instead of reading
+- a host that a domain may ask outside the cluster, and who may come in from the internet (`policy.network`)
+- less protection: a lower `sensitivity` or `compliance`
+- easier approvals: fewer people, more roles, or promotions that don't wait for the scan of their images
+
+## What needs nobody
+
+- **Closing.** Take a link back or make it narrower, and that counts at once. To open it again, somebody has to approve it again.
+- **More protection**, and more approvals.
+- **A sandbox.** A program there may ask the hosts that the application names, approved or not. No sandbox reaches another domain.
+- **Isolating a domain, and ending that** (`chorister admin unisolate`). Only what was approved opens again.
+
+## Step by step
+
+This is the application `shop` from the [quick start](../README.md#quick-start), with the domains `pay` and `web`. Olga is `org-admin` in it.
+
+**1. Declare the link.** An administrator lets `web` use the program `api` of `pay`:
+
+```bash
+kubectl patch choapplication shop -n cho-system --type=merge -p '{"spec": {"domains": [
+  {"name": "pay", "sensitivity": "internal", "supplies": {"services": ["api"], "port": 8080}},
+  {"name": "web", "sensitivity": "internal", "consumes": [{"domain": "pay", "services": ["api"], "port": 8080}]}]}}'
+```
+
+Kubernetes saves it, and chorister says what doesn't open yet:
+
+```
+Warning: waits for approval: other domains of shop that declare it may reach api in shop/pay, on port 8080 if it is a ChoCompute
+Warning: waits for approval: everything in shop/web may reach api in shop/pay on port 8080
+Warning: until somebody else approves, production stays as it was. See who can: chorister requests --app shop
+```
+
+**2. Find the request.** `chorister requests --app shop` lists it below the promotions. Its name is like `shop-opens-68c6550855`. Under `WAITS-FOR` it says who is missing:
+
+```
+1 more person with the role org-admin in domain pay, and 1 more person with the role org-admin in domain web
+```
+
+One person can be both. Whoever is `org-admin` in one domain counts for all domains of the application.
+
+**3. Look at it.** Olga runs `chorister approve shop-opens-68c6550855`. That approves nothing yet:
+
+```
+Application "shop" wants to open in production:
+  other domains of shop that declare it may reach api in shop/pay, on port 8080 if it is a ChoCompute
+  everything in shop/web may reach api in shop/pay on port 8080
+Changed since the last approval by: kubernetes-admin
+Error: nothing is approved yet. If this is what should open, run it again with --confirm
+```
+
+**4. Approve it.** Olga runs `chorister approve shop-opens-68c6550855 --confirm`, reads the same again, and then:
+
+```
+Approval recorded by olga@example.com (role: org-admin). It opens as soon as nothing more is missing: chorister requests --app shop
+```
+
+Or Olga runs `chorister reject shop-opens-68c6550855`, and it stays closed. chorister asks again when somebody changes the application. To ask for the same once more, delete the request: `kubectl delete choopeningrequest shop-opens-68c6550855 -n cho-system`.
+
+**5. See whether it is open.** `chorister admin access --app shop` has a line for each way that is approved, and says whether it is open.
+
+If somebody changes in between what the application opens, there is a new request, and approvals of the old one don't count for it.
+
+## A link between two applications
+
+Both sides declare it, and each side needs its own approval. Say `web` in `shop` wants to reach what `ledger` in the application `bank` supplies:
+
+```yaml
+# in shop
+links:
+- {name: ledger, target: bank, targetDomain: ledger, port: 8080, consumers: [web]}
+# in bank, in the domain ledger
+supplies: {services: [api], port: 8080, consumers: [{application: shop, domain: web}]}
+```
+
+There are two requests: `chorister requests --app shop` and `chorister requests --app bank`. The link opens when both are approved. It closes as soon as one side takes it back.
+
+## Who may approve
+
+Somebody with an active membership in the domain, in one of the roles in `policy.promotion.allowedRoles`. `requiredApprovers` says how many. If the change is about these rules, the ones from before decide. These can't approve:
+
+- **Whoever changed the application since the last approval**, whatever they changed. If that is everybody who could approve, take the change back, wait for `kubectl wait choapplication/shop -n cho-system --for=condition=OpeningsApproved`, and let somebody else declare it.
+- **A service account.** It takes a person.
+
+## With Argo CD, Flux or another program that applies from Git
+
+chorister sees the account of the program and not who wrote the change. So whoever wrote it can approve it. The request says that: `Written by the service account …: chorister can't tell whether the approver wrote it.` Require a review by somebody else in the repository, for the files of the ChoApplications.
+
+## What chorister can't prevent
+
+- **One person with two accounts**, or a friend who approves without reading. chorister knows names, not people.
+- **An administrator of the cluster.** They can act as somebody else (`kubectl --as`), read the key below, give a second account a membership, or switch chorister's webhooks off.
+- **Settings of the ChoCluster.** They hold for all applications, and changing them needs no approval. Give few people the right to do that.
+
+## When the key is lost
+
+chorister puts a seal on each approval and on what is in force. The key is in the Secret `chorister-seal-key` in `cho-system`. Without the Secret nothing changes while chorister runs, because it has the key in memory. So put the same Secret back before it starts again, if you have a copy. Whoever has that copy can forge approvals.
+
+If chorister starts without the Secret, it makes a new key. Then no old seal is good, and **every way in production closes, in all applications**. Programs go on running, but don't reach other domains or hosts outside. The audit log has `InForceRefused` for each application. chorister also doesn't know any more who changed the application, so nobody can approve yet. For each application:
+
+1. Save what it declares:
+
+   ```bash
+   echo "{\"spec\": $(kubectl get choapplication shop -n cho-system -o jsonpath='{.spec}')}" > shop.json
+   ```
+
+2. Take out what opens something: every `consumes` and `supplies`, `links` and `policy.network`. Then wait:
+
+   ```bash
+   kubectl edit choapplication shop -n cho-system
+   kubectl wait choapplication/shop -n cho-system --for=condition=OpeningsApproved
+   ```
+
+3. Declare it again, and let somebody else approve it as above:
+
+   ```bash
+   kubectl patch choapplication shop -n cho-system --type=merge --patch-file shop.json
+   ```
+
+If a program applies the application from Git, do steps 2 and 3 there. The same steps help when somebody changed the application while chorister's webhooks were off, and the request says that chorister doesn't know everybody who changed it.
