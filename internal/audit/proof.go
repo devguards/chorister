@@ -172,6 +172,9 @@ func (t *trail) read(e *Excerpt) {
 	for _, line := range e.Proof {
 		add(line, false, true)
 	}
+	if e.Before != nil && e.Before.Line != nil {
+		add(*e.Before.Line, false, true)
+	}
 }
 
 // follow goes from the last line that the cluster knows of to the ones before it.

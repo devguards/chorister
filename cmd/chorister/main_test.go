@@ -2275,7 +2275,8 @@ func TestCLI_AdminAuditVerify(t *testing.T) {
 		ok    bool
 	}{
 		{nil, false}, {[]string{"--accept-expired"}, true},
-		{[]string{"--since", "1h"}, true}, {[]string{"--since", "0h"}, false},
+		// They were of the last hour, and nothing is left from before it.
+		{[]string{"--since", "1h"}, false}, {[]string{"--since", "1h", "--accept-expired"}, true}, {[]string{"--since", "0h"}, false},
 	} {
 		out, err := executeCmdWithClient(fc, append([]string{"admin", "audit", "verify"}, tc.flags...)...)
 		if (err == nil) != tc.ok {

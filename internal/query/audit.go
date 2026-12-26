@@ -227,6 +227,9 @@ func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.D
 	if since == 0 || head == nil {
 		return log, nil
 	}
+	if log.Before, err = q.readBefore(ctx, lokiURL, log); err != nil {
+		return nil, err
+	}
 	if len(earlier) > 0 {
 		found, _, err = q.fetchAuditLines(ctx, lokiURL, fmt.Sprintf("{job=%q} |~ `\"action\":\"(%s)\"`", audit.LokiJob, strings.Join(earlier, "|")),
 			head.Began.Add(-beforeChain), from, 0)
@@ -261,6 +264,40 @@ func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.D
 	}
 	log.Connect(&steps)
 	return log, nil
+}
+
+// readBefore looks for the line that the first one of the period follows. Without it nobody could tell whether that is really the
+// first one: somebody can have taken out others.
+func (q *Querier) readBefore(ctx context.Context, lokiURL string, log *audit.Excerpt) (*audit.Before, error) {
+	follows := log.Follows()
+	if follows == nil {
+		return nil, nil
+	}
+	before, numbers := &audit.Before{}, make([]string, 0, 2)
+	for _, number := range follows.Numbers() {
+		numbers = append(numbers, strconv.FormatUint(number, 10))
+	}
+	// Nearly always it is on the last day that has events. Somebody can have added others with its number, or newer ones, so the
+	// question is for that number first.
+	for _, look := range []struct {
+		logql string
+		is    func(text string) bool
+	}{
+		{fmt.Sprintf("{job=%q} |~ `\"seq\":(%s),\"`", audit.LokiJob, strings.Join(numbers, "|")), follows.Is},
+		{fmt.Sprintf("{job=%q}", audit.LokiJob), follows.Older}, // the newest one that is left
+	} {
+		err := q.eachAuditLine(ctx, lokiURL, look.logql, log.Head.Began.Add(-time.Hour), log.From, func(line auditLine) bool {
+			if look.is(line.text) {
+				found := line.asLine()
+				before.Line = &found
+			}
+			return before.Line == nil
+		})
+		if err != nil || before.Line != nil {
+			return before, err
+		}
+	}
+	return before, nil
 }
 
 // fetchAuditLines reads the lines filed in [start, end), newest first, up to

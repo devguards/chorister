@@ -53,6 +53,9 @@ type Excerpt struct {
 	// Known are the hashes that the lines of Earlier with these numbers have to have, see Connect. Whoever read the log
 	// found them, going back from Head. So they are as good as Head is, which only the cluster can confirm, too.
 	Known map[uint64]string `json:"known,omitempty"`
+	// Before is what whoever read the log found when they looked for the line that the first one of the period follows. It is nil if
+	// there was none to look for, or if an older chorister read the log, which didn't look.
+	Before *Before `json:"before,omitempty"`
 	// Proof are lines that show which of the others are real, and count as no events. Only "admin audit" needs them.
 	Proof []Line `json:"-"`
 }
@@ -352,7 +355,7 @@ func VerifyChain(lines []Line, head, after *Head, from, now time.Time, whole boo
 
 // verifyChain checks the lines of the period.
 func (x *Excerpt) verifyChain(t *trail) *ChainReport {
-	lines, head, after, from, now, whole := slices.Clone(x.Lines), x.Head, x.After, x.From, x.Read, x.Whole
+	lines, head, after, from := slices.Clone(x.Lines), x.Head, x.After, x.From
 	r := &ChainReport{Problems: []ChainProblem{}, Notes: []string{}}
 	if head != nil {
 		r.HeadSeq, r.HeadHash = head.Seq, head.Hash
@@ -430,7 +433,7 @@ func (x *Excerpt) verifyChain(t *trail) *ChainReport {
 	// What is there from before there was a Loki shows nothing about the others.
 	since := maps.Clone(own)
 	maps.DeleteFunc(since, func(seq uint64, _ []link) bool { return seq <= head.StdoutOnly })
-	r.checkStart(since, changed[head.Chain], head, from, now, whole)
+	r.checkStart(since, changed[head.Chain], x, t)
 	r.checkEnd(since, changed[head.Chain], head, from)
 	r.checkPlain(plain, head.Began, from)
 	for _, seq := range sortedKeys(own) {
@@ -606,24 +609,25 @@ func (r *ChainReport) checkParts(t *trail, chain string, events map[uint64][]lin
 }
 
 // checkStart checks that the log is there from event 1 on, or says that it can't.
-func (r *ChainReport) checkStart(events map[uint64][]link, changed map[uint64]bool, head *Head, from, now time.Time, whole bool) {
+func (r *ChainReport) checkStart(events map[uint64][]link, changed map[uint64]bool, x *Excerpt, t *trail) {
+	head := x.Head
 	if head.StdoutOnly > 0 {
 		r.note("events 1 to %d were written only to the controller's output, because there was no Loki yet", head.StdoutOnly)
-	}
-	// The time is there to be compared with the retention period: this check doesn't
-	// know that, and only people can tell whether events so young may be gone.
-	oldest := func(seq uint64) string {
-		e := events[seq][0]
-		return fmt.Sprintf("The oldest one left, event %d, is from %s, and Loki filed it at %s", seq, stamp(e.Timestamp), stamp(e.filed))
 	}
 	first := head.StdoutOnly + 1
 	seqs := sortedKeys(events)
 	if len(seqs) == 0 || seqs[0] <= first {
 		return // with no event at all, checkEnd has something to say
 	}
-	if !whole && head.Began.Before(from) {
+	at := events[seqs[0]][0]
+	oldest := oldestLeft(seqs[0], at.Timestamp, at.filed)
+	if !x.Whole && head.Began.Before(x.From) {
+		if follows := t.follows(head); x.Before != nil && follows != nil {
+			r.checkBefore(x, t, follows, oldest)
+			return
+		}
 		r.note("events before %d were not checked: they are older than %s or were removed, this check can't tell which. %s",
-			seqs[0], stamp(from), oldest(seqs[0]))
+			seqs[0], stamp(x.From), oldest)
 		return
 	}
 	// Retention removes the oldest events only, and none of the last day.
@@ -631,12 +635,12 @@ func (r *ChainReport) checkStart(events map[uint64][]link, changed map[uint64]bo
 	for end < seqs[0] && !changed[end] {
 		end++
 	}
-	if end > first && now.Sub(head.Began) > minRetention {
+	if end > first && x.Read.Sub(head.Began) > minRetention {
 		r.problem(KindExpired, "%s in the log. Loki's retention may have removed them, or somebody did: this check can't tell. %s",
-			eventRange(first, end-1, "is not", "are not"), oldest(seqs[0]))
+			eventRange(first, end-1, "is not", "are not"), oldest)
 		first = end
 	}
-	r.missing(first, seqs[0]-1, changed, fmt.Sprintf(". The log began at %s, the one after is from %s", stamp(head.Began), stamp(events[seqs[0]][0].Timestamp)))
+	r.missing(first, seqs[0]-1, changed, fmt.Sprintf(". The log began at %s, the one after is from %s", stamp(head.Began), stamp(at.Timestamp)))
 }
 
 // checkEnd checks that the last event the cluster knows of is there.

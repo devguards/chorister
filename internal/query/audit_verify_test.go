@@ -247,6 +247,12 @@ func TestReadAuditLog_LokiWithShortMessages(t *testing.T) {
 // beganBefore makes the log half an hour old.
 func beganBefore(t *testing.T, cluster client.Client) {
 	t.Helper()
+	ageOf(t, cluster, 30*time.Minute)
+}
+
+// ageOf makes the log as old as that.
+func ageOf(t *testing.T, cluster client.Client, age time.Duration) {
+	t.Helper()
 	ctx := context.Background()
 	cm := &corev1.ConfigMap{}
 	if err := cluster.Get(ctx, client.ObjectKey{Namespace: "cho-system", Name: audit.HeadName}, cm); err != nil {
@@ -256,7 +262,7 @@ func beganBefore(t *testing.T, cluster client.Client) {
 	if err := json.Unmarshal([]byte(cm.Data["head"]), &head); err != nil {
 		t.Fatal(err)
 	}
-	head["began"] = time.Now().Add(-30 * time.Minute)
+	head["began"] = time.Now().Add(-age)
 	data, err := json.Marshal(head)
 	if err != nil {
 		t.Fatal(err)
@@ -377,7 +383,7 @@ func TestReadAuditLog_InventedBelowRetention(t *testing.T) {
 		"a gap before the period":       {slices.Concat(real[:5], real[6:]), "unproven", "5 ", ""},
 		"a gap in the period":           {slices.Concat(real[:8], real[9:]), "missing unproven", "5 ", "8 "},
 		"a changed line in the period":  {slices.Concat(real[:8], []lokitest.Line{{Time: real[8].Time, Labels: real[8].Labels, Text: strings.Replace(real[8].Text, "Now", "Not", 1)}}, real[9:]), "changed unproven", "5 ", "8 "},
-		"a line of the period is added": {append([]lokitest.Line{{Time: real[8].Time, Labels: real[8].Labels, Text: added.Text}}, real[3:]...), "missing", "", "2 "},
+		"a line of the period is added": {append([]lokitest.Line{{Time: real[8].Time, Labels: real[8].Labels, Text: added.Text}}, real[3:]...), "missing missing", "", "2 "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			loki.Edit(func([]lokitest.Line) []lokitest.Line { return slices.Clone(tc.lines) })
