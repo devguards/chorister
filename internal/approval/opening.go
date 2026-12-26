@@ -156,7 +156,7 @@ func MayDecide(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoA
 		if app == nil {
 			counts = "" // This person can't read which ones do.
 		}
-		return "", fmt.Errorf("%q has no active ChoDomainMembership in application %q%s%s that the audit log knows", identity, req.Spec.Application, domains, counts)
+		return "", fmt.Errorf("%q has no active ChoDomainMembership in application %q%s%s that the audit log knows%s", identity, req.Spec.Application, domains, counts, endedOnes(ctx, c, req, identity, now))
 	}
 	return counted, nil
 }
@@ -279,8 +279,9 @@ func StateOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 	}
 	slices.Sort(state.By)
 	if _, known := opening.Authors(app); !known {
-		state.WaitsFor = opening.UnknownAuthors(app)
-		return state, nil
+		renew, err := toRenew(ctx, c, app, now)
+		state.WaitsFor = opening.UnknownAuthors(app) + renew
+		return state, err
 	}
 	var waits []string
 	for _, domain := range req.Spec.Domains() {

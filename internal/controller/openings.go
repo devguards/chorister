@@ -407,7 +407,7 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 	if err != nil {
 		return err
 	}
-	authors, _ := opening.Authors(app)
+	authors, known := opening.Authors(app)
 	req.Status.WrittenBy = authors
 	req.Status.Remarks = strings.TrimSpace(opening.Remarks(app) + " " + strings.Join(state.Remarks, " "))
 	if state.WaitsFor == "" {
@@ -435,11 +435,14 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 		req.Status.Phase, req.Status.WaitsFor = choristerv1alpha1.OpeningInForce, ""
 	} else {
 		req.Status.Phase, req.Status.WaitsFor = choristerv1alpha1.OpeningPending, state.WaitsFor
-		where := req.Name
-		if req.Namespace != Namespace() { // where the command looks for it
-			where += " --namespace " + req.Namespace
+		message := fmt.Sprintf("Closed until somebody else approves: %s. What is missing: %s", openingTexts(req.Spec.Opens), state.WaitsFor)
+		if known { // Otherwise nobody can.
+			message += ". To approve: chorister approve " + req.Name
+			if req.Namespace != Namespace() { // where the command looks for it
+				message += " --namespace " + req.Namespace
+			}
 		}
-		waiting.Message = shortened(fmt.Sprintf("Closed until somebody else approves: %s. What is missing: %s. To approve: chorister approve %s", openingTexts(req.Spec.Opens), state.WaitsFor, where))
+		waiting.Message = shortened(message)
 		setCondition(&app.Status.Conditions, waiting)
 	}
 	if equality.Semantic.DeepEqual(before.Status, req.Status) {

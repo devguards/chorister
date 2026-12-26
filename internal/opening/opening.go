@@ -261,14 +261,27 @@ func WrittenByAccount(account string) string {
 	return fmt.Sprintf("Written by the service account %s: chorister can't tell whether the approver wrote it.", account)
 }
 
-// UnknownAuthors says what to do if Authors doesn't know them all.
+// UnknownAuthors says what to do if Authors doesn't know them all. Whoever reads it can't see the
+// next refusal coming, so it names everything that the way out takes.
 func UnknownAuthors(app *choristerv1alpha1.ChoApplication) string {
-	return fmt.Sprintf("chorister doesn't know everybody who changed application %q since the last approval, so nobody counts as somebody else. "+
-		"Take out of it what isn't in force%s, wait until the condition %s is True, and declare it again", app.Name, stricterRules(app), Condition)
+	stricter, expires := stricterRules(app)
+	rules := InForce(app).Spec.Policy.Promotion
+	who := fmt.Sprintf("%d people", rules.RequiredApprovers)
+	if rules.RequiredApprovers <= 1 {
+		who = "1 person"
+	}
+	text := fmt.Sprintf("chorister doesn't know everybody who changed application %q since the last approval, so nobody counts as somebody else, and nobody can approve this request. "+
+		"Save what %s declares. Take out of it what isn't in force%s, wait until the condition %s is True, and declare it again. That makes a new request. "+
+		"To approve it takes %s with the role %s who didn't change %s", app.Name, app.Name, stricter, Condition, who, strings.Join(rules.AllowedRoles, " or "), app.Name)
+	if expires {
+		text += ". Their ChoDomainMemberships need an expiresAt, as a restricted domain asks for one"
+	}
+	return text
 }
 
-// stricterRules names the rules in force that app doesn't declare, with the values to declare.
-func stricterRules(app *choristerv1alpha1.ChoApplication) string {
+// stricterRules names the rules in force that app doesn't declare, with the values to declare. expires
+// tells whether a domain counts as restricted that app doesn't declare as such.
+func stricterRules(app *choristerv1alpha1.ChoApplication) (text string, expires bool) {
 	wanted, counts := app.Spec, InForce(app).Spec
 	var set []string
 	if counts.Policy.Compliance != wanted.Policy.Compliance {
@@ -284,21 +297,16 @@ func stricterRules(app *choristerv1alpha1.ChoApplication) string {
 	if rules.RequireSecurityScan != asked.RequireSecurityScan {
 		set = append(set, "requireSecurityScan: true")
 	}
-	restricted := false
 	for i, d := range counts.Domains {
 		if d.Sensitivity != wanted.Domains[i].Sensitivity {
 			set = append(set, fmt.Sprintf("sensitivity: %s for %s", d.Sensitivity, d.Name))
-			restricted = restricted || d.Sensitivity == "restricted"
+			expires = expires || d.Sensitivity == "restricted"
 		}
 	}
 	if len(set) == 0 {
-		return ""
+		return "", false
 	}
-	text := " and declare the rules that are (" + strings.Join(set, ", ") + ")"
-	if restricted {
-		text += ", give the ChoDomainMemberships of the approvers an expiresAt, as a restricted domain asks for one"
-	}
-	return text
+	return " and declare the rules that are (" + strings.Join(set, ", ") + ")", expires
 }
 
 // Condition of a ChoApplication says whether everything it wants to open is approved.

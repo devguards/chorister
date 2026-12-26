@@ -213,3 +213,45 @@ func TestSaveOpeningDecidesAgainOnlyAboutTheSameRequest(t *testing.T) {
 		}
 	}
 }
+
+// Nobody can approve what somebody declared while the webhooks were off. The request has to say all that it takes
+// to get out of that, also about the memberships, and not send people from one refusal to the next.
+func TestStateOfNamesMembershipsToRenew(t *testing.T) {
+	app, req := waits(t)
+	app.Generation, app.Annotations = 2, nil // The strictest rules hold: web is restricted, and org-admins approve.
+	orgAdmin := func(change func(*choristerv1alpha1.ChoDomainMembership)) func(*choristerv1alpha1.ChoDomainMembership) {
+		return func(m *choristerv1alpha1.ChoDomainMembership) {
+			m.Spec.Role = "org-admin"
+			change(m)
+		}
+	}
+	later := &metav1.Time{Time: time.Now().Add(time.Hour)}
+	good := admin("ben", orgAdmin(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = later }))
+	undated := admin("cleo", orgAdmin(func(*choristerv1alpha1.ChoDomainMembership) {}))
+	unknown := admin("dora", orgAdmin(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = later }))
+	unknown.Annotations = nil
+	elsewhere := admin("eve", orgAdmin(func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Application = "bank" }))
+	c := newClient(t, good, undated, unknown, elsewhere, admin("finn", nil)).Build()
+	state, err := StateOf(t.Context(), c, app, req, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"2 people with the role org-admin who didn't change shop", "need an expiresAt", "sensitivity: restricted for web",
+		"doesn't know who wrote them: m-dora. These have no expiresAt yet: m-cleo. Somebody who doesn't change shop has to do that"} {
+		if !strings.Contains(state.WaitsFor, want) {
+			t.Errorf("no %q in: %s", want, state.WaitsFor)
+		}
+	}
+}
+
+// While the strictest rules hold, a membership without an expiresAt gives no rights. Whoever has one reads why.
+func TestMayDecideSaysWhyAMembershipGivesNoRole(t *testing.T) {
+	app, req := waits(t)
+	c := newClient(t, admin("ben", func(m *choristerv1alpha1.ChoDomainMembership) {
+		m.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: "ExpiryRequired", Message: "Restricted domain membership requires expiresAt to be set"}}
+	})).Build()
+	_, err := MayDecide(t.Context(), c, app, req, "ben", "", true, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "that the audit log knows. The membership m-ben gives no rights: Restricted domain membership requires expiresAt to be set") {
+		t.Errorf("says %v", err)
+	}
+}
