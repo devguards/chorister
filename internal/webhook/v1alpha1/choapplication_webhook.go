@@ -215,8 +215,15 @@ func (v *ChoApplicationCustomValidator) validate(ctx context.Context, before, ap
 		allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "domains"), nil, err.Error()))
 	}
 
+	saved := asSaved(ctx, before, app)
+	if request := opening.Request(saved); before == nil || opening.RequestSize(request) > opening.RequestSize(opening.Request(before)) {
+		if err := opening.TooBig(request); err != nil {
+			allErrs = append(allErrs, field.Forbidden(field.NewPath("spec"), err.Error()))
+		}
+	}
+
 	if len(allErrs) == 0 {
-		return append(waiting, closedUntilApproved(asSaved(ctx, before, app))...), nil
+		return append(waiting, closedUntilApproved(saved)...), nil
 	}
 	return nil, apierrors.NewInvalid(schema.GroupKind{Group: "chorister.dev", Kind: applicationKind}, app.Name, allErrs)
 }

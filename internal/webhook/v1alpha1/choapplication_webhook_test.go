@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"fmt"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -338,6 +339,33 @@ var _ = Describe("ChoApplication Webhook", func() {
 			warnings, err = validator.ValidateCreate(ctx, app)
 			Expect(err).To(MatchError(And(ContainSubstring(`domain "web" has no ChoCompute "mail"`), Not(ContainSubstring(`"cart"`)))))
 			Expect(warnings).To(BeEmpty())
+		})
+
+		It("Should refuse what makes a request that is too big to store", func() {
+			with := func(services int) *choristerv1alpha1.ChoApplication {
+				all := choristerv1alpha1.ConsumeRef{Domain: "data", Port: 8080}
+				for i := range services {
+					all.Services = append(all.Services, fmt.Sprintf("a-service-of-the-ledger-%d", i))
+				}
+				for i := range 250 {
+					all.Computes = append(all.Computes, fmt.Sprintf("a-program-of-the-shop-%d", i))
+				}
+				return &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "large", Namespace: "default"}, Spec: choristerv1alpha1.ChoApplicationSpec{
+					Owners: []string{"o"}, Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}},
+					Domains: []choristerv1alpha1.DomainSpec{{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{all}}, {Name: "data", Supplies: &choristerv1alpha1.SupplySpec{Services: all.Services, Port: 8080}}}}}
+			}
+			refused := MatchError(And(ContainSubstring("somebody has to approve what this opens, and the request for that would take 1.6 MiB. It can have 1.0 MiB"),
+				ContainSubstring("Name fewer programs or services at once, and add the others when these are approved")))
+			_, err := validator.ValidateCreate(ctx, with(240))
+			Expect(err).To(refused)
+			_, err = validator.ValidateUpdate(ctx, with(100), with(240))
+			Expect(err).To(refused)
+			_, err = validator.ValidateCreate(ctx, with(100))
+			Expect(err).NotTo(HaveOccurred())
+
+			By("letting it get smaller, however big it still is")
+			_, err = validator.ValidateUpdate(ctx, with(250), with(240))
+			Expect(err).NotTo(HaveOccurred())
 		})
 
 		It("Should refuse only the problems that an update adds", func() {

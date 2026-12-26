@@ -138,6 +138,17 @@ func (r *ChoApplicationReconciler) settleOpenings(ctx context.Context, app *chor
 		return nil
 	}
 	if current == nil {
+		// Before anything that can fail: until now the condition is about what was declared before.
+		waiting := metav1.Condition{Type: opening.Condition, Status: metav1.ConditionFalse, Reason: "NotAskedYet", ObservedGeneration: app.Generation,
+			Message: shortened("Closed until somebody else approves, and chorister hasn't asked for that yet: " + openingTexts(missing))}
+		problem := opening.TooBig(wanted) // The webhook refuses that, but it can be off.
+		if problem != nil {
+			waiting.Reason, waiting.Message = "TooMuchAtOnce", "Closed, and nobody can approve it: "+problem.Error()
+		}
+		setCondition(&app.Status.Conditions, waiting)
+		if problem != nil {
+			return nil // Trying again doesn't help, and the rest of the application needn't wait.
+		}
 		if current, err = r.askForOpening(ctx, app, name, wanted); err != nil {
 			return err
 		}

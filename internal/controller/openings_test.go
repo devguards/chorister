@@ -26,6 +26,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -50,6 +51,8 @@ type openingsTest struct {
 	log      *audit.MemoryLogger
 	r        *ChoApplicationReconciler
 	failSave error // for the next status of a request
+
+	failCreate error // for each new request
 }
 
 func (o *openingsTest) must(err error) {
@@ -82,6 +85,9 @@ func newOpeningsTest(t *testing.T) *openingsTest {
 		WithStatusSubresource(&choristerv1alpha1.ChoApplication{}, &choristerv1alpha1.ChoOpeningRequest{}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if o.failCreate != nil {
+					return o.failCreate
+				}
 				made++
 				obj.SetUID(types.UID(fmt.Sprintf("made-%d", made)))
 				return c.Create(ctx, obj, opts...)
@@ -374,5 +380,48 @@ func TestComesInForceWakesOthers(t *testing.T) {
 	}
 	if comesInForce.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: same}) {
 		t.Error("everybody looks, and nothing else is in force")
+	}
+}
+
+// Each line of a request names all programs that get the way. Many services for many programs make one that etcd
+// doesn't take, although the application is small. The webhook refuses that. If it was off, the rest of the
+// application goes on, and its conditions say why nobody can approve.
+func TestARequestThatNothingCanStore(t *testing.T) {
+	o := newOpeningsTest(t)
+	o.settle()
+	o.approve(o.waiting(), true)
+	o.settle()
+	small := o.app().Spec
+	o.edit("ann", func(spec *choristerv1alpha1.ChoApplicationSpec) {
+		all := choristerv1alpha1.ConsumeRef{Domain: "data", Port: 8080}
+		for i := range 250 {
+			all.Computes, all.Services = append(all.Computes, fmt.Sprintf("a-program-with-a-name-%d", i)), append(all.Services, fmt.Sprintf("service-%d", i))
+		}
+		spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{all}}, {Name: "data", Supplies: &choristerv1alpha1.SupplySpec{Services: all.Services, Port: 8080}}}
+	})
+	app := o.app()
+	o.must(o.r.settleOpenings(t.Context(), app))
+	condition := meta.FindStatusCondition(app.Status.Conditions, opening.Condition)
+	if condition == nil || condition.Status != metav1.ConditionFalse || condition.ObservedGeneration != app.Generation || !strings.Contains(condition.Message, "Name fewer programs or services at once") {
+		t.Errorf("the condition is %+v", condition)
+	}
+	if list := o.requests(choristerv1alpha1.OpeningPending); len(list) > 0 {
+		t.Errorf("it asked with %s", list[0].Name)
+	}
+	if in := opening.InForce(app); len(in.Spec.Links) != 1 || len(in.Spec.Domains[0].Consumes) > 0 {
+		t.Errorf("in force is %+v", in.Spec)
+	}
+
+	o.edit("ann", func(spec *choristerv1alpha1.ChoApplicationSpec) {
+		*spec = small
+		spec.Links = append(spec.Links, choristerv1alpha1.LinkSpec{Name: "more", Target: "bank", TargetDomain: "api", Port: 9090, Consumers: []string{"web"}})
+	})
+	app = o.app()
+	o.failCreate = errors.New("etcdserver: request is too large")
+	if err := o.r.settleOpenings(t.Context(), app); !errors.Is(err, o.failCreate) {
+		t.Errorf("got %v", err)
+	}
+	if condition := meta.FindStatusCondition(app.Status.Conditions, opening.Condition); condition.Status != metav1.ConditionFalse || condition.ObservedGeneration != app.Generation {
+		t.Errorf("nothing says that something waits: %+v", condition)
 	}
 }
