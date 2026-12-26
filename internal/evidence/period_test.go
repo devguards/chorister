@@ -41,7 +41,12 @@ func periodLog(from, to time.Time, all []audit.Event, memberships ...choristerv1
 		first = len(log.Lines)
 	}
 	log.Earlier, log.Lines = log.Lines[:first:first], log.Lines[first:]
-	log.Earlier = stillOpen(log, shop, memberships)
+	var steps audit.Steps
+	for _, line := range log.Earlier {
+		steps.Add(line.Text)
+	}
+	log.Connect(&steps)
+	log.Keep(stillOpen(log, shop, memberships))
 	return log
 }
 

@@ -612,6 +612,9 @@ func declarations(log *audit.Excerpt, application string) (needed []uint64) {
 			if e.Seq == 0 || !where.about(e, name) {
 				continue
 			}
+			if e.Unsure {
+				continue // It says nothing for sure, see play. stillOpen keeps it if it is about the application itself.
+			}
 			var lost bool
 			app, lost = app.play(e)
 			switch e.Action {

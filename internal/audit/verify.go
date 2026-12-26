@@ -50,9 +50,11 @@ type Excerpt struct {
 	// Earlier are events from before the period that say what was wrong and who had access when
 	// it began, and whether an application with the same name was deleted. They are picked out, so nothing shows whether others are missing between them.
 	Earlier []Line `json:"earlier,omitempty"`
-	// Proof are all lines from the first number in Earlier that two lines have up to the period. They
-	// show which of the two is real, and count as no events.
-	Proof []Line `json:"proof,omitempty"`
+	// Known are the hashes that the lines of Earlier with these numbers have to have, see Connect. Whoever read the log
+	// found them, going back from Head. So they are as good as Head is, which only the cluster can confirm, too.
+	Known map[uint64]string `json:"known,omitempty"`
+	// Proof are lines that show which of the others are real, and count as no events. Only "admin audit" needs them.
+	Proof []Line `json:"-"`
 }
 
 // Verify checks the lines, with the clock at the time the log was read, so that the result is the
@@ -71,8 +73,8 @@ func (e *Excerpt) Verify() *ChainReport {
 		}
 	}
 	if n > 0 {
-		r.note("%d event(s) from before the period say what was wrong or who had access when it began. Each matches its hash or is named as a problem, "+
-			"but nothing shows whether chorister wrote all of them, and whether others are missing there. A longer period does", n)
+		r.note("%d event(s) from before the period say what was wrong or who had access when it began. Each is one that the cluster wrote or is named here, "+
+			"but nothing shows whether others are missing there. A longer period does", n)
 	}
 	if e.Head == nil {
 		return r
@@ -90,6 +92,11 @@ func (e *Excerpt) Verify() *ChainReport {
 		default:
 			r.problem("conflict", "%s, from before the period, has the number of another event, and nothing here shows which one the cluster wrote", one)
 		}
+	}
+	doubtful := e.Doubtful()
+	if names, n := t.named(func(l *entry) bool { return l.loose && !l.inside && !l.proof && !doubtful[l.text] }); n > 0 {
+		r.problem("unproven", "%d line(s) from before the period don't lead to the end of the log, because lines after them are missing or were changed. "+
+			"Either Loki lost those or its retention removed them, or somebody took them out, or somebody added these: this check can't tell, so they don't count: %s", n, names)
 	}
 	return r
 }
@@ -205,18 +212,11 @@ func (e *Excerpt) EarlierNumbers() []uint64 {
 	return sortedKeys(numbers)
 }
 
-// Unclear returns since when the log has lines from before the period that have the number of another
-// one, if nothing in e shows which is the real one. The whole log since then does.
-func (e *Excerpt) Unclear() (since time.Time) {
-	t := e.trail()
-	for _, lines := range t.places {
-		if len(lines) < 2 || !slices.ContainsFunc(lines, func(l *entry) bool { return !l.inside }) {
-			continue
-		}
-		for _, l := range lines {
-			if !l.filed.IsZero() && (since.IsZero() || l.filed.Before(since)) {
-				since = l.filed
-			}
+// EarlierSince returns when Loki filed the oldest line of Earlier that has a number, or zero.
+func (e *Excerpt) EarlierSince() (since time.Time) {
+	for _, line := range e.Earlier {
+		if NumberOf(line.Text) > 0 && (since.IsZero() || line.Time.Before(since)) {
+			since = line.Time
 		}
 	}
 	return since
@@ -230,6 +230,9 @@ type Record struct {
 	Logged time.Time
 	// Unsure says that nothing shows even who did what: every line of it was changed, or somebody may have added it.
 	Unsure bool
+	// Unproven says that it stands before a line that is missing or was changed. So nothing shows that chorister wrote
+	// it, but nothing speaks against it either. If that made it Unsure, one lost line would leave nothing of all that is older.
+	Unproven bool
 }
 
 // Records returns the events, oldest first, also those that Loki doesn't have yet. One with
@@ -306,6 +309,7 @@ type ChainProblem struct {
 	//   - unchained: an event without a hash from a time when all had one
 	//   - unreadable: a line that isn't an event
 	//   - incomplete: an event has several lines, and some are not in the log
+	//   - unproven: an event from before the period may be one that chorister wrote, or not
 	Kind   string `json:"kind"`
 	Detail string `json:"detail"`
 }
@@ -422,6 +426,7 @@ func (x *Excerpt) verifyChain(t *trail) *ChainReport {
 	r.checkLinks(own, changed[head.Chain], head.StdoutOnly)
 	r.checkParts(t, head.Chain, own, head)
 	r.checkEarly(t, head)
+	r.checkLoose(t)
 	// What is there from before there was a Loki shows nothing about the others.
 	since := maps.Clone(own)
 	maps.DeleteFunc(since, func(seq uint64, _ []link) bool { return seq <= head.StdoutOnly })
@@ -472,24 +477,43 @@ func (r *ChainReport) checkNewer(events map[uint64][]link, head, after *Head) {
 // (StdoutOnly). Loki can have some of them all the same, if it took them and answered too late. Such a line looks the same
 // as one that somebody added: nothing leads to it, because others are missing between it and the ones that Loki has for sure.
 func (r *ChainReport) checkEarly(t *trail, head *Head) {
+	if names, n := t.named(func(l *entry) bool { return l.early && !l.proof }); n > 0 {
+		r.note("%d line(s) in the log have a number up to %d. chorister gave those events up, because there was no Loki yet that said it has them. "+
+			"Either one took these and answered too late, or somebody added them: this check can't tell, so they don't count. Compare them with the controller's output: %s",
+			n, head.StdoutOnly, names)
+	}
+}
+
+// named names the lines that are meant, and says how many those are.
+func (t *trail) named(meant func(*entry) bool) (names string, n int) {
 	const most = 20
-	var names []string
-	n := 0
+	var all []string
 	for _, one := range t.all {
-		if !one.early || one.proof {
+		if !meant(one) {
 			continue
 		}
 		if n++; n <= most {
-			names = append(names, one.String())
+			all = append(all, one.String())
 		}
 	}
 	if n > most {
-		names = append(names, fmt.Sprintf("and %d more", n-most))
+		all = append(all, fmt.Sprintf("and %d more", n-most))
 	}
-	if n > 0 {
-		r.note("%d line(s) in the log have a number up to %d. chorister gave those events up, because there was no Loki yet that said it has them. "+
-			"Either one took these and answered too late, or somebody added them: this check can't tell, so they don't count. Compare them with the controller's output: %s",
-			n, head.StdoutOnly, strings.Join(names, "; "))
+	return strings.Join(all, "; "), n
+}
+
+// checkLoose says which events of the period nothing leads to. The gap, or the changed line, is a problem that has been named.
+func (r *ChainReport) checkLoose(t *trail) {
+	numbers := map[uint64]bool{}
+	for _, one := range t.own {
+		if one.loose && one.inside {
+			numbers[one.Seq] = true
+		}
+	}
+	if n := len(numbers); n > 0 {
+		seqs := sortedKeys(numbers)
+		r.note("%d line(s) with the numbers %d to %d stand before one that is missing or was changed, so nothing leads to them from the end of the log. "+
+			"Whoever could take that one out could also have written these: they count, but aren't proven", n, seqs[0], seqs[n-1])
 	}
 }
 

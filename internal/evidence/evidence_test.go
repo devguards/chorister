@@ -1299,8 +1299,12 @@ func TestAnInventedEndEndsNothing(t *testing.T) {
 	whole, log := chainOf(t, 200, all...), chainOf(t, 97, all...)
 	other := chainOf(t, 200, all[0], all[1], stray("ForeignNetworkPolicyGone")).Lines[2]
 	log.Earlier = append(log.Earlier, whole.Lines[2], other)
-	log.Proof = whole.Lines
-	log.Earlier = stillOpen(log, shop, nil)
+	var steps audit.Steps
+	for _, line := range append(whole.Lines, other) {
+		steps.Add(line.Text)
+	}
+	log.Connect(&steps)
+	log.Keep(stillOpen(log, shop, nil))
 	if !slices.Contains(log.Earlier, other) {
 		t.Error("the bundle hasn't got the line that was added")
 	}
@@ -1315,4 +1319,46 @@ func TestAnInventedEndEndsNothing(t *testing.T) {
 	if !slices.ContainsFunc(log.EarlierRecords(), func(r audit.Record) bool { return r.Action == "ForeignNetworkPolicyFound" }) {
 		t.Error("what was found is gone")
 	}
+}
+
+// Retention has removed the oldest events, and somebody adds one with such a number: that they were given access, or that something was over. The
+// bundle doesn't rely on it, says so, and doesn't lose what chorister wrote about the same.
+func TestAnInventedEventWithoutNeighbours(t *testing.T) {
+	stray := func(action string) audit.Event {
+		return logged("chorister", action, appShop, "policy", "NetworkPolicy shop-web/emergency", "opens", "everything")
+	}
+	other := logged("chorister", "Other", appShop)
+	real := []audit.Event{other, other, other, other, stray("ForeignNetworkPolicyFound"), other, other, other}
+	added := chainOf(t, 200, other, other, stray("ForeignNetworkPolicyGone")).Lines[2]
+	const why = "nothing shows whether chorister wrote it or somebody else"
+	for name, invented := range map[string]bool{"as it is": false, "somebody adds an end": true} {
+		t.Run(name, func(t *testing.T) {
+			log := chainOf(t, 94, real...)
+			if invented {
+				log.Earlier = append([]audit.Line{added}, log.Earlier...)
+			}
+			log.Keep(stillOpen(log, shop, nil))
+			if want := 1; !invented && (len(log.Earlier) != want || len(log.Known) != want) {
+				t.Errorf("want the one line that matters, got %d with %d hashes", len(log.Earlier), len(log.Known))
+			}
+			said := findingsOf(log, nil)
+			if strings.Contains(said, why) != invented || strings.Contains(said, "don't lead to the end of the log") != invented {
+				t.Errorf("the line that was added is named: %v, want %v\n%s", !invented, invented, said)
+			}
+			for _, e := range episodes(log.EarlierRecords(), "ForeignNetworkPolicyFound", "ForeignNetworkPolicyGone", ofPolicy) {
+				if e.end != nil {
+					t.Error("the line that was added ends something")
+				}
+			}
+			if !slices.ContainsFunc(log.EarlierRecords(), func(r audit.Record) bool { return r.Seq == 5 && !r.Unsure }) {
+				t.Error("what was found is gone, or nobody is sure of it")
+			}
+		})
+	}
+	t.Run("a gap in the period", func(t *testing.T) {
+		log := chainOf(t, 200, real...)
+		log.Lines = slices.Delete(log.Lines, 5, 6)
+		expectText(t, findingsOf(log, nil), []string{"**Whether chorister wrote what the audit log has from before a gap**: a line after event 5 is missing"}, []string{why})
+		expectText(t, findingsOf(chainOf(t, 200, real...), nil), nil, []string{"from before a gap"})
+	})
 }

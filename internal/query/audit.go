@@ -238,7 +238,7 @@ func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.D
 		}
 	}
 	// The period can begin in the middle of an event. And somebody can have added what was picked out: then
-	// there are two lines with one number, because a real one never goes away before a newer one does.
+	// there can be two lines with one number.
 	begun := log.Begun()
 	numbers := append(log.EarlierNumbers(), begun...)
 	same, err := q.fetchParts(ctx, lokiURL, numbers, head.Began.Add(-time.Hour), from)
@@ -246,35 +246,58 @@ func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.D
 		return nil, err
 	}
 	log.AddEarlier(same, begun)
-	if since := log.Unclear(); !since.IsZero() {
-		found, _, err = q.fetchAuditLines(ctx, lokiURL, fmt.Sprintf("{job=%q}", audit.LokiJob), since.Add(-lokiClockSkew), from, 0)
-		if err != nil {
-			return nil, err
-		}
-		for _, line := range found {
-			log.Proof = append(log.Proof, line.asLine())
-		}
+	oldest := log.EarlierSince()
+	if oldest.IsZero() {
+		return log, nil
 	}
+	// What says that these are real is every line between them and the period. That is much, so only their hashes stay.
+	var steps audit.Steps
+	err = q.eachAuditLine(ctx, lokiURL, fmt.Sprintf("{job=%q}", audit.LokiJob), oldest.Add(-lokiClockSkew), from, func(line auditLine) bool {
+		steps.Add(line.text)
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	log.Connect(&steps)
 	return log, nil
 }
 
 // fetchAuditLines reads the lines filed in [start, end), newest first, up to
 // limit (0 means all). The same line filed twice is one event sent twice, and
 // is returned once.
+func (q *Querier) fetchAuditLines(ctx context.Context, lokiURL, logql string, start, end time.Time, limit int) (lines []auditLine, more bool, err error) {
+	seen := map[string]bool{}
+	err = q.eachAuditLine(ctx, lokiURL, logql, start, end, func(line auditLine) bool {
+		if seen[line.text] {
+			return true
+		}
+		if more = limit > 0 && len(lines) == limit; more {
+			return false
+		}
+		seen[line.text] = true
+		lines = append(lines, line)
+		return true
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return lines, more, nil
+}
+
+// eachAuditLine reads the lines filed in [start, end), newest first, until take returns false.
 //
 // It asks day by day. Loki takes time for every hour of a period, also for an
 // empty one, so one question about a month can take longer than Loki may answer.
-func (q *Querier) fetchAuditLines(ctx context.Context, lokiURL, logql string, start, end time.Time, limit int) ([]auditLine, bool, error) {
+func (q *Querier) eachAuditLine(ctx context.Context, lokiURL, logql string, start, end time.Time, take func(auditLine) bool) error {
 	loki, err := newLokiClient(lokiURL)
 	if err != nil {
-		return nil, false, err
+		return err
 	}
 	loki.tell, loki.told, loki.start, loki.smaller = q.Progress, time.Now(), start, &q.smaller
 	if loki.tell == nil {
 		loki.tell = func(string) {}
 	}
-	var lines []auditLine
-	seen := map[string]bool{}
 	for start.Before(end) {
 		window := later(start, end.Add(-lokiMaxRange))
 		// The period up to now nearly always has events. For the others it is much
@@ -288,21 +311,17 @@ func (q *Querier) fetchAuditLines(ctx context.Context, lokiURL, logql string, st
 			from := later(window, end.Add(-1).UTC().Truncate(lokiSpan))
 			found, err := loki.fetch(ctx, logql, from.UnixNano(), end.UnixNano())
 			if err != nil {
-				return nil, false, err
+				return err
 			}
 			for _, line := range found {
-				if !seen[line.text] {
-					seen[line.text] = true
-					lines = append(lines, line)
+				if !take(line) {
+					return nil
 				}
-			}
-			if limit > 0 && len(lines) > limit {
-				return lines[:limit], true, nil
 			}
 			end = from
 		}
 	}
-	return lines, false, nil
+	return nil
 }
 
 func later(a, b time.Time) time.Time {

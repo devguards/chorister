@@ -244,6 +244,29 @@ func TestReadAuditLog_LokiWithShortMessages(t *testing.T) {
 	}
 }
 
+// beganBefore makes the log half an hour old.
+func beganBefore(t *testing.T, cluster client.Client) {
+	t.Helper()
+	ctx := context.Background()
+	cm := &corev1.ConfigMap{}
+	if err := cluster.Get(ctx, client.ObjectKey{Namespace: "cho-system", Name: audit.HeadName}, cm); err != nil {
+		t.Fatal(err)
+	}
+	head := map[string]any{}
+	if err := json.Unmarshal([]byte(cm.Data["head"]), &head); err != nil {
+		t.Fatal(err)
+	}
+	head["began"] = time.Now().Add(-30 * time.Minute)
+	data, err := json.Marshal(head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.Data["head"] = string(data)
+	if err := cluster.Update(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Somebody adds a line from before the period that says a problem was over, or that takes the place of the first
 // line of a long event. What really happened is still among the events, and the line is named.
 func TestReadAuditLog_InventedEarlier(t *testing.T) {
@@ -267,23 +290,7 @@ func TestReadAuditLog_InventedEarlier(t *testing.T) {
 		cut, real = time.Unix(0, stored[3].Time).Add(30*time.Second), slices.Clone(stored)
 		return stored
 	})
-	cm := &corev1.ConfigMap{}
-	if err := cluster.Get(ctx, client.ObjectKey{Namespace: "cho-system", Name: audit.HeadName}, cm); err != nil {
-		t.Fatal(err)
-	}
-	head := map[string]any{}
-	if err := json.Unmarshal([]byte(cm.Data["head"]), &head); err != nil {
-		t.Fatal(err)
-	}
-	head["began"] = time.Now().Add(-30 * time.Minute)
-	data, err := json.Marshal(head)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cm.Data["head"] = string(data)
-	if err := cluster.Update(ctx, cm); err != nil {
-		t.Fatal(err)
-	}
+	beganBefore(t, cluster)
 	seal := func(seq int, action, more string, good bool) string {
 		body := fmt.Sprintf(`{"timestamp":"2026-12-26T00:00:00Z","actor":"ada","action":%q,"resource":"x","result":"success","chain":"prod","seq":%d%s,"prev":"x"}`, action, seq, more)
 		sum := sha256.Sum256([]byte(body))
@@ -326,6 +333,96 @@ func TestReadAuditLog_InventedEarlier(t *testing.T) {
 			}
 			if r := log.Verify(); len(r.Problems) != 1 || r.Problems[0].Kind != "conflict" && r.Problems[0].Kind != "changed" {
 				t.Errorf("want one problem, the line that was added, got %+v", r)
+			}
+		})
+	}
+}
+
+// Retention has removed the oldest events. Somebody adds one with such a number, so there is no other line with it. Nothing leads to it
+// from the end of the log, so nothing relies on it, and it is named. What chorister wrote before the period still counts,
+// also if only some of it is read.
+func TestReadAuditLog_InventedBelowRetention(t *testing.T) {
+	ctx := context.Background()
+	loki := lokitest.New(t)
+	cluster := fake.NewClientBuilder().WithScheme(withChorister(t)).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
+	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	for _, action := range []string{"Old", "Old", "Old", "Old", "Found", "Other", "Other", "Now", "Now", "Now"} {
+		if err := logger.Log(ctx, audit.Event{Action: action}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beganBefore(t, cluster)
+	var real []lokitest.Line
+	loki.Edit(func(stored []lokitest.Line) []lokitest.Line {
+		for i := range stored {
+			stored[i].Time = time.Now().Add(time.Duration(i-10) * time.Minute).UnixNano()
+		}
+		real = slices.Clone(stored)
+		return stored
+	})
+	const since = 3*time.Minute + 30*time.Second // from the first "Now"
+	added := real[0]
+	body := `{"timestamp":"2026-12-26T00:00:00Z","actor":"eve","action":"Gone","resource":"x","result":"success","chain":"prod","seq":2,"prev":"x"`
+	sum := sha256.Sum256([]byte(body + "}"))
+	added.Text = body + `,"hash":"` + hex.EncodeToString(sum[:]) + `"}`
+	for name, tc := range map[string]struct {
+		lines            []lokitest.Line
+		problems, unsure string // the kinds, and the numbers of the events from before the period
+		unproven         string // the numbers in the period
+	}{
+		"nobody did anything":           {real, "", "", ""},
+		"retention":                     {real[3:], "", "", ""},
+		"retention, and somebody adds":  {append([]lokitest.Line{added}, real[3:]...), "unproven", "2 ", ""},
+		"a gap before the period":       {slices.Concat(real[:5], real[6:]), "unproven", "5 ", ""},
+		"a gap in the period":           {slices.Concat(real[:8], real[9:]), "missing unproven", "5 ", "8 "},
+		"a changed line in the period":  {slices.Concat(real[:8], []lokitest.Line{{Time: real[8].Time, Labels: real[8].Labels, Text: strings.Replace(real[8].Text, "Now", "Not", 1)}}, real[9:]), "changed unproven", "5 ", "8 "},
+		"a line of the period is added": {append([]lokitest.Line{{Time: real[8].Time, Labels: real[8].Labels, Text: added.Text}}, real[3:]...), "missing", "", "2 "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			loki.Edit(func([]lokitest.Line) []lokitest.Line { return slices.Clone(tc.lines) })
+			log, err := NewQuerier(cluster).ReadAuditLog(ctx, loki.URL, since, "Found", "Gone")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				r := log.Verify()
+				problems := make([]string, 0, len(r.Problems))
+				for _, p := range r.Problems {
+					problems = append(problems, p.Kind)
+				}
+				if got := strings.Join(problems, " "); got != tc.problems {
+					t.Errorf("want problems %q, got %+v", tc.problems, r.Problems)
+				}
+				if tc.unsure == "2 " && !strings.Contains(fmt.Sprint(r.Problems), `event 2 ("Gone" on "x" by "eve")`) {
+					t.Errorf("nobody names the line that was added: %+v", r.Problems)
+				}
+				unsure, unproven := "", ""
+				for _, e := range log.EarlierRecords() {
+					if e.Unsure != (e.Details[audit.DetailLinesMissing] != "") {
+						t.Errorf("event %d doesn't say why nobody can be sure of it", e.Seq)
+					}
+					if e.Unsure {
+						unsure += fmt.Sprint(e.Seq, " ")
+					}
+				}
+				for _, e := range log.Records() {
+					if e.Unproven {
+						unproven += fmt.Sprint(e.Seq, " ")
+					}
+				}
+				if unsure != tc.unsure || unproven != tc.unproven {
+					t.Errorf("want %q from before the period unsure and %q in it unproven, got %q and %q", tc.unsure, tc.unproven, unsure, unproven)
+				}
+				// The same from the bundle, which has it as JSON.
+				data, err := json.Marshal(log)
+				if err != nil {
+					t.Fatal(err)
+				}
+				log = &audit.Excerpt{}
+				if err := json.Unmarshal(data, log); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	}

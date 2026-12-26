@@ -51,6 +51,7 @@ func chainOf(t *testing.T, days int, all ...audit.Event) *audit.Excerpt {
 	t.Helper()
 	read := firstDay.AddDate(0, 0, 100).Add(time.Hour)
 	log := &audit.Excerpt{From: read.AddDate(0, 0, -days), Read: read}
+	var steps audit.Steps
 	head := &audit.Head{Chain: "cluster-1", Began: firstDay, Seq: uint64(len(all)), Delivered: true}
 	for i, e := range all {
 		e.Timestamp = firstDay.AddDate(0, 0, i)
@@ -66,6 +67,7 @@ func chainOf(t *testing.T, days int, all ...audit.Event) *audit.Excerpt {
 		sum := sha256.Sum256(body)
 		head.Hash, head.Time = hex.EncodeToString(sum[:]), e.Timestamp
 		line := audit.Line{Time: e.Timestamp, Text: strings.TrimSuffix(string(body), "}") + `,"hash":"` + head.Hash + `"}`}
+		steps.Add(line.Text)
 		if !line.Time.Before(log.From) {
 			log.Lines = append(log.Lines, line)
 		} else if slices.Contains(Beginnings(), e.Action) {
@@ -73,6 +75,7 @@ func chainOf(t *testing.T, days int, all ...audit.Event) *audit.Excerpt {
 		}
 	}
 	log.Head, log.After = head, head
+	log.Connect(&steps)
 	return log
 }
 

@@ -19,6 +19,7 @@ package audit
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"slices"
 	"time"
 )
@@ -29,9 +30,11 @@ import (
 // that has the number of such a one and another hash was added by somebody. It is a problem that
 // Verify names, and no event: Records has the real one, whole, and not the other.
 //
-// This goes on down to the first line that is missing. Below that, and in what was picked out from
-// before the period, nobody can tell which of two lines is the real one. Then Records has both, and
-// each says so.
+// This goes on down to the first line that is missing. From before the period only some lines are picked out, so
+// Connect does it for those, with all lines that stand in between. Below a missing line nobody can tell which of two
+// lines is the real one. Then Records has both, and each says so. If there is only one, nothing shows either whether
+// chorister wrote it. See Record.Unproven for one in the period. One from before the period is Unsure then: only
+// those few say what was so when the period began, and the gap that would warn the reader isn't among the lines.
 
 // entry is one line of the log.
 type entry struct {
@@ -43,6 +46,7 @@ type entry struct {
 	real   bool // the cluster knows of it, see above
 	old    bool // from before the log had hashes
 	added  bool // chorister can't have written it, as it is
+	loose  bool // nothing leads to it, because a line after it is missing, or was changed
 	early  bool // from before there was a Loki, and nothing shows whether chorister wrote it, see checkEarly
 }
 
@@ -76,6 +80,14 @@ func (e *Excerpt) trail() *trail {
 		if e.After != nil && e.After.Chain == e.Head.Chain && e.After.Seq > e.Head.Seq {
 			t.follow(e.After)
 		}
+		for seq, hash := range e.Known {
+			if t.known[seq] == "" {
+				t.known[seq] = hash
+				if one := t.byHash[hash]; one != nil && one.Seq == seq && one.Chain == e.Head.Chain {
+					one.real = true
+				}
+			}
+		}
 	}
 	for _, one := range t.all {
 		one.old = e.Head != nil && one.Seq == 0 && one.Chain == "" && isOld(one.filed, one.Timestamp, e.Head.Began)
@@ -92,7 +104,10 @@ func (e *Excerpt) trail() *trail {
 		}
 	}
 	for _, one := range t.all {
-		one.early = e.Head != nil && !one.real && !one.added && one.intact && one.Seq > 0 && one.Seq <= e.Head.StdoutOnly
+		if e.Head != nil && !one.real && !one.added && one.intact && one.Seq > 0 {
+			one.early = one.Seq <= e.Head.StdoutOnly
+			one.loose = !one.early
+		}
 	}
 	// A line whose hash doesn't fit was changed, or was never real. If there is another one with its number, it was the latter.
 	t.own = slices.DeleteFunc(t.own, func(one *entry) bool {
@@ -158,6 +173,62 @@ func (t *trail) follow(head *Head) {
 	}
 }
 
+// Steps are what Connect needs of the lines from before the period: the hash of each, and that of the one before.
+type Steps struct{ before map[string]step }
+
+type step struct {
+	place
+	prev string
+}
+
+// Add takes a line. One whose hash doesn't fit leads nowhere.
+func (s *Steps) Add(text string) {
+	var c chained
+	hash, intact := unseal(text)
+	if !intact || json.Unmarshal([]byte(text), &c) != nil {
+		return
+	}
+	if s.before == nil {
+		s.before = map[string]step{}
+	}
+	s.before[hash] = step{place{c.Chain, c.Seq}, c.Prev}
+}
+
+// Connect finds out which lines of Earlier are real, and keeps what it found in Known. It needs all lines from the oldest
+// of them up to the period.
+func (e *Excerpt) Connect(steps *Steps) {
+	e.Known = nil
+	t, numbers := e.trail(), e.EarlierNumbers()
+	if e.Head == nil || len(numbers) == 0 {
+		return
+	}
+	e.Known = map[uint64]string{}
+	// All the way from the end: what trail finds by lines of Earlier is gone once some of those are left out.
+	for seq, hash := e.Head.Seq, e.Head.Hash; seq >= numbers[0]; seq-- {
+		if _, wanted := slices.BinarySearch(numbers, seq); wanted {
+			e.Known[seq] = hash
+		}
+		next, ok := steps.before[hash]
+		if one := t.byHash[hash]; one != nil {
+			next, ok = step{place{one.Chain, one.Seq}, one.Prev}, true
+		}
+		if !ok || next.place != (place{e.Head.Chain, seq}) {
+			return
+		}
+		hash = next.prev
+	}
+}
+
+// Keep leaves nothing but these lines in Earlier.
+func (e *Excerpt) Keep(earlier []Line) {
+	e.Earlier = earlier
+	numbers := e.EarlierNumbers()
+	maps.DeleteFunc(e.Known, func(seq uint64, _ string) bool {
+		_, kept := slices.BinarySearch(numbers, seq)
+		return !kept
+	})
+}
+
 // mayBeOwn says whether the line can be one that this cluster wrote. If it can't, it is none of the events.
 func (e *Excerpt) mayBeOwn(one *entry, t *trail) bool {
 	switch {
@@ -186,7 +257,7 @@ type version struct {
 	at      place
 	lines   []*entry
 	missing int
-	unsure  bool // nothing shows that one of these is real: another line has its number, or it is early
+	unsure  bool // nothing shows that one of these is real: another line has its number, or see entry.early and Connect
 }
 
 // isReal says that the cluster knows of all of its lines.
@@ -285,6 +356,14 @@ func (t *trail) version(at place, lines []*entry) *version {
 		v.unsure = v.unsure || l.early || len(t.places[place{l.Chain, l.Seq}]) > 1
 	}
 	v.event, v.missing = together(links)
+	real := slices.IndexFunc(lines, func(l *entry) bool { return l.real })
+	if real > 0 { // Each line says who did what, and only this one is sure to be right.
+		details := v.event.Details
+		v.event = lines[real].Event
+		v.event.Details = details
+	}
+	unproven := real < 0 && lines[0].loose && !slices.ContainsFunc(lines, func(l *entry) bool { return l.inside })
+	v.unsure = v.unsure || unproven
 	v.missing += changed
 	total := max(1, lines[0].Parts)
 	switch {
@@ -292,6 +371,8 @@ func (t *trail) version(at place, lines []*entry) *version {
 		v.doubt(notWhole(v.missing, total))
 	case slices.ContainsFunc(lines, func(l *entry) bool { return l.early }):
 		v.doubt("it is from before there was a Loki, and nothing shows whether chorister wrote it or somebody else")
+	case unproven:
+		v.doubt("it is from before the period, and lines after it are missing in the log or were changed, so nothing shows whether chorister wrote it or somebody else")
 	case v.unsure:
 		v.doubt("the log has other lines with the same number, and nothing here shows which ones chorister wrote")
 	}
@@ -321,7 +402,8 @@ func (t *trail) records(trusted, inside bool) []Record {
 			if inside != slices.ContainsFunc(v.lines, func(l *entry) bool { return l.inside }) {
 				continue
 			}
-			records = append(records, Record{Event: v.event, Seq: at.seq, Logged: v.logged(), Unsure: v.isUnsure()})
+			records = append(records, Record{Event: v.event, Seq: at.seq, Logged: v.logged(), Unsure: v.isUnsure(),
+				Unproven: !slices.ContainsFunc(v.lines, func(l *entry) bool { return !l.loose })})
 		}
 	}
 	slices.SortStableFunc(records, func(a, b Record) int {

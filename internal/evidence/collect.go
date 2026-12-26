@@ -142,7 +142,7 @@ func (b *Bundle) add(name string, v any, err error) {
 // addLog adds the audit log, with what is needed from before its period, and closes the bundle.
 func (b *Bundle) addLog(log *audit.Excerpt, memberships []choristerv1alpha1.ChoDomainMembership) error {
 	b.Manifest.Period = Period{From: log.From, To: log.Read}
-	log.Earlier = stillOpen(log, b.Manifest.Application, memberships)
+	log.Keep(stillOpen(log, b.Manifest.Application, memberships))
 	b.add(auditLogFile, log, nil)
 	return b.close()
 }

@@ -221,11 +221,19 @@ func (s *summary) find() *findings {
 		for _, p := range s.c.log.Verify().Problems {
 			f.add(finding{rank: logBroken, title: "The audit log is not intact", detail: p.Detail, look: []string{"part 7"}})
 		}
-		var broken []*audit.Record
+		var broken, unproven []*audit.Record
 		for _, e := range s.history() {
 			if notWhole(&e) != "" {
 				broken = append(broken, &e)
 			}
+			if e.Unproven && !e.Unsure {
+				unproven = append(unproven, &e)
+			}
+		}
+		if n := len(unproven); n > 0 {
+			f.doubt("Whether chorister wrote what the audit log has from before a gap", fmt.Sprintf("a line after event %d is missing in the log or was changed, so nothing leads from its end to that one and those before it, "+
+				"%s to %s. That is %d event(s) about this application. Whoever could take a line out could also have written these. What this summary says by them is only as good as that, also about people",
+				unproven[n-1].Seq, at(unproven[0].Timestamp), at(unproven[n-1].Timestamp), n), "part 7")
 		}
 		if len(broken) > 0 {
 			f.doubt("What follows from events that aren't whole", begin(arentWhole(broken))+". What this summary says by them can be wrong, wherever it names them", "part 7")
@@ -931,6 +939,34 @@ func Beginnings() []string {
 // has when they were made and deleted, and when the one after them was made. And it returns
 // what was declared about links.
 func stillOpen(log *audit.Excerpt, application string, memberships []choristerv1alpha1.ChoDomainMembership) (lines []audit.Line) {
+	needed := neededFrom(log, application, memberships)
+	unsure := map[uint64]bool{}
+	for _, e := range log.EarlierRecords() {
+		if e.Unsure {
+			unsure[e.Seq] = true
+		}
+	}
+	if len(unsure) > 0 {
+		// Somebody can have added these, so none of them may push out another one, for example as the last that says who has
+		// access. And whoever reads the bundle has to know that there are such about the application.
+		sure := *log
+		sure.Earlier = slices.DeleteFunc(slices.Clone(log.Earlier), func(line audit.Line) bool { return unsure[audit.NumberOf(line.Text)] })
+		maps.Copy(needed, neededFrom(&sure, application, memberships))
+		for _, e := range ofApplication(log.EarlierRecords(), application) {
+			needed[e.Seq] = needed[e.Seq] || e.Unsure
+		}
+	}
+	doubtful := log.Doubtful() // Whoever checks the bundle has to see these, too.
+	for _, line := range log.Earlier {
+		if needed[audit.NumberOf(line.Text)] || doubtful[line.Text] {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// neededFrom returns the numbers of the events for stillOpen.
+func neededFrom(log *audit.Excerpt, application string, memberships []choristerv1alpha1.ChoDomainMembership) map[uint64]bool {
 	events := ofApplication(log.EarlierRecords(), application)
 	all := episodes(events, actionDiffers, actionNoDiffers, "cause")
 	for _, kind := range remarkable {
@@ -962,13 +998,7 @@ func stillOpen(log *audit.Excerpt, application string, memberships []choristerv1
 	for _, seq := range (&audit.Excerpt{Lines: log.Lines, Head: log.Head, After: log.After}).Begun() { // It goes on in the period.
 		needed[seq] = true
 	}
-	doubtful := log.Doubtful() // Whoever checks the bundle has to see these, too.
-	for _, line := range log.Earlier {
-		if needed[audit.NumberOf(line.Text)] || doubtful[line.Text] {
-			lines = append(lines, line)
-		}
-	}
-	return lines
+	return needed
 }
 
 // stray is a network policy of somebody else.

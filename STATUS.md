@@ -945,7 +945,8 @@ means:
   the log were down, unless `spec.withoutAuditLog` of the ChoCluster says otherwise. A time without a log, allowed or from
   before the first one, is on record afterwards (`AuditLogOff`) and in part 1 of the evidence. Tried on a cluster on 2026-12-25.
   Events are chained by hash; `admin audit verify` finds changes, a missing
-  start and events the cluster never wrote. A line that somebody adds takes no real event out of the evidence and replaces none (tested with 20 sorts of lines, without a cluster). It can't tell Loki's retention from
+  start and events the cluster never wrote. A line that somebody adds takes no real event out of the evidence and replaces none (tested with 20 sorts of lines, without a cluster). That also holds for one from before the period with a number whose real event retention has removed:
+  the evidence reads the whole log back to it, 4000 lines in 3 s with a real Loki 3.5.5, and relies on nothing that the end of the log doesn't lead to. In the period it counts what stands before a gap, and says that it isn't proven. It can't tell Loki's retention from
   somebody who removes the oldest events, so that fails until it is accepted. It
   names the oldest event left and when it was filed, to compare with the retention.
   The log is read day by day, with retries and progress on stderr. 90 days with 50,000 events, read and checked:
