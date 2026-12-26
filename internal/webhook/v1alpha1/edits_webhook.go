@@ -45,6 +45,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
+	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
@@ -67,6 +68,9 @@ const (
 	// maxContent is how much an object may say. The audit log has all of it, and until it does, the
 	// object has it once more in its status, with what is in force. etcd takes 1.5 MiB for all that.
 	maxContent = 256 << 10
+	// maxKept is how much an object may take together with that. The rest is for what chorister notes later,
+	// such as conditions.
+	maxKept = 1300 << 10
 )
 
 // SetupEditsWebhookWithManager registers the webhooks that note who changes or
@@ -149,6 +153,18 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 	if size := after.size(); !own && size > maxContent && size > before.size() {
 		return admission.Denied(fmt.Sprintf("this %s takes %d KiB, and it can have %d: the audit log has to hold all of it. Make it smaller, for instance by splitting it",
 			req.Kind.Kind, (size+1023)>>10, maxContent>>10))
+	}
+	if !own && after.size() > maxUncounted {
+		content, kept, err := after.kept(req)
+		if err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+		// An isolated domain, for instance, makes it bigger too, and must not have to wait.
+		if was, _, _ := before.kept(req); kept > maxKept && content > was { // What can't be read counts as nothing.
+			return admission.Denied(fmt.Sprintf("this %s would take %d KiB with what chorister has to keep of it until and after the audit log has it, and there is room for %d. "+
+				"Most of that is for things with a name, such as domains and links: each has a hash, and each of its fields. Declare fewer of them, for instance by splitting it",
+				req.Kind.Kind, (kept+1023)>>10, maxKept>>10))
+		}
 	}
 	if isComponent(req.Kind.Kind) {
 		return r.noteComponent(ctx, req, &before, &after, own)
@@ -484,8 +500,9 @@ func changedBetween(before, after *auditedObject) []string {
 	if !equality.Semantic.DeepEqual(before.content, after.content) {
 		changes = append(changes, edits.Spec)
 	}
+	left := after.domains() // Asking for each one would take longer than the API server waits.
 	for domain := range before.domains() {
-		if !after.hasDomain(domain) {
+		if !left[domain] {
 			changes = append(changes, edits.RemovedDomain+domain)
 		}
 	}
@@ -551,6 +568,39 @@ func (o *auditedObject) size() int {
 	}
 	data, _ := json.Marshal(o.content) // it came from JSON
 	return len(data)
+}
+
+// maxUncounted is the size up to which nothing can take more than maxKept.
+const maxUncounted = 32 << 10
+
+// kept returns how much chorister has to keep of what an object says, which is that and the hashes of its parts, and
+// how much the object takes with that at most: once more in an event that waits for the log, and in what is in force.
+func (o *auditedObject) kept(req admission.Request) (content, all int, err error) {
+	if o.content == nil {
+		return 0, 0, nil
+	}
+	spec, _ := json.Marshal(o.content["spec"]) // it came from JSON
+	hashes, err := diff.PartHashes(spec)
+	if err != nil {
+		return 0, 0, err
+	}
+	size := func(v any) int {
+		data, _ := json.Marshal(v) // plain values can't fail
+		return len(data)
+	}
+	content = o.size() + size(hashes)
+	status := maps.Clone(o.status)
+	delete(status, "audited")
+	inForce := 0
+	if req.Kind.Kind == applicationKind {
+		inForce = max(size(status["inForce"]), len(spec))
+	}
+	delete(status, "inForce")
+	all = content + size(o.Metadata) + size(status) + inForce + 2*len(audit.Pack(audit.Event{Details: map[string]string{"spec": string(spec)}}))
+	for name := range hashes { // managedFields names each of them.
+		all += len(name) + len(`"f:":{},`)
+	}
+	return content, all, nil
 }
 
 // databases returns those that an annotation names.

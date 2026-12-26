@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/chorister-dev/chorister/internal/diff"
 )
 
 func jsonSize(t *testing.T, value string) int {
@@ -55,11 +57,11 @@ func TestSpecDetails(t *testing.T) {
 		{"a short change next to many", `{"policy":1}`, fmt.Sprintf(`{"l":[%s],"policy":2}`, strings.Join(many, ",")), "policy, l[d0], ", []string{"policy", "l[d0]"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			known, err := hashParts([]byte(tt.before))
+			known, err := diff.PartHashes([]byte(tt.before))
 			if err != nil {
 				t.Fatal(err)
 			}
-			hashes, err := hashParts([]byte(tt.after))
+			hashes, err := diff.PartHashes([]byte(tt.after))
 			if err != nil {
 				t.Fatal(err)
 			}

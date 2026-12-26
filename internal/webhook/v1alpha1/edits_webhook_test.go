@@ -735,6 +735,45 @@ func TestObjectsHaveASizeThatTheLogCanHold(t *testing.T) {
 	}
 }
 
+// A hash of each link and of its fields stays in the status, so many short ones take more than their own length. The
+// number of links that is let in here is the one in docs/audit-log.md.
+func TestWhatChoristerCouldNotRecordIsRefused(t *testing.T) {
+	const link = `{"name":"orders-%d","target":"billing","targetDomain":"payments","port":8080,"consumers":["api"]}`
+	things := func(count int, item string) string {
+		all := make([]string, count)
+		for i := range all {
+			all[i] = fmt.Sprintf(item, i)
+		}
+		return strings.Join(all, ",")
+	}
+	object := func(annotations, links string) runtime.RawExtension {
+		return runtime.RawExtension{Raw: fmt.Appendf(nil, `{"metadata":{"name":"a","namespace":"x","annotations":{%s}},"spec":{"links":[%s]}}`, annotations, links)}
+	}
+	short := func(count int) runtime.RawExtension { return object("", things(count, `{"name":"d%d"}`)) }
+	small := object("", "")
+	for name, tt := range map[string]struct {
+		before, after runtime.RawExtension
+		refused       string
+	}{
+		"links":                         {small, object("", things(2600, link)), ""},
+		"more links than it may say":    {small, object("", things(2900, link)), "the audit log has to hold all of it"},
+		"more than have room":           {small, short(15_000), "each has a hash, and each of its fields. Declare fewer of them"},
+		"too many, but fewer":           {short(15_010), short(15_000), ""},
+		"too many, and one is isolated": {short(15_000), object(`"chorister.dev/isolate-d1":"true"`, things(15_000, `{"name":"d%d"}`)), ""},
+	} {
+		req := admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Update, UserInfo: authenticationv1.UserInfo{Username: "dana"}, Namespace: "x",
+			Kind: metav1.GroupVersionKind{Group: "chorister.dev", Version: "v1alpha1", Kind: "ChoApplication"}, OldObject: tt.before, Object: tt.after}}
+		start := time.Now()
+		got := (&editRecorder{client: fake.NewClientBuilder().Build(), reader: fake.NewClientBuilder().Build()}).Handle(t.Context(), req)
+		if took := time.Since(start); took > 5*time.Second {
+			t.Errorf("%s took %s, and the API server waits for 10 seconds", name, took)
+		}
+		if got.Allowed != (tt.refused == "") || !got.Allowed && !strings.Contains(got.Result.Message, tt.refused) {
+			t.Errorf("%s: %v", name, got.Result)
+		}
+	}
+}
+
 func TestWhoGaveUpADatabaseIsNoted(t *testing.T) {
 	const recorded = `"status":{"audited":{"edits":9}}`
 	known := runtime.NewScheme()

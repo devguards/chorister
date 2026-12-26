@@ -42,6 +42,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/diff"
 )
 
 // What chorister reads can change although nobody edits the object: the API server fills in
@@ -186,13 +187,13 @@ func dropDefaults(value any, schema *structuralschema.Structural) {
 	}
 }
 
-// specHashes returns the hashes of the spec of obj, see hashParts.
+// specHashes returns the hashes of the spec of obj, see diff.PartHashes.
 func specHashes(obj client.Object) map[string]string {
 	data, err := json.Marshal(specWithDefaults(obj))
 	if err != nil {
 		panic(err)
 	}
-	hashes, err := hashParts(data)
+	hashes, err := diff.PartHashes(data)
 	if err != nil {
 		panic(err)
 	}
@@ -237,7 +238,7 @@ func unedited(obj client.Object) map[string]string {
 	}
 	hashes := specHashes(obj)
 	found := map[string]string{}
-	for _, part := range changedParts(audited.SpecParts, hashes, false) {
+	for _, part := range diff.ChangedParts(audited.SpecParts, hashes) {
 		before, was := audited.Unedited[part]
 		switch {
 		case audited.Generation != editedGeneration(obj):
@@ -274,7 +275,7 @@ func uneditedEvents(obj client.Object, next *choristerv1alpha1.AuditedState) ([]
 	delete(details, undoneDetail)
 	details["generation"] = strconv.FormatInt(editedGeneration(obj), 10)
 	next.SpecKind, next.SpecParts = kindOf(obj).version, hashes
-	changed := changedParts(audited.SpecParts, hashes, false)
+	changed := diff.ChangedParts(audited.SpecParts, hashes)
 	keepUnedited(obj, next, map[string]string{})
 
 	event := func(action, result, reason string) []audit.Event {
@@ -330,12 +331,9 @@ func keepUnedited(obj client.Object, next *choristerv1alpha1.AuditedState, detai
 	}
 	next.Unedited = unedited(obj)
 	for part := range next.Unedited {
-		of := func(name, _ string) bool { return name == part || strings.HasPrefix(name, part+"/") && isField(name) }
-		maps.DeleteFunc(next.SpecParts, of)
-		for name, hash := range audited.SpecParts {
-			if of(name, hash) {
-				next.SpecParts[name] = hash
-			}
+		delete(next.SpecParts, part)
+		if hash, ok := audited.SpecParts[part]; ok {
+			next.SpecParts[part] = hash
 		}
 	}
 	var taken []string
@@ -344,7 +342,7 @@ func keepUnedited(obj client.Object, next *choristerv1alpha1.AuditedState, detai
 			taken = append(taken, part)
 		}
 	}
-	if len(audited.Unedited) > 0 && len(changedParts(audited.SpecParts, next.SpecParts, false)) == 0 {
+	if len(audited.Unedited) > 0 && len(diff.ChangedParts(audited.SpecParts, next.SpecParts)) == 0 {
 		delete(details, "changed") // It would say that only the order did.
 		delete(details, undoneDetail)
 		details[uneditedDetail] = "this edit took out what had changed without an edit, so nothing differs from the last one"
@@ -365,7 +363,7 @@ func uneditedParts(obj client.Object) []string {
 	names := make([]string, 0, len(parts))
 	for _, part := range parts {
 		var fields []string
-		for _, field := range changedParts(auditedOf(obj).SpecParts, hashes, true) {
+		for _, field := range diff.ChangedFields(auditedOf(obj).SpecParts, hashes) {
 			if name, ok := strings.CutPrefix(field, part+"/"); ok {
 				fields = append(fields, name)
 			}

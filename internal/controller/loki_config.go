@@ -36,6 +36,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -192,7 +193,7 @@ func (r *ChoClusterReconciler) auditRetention(ctx context.Context, logs time.Dur
 	for i := range apps.Items {
 		app := &apps.Items[i]
 		if _, changed := unedited(app)["policy"]; changed &&
-			slices.Contains(changedParts(auditedOf(app).SpecParts, specHashes(app), true), "policy/auditRetention") {
+			slices.Contains(diff.ChangedFields(auditedOf(app).SpecParts, specHashes(app)), "policy/auditRetention") {
 			// Nobody wrote what is there now. What was there before is in before. Without that,
 			// nobody knows it, and Loki would delete what it should keep.
 			if before == "" {

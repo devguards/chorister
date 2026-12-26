@@ -253,10 +253,60 @@ func reportAuditFailure(ctx context.Context, c client.Client, obj client.Object,
 // obj after events. It also saves what the caller changed in the status, so that
 // this and the events come together or not at all.
 func recordChange(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object, next choristerv1alpha1.AuditedState, events ...audit.Event) error {
-	if err := saveChange(ctx, c, obj, next, events...); err != nil {
+	if err := saveChange(ctx, c, obj, next, events...); leavesNoRoom(obj, err) {
+		return writeUnsaved(ctx, c, logger, obj, 0)
+	} else if err != nil {
 		return err
 	}
 	return writePending(ctx, c, logger, obj)
+}
+
+// leavesNoRoom says that obj is being deleted, and that err is because it takes more than the API server
+// stores. The deletion must not wait for that: nobody could make obj smaller but by an edit, and it goes anyway.
+func leavesNoRoom(obj client.Object, err error) bool {
+	if err == nil || obj.GetDeletionTimestamp().IsZero() || errors.IsConflict(err) || errors.IsNotFound(err) {
+		return false
+	}
+	_, tooBig := tooBigToStore(obj)
+	return tooBig
+}
+
+// writeUnsaved writes the waiting events of an object that is being deleted into the log, although they have no room in
+// its status. The first ones are saved there, and have their ID from that. An ID of the others is a hash of what they
+// say: the next try finds the same ones, and the log has them once.
+func writeUnsaved(ctx context.Context, c client.Client, logger audit.Logger, obj client.Object, saved int) error {
+	audited := *auditSubjectOf(obj).audited
+	events := make([]audit.Event, len(audited.Pending))
+	for i, line := range audited.Pending {
+		e, err := audit.Unpack(line)
+		if err != nil {
+			return fmt.Errorf("read status.audited.pending: %w", err)
+		}
+		if i >= saved && !isIncident(e) {
+			is := e
+			is.ID, is.Timestamp = "", time.Time{}
+			data, _ := json.Marshal(is) // plain values can't fail
+			e.ID = eventID(string(obj.GetUID()), "last", string(data))
+		}
+		events[i] = e
+	}
+	if err := writeAudit(ctx, c, logger, obj, events...); err != nil {
+		return err
+	}
+	audited.Pending, audited.PendingSeals = nil, nil
+	sealRecord(obj)
+	return saveLast(ctx, c, obj)
+}
+
+// saveLast saves the status of obj. If it is being deleted and there is no room for that, it goes on
+// without: chorister finds out again what it needs, and the log leaves out what it has.
+func saveLast(ctx context.Context, c client.Client, obj client.Object) error {
+	err := c.Status().Update(ctx, obj)
+	if leavesNoRoom(obj, err) {
+		logf.FromContext(ctx).Info("Could not save the status, which is too big, of an object that is being deleted", "problem", err.Error())
+		return nil
+	}
+	return err
 }
 
 // saveChange is recordChange without writing to the log yet. Events that still wait
@@ -310,6 +360,15 @@ func saveChange(ctx context.Context, c client.Client, obj client.Object, next ch
 	}
 	sealRecord(obj)
 	err := c.Status().Update(ctx, obj)
+	if leavesNoRoom(obj, err) {
+		if next.SpecParts == nil || next.Generation != editedGeneration(obj) {
+			return err
+		}
+		// Its last edit is among the events, so nothing will be compared with these any more.
+		next.SpecParts, next.SpecKind, next.Unedited = nil, "", nil
+		sealRecord(obj)
+		return c.Status().Update(ctx, obj)
+	}
 	if size, tooBig := tooBigToStore(obj); err != nil && tooBig {
 		// Nothing of the change happens then. Without this nobody would see why.
 		err = fmt.Errorf("%s with what the audit log has to say about it would take %.1f MiB, and the API server stores 1.5 MiB at most. "+
@@ -404,7 +463,10 @@ func deliverAudit(ctx context.Context, c client.Client, logger audit.Logger, obj
 	if err := refusePending(obj); err != nil {
 		return err
 	}
-	audited := *auditSubjectOf(obj).audited
+	audited, saved := *auditSubjectOf(obj).audited, 0
+	if audited != nil {
+		saved = len(audited.Pending)
+	}
 	if audited != nil && !obj.GetDeletionTimestamp().IsZero() {
 		for _, held := range released(obj) {
 			if err := addPending(obj, held); err != nil {
@@ -423,6 +485,9 @@ func deliverAudit(ctx context.Context, c client.Client, logger audit.Logger, obj
 	}
 	if errors.IsConflict(err) {
 		return err // This is an old version, and its events may be in the log.
+	}
+	if leavesNoRoom(obj, err) {
+		return writeUnsaved(ctx, c, logger, obj, saved)
 	}
 	var incidents []audit.Event
 	for _, line := range audited.Pending {

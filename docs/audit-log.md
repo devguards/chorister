@@ -55,6 +55,10 @@ In Grafana or with `curl`, these are the lines of event 17: ``{job="chorister-au
 
 What chorister lets in is limited, so that the log can hold it: an object can say 256 KiB, a request about what an application opens 1 MiB, and a promotion 256 KiB of changes and 1 MiB with everything else that its approvers see. More is refused, and the message says so. While the webhooks are off, somebody can store a bigger one. It isn't in force if chorister can't put it on record, and `AuditReady` says why.
 
+For an application, 256 KiB are about 2,600 links like `orders-1` to `billing` with one consumer. Measured with that many, all of them approved: the object takes 1.1 MiB, and Kubernetes stores 1.5 MiB. Most of the difference is a copy of what is in force and a hash of each link and of its fields, which tell later what changed. Many very short things take more of that than of their own length, so the webhook counts it too, and refuses what would take more than 1300 KiB together.
+
+An object that is too big to be put on record can still be deleted. The event about its last edit then goes to the log without waiting in the status first, and the one about the deletion follows.
+
 What the log doesn't have, although it is short: values that may be secret (`***` stands there, for that value only: what is written into one field never hides another one), and what happened between two edits that chorister had no chance to look at. The event says how many those were.
 
 A Loki of your own (`--loki-url`) needs `max_line_size` of at least 100 KB, and `max_line_size_truncate` has to stay off: a line that Loki cuts doesn't match its hash. chorister sets `grpc_server_max_recv_msg_size` and `grpc_server_max_send_msg_size` of its own Loki to 100 MiB, because the default of 4 MiB is less than the lines that Loki reads at once. With the default, the commands ask for shorter periods until the answer fits, which takes longer. Before there is a Loki, chorister keeps the newest 256 KiB for it. Older lines are in the controller's output only, and the check names their numbers.

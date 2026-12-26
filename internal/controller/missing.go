@@ -706,5 +706,5 @@ func (r *ChoApplicationReconciler) letGo(ctx context.Context, app *choristerv1al
 	}
 	delete(app.Status.Promoted, domain)
 	delete(app.Status.NamespaceUIDs, domain)
-	return r.Status().Update(ctx, app)
+	return saveLast(ctx, r.Client, app)
 }
