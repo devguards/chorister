@@ -563,14 +563,19 @@ func declarations(log *audit.Excerpt, application string) (needed []uint64) {
 // linkHistory plays the log as far as it is about the application of the bundle, and returns the first
 // event about that one.
 func (s *summary) linkHistory() (l *links, first uint64) {
+	if n := len(s.life.before); n > 0 {
+		first = s.life.before[n-1].deleted.Seq + 1
+	}
+	return playLinks(s.linkEvents(), s.m.Application), first
+}
+
+// linkEvents are the events of all applications, up to the end of the one that the bundle is about.
+func (s *summary) linkEvents() []audit.Record {
 	events := append(s.c.log.EarlierRecords(), s.c.log.Records()...)
 	if s.life.life != nil {
 		events = slices.DeleteFunc(events, func(r audit.Record) bool { return r.Seq > s.life.deleted.Seq })
 	}
-	if n := len(s.life.before); n > 0 {
-		first = s.life.before[n-1].deleted.Seq + 1
-	}
-	return playLinks(events, s.m.Application), first
+	return events
 }
 
 // before says whether an event is from before the period.
@@ -626,9 +631,10 @@ func (s *summary) approvedBy(l *link) string {
 	}
 	all := make([]string, 0, len(l.approved))
 	for _, e := range l.approved {
-		said := fmt.Sprintf("by %s with request %s of application %s at %s (event %d)", text(e.Details["approvedBy"]), text(e.Details["request"]), text(e.Application), at(e.Timestamp), e.Seq)
-		if e.Details["remarks"] != "" {
-			said += ". " + text(e.Details["remarks"])
+		who, remarks := s.approversOf(e)
+		said := fmt.Sprintf("by %s with request %s of application %s at %s (event %d)", who, text(e.Details["request"]), text(e.Application), at(e.Timestamp), e.Seq)
+		if remarks != "" {
+			said += ". " + remarks
 		}
 		all = append(all, said)
 	}
@@ -644,8 +650,7 @@ func takenBack(l *link) string {
 	case l.ended.Action == actionInForceRefused:
 		return fmt.Sprintf("no, but chorister closed it at %s (event %d): nothing trustworthy said any more what was approved in application %s", at(l.ended.Timestamp), l.ended.Seq, text(l.ended.Application))
 	case l.ended.Action == actionOtherReplaced:
-		return fmt.Sprintf("no, but chorister closed it at %s (event %d): the application %s was made again, by %s, and it was approved for the one before",
-			at(l.ended.Timestamp), l.ended.Seq, text(l.ended.Details["otherApplication"]), text(l.ended.Details["writtenBy"]))
+		return fmt.Sprintf("no, but chorister closed it at %s (event %d). %s", at(l.ended.Timestamp), l.ended.Seq, text(whoseName(l.ended)))
 	case l.ended.Action == actionInForce:
 		return fmt.Sprintf("no, but request %s changed it to another line here at %s (event %d)", text(l.ended.Details[ofRequest]), at(l.ended.Timestamp), l.ended.Seq)
 	case l.replaced:
@@ -839,6 +844,7 @@ func (s *summary) sayChanges() {
 	if waits := len(s.waits()); waits > 0 {
 		s.line("**%s for approval now**, and what is asked for is closed until then. Part 2 says what it is and who asked.\n", number(waits, "request waits", "requests wait"))
 	}
+	s.sayRemarks()
 }
 
 // linkApproval is said wherever the bundle says how production changes.
@@ -914,6 +920,7 @@ func (s *summary) linksSection() {
 		s.list(waited)
 	}
 	s.sayWaits()
+	s.sayReplaced(first)
 	s.outside(first)
 
 	s.line("What the log can't tell:\n")

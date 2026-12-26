@@ -13,6 +13,8 @@ What this bundle can't show: who used a path, whether the cluster told the truth
 
 Links between domains that were opened or taken back in the period: 1 link. The table of links in part 2 says by whom and when.
 
+Approvals of what the application opens, given in the period: 1. None has a remark about the approver.
+
 Collected at 2026-12-24 13:53:22 by kubernetes-admin. All times are UTC.
 
 - What happened: from 2026-09-25 13:53:22 to 2026-12-24 13:53:22.
@@ -269,6 +271,6 @@ This page alone proves nothing: whoever passes it on can change it. Checking tak
 - With the digest: `chorister admin evidence verify BUNDLE --digest DIGEST`
 - With the public key, if the bundle is signed: `chorister admin evidence verify BUNDLE --public-key FILE`
 
-BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 24 of bundles, as the version named at the top does.
+BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 25 of bundles, as the version named at the top does.
 
 Without chorister: the SHA-256 checksum of `manifest.json` has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.

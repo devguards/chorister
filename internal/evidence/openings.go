@@ -268,7 +268,11 @@ func (s *summary) waits() (items []string) {
 			}
 			said = strings.TrimSuffix(said, ".")
 			for _, a := range r.approvals {
-				said += fmt.Sprintf(". Approved by %s at %s (event %d), which isn't enough", text(a.Actor), at(a.Timestamp), a.Seq)
+				who := a.Actor
+				if a.Details["remarks"] != "" {
+					who += " (remark: " + a.Details["remarks"] + ")"
+				}
+				said += fmt.Sprintf(". Approved by %s at %s (event %d), which isn't enough", text(who), at(a.Timestamp), a.Seq)
 			}
 			if e := r.rejected; e != nil {
 				said += fmt.Sprintf(". **Rejected** by %s at %s (event %d)", text(e.Actor), at(e.Timestamp), e.Seq)

@@ -480,7 +480,11 @@ func (s *summary) promotionSection() {
 		p := &s.c.promotions[i]
 		decided := []string{}
 		for _, a := range p.Status.Approvals {
-			decided = append(decided, fmt.Sprintf("approved by %s (%s) at %s%s", text(a.Approver), text(a.Role), when(&a.ApprovedAt), s.d.event(p, approved, a.Approver)))
+			said := fmt.Sprintf("approved by %s (%s) at %s%s", text(a.Approver), text(a.Role), when(&a.ApprovedAt), s.d.event(p, approved, a.Approver))
+			if a.Remark != "" {
+				said += ". Remark: " + text(a.Remark)
+			}
+			decided = append(decided, said)
 		}
 		if r := p.Status.Rejection; r != nil {
 			verb := "rejected"
