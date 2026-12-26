@@ -201,6 +201,12 @@ func CompileDomainPolicies(app *choristerv1alpha1.ChoApplication, domain string,
 	return policies
 }
 
+// orWaits is for what target doesn't say as far as LinkProblem knows: it gets what is in force, and
+// what somebody declared after that waits for approval.
+func orWaits(target *choristerv1alpha1.ChoApplication) string {
+	return fmt.Sprintf(". If it declares that already, somebody has to approve it: chorister requests --app %s", target.Name)
+}
+
 // LinkProblem tells why a link is closed for one of its consumers, or returns ""
 // when both applications declare the same path. Both sides ask this function, each
 // for the policy in its own namespace. target is nil when there is no such
@@ -238,10 +244,10 @@ func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.L
 	supplies := target.Spec.Domains[i].Supplies
 	switch {
 	case supplies == nil:
-		return fmt.Sprintf("domain %q of application %q does not declare supplies", link.TargetDomain, target.Name)
+		return fmt.Sprintf("domain %q of application %q does not declare supplies%s", link.TargetDomain, target.Name, orWaits(target))
 	case !slices.Contains(supplies.Consumers, choristerv1alpha1.SupplyConsumer{Application: app.Name, Domain: consumer}):
-		return fmt.Sprintf("application %q has not agreed: add {application: %s, domain: %s} to supplies.consumers of its domain %q",
-			target.Name, app.Name, consumer, link.TargetDomain)
+		return fmt.Sprintf("application %q has not agreed: add {application: %s, domain: %s} to supplies.consumers of its domain %q%s",
+			target.Name, app.Name, consumer, link.TargetDomain, orWaits(target))
 	case len(validation.IsValidPortNum(link.Port)) > 0:
 		return fmt.Sprintf("port %d is not between 1 and 65535", link.Port)
 	case len(suppliedServices(supplies)) == 0:

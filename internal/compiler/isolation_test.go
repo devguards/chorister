@@ -149,7 +149,7 @@ func TestLinkProblem(t *testing.T) {
 		{"both agree", func(_, _ *application, _ *link, _ ownership.Owners) {}, ""},
 		{"limits don't close it", func(_, _ *application, l *link, _ ownership.Owners) { l.RateLimit = &choristerv1alpha1.LinkRateLimit{} }, ""},
 		{"no consent", func(_, target *application, _ *link, _ ownership.Owners) { pricing(target).Consumers = nil }, "add {application: shop, domain: web}"},
-		{"consent for another domain", func(_, target *application, _ *link, _ ownership.Owners) { pricing(target).Consumers[0].Domain = "pay" }, "has not agreed"},
+		{"consent for another domain", func(_, target *application, _ *link, _ ownership.Owners) { pricing(target).Consumers[0].Domain = "pay" }, "somebody has to approve it: chorister requests --app "},
 		{"consent for another application", func(_, target *application, _ *link, _ ownership.Owners) {
 			pricing(target).Consumers[0].Application = "shop2"
 		}, "has not agreed"},
