@@ -32,6 +32,8 @@ const (
 	actionControllerAway = "ControllerAway"
 )
 
+const wasAway = "chorister was away, and nobody watched the cluster"
+
 // findUnwatched says when no controller ran in the period, in one line. A path that was open only then is in no other line.
 func (s *summary) findUnwatched(f *findings, events []audit.Record) {
 	var all []finding
@@ -39,7 +41,7 @@ func (s *summary) findUnwatched(f *findings, events []audit.Record) {
 		if e.Action != actionControllerAway {
 			continue
 		}
-		one := finding{rank: pathOpen, title: "chorister was away, and nobody watched the cluster", until: e.Timestamp, events: []uint64{e.Seq},
+		one := finding{rank: pathOpen, title: wasAway, until: e.Timestamp, events: []uint64{e.Seq},
 			advice: "What others changed in that time, chorister found only after it, and what they had undone by then it never saw. Only the log of the Kubernetes API server can say that"}
 		if until, err := time.Parse(time.RFC3339, e.Details["until"]); err == nil {
 			one.until = until

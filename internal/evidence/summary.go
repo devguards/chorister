@@ -291,8 +291,19 @@ func (s *summary) sayLinks() {
 	if slices.ContainsFunc(slices.Concat(s.f.holds, s.f.ended), is(hindered)) || s.lacksRights() {
 		gaps = append(gaps, "the time when chorister didn't have all of its rights")
 	}
-	if slices.ContainsFunc(s.f.unknown, func(f finding) bool { return f.title == stillLooks }) {
+	unknown := func(title string) bool {
+		return slices.ContainsFunc(s.f.unknown, func(f finding) bool { return f.title == title })
+	}
+	if unknown(wasAway) {
+		gaps = append(gaps, "the time when chorister was away")
+	}
+	if unknown(stillLooks) {
 		gaps = append(gaps, "the time when chorister didn't look after the application")
+	}
+	if slices.ContainsFunc(s.differences, func(d *difference) bool {
+		return d.verdict == access.Unknown && (d.end == nil || !s.beforeIt(d.end.Timestamp))
+	}) {
+		gaps = append(gaps, "the time when chorister couldn't check every path")
 	}
 	nobody := ""
 	if len(gaps) > 0 {

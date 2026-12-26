@@ -1025,6 +1025,83 @@ func TestWhatWasBeforeADeletedApplicationIsApart(t *testing.T) {
 	expectText(t, got, []string{"is listed apart in part 1.", "Nothing of this application was there yet, so this doesn't count in what stands above. The worst first:"}, nil)
 }
 
+// "Yes" is only for the time in which chorister looked, could act and wrote down what it saw. Every kind of time in
+// which it didn't has to change the answer, also when it is over and nothing else shows it.
+func TestEveryTimeThatNobodyKnowsChangesTheAnswer(t *testing.T) {
+	const (
+		cluster = "ChoCluster/main"
+		nobody  = "- In the period: chorister recorded nothing else, but nobody can say it for "
+		rules   = nobody + "the time when the rules that let only chorister change the network were not all in force."
+		rights  = nobody + "the time when chorister didn't have all of its rights."
+		gaps    = nobody + "what is missing in the audit log."
+		away    = nobody + "the time when chorister was away."
+		looked  = nobody + "the time when chorister couldn't check every path."
+	)
+	made := logged(ada, actionApplicationCreated, "ChoApplication/store")
+	made.Application = "store"
+	day := func(n int) string { return firstDay.AddDate(0, 0, n).Format(time.RFC3339) }
+	on := func(app, action string, details ...string) audit.Event {
+		e := logged("unknown", action, "ChoApplication/"+app, details...)
+		e.Application = app
+		return e
+	}
+	check := func(control, reason string) func(*content) {
+		return func(c *content) {
+			c.compliance = &report.ComplianceResult{Checks: []report.ComplianceCheck{{ControlID: control, Status: report.CheckFail, Evidence: "Compared. failed: " + reason}}}
+		}
+	}
+	unknown := []string{"difference", string(access.Unknown), "cause", "Not checked: whether every node enforces the network policies"}
+	for name, test := range map[string]struct {
+		events []audit.Event
+		change func(*content)
+		want   string
+	}{
+		"nothing": {nil, nil, "- In the period: **yes**, as far as chorister recorded."},
+		"away":    {[]audit.Event{logged("chorister", actionControllerAway, cluster, "since", day(1), "until", day(2))}, nil, away},
+		"rights that were missing": {[]audit.Event{logged("unknown", ownRightsMissing, cluster, "problems", "chorister can't close links"),
+			logged("unknown", "OwnRightsRestored", cluster)}, nil, rights},
+		"rights that are missing":           {[]audit.Event{logged("unknown", ownRightsMissing, cluster, "problems", "chorister can't close links")}, nil, rights},
+		"rights that only the check misses": {nil, check(report.OwnProtectionControl, "chorister can't close links"), rights},
+		"rules that were missing":           {[]audit.Event{logged("unknown", "AdmissionRulesMissing", cluster, "problems", "ValidatingAdmissionPolicy x is missing"), logged("unknown", "AdmissionRulesRestored", cluster)}, nil, rules},
+		"rules that are missing":            {[]audit.Event{logged("unknown", "AdmissionRulesMissing", cluster, "problems", "ValidatingAdmissionPolicy x is missing")}, nil, rules},
+		"rules that only the check misses":  {nil, check(report.AdmissionRulesControl, "ValidatingAdmissionPolicy x is missing"), rules},
+		"webhooks that were missing":        {[]audit.Event{logged("unknown", "WebhooksMissing", cluster, "problems", "ValidatingWebhookConfiguration x is missing"), logged("unknown", "WebhooksRestored", cluster)}, nil, rules},
+		"kinds that were changed":           {[]audit.Event{logged("unknown", "SchemasMissing", cluster, "problems", "CustomResourceDefinition x is changed"), logged("unknown", "SchemasRestored", cluster)}, nil, rules},
+		"a path that nobody could check":    {[]audit.Event{on("store", actionDiffers, unknown...), on("store", actionNoDiffers, unknown...)}, nil, looked},
+		"a path that nobody can check": {[]audit.Event{on("store", actionDiffers, unknown...)}, func(c *content) {
+			c.access.Unchecked = []string{"whether every node enforces the network policies"}
+		}, looked},
+		"a log that can't be read":             {nil, func(c *content) { c.log = nil }, "- In the period: **not known**, because the audit log is missing."},
+		"a log that lost an event":             {[]audit.Event{on("other", "Something"), on("other", "Something")}, func(c *content) { c.log.Lines = slices.Delete(c.log.Lines, 2, 3) }, gaps},
+		"a log without its end in the cluster": {nil, func(c *content) { c.log.Head, c.log.After = nil, nil }, "what is missing in the audit log"},
+		"a time without the log":               {[]audit.Event{logged("chorister", audit.ActionLogOff, cluster, audit.DetailFrom, day(1), audit.DetailUntil, day(2))}, nil, gaps},
+		"without the log since then":           {nil, func(c *content) { c.log.Head.Without = firstDay.AddDate(0, 0, 9) }, gaps},
+		"a log that was begun again":           {[]audit.Event{logged("chorister", audit.ActionLogBegunAgain, cluster, "since", day(1))}, nil, gaps},
+		"a log that moved":                     {[]audit.Event{logged("chorister", audit.ActionLogMoved, cluster, audit.DetailFrom, "http://loki")}, nil, gaps},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := sample(t)
+			c, err := read(b.Files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			quiet(t, c, append([]audit.Event{made}, test.events...)...)
+			c.compliance = &report.ComplianceResult{}
+			if test.change != nil {
+				test.change(c)
+			}
+			b.Manifest.Period.From = firstDay.AddDate(0, 0, -100)
+			s := newSummary(b.Manifest, c)
+			s.head()
+			never := []string{"- In the period: **yes**"}
+			if name == "nothing" {
+				never = nil
+			}
+			expectText(t, s.String(), []string{test.want}, never)
+		})
+	}
+}
+
 // quiet takes out of the sample what went wrong in it, and gives it a log of 100 days without anything wrong.
 func quiet(t *testing.T, c *content, all ...audit.Event) {
 	t.Helper()
