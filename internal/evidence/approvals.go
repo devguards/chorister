@@ -46,6 +46,8 @@ type decisions struct {
 	events map[string]*audit.Record
 	// unproven are the requests that are as the log says only by events from before a gap.
 	unproven []claim
+	// differ says where one says something else than such an event. Somebody can have written that so, and then nothing is wrong with the request.
+	differ []claim
 }
 
 // claim is something that nothing speaks against, because of an event from before a gap in the log. chorister can have written that, or
@@ -155,6 +157,9 @@ func (s *summary) decisions() *decisions {
 	}
 	if len(d.unproven) > 0 {
 		d.unknown = append(d.unknown, remark{"Whether people decided about requests as the audit log says", claims(d.unproven)})
+	}
+	if len(d.differ) > 0 {
+		d.unknown = append(d.unknown, remark{"Whether a request says something else than the audit log", claims(d.differ)})
 	}
 	for _, key := range slices.Sorted(maps.Keys(events)) {
 		first, sure := events[key][0], true
@@ -292,9 +297,17 @@ func (c *comparison) same(e *audit.Record, what, inRequest, inEvent string) {
 		return // What it lacks can be in a line that is gone, see compareContent.
 	}
 	if inRequest = asLogged(inRequest); inRequest != asLogged(inEvent) {
-		c.wrong = append(c.wrong, remark{"A request says something else than the audit log",
-			c.about("has %s %q, and event %d has %q", what, inRequest, e.Seq, inEvent)})
+		c.not(e, "A request says something else than the audit log", c.about("has %s %q, and event %d has %q", what, inRequest, e.Seq, inEvent))
 	}
+}
+
+// not says what is wrong with the request because of an event. One from before a gap accuses nobody.
+func (c *comparison) not(e *audit.Record, title, detail string) {
+	if e.Unproven {
+		c.differ = append(c.differ, claim{detail, e.Seq})
+		return
+	}
+	c.wrong = append(c.wrong, remark{title, detail})
 }
 
 // asLogged is how a text is in the log, which has no secrets.
@@ -307,7 +320,7 @@ func (c *comparison) compare() {
 	e := c.find(requested, p.Spec.RequestedBy)
 	if e == nil {
 		if e = c.find(requested, choristerv1alpha1.UnknownEditor); e != nil {
-			c.wrong = append(c.wrong, remark{"Nobody knows who asked for this", c.about("names %s, but chorister didn't see who made it, see event %d. So nobody could approve it", p.Spec.RequestedBy, e.Seq)})
+			c.not(e, "Nobody knows who asked for this", c.about("names %s, but chorister didn't see who made it, see event %d. So nobody could approve it", p.Spec.RequestedBy, e.Seq))
 		}
 	}
 	if e == nil {
@@ -352,7 +365,7 @@ func (c *comparison) compareContent() {
 	if content == nil {
 		content = &choristerv1alpha1.PromotionContent{}
 	}
-	says := content.Details()
+	says, differs := content.Details(), false
 	for i := range c.events {
 		e := &c.events[i]
 		if missing := cmp.Or(e.Details[audit.DetailLinesMissing], e.Details[audit.DetailOmitted]); missing != "" {
@@ -362,7 +375,10 @@ func (c *comparison) compareContent() {
 		if e.Details["contentHash"] == "" {
 			continue // Before the controller had looked into the sandbox, or a rejection.
 		}
-		before := len(c.wrong)
+		if e.Unproven && differs {
+			continue // It is the same for the others from before the gap.
+		}
+		before, doubts := len(c.wrong), len(c.differ)
 		c.same(e, "the checksum", content.Hash, e.Details["contentHash"])
 		c.same(e, "the images and components", says["resources"], e.Details["resources"])
 		c.same(e, "as the backups that databases begin with", says["restores"], e.Details["restores"])
@@ -378,6 +394,7 @@ func (c *comparison) compareContent() {
 		if len(c.wrong) > before {
 			return // It is the same for the other events.
 		}
+		differs = len(c.differ) > doubts
 	}
 }
 
@@ -388,7 +405,7 @@ func (c *comparison) compareLog() {
 		if c.justNow(e.Timestamp) {
 			c.unknown = append(c.unknown, remark{"A request changed while this was collected", detail})
 		} else {
-			c.wrong = append(c.wrong, remark{"A request says something else than the audit log", detail})
+			c.not(e, "A request says something else than the audit log", detail)
 		}
 	}
 	var last *audit.Record
@@ -404,8 +421,12 @@ func (c *comparison) compareLog() {
 		if e.Unsure {
 			continue // Anybody can have added it.
 		}
-		if e.Action == approved && !slices.ContainsFunc(c.p.Status.Approvals, isAbout) && !slices.ContainsFunc(c.events[i:], endedLater) {
-			report(e, e.Actor+" approved it")
+		if e.Action == approved && !slices.ContainsFunc(c.p.Status.Approvals, isAbout) {
+			if end := slices.IndexFunc(c.events[i:], endedLater); end < 0 {
+				report(e, e.Actor+" approved it")
+			} else {
+				c.lean(&c.events[i+end], "the approval by %s ended", e.Actor)
+			}
 		}
 		if phaseEvents[e.Action] != "" {
 			last = e

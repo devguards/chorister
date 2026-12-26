@@ -254,12 +254,14 @@ func TestOnlyTheLogShowsADeletion(t *testing.T) {
 			log.Lines = log.Lines[5:]
 			return log
 		}(), "shpo", "goes back to 2025-03-06 12:00:00"},
-		"gone without an event":              {chainOf(t, 120, founded(life[:4])...), shop, "has no deletion of it either. The last event about it is event 2"},
-		"one with its name elsewhere":        {chainOf(t, 120, founded(life[:4], []audit.Event{other})...), shop, "has no deletion of it either"},
-		"deleted before the period":          {chainOf(t, 50, founded(life)...), shop, "was deleted at 2025-03-15 12:00:00 by ada@example.com (event 15). That is before the period, so this log doesn't show it safely. Use --since 100d"},
-		"a log with a gap after it":          {gapAfter(chainOf(t, 120, founded(life, life)...)), shop, "the audit log is not intact"},
-		"deleted while the log was read":     {readTooEarly(chainOf(t, 120, founded(life)...)), shop, "event 15 is not checked yet. Collect again"},
-		"made again, and gone without event": {chainOf(t, 120, founded(life, life[:1])...), shop, "has no deletion of it either. The last event about it is event 16"},
+		"gone without an event":       {chainOf(t, 120, founded(life[:4])...), shop, "has no deletion of it either. The last event about it is event 2"},
+		"one with its name elsewhere": {chainOf(t, 120, founded(life[:4], []audit.Event{other})...), shop, "has no deletion of it either"},
+		"deleted before the period":   {chainOf(t, 50, founded(life)...), shop, "was deleted at 2025-03-15 12:00:00 by ada@example.com (event 15). That is before the period, so this log doesn't show it safely. Use --since 100d"},
+		"a log with a gap after it":   {gapAfter(chainOf(t, 120, founded(life, life)...)), shop, "the audit log is not intact"},
+		// So no approval that somebody wrote before a gap can stand in the bundle of an application that is gone.
+		"an approval from before a gap in it": {withoutAfter(t, 6, founded(life)...), shop, "the audit log is not intact"},
+		"deleted while the log was read":      {readTooEarly(chainOf(t, 120, founded(life)...)), shop, "event 15 is not checked yet. Collect again"},
+		"made again, and gone without event":  {chainOf(t, 120, founded(life, life[:1])...), shop, "has no deletion of it either. The last event about it is event 16"},
 	} {
 		if _, err := collectDeleted(t, c.log, c.application, 0); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: want %q, got %v", name, c.want, err)

@@ -59,7 +59,8 @@ type openingRequest struct {
 	authors []string
 	// perhaps are those who may have, going by events that somebody can have added, or taken out.
 	perhaps []string
-	needed  int // approvals, by the rules in force when it ended
+	needed  int           // approvals, by the rules in force when it ended
+	rules   *audit.Record // the event that says which these are
 	// broken are the events that this rests on, and that aren't in the log as chorister wrote them.
 	broken []*audit.Record
 }
@@ -86,10 +87,14 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 	current := map[string]*openingRequest{}
 	apps, authors, where := map[string]*declaration{}, map[string][]string{}, homes{}
 	perhaps := map[string][]string{}
+	loose := map[string][]string{} // authors, by events from before a gap only
 	wrote := func(e *audit.Record, names ...string) {
-		if e.Unsure {
+		switch {
+		case e.Unsure:
 			perhaps[e.Application] = append(perhaps[e.Application], names...)
-		} else {
+		case e.Unproven:
+			loose[e.Application] = append(loose[e.Application], names...)
+		default:
 			authors[e.Application] = append(authors[e.Application], names...)
 		}
 	}
@@ -97,13 +102,15 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 	// from chorister.
 	done := func(e *audit.Record) {
 		if e.Unproven {
-			perhaps[e.Application] = append(perhaps[e.Application], authors[e.Application]...)
+			perhaps[e.Application] = slices.Concat(perhaps[e.Application], authors[e.Application], loose[e.Application])
 		} else {
 			delete(perhaps, e.Application)
 		}
 		delete(authors, e.Application)
+		delete(loose, e.Application)
 	}
 	broken := map[string][]*audit.Record{} // of each application, since nothing waited
+	rules := map[string]*audit.Record{}    // since which event those of each application are in force
 	for i := range events {
 		e := &events[i]
 		if e.Seq == 0 || !where.about(e, e.Application) {
@@ -136,8 +143,13 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 			default:
 				r.ended, r.authors, r.broken = e, slices.Clone(authors[e.Application]), slices.Clone(broken[e.Application])
 				r.perhaps = slices.Clone(perhaps[e.Application])
+				if e.Unproven || e.Details["writtenBy"] == "" {
+					r.authors = append(r.authors, loose[e.Application]...)
+				} else { // chorister wrote for sure who it was. Somebody can have added others to accuse them.
+					r.perhaps = append(r.perhaps, loose[e.Application]...)
+				}
 				if app != nil {
-					r.needed = app.approved.Needed(app.ChoApplication)
+					r.needed, r.rules = app.approved.Needed(app.ChoApplication), rules[e.Application]
 				}
 				delete(current, key)
 			}
@@ -157,6 +169,9 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 			continue
 		}
 		apps[e.Application] = app
+		if !e.Unsure && (e.Action == actionApplicationCreated || e.Action == actionInForce || e.Action == actionInForceAgain || e.Action == actionInForceRefused) {
+			rules[e.Application] = e
+		}
 		if e.Action == actionApplicationCreated || e.Action == actionApplicationChanged {
 			wrote(e, e.Actor)
 		} else if e.Action == actionOtherReplaced { // Who made it wrote what waits because of that.
@@ -194,6 +209,30 @@ func waitingBefore(log *audit.Excerpt) (needed []uint64) {
 // has says whether name is in a detail that joins several.
 func has(names, name string) bool { return strings.Contains(", "+names+", ", ", "+name+", ") }
 
+// besideGap stands beside an accusation that only events from before a gap show.
+const besideGap = ". Lines after the events that say so are missing in the log or were changed, so nothing shows that chorister wrote them"
+
+// unproven says what of a request that is in force only events from before a gap show, or nil.
+func (r *openingRequest) unproven() *claim {
+	c := &claim{}
+	var said []string
+	add := func(e *audit.Record, what string) {
+		if e != nil && e.Unproven {
+			said, c.seq = append(said, fmt.Sprintf("%s (event %d)", what, e.Seq)), max(c.seq, e.Seq)
+		}
+	}
+	for _, a := range onlySure(r.approvals) {
+		add(a, a.Actor+" approved it")
+	}
+	add(r.rules, fmt.Sprintf("it took %s", number(max(1, r.needed), "approval", "approvals")))
+	add(r.ended, "it came into force")
+	c.what = fmt.Sprintf("request %s of application %s: %s", r.name, r.application, strings.Join(said, ", "))
+	if len(said) == 0 {
+		return nil
+	}
+	return c
+}
+
 // findOpenings finds what is in force without the approval of somebody else.
 func (s *summary) findOpenings(f *findings) {
 	if s.c.log == nil {
@@ -201,6 +240,7 @@ func (s *summary) findOpenings(f *findings) {
 	}
 	mine := func(r *openingRequest) bool { return r.application == s.m.Application }
 	requests := openingRequests(s.history())
+	var unproven []claim
 	for i, r := range requests {
 		if !mine(r) || r.ended == nil || r.ended.Action != actionInForce || s.before(r.ended) {
 			continue
@@ -243,7 +283,11 @@ func (s *summary) findOpenings(f *findings) {
 				unseen, count = unseen[:at]+unseen[at+len(", "+a.Actor):], count+1
 			}
 			if has(e.Details["writtenBy"], a.Actor) || slices.Contains(r.authors, a.Actor) {
-				add("Somebody approved a link that they declared", "%s approved it, and changed the application since the last approval", a.Actor)
+				beside := ""
+				if e.Unproven {
+					beside = besideGap
+				}
+				add("Somebody approved a link that they declared", "%s approved it, and changed the application since the last approval%s", a.Actor, beside)
 			} else if slices.Contains(r.perhaps, a.Actor) {
 				f.doubt("Whether somebody approved a link that they declared", fmt.Sprintf("%s approved request %s of application %s, see event %d, and may have changed the application since the last approval: "+
 					"that depends on events of which nothing shows that chorister wrote them", a.Actor, r.name, r.application, e.Seq), "part 2", "part 7")
@@ -258,6 +302,9 @@ func (s *summary) findOpenings(f *findings) {
 		}
 		if e.Unsure {
 			continue
+		}
+		if c := r.unproven(); c != nil {
+			unproven = append(unproven, *c)
 		}
 		if unseen = strings.Trim(unseen, ", "); unseen != "" || count < max(1, r.needed) {
 			says := fmt.Sprintf("the log has %s of %d that it took", number(count, "approval", "approvals"), max(1, r.needed))
@@ -274,43 +321,7 @@ func (s *summary) findOpenings(f *findings) {
 			}
 		}
 	}
-	s.findUnrecordedOpenings(f)
-}
-
-// findUnrecordedOpenings compares what the cluster has in force with what the log says was approved.
-func (s *summary) findUnrecordedOpenings(f *findings) {
-	if s.c.declared == nil || s.c.declared.Application.Status.InForce == nil {
-		return
-	}
-	app := &s.c.declared.Application
-	l, _ := s.linkHistory()
-	recorded := l.apps[app.Name]
-	if recorded == nil {
-		return
-	}
-	_, missing := opening.Within(app, recorded.approved)
-	waits := opening.MissingUnverified(app)
-	missing = slices.DeleteFunc(missing, func(o choristerv1alpha1.Opening) bool { return slices.Contains(waits, o) })
-	if len(missing) == 0 {
-		return
-	}
-	detail := openingTexts(missing) + ". The cluster says that it is approved"
-	in := app.Status.InForce
-	switch {
-	case in.Since != nil && s.c.log.Read.Sub(in.Since.Time).Abs() < justNow:
-		f.doubt("The audit log doesn't have the approval of a link yet", detail+", but only just before this was collected. Collect again to know", "part 2")
-	case len(l.unclear) > len(l.gaps):
-		f.doubt("The audit log can't confirm the approval of a link", detail+". An event had no room for all that changed", "part 2")
-	default:
-		if len(l.gaps) > 0 {
-			f.doubt("The audit log can't confirm the approval of a link", openingTexts(missing)+". "+begin(arentWhole(l.gaps)), "part 2", "part 7")
-		}
-		if in.Request != "" {
-			detail += fmt.Sprintf(" by %s with request %s", strings.Join(in.ApprovedBy, ", "), in.Request)
-		}
-		f.add(finding{rank: notApproved, title: "A link is in force without an approval in the audit log", detail: detail, look: []string{"part 2"}, about: []string{"application " + app.Name},
-			advice: "Take back what nobody else approved, declare it again, and find out how it came into force: chorister writes an event before it opens anything"})
-	}
+	s.findUnrecordedOpenings(f, unproven)
 }
 
 func openingTexts(opens []choristerv1alpha1.Opening) string {

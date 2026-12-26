@@ -49,6 +49,7 @@ const (
 	approverNotChecked approverCheck = iota
 	editorUnknown                    // It did, and doesn't know everybody.
 	approverChecked
+	checkUnproven // It did, going by events that somebody can have written who took a line out of the log.
 )
 
 // noted returns who changed the sandbox, as the events about the request have it, or nothing.
@@ -80,6 +81,8 @@ func (r *loggedRequest) check(e *audit.Record) approverCheck {
 		return approverNotChecked
 	case among(choristerv1alpha1.UnknownEditor):
 		return editorUnknown
+	case e.Unsure || e.Unproven:
+		return checkUnproven
 	}
 	return approverChecked
 }
@@ -114,6 +117,9 @@ func (s *summary) sayPromotionApprovals() {
 	}
 	if n := count[approverNotChecked]; n > 0 {
 		said = append(said, fmt.Sprintf("**For %d of them the events don't show whether chorister looked at who changed the sandbox**, as it does now", n))
+	}
+	if n := count[checkUnproven]; n > 0 {
+		said = append(said, fmt.Sprintf("**For %d of them only events from before a line that is missing or was changed say who had changed the sandbox**, or events that anybody can have added. So whoever approved can be one of them", n))
 	}
 	switch {
 	case remarked > 0:

@@ -38,6 +38,7 @@ type author struct {
 	name    string
 	changes []string
 	events  []uint64
+	loose   bool // only events from before a gap say so
 }
 
 // authorship is who made the content of a request what it is.
@@ -160,13 +161,13 @@ func (a *authorship) add(verb string, e *audit.Record) {
 	}
 	i := slices.IndexFunc(a.authors, func(w author) bool { return w.name == e.Actor })
 	if i < 0 {
-		i, a.authors = len(a.authors), append(a.authors, author{name: e.Actor})
+		i, a.authors = len(a.authors), append(a.authors, author{name: e.Actor, loose: true})
 	}
 	w := &a.authors[i]
 	if !slices.Contains(w.changes, change) {
 		w.changes = append(w.changes, change)
 	}
-	w.events = append(w.events, e.Seq)
+	w.events, w.loose = append(w.events, e.Seq), w.loose && e.Unproven
 }
 
 // contentBegins returns where that begins what a request copies: the last request that was carried out before it, or the
@@ -226,13 +227,21 @@ func (a *authorship) unknown() string {
 	return ""
 }
 
+// cleared says that chorister wrote for sure that somebody who approved had changed nothing, and only events from before a gap say
+// something else. Somebody can have written those to accuse them, so that is a doubt, see worse.
+func (a *authorship) cleared(w author) bool {
+	return a.by == bySure && w.loose && slices.ContainsFunc(a.request.events, func(e audit.Record) bool {
+		return e.Action == approved && e.Actor == w.name && a.request.check(&e) == approverChecked
+	})
+}
+
 // ownApprovers returns who approved the request and is also one of its authors, and who else
 // approved it.
 func (a *authorship) ownApprovers() (own, others []string) {
 	var approvers []string
 	for _, e := range a.request.events {
 		isAuthor := func(name string) bool {
-			return slices.ContainsFunc(a.authors, func(w author) bool { return w.name == name })
+			return slices.ContainsFunc(a.authors, func(w author) bool { return w.name == name && !a.cleared(w) })
 		}
 		switch {
 		case e.Action == approved && (isAuthor(e.Actor) && a.by.counts(&e) || a.by.excuses(&e)):
@@ -243,7 +252,7 @@ func (a *authorship) ownApprovers() (own, others []string) {
 	}
 	slices.Sort(approvers)
 	for _, name := range slices.Compact(approvers) {
-		if slices.ContainsFunc(a.authors, func(w author) bool { return w.name == name }) {
+		if slices.ContainsFunc(a.authors, func(w author) bool { return w.name == name && !a.cleared(w) }) {
 			own = append(own, name)
 		} else {
 			others = append(others, name)
@@ -433,6 +442,9 @@ func (s *summary) findOwnApprovals(f *findings) {
 			}
 			f.doubt("Whether somebody approved their own change to production", fmt.Sprintf("%s in request %s. %s", strings.Join(own, ", "),
 				request, begin(arentWhole(a.broken))), "part 3", "part 7")
+		}
+		if last.Unproven {
+			beside += besideGap
 		}
 		verdict := a.verdict(needed)
 		other, otherNeeded := s.worse(a, verdict)
