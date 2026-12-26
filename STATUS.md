@@ -169,7 +169,7 @@ means:
   (`LinkedApplicationReplaced`), and so does one that wasn't there yet at the approval.
   A service account can't approve. What is in force and each approval have a seal of chorister: something else in the status, or a change
   while the webhooks were off, closes all ways of the application (`InForceRefused` in the audit log). Then the strictest rules hold until
-  2 people with the role org-admin approve easier ones; that part was tested against an API server only. The rest was tried on a cluster
+  2 people with the role org-admin approve easier ones. All of this was tried on a cluster
   (Kind, one node, Cilium) with real requests between programs and people with certificates: closed before the approval, open within
   seconds after it, closed again once taken back, for links in one application and between two, a host outside and a public path. What was
   open stayed open while a new link waited, and while both pods of chorister were away. An application from before approvals had its link
@@ -177,6 +177,11 @@ means:
   what it can't prevent: [docs/approve-a-link.md](docs/approve-a-link.md). The evidence names who approved each link, each host and each public
   path in the application, and the promotion that brought the ChoNetwork, with what chorister remarked about an approver. It says when an approval counted no
   more and why, and after `InForceRefused` which rules held from when to when, and who approved easier ones (tested with events, not on a cluster).
+  Tried there too: four applications under the strictest rules came out of them by what the condition and the refusals say, and three of them
+  declare exactly what they did before (the fourth wasn't compared). The login to a database of another domain ended 35 to 60 seconds after its way
+  closed and worked again 20 to 65 seconds after the approval, while the login of the database's owner went on. An application made again under the
+  name of a deleted one, and one that wasn't there yet at the approval, waited for a new approval, not by whoever made it. 1000 approvers were
+  asked for and taken back by one. A service account applied an application with its memberships, and a person approved it.
 - **ChoNetwork** → internet ingress and an egress allowlist for a domain. What it no longer
   declares, or isn't valid any more (an administrator took the host off the application's
   allowlist, say), is closed; the other direction stays. Deleting it closes both. That and

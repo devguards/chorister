@@ -11,9 +11,10 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## Decided, being built
 
-- [ ] **Links that wait for approval: what the trial on a cluster didn't cover.** Links, hosts and the public path were tried with real packets, and
-      scenarios 04, 05, 09, 12, 14 and 17 pass (see STATUS.md). Not run yet: `test/quick-start.sh` on an empty cluster, and the
-      way out of the strictest rules that docs/approve-a-link.md describes.
+- [ ] **Links that wait for approval: what the trial on a cluster didn't cover.** Not run yet: `test/quick-start.sh` on an empty cluster. And
+      nobody has read a whole evidence bundle after closings, strict rules and a lost key, to see whether each sentence about them is true.
+- [ ] **An approval without chorister's seal keeps the real one away** (seen). Somebody wrote one in olga's name while chorister was stopped. It opened
+      nothing, but olga reads "has already approved this" and can't approve that request, and the audit log doesn't mention what was written.
 - [ ] **`test/e2e/network_test.go` can't pass.** Its tests start pods in production by hand and run commands in them, and chorister's admission
       policies refuse both. They have to do as `into_production` in `test/scenarios/lib/chorister.sh`. One of them also wants a ChoNetwork in a
       namespace before chorister has made it.
