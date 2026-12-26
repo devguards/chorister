@@ -40,7 +40,7 @@ li { margin-bottom: .35rem; }
 p, li, .long { overflow-wrap: anywhere; }
 h1 + p { font-size: 1.1rem; padding: .7rem 1rem; background: #f1f3f5; border-left: 4px solid #1c2127; }
 code { font: .9em ui-monospace, Consolas, Menlo, monospace; background: #f1f3f5; padding: .1em .3em; }
-nav { margin: 0 0 1.5rem; font-size: .92rem; }
+nav { margin: 1.5rem 0; font-size: .92rem; }
 nav ul { columns: 2 15rem; column-gap: 2rem; list-style: none; padding: 0; }
 nav a { color: #0b57a4; }
 .table { overflow-x: auto; margin: 0 0 1.1rem; }
@@ -142,6 +142,11 @@ func page(summary []byte) []byte {
 			_, _ = fmt.Fprintf(&body, "<p>%s</p>\n", inline(line))
 		}
 	}
+	// The answers come first, then the list of the parts, then what explains them.
+	before, after, isThere := strings.Cut(body.String(), "</ul>\n")
+	if isThere {
+		before += "</ul>\n"
+	}
 	return fmt.Appendf(nil, `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -152,11 +157,11 @@ func page(summary []byte) []byte {
 <style>%s</style>
 </head>
 <body>
-<nav><ul>
+%s<nav><ul>
 %s</ul></nav>
 %s</body>
 </html>
-`, tags.ReplaceAllString(inline(title), ""), pageStyle, parts.Bytes(), body.Bytes())
+`, tags.ReplaceAllString(inline(title), ""), pageStyle, before, parts.Bytes(), after)
 }
 
 // tags are what inline puts around a text.

@@ -107,13 +107,17 @@ func TestNamesStayTextOnThePage(t *testing.T) {
 func TestThePageSaysWhatTheSummarySays(t *testing.T) {
 	for _, name := range samples {
 		b := bundleIn(t, name)
-		said := readPage(t, page(b.Files[SummaryFile]))
+		top, rest, _ := strings.Cut(string(page(b.Files[SummaryFile])), "<nav>")
+		parts, rest, _ := strings.Cut(rest, "</nav>")
+		if !strings.Contains(top, "Were only declared links open?") || !strings.Contains(top, "In the period: ") || strings.Contains(top, "How often chorister looks") {
+			t.Errorf("in the page of %s, the list of parts doesn't stand right after the answers", name)
+		}
+		expectText(t, parts, []string{`<a href="#part-1">`, "is genuine</a>"}, nil)
+		said := readPage(t, []byte(top+rest))
 		words := func(text string) string {
 			return strings.Join(strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(" \n|#*`-\\", r) }), "") // Two cells have nothing between them on the page.
 		}
 		plain := strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&").Replace(string(b.Files[SummaryFile]))
-		_, said, _ = strings.Cut(said, "is genuine") // After the title and the list of parts.
-		_, said, _ = strings.Cut(said, "\n")
 		if got, want := words(said), words(plain); !strings.HasSuffix(got, want) {
 			t.Errorf("the page of %s says something else", name)
 		}

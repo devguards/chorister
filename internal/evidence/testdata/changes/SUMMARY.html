@@ -16,7 +16,7 @@ li { margin-bottom: .35rem; }
 p, li, .long { overflow-wrap: anywhere; }
 h1 + p { font-size: 1.1rem; padding: .7rem 1rem; background: #f1f3f5; border-left: 4px solid #1c2127; }
 code { font: .9em ui-monospace, Consolas, Menlo, monospace; background: #f1f3f5; padding: .1em .3em; }
-nav { margin: 0 0 1.5rem; font-size: .92rem; }
+nav { margin: 1.5rem 0; font-size: .92rem; }
 nav ul { columns: 2 15rem; column-gap: 2rem; list-style: none; padding: 0; }
 nav a { color: #0b57a4; }
 .table { overflow-x: auto; margin: 0 0 1.1rem; }
@@ -49,6 +49,13 @@ td strong { color: #a4161a; }
 </style>
 </head>
 <body>
+<h1>Evidence for the application bank</h1>
+<p><strong>2 things are wrong now.</strong> 1 thing is allowed, but should be looked at. 9 things could not be checked. Part 1 has the list.</p>
+<p>Were only declared links open?</p>
+<ul>
+<li>When this was collected: <strong>not known for everything</strong>. Nothing was found open that nobody declared, but part 1 has what could not be checked.</li>
+<li>In the period: chorister recorded nothing else, but nobody can say it for the time when the rules that let only chorister change the network were not all in force.</li>
+</ul>
 <nav><ul>
 <li><a href="#part-1">1. What is wrong, and what could not be checked</a></li>
 <li><a href="#part-2">2. Who can reach what</a></li>
@@ -60,13 +67,6 @@ td strong { color: #a4161a; }
 <li><a href="#part-8">8. About this bundle</a></li>
 <li><a href="#part-9">9. How to check that this bundle is genuine</a></li>
 </ul></nav>
-<h1>Evidence for the application bank</h1>
-<p><strong>2 things are wrong now.</strong> 1 thing is allowed, but should be looked at. 9 things could not be checked. Part 1 has the list.</p>
-<p>Were only declared links open?</p>
-<ul>
-<li>When this was collected: <strong>not known for everything</strong>. Nothing was found open that nobody declared, but part 1 has what could not be checked.</li>
-<li>In the period: chorister recorded nothing else, but nobody can say it for the time when the rules that let only chorister change the network were not all in force.</li>
-</ul>
 <p>How often chorister looks: while it runs, it compares what is open with what is declared about once a minute, in a very large cluster less often, and records a difference that it finds twice in a row, so one that was over within two minutes can be missing here, unless it came from a network policy that somebody else made or changed: those it records at once.</p>
 <p>What this bundle can&#39;t show: who used a path, whether the cluster told the truth, what administrators did past chorister unless an event says so, and anything from before the period. Nor who read a Secret (the login of a database, for instance) or used <code>kubectl exec</code>: look for that in the audit log of the Kubernetes API server, if it is on.</p>
 <p>Links between domains that were declared or taken back in the period: 2 links, 1 of them taken back or changed. The table of links in part 2 says by whom and when.</p>
