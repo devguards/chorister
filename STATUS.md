@@ -727,6 +727,8 @@ means:
     puts an older status back, chorister adds `unknown`, so approvals get that remark until the next promotion is completed, and the log gets
     `SandboxEditorsRefused`, which part 1 of the evidence shows. It doesn't tell that a sandbox was made long ago if its whole status and its namespace are gone.
     If somebody changes or deletes a component while the webhooks are off and writes that somebody else did, that is `unknown` too: such a note has no seal.
+    Tried on a cluster on 2026-12-26 with an edit and a deletion: the log has `unknown` for both and the invented name as `claimed`, the approval got its remark, and part 1 of the
+    evidence says that nobody can tell whether somebody approved their own change.
   - `status.content` of a request has a seal of its own (`status.contentSeal`). If somebody takes their name out there while the webhooks are off, the webhook
     refuses every approval, and the request fails with `ContentRefused`. So does one that is open during the update that brought this seal: ask again.
     On a cluster, also one that somebody asked for with the new version already, three seconds before the new controller had updated the kinds: it works for about five
@@ -738,7 +740,7 @@ means:
   - `spec.requestedBy` must be the user who creates the request, and the spec
     can't change afterwards. The webhook notes that user in the annotation `chorister.dev/asked-by`, with a seal, and keeps it. A request made while
     the webhooks are off has none: whoever made it can have written another name to approve it themselves. The audit log says then that `unknown` asked,
-    with the name as `claimed`, nobody can approve it, and it fails with `RequesterUnknown`. So does one that waits during the update that brought this: ask again.
+    with the name as `claimed`, nobody can approve it, and it fails with `RequesterUnknown` (tried on a cluster, part 1 of the evidence names the request). So does one that waits during the update that brought this: ask again.
     Seen on a cluster: all eleven that waited failed so, once each. The reason that such a request shows doesn't name the update: it says that the note "did not come from chorister".
     What was deleted in a sandbox and not in the log yet when the update came is there once, by `unknown` with the name as `claimed`. After it, no event of a sandbox, a promotion, an approval or
     a deletion named `unknown`, also with `generateName`.
