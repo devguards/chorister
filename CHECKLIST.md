@@ -37,6 +37,8 @@ Here is only what somebody would notice, the most important first. Finished line
       ChoNetwork with one is never Ready. Cilium's Gateway API can't check them. Its Envoy has the filter (`jwt_authn`), but that
       takes a listener of our own (CiliumEnvoyConfig), or another gateway. The rest is published on port 80 as
       `<application>-<domain>.chorister.internal`, a name that nobody can look up. HTTPS has to come before any path with a login.
+- [ ] **A ChoNetwork that lets in the internet leads to the program with its own name, and says nothing if there is none** (seen). `Ready` then lists the path as
+      published, while the gateway answers with the error 500. The HTTPRoute says why (`BackendNotFound`).
 - [ ] **What StackGres filled in can't be accepted when it changed** (seen). Whoever changes an SGPoolingConfig with `chorister-parts` off, and
       means it, has `AsPromoted=False` until it says what it said before. A promotion of the database could take the new content for right.
 - [ ] **The weekly run of kube-bench measures nothing** (seen, with the program alone), and the evidence says Unknown. Its pod sees neither
@@ -99,8 +101,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **Too many ways in a promotion.** `status.content.ways` has a line for each service that a link reaches and each program that uses it. If
       the other application supplies some ten thousand names, and its approvers let that through, promotions of this one can't be saved. A limit has
       to tell the approvers what it leaves out. Found by reading, not tried.
-- [ ] **A component with the names of another application.** With the webhooks on it is refused, and with them off its `Ready` is `False` with `WrongNamespace`, nothing is
-      made for it and the promotion fails. Tried only against an API server of the tests.
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a
       computer whose kernel has IPv6; the one used so far starts with `ipv6.disable=1`.
 - [ ] **The CRDs of chorister are deleted** while the binding `chorister-schemas` is gone. What remains, does the evidence say it, and is all well

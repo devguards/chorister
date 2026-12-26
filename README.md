@@ -189,7 +189,8 @@ chorister admin member add --app shop --domain pay --identity dana@example.com -
 chorister admin member add --app shop --domain pay --identity olga@example.com --role org-admin
 chorister sandbox create --app shop --domain pay --name dana --owner dana@example.com
 chorister wait --for Ready --type sandbox --name dana
-sleep 5    # until Dana's membership works in the new sandbox
+# until Dana's membership works in the new sandbox, usually a few seconds
+until kubectl auth can-i create chocomputes.chorister.dev -n shop-pay-sandbox-dana --as dana@example.com > /dev/null 2>&1; do sleep 1; done
 ```
 
 **Dana** runs something in the sandbox and asks to promote it:
