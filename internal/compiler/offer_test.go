@@ -24,6 +24,7 @@ import (
 
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/ownership"
@@ -226,6 +227,40 @@ func TestCompileDomainPolicies_Database(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("%s isn't there", name)
+		}
+	}
+}
+
+// Whoever declares it hears it, before anybody uses it.
+func TestWrongSupplies(t *testing.T) {
+	compute := func(name, namespace string, port *int32) choristerv1alpha1.ChoCompute {
+		return choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: choristerv1alpha1.ChoComputeSpec{Port: port}}
+	}
+	for _, tt := range []struct {
+		services       []string
+		port           int
+		wrong, ofNoUse string
+	}{
+		{[]string{"web"}, 8080, "", ""},
+		{[]string{"web"}, 9090, `domain "auth" supplies "web" on port 9090 (supplies.port), where nothing answers: this ChoCompute has port 8080`, ""},
+		{[]string{"worker"}, 9090, `this ChoCompute has none and so no Service`, ""},
+		{[]string{"web", "main"}, 8080, "", ""}, // an API and its database
+		{[]string{"web", "main"}, 5432, `supplies "web" on port 5432`, ""},
+		{[]string{"main", "hot"}, 5432, "", ""},
+		{[]string{"main", "hot"}, 8080, "", `domain "auth" supplies nothing on port 8080 (supplies.port): "main" is a ChoDatabase, always on port 5432, "hot" is a ChoCache, always on port 6379`},
+		{[]string{"main", "later"}, 8080, "", ""},
+		{[]string{"tried"}, 9090, "", ""}, // One of two sandboxes has that port.
+		{[]string{"tried"}, 9091, `supplies "tried" on port 9091`, ""},
+	} {
+		app, databases := offering("main", 5432)
+		app.Spec.Domains[1].Supplies = &choristerv1alpha1.SupplySpec{Services: tt.services, Port: tt.port}
+		databases.Computes = []choristerv1alpha1.ChoCompute{compute("web", "shop-auth", ptr.To(int32(8080))), compute("worker", "shop-auth", nil),
+			compute("web", "shop-auth-sandbox-dana", ptr.To(int32(9090))), compute("tried", "shop-auth-sandbox-dana", ptr.To(int32(8080))), compute("tried", "shop-auth-sandbox-eve", ptr.To(int32(9090)))}
+		wrong, ofNoUse := WrongSupplies(app, databases.WithSandboxes())
+		for _, got := range [][2]string{{strings.Join(wrong, "; "), tt.wrong}, {strings.Join(ofNoUse, "; "), tt.ofNoUse}} {
+			if (got[0] == "") != (got[1] == "") || !strings.Contains(got[0], got[1]) {
+				t.Errorf("%v on port %d: %q, want %q", tt.services, tt.port, got[0], got[1])
+			}
 		}
 	}
 }

@@ -1047,6 +1047,20 @@ func TestARegulatedApplicationAsksForAnEndEverywhere(t *testing.T) {
 	}
 }
 
+// A membership in a restricted domain needs an end in every application, so the check is there for every one.
+func TestRestrictedAccessIsCheckedInEveryApplication(t *testing.T) {
+	member := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: "m", Namespace: query.ControlPlaneNamespace},
+		Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: "myproduct", Domain: "pay", Identity: "alice@co.com", Role: "developer"}}
+	for _, profile := range []string{"essential", "standard"} {
+		for sensitivity, want := range map[string]string{"restricted": CheckFail, "confidential": CheckNotApplicable} {
+			app := testReportApp("myproduct", profile, []choristerv1alpha1.DomainSpec{{Name: "pay", Sensitivity: sensitivity}})
+			if got := findCheck(t, testCluster(member).Build(), app, "restricted-access-expires"); got.Status != want {
+				t.Errorf("%s, %s: got %s %q, want %s", profile, sensitivity, got.Status, got.Evidence, want)
+			}
+		}
+	}
+}
+
 func TestComplianceReport_EncryptionInTransit(t *testing.T) {
 	node := func(key int64) []client.Object {
 		cilium := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"encryption": map[string]any{"key": key}}}}

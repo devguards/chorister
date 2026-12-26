@@ -502,6 +502,8 @@ var _ = Describe("Isolation in unusual states", func() {
 			cacheIn("open", "hot"), cacheIn("vault", "tokens"), cacheIn("vault", "not-supplied"),
 			&choristerv1alpha1.ChoQueue{ObjectMeta: metav1.ObjectMeta{Name: "events", Namespace: "sup-vault"},
 				Spec: choristerv1alpha1.ChoQueueSpec{Application: "sup", Domain: "vault", Type: "nats", Size: "small"}},
+			&choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "sup-open"},
+				Spec: choristerv1alpha1.ChoComputeSpec{Application: "sup", Domain: "open", Image: "nginx:latest", Port: ptr.To(int32(8080))}},
 		} {
 			Expect(k8sClient.Create(ctx, object)).To(Succeed())
 		}
@@ -511,6 +513,7 @@ var _ = Describe("Isolation in unusual states", func() {
 		Expect(strings.Split(valid.Message, "; ")).To(ConsistOf(
 			ContainSubstring(`domain "vault" supplies "tokens", which is a ChoCache`),
 			ContainSubstring(`domain "vault" supplies "events", which is a ChoQueue`),
+			ContainSubstring(`domain "open" supplies "api" on port 6379 (supplies.port), where nothing answers: this ChoCompute has port 8080`),
 		))
 	})
 

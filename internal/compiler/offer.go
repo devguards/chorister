@@ -131,6 +131,46 @@ func WrongPorts(app *choristerv1alpha1.ChoApplication, databases Databases) []st
 	return slices.Compact(problems)
 }
 
+// WrongSupplies says what app supplies on a port that it doesn't have. wrong are the computes that are there on
+// another one: a way to them opens, and nothing answers. Of no use is a port for data alone, because that has its
+// own: nobody gets it on that port, and consumers are told so.
+func WrongSupplies(app *choristerv1alpha1.ChoApplication, databases Databases) (wrong, ofNoUse []string) {
+	for _, domain := range app.Spec.Domains {
+		if domain.Supplies == nil {
+			continue
+		}
+		namespace, port := app.Name+"-"+domain.Name, domain.Supplies.Port
+		stores := databases.stores(namespace)
+		var data []string
+		services := suppliedServices(domain.Supplies)
+		for _, service := range services {
+			there, fits, on := false, false, "has none and so no Service"
+			for i := range databases.Computes {
+				compute := &databases.Computes[i]
+				if compute.Namespace != namespace || compute.Name != service {
+					continue
+				}
+				there = true
+				if compute.Spec.Port != nil {
+					fits = fits || int(*compute.Spec.Port) == port
+					on = fmt.Sprintf("has port %d", *compute.Spec.Port)
+				}
+			}
+			i := slices.IndexFunc(stores, func(s store) bool { return s.name == service })
+			switch {
+			case there && !fits:
+				wrong = append(wrong, fmt.Sprintf("domain %q supplies %q on port %d (supplies.port), where nothing answers: this ChoCompute %s", domain.Name, service, port, on))
+			case !there && i >= 0 && stores[i].port != port:
+				data = append(data, fmt.Sprintf("%q is a %s, always on port %d", service, stores[i].kind, stores[i].port))
+			}
+		}
+		if len(data) > 0 && len(data) == len(services) {
+			ofNoUse = append(ofNoUse, fmt.Sprintf("domain %q supplies nothing on port %d (supplies.port): %s", domain.Name, port, strings.Join(data, ", ")))
+		}
+	}
+	return wrong, ofNoUse
+}
+
 // WrongLinkPort says on which ports the domain that link leads to supplies what it has, if nothing of
 // that is on the port of the link, or returns "".
 func WrongLinkPort(link choristerv1alpha1.LinkSpec, target *choristerv1alpha1.ChoApplication, databases Databases) string {

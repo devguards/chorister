@@ -280,6 +280,10 @@ func TestAWayOnTheWrongPortIsRefused(t *testing.T) {
 	if warnings, err := v.ValidateCreate(t.Context(), app); err != nil || !slices.Contains(warnings, `link "l" opens nothing like this, also once it is approved: it uses port 5555 but "api" supplies ChoDatabase "main" on port 5432`) {
 		t.Errorf("warns %q (%v)", warnings, err)
 	}
+	if warnings, err := v.ValidateUpdate(t.Context(), &choristerv1alpha1.ChoApplication{ObjectMeta: bank.ObjectMeta}, bank); err != nil ||
+		!slices.Contains(warnings, `domain "api" supplies nothing on port 5555 (supplies.port): "main" is a ChoDatabase, always on port 5432`) {
+		t.Errorf("nobody uses bank yet, and whoever declares it hears %q (%v)", warnings, err)
+	}
 }
 
 // Whoever had a role reads what became of it, from the command line and from the webhook, for an approval and a rejection.

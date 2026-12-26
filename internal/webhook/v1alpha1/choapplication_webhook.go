@@ -317,12 +317,13 @@ func (v *ChoApplicationCustomValidator) unknownComputes(ctx context.Context, bef
 
 // wrongPorts refuses to consume something on a port that it doesn't have, such as a ChoDatabase on another one
 // than 5432. Otherwise somebody would approve that, and then nothing would open. It can only tell for what is in
-// production or in a sandbox. For a link it only warns: the other application may be about to change.
+// production or in a sandbox. For a link it only warns: the other application may be about to change. So it does
+// for supplies.port, because the program may be about to get that port.
 func (v *ChoApplicationCustomValidator) wrongPorts(ctx context.Context, before, app *choristerv1alpha1.ChoApplication) (admission.Warnings, field.ErrorList, error) {
 	if before != nil && equality.Semantic.DeepEqual(before.Spec.Domains, app.Spec.Domains) && equality.Semantic.DeepEqual(before.Spec.Links, app.Spec.Links) {
 		return nil, nil, nil
 	}
-	if len(app.Spec.Links) == 0 && !slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return len(d.Consumes) > 0 }) {
+	if len(app.Spec.Links) == 0 && !slices.ContainsFunc(app.Spec.Domains, func(d choristerv1alpha1.DomainSpec) bool { return len(d.Consumes) > 0 || d.Supplies != nil }) {
 		return nil, nil, nil
 	}
 	databases, err := compiler.ReadSupplied(ctx, v.Reader)
@@ -334,7 +335,8 @@ func (v *ChoApplicationCustomValidator) wrongPorts(ctx context.Context, before, 
 	if err := v.Reader.List(ctx, others, client.InNamespace(app.Namespace)); err != nil {
 		return nil, nil, err
 	}
-	var warnings admission.Warnings
+	wrong, ofNoUse := compiler.WrongSupplies(app, databases)
+	warnings := admission.Warnings(append(wrong, ofNoUse...))
 	for _, link := range app.Spec.Links {
 		i := slices.IndexFunc(others.Items, func(a choristerv1alpha1.ChoApplication) bool { return a.Name == link.Target })
 		if i < 0 {

@@ -158,6 +158,7 @@ func ComplianceReport(ctx context.Context, q *query.Querier, logs *access.AgentL
 		checkCISBenchmark(cluster, clusterErr),
 		checkEncryptionInTransit(ctx, q.Client(), app),
 		checkSpecEnforced(ctx, q.Client(), app),
+		checkTimeLimitedAccess(ctx, q, app), // A restricted domain needs an end in every application.
 	)
 
 	if result.Profile == "standard" || result.Profile == "regulated" {
@@ -171,7 +172,6 @@ func ComplianceReport(ctx context.Context, q *query.Querier, logs *access.AgentL
 	if result.Profile == "regulated" {
 		result.Checks = append(result.Checks,
 			checkRuntimeMonitoring(cluster, clusterErr),
-			checkTimeLimitedAccess(ctx, q, app),
 		)
 	}
 

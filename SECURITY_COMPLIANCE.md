@@ -213,11 +213,11 @@ This section follows the code (`internal/report/controls.go`); a test fails when
 | `kube-bench-result` | CIS Kubernetes Benchmark (kube-bench) | all profiles | CC7.1 | A.8.9 | — |
 | `traffic-encrypted` | Encryption between nodes for confidential and restricted domains | all profiles | CC6.7 | A.8.20, A.8.24 | — |
 | `spec-enforced` | No setting in use that chorister doesn't act on | all profiles | — | — | — |
+| `restricted-access-expires` | Time-limited membership in restricted domains and regulated applications | all profiles | CC6.2, CC6.3 | A.5.18 | — |
 | `images-scanned` | Images in production scanned every day, without critical vulnerabilities | `standard`, `regulated` | CC7.1 | A.8.8 | — |
 | `audit-log-stored` | Audit events stored in Loki, with a retention set | `standard`, `regulated` | CC7.2 | A.8.15 | — |
 | `audit-log-access` | Only the controller reaches the audit log | `standard`, `regulated` | CC6.1 | A.8.3, A.8.15 | — |
 | `runtime-monitoring` | Runtime security monitoring via Tetragon | `regulated` | CC7.2 | A.8.16 | — |
-| `restricted-access-expires` | Time-limited membership in restricted domains and regulated applications | `regulated` | CC6.2, CC6.3 | A.5.18 | — |
 
 **SOC 2 (2017 Trust Services Criteria)**
 

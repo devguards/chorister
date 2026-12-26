@@ -266,7 +266,8 @@ func (r *ChoApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	// What a domain consumes has to be there, too: a database can be archived or deleted.
 	_, problems := compiler.ResolvePaths(app, databases)
-	validationErrors = slices.Concat(problems, validationErrors, compiler.UnreachableSupplies(app, databases))
+	wrongPorts, _ := compiler.WrongSupplies(app, databases)
+	validationErrors = slices.Concat(problems, validationErrors, compiler.UnreachableSupplies(app, databases), wrongPorts)
 
 	for _, domain := range app.Spec.Domains {
 		nsName := desiredDomains[domain.Name]
