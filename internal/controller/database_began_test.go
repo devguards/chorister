@@ -339,6 +339,9 @@ var _ = Describe("A database that never began with its backup", func() {
 		entry("its claim has no volume yet", "volume of claim data-0", func() { w.claim.Spec.VolumeName = "" })
 		entry("it sent changes to the bucket", "files in the bucket", func() { w.files = []string{unbornFolder + "/wal_005/00000002.history.lz4"} })
 		entry("nobody knows its folder in the bucket", "which folder", func() { unstructured.RemoveNestedField(w.cluster.Object, "status", "backupPaths") })
+		entry("it has had more than one folder in the bucket", "which folder", func() {
+			Expect(unstructured.SetNestedStringSlice(w.cluster.Object, []string{unbornFolder, "sgbackups.stackgres.io/bank-pay/pay-main/2026-12-26-11-00-00/17"}, "status", "backupPaths")).To(Succeed())
+		})
 		entry("the ChoCluster names another bucket now", "the ChoCluster names another bucket now", func() { w.storage = map[string]any{"bucket": "old"} })
 		entry("the ChoCluster names another place of the bucket now", "the ChoCluster names another bucket now", func() { w.storage = map[string]any{"endpoint": "https://old.example.com"} })
 		entry("nobody knows its bucket", "nobody knows which bucket", func() { w.noBackup = true })
@@ -626,66 +629,120 @@ var _ = Describe("A database that never began with its backup", func() {
 		Expect(tries(c, wants("", nil), saw)).To(Succeed(), "it's done")
 	})
 
-	It("has a request wait while the bucket is away at the approval, changes nothing before, and goes on by itself", func() {
-		w.namespace.Annotations = madeByChorister("bank-pay")
-		w.app.Namespace = "default"
+	// sandbox makes dora's sandbox with a database main that begins with the backup from, in the cluster of these tests. ask makes a request to promote
+	// it to production in c, and next has chorister work on that, and returns its phase.
+	sandbox := func(c client.Client, from string) (wanted *choristerv1alpha1.ChoDatabase, ask func(name string) *choristerv1alpha1.ChoPromotionRequest, next func(*choristerv1alpha1.ChoPromotionRequest) string) {
+		GinkgoHelper()
 		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "bank"}, Spec: choristerv1alpha1.ChoApplicationSpec{
 			Owners: []string{"owner@example.com"}, Domains: []choristerv1alpha1.DomainSpec{{Name: "pay"}},
 			Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}}}}}
-		sandbox := SandboxNamespace("bank", "pay", "dana")
-		wanted := wants(unbornOther, nil)[0].object.(*choristerv1alpha1.ChoDatabase)
-		wanted.Namespace = sandbox
-		pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "never-began"},
-			Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: "bank", Domain: "pay", Sandbox: "dana", RequestedBy: "dana@example.com"}}
-		for _, o := range []client.Object{&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sandbox, Annotations: madeByChorister(sandbox)}}, app, wanted, pr} {
+		namespace := SandboxNamespace("bank", "pay", "dora")
+		wanted = wants(from, nil)[0].object.(*choristerv1alpha1.ChoDatabase)
+		wanted.Namespace = namespace
+		puts := func(o client.Object) {
+			GinkgoHelper()
 			Expect(k8sClient.Create(ctx, o)).To(Succeed())
 			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, o))).To(Succeed()) })
 		}
+		// A namespace never goes from this API server, so the next test finds it.
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace, Annotations: madeByChorister(namespace)}}))).To(Succeed())
+		puts(app)
+		puts(wanted)
 		putOnRecord(app)
-		c := starts()
 		r := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: &switchLogger{without: "SandboxComponent"}, ClusterClients: oneCluster{c: c}}
-		next := func() string {
-			GinkgoHelper()
-			for range 4 {
-				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
-				Expect(err).NotTo(HaveOccurred())
+		return wanted, func(name string) *choristerv1alpha1.ChoPromotionRequest {
+				GinkgoHelper()
+				pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name},
+					Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: "bank", Domain: "pay", Sandbox: "dora", RequestedBy: "dora@example.com"}}
+				puts(pr)
+				return pr
+			}, func(pr *choristerv1alpha1.ChoPromotionRequest) string {
+				GinkgoHelper()
+				for range 4 {
+					_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+					Expect(err).NotTo(HaveOccurred())
+				}
+				Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+				return pr.Status.Phase
 			}
-			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
-			return pr.Status.Phase
-		}
+	}
+
+	It("has a request made again if its approvers didn't read that the database begins again", func() {
+		w.namespace.Annotations, w.app.Namespace = madeByChorister("bank-pay"), "default"
+		w.pod.Status.ContainerStatuses[0] = corev1.ContainerStatus{Name: "patroni", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: at("10:02:00")}}}
+		c := starts()
+		_, ask, next := sandbox(c, "")
+		pr := ask("began-later")
+		Expect(next(pr)).To(Equal(choristerv1alpha1.PromotionPending), "%+v", pr.Status.Conditions)
+		Expect(pr.Status.Content.Warnings).To(ContainElement(ContainSubstring("goes on to begin with SGBackup")))
+
+		By("the first try fails only now")
+		pod := w.pod.DeepCopy()
+		pod.Status.ContainerStatuses[0] = corev1.ContainerStatus{Name: "patroni", LastTerminationState: corev1.ContainerState{Terminated: ended("10:02:00", "10:40:00")}}
+		Expect(c.Status().Update(ctx, pod)).To(Succeed())
+		pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: "ben@example.com", Role: "developer", ApprovedAt: metav1.Now()}}
+		Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
+		Expect(next(pr)).To(Equal(choristerv1alpha1.PromotionFailed))
+		Expect(pr.Status.Conditions).To(ContainElement(And(HaveField("Reason", "DataLost"), HaveField("Message", ContainSubstring("ChoDatabase main begins again empty")))))
+		refresh(c)
+		Expect(w.db.Spec.RestoreFrom).To(Equal(unbornFrom))
+		Expect(w.db.Annotations).NotTo(HaveKey(givesUpAnnotation))
+	})
+
+	It("isn't deleted after the approval if it tries what is approved already", func() {
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-2 u1 c1"}
+		c := starts()
+		Expect(round(c)).To(Succeed())
+		uid, _ := begins(c)
+		Expect(uid).To(Equal("c1"))
+		Expect(claims(c)).To(ConsistOf("data-0"))
+		Expect(log.GetEvents()).To(BeEmpty())
+	})
+
+	It("gives its place too if the application has another database of its name on record", func() {
+		since := at("10:03:00")
+		w.app.Status.Databases = map[string]choristerv1alpha1.DatabaseState{"pay/main": {UID: "before", PrimarySince: &since}}
+		gives, _, _ := asks(starts(), wants("", nil))
+		Expect(gives).To(ContainSubstring("never began"))
+	})
+
+	It("has a request wait while the bucket is away at the approval, changes nothing before, and goes on by itself", func() {
+		w.namespace.Annotations = madeByChorister("bank-pay")
+		w.app.Namespace = "default"
+		c := starts()
+		wanted, ask, next := sandbox(c, unbornOther)
+		pr := ask("never-began")
 		waits := func() string {
 			if one := meta.FindStatusCondition(pr.Status.Conditions, conditionDatabasesSettled); one != nil {
 				return one.Message
 			}
 			return ""
 		}
-		Expect(next()).To(Equal(choristerv1alpha1.PromotionPending), "%+v", pr.Status.Conditions)
+		Expect(next(pr)).To(Equal(choristerv1alpha1.PromotionPending), "%+v", pr.Status.Conditions)
 		Expect(pr.Status.Content.Warnings).To(ContainElement(HavePrefix("ChoDatabase main begins again with the backup " + unbornOther)))
 		w.away = true
-		Expect(next()).To(Equal(choristerv1alpha1.PromotionPending), "with a backup too")
+		Expect(next(pr)).To(Equal(choristerv1alpha1.PromotionPending), "with a backup too")
 		Expect(waits()).To(ContainSubstring("can't look into the bucket"))
 		w.away = false
-		Expect(next()).To(Equal(choristerv1alpha1.PromotionPending))
+		Expect(next(pr)).To(Equal(choristerv1alpha1.PromotionPending))
 		Expect(waits()).To(BeEmpty())
 
 		By("and without a backup")
 		wanted.Spec.RestoreFrom = ""
 		Expect(k8sClient.Update(ctx, wanted)).To(Succeed())
-		pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "never-began-empty"}, Spec: pr.Spec}
-		Expect(k8sClient.Create(ctx, pr)).To(Succeed())
-		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, pr))).To(Succeed()) })
-		Expect(next()).To(Equal(choristerv1alpha1.PromotionPending), "%+v", pr.Status.Conditions)
+		pr = ask("never-began-empty")
+		Expect(next(pr)).To(Equal(choristerv1alpha1.PromotionPending), "%+v", pr.Status.Conditions)
 		Expect(pr.Status.Content.Warnings).To(ContainElement(HavePrefix("ChoDatabase main begins again empty")))
 		w.away = true
 		pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: "ben@example.com", Role: "developer", ApprovedAt: metav1.Now()}}
 		Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
-		Expect(next()).To(Equal(choristerv1alpha1.PromotionPending))
+		Expect(next(pr)).To(Equal(choristerv1alpha1.PromotionPending))
 		Expect(waits()).To(And(ContainSubstring("can't look into the bucket"), ContainSubstring("changes nothing before")))
 		Expect(query.PromotionState(pr)).To(ContainSubstring("can't look into the bucket"))
 		refresh(c)
 		Expect(w.db.Spec.RestoreFrom).To(Equal(unbornFrom))
 		w.away = false
-		Expect(next()).To(Equal(choristerv1alpha1.PromotionExecuting))
+		Expect(next(pr)).To(Equal(choristerv1alpha1.PromotionExecuting))
 		Expect(waits()).To(BeEmpty())
 		refresh(c)
 		Expect(w.db.Spec.RestoreFrom).To(BeEmpty())
