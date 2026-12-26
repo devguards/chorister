@@ -207,7 +207,7 @@ func noteEditors(sandbox *choristerv1alpha1.ChoSandbox, editors map[string]time.
 }
 
 // noteNetworkEditors does the same for a ChoNetwork in a sandbox, which has its record in its own status: that
-// is known from now on, or nil if the network goes. This comes before that, so that no change is on record there
+// is known from now on, or nil if the network goes. For the first, network has to be as it was read. This comes before that, so that no change is on record there
 // without its editor here.
 func noteNetworkEditors(ctx context.Context, c client.Client, network *choristerv1alpha1.ChoNetwork, known *choristerv1alpha1.AuditedComponent, editors map[string]time.Time) error {
 	list := &choristerv1alpha1.ChoSandboxList{}
@@ -234,6 +234,14 @@ func noteNetworkEditors(ctx context.Context, c client.Client, network *chorister
 		}
 		if ours { // If not, checkEditors puts that on record.
 			sealEditors(sandbox)
+		}
+		if known != nil {
+			// The cache can still have a ChoNetwork whose end is on record here. Put back, it would look like one that somebody
+			// took away past chorister. So the API server has to have this version of it now. If its end is noted after this, the
+			// patch below fails, because it is for the version of the sandbox from before.
+			if err := c.Status().Update(ctx, network.DeepCopy(), client.DryRunAll); err != nil {
+				return err
+			}
 		}
 		if err := c.Status().Patch(ctx, sandbox, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); client.IgnoreNotFound(err) != nil {
 			return err

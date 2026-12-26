@@ -746,7 +746,8 @@ means:
     (`unknown`), an approval counts with a remark that says so, because nobody can tell who it was. Tested with an API server, not on a cluster.
   - `status.editors` has a seal, together with the record of what is in the sandbox. If somebody takes their name out while the webhooks are off, or
     puts an older status back, chorister adds `unknown`, so approvals get that remark until the next promotion is completed, and the log gets
-    `SandboxEditorsRefused`, which part 1 of the evidence shows. It doesn't tell that a sandbox was made long ago if its whole status and its namespace are gone.
+    `SandboxEditorsRefused`, which part 1 of the evidence shows. A ChoNetwork whose finalizer somebody took away counts as that, too. One that was deleted just before a
+    request for a promotion doesn't any more (seen on a cluster: 3 of 120; mended and tested with an API server, not on a cluster yet). It doesn't tell that a sandbox was made long ago if its whole status and its namespace are gone.
     If somebody changes or deletes a component while the webhooks are off and writes that somebody else did, that is `unknown` too: such a note has no seal.
     Tried on a cluster on 2026-12-26 with an edit and a deletion: the log has `unknown` for both and the invented name as `claimed`, the approval got its remark, and part 1 of the
     evidence says that nobody can tell whether somebody approved their own change.

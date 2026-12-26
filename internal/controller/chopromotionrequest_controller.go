@@ -668,7 +668,11 @@ func (r *ChoPromotionRequestReconciler) recordedContent(ctx context.Context, pr 
 			case !network.DeletionTimestamp.IsZero():
 				err = auditLastEdits(ctx, r.Client, r.AuditLogger, network)
 			default: // Which paths that opens is up to its own controller.
-				err = auditSpec(ctx, r.Client, r.AuditLogger, network, network.Spec)
+				// One from while the webhooks were off can go without a trace until it has the finalizer. Once the sandbox knows
+				// it, that would look as if somebody had taken the finalizer away.
+				if err = patchFinalizer(ctx, r.Client, network, choristerv1alpha1.NetworkFinalizer, controllerutil.AddFinalizer); err == nil {
+					err = auditSpec(ctx, r.Client, r.AuditLogger, network, network.Spec)
+				}
 			}
 			if failed := (*auditWriteError)(nil); goerrors.As(err, &failed) {
 				reportAuditFailure(ctx, r.Client, pr, failed.cause)

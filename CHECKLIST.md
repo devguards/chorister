@@ -80,9 +80,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
 
-- [ ] **A request for a promotion can make chorister accuse somebody of removing a ChoNetwork** (seen, 3 times with 120 ChoNetworks). If one was deleted just before,
-      chorister can put it back on the list of its sandbox. The log then has `SandboxEditorsRefused`, and requests from that sandbox name `unknown` among those who
-      changed it, although everything is on record.
 - [ ] **After an update, a failed request says that somebody forged it** (seen). `RequesterUnknown` reads "this did not come from chorister", also if only the version before had no seal there yet.
 
 ## What the evidence still lacks (nine changes by hand on a cluster, 2026-12-26)

@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -26,6 +27,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/types"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -43,6 +45,22 @@ import (
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/scanning"
 )
+
+// staleNetwork is a cache that still has a ChoNetwork as it was.
+type staleNetwork struct {
+	client.Client
+	old *choristerv1alpha1.ChoNetwork
+}
+
+func (c staleNetwork) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := c.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	if networks, ok := list.(*choristerv1alpha1.ChoNetworkList); ok {
+		networks.Items = append(slices.DeleteFunc(networks.Items, func(n choristerv1alpha1.ChoNetwork) bool { return n.Name == c.old.Name }), *c.old.DeepCopy())
+	}
+	return nil
+}
 
 // Who may approve a promotion, with the real webhooks and controllers. Approvers have the rights of an
 // administrator here, so that nothing but chorister's own rules is in their way.
@@ -347,6 +365,90 @@ var _ = Describe("The approvers of a promotion", func() {
 		writes(dana, func(status *choristerv1alpha1.ChoSandboxStatus) { *status = choristerv1alpha1.ChoSandboxStatus{} })
 		settle(sandboxes, sandboxNow())
 		tells(dana)
+	})
+
+	// refusals counts how often the log says that somebody else wrote who changed the sandbox.
+	refusals := func() (n int) {
+		for _, e := range log.GetEvents() {
+			if e.Action == "SandboxEditorsRefused" {
+				n++
+			}
+		}
+		return n
+	}
+
+	It("accuses nobody of removing a ChoNetwork whose end is on record, although the cache still has it", func() {
+		begins(1)
+		networks := &controller.ChoNetworkReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: log}
+		once := func(r reconcile.Reconciler, obj client.Object) error {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(obj)})
+			return err
+		}
+		for name, deleted := range map[string]bool{"made": false, "going": true} {
+			for _, half := range []bool{false, true} {
+				By(fmt.Sprintf("the cache has it as %s, and its end is half on record: %v", name, half))
+				network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%v", name, half), Namespace: sandbox},
+					Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api"}}
+				Expect(as(ada).Create(ctx, network)).To(Succeed())
+				old := network.DeepCopy()
+				Expect(as(ada).Delete(ctx, network)).To(Succeed())
+				if deleted {
+					Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), old)).To(Succeed())
+				}
+				networks.AuditLogger = log
+				if half { // The sandbox has forgotten it, and the log doesn't take that it was deleted.
+					networks.AuditLogger = &onceLogger{log: log, wait: 1}
+					Expect(once(networks, network)).NotTo(Succeed())
+				} else {
+					Expect(once(networks, network)).To(Succeed())
+				}
+				pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{GenerateName: app.Name + "-", Namespace: "default"},
+					Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: app.Name, Domain: "api", Sandbox: "dev", RequestedBy: ben}}
+				Expect(as(ben).Create(ctx, pr)).To(Succeed())
+				behind := *promotions
+				behind.Client, behind.APIReader = staleNetwork{k8sClient, old}, k8sClient
+				for range 4 {
+					_ = once(&behind, pr) // It can't write what is gone, and tries again.
+				}
+				if half {
+					Expect(once(networks, network)).To(Succeed())
+				}
+				Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network))).To(BeTrue())
+				settle(sandboxes, sandboxNow())
+				settle(promotions, pr)
+				Expect(refusals()).To(BeZero())
+				Expect(sandboxNow().Status.Components).NotTo(HaveKey("ChoNetwork/" + network.Name))
+				Expect(pr.Status.Content.Editors).NotTo(ContainElement(HaveField("User", "unknown")))
+			}
+		}
+
+		By("deleting one that came while the webhooks were off, before its own controller looked")
+		plain := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "plain", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api"}}
+		withoutWebhooks(func() { Expect(as(ada).Create(ctx, plain)).To(Succeed()) })
+		asks(ben)
+		Expect(as(ada).Delete(ctx, plain)).To(Succeed())
+		networks.AuditLogger = log
+		Expect(once(networks, plain)).To(Succeed())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(plain), plain))).To(BeTrue())
+		settle(sandboxes, sandboxNow())
+		Expect(refusals()).To(BeZero())
+		Expect(log.GetEvents()).To(ContainElement(And(HaveField("Action", "NetworkDeleted"), HaveField("Resource", "ChoNetwork/plain"), HaveField("Actor", ada))))
+
+		By("somebody really removing the finalizer of one, after a request put it on record")
+		network := &choristerv1alpha1.ChoNetwork{ObjectMeta: metav1.ObjectMeta{Name: "taken", Namespace: sandbox},
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: app.Name, Domain: "api"}}
+		Expect(as(ada).Create(ctx, network)).To(Succeed())
+		asks(ben)
+		withoutWebhooks(func() {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
+			network.Finalizers = nil
+			Expect(as(dana).Update(ctx, network)).To(Succeed())
+			Expect(as(dana).Delete(ctx, network)).To(Succeed())
+		})
+		pr := asks(ben)
+		Expect(refusals()).To(Equal(1))
+		Expect(pr.Status.Content.Editors).To(ContainElement(HaveField("User", "unknown")))
 	})
 
 	It("says so when somebody changed a component and wrote that this is on record", func() {
