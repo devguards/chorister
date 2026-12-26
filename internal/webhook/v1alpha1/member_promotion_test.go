@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -32,6 +33,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -76,13 +78,16 @@ var _ = Describe("A promotion by members", func() {
 		sandbox := ownership.SandboxNamespace("members", "api", "dev")
 		web := &choristerv1alpha1.ChoCompute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: sandbox},
 			Spec: choristerv1alpha1.ChoComputeSpec{Application: "members", Domain: "api", Image: image}}
-		for _, obj := range []client.Object{app, sb, namespaceOf(ownership.ForDomain(app, "api")), namespaceOf(ownership.ForSandbox(sb))} {
+		for _, obj := range []client.Object{app, sb, namespaceOf(ownership.ForDomain(app, "api"))} {
 			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 		}
 		app.Status.Audited = &choristerv1alpha1.AuditedState{Generation: app.Generation}
 		Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
-		sb.Status.Audited = &choristerv1alpha1.AuditedState{Generation: sb.Generation}
-		Expect(k8sClient.Status().Update(ctx, sb)).To(Succeed())
+		_, err := envtest.InstallCRDs(cfg, envtest.CRDInstallOptions{Paths: []string{filepath.Join("..", "..", "controller", "testdata", "crds")}, ErrorIfPathMissing: true})
+		Expect(err).NotTo(HaveOccurred())
+		sandboxes := &controller.ChoSandboxReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: audit.NewMemoryLogger()}
+		_, err = sandboxes.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(sb)})
+		Expect(err).NotTo(HaveOccurred())
 		Expect(as("dev@x", "system:masters").Create(ctx, web)).To(Succeed()) // k8sClient has chorister's own name
 		DeferCleanup(func() {
 			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
