@@ -326,7 +326,9 @@ func auditLastEdits(ctx context.Context, c client.Client, logger audit.Logger, o
 		next = *audited.DeepCopy()
 	}
 	var last []audit.Event
-	if hasSpecEvents(obj) && audited != nil && audited.Generation > 0 && unnamedEdits(obj, list) > 0 {
+	// Without a generation on record, chorister never saw it before the deletion. What it was is worth an event too.
+	unseen := audited == nil || audited.Generation == 0
+	if hasSpecEvents(obj) && (unseen || audited.Generation > 0 && unnamedEdits(obj, list) > 0) {
 		var err error
 		if last, err = specEvents(obj, specOf(obj).Interface(), &next); err != nil {
 			return err
@@ -337,7 +339,7 @@ func auditLastEdits(ctx context.Context, c client.Client, logger audit.Logger, o
 		return nil
 	}
 	next.Edits = edits.Last(edits.Of(obj))
-	if next.Generation > 0 {
+	if next.Generation > 0 || len(last) > 0 {
 		next.Generation = editedGeneration(obj)
 	}
 	return recordChange(ctx, c, logger, obj, next, append(editEvents(obj, list), last...)...)

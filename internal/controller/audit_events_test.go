@@ -1272,6 +1272,30 @@ var _ = Describe("Audit events", func() {
 			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network))).To(BeTrue())
 		})
 
+		It("says what a ChoNetwork was that it never saw before somebody deleted it", func() {
+			edit(network, "alice", edits.Spec, func() { // The webhook gives it the finalizer, see NetworkFinalizer.
+				network.Finalizers = []string{choristerv1alpha1.NetworkFinalizer}
+				network.Spec.Ingress.Port = 9090
+			})
+			edit(network, "bob", edits.Deletion, func() {})
+			refused(r, network)
+			refused(r, network)
+			settle(r, network)
+			Expect(open()).To(BeEmpty())
+			Expect(log.Events[0].Details).To(And(HaveKeyWithValue("spec", ContainSubstring(`"port":9090`)), Not(HaveKey("opened"))))
+			Expect(last()).NotTo(HaveKey("closed"))
+			Expect(events()).To(Equal([]string{"NetworkCreated by alice", "NetworkDeleted by bob"}))
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network))).To(BeTrue())
+
+			By("one that nobody noted, as the webhooks were off")
+			network = network.DeepCopy()
+			network.ObjectMeta = metav1.ObjectMeta{Name: "shop", Namespace: network.Namespace, Finalizers: []string{choristerv1alpha1.NetworkFinalizer}}
+			Expect(k8sClient.Create(ctx, network)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, network)).To(Succeed())
+			settle(r, network)
+			Expect(events()).To(Equal([]string{"NetworkCreated by unknown", "NetworkDeleted by unknown"}))
+		})
+
 		It("opens what the application allows when the log has that change", func() {
 			network.Spec.Ingress = nil
 			network.Spec.Egress.Allowlist = []string{"a.example", "b.example"}

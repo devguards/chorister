@@ -949,8 +949,10 @@ means:
   is in it. A request for a promotion ends that: chorister first writes out what is in the sandbox by then, with who made
   it, and only then takes the checksum that people approve (`readAt` in the request and its event). So an edit before a request
   and one after it are never the same event, and a request waits while the log is down.
-  A component that is deleted before chorister has seen it, within about a second, leaves no event (seen on a cluster: of 80 ChoNetworks made and
-  deleted at once, the log had 31). Nothing of it can be promoted.
+  A component that is made and deleted within a second is in the log too, with who did both: for a ChoNetwork the webhook adds the finalizer
+  at the creation, so the object stays until the log has its `NetworkCreated`, with the content, and `NetworkDeleted`. (Before that a cluster
+  had 31 of 80 such ChoNetworks in its log. Tested with an API server, not tried on a cluster since.) For the other kinds the note about the deletion names both,
+  but the content isn't in the log then: `the controller did not see the component as this person left it`. Only while the webhooks are off can a component come and go unseen.
   Labels and annotations of the component aren't content. Nothing in the sandbox waits for this: while the log is
   down, the names wait on the objects and in the status of the ChoSandbox. Only the namespace
   of a sandbox that somebody deletes stays until the log has everything. In production a promotion makes

@@ -85,13 +85,13 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if _, err := r.closePaths(ctx, req.NamespacedName, nil, true); err != nil {
 			return ctrl.Result{}, err
 		}
-		if !controllerutil.ContainsFinalizer(network, networkFinalizerName) {
+		if !controllerutil.ContainsFinalizer(network, choristerv1alpha1.NetworkFinalizer) {
 			return ctrl.Result{}, nil
 		}
 		if err := auditNetworkEnd(ctx, r, network); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, patchFinalizer(ctx, r.Client, network, networkFinalizerName, controllerutil.RemoveFinalizer)
+		return ctrl.Result{}, patchFinalizer(ctx, r.Client, network, choristerv1alpha1.NetworkFinalizer, controllerutil.RemoveFinalizer)
 	}
 
 	// Controller revision labeling — skip if namespace revision doesn't match
@@ -104,8 +104,9 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	// It has to be there before any path opens, or a deletion could leave no trace.
-	if err := patchFinalizer(ctx, r.Client, network, networkFinalizerName, controllerutil.AddFinalizer); err != nil {
+	// The webhook adds it at the creation, unless it was off then. It has to be there before any path opens, or
+	// a deletion could leave no trace.
+	if err := patchFinalizer(ctx, r.Client, network, choristerv1alpha1.NetworkFinalizer, controllerutil.AddFinalizer); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -271,9 +272,6 @@ func jwtCondition(network *choristerv1alpha1.ChoNetwork, opened []*unstructured.
 func isRoute(o *unstructured.Unstructured) bool { return o.GetKind() == httpRouteKind.Kind }
 
 const managedByNetwork = "chonetwork-controller"
-
-// networkFinalizerName keeps a deleted ChoNetwork until that is in the audit log.
-const networkFinalizerName = "chorister.dev/network-audit"
 
 // reconcileRules makes the rules of the ChoNetwork in the cluster the wanted ones, which
 // open these paths. It first closes everything but what is left of the paths on record,

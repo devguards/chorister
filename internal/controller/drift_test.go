@@ -1553,7 +1553,7 @@ var _ = Describe("Changes by others", func() {
 			Expect(reconcileOnce(network)).To(Succeed())
 			Expect(network.Generation).To(BeEquivalentTo(2))
 			Expect(network.Status.Audited.Generation).To(BeEquivalentTo(1))
-			Expect(network.Finalizers).To(ConsistOf("example.com/theirs", networkFinalizerName))
+			Expect(network.Finalizers).To(ConsistOf("example.com/theirs", choristerv1alpha1.NetworkFinalizer))
 			settle(network)
 			Expect(network.Status.Audited.Generation).To(BeEquivalentTo(2))
 			Expect(k8sClient.Delete(ctx, network)).To(Succeed())

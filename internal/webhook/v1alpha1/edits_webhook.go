@@ -251,7 +251,12 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 			return admission.Errored(http.StatusBadRequest, err)
 		}
 	}
-	return patchAnnotations(&after.Metadata, annotations)
+	response := patchAnnotations(&after.Metadata, annotations)
+	if req.Kind.Kind == "ChoNetwork" && req.Operation == admissionv1.Create && !slices.Contains(after.Metadata.Finalizers, choristerv1alpha1.NetworkFinalizer) {
+		response = admission.Patched("", append(response.Patches,
+			jsonpatch.NewOperation("add", "/metadata/finalizers", append(after.Metadata.Finalizers, choristerv1alpha1.NetworkFinalizer)))...)
+	}
+	return response
 }
 
 // requestedBy returns who made a promotion request, see approval.AskedAnnotation. Later nothing changes that.
@@ -543,7 +548,7 @@ func (o *auditedObject) domains() map[string]bool {
 // that is being deleted, so it writes the note itself, before it lets the deletion
 // through. The API server then sees that the object changed, asks again, and finds
 // the note there. An object without a finalizer is gone at once, and nothing was
-// done for it yet.
+// done for it yet. A ChoNetwork has one from its creation on, see editRecorder.
 type deletionRecorder struct {
 	controllerUser string
 	reader         client.Reader // not from a cache

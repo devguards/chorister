@@ -35,6 +35,7 @@ import (
 	admissionregistrationv1beta1 "k8s.io/api/admissionregistration/v1beta1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -539,6 +540,33 @@ var _ = Describe("The notes about who changed an object", func() {
 		Expect(notes(app)).To(ContainElement("bob deletion x1"))
 	})
 
+	// Nobody runs the controller here. That is what it is like for a ChoNetwork that lives for less time than
+	// the controller needs to see it.
+	It("should keep a ChoNetwork that is deleted before the controller has seen it", func() {
+		make := func() *choristerv1alpha1.ChoNetwork {
+			return &choristerv1alpha1.ChoNetwork{ObjectMeta: in(metav1.ObjectMeta{Name: "brief"}, homeOf("default", "a", "d")), Spec: choristerv1alpha1.ChoNetworkSpec{Application: "a", Domain: "d"}}
+		}
+		By("a dry run and a refused creation, which leave nothing")
+		gone := make()
+		Expect(alice.Create(ctx, gone, client.DryRunAll)).To(Succeed())
+		Expect(apierrors.IsNotFound(controller.Get(ctx, client.ObjectKeyFromObject(gone), gone))).To(BeTrue())
+		refused := make()
+		refused.Spec.Ingress = &choristerv1alpha1.NetworkIngressSpec{From: "nowhere", Port: 80}
+		Expect(alice.Create(ctx, refused)).NotTo(Succeed())
+		Expect(apierrors.IsNotFound(controller.Get(ctx, client.ObjectKeyFromObject(refused), refused))).To(BeTrue())
+
+		network := make()
+		network.Finalizers = []string{"example.com/theirs"}
+		Expect(alice.Create(ctx, network)).To(Succeed())
+		Expect(bob.Delete(ctx, network)).To(Succeed())
+		Expect(notes(network)).To(Equal([]string{"alice spec x1", "bob deletion x1"}))
+		Expect(network.Finalizers).To(Equal([]string{"example.com/theirs", choristerv1alpha1.NetworkFinalizer}))
+		network.Finalizers = nil
+		Expect(alice.Update(ctx, network)).To(MatchError(ContainSubstring("only the controller may remove the finalizer")))
+		Expect(controller.Update(ctx, network)).To(Succeed())
+		Expect(apierrors.IsNotFound(controller.Get(ctx, client.ObjectKeyFromObject(network), network))).To(BeTrue())
+	})
+
 	It("should name who deletes an object of every kind, and let nobody hide it", func() {
 		meta := metav1.ObjectMeta{GenerateName: "edits-", Namespace: "default", Finalizers: []string{"chorister.dev/test", "example.com/other"}}
 		member := choristerv1alpha1.ChoDomainMembershipSpec{Application: "a", Domain: "d", Identity: "x@y", Role: "viewer"}
@@ -572,7 +600,7 @@ var _ = Describe("The notes about who changed an object", func() {
 			}
 
 			By("letting only the controller take away its finalizer")
-			obj.SetFinalizers([]string{"chorister.dev/test"})
+			obj.SetFinalizers(slices.DeleteFunc(obj.GetFinalizers(), func(f string) bool { return f == "example.com/other" }))
 			Expect(alice.Update(ctx, obj)).To(Succeed(), "that one isn't chorister's")
 			obj.SetFinalizers(nil)
 			Expect(alice.Update(ctx, obj)).To(MatchError(ContainSubstring("only the controller may remove the finalizer chorister.dev/test")), "%T", obj)
