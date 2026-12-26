@@ -65,6 +65,8 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **Approvers aren't told that a path has no backup** (seen). Without `spec.restoreTime`, chorister doesn't look into the bucket, so a request with a path
       where nothing is has no warning, and the database never starts.
 - [ ] **Going back to a certain time trusts the clock of the bucket, and takes a backup of which most files are gone** (seen in a test).
+- [ ] **`BackedUp` doesn't say why a backup failed** (seen): it has only the last line of the log, "unable to complete uploads". The reason, such as what the bucket answered, stands
+      some lines before, in `status.process.failure` of the SGBackup.
 - [ ] **Files of a deleted database stay in the bucket for good.** Nobody deletes them, and they are encrypted only if the bucket does that.
 - [ ] **Grafana loses users and dashboards that people added** when its pod starts again: it has no volume.
 - [ ] **Production in a second cluster isn't fit for use** (by reading). With the admission rules over there, promotions fail and
