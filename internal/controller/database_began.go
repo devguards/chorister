@@ -55,7 +55,7 @@ const begunMark = "never-began="
 
 // markOf returns the folder in begunMark, or nothing.
 func markOf(obj client.Object) string {
-	for _, field := range strings.Fields(obj.GetAnnotations()[givesUpAnnotation]) {
+	for field := range strings.FieldsSeq(obj.GetAnnotations()[givesUpAnnotation]) {
 		if folder, ok := strings.CutPrefix(field, begunMark); ok {
 			return folder
 		}

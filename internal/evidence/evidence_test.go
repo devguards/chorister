@@ -325,8 +325,10 @@ func TestNamesCannotForgeTheSummary(t *testing.T) {
 // is the same for every line stands above it.
 func TestEventsAreShort(t *testing.T) {
 	const what, backup = "ChoCompute/api shop/api:1", "s3://backups/sgbackups.stackgres.io/a-bank-with-a-long-name-payments/payments-ledger/of-a-long-time-ago/1759302000/16"
+	when := metav1.NewTime(time.Date(2026, 12, 26, 14, 30, 0, 0, time.UTC))
+	restore := choristerv1alpha1.RestorePoint{Database: "ledger", Path: backup, Time: when, Backup: "base_000000010000000000000004", CompletedAt: &when}.String()
 	request := func(who, action string, details ...string) audit.Event {
-		return logged(who, action, "ChoPromotionRequest/first", append(details, "domain", web, "resources", what, "restores", "ChoDatabase/ledger begins with the backup "+backup,
+		return logged(who, action, "ChoPromotionRequest/first", append(details, "domain", web, "resources", what, "restores", restore,
 			"rules", "rules in generation 1 of application shop")...)
 	}
 	s := newSummary(&Manifest{Application: shop}, &content{log: chainOf(t, 100, founded([]audit.Event{
@@ -337,7 +339,7 @@ func TestEventsAreShort(t *testing.T) {
 	})...)})
 	s.logSection()
 	out := s.String()
-	expectText(t, out, []string{what + ". restores: ChoDatabase/ledger begins with the backup " + backup + " |", "| role: org-admin |", "| message: 1 of 1 required approvals received |", "| message: It runs. More |",
+	expectText(t, out, []string{what + ". restores: ChoDatabase/ledger begins as it was at 2026-12-26T14:30:00Z with the backup " + backup + "... |", "| role: org-admin |", "| message: 1 of 1 required approvals received |", "| message: It runs. More |",
 		"with these mutating webhooks or policies: sizes (events "}, []string{"generation", "mutating webhooks: "})
 	if n := strings.Count(out, what); n != 1 {
 		t.Errorf("it says %d times what is promoted", n)

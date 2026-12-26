@@ -46,7 +46,7 @@ kubectl patch chodatabase main -n shop-pay-sandbox-dana --type merge -p "{\"spec
 chorister promote --app shop --domain pay --sandbox dana
 ```
 
-chorister takes the newest backup that was complete by then, also if there are later ones, and PostgreSQL adds the changes up to that time. The approvers see the time and the backup, and so do the events and the evidence. Afterwards `status.restored` has both. Later backups change nothing about it. If the bucket doesn't answer when somebody asks for the promotion, the approvers see the time and a warning, but not which backup it will be. chorister then waits for the bucket after the approval.
+chorister takes the newest backup that was complete by then, also if there are later ones, and PostgreSQL adds the changes up to that time. The approvers see the time and the backup, and so do the events and the evidence. Afterwards `status.restored` has both. Later backups change nothing about it. If the bucket doesn't answer when somebody asks for the promotion, the approvers see the time and a warning, but not which backup it will be. chorister then waits for the bucket after the approval. Which one it was, the event `DatabaseRestored` says as soon as the database runs, and part 3 of the evidence.
 
 Tried on 2026-12-26 with StackGres 1.19.8, one instance, and a bucket in the test cluster: one row from before the backup and one from after it, both deleted later, then another backup, and the application deleted. Both rows were there again, and what was written after the time wasn't. It wasn't tried with `ha`, or after a machine was lost.
 

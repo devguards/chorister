@@ -92,7 +92,7 @@ var _ = Describe("A database that never began with its backup", func() {
 			Labels: map[string]string{"stackgres.io/cluster-name": "pay-main"}}}
 		w.claim.Spec.VolumeName, w.claim.Status.Phase = "pv-0", corev1.ClaimBound
 		w.volume = &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "pv-0", CreationTimestamp: at("10:01:25")}}
-		w.leader = &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main", CreationTimestamp: at("10:01:16")}} //nolint:staticcheck // As above.
+		w.leader = &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main", CreationTimestamp: at("10:01:16")}}       //nolint:staticcheck // As above.
 		w.config = &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-config", CreationTimestamp: at("10:01:16"), //nolint:staticcheck // As above.
 			Annotations: map[string]string{"config": "{}"}}}
 		w.pod = &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-0"}, Spec: corev1.PodSpec{NodeName: "m1",

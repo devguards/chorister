@@ -522,7 +522,7 @@ func TestPrintPromotionContent_ShowsArchives(t *testing.T) {
 	if err := printPromotionContent(&out, pr); err != nil {
 		t.Fatal(err)
 	}
-	want := ":\n  ChoDatabase/main begins with the backup s3://safe/x as it was at 2027-01-23T14:30:00Z " +
+	want := ":\n  ChoDatabase/main begins as it was at 2027-01-23T14:30:00Z with the backup s3://safe/x " +
 		"(from base_1, complete since 2027-01-23T12:00:00Z)\n" +
 		"  removes from production: ChoNetwork/web, which the sandbox doesn't have\n" +
 		"  archives in production: ChoDatabase/orders, kept at least until 2027-01-23. The sandbox doesn't have it\n" +

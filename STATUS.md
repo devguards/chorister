@@ -563,8 +563,8 @@ means:
     Tried with PostgreSQL 16 alone: before the end of the backup it gives later changes too without a word, and if no change after the time is there, it doesn't start.
     chorister can't see that beforehand if the last file arrived after the time, so `Ready` explains it. While the bucket is away, approvers are warned, and
     the database isn't made before chorister could look. Tried on a cluster on 2026-12-26 (StackGres 1.19.8, one instance): two rows deleted after the time were
-    there again, later ones not, with a later backup in the same folder and with the bucket away during the request and the approval. The audit log then has the time, but not
-    which backup it was. A time without a change after it: PostgreSQL ends with that error again and again, and Patroni leaves `data.failed` and no `initialize`
+    there again, later ones not, with a later backup in the same folder and with the bucket away during the request and the approval. The request can't name the backup
+    then, so `DatabaseRestored` in the audit log does, once the database runs with it, and part 3 of the evidence shows that under the request (in tests). A time without a change after it: PostgreSQL ends with that error again and again, and Patroni leaves `data.failed` and no `initialize`
     note. Not tried: `ha`, and a machine that was lost.
   - **One that never began:** after a wrong path or time, another approved promotion with another `spec.restoreFrom` or `spec.restoreTime`, or without, takes its place, and
     chorister deletes it with its volume claims. It does so only if nothing says that it ever ran: not chorister's own status and record, not the notes of Patroni and

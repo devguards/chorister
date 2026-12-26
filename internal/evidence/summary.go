@@ -572,7 +572,7 @@ func (s *summary) changes(about *aboutRequests) {
 		if content == nil {
 			continue
 		}
-		items := restores(content.Details())
+		items := append(restores(content.Details()), s.restored(s.c.promotions[i].Name, s.c.promotions[i].CreationTimestamp.Time)...)
 		room := maxShownChanges
 		left := 0
 		for j := range content.Changes {
@@ -608,6 +608,25 @@ func restores(details map[string]string) []string {
 		return []string{text(backups)}
 	}
 	return nil
+}
+
+// databaseRestored is the event about a database that runs with its backup.
+const databaseRestored = "DatabaseRestored"
+
+// restored says with which backups databases began because of a request made at that time. The request can't say it if the bucket was away then.
+func (s *summary) restored(request string, made time.Time) (items []string) {
+	for _, e := range s.history() {
+		if e.Action != databaseRestored || e.Details["request"] != request || e.Timestamp.Before(made) {
+			continue // Another one can have had the name before.
+		}
+		_, name, _ := strings.Cut(e.Details["database"], "/")
+		began := " with the backup " + e.Details["backup"]
+		if at := e.Details["asItWasAt"]; at != "" {
+			began = " as it was at " + at + " with " + e.Details["tookBackup"] + " in " + e.Details["backup"]
+		}
+		items = append(items, text(fmt.Sprintf("ChoDatabase/%s began%s (event %d)", name, began, e.Seq)))
+	}
+	return items
 }
 
 // besides says what a request does in production apart from changing components, and what it warned of, going by the

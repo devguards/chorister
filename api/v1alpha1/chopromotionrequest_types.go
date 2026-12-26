@@ -263,7 +263,8 @@ func (p RestorePoint) String() string {
 	if p.Backup != "" && p.CompletedAt != nil {
 		from = fmt.Sprintf("from %s, complete since %s", p.Backup, p.CompletedAt.UTC().Format(time.RFC3339))
 	}
-	return fmt.Sprintf("ChoDatabase/%s begins with the backup %s as it was at %s (%s)", p.Database, p.Path, p.Time.UTC().Format(time.RFC3339), from)
+	// The time comes first, because a table can have no room for what is after the path.
+	return fmt.Sprintf("ChoDatabase/%s begins as it was at %s with the backup %s (%s)", p.Database, p.Time.UTC().Format(time.RFC3339), p.Path, from)
 }
 
 // WillArchive returns the entry of a resource in Archives, or nil.
@@ -337,7 +338,7 @@ func (c *PromotionContent) Restores() []string {
 			}
 		}
 		if from != "" {
-			all = append(all, "ChoDatabase/"+c.Changes[i].Name+" begins with the backup "+from+at)
+			all = append(all, "ChoDatabase/"+c.Changes[i].Name+" begins"+at+" with the backup "+from)
 		}
 	}
 	return all

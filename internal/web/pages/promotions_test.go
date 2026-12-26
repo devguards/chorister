@@ -152,7 +152,7 @@ func TestThePageShowsWhatARequestRestores(t *testing.T) {
 	if err := PromotionsPage([]query.PromotionInfo{{Name: "shop-pay-x", Content: content}}, query.PromotionFilter{}, nil).Render(t.Context(), &page); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"ChoDatabase/main begins with the backup s3://safe/x as it was at 2026-12-26T14:30:00Z (from base_1, complete since 2026-12-26T14:30:00Z)",
+	for _, want := range []string{"ChoDatabase/main begins as it was at 2026-12-26T14:30:00Z with the backup s3://safe/x (from base_1, complete since 2026-12-26T14:30:00Z)",
 		"ChoDatabase/other begins with the backup s3://safe/y"} {
 		if !bytes.Contains(page.Bytes(), []byte(">"+want+"<")) {
 			t.Errorf("the page lacks %q", want)

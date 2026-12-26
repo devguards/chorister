@@ -415,7 +415,7 @@ var _ = Describe("What was approved is what runs", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(changes[1].Fields).To(Equal([]choristerv1alpha1.FieldChange{{Path: "restoreFrom", To: `"s3://safe/backup"`}, {Path: "restoreTime", To: `"2026-12-26T14:30:00Z"`}}))
 		content := &choristerv1alpha1.PromotionContent{Changes: changes}
-		Expect(content.Details()["restores"]).To(Equal("ChoDatabase/ledger begins with the backup s3://safe/backup as it was at 2026-12-26T14:30:00Z"))
+		Expect(content.Details()["restores"]).To(Equal("ChoDatabase/ledger begins as it was at 2026-12-26T14:30:00Z with the backup s3://safe/backup"))
 	})
 
 	It("says from which backup a database goes back to a certain time, or why it can't", func() {
@@ -445,8 +445,8 @@ var _ = Describe("What was approved is what runs", func() {
 		}
 		settle()
 		Expect(pr.Status.Phase).To(Equal(choristerv1alpha1.PromotionPending), "%+v", pr.Status.Conditions)
-		Expect(pr.Status.Content.Details()["restores"]).To(Equal("ChoDatabase/ledger begins with the backup s3://safe/" + folder +
-			" as it was at 2026-11-26T14:30:00Z (from base_000000010000000000000002, complete since 2026-11-26T02:00:30Z)"))
+		Expect(pr.Status.Content.Details()["restores"]).To(Equal("ChoDatabase/ledger begins as it was at 2026-11-26T14:30:00Z with the backup s3://safe/" + folder +
+			" (from base_000000010000000000000002, complete since 2026-11-26T02:00:30Z)"))
 
 		By("and nobody approves in vain")
 		db.Spec.RestoreTime = &metav1.Time{Time: time.Date(2026, 11, 26, 14, 40, 0, 0, time.UTC)}

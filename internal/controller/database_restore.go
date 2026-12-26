@@ -257,10 +257,29 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 				"As long as nothing ever ran in it, that takes its place", db.Namespace, cluster.GetName())
 			return nil
 		}
+		if err := r.recordRestored(ctx, plan.app, db, cluster, took); err != nil {
+			return err
+		}
 		db.Status.Restored = &choristerv1alpha1.RestoredBackup{Path: db.Spec.RestoreFrom, Time: db.Spec.RestoreTime.DeepCopy(), Backup: took, At: metav1.Now()}
 	}
 	ready.Message += ". It began with the backup " + db.Status.Restored.Path + asOf(db.Status.Restored.Time)
 	return nil
+}
+
+// recordRestored writes to the audit log that db runs with its backup, once for each SGCluster. Only this event has for certain which backup it
+// was: the bucket can be away when somebody asks for the promotion.
+func (r *ChoDatabaseReconciler) recordRestored(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, cluster client.Object, took string) error {
+	details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "backup": db.Spec.RestoreFrom}
+	if at := db.Spec.RestoreTime; at != nil {
+		details["asItWasAt"], details["tookBackup"] = at.UTC().Format(time.RFC3339), took
+	}
+	last := app.Status.Promoted[db.Spec.Domain].Resources
+	if i := slices.IndexFunc(last, func(c choristerv1alpha1.PromotedComponent) bool { return c.Kind == kindDatabase && c.Name == db.Name }); i >= 0 && last[i].Request != "" {
+		details["request"] = last[i].Request
+	}
+	event := newAuditEvent(app, "DatabaseRestored", auditActorController, auditResultSuccess, details, string(db.UID), string(cluster.GetUID()))
+	event.Domain = db.Spec.Domain
+	return writeAudit(ctx, r.Client, r.AuditLogger, app, event)
 }
 
 // givesUpAnnotation is on a ChoDatabase in production that begins again with its backup, because its data can't come back. It

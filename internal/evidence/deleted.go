@@ -526,7 +526,8 @@ func (s *summary) loggedPromotions() {
 		e := &r.events[0]
 		rows = append(rows, []string{asked, text(e.Domain), by, text(cmp.Or(noted(r), notNoted)), strings.Join(decided, "; "), text(state), text(what), text(nameIn(e))})
 		about.add(nameIn(e))
-		items := append(restores(content), besides(content, slices.ContainsFunc(r.events, func(e audit.Record) bool { return e.Action == approved }))...)
+		items := append(restores(content), s.restored(nameIn(e), e.Timestamp)...)
+		items = append(items, besides(content, slices.ContainsFunc(r.events, func(e audit.Record) bool { return e.Action == approved }))...)
 		if len(items) > 0 {
 			took[nameIn(e)] = append(took[nameIn(e)], items...)
 		}

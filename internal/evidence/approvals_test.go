@@ -18,6 +18,7 @@ package evidence
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -254,7 +255,21 @@ func TestRequestNamesTheBackup(t *testing.T) {
 			life[i].Details = restores.Details()
 		}
 	}
-	expectText(t, string(mustCollectDeleted(t, chainOf(t, 120, founded(life)...), 0).Files[SummaryFile]), []string{says}, nil)
+	// The bucket was away when somebody asked, so only the event that comes later says which backup it was.
+	began := logged("chorister", databaseRestored, "ChoApplication/shop", "domain", web, "database", web+"/ledger", "backup", backup,
+		"asItWasAt", "2025-03-04T11:00:00Z", "tookBackup", "base_000000010000000000000004", "request", "first")
+	other := began
+	other.Details = maps.Clone(began.Details)
+	other.Details["request"], other.Details["tookBackup"] = "second", "base_2"
+	end := slices.IndexFunc(life, func(e audit.Event) bool { return e.Action == "PromotionCompleted" })
+	life = slices.Insert(life, end, began, other)
+	const took = "- ChoDatabase/ledger began as it was at 2025-03-04T11:00:00Z with base_000000010000000000000004 in " + backup + " (event "
+	expectText(t, string(mustCollectDeleted(t, chainOf(t, 120, founded(life)...), 0).Files[SummaryFile]), []string{says, "\n" + took}, []string{"with base_2"})
+
+	s = newSummary(&Manifest{Application: shop}, &content{log: chainOf(t, 100, founded(life)...), promotions: []choristerv1alpha1.ChoPromotionRequest{{ObjectMeta: metav1.ObjectMeta{Name: "first"},
+		Status: choristerv1alpha1.ChoPromotionRequestStatus{Content: restores}}}})
+	s.promotionSection()
+	expectText(t, s.String(), []string{says + took}, []string{"with base_2"})
 }
 
 // What changed in a membership without an edit goes on as long as its record says so.

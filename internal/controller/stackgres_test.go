@@ -1159,11 +1159,12 @@ var _ = Describe("A database with StackGres", func() {
 			name, _, _ := unstructured.NestedString(cluster.Object, "spec", "initialData", "restore", "fromBackup", "name")
 			return name
 		}
-		noNode := false
+		noNode, log := false, audit.NewMemoryLogger()
+		BeforeEach(func() { log = audit.NewMemoryLogger() })
 		says := func(c client.Client, db *choristerv1alpha1.ChoDatabase, plan *backupPlan, runs ...metav1.ConditionStatus) metav1.Condition {
 			GinkgoHelper()
 			ready := metav1.Condition{Status: append(runs, metav1.ConditionTrue)[0], Message: "Runs"}
-			Expect((&ChoDatabaseReconciler{Client: c}).sayRestored(ctx, db, plan, noNode, &ready)).To(Succeed())
+			Expect((&ChoDatabaseReconciler{Client: c, AuditLogger: log}).sayRestored(ctx, db, plan, noNode, &ready)).To(Succeed())
 			return ready
 		}
 
@@ -1188,7 +1189,15 @@ var _ = Describe("A database with StackGres", func() {
 			noNode = true
 			Expect(says(c, db, plan, metav1.ConditionFalse).Message).To(Equal("Runs"), "nobody has looked into the bucket")
 			noNode = false
-			Expect(says(c, db, plan).Message).To(Equal("Runs. It began with the backup " + of))
+			Expect(log.GetEvents()).To(BeEmpty(), "it doesn't run yet")
+			asked := *plan
+			asked.app = &choristerv1alpha1.ChoApplication{Status: choristerv1alpha1.ChoApplicationStatus{Promoted: map[string]choristerv1alpha1.LastPromotion{
+				"pay": {Resources: []choristerv1alpha1.PromotedComponent{{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "main"}, Request: "pay-1"}}}}}}
+			for range 2 {
+				Expect(says(c, db, &asked).Message).To(Equal("Runs. It began with the backup " + of))
+			}
+			Expect(log.GetEvents()).To(ConsistOf(And(HaveField("Action", "DatabaseRestored"), HaveField("Domain", "pay"),
+				HaveField("Details", Equal(map[string]string{"database": "pay/main", "backup": of, "request": "pay-1"})))))
 			Expect(db.Status.Restored.Path).To(Equal(of))
 		})
 
@@ -1420,8 +1429,8 @@ var _ = Describe("A database with StackGres", func() {
 				says, problem := asks("2026-11-26T15:30:00+01:00", nil)
 				Expect(problem).To(BeEmpty())
 				Expect(says.Warnings).To(BeEmpty())
-				Expect(says.Restores()).To(Equal([]string{"ChoDatabase/main begins with the backup " + of + " as it was at 2026-11-26T14:30:00Z " +
-					"(from base_000000010000000000000004, complete since 2026-11-26T02:00:30Z)"}))
+				Expect(says.Restores()).To(Equal([]string{"ChoDatabase/main begins as it was at 2026-11-26T14:30:00Z with the backup " + of +
+					" (from base_000000010000000000000004, complete since 2026-11-26T02:00:30Z)"}))
 
 				c, db, err := begin(opened(), goesTo("2026-11-26T15:30:00+01:00"))
 				Expect(err).NotTo(HaveOccurred())
@@ -1433,6 +1442,7 @@ var _ = Describe("A database with StackGres", func() {
 					ContainSubstring("recovery ended before configured recovery target was reached"), ContainSubstring("without spec.restoreTime")))
 				Expect(db.Status.Restored).To(BeNil())
 				Expect(ready(c, db, opened()).Message).To(Equal("Runs. It began with the backup " + of + " as it was at 2026-11-26T14:30:00Z"))
+				Expect(log.GetEvents()).To(ConsistOf(HaveField("Details", And(HaveKeyWithValue("asItWasAt", "2026-11-26T14:30:00Z"), HaveKeyWithValue("tookBackup", "base_000000010000000000000004")))))
 				Expect(db.Status.Restored).To(And(HaveField("Backup", "base_000000010000000000000004"), HaveField("Time.Time", BeTemporally("==", clock("2026-11-26T14:30:00Z")))))
 
 				By("and nothing that gets into the bucket later changes that")
