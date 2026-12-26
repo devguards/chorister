@@ -393,6 +393,11 @@ type ChoApplicationStatus struct {
 	// +optional
 	InForce *InForce `json:"inForce,omitempty"`
 
+	// inForceOfLater is what was in inForce when this chorister refused it because its seal, or that of the note about
+	// the last changes, names a later version. It opens nothing. A chorister that finds the seals good takes it back.
+	// +optional
+	InForceOfLater *InForce `json:"inForceOfLater,omitempty"`
+
 	// conditions represent the current state of the ChoApplication.
 	// +listType=map
 	// +listMapKey=type

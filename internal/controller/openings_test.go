@@ -554,3 +554,141 @@ func TestMembershipWakesWhatWaits(t *testing.T) {
 		t.Errorf("nothing waits, and olga wakes %v", got)
 	}
 }
+
+// Somebody installs an older version of chorister, which can't check what the later one sealed. It closes what it can't
+// check. When the later one is back, all is as before, and nobody has to approve anything.
+func TestOlderVersionInBetween(t *testing.T) {
+	link := func(s *choristerv1alpha1.ChoApplicationSpec) {
+		s.Links = []choristerv1alpha1.LinkSpec{{Name: "pay", Target: "bank", TargetDomain: "api", Port: 8080, Consumers: []string{"web"}}}
+	}
+	owners := func(s *choristerv1alpha1.ChoApplicationSpec) { s.Owners = []string{"b@x"} }
+	for name, test := range map[string]struct {
+		older           bool // that it was the older one that sealed what is in force
+		before, between func(*openingsTest)
+		open            bool
+		again, waits    int
+	}{
+		"nothing else happened": {open: true, again: 1},
+		"another change waits": {before: func(o *openingsTest) {
+			o.edit("ann", func(s *choristerv1alpha1.ChoApplicationSpec) {
+				s.Links = append(s.Links, s.Links[0])
+				s.Links[1].Port = 9
+			})
+			o.settle()
+		}, open: true, again: 1, waits: 1},
+		"only the note about a change is of the later one": {older: true, before: func(o *openingsTest) {
+			vouch.AsLater(1) // In an update, the new webhook answers while the old controller still decides.
+			o.edit("ann", owners)
+		}, open: true, again: 1},
+		"an older one still": {between: func(o *openingsTest) {
+			app := o.app() // The version between the two refused it, and has another seal than the oldest.
+			app.Status.InForce.Seal = "v2:of the one between"
+			o.must(o.Status().Update(o.Context(), app))
+			o.settle()
+			o.wantLogged(actionInForceRefused, 2)
+		}, open: true, again: 1},
+		"somebody changed the application": {between: func(o *openingsTest) { o.edit("ann", owners); o.settle() }, waits: 1},
+		"it was taken out and approved again": {between: func(o *openingsTest) {
+			o.edit("ann", noLink)
+			o.settle()
+			o.edit("ann", link)
+			o.settle()
+			ben := &choristerv1alpha1.ChoDomainMembership{} // The later one sealed who wrote it, so it has to be made again.
+			o.must(o.Get(o.Context(), client.ObjectKey{Namespace: "default", Name: "ben"}, ben))
+			ben.Annotations[approval.WrittenAnnotation] = approval.WrittenNote(nil, ben, "root")
+			o.must(o.Update(o.Context(), ben))
+			o.approve(o.waiting(), true)
+			o.settle()
+			o.wantOpen(true)
+		}, open: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(func() { vouch.AsLater(0) })
+			if !test.older {
+				vouch.AsLater(1)
+			}
+			o := newOpeningsTest(t)
+			o.settle()
+			o.approve(o.waiting(), true)
+			o.settle()
+			if test.before != nil {
+				test.before(o)
+			}
+			was := o.app().Status.InForce
+
+			vouch.AsLater(0)
+			o.settle()
+			o.wantOpen(false)
+			o.wantLogged(actionInForceRefused, 1)
+			o.wantLogged(actionInForceAgain, 0)
+			for _, e := range o.log.GetEvents() {
+				if e.Action == actionInForceRefused && (e.Actor != auditActorUnknown || !strings.Contains(e.Details["reason"], "So a later version of chorister may have made it, or somebody wrote that number") ||
+					!strings.Contains(e.Details["reason"], "install the later one again")) {
+					t.Errorf("the log doesn't say what can be behind it, and what helps: %+v", e)
+				}
+			}
+			if said := o.waiting().Status.WaitsFor; !strings.HasPrefix(said, "A later version of chorister may have sealed what was approved") || !strings.Contains(said, "Save what shop declares") {
+				t.Errorf("the request says %q", said)
+			}
+			if test.between != nil {
+				test.between(o)
+			}
+
+			vouch.AsLater(1)
+			o.settle()
+			o.wantOpen(test.open)
+			o.wantLogged(actionInForceAgain, test.again)
+			if n := len(o.requests(choristerv1alpha1.OpeningPending)); n != test.waits {
+				t.Errorf("%d requests wait, want %d", n, test.waits)
+			}
+			now := o.app().Status
+			if now.InForceOfLater != nil {
+				t.Errorf("it was needed, or is no use any more, and is still there: %+v", now.InForceOfLater)
+			}
+			if test.again > 0 && (!slices.Equal(now.InForce.ApprovedBy, was.ApprovedBy) || now.InForce.Request != was.Request || !now.InForce.Since.Equal(was.Since)) {
+				t.Errorf("in force is %+v, and was %+v", now.InForce, was)
+			}
+		})
+	}
+}
+
+// Anybody who may write a status can write the number of a later version. They get no further than with any other
+// seal that doesn't fit: it closes, it opens again only by an approval, and what they wrote never counts.
+func TestMadeUpLaterVersion(t *testing.T) {
+	for _, seal := range []string{"made up", "v1:made up", "v9:made up", "v9:"} {
+		t.Run(seal, func(t *testing.T) {
+			o := newOpeningsTest(t)
+			o.settle()
+			app := o.app()
+			real := app.Status.InForce.DeepCopy()
+			forged := &choristerv1alpha1.InForce{Spec: opening.AllOf(app).Text(), Generation: app.Generation, ApprovedBy: []string{"ben"}, Seal: seal}
+			app.Status.InForce = forged
+			o.must(o.Status().Update(o.Context(), app))
+			o.settle()
+			o.wantOpen(false)
+			o.wantLogged(actionInForceRefused, 1)
+
+			// In the place where the refused ones of a later version are, too.
+			for _, there := range []*choristerv1alpha1.InForce{forged, real} {
+				app = o.app()
+				app.Status.InForceOfLater = there
+				o.must(o.Status().Update(o.Context(), app))
+				o.settle()
+				o.wantOpen(false)
+			}
+			o.wantLogged(actionInForceRefused, 1)
+			o.wantLogged(actionInForceAgain, 1) // of the real one, which opens nothing
+
+			o.edit("ann", noLink)
+			o.settle()
+			o.edit("ann", func(s *choristerv1alpha1.ChoApplicationSpec) {
+				s.Links = []choristerv1alpha1.LinkSpec{{Name: "pay", Target: "bank", TargetDomain: "api", Port: 8080, Consumers: []string{"web"}}}
+			})
+			o.settle()
+			o.wantOpen(false)
+			o.approve(o.waiting(), true)
+			o.settle()
+			o.wantOpen(true)
+		})
+	}
+}

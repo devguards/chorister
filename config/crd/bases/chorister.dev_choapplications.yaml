@@ -950,6 +950,90 @@ spec:
                 - seal
                 - spec
                 type: object
+              inForceOfLater:
+                description: |-
+                  inForceOfLater is what was in inForce when this chorister refused it because its seal, or that of the note about
+                  the last changes, names a later version. It opens nothing. A chorister that finds the seals good takes it back.
+                properties:
+                  approvedBy:
+                    description: approvedBy are those who approved it.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  generation:
+                    description: |-
+                      generation is the one of the application when nothing waited for approval the last time, or 0.
+                      For a later one, the annotation chorister.dev/since-approval says what is left of this and
+                      who changed the application.
+                    format: int64
+                    type: integer
+                  others:
+                    description: |-
+                      others are the applications that this one names as the other end of a way, as chorister saw them
+                      last. An approval is for one of these, and not for whatever has its name later.
+                    items:
+                      description: OtherApplication is the one that has a name now,
+                        or had it last.
+                      properties:
+                        name:
+                          description: name of the ChoApplication, in the same namespace.
+                          type: string
+                        since:
+                          description: since is when it was made.
+                          format: date-time
+                          type: string
+                        uid:
+                          description: uid is the UID of the ChoApplication. Another
+                            one with its name has another.
+                          type: string
+                        unknown:
+                          description: unknown says that somebody else had written
+                            it, too.
+                          type: boolean
+                        writtenBy:
+                          description: writtenBy are those who had written it when
+                            chorister saw it for the first time.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - name
+                      - since
+                      - uid
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  refused:
+                    description: |-
+                      refused is the generation at which chorister found something here that it hadn't written. All
+                      that was in force until then is closed.
+                    format: int64
+                    type: integer
+                  request:
+                    description: request is the ChoOpeningRequest that was approved
+                      last.
+                    type: string
+                  seal:
+                    description: seal is chorister's own.
+                    type: string
+                  since:
+                    description: since is when that came in force.
+                    format: date-time
+                    type: string
+                  spec:
+                    description: |-
+                      spec is the part of the spec of the application that opens ways or says who approves, as
+                      JSON. It is a text so that a new version of the kind can't change what the seal is for.
+                    type: string
+                required:
+                - generation
+                - seal
+                - spec
+                type: object
               missing:
                 additionalProperties:
                   type: string

@@ -168,7 +168,7 @@ func heldParts(obj client.Object, line string) vouch.Parts {
 func release(obj client.Object, r *choristerv1alpha1.RepeatedChange) audit.Event {
 	e := eventIn(r.Held)
 	if !vouch.Good(r.Seal, heldParts(obj, r.Held)) {
-		e = eventsRefused(obj, fmt.Sprintf("%s by %s", e.Action, e.Actor))
+		e = eventsRefused(obj, fmt.Sprintf("%s by %s", e.Action, e.Actor), vouch.NoSeal(time.Now(), r.Seal, heldParts(obj, r.Held)))
 	}
 	r.Gone = slices.ContainsFunc(foreignKinds, func(what foreignKind) bool { return what.gone == e.Action }) ||
 		slices.ContainsFunc(ruleGroups, func(group *ruleGroup) bool { return group.events+"Restored" == e.Action })

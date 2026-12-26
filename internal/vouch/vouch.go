@@ -157,10 +157,27 @@ func Use(k []byte) { key.Store(&k) }
 // to ask. Otherwise ask Version whether the seal knows it. So does whoever seals an old object again: the new
 // seal says that the part is right. A test with vouchtest.Keeps holds each kind of seal to this, but it
 // can't notice a field that is in no list: that takes a test that changes it.
+//
+// An older version of chorister can be installed again. It drops what it doesn't know from a status, and so does
+// its CRD. So put something new into a text that is there already, such as the spec of an InForce: then the
+// seal still fits when the later version is back.
 type Parts [][]string
 
+// ahead is how many versions of each rule AsLater adds.
+var ahead atomic.Int32
+
+// AsLater is for tests only: it lets this program be a chorister whose rules all have so many versions more. What
+// it seals then is like that of a later version for a program that isn't one.
+func AsLater(versions int) { ahead.Store(int32(versions)) }
+
+// all returns parts with those that AsLater adds.
+func (p Parts) all() Parts { return append(slices.Clone(p), make(Parts, ahead.Load())...) }
+
 // Seal returns the seal for parts by the newest rule, or "" without a key.
-func Seal(parts Parts) string { return sealAs(len(parts), parts) }
+func Seal(parts Parts) string {
+	parts = parts.all()
+	return sealAs(len(parts), parts)
+}
 
 // sealAs begins the seal with the version, and has it under the seal too: otherwise somebody could make
 // an old seal pass for a new one, and what nobody knew would pass for known.
@@ -178,6 +195,7 @@ func sealAs(version int, parts Parts) string {
 // nothing of that part, so anybody could have put it there.
 func Good(seal string, parts Parts) bool {
 	version := Version(seal)
+	parts = parts.all()
 	if version < 1 || version > len(parts) {
 		return false
 	}
@@ -201,6 +219,10 @@ func Version(seal string) int {
 	return version
 }
 
+// NamesLater tells whether seal says that it is by a later version of the rule than this chorister has. That
+// opens nothing: the seal isn't good, and anybody can write a number. It is only a reason why it may not be good.
+func NamesLater(seal string, parts Parts) bool { return Version(seal) > len(parts.all()) }
+
 // Checksum returns a checksum of parts that only chorister can make, or "" without a key. It is no
 // seal: nobody checks it, and it has no version. It says whether two things are the same.
 func Checksum(parts ...string) string {
@@ -214,9 +236,18 @@ func Checksum(parts ...string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// NoSeal says what it means that no seal fits. It isn't proof that somebody did something:
-// what chorister sealed with a key that is lost looks the same.
-func NoSeal(now time.Time) string {
+// NoSeal says what it means that seal doesn't fit parts, or that there is none. It isn't proof that somebody did
+// something: what chorister sealed with a key that is lost looks the same, and so does what a later version sealed.
+func NoSeal(now time.Time, seal string, parts Parts) string {
+	if NamesLater(seal, parts) {
+		return fmt.Sprintf("the seal there names version %d of its rule, and this chorister knows none after %d. So a later version of chorister may have made it, "+
+			"or somebody wrote that number: this chorister can't tell. If an older version of chorister was installed before this, install the later one again. "+
+			"If not, take it as written by somebody else", Version(seal), len(parts.all()))
+	}
+	return noSeal(now)
+}
+
+func noSeal(now time.Time) string {
 	const seal = "chorister puts a seal on what it checked or wrote itself, and none fits here, so this did not come from chorister"
 	since := made.Load()
 	switch {

@@ -31,7 +31,6 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/query"
-	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 const actionRecordRefused = "ApplicationRecordRefused"
@@ -69,7 +68,7 @@ func checkApplications(ctx context.Context, c client.Reader, logger audit.Logger
 		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: known.Name, Namespace: known.Namespace, UID: types.UID(known.UID)}}
 		return newAuditEvent(app, audit.ActionApplicationGone, auditActorUnknown, auditResultSuccess, details)
 	}
-	refused := func(claimed []audit.Application) audit.Event {
+	refused := func(claimed []audit.Application, reason string) audit.Event {
 		names := make([]string, len(claimed))
 		for i, app := range claimed {
 			names[i] = app.Name
@@ -77,7 +76,7 @@ func checkApplications(ctx context.Context, c client.Reader, logger audit.Logger
 		return audit.Event{ID: rand.Text(), Timestamp: time.Now(), Actor: auditActorUnknown, Action: actionRecordRefused,
 			Resource: "ConfigMap/" + audit.HeadName, Namespace: query.ControlPlaneNamespace, Result: auditResultFailure, Details: map[string]string{
 				"claimed":          strings.Join(names, ", "),
-				"reason":           vouch.NoSeal(time.Now()),
+				"reason":           reason,
 				actorUnknownDetail: actorNotSeenReason,
 			}}
 	}

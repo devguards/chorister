@@ -28,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/redact"
@@ -155,6 +156,46 @@ func Broken(app *choristerv1alpha1.ChoApplication) bool {
 	return !vouch.Good(in.Seal, parts(app, in)) || !noted && in.Generation != generation(app) && in.Refused < generation(app)
 }
 
+// OfLater tells whether a seal on what is in force of app, or on the note about the last changes, says that it is by
+// a later version of chorister. Then this one can't check it.
+func OfLater(app *choristerv1alpha1.ChoApplication) bool {
+	seal, parts := laterSeal(app)
+	return vouch.NamesLater(seal, parts)
+}
+
+// laterSeal returns the seal that OfLater is about, or else the one on what is in force.
+func laterSeal(app *choristerv1alpha1.ChoApplication) (string, vouch.Parts) {
+	if t, ok := trailOf(app, false); ok && vouch.NamesLater(t.Seal, t.parts(app)) {
+		return t.Seal, t.parts(app)
+	}
+	if in := app.Status.InForce; in != nil {
+		return in.Seal, parts(app, in)
+	}
+	return "", nil
+}
+
+// WhyBroken says what it can mean that app is Broken.
+func WhyBroken(app *choristerv1alpha1.ChoApplication) string {
+	seal, parts := laterSeal(app)
+	return vouch.NoSeal(time.Now(), seal, parts)
+}
+
+// Again returns what was in force of app before an older version of chorister refused it, if all its seals are good for
+// this one, and nobody changed the spec or approved anything since the refusal. Else it returns nil. Whoever writes
+// something else there gets no further than with the same thing in status.inForce: the same check decides.
+func Again(app *choristerv1alpha1.ChoApplication) *choristerv1alpha1.InForce {
+	in, before := app.Status.InForce, app.Status.InForceOfLater
+	if in == nil || before == nil || in.Refused == 0 || in.Refused != generation(app) {
+		return nil
+	}
+	was := app.DeepCopy()
+	was.Status.InForce = before.DeepCopy()
+	if Broken(was) {
+		return nil
+	}
+	return was.Status.InForce
+}
+
 // InForce returns app with the spec that counts: what is in force and still wanted. The rest of
 // the spec, which opens nothing, is as somebody wrote it.
 func InForce(app *choristerv1alpha1.ChoApplication) *choristerv1alpha1.ChoApplication {
@@ -280,6 +321,10 @@ func UnknownAuthors(app *choristerv1alpha1.ChoApplication) string {
 	text := fmt.Sprintf("chorister doesn't know everybody who changed application %q since the last approval, so nobody counts as somebody else, and nobody can approve this request. "+
 		"Save what %s declares. Take out of it what isn't in force%s, wait until the condition %s is True, and declare it again. That makes a new request. "+
 		"To approve it takes %s with the role %s who didn't change %s", app.Name, app.Name, stricter, Condition, who, strings.Join(rules.AllowedRoles, " or "), app.Name)
+	if app.Status.InForceOfLater != nil {
+		text = fmt.Sprintf("A later version of chorister may have sealed what was approved, and this one can't check that. If an older version was installed before this, "+
+			"install the later one again and change nothing in %s until then: all that was approved counts again. Otherwise: ", app.Name) + text
+	}
 	if expires {
 		text += ". Their ChoDomainMemberships need an expiresAt, as a restricted domain or a regulated application asks for one"
 	}

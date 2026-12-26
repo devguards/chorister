@@ -113,7 +113,7 @@ func lapses(events []audit.Record, application string) (all []*lapse) {
 			}
 			again := e.Action == l.since.Action && e.Details["otherApplication"] == l.since.Details["otherApplication"]
 			if l.since.Action == actionInForceRefused { // Taking out what is easier doesn't end the rules that hold.
-				if again || isEnd(e.Action) || e.Action == actionInForce && len(eased) > 0 {
+				if again || isEnd(e.Action) || e.Action == actionInForceAgain || e.Action == actionInForce && len(eased) > 0 {
 					l.over = e
 				} else {
 					l.what = nil
@@ -212,6 +212,8 @@ func (s *summary) sayRefused(first uint64) {
 				said += `, by the rules "` + text(rules) + `"`
 			}
 			said += ": " + what
+		case over.Action == actionInForceAgain:
+			said += fmt.Sprintf(". They held until %s (event %d). Then what was approved before counted again, because %s", at(over.Timestamp), over.Seq, text(over.Details["reason"]))
 		case isEnd(over.Action):
 			said += ". They held until the application was deleted " + by(over)
 		default:
@@ -224,7 +226,7 @@ func (s *summary) sayRefused(first uint64) {
 	}
 	if len(items) > 0 {
 		s.line("**When what was approved counted no more**: chorister keeps in the status of the application what was approved, under a seal that only chorister can make. " +
-			"If no seal fits, nobody can rely on it: somebody changed it or took it out, or the key for the seals was lost, or a new version of chorister seals more than the old one did. " +
+			"If no seal fits, nobody can rely on it: somebody changed it or took it out, or the key for the seals was lost, or a new version of chorister seals more than the old one did, or an older one was installed again. " +
 			"chorister then closes all links and asks for the approval of everything again.\n")
 		s.list(items)
 	}

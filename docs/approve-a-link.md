@@ -157,7 +157,9 @@ If a program applies the application from Git, do steps 2 and 4 there.
 
 ### When chorister is updated
 
-An update closes nothing: a new version goes on with what an older one sealed. Going back to an older version can close ways, because that one can't check what the newer one sealed. Then the steps above help.
+An update closes nothing: a new version goes on with what an older one sealed. An older version can't check what a later one sealed, so if you install an older one, every way in production closes within seconds, and the strictest rules hold. `InForceRefused` in the audit log and `WAITS-FOR` of the request then say that a later version may have made the seal. What helps is to install that later version again, and to change nothing in the application until then: what was approved counts again, nobody has to approve it, and the log has `InForceAgain`. If somebody changed the application in between, or you want to stay with the older version, the steps above help.
+
+Anybody who may write a status can write the number of a later version into a seal. So if nobody installed an older version, take it as written by somebody else. It never opens anything.
 
 ### When the key is lost
 

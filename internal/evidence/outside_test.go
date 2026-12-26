@@ -58,6 +58,8 @@ func TestWhoApprovedAWayToTheWorldOutside(t *testing.T) {
 			[]string{eve + " approved this with request shop-opens-2"}, []string{ben}},
 		"approved before what was approved counted no more": {200, []audit.Event{made, approves(ben, "shop-opens-1", host), logged("unknown", actionInForceRefused, appShop), promoted},
 			[]string{"The events here don't say who approved this in the application: " + host}, []string{ben}},
+		"approved before an older version was installed in between": {200, []audit.Event{made, approves(ben, "shop-opens-1", host), logged("unknown", actionInForceRefused, appShop), logged(edits.Controller, "InForceAgain", appShop), promoted},
+			[]string{byBen + host}, []string{wrong}},
 		"another port": {200, []audit.Event{made, approves(ben, "shop-opens-1", host+"0"), promoted}, []string{"The events here don't say"}, []string{ben}},
 		"the application let it": {200, []audit.Event{made, network(edits.Controller, "NetworkCreated", "promotion", "cho-system/shop-7"), approves(ben, "shop-opens-1", host), network(edits.Controller, "NetworkPathsChanged", "opened", out)},
 			[]string{"at 2025-03-04 12:00:00 (event 4), because the application or the ChoNetwork changed. Who changed it is in an event next to this one. In the application, " + ben + " approved this"}, []string{"by promotion"}},

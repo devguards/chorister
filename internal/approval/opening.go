@@ -72,6 +72,19 @@ func OpeningRejectionSealed(req *choristerv1alpha1.ChoOpeningRequest) bool {
 	return r != nil && vouch.Good(r.Seal, openingRejectionParts(req, r))
 }
 
+// WhyOpeningUnsealed says what it means that the webhook didn't admit a.
+func WhyOpeningUnsealed(req *choristerv1alpha1.ChoOpeningRequest, a choristerv1alpha1.PromotionApproval) string {
+	return vouch.NoSeal(time.Now(), a.Seal, openingApprovalParts(req, &a))
+}
+
+// WhyOpeningRejectionUnsealed says the same of the rejection of req, which can be missing.
+func WhyOpeningRejectionUnsealed(req *choristerv1alpha1.ChoOpeningRequest) string {
+	if req.Status.Rejection == nil {
+		return vouch.NoSeal(time.Now(), "", nil)
+	}
+	return vouch.NoSeal(time.Now(), req.Status.Rejection.Seal, openingRejectionParts(req, req.Status.Rejection))
+}
+
 // openingRoles returns, for each domain that req is about, the roles that identity has now to
 // decide about it. "" stands for the whole application, where any of its domains will do. To approve
 // what app wants, a membership may not be the work of its authors: refused says so, and remark what

@@ -99,9 +99,37 @@ func TestNoSeal(t *testing.T) {
 		if err := Load(ctx, fake.NewClientBuilder().WithObjects(secret).Build(), "home"); err != nil {
 			t.Fatal(err)
 		}
-		if got := NoSeal(now); !strings.Contains(got, c.want) {
+		if got := NoSeal(now, "", nil); !strings.Contains(got, c.want) {
 			t.Errorf("%s: %q doesn't say %q", name, got, c.want)
 		}
+	}
+}
+
+// Only a number that this version doesn't have can be from a later one. It makes no seal good.
+func TestLaterVersions(t *testing.T) {
+	Use([]byte("the key of the tests"))
+	t.Cleanup(func() { AsLater(0) })
+	parts := Parts{{"in force", "shop"}, {""}}
+	AsLater(1)
+	later := Seal(parts)
+	AsLater(0)
+	now := Seal(parts)
+	AsLater(1)
+	if !Good(later, parts) || NamesLater(later, parts) {
+		t.Errorf("the later version doesn't know its own seal %q", later)
+	}
+	AsLater(0)
+	for seal, names := range map[string]bool{later: true, "v9:made up": true, "v9:": true, now: false, "v2:made up": false, "made up": false, "": false} {
+		if NamesLater(seal, parts) != names || Good(seal, parts) != (seal == now) {
+			t.Errorf("%q: names a later version: %v, good: %v", seal, NamesLater(seal, parts), Good(seal, parts))
+		}
+		if said := NoSeal(time.Now(), seal, parts); strings.Contains(said, "after 2. So a later version of chorister may have made it") != names {
+			t.Errorf("%q: %s", seal, said)
+		}
+	}
+	AsLater(1)
+	if !Good(later, parts) || !Good(now, parts) {
+		t.Error("back in the later version, a seal isn't good any more")
 	}
 }
 

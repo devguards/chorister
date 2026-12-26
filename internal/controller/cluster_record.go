@@ -54,7 +54,7 @@ func sealRecord(obj client.Object) {
 // there, or took it away, and puts that on record.
 func (r *ChoClusterReconciler) checkRecord(ctx context.Context, cluster *choristerv1alpha1.ChoCluster) error {
 	now := time.Now()
-	action, reason, generation := "ClusterRecordRefused", vouch.NoSeal(now), recordRefused
+	action, reason, generation := "ClusterRecordRefused", vouch.NoSeal(now, cluster.Status.Seal, audit.ClusterRecordParts(cluster)), recordRefused
 	switch {
 	case !isOurRecord(cluster):
 	case cluster.Status.Audited != nil:

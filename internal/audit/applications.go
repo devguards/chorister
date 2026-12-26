@@ -62,11 +62,11 @@ type ApplicationRecord interface {
 	// brings it up to date. gone makes the event about one that is missing, and refused the
 	// one about a list that somebody else wrote.
 	CheckApplications(ctx context.Context, there func(context.Context) ([]Application, error),
-		gone func(Application) Event, refused func(claimed []Application) Event) error
+		gone func(Application) Event, refused func(claimed []Application, reason string) Event) error
 }
 
 func (l *ChainLogger) CheckApplications(ctx context.Context, there func(context.Context) ([]Application, error),
-	gone func(Application) Event, refused func(claimed []Application) Event,
+	gone func(Application) Event, refused func(claimed []Application, reason string) Event,
 ) error {
 	if l.none {
 		return nil // The list stays, so that the next log hears of those that went.
@@ -89,7 +89,7 @@ func (l *ChainLogger) CheckApplications(ctx context.Context, there func(context.
 	}
 	forged := head.forged
 	if forged {
-		event := refused(head.Applications)
+		event := refused(head.Applications, vouch.NoSeal(now, head.Seal, head.sealParts()))
 		if err := l.run(ctx, &event); err != nil {
 			return err
 		}

@@ -54,7 +54,7 @@ func needsApproval(application, way string) string {
 // waysApproved calls each with every event about a ChoNetwork, and with the approval that was the last one
 // then of what a request says about a way. events are the oldest first.
 func waysApproved(events []audit.Record, application string, each func(e *audit.Record, approval func(asked string) *audit.Record)) {
-	var approvals []*audit.Record
+	var approvals, refused []*audit.Record
 	where := homes{}
 	for i := range events {
 		e := &events[i]
@@ -72,8 +72,12 @@ func waysApproved(events []audit.Record, application string, each func(e *audit.
 		case !where.about(e, application):
 		case e.Action == actionInForce:
 			approvals = append(approvals, e)
-		case e.Action == actionInForceRefused || isEnd(e.Action):
-			approvals = nil
+		case e.Action == actionInForceRefused && approvals != nil:
+			approvals, refused = nil, approvals
+		case e.Action == actionInForceAgain:
+			approvals = append(refused, approvals...)
+		case isEnd(e.Action):
+			approvals, refused = nil, nil
 		}
 	}
 }

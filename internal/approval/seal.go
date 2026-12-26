@@ -80,6 +80,19 @@ func RejectionSealed(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 	return vouch.Good(pr.Status.Rejection.Seal, rejectionParts(pr))
 }
 
+// WhyUnsealed says what it means that the webhook didn't admit a.
+func WhyUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, a choristerv1alpha1.PromotionApproval) string {
+	return vouch.NoSeal(time.Now(), a.Seal, approvalParts(pr, a))
+}
+
+// WhyRejectionUnsealed says the same of the rejection of pr, which can be missing.
+func WhyRejectionUnsealed(pr *choristerv1alpha1.ChoPromotionRequest) string {
+	if pr.Status.Rejection == nil {
+		return vouch.NoSeal(time.Now(), "", nil)
+	}
+	return vouch.NoSeal(time.Now(), pr.Status.Rejection.Seal, rejectionParts(pr))
+}
+
 func approvalParts(pr *choristerv1alpha1.ChoPromotionRequest, a choristerv1alpha1.PromotionApproval) vouch.Parts {
 	return vouch.Parts{append([]string{"approval", a.Approver, a.Role, a.ApprovedAt.UTC().Format(time.RFC3339), strconv.FormatInt(a.ApplicationGeneration, 10), a.Remark}, about(pr)...)}
 }

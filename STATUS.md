@@ -179,8 +179,11 @@ means:
   request that waits, and the audit log names whose name was used (`OpeningApprovalIgnored`, `OpeningRejectionIgnored`), so that person can still decide. Each seal says by which version of its rule it was made, so an
   update of chorister that adds something to a seal closes nothing: what an older version sealed stays good, though not for
   something that has a part which that version knew nothing of. An update to a build whose seals had a second version, with the same parts, ran
-  on a cluster: a program asked over an approved link once a second and got every answer, and the log blamed nobody. Going back to an older version is
-  not covered: seconds later the link was closed, and the strictest rules held. The rest was tried on a cluster too
+  on a cluster: a program asked over an approved link once a second and got every answer, and the log blamed nobody. An older version can't
+  check what a later one sealed: seconds after it was installed the link was closed, and the strictest rules held. It keeps what it refused
+  (`status.inForceOfLater`), and the audit log and the request say that a later version may have made it and that installing that one again helps. When
+  it is back, all that was approved counts again without an approval (`InForceAgain`), if nobody changed the application or approved something in between.
+  That was tested, not tried on a cluster. Approvals of requests that still waited are asked for again. The rest was tried on a cluster too
   (Kind, one node, Cilium) with real requests between programs and people with certificates: closed before the approval, open within
   seconds after it, closed again once taken back, for links in one application and between two, a host outside and a public path. What was
   open stayed open while a new link waited, and while both pods of chorister were away. An application from before approvals had its link

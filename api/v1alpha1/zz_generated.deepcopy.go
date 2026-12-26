@@ -405,6 +405,11 @@ func (in *ChoApplicationStatus) DeepCopyInto(out *ChoApplicationStatus) {
 		*out = new(InForce)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.InForceOfLater != nil {
+		in, out := &in.InForceOfLater, &out.InForceOfLater
+		*out = new(InForce)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]v1.Condition, len(*in))

@@ -61,6 +61,7 @@ const (
 	actionOpeningReplaced  = "OpeningReplaced"
 	actionOpeningDeleted   = "OpeningRequestDeleted"
 	actionInForceRefused   = "InForceRefused"
+	actionInForceAgain     = "InForceAgain"
 	actionOtherReplaced    = "LinkedApplicationReplaced"
 )
 
@@ -68,7 +69,11 @@ const (
 // opens or closes a way by itself: everything that does goes by opening.InForce. The audit log has
 // the spec of app already.
 func (r *ChoApplicationReconciler) settleOpenings(ctx context.Context, app *choristerv1alpha1.ChoApplication) error {
-	if opening.Broken(app) {
+	if before := opening.Again(app); before != nil {
+		if err := r.countsAgain(ctx, app, before); err != nil {
+			return err
+		}
+	} else if opening.Broken(app) {
 		if err := r.refuseInForce(ctx, app); err != nil {
 			return err
 		}
@@ -88,7 +93,11 @@ func (r *ChoApplicationReconciler) settleOpenings(ctx context.Context, app *chor
 	if err := opening.Seal(app, in); err != nil {
 		return err
 	}
-	if !equality.Semantic.DeepEqual(app.Status.InForce, in) {
+	stale := app.Status.InForceOfLater != nil && in.Refused != app.Generation // Somebody approved since, or changed the spec.
+	if stale || !equality.Semantic.DeepEqual(app.Status.InForce, in) {
+		if stale {
+			app.Status.InForceOfLater = nil
+		}
 		app.Status.InForce = in
 		if err := r.Status().Update(ctx, app); err != nil {
 			return err
@@ -242,14 +251,32 @@ func (r *ChoApplicationReconciler) refuseInForce(ctx context.Context, app *chori
 	if err := opening.Seal(app, in); err != nil {
 		return err
 	}
+	reason := opening.WhyBroken(app)
+	// If this chorister refused something already, that is what a later version has to see again.
+	if opening.OfLater(app) && (app.Status.InForceOfLater == nil || claims.Refused == 0) {
+		app.Status.InForceOfLater = app.Status.InForce
+	}
 	app.Status.InForce = in
 	return r.recordOpening(ctx, app, newAuditEvent(app, actionInForceRefused, auditActorUnknown, auditResultFailure, map[string]string{
-		"reason":  "chorister didn't write what its status says is in force, or the application was changed while chorister's webhooks were off. " + vouch.NoSeal(time.Now()),
+		"reason":  "chorister didn't write what its status says is in force, or the application was changed while chorister's webhooks were off. " + reason,
 		"claims":  redact.Text(claims.Spec),
 		"request": claims.Request,
 		"effect": "all ways of the application are closed until somebody approves them again. Until then the rules in inForce hold: " +
 			"those from before if chorister knows them, or else the strictest",
 		"inForce": counts.Text(),
+	}))
+}
+
+// countsAgain takes back that chorister refused what a later version had sealed, because this one can check it. Nobody
+// changed or approved anything since, so there is nothing that somebody would have to look at again.
+func (r *ChoApplicationReconciler) countsAgain(ctx context.Context, app *choristerv1alpha1.ChoApplication, before *choristerv1alpha1.InForce) error {
+	app.Status.InForce, app.Status.InForceOfLater = before, nil
+	counts, _ := opening.Counts(app)
+	return r.recordOpening(ctx, app, newAuditEvent(app, actionInForceAgain, edits.Controller, auditResultSuccess, map[string]string{
+		"reason":     "an older version of chorister couldn't check what this one or a later one had sealed, and closed it. This one can: it is unchanged, and so is the application",
+		"request":    before.Request,
+		"approvedBy": strings.Join(before.ApprovedBy, ", "),
+		"inForce":    counts.Text(),
 	}))
 }
 
@@ -319,16 +346,16 @@ func (r *ChoApplicationReconciler) recordDecisions(ctx context.Context, app *cho
 	before := req.DeepCopy()
 	waits := req.Status.Phase == "" || req.Status.Phase == choristerv1alpha1.OpeningPending
 	// The webhook never let these in. The person named may know nothing of it, and can still decide.
-	ignore := func(action, who, role string, at metav1.Time, seal string) error {
+	ignore := func(action, who, role string, at metav1.Time, seal, reason string) error {
 		details := openingDetails(req)
 		details["named"], details["role"], details["at"] = who, role, at.UTC().Format(time.RFC3339)
-		details["reason"], details[actorUnknownDetail] = vouch.NoSeal(time.Now()), actorNotSeenReason
+		details["reason"], details[actorUnknownDetail] = reason, actorNotSeenReason
 		return writeAudit(ctx, r.Client, r.AuditLogger, app, newAuditEvent(app, action, auditActorUnknown, auditResultFailure, details,
 			string(req.UID), who, details["at"], seal, req.ResourceVersion)) // the last one, because somebody can write the same again
 	}
 	if (req.Status.Phase == choristerv1alpha1.OpeningRejected || waits && req.Status.Rejection != nil) && !approval.OpeningRejectionSealed(req) {
 		rejection := cmp.Or(req.Status.Rejection, &choristerv1alpha1.PromotionRejection{RejectedBy: "nobody"})
-		if err := ignore(actionRejectionIgnored, rejection.RejectedBy, rejection.Role, rejection.RejectedAt, rejection.Seal); err != nil {
+		if err := ignore(actionRejectionIgnored, rejection.RejectedBy, rejection.Role, rejection.RejectedAt, rejection.Seal, approval.WhyOpeningRejectionUnsealed(req)); err != nil {
 			return err
 		}
 		req.Status.Phase, req.Status.Rejection, waits = choristerv1alpha1.OpeningPending, nil, true
@@ -338,7 +365,7 @@ func (r *ChoApplicationReconciler) recordDecisions(ctx context.Context, app *cho
 		isNew := i >= req.Status.Recorded // Whoever writes an approval past the webhook can say that it isn't.
 		if !approval.OpeningSealed(req, a) {
 			if isNew || waits {
-				if err := ignore(actionOpeningIgnored, a.Approver, a.Role, a.ApprovedAt, a.Seal); err != nil {
+				if err := ignore(actionOpeningIgnored, a.Approver, a.Role, a.ApprovedAt, a.Seal, approval.WhyOpeningUnsealed(req, a)); err != nil {
 					return err
 				}
 			}
@@ -461,7 +488,7 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 		if err := opening.Seal(app, in); err != nil {
 			return err
 		}
-		app.Status.InForce = in
+		app.Status.InForce, app.Status.InForceOfLater = in, nil
 		setCondition(&app.Status.Conditions, metav1.Condition{
 			Type: opening.Condition, Status: metav1.ConditionTrue, Reason: "Approved", ObservedGeneration: app.Generation,
 			Message: fmt.Sprintf("Approved by %s with request %s", strings.Join(state.By, ", "), req.Name),

@@ -32,7 +32,6 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
-	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 const (
@@ -60,7 +59,6 @@ func refuseUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, known []string) [
 	over := isTerminalPromotion(pr) || isCopied(pr)
 	var events []audit.Event
 	var refused []string
-	notAdmitted := vouch.NoSeal(time.Now())
 	refuse := func(action, what, who, role string, at metav1.Time, reason string) {
 		when := at.UTC().Format(time.RFC3339)
 		events = append(events, newAuditEvent(pr, action, auditActorUnknown, auditResultFailure, contentDetails(pr, map[string]string{
@@ -69,7 +67,7 @@ func refuseUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, known []string) [
 		refused = append(refused, fmt.Sprintf("%s in the name of %s (%s) at %s, because %s", what, who, role, when, reason))
 	}
 	pr.Status.Approvals = slices.DeleteFunc(pr.Status.Approvals, func(a choristerv1alpha1.PromotionApproval) bool {
-		reason := notAdmitted
+		reason := approval.WhyUnsealed(pr, a)
 		if slices.Contains(known, endedFact(a)) {
 			reason = putBack
 		} else if approval.Sealed(pr, a) || over && slices.Contains(known, "approval="+a.Approver) {
@@ -80,6 +78,7 @@ func refuseUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, known []string) [
 	})
 	rejected, forged := pr.Status.Phase == choristerv1alpha1.PromotionRejected, false
 	if r := pr.Status.Rejection; !slices.Contains(known, factRejected) && (r != nil && !approval.RejectionSealed(pr) || r == nil && rejected) {
+		notAdmitted := approval.WhyRejectionUnsealed(pr)
 		if r == nil {
 			r = &choristerv1alpha1.PromotionRejection{RejectedBy: "nobody", RejectedAt: metav1.Now()}
 		}

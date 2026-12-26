@@ -310,10 +310,14 @@ func refusePending(obj client.Object) error {
 	pending, seals := audited.Pending, audited.PendingSeals
 	audited.Pending, audited.PendingSeals = nil, nil
 	var refused []string
+	reason := vouch.NoSeal(time.Now(), "", nil)
 	for i, line := range pending {
 		if i < len(seals) && vouch.Good(seals[i], pendingParts(obj, line)) {
 			audited.Pending, audited.PendingSeals = append(audited.Pending, line), append(audited.PendingSeals, seals[i])
 			continue
+		}
+		if i < len(seals) && vouch.NamesLater(seals[i], pendingParts(obj, line)) {
+			reason = vouch.NoSeal(time.Now(), seals[i], pendingParts(obj, line))
 		}
 		claimed := eventIn(line)
 		refused = append(refused, fmt.Sprintf("%s by %s", claimed.Action, claimed.Actor))
@@ -321,13 +325,13 @@ func refusePending(obj client.Object) error {
 	if len(refused) == 0 {
 		return nil
 	}
-	return addPending(obj, eventsRefused(obj, strings.Join(refused, "; ")))
+	return addPending(obj, eventsRefused(obj, strings.Join(refused, "; "), reason))
 }
 
-func eventsRefused(obj client.Object, claims string) audit.Event {
+func eventsRefused(obj client.Object, claims, reason string) audit.Event {
 	return newAuditEvent(obj, "AuditEventsRefused", auditActorUnknown, auditResultFailure, map[string]string{
 		"claimed":          claims,
-		"reason":           vouch.NoSeal(time.Now()),
+		"reason":           reason,
 		actorUnknownDetail: actorNotSeenReason,
 	}, claims)
 }

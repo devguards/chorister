@@ -48,13 +48,14 @@ const (
 	actionRestored           = "DomainRestored"
 	actionInForce            = "OpeningInForce"            // Enough people approved what the application says.
 	actionInForceRefused     = "InForceRefused"            // What was approved counts no more.
+	actionInForceAgain       = "InForceAgain"              // What was approved before a refusal counts again.
 	actionOtherReplaced      = "LinkedApplicationReplaced" // Links with it were approved for another one of its name.
 	actionLoginMade          = "DatabaseLoginMade"
 	actionLoginGone          = "DatabaseLoginGone"
 )
 
 // declaring are the events that say what an application declares, what of that is approved, and whether its domains are isolated.
-var declaring = []string{actionApplicationCreated, actionApplicationChanged, actionInForce, actionInForceRefused, actionOtherReplaced, actionIsolated, actionRestored}
+var declaring = []string{actionApplicationCreated, actionApplicationChanged, actionInForce, actionInForceRefused, actionInForceAgain, actionOtherReplaced, actionIsolated, actionRestored}
 
 // place is a domain in production.
 type place struct{ app, domain string }
@@ -198,6 +199,14 @@ func (d *declaration) play(e *audit.Record) (now *declaration, lost bool) {
 			}
 			d.approved = rules
 		}
+	case actionInForceAgain:
+		if d != nil {
+			content, err := opening.Parse(e.Details["inForce"])
+			if err != nil { // Nothing may pass for closed that may be open.
+				content = opening.AllOf(d.ChoApplication)
+			}
+			d.approved = content
+		}
 	case actionOtherReplaced:
 		if d != nil {
 			d.approved = d.approved.Without(e.Details["otherApplication"])
@@ -326,7 +335,7 @@ func (l *links) follow(now since, asks []ask, offers map[offer]bool, both, ways 
 		lasting[w.ask].opened = true
 		one := &link{way: w, began: now, asked: lasting[w.ask].began, offered: l.offers[w.offer()]}
 		for _, e := range []*audit.Record{l.asksInForce[w.ask], l.offersInForce[w.offer()]} {
-			if e != nil && e.Action == actionInForce && !slices.Contains(one.approved, e) {
+			if e != nil && (e.Action == actionInForce || e.Action == actionInForceAgain) && !slices.Contains(one.approved, e) {
 				one.approved = append(one.approved, e)
 			}
 		}
@@ -549,7 +558,7 @@ func declarations(log *audit.Excerpt, application string) (needed []uint64) {
 			case actionInForce:
 				specs, whole = append(specs[min(whole, len(specs)):], e.Seq), 0
 				approved = len(specs)
-			case actionInForceRefused, actionOtherReplaced:
+			case actionInForceRefused, actionInForceAgain, actionOtherReplaced:
 				specs = append(specs, e.Seq)
 				approved = len(specs)
 			case actionIsolated:
@@ -641,6 +650,9 @@ func (s *summary) approvedBy(l *link) string {
 			remarks = fmt.Sprintf("See note %d below the table", s.note(remarks))
 		}
 		said := fmt.Sprintf("by %s with request %s of application %s at %s (event %d)", who, text(e.Details["request"]), text(e.Application), at(e.Timestamp), e.Seq)
+		if e.Action == actionInForceAgain {
+			said = fmt.Sprintf("by %s with request %s of application %s, which counts again since %s (event %d)", who, text(e.Details["request"]), text(e.Application), at(e.Timestamp), e.Seq)
+		}
 		if remarks != "" {
 			said += ". " + remarks
 		}

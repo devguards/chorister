@@ -60,12 +60,6 @@ Here is only what somebody would notice, the most important first. Finished line
       - Deleting an application asks nobody about its databases there. A database there gives other domains no login.
       - Who deletes a component in a sandbox there is `unknown`, and changes come into the log up to an hour late.
       - A sandbox whose cluster is gone for good can be given up only while an administrator takes chorister's webhooks away.
-- [ ] **Going back to an older version of chorister closes ways, and the log says that something didn't come from chorister** (seen on a cluster).
-      A newer version checks what an older one sealed, but not the other way round. So after a version that added something to a seal, an
-      older one finds no good seal on what the new one sealed. The link closed within seconds, the strictest rules held, and everybody whose
-      membership has no end lost their access. The log had `InForceRefused`, `ApplicationRecordRefused` and `CiliumSettingsRefused` by `unknown`, and
-      named no person. The same goes for an application that somebody saves in the seconds of an update in which the old controller
-      still decides. Idea: a seal that names a later version closes, but isn't refused for good, and the log says that a later version may have made it.
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
 
@@ -77,6 +71,8 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## Never tried on a cluster
 
+- [ ] **An older version of chorister and then the later one again**, with real requests over an approved link: closed in between, and open again without
+      an approval. Only tests did it, in one program that sealed as two versions.
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a
       computer whose kernel has IPv6; the one used so far starts with `ipv6.disable=1`.
 - [ ] **The CRDs of chorister are deleted** while the binding `chorister-schemas` is gone. What remains, does the evidence say it, and is all well

@@ -295,6 +295,11 @@ func ClaimedInstead(forged, memory *choristerv1alpha1.CiliumStatus) string {
 	return strings.Join(said, "; ")
 }
 
+// WhyRefused says what it means that the memory of cluster doesn't have the seal of chorister.
+func WhyRefused(cluster *choristerv1alpha1.ChoCluster, forged *choristerv1alpha1.CiliumStatus) string {
+	return vouch.NoSeal(time.Now(), forged.Seal, memoryParts(cluster, forged.Agents))
+}
+
 func memoryParts(cluster *choristerv1alpha1.ChoCluster, agents []choristerv1alpha1.CiliumAgents) vouch.Parts {
 	text, _ := json.Marshal(agents)
 	return vouch.Parts{{"agents of Cilium", string(cluster.UID), string(text)}}

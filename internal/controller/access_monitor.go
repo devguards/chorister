@@ -36,7 +36,6 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
-	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
 const (
@@ -233,7 +232,7 @@ func (m *AccessMonitor) refuseMemory(ctx context.Context, cluster *choristerv1al
 	return saveChange(ctx, m, cluster, *cluster.Status.Audited.DeepCopy(), newAuditEvent(cluster, "CiliumSettingsRefused", auditActorUnknown, auditResultFailure, map[string]string{
 		"claimed":          claimed,
 		"found":            string(found),
-		"reason":           vouch.NoSeal(time.Now()),
+		"reason":           access.WhyRefused(cluster, forged),
 		actorUnknownDetail: actorNotSeenReason,
 	}, claimed))
 }
