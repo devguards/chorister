@@ -310,5 +310,46 @@ Earlier versions of this document claimed these. They don't exist, or do nothing
   something was wrong there. What it can miss is in gap 19 of [STATUS.md](STATUS.md). While the Service leads elsewhere, the API server refuses changes of applications, memberships and requests, because it
   trusts only the certificate of chorister. An administrator who also took the key from the Secret `chorister-webhook-cert` could answer in its place, and
   who deletes a volume claim in that time isn't on record.
-- **The audit log of the API server.** chorister writes its own. Turn that one on too: only it says who did what outside of chorister.
+- **The audit log of the API server.** chorister writes its own. Turn that one on too: only it says who did what outside of chorister. See below.
 - **The organization.** Training, suppliers, buildings, incident handling, penetration tests, risk assessment, and who may hold which role.
+
+### Who read a Secret, or used `kubectl exec`
+
+Reading changes nothing, so chorister doesn't see it, and the evidence says so. That matters most for the login of a database, which is in a Secret in
+production. Nobody gets into a pod there while the rule `chorister-connections` is in place, but service accounts do, and everybody with the rights does while
+the rule is away. Only the audit log of the Kubernetes API server has both. In a cluster of your own, put this on each control plane node, as
+`/etc/kubernetes/audit/policy.yaml`. It keeps who, when, from where and which object, never the content of a Secret:
+
+```yaml
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived]
+rules:
+- level: Metadata
+  resources:
+  - group: ""
+    resources: [secrets, pods/exec, pods/attach, pods/portforward, pods/ephemeralcontainers]
+```
+
+Then add these to the command in `/etc/kubernetes/manifests/kube-apiserver.yaml`, and mount both directories there with `hostPath` (the second one writable). The
+API server restarts by itself, and doesn't start if it can't read the policy, so change one node first:
+
+```
+--audit-policy-file=/etc/kubernetes/audit/policy.yaml
+--audit-log-path=/var/log/kubernetes/audit.log
+--audit-log-maxage=90
+--audit-log-maxsize=100
+```
+
+This shows who read Secrets, without what Kubernetes and the operators do themselves, and who used `kubectl exec`:
+
+```bash
+jq -c 'select(.objectRef.subresource == "exec" or (.objectRef.resource == "secrets" and (.verb | IN("get", "list", "watch"))))
+  | select(.user.username | startswith("system:") | not)
+  | [.requestReceivedTimestamp, .user.username, .impersonatedUser.username, (.objectRef.subresource // .objectRef.resource),
+     .objectRef.namespace, .objectRef.name, .responseStatus.code]' /var/log/kubernetes/audit.log | sort -u
+```
+
+Leave the line with `startswith` out to see service accounts too: whoever may start a pod can read Secrets with the rights of that pod's account. A Secret that
+a pod has as a variable or a file isn't in this log as read by a person. The log is on the node, so send it somewhere that the administrators of the cluster can't
+change. In a managed cluster the provider turns it on and decides what is in it: look whether reads of Secrets are.

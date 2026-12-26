@@ -910,7 +910,8 @@ func TestTheTopSaysWhatTheBundleCannotShow(t *testing.T) {
 	gone := mustCollectDeleted(t, chainOf(t, 100, founded(aLife())...), 0)
 	for name, b := range map[string]*Bundle{"sample": sample(t), "deleted": gone} {
 		top, rest, _ := strings.Cut(string(b.Files[SummaryFile]), "\n## 1. ")
-		expectText(t, top, []string{"about once a minute", "twice in a row", "What this bundle can't show: who used a path, "}, nil)
+		expectText(t, top, []string{"about once a minute", "twice in a row", "What this bundle can't show: who used a path, ",
+			"Nor who read a Secret (the login of a database, for instance) or used `kubectl exec`: look for that in the audit log of the Kubernetes API server"}, nil)
 		if strings.Contains(rest, "What this bundle can't show") {
 			t.Errorf("%s says it twice", name)
 		}

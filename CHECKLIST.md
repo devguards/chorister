@@ -65,8 +65,6 @@ Here is only what somebody would notice, the most important first. Finished line
 
 ## What the evidence still lacks (nine changes by hand on a cluster, 2026-12-26)
 
-- [ ] **Somebody reads the Secret with a login.** chorister can't know, and the evidence doesn't say so. It should, with where to look: the
-      audit log of the Kubernetes API server.
 - [ ] **A changed Deployment** (`AlteredObjectFound`) stands there about a minute longer than it was, because chorister waits whether it
       stays right. For it and for a pod that somebody started, "since" is when chorister looked, up to ten seconds late.
 - [ ] **One open path makes `network-default-deny` Unknown too**, so the evidence says once more that something couldn't be checked.

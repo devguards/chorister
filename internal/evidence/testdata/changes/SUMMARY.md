@@ -9,7 +9,7 @@ Were only declared links open?
 
 How often chorister looks: while it runs, it compares what is open with what is declared about once a minute, in a very large cluster less often, and records a difference that it finds twice in a row, so one that was over within two minutes can be missing here, unless it came from a network policy that somebody else made or changed: those it records at once.
 
-What this bundle can't show: who used a path, whether the cluster told the truth, what administrators did past chorister unless an event says so, and anything from before the period.
+What this bundle can't show: who used a path, whether the cluster told the truth, what administrators did past chorister unless an event says so, and anything from before the period. Nor who read a Secret (the login of a database, for instance) or used `kubectl exec`: look for that in the audit log of the Kubernetes API server, if it is on.
 
 Links between domains that were declared or taken back in the period: 2 links, 1 of them taken back or changed. The table of links in part 2 says by whom and when.
 
@@ -284,6 +284,6 @@ This page alone proves nothing: whoever passes it on can change it. Checking tak
 - With the digest: `chorister admin evidence verify BUNDLE --digest DIGEST`
 - With the public key, if the bundle is signed: `chorister admin evidence verify BUNDLE --public-key FILE`
 
-BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 22 of bundles, as the version named at the top does.
+BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 23 of bundles, as the version named at the top does.
 
 Without chorister: the SHA-256 checksum of `manifest.json` has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.

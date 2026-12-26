@@ -372,7 +372,8 @@ func (s *summary) sayLimits() {
 		before += ", except what was still wrong, who had access and what was declared when it began"
 	}
 	s.line("What this bundle can't show: who used a path, whether the cluster told the truth, what administrators did past chorister unless an event says so, "+
-		"and %s.\n", before)
+		"and %s. Nor who read a Secret (the login of a database, for instance) or used `kubectl exec`: "+
+		"look for that in the audit log of the Kubernetes API server, if it is on.\n", before)
 }
 
 // fails tells whether a check has no good result.
