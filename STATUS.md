@@ -821,6 +821,8 @@ means:
   which times each can have been open. It comes from the audit log alone, so links that are gone are there too. It says what
   the log can't tell. If chorister found a link closed, or something open after it was taken back, the line of that link says from when to when: the one
   whose program and port the event names, not another link between the same domains. Seen in a bundle of a real cluster.
+  Somebody can take a link back and declare it again before chorister has written either, because the audit log was full or chorister didn't run. That is one event,
+  and it says what was taken back, by whom and when (`takenBack`), and what is in force after it (`inForce`). So the table has a line for each time the link was open. (tests; not tried on a cluster)
   It says of each link who approved it, and which still wait. One that is in force without an approval in the log, or that somebody
   approved who had changed the application, is wrong (part 1).
   The summary is there as a page (`SUMMARY.html`: one file, no scripts, nothing from elsewhere) and as Markdown. On a narrow screen each row of a table

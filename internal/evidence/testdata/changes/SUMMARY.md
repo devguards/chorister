@@ -138,8 +138,8 @@ Waits for approval now, so it is closed:
 
 What the log can't tell:
 
-- The moment when a link opened or closed. chorister opens one only after the event is written, and only when what it leads to is there, so "Open at most" is the longest it can have been. It closes one before it writes the event, usually seconds after somebody took it back. It compares every minute. If twice in a row a link isn't as declared, there is an event, and the line names it.
-- What was declared for a moment only. If somebody changes an application twice before chorister looks, the log has what it said in the end, and names of the others in events of their own. chorister opened nothing for what was in between.
+- The moment when a link opened or closed. chorister opens one only after the event is written, and only when what it leads to is there, so "Open at most" is the longest it can have been. It closes one before it writes the event, usually seconds after somebody took it back. If the audit log took nothing then, or chorister didn't run, the event comes later, and the line has both times. It compares every minute. If twice in a row a link isn't as declared, there is an event, and the line names it.
+- What was declared for a moment only. If somebody changes an application twice before chorister looks, or while the log takes nothing, the log has what it said in the end, what one of the changes took back, and names of the others in events of their own. chorister opened nothing for what was in between, and what was taken back stays closed until somebody approves it again.
 - Anything before 2026-12-26 05:51:40, when the log begins.
 
 ## 3. Who approved changes to production
@@ -311,6 +311,6 @@ This page alone proves nothing: whoever passes it on can change it. Checking tak
 - With the digest: `chorister admin evidence verify BUNDLE --digest DIGEST`
 - With the public key, if the bundle is signed: `chorister admin evidence verify BUNDLE --public-key FILE`
 
-BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 29 of bundles, as the version named at the top does.
+BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 30 of bundles, as the version named at the top does.
 
 Without chorister: the SHA-256 checksum of `manifest.json` has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.

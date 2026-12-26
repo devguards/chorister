@@ -207,6 +207,11 @@ func (r *editRecorder) Handle(ctx context.Context, req admission.Request) admiss
 	}
 	for _, what := range changes {
 		edit := edits.Edit{User: user, What: what, At: time.Now(), Generation: generation, Webhooks: others}
+		if what == edits.Spec {
+			if edit.Closed, err = closedBy(req, edit.At); err != nil {
+				return admission.Errored(http.StatusBadRequest, err)
+			}
+		}
 		if name, ok := strings.CutPrefix(what, edits.WithoutBackup); ok {
 			app := &choristerv1alpha1.ChoApplication{}
 			if err := json.Unmarshal(req.Object.Raw, app); err != nil {
@@ -252,6 +257,26 @@ func writtenBy(req admission.Request, changed bool, generation int64, user strin
 	}
 	after.Generation = generation
 	return noteFor(req, approval.WrittenNote(before, after, user))
+}
+
+// closedBy returns what a change of a spec takes back, see edits.Edit.
+func closedBy(req admission.Request, at time.Time) (closed []string, err error) {
+	if len(req.OldObject.Raw) == 0 {
+		return nil, nil
+	}
+	var all []string
+	switch req.Kind.Kind {
+	case applicationKind:
+		before, after := &choristerv1alpha1.ChoApplication{}, &choristerv1alpha1.ChoApplication{}
+		if err := errors.Join(json.Unmarshal(req.OldObject.Raw, before), json.Unmarshal(req.Object.Raw, after)); err != nil {
+			return nil, err
+		}
+		all = opening.Closes(before, after)
+	}
+	for _, what := range all {
+		closed = append(closed, edits.Closing(at, what))
+	}
+	return closed, nil
 }
 
 // sinceApproval returns what became of an application since its last approval, see opening.Annotation.

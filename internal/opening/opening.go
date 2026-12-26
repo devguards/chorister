@@ -78,6 +78,33 @@ func (c Content) Kept(app *choristerv1alpha1.ChoApplication) Content {
 	return counts
 }
 
+// And returns what is in force by both c and other, of the same application.
+func (c Content) And(app string, other Content) Content {
+	counts, _ := both(app, c, other)
+	return counts
+}
+
+// Closes returns in words what is in force of before and isn't any more once somebody makes after of it, also if they
+// declare it again later. It isn't about rules: to make one stricter closes nothing.
+func Closes(before, after *choristerv1alpha1.ChoApplication) (closed []string) {
+	was, _ := Counts(before)
+	kept := was.Kept(after)
+	was.Policy.Compliance, was.Policy.Promotion = kept.Policy.Compliance, kept.Policy.Promotion
+	for i := range was.Domains {
+		for _, d := range slices.Concat(kept.Domains, kept.Left) {
+			if d.Name == was.Domains[i].Name {
+				was.Domains[i].Sensitivity = d.Sensitivity
+			}
+		}
+	}
+	_, gone := both(before.Name, was, kept)
+	for _, way := range gone {
+		text, _, _ := strings.Cut(way.Text, ". ") // What follows helps who has to approve it.
+		closed = append(closed, text)
+	}
+	return closed
+}
+
 // Needed returns how many people have to approve what app wants, if c is in force. Whoever may edit an
 // application can ask for 1000. To take that back, as many are enough as people approved the last time:
 // otherwise nobody could ever do it. It still takes them, because somebody may have asked for more with a reason.

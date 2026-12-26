@@ -822,7 +822,7 @@ func (s *summary) logSection() {
 
 // notShown are details that say again what stands in another column, or that nobody can
 // read: those are in the file.
-var notShown = regexp.MustCompile("^(spec|spec\\..*|specHash|contentHash|checksum|changes|found|found\\..*|previous\\..*|generation|source|state|" +
+var notShown = regexp.MustCompile("^(spec|spec\\..*|specHash|inForce|contentHash|checksum|changes|found|found\\..*|previous\\..*|generation|source|state|" +
 	"rules|" + edits.WebhooksDetail + "|editedAt|firstEditedAt|readAt|since|requestedAt|requestedBy|approvedAt|rejectedAt|application|domain|namespace|appliesTo|" + actorUnknown + ")$")
 
 // byRules is the end of a message that says which version of the application's rules counted. The file has it.

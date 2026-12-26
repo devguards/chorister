@@ -47,6 +47,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	rules "github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 )
 
@@ -132,6 +133,25 @@ var _ = Describe("The notes about who changed an object", func() {
 		Expect(bob.Status().Patch(ctx, app, client.RawPatch("application/merge-patch+json",
 			[]byte(`{"metadata":{"annotations":{"chorister.dev/edits":"[]"}}}`)))).To(Succeed())
 		Expect(notes(app)).To(Equal(want))
+	})
+
+	It("should note what a change takes back", func() {
+		app.Spec.Domains = []choristerv1alpha1.DomainSpec{{Name: "api", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"cart"}, Port: 8080}},
+			{Name: "web", Consumes: []choristerv1alpha1.ConsumeRef{{Domain: "api", Services: []string{"cart"}, Port: 8080}}}}
+		Expect(alice.Create(ctx, app)).To(Succeed())
+		Expect(controller.Get(ctx, client.ObjectKeyFromObject(app), app)).To(Succeed())
+		app.Status.InForce = &choristerv1alpha1.InForce{Spec: opening.AllOf(app).Text(), Generation: app.Generation}
+		Expect(opening.Seal(app, app.Status.InForce)).To(Succeed())
+		Expect(controller.Status().Update(ctx, app)).To(Succeed())
+		declared := app.Spec.DeepCopy().Domains[1].Consumes
+
+		update(alice, func() { app.Spec.Owners = []string{"a@x"} })
+		Expect(edits.Of(app)[0].Closed).To(BeEmpty())
+		update(alice, func() { app.Spec.Domains[1].Consumes = nil })
+		update(alice, func() { app.Spec.Domains[1].Consumes = declared })
+		update(alice, func() { app.Spec.Domains[1].Consumes = nil }) // Nobody approved it again.
+		Expect(notes(app)).To(Equal([]string{"alice spec x5"}))
+		Expect(edits.Of(app)[0].Closed).To(ConsistOf(MatchRegexp(`^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ everything in %s/web may reach cart in %s/api on port 8080$`, app.Name, app.Name)))
 	})
 
 	It("should name the webhooks of others that can have changed what somebody wrote", func() {

@@ -42,6 +42,9 @@ const (
 	toData    = `{"name":"nightly","target":"shop","targetDomain":"data","port":8080,"consumers":["night"]}`
 )
 
+// closedAll is what is in force when nothing is, as the log has it.
+const closedAll = `{"policy":{"promotion":{"requiredApprovers":0,"allowedRoles":null,"requireSecurityScan":false}}}`
+
 func inStats(e audit.Event) audit.Event {
 	e.Application, e.Resource = "stats", "ChoApplication/stats"
 	return e
@@ -174,6 +177,34 @@ func TestLinksDeclaredOrTakenBack(t *testing.T) {
 		}, []string{"| from 2025-03-02 12:00:00 to 2025-03-03 12:00:00 |",
 			"- In application shop: everything in shop/web may reach ledger in shop/data on port 5432. Request shop-opens-2, asked for by dana@example.com at 2025-03-05 12:00:00 (event 5). **Rejected** by ben@example.com at 2025-03-06"},
 			[]string{"| no |"}},
+		"closed and declared again in one event": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
+			logged(olga, actionApplicationEdited, appShop, "change", "spec", "editedAt", "2025-03-03T07:16:21Z", "takenBack", "2025-03-03T07:16:21Z everything in shop/web may reach ledger in shop/data on port 5432"),
+			logged(dana, changed, appShop, "spec", spec(webReads+","+dataSells, ""), "generation", "4", "previous.generation", "1", "edits", "2", "firstEditedAt", "2025-03-03T06:00:00Z", "editedAt", "2025-03-03T09:00:00Z", "inForce", closedAll),
+			logged(dana, actionOpeningAsked, appShop, "request", "shop-opens-2"), inForce("shop-opens-2"),
+		}, []string{"| by ada@example.com at 2025-03-01 12:00:00 (event 1) | by ben@example.com with request shop-opens-1 of application shop at 2025-03-02 12:00:00 (event 2) " +
+			"| by olga@example.com at 2025-03-03 07:16:21 (event 3), and declared again before event 4 was written " +
+			"| from 2025-03-02 12:00:00 to 2025-03-03 07:16:21 or shortly after, and not after 2025-03-04 12:00:00 |",
+			"| by dana@example.com at 2025-03-03 09:00:00 (event 4) | by ben@example.com with request shop-opens-2 of application shop at 2025-03-06 12:00:00 (event 6) | no | since 2025-03-06 12:00:00 |"}, []string{"Waits for approval now"}},
+		"closed twice in one event": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
+			logged(olga, changed, appShop, "spec", spec(webReads+","+dataSells, ""), "generation", "5", "previous.generation", "1", "edits", "4", "firstEditedAt", "2025-03-03T06:00:00Z", "editedAt", "2025-03-03T09:00:00Z", "inForce", closedAll,
+				"takenBack", "2025-03-03T07:00:00Z this; 2025-03-03T08:00:00Z that"),
+		}, []string{"| in one of these changes, and declared again before event 3 was written: by olga@example.com at 2025-03-03 07:00:00 (event 3): this; by olga@example.com at 2025-03-03 08:00:00 (event 3): that " +
+			"| from 2025-03-02 12:00:00 to between 2025-03-03 07:00:00 and 2025-03-03 08:00:00 or shortly after, and not after 2025-03-03 12:00:00 |", "Waits for approval now"}, nil},
+		"several changes, and the log doesn't say what they closed": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
+			logged(olga, changed, appShop, "spec", spec(webReads+","+dataSells, ""), "generation", "3", "previous.generation", "1", "inForce", `{"policy" [cut, was 9000 bytes]`),
+		}, []string{"Event 3 stands for 2 changes of application shop, and doesn't say what was in force after them. A link that one of them took back and another one declared again was closed since then, and isn't in the table as closed"}, nil},
+		"taken back while the log was full": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
+			logged(olga, changed, appShop, "spec", spec(webAlone+","+dataSells, ""), "editedAt", "2025-03-03T09:00:00Z", "takenBack", "2025-03-03T09:00:00Z everything"),
+		}, []string{"| by olga@example.com at 2025-03-03 09:00:00 (event 3) | from 2025-03-02 12:00:00 to 2025-03-03 09:00:00 or shortly after, and not after 2025-03-03 12:00:00 |"}, nil},
+		"isolated while the log was full": {200, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
+			logged(olga, "DomainIsolated", appShop, "domain", "data", "edits", "2", "firstEditedAt", "2025-03-03T08:00:00Z", "editedAt", "2025-03-03T09:00:00Z"),
+			logged(olga, "DomainRestored", appShop, "domain", "data", "editedAt", "2025-03-03T10:00:00Z"),
+		}, []string{"but closed from 2025-03-03 08:00:00 to 2025-03-04 12:00:00, because a domain was isolated"}, nil},
 		"no good seal": {200, []audit.Event{
 			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
 			logged("unknown", actionInForceRefused, appShop),

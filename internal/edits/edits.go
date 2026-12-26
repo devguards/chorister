@@ -69,6 +69,12 @@ const (
 	moreFields  = "and more"
 )
 
+// maxClosed and maxClosedLen are the same for what the changes took back.
+const (
+	maxClosed    = 10
+	maxClosedLen = 300
+)
+
 // ErrTooMany refuses a change, because dropping a name isn't an option.
 var ErrTooMany = errors.New("too many changes by different people are not in the audit log yet, " +
 	"see condition AuditReady of the object: try again when the log can be written")
@@ -87,6 +93,9 @@ type Edit struct {
 	Count      int       `json:"count"`
 	// Fields are the names of what the changes of a component in a sandbox touched.
 	Fields []string `json:"fields,omitempty"`
+	// Closed is what the changes took back, each with its time before it, see Closing: a way that was open, or a right
+	// that somebody had. If somebody declares it again before chorister looks, nothing else tells of it.
+	Closed []string `json:"closed,omitempty"`
 	// Webhooks are the mutating webhooks of others that the API server asks about such an object, and
 	// the MutatingAdmissionPolicies that it applies.
 	// They can have made something else of what the person sent. Nothing tells chorister whether
@@ -95,6 +104,11 @@ type Edit struct {
 	// UIDs are of the ChoDatabase that WithoutBackup is about, of its SGCluster and of its volume claims.
 	// Another database that gets its name later isn't given up.
 	UIDs []string `json:"uids,omitempty"`
+}
+
+// Closing returns what to put into Closed when somebody takes this back at a time.
+func Closing(at time.Time, what string) string {
+	return at.UTC().Format(time.RFC3339) + " " + strings.ReplaceAll(what, "; ", ", ")
 }
 
 // maxSingly is how many notes about a component there can be before those of one person
@@ -140,9 +154,11 @@ func Add(list []Edit, recorded int64, edit Edit) ([]Edit, error) {
 		edit.Count += list[i].Count
 		edit.Fields = append(slices.Clone(list[i].Fields), edit.Fields...)
 		edit.Webhooks = append(slices.Clone(list[i].Webhooks), edit.Webhooks...)
+		edit.Closed = append(slices.Clone(list[i].Closed), edit.Closed...)
 		list = slices.Delete(list, i, i+1)
 	}
 	edit.Fields, edit.Webhooks = shortNames(edit.Fields), shortNames(edit.Webhooks)
+	edit.Closed = short(edit.Closed, maxClosed, maxClosedLen)
 	// A deletion always gets through: it is the last thing that can happen here.
 	// Isolating a domain does too: an emergency can't wait for the log.
 	if len(list) >= maxNotes && edit.What != Deletion && !strings.HasPrefix(edit.What, Isolated) {
@@ -171,6 +187,7 @@ func Merge(list []Edit) []Edit {
 			e.Count += merged[i].Count
 			e.Fields = shortNames(append(slices.Clone(merged[i].Fields), e.Fields...))
 			e.Webhooks = shortNames(append(slices.Clone(merged[i].Webhooks), e.Webhooks...))
+			e.Closed = short(append(slices.Clone(merged[i].Closed), e.Closed...), maxClosed, maxClosedLen)
 			merged = slices.Delete(merged, i, i+1)
 		}
 		merged = append(merged, e)
@@ -179,15 +196,17 @@ func Merge(list []Edit) []Edit {
 }
 
 // shortNames returns the names once each, as many and as long as a note has room for.
-func shortNames(names []string) []string {
+func shortNames(names []string) []string { return short(names, maxFields, maxFieldLen) }
+
+func short(names []string, most, length int) []string {
 	var short []string
 	more := false
 	for _, name := range names {
-		if runes := []rune(name); len(runes) > maxFieldLen {
-			name = string(runes[:maxFieldLen]) + "..."
+		if runes := []rune(name); len(runes) > length {
+			name = string(runes[:length]) + "..."
 		}
 		switch {
-		case name == moreFields, len(short) == maxFields && !slices.Contains(short, name):
+		case name == moreFields, len(short) == most && !slices.Contains(short, name):
 			more = true
 		case !slices.Contains(short, name):
 			short = append(short, name)

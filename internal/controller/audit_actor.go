@@ -75,6 +75,9 @@ func editDetails(e edits.Edit) map[string]string {
 		details["edits"] = strconv.Itoa(e.Count)
 		details["firstEditedAt"] = e.First.UTC().Format(time.RFC3339)
 	}
+	if len(e.Closed) > 0 {
+		details["takenBack"] = strings.Join(e.Closed, "; ")
+	}
 	if len(e.Webhooks) > 0 {
 		details[edits.WebhooksDetail] = strings.Join(e.Webhooks, ", ")
 	}

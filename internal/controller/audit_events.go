@@ -43,6 +43,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -482,6 +483,13 @@ func specEvents(obj client.Object, spec any, next *choristerv1alpha1.AuditedStat
 		} else {
 			details["previous.generation"] = strconv.FormatInt(audited.Generation, 10)
 		}
+	}
+	// What is declared now doesn't say what somebody took back and declared again in between. If nothing says
+	// what is in force, the event about that is the next one.
+	if app, ok := obj.(*choristerv1alpha1.ChoApplication); ok && !opening.Broken(app) &&
+		(isNew && editedGeneration(app) > 1 || !isNew && editedGeneration(app) > audited.Generation+1) {
+		counts, _ := opening.Counts(app)
+		details["inForce"] = counts.Text()
 	}
 	actor, others := editor(obj, details)
 	events := append(others, newAuditEvent(obj, action, actor, auditResultSuccess, details))

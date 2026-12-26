@@ -24,6 +24,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/opening"
 )
 
@@ -90,6 +91,9 @@ func openingRequests(events []audit.Record) (all []*openingRequest) {
 				}
 				delete(current, key)
 			}
+		}
+		if e.Action == actionApplicationEdited && e.Details["change"] == edits.Spec {
+			authors[e.Application] = append(authors[e.Application], e.Actor)
 		}
 		if !slices.Contains(declaring, e.Action) && !isEnd(e.Action) {
 			continue

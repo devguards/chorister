@@ -44,6 +44,7 @@ import (
 const (
 	partDomains, partLinks   = "domains", "links" // of a spec, in the details of an event
 	actionApplicationChanged = "ApplicationChanged"
+	actionApplicationEdited  = "ApplicationEdited" // One of several changes that the next event has the result of.
 	actionIsolated           = "DomainIsolated"
 	actionRestored           = "DomainRestored"
 	actionInForce            = "OpeningInForce" // Enough people approved what the application says.
@@ -134,7 +135,34 @@ type link struct {
 	approved       []*audit.Record // of each side, where the log has it
 	ended          *audit.Record
 	replaced       bool // something else with the same ends began when it ended
+	again          bool // it was declared again before the event that ended it was written
+	closings       []closing
 	isolated       []span
+}
+
+// closing is when somebody took something back, by the notes of the webhook. The event can come much later.
+type closing struct {
+	time.Time
+	by   *audit.Record
+	what string
+}
+
+// closingsIn returns the closings that an event tells of.
+func closingsIn(e *audit.Record) (all []closing) {
+	for item := range strings.SplitSeq(e.Details["takenBack"], "; ") {
+		when, what, _ := strings.Cut(item, " ")
+		if t, err := time.Parse(time.RFC3339, when); err == nil {
+			all = append(all, closing{t, e, what})
+		}
+	}
+	return all
+}
+
+// stoodFor returns how many changes became one event about an application.
+func stoodFor(e *audit.Record) int64 {
+	now, _ := strconv.ParseInt(e.Details["generation"], 10, 64)
+	before, _ := strconv.ParseInt(e.Details["previous.generation"], 10, 64)
+	return now - before
 }
 
 type request struct {
@@ -157,6 +185,8 @@ type links struct {
 	offersInForce map[offer]*audit.Record
 	// unclear says what the log can't tell.
 	unclear []string
+	// closings are those of each application that its next event has the result of.
+	closings map[string][]closing
 	// related are the other applications that a link ever led to, or came from.
 	related map[string]bool
 }
@@ -185,7 +215,11 @@ func (d *declaration) play(e *audit.Record) (now *declaration, lost bool) {
 			d.approved = opening.Wanted(d.ChoApplication).Rules()
 		}
 		d.approved = d.approved.Kept(d.ChoApplication) // What was taken out has to be approved again.
-		d.approved.Left = nil                          // When its namespace went, the log doesn't say here.
+		// Also what is declared again, if the event stands for several changes.
+		if counts, err := opening.Parse(e.Details["inForce"]); err == nil {
+			d.approved = d.approved.And(e.Application, counts)
+		}
+		d.approved.Left = nil // When its namespace went, the log doesn't say here.
 	case actionApplicationDeleted, actionApplicationGone:
 		return nil, false
 	case actionInForce:
@@ -226,7 +260,7 @@ func (d *declaration) inForce() (*choristerv1alpha1.ChoApplication, []choristerv
 
 // playLinks goes through events, the oldest first.
 func playLinks(events []audit.Record, application string) *links {
-	l := &links{application: application, apps: map[string]*declaration{}, offers: map[offer]since{}, related: map[string]bool{},
+	l := &links{application: application, apps: map[string]*declaration{}, offers: map[offer]since{}, related: map[string]bool{}, closings: map[string][]closing{},
 		asksInForce: map[ask]*audit.Record{}, offersInForce: map[offer]*audit.Record{}}
 	where := homes{}
 	for i := range events {
@@ -238,6 +272,10 @@ func playLinks(events []audit.Record, application string) *links {
 }
 
 func (l *links) play(e *audit.Record) {
+	declares := e.Action == actionApplicationCreated || e.Action == actionApplicationChanged
+	if declares || e.Action == actionApplicationEdited {
+		l.closings[e.Application] = append(l.closings[e.Application], closingsIn(e)...)
+	}
 	if !slices.Contains(declaring, e.Action) && !isEnd(e.Action) {
 		return
 	}
@@ -250,6 +288,10 @@ func (l *links) play(e *audit.Record) {
 		l.apps[e.Application] = app
 		if lost {
 			l.unclear = append(l.unclear, fmt.Sprintf("Event %d had no room for all that changed in application %s. Its links may have changed then without being here.", e.Seq, app.Name))
+		}
+		if _, err := opening.Parse(e.Details["inForce"]); err != nil && declares && stoodFor(e) > 1 {
+			l.unclear = append(l.unclear, fmt.Sprintf("Event %d stands for %d changes of application %s, and doesn't say what was in force after them. "+
+				"A link that one of them took back and another one declared again was closed since then, and isn't in the table as closed.", e.Seq, stoodFor(e), app.Name))
 		}
 		for _, to := range app.Spec.Links {
 			if to.Target == l.application {
@@ -269,6 +311,7 @@ func (l *links) play(e *audit.Record) {
 	}
 	wanted, both := said.links(l.application)
 	asks, ways := inForce.links(l.application)
+	askedBefore, offeredBefore := maps.Clone(l.asksInForce), maps.Clone(l.offersInForce)
 	noteInForce(l.asksInForce, slices.Values(asks), e)
 	noteInForce(l.offersInForce, maps.Keys(inForce.offers()), e)
 	for _, a := range asks { // One program can have a way while all of its domain wait for it.
@@ -281,7 +324,23 @@ func (l *links) play(e *audit.Record) {
 	if !known && slices.ContainsFunc(ways, func(w way) bool { return w.from.app == e.Application || w.to.app == e.Application }) {
 		l.unclear = append(l.unclear, fmt.Sprintf("The log doesn't say what application %s declared before event %d, and whether somebody approved it.", e.Application, e.Seq))
 	}
+	if declares { // What isn't in force any more was taken back, also if it is declared: that is a new declaration.
+		for _, r := range l.requests {
+			if r.ended == nil && askedBefore[r.ask] != nil && l.asksInForce[r.ask] == nil {
+				r.ended = e
+			}
+		}
+		maps.DeleteFunc(l.offers, func(o offer, _ since) bool { return offeredBefore[o] != nil && l.offersInForce[o] == nil })
+	}
 	l.follow(now, wanted, offers, both, ways)
+	if declares {
+		for _, w := range l.all {
+			if w.ended == e {
+				w.again, w.closings = slices.Contains(both, w.way), l.closings[e.Application]
+			}
+		}
+		delete(l.closings, e.Application)
+	}
 	l.noteIsolation(e)
 }
 
@@ -604,17 +663,81 @@ func edited(e *audit.Record) time.Time {
 	return e.Timestamp
 }
 
+// firstEdited is when somebody did it for the first time since the event before.
+func firstEdited(e *audit.Record) time.Time {
+	if t, err := time.Parse(time.RFC3339, e.Details["firstEditedAt"]); err == nil {
+		return t
+	}
+	return edited(e)
+}
+
+// lateAfter is how much later than a change its event is written if something kept chorister from it.
+const lateAfter = time.Minute
+
+// closedAt says when a link closed that somebody took back. chorister closes it at once, also while the audit log
+// takes nothing. Only if it didn't run itself was the link open until the event.
+func closedAt(l *link) string {
+	e := l.ended
+	if e.Action != actionApplicationChanged {
+		return at(e.Timestamp)
+	}
+	first, last := edited(e), edited(e)
+	if n := len(l.closings); n > 0 {
+		first, last = l.closings[0].Time, l.closings[0].Time
+		for _, c := range l.closings {
+			if c.Before(first) {
+				first = c.Time
+			} else if c.After(last) {
+				last = c.Time
+			}
+		}
+	}
+	switch {
+	case e.Timestamp.Sub(first) <= lateAfter:
+		return at(e.Timestamp)
+	case first.Equal(last):
+		return fmt.Sprintf("%s or shortly after, and not after %s", at(first), at(e.Timestamp))
+	}
+	return fmt.Sprintf("between %s and %s or shortly after, and not after %s", at(first), at(last), at(e.Timestamp))
+}
+
+// takenBackBy says who took a link back that ended with a change of an application.
+func takenBackBy(l *link) string {
+	var who []string
+	all := make([]string, 0, len(l.closings))
+	for _, c := range l.closings {
+		one := byAt(c.by, c.Time)
+		if !slices.Contains(who, one) {
+			who = append(who, one)
+		}
+		all = append(all, one+": "+text(c.what))
+	}
+	again := ""
+	if l.again {
+		again = fmt.Sprintf(", and declared again before event %d was written", l.ended.Seq)
+	}
+	switch len(who) {
+	case 0:
+		return by(l.ended) + again
+	case 1:
+		return who[0] + again
+	}
+	return "in one of these changes" + again + ": " + strings.Join(all, "; ")
+}
+
 // by says who did what an event is about, when, and which event that is.
-func by(e *audit.Record) string {
+func by(e *audit.Record) string { return byAt(e, edited(e)) }
+
+func byAt(e *audit.Record, when time.Time) string {
 	switch {
 	case e.Action == actionApplicationGone:
 		return fmt.Sprintf("by somebody past chorister, noticed at %s (event %d)", at(e.Timestamp), e.Seq)
 	case e.Details[actorUnknown] != "":
 		return fmt.Sprintf("by somebody whom chorister didn't see at %s or shortly before (event %d)", at(e.Timestamp), e.Seq)
 	case e.Actor == edits.Controller:
-		return fmt.Sprintf("by somebody who used chorister's own account at %s (event %d)", at(edited(e)), e.Seq)
+		return fmt.Sprintf("by somebody who used chorister's own account at %s (event %d)", at(when), e.Seq)
 	}
-	return fmt.Sprintf("by %s at %s (event %d)", text(e.Actor), at(edited(e)), e.Seq)
+	return fmt.Sprintf("by %s at %s (event %d)", text(e.Actor), at(when), e.Seq)
 }
 
 func (s *summary) sinceWhen(e since) string {
@@ -675,9 +798,9 @@ func takenBack(l *link) string {
 	case l.ended.Action == actionInForce:
 		return fmt.Sprintf("no, but request %s changed it to another line here at %s (event %d)", text(l.ended.Details[ofRequest]), at(l.ended.Timestamp), l.ended.Seq)
 	case l.replaced:
-		return by(l.ended) + ", who changed it to another line here"
+		return takenBackBy(l) + ", who changed it to another line here"
 	}
-	return by(l.ended)
+	return takenBackBy(l)
 }
 
 // wasOpen says when a link was open, as far as the log shows it.
@@ -691,11 +814,11 @@ func (s *summary) wasOpen(l *link) string {
 	}
 	said := "since " + from
 	if l.ended != nil {
-		said = "from " + from + " to " + at(l.ended.Timestamp)
+		said = "from " + from + " to " + closedAt(l)
 	}
 	shut := make([]string, 0, len(l.isolated))
 	for _, span := range l.isolated {
-		text := "since " + at(span.from.Timestamp)
+		text := "since " + at(firstEdited(span.from)) // It closes at once. It opens only once the log has it.
 		if s.before(span.from) {
 			text = "since before the period"
 		}
@@ -993,10 +1116,10 @@ func (s *summary) linksSection() {
 	s.line("What the log can't tell:\n")
 	unclear := []string{
 		"The moment when a link opened or closed. chorister opens one only after the event is written, " +
-			"and only when what it leads to is there, so \"Open at most\" is the longest it can have been. It closes one before it writes the event, usually seconds after somebody took it back. " +
+			"and only when what it leads to is there, so \"Open at most\" is the longest it can have been. It closes one before it writes the event, usually seconds after somebody took it back. If the audit log took nothing then, or chorister didn't run, the event comes later, and the line has both times. " +
 			"It compares every minute. If twice in a row a link isn't as declared, there is an event, and the line names it.",
-		"What was declared for a moment only. If somebody changes an application twice before chorister looks, the log has what it said in the end, and names of the others in events of their own. " +
-			"chorister opened nothing for what was in between.",
+		"What was declared for a moment only. If somebody changes an application twice before chorister looks, or while the log takes nothing, the log has what it said in the end, what one of the changes took back, and names of the others in events of their own. " +
+			"chorister opened nothing for what was in between, and what was taken back stays closed until somebody approves it again.",
 	}
 	if from := s.logFrom(); from.After(s.c.log.From) {
 		unclear = append(unclear, "Anything before "+at(from)+", when the log begins.")

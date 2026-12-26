@@ -53,6 +53,8 @@ func TestALinkThatNobodyElseApproved(t *testing.T) {
 			[]string{own + ": request shop-opens-1 of application shop: ben@example.com approved it, and changed the application since the last approval. It opened: a way"}, []string{noEvent}},
 		"wrote it, says only the log": {[]audit.Event{nothing, declares(ben), declares(dana), asked, approvedIt, about("chorister", actionInForce, "approvedBy", ben, "writtenBy", dana)},
 			[]string{own}, []string{noEvent}},
+		"wrote it, and somebody else changed it before the event": {[]audit.Event{nothing, logged(ben, actionApplicationEdited, appShop, "change", "spec"), declares(dana), asked, approvedIt, about("chorister", actionInForce, "approvedBy", ben, "writtenBy", dana)},
+			[]string{own}, []string{noEvent}},
 		"wrote what was approved before": {[]audit.Event{nothing, declares(ben), about("chorister", actionInForce, "approvedBy", dana, "writtenBy", ben), declares(dana),
 			logged(dana, actionApplicationChanged, appShop, "spec", spec(webReads+","+dataSells+`,{"name":"more","consumes":[{"domain":"data","services":["ledger"],"port":5432}]}`, "")),
 			asked, approvedIt, about("chorister", actionInForce, "approvedBy", ben, "writtenBy", dana)}, nil, []string{own}},

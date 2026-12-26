@@ -38,6 +38,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
@@ -183,6 +184,74 @@ func (o *openingsTest) wantLogged(action string, want int) {
 	o.Helper()
 	if n := o.logged(action); n != want {
 		o.Errorf("%d events %s, want %d", n, action, want)
+	}
+}
+
+// A link that is taken back closes at once, also while the log takes nothing. If somebody declares it again before there is
+// room, all of it is one event, and what is declared then looks as if nothing had happened in between.
+func TestAnEventSaysWhatWasClosedInBetween(t *testing.T) {
+	o := newOpeningsTest(t)
+	noted := func(user string, change func(*choristerv1alpha1.ChoApplicationSpec)) {
+		t.Helper()
+		before := o.app()
+		o.edit(user, change)
+		after := o.app()
+		edit := edits.Edit{User: user, What: edits.Spec, At: time.Now(), Generation: after.Generation}
+		for _, what := range opening.Closes(before, after) {
+			edit.Closed = append(edit.Closed, edits.Closing(edit.At, what))
+		}
+		list, err := edits.Add(edits.Of(after), after.Status.Audited.Edits, edit)
+		o.must(err)
+		after.Annotations[edits.Annotation] = edits.Encode(list)
+		o.must(o.Update(o.Context(), after))
+	}
+	record := func() error {
+		app := o.app()
+		return auditSpec(o.Context(), o.Client, o.r.AuditLogger, app, app.Spec)
+	}
+	o.settle()
+	o.approve(o.waiting(), true)
+	o.settle()
+	o.wantOpen(true)
+
+	o.r.AuditLogger = fullLog{}
+	links := o.app().Spec.Links
+	owners := func(who string) func(*choristerv1alpha1.ChoApplicationSpec) {
+		return func(s *choristerv1alpha1.ChoApplicationSpec) { s.Owners = []string{who} }
+	}
+	noted("ann", owners("ann"))
+	if err := record(); err == nil {
+		t.Fatal("the log is full")
+	}
+	noted("olga", noLink)
+	noted("ann", func(s *choristerv1alpha1.ChoApplicationSpec) { s.Links = links })
+	noted("ann", owners("zoe"))
+	o.wantOpen(false)
+	o.r.AuditLogger = o.log
+	o.must(record())
+	var said []string
+	for _, e := range o.log.GetEvents() {
+		if strings.HasPrefix(e.Action, "Application") {
+			_, what, _ := strings.Cut(e.Details["takenBack"], " ")
+			said = append(said, strings.Join([]string{e.Actor, e.Action, e.Details["generation"], what}, "|"))
+			in, err := opening.Parse(e.Details["inForce"])
+			if last := e.Details["generation"] == "5"; last != (err == nil) || last && len(in.Links) > 0 {
+				t.Errorf("the event about generation %s says that %q is in force", e.Details["generation"], e.Details["inForce"])
+			}
+		}
+	}
+	if want := []string{"ann|ApplicationChanged|2|", "olga|ApplicationEdited|3|everything in shop/web may reach bank/api on port 8080, once bank lets it in too", "ann|ApplicationChanged|5|"}; !slices.Equal(said, want) {
+		t.Errorf("the log says\n%s\nwant\n%s", strings.Join(said, "\n"), strings.Join(want, "\n"))
+	}
+	o.settle()
+	o.approve(o.waiting(), true)
+	o.settle()
+	o.wantOpen(true)
+
+	noted("ann", owners("ann"))
+	o.must(record())
+	if all := o.log.GetEvents(); all[len(all)-1].Details["inForce"] != "" {
+		t.Error("one change says itself what became of it")
 	}
 }
 
