@@ -971,8 +971,9 @@ means:
   a promotion request `PromotionRequested` and `PromotionDeleted`. A sandbox that was refused has `SandboxDeleted` as well when
   it goes. A dry run and a refused creation leave nothing. What is made while the webhooks are off, and deleted before the
   controller sees it, leaves nothing either. Tried on a cluster on 2026-12-26: 80 ChoNetworks and 20 each of memberships, requests and sandboxes, made and
-  deleted at once, and the same during an update. Each creation and each deletion was in the log once and nothing was left over. But the log can also name `unknown` for a membership or a
-  sandbox that came and went, beside who really made it (see CHECKLIST.md). The log takes such a burst one event after the other, two to four a second
+  deleted at once, and the same during an update. Each creation and each deletion was in the log once and nothing was left over. Then the log named `unknown` for a membership or a
+  sandbox beside who really made it, if it couldn't take the first event or chorister ended right after that. That is mended, and tested for every kind with a log that
+  misses one event and another chorister that goes on, not on a cluster yet. The log takes such a burst one event after the other, two to four a second
   on a busy machine, and a request for a promotion made meanwhile waits for it: a minute and a half to almost three minutes.
 - **What people do in a sandbox**: making, editing or deleting a ChoDatabase, ChoCompute, ChoQueue,
   ChoCache or ChoStorage there is `SandboxComponentCreated`, `...Changed` or `...Deleted`, with who, when, the

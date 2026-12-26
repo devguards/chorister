@@ -17,6 +17,9 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -125,6 +128,28 @@ var briefKinds = map[string]briefKind{
 	},
 }
 
+// onceLogger fails once, after as many events as wait says. Like the real log, it leaves out an event that it has.
+type onceLogger struct {
+	log  *audit.MemoryLogger
+	wait int
+	// written says that the event is in the log all the same.
+	written bool
+}
+
+func (l *onceLogger) Log(ctx context.Context, event audit.Event) error {
+	if slices.ContainsFunc(l.log.GetEvents(), func(e audit.Event) bool { return e.ID == event.ID }) {
+		return nil
+	}
+	l.wait--
+	if l.wait != -1 {
+		return l.log.Log(ctx, event)
+	}
+	if l.written {
+		_ = l.log.Log(ctx, event)
+	}
+	return errors.New("the log is away")
+}
+
 var _ = Describe("An object that is gone before chorister looks", func() {
 	// Kinds that are not here and not components leave nothing in the audit log, if nobody thinks of them.
 	It("is of a kind that has a test for that", func() {
@@ -226,6 +251,29 @@ var _ = Describe("An object that is gone before chorister looks", func() {
 			all, _ = events(obj)
 			Expect(all).To(Equal(want(by, "unknown")))
 			gone(obj)
+
+			// Every event is refused once, or written once by a chorister that ends before it could note that. Another
+			// chorister goes on each time.
+			for _, written := range []bool{false, true} {
+				for miss := range len(want("", "")) {
+					By(fmt.Sprintf("deleting it at once, while the log misses event %d (written: %v)", miss+1, written))
+					obj = make(name)
+					Expect(maker.Create(ctx, obj)).To(Succeed())
+					Expect(bob.Delete(ctx, obj)).To(Succeed())
+					once := &onceLogger{log: log, wait: miss, written: written}
+					key := client.ObjectKeyFromObject(obj)
+					if k.at != "" {
+						key = client.ObjectKey{Namespace: "default", Name: k.at}
+					}
+					for range 5 {
+						_, _ = k.looks(once).Reconcile(ctx, reconcile.Request{NamespacedName: key})
+					}
+					Expect(once.wait).To(BeNumerically("<", 0), "the log never failed")
+					all, _ = events(obj)
+					Expect(all).To(Equal(want(by, "bob")))
+					gone(obj)
+				}
+			}
 		})
 	}
 })

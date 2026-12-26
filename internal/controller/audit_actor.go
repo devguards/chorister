@@ -343,7 +343,9 @@ func auditLastEdits(ctx context.Context, c client.Client, logger audit.Logger, o
 		return nil
 	}
 	next.Edits = edits.Last(edits.Of(obj))
-	if next.Generation > 0 || len(last) > 0 {
+	// Also of a kind without specEvents. Without it, the next pass would take obj for unseen again, find no note that isn't on
+	// record, and name somebody unknown beside the right one.
+	if next.Generation != recordRefused || len(last) > 0 {
 		next.Generation = editedGeneration(obj)
 	}
 	return recordChange(ctx, c, logger, obj, next, events...)
