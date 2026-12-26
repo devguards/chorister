@@ -625,7 +625,8 @@ var _ = Describe("Approval of what an application opens", func() {
 
 		By("approving it as the one who made the other application, and as somebody else")
 		member(mallory, "domain-admin", shop)
-		Expect(approves(mallory, shop)).To(MatchError(ContainSubstring("somebody else has to approve")))
+		Expect(approves(mallory, shop)).To(MatchError(And(ContainSubstring("made or changed the application %q", bank.Name), ContainSubstring("somebody else has to approve"))),
+			"mallory never changed shop")
 		Expect(approves(ben, shop)).To(Succeed())
 		settle()
 		Expect(ends()).To(ConsistOf("in", "out"))
