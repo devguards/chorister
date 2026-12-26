@@ -1721,7 +1721,8 @@ var _ = Describe("Audit events", func() {
 		sandboxNs.Annotations[ownership.Annotation] = ownership.ForSandbox(sb).Owner
 		Expect(k8sClient.Update(ctx, sandboxNs)).To(Succeed())
 		settle(sr, sb)
-		Expect(events()).To(Equal([]string{"SandboxRefused" + byController, "SandboxCreated by unknown"}))
+		// The namespace was there before the sandbox had it, so nobody knows who made what is in it.
+		Expect(events()).To(Equal([]string{"SandboxRefused" + byController, "SandboxCreated by unknown", "SandboxEditorsRefused by unknown"}))
 	})
 })
 
