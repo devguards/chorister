@@ -485,6 +485,9 @@ func TestAnotherApplicationWithTheSameName(t *testing.T) {
 	if len(Missing(app)) != 2 || !known || !slices.Equal(authors, []string{"ann", "zoe"}) || !strings.Contains(Remarks(app), "isn't the one") {
 		t.Errorf("another bank: %v waits, written by %v (all of them: %v), %q", Missing(app), authors, known, Remarks(app))
 	}
+	if changed, says := ChangedBy(app), "zoe made or changed bank and can't approve this"; !slices.Equal(changed, []string{"ann"}) || !strings.Contains(Remarks(app), says) {
+		t.Errorf("zoe never changed shop. It was changed by %v, and the remarks don't say %q: %s", changed, says, Remarks(app))
+	}
 	saved(app, "ann", func(s *v1.ChoApplicationSpec) { s.Owners = []string{"b@example.com"} })
 	look(app, first) // An old seal, put back, or the first one restored: what was closed stays closed.
 	if len(Missing(app)) != 2 {

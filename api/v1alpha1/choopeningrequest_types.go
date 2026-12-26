@@ -88,7 +88,7 @@ type ChoOpeningRequestStatus struct {
 	WaitsFor string `json:"waitsFor,omitempty"`
 
 	// writtenBy are those who changed the application since the last approval. Their own approvals
-	// don't count.
+	// don't count. Nor do those of whoever made another application that it has a link with: remarks names them.
 	// +listType=atomic
 	// +optional
 	WrittenBy []string `json:"writtenBy,omitempty"`

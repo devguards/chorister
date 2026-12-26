@@ -89,6 +89,21 @@ func TestForgedApprovalKeepsNobodyAway(t *testing.T) {
 	}
 }
 
+// Whoever only made the application at the other end of a link didn't change this one.
+func TestAuthorsDidWhatIsSaid(t *testing.T) {
+	app, _ := waits(t)
+	if a := changedBy(app); len(a) != 1 || a[0].name != "ann" || a[0].did != `changed application "shop"` {
+		t.Errorf("ann wrote it: %+v", a)
+	}
+	app.Status.InForce = &choristerv1alpha1.InForce{Spec: opening.AllOf(app).Text(), Generation: 1, Others: []choristerv1alpha1.OtherApplication{{Name: "bank", UID: "b1", WrittenBy: []string{"zoe"}, Since: metav1.Now()}}}
+	if err := opening.Seal(app, app.Status.InForce); err != nil {
+		t.Fatal(err)
+	}
+	if a := changedBy(app); len(a) != 1 || a[0].name != "zoe" || a[0].did != `made or changed application "bank", which "shop" has a link with` {
+		t.Errorf("zoe only made bank: %+v", a)
+	}
+}
+
 // Two people have to approve. ben has, and here the second one counts, or there is something wrong with them.
 func TestStateOfCountsOnlyGoodApprovals(t *testing.T) {
 	past := &metav1.Time{Time: time.Now().Add(-time.Minute)}

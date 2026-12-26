@@ -61,6 +61,9 @@ Here is only what somebody would notice, the most important first. Finished line
       - Deleting an application asks nobody about its databases there. A database there gives other domains no login.
       - Who deletes a component in a sandbox there is `unknown`, and changes come into the log up to an hour late.
       - A sandbox whose cluster is gone for good can be given up only while an administrator takes chorister's webhooks away.
+- [ ] **"Changed since the last approval by" names somebody who only made the other application** (by reading), if somebody changes this one again
+      while the link with the new one waits. The note of the webhook has one list for both. They can't approve either way, and that is right.
+      It takes a field of its own in that note, and with it version 2 of its seal.
 - [ ] **Going back to an older version of chorister closes ways, and blames somebody** (seen in a test). A newer version checks what an older
       one sealed, but not the other way round. So after a version that added something to a seal, an older one finds no good seal on
       what the new one sealed. The same goes for an application that somebody saves in the seconds of an update in which the old controller

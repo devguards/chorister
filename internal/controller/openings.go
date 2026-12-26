@@ -446,7 +446,7 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 		return err
 	}
 	authors, known := opening.Authors(app)
-	req.Status.WrittenBy = authors
+	req.Status.WrittenBy = opening.ChangedBy(app)
 	req.Status.Remarks = strings.TrimSpace(opening.Remarks(app) + " " + strings.Join(state.Remarks, " "))
 	if state.WaitsFor == "" {
 		rules, needed := opening.InForce(app).Spec.Policy.Promotion, opening.Approvers(app)

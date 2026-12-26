@@ -242,6 +242,9 @@ func Remarks(app *choristerv1alpha1.ChoApplication) string {
 	}
 	for _, other := range Replaced(app) {
 		remarks = append(remarks, other.Reason())
+		if len(other.WrittenBy) > 0 {
+			remarks = append(remarks, fmt.Sprintf("%s made or changed %s and can't approve this.", strings.Join(other.WrittenBy, ", "), other.Name))
+		}
 	}
 	for _, name := range Wanted(app).names() {
 		if in := app.Status.InForce; in == nil || !slices.ContainsFunc(in.Others, func(o choristerv1alpha1.OtherApplication) bool { return o.Name == name }) {

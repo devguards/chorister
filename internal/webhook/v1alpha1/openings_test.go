@@ -637,7 +637,8 @@ var _ = Describe("Approval of what an application opens", func() {
 		settle()
 		Expect(ends()).To(BeEmpty())
 		Expect(waiting(shop).Spec.Opens).To(HaveExactElements(HaveField("Text", ContainSubstring("may reach "+bank.Name+"/api"))))
-		Expect(waiting(shop).Status.Remarks).To(And(ContainSubstring("isn't the one that a link was approved for"), ContainSubstring("by "+mallory)))
+		Expect(waiting(shop).Status.Remarks).To(And(ContainSubstring("isn't the one that a link was approved for"), ContainSubstring(mallory+" made or changed "+bank.Name)))
+		Expect(waiting(shop).Status.WrittenBy).NotTo(ContainElement(mallory), "mallory never changed shop")
 		Expect(actions("LinkedApplicationReplaced")).To(HaveExactElements(HaveField("Details", HaveKeyWithValue("writtenBy", mallory))))
 
 		By("approving it as the one who made the other application, and as somebody else")

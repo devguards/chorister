@@ -101,9 +101,10 @@ func (c Content) Rules() Content {
 // stand is what of an application was approved, and what is known about the changes since.
 type stand struct {
 	content Content
-	authors []string
-	since   time.Time
-	unknown bool
+	// authors can't approve what waits. Of them, changed are those who changed the application itself.
+	authors, changed []string
+	since            time.Time
+	unknown          bool
 	// strangers have the name of an application that a way was approved for. The ways to them aren't in content.
 	strangers []Stranger
 }
@@ -135,7 +136,7 @@ func standing(app *choristerv1alpha1.ChoApplication, sealed bool) stand {
 	if !sealed || !good || refused {
 		return none
 	}
-	return stand{content: t.Kept, authors: t.Authors, since: t.Since, unknown: t.Unknown}.know(in)
+	return stand{content: t.Kept, authors: t.Authors, changed: t.Authors, since: t.Since, unknown: t.Unknown}.know(in)
 }
 
 // StrictRules says what strictest is, for people.
@@ -192,6 +193,13 @@ func Note(before, after *choristerv1alpha1.ChoApplication, user string) string {
 // ChangedSince returns when the first of the Authors changed app.
 func ChangedSince(app *choristerv1alpha1.ChoApplication) time.Time {
 	return standing(app, !Broken(app)).since
+}
+
+// ChangedBy returns those of the Authors who changed app itself. The others made or changed an
+// application at the other end of a link, see Replaced. Once somebody changes app again, the note can't tell
+// them apart any more and they count as changed: they still can't approve.
+func ChangedBy(app *choristerv1alpha1.ChoApplication) []string {
+	return standing(app, !Broken(app)).changed
 }
 
 // Authors returns who changed the spec of app since nothing waited for approval the last time.
