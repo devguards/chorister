@@ -133,10 +133,12 @@ func TestNothingFollowsFromAnEventThatIsNotWhole(t *testing.T) {
 				[]string{nobodyKnows, "the log doesn't have it as chorister wrote it", "**What follows from events that aren't whole**"}, map[int][]string{5: {"without an approval"}}[event])
 		}
 	})
-	// Whoever changes the one line that says who approved it must not get rid of what the others say: that there is no such event.
+	// Whoever changes the one line that says who approved it must not get rid of what the others say: that there is no such event. But the
+	// line can have said that before, and taking it out does the same. So it is a doubt, with the request and the name.
 	t.Run("the approval was changed", func(t *testing.T) {
 		said := findingsOf(changedLine(chainOf(t, 200, nothing, declares, asked, about(eve, actionOpeningApproved), inForce), 4, eve, ben), nil)
-		expectText(t, said, []string{"**A link is in force without an approval in the audit log**", "it says that " + ben + " approved it, but no event about that is sure to be from chorister"}, nil)
+		expectText(t, said, []string{"**The audit log can't confirm the approval of a link**: request shop-opens-1 of application shop is in force",
+			"it says that " + ben + " approved it, but no event about that is sure to be from chorister. But event 4 is missing in the log or changed"}, nil)
 	})
 	t.Run("an author", func(t *testing.T) { // Ben changed the application, and somebody put another name there.
 		said := findingsOf(changedLine(chainOf(t, 200, nothing, logged(ben, actionApplicationChanged, appShop, "spec", spec(webReads+","+dataSells, "")), asked, approves, inForce), 2, ben, dana), nil)

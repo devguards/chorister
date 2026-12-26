@@ -78,7 +78,7 @@ func TestFindingsAboutMemberships(t *testing.T) {
 			want: "**Access that the audit log doesn't know**: " + mia + ". No event says who gave it. Since", in: "wrong"},
 		"no event about this one": {events: []audit.Event{func() audit.Event {
 			e := said("Granted", "viewer", "", start)
-			e.Namespace = "elsewhere"
+			e.Namespace, e.Details[factState] = "elsewhere", "Expired" // so it is no access that the cluster would have
 			return e
 		}()}, want: "**Access that the audit log doesn't know**", in: "wrong"},
 		"no event, and from before the period": {change: func(m *choristerv1alpha1.ChoDomainMembership) { m.CreationTimestamp.Time = start.Add(-time.Hour) },

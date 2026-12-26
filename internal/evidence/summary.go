@@ -66,6 +66,10 @@ type summary struct {
 	differences []*difference
 	// strays are the network policies of others, those that are gone too.
 	strays []stray
+	// lines are those that are missing in the log, see gaps.
+	lines []audit.Gap
+	// all are the events of the log, and past those of history. It takes long to put them together, and much asks for them.
+	all, past []audit.Record
 	// notes are what lines of the table of links have in common.
 	notes []string
 }
@@ -96,6 +100,9 @@ func render(m *Manifest, files map[string][]byte) ([]byte, error) {
 func newSummary(m *Manifest, c *content) *summary {
 	s := &summary{m: m, c: c}
 	s.life = s.lifetime()
+	if c.log != nil {
+		s.all, s.past = c.log.Records(), s.history()
+	}
 	s.d = s.decisions()
 	s.f = s.find()
 	return s
@@ -763,6 +770,9 @@ func (s *summary) earlier() []audit.Record {
 func (s *summary) history() []audit.Record {
 	if s.c.log == nil {
 		return nil
+	}
+	if s.past != nil {
+		return slices.Clone(s.past)
 	}
 	return append(s.earlier(), s.events()...)
 }

@@ -138,7 +138,7 @@ func (s *summary) decisions() *decisions {
 	for i := range s.c.promotions {
 		p := &s.c.promotions[i]
 		key := p.Namespace + "/" + p.Name
-		c := &comparison{decisions: d, log: s.c.log, p: p, events: events[key], from: from, collected: s.m.CollectedAt}
+		c := &comparison{decisions: d, s: s, log: s.c.log, p: p, events: events[key], from: from, collected: s.m.CollectedAt}
 		c.compare()
 		if len(c.leans) > 0 {
 			d.unproven = append(d.unproven, claim{fmt.Sprintf("request %s for domain %s: %s", p.Name, p.Spec.Domain, strings.Join(c.leans, ", ")), c.last})
@@ -222,6 +222,7 @@ func (s *summary) logFrom() time.Time {
 // comparison is about one request.
 type comparison struct {
 	*decisions
+	s               *summary
 	log             *audit.Excerpt
 	p               *choristerv1alpha1.ChoPromotionRequest
 	events          []audit.Record
@@ -247,8 +248,8 @@ func (c *comparison) about(format string, args ...any) string {
 func (c *comparison) justNow(t time.Time) bool { return c.collected.Sub(t).Abs() < justNow }
 
 // missing is about something that the request says and the log doesn't. The time in the
-// request can be made up, but not to before the API server created the request.
-func (c *comparison) missing(t time.Time, what string) {
+// request can be made up, but not to before the API server created the request. lost says which lines are missing where the event could be.
+func (c *comparison) missing(t time.Time, what, lost string) {
 	if created := c.p.CreationTimestamp.Time; t.Before(created) {
 		t = created
 	}
@@ -257,6 +258,8 @@ func (c *comparison) missing(t time.Time, what string) {
 		c.older = true
 	case c.mayWait() && c.justNow(t):
 		c.unknown = append(c.unknown, remark{"The audit log doesn't have this yet", c.about("%s. That was only just before this was collected, so chorister may not have written the event yet. Collect again to know", what)})
+	case lost != "":
+		c.unknown = append(c.unknown, remark{"The audit log can't confirm what a request says", c.about("%s, but there is no event about it. But %s, and can have said it", what, lost)})
 	default:
 		why := "chorister writes one for everything that people do to a request, so this may not have come through chorister"
 		if off := offAt(c.log, t); off != "" {
@@ -324,7 +327,7 @@ func (c *comparison) compare() {
 		}
 	}
 	if e == nil {
-		c.missing(p.CreationTimestamp.Time, "says that "+p.Spec.RequestedBy+" asked for it")
+		c.missing(p.CreationTimestamp.Time, "says that "+p.Spec.RequestedBy+" asked for it", c.s.lacksAt(p.CreationTimestamp.Time))
 	} else {
 		c.lean(e, "%s asked for it", e.Actor)
 		c.same(e, "the domain", p.Spec.Domain, e.Domain)
@@ -337,7 +340,7 @@ func (c *comparison) compare() {
 			continue
 		}
 		if e := c.find(approved, a.Approver); e == nil {
-			c.missing(a.ApprovedAt.Time, fmt.Sprintf("says that %s (%s) approved it at %s", a.Approver, a.Role, when(&a.ApprovedAt)))
+			c.missing(a.ApprovedAt.Time, fmt.Sprintf("says that %s (%s) approved it at %s", a.Approver, a.Role, when(&a.ApprovedAt)), c.s.lacksAt(a.ApprovedAt.Time))
 		} else {
 			c.lean(e, "%s approved it", e.Actor)
 			c.same(e, "the role of "+a.Approver, a.Role, e.Details["role"])
@@ -349,7 +352,7 @@ func (c *comparison) compare() {
 			"The audit log doesn't have it", r.RejectedBy)})
 	} else if r != nil {
 		if e := c.find(rejected, r.RejectedBy); e == nil {
-			c.missing(r.RejectedAt.Time, fmt.Sprintf("says that %s rejected it at %s", r.RejectedBy, when(&r.RejectedAt)))
+			c.missing(r.RejectedAt.Time, fmt.Sprintf("says that %s rejected it at %s", r.RejectedBy, when(&r.RejectedAt)), c.s.lacksAt(r.RejectedAt.Time))
 		} else {
 			c.lean(e, "%s rejected it", e.Actor)
 			c.same(e, "the role of "+r.RejectedBy, r.Role, e.Details["role"])
@@ -439,6 +442,11 @@ func (c *comparison) compareLog() {
 	case last != nil && last.Action != rejected: // see Rejection
 		c.lean(last, "it got to the state %s", phase)
 	case last == nil && phase != "" && phase != choristerv1alpha1.PromotionPending && phase != choristerv1alpha1.PromotionRejected: // see Rejection
-		c.missing(c.p.CreationTimestamp.Time, "has the state "+phase)
+		// Nobody knows when it got there, only that it was after all that the log has about it.
+		after, lost := uint64(0), c.s.lacksAt(c.p.CreationTimestamp.Time)
+		if n := len(c.events); n > 0 {
+			after = c.events[n-1].Seq
+		}
+		c.missing(c.p.CreationTimestamp.Time, "has the state "+phase, cmp.Or(c.s.lacks(after, 0), lost))
 	}
 }

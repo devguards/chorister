@@ -402,6 +402,9 @@ func (s *summary) findDeleted(f *findings) {
 		if r.asked != nil && r.began != nil && !r.approved && r.began.Unsure {
 			f.doubt("Whether production was changed without an approval", fmt.Sprintf("request %s for domain %s. Event %d says that it was carried out, and nothing shows whether chorister wrote that",
 				nameIn(r.began), r.began.Domain, r.began.Seq), "part 3", "part 7")
+		} else if lost := s.lostBefore(r); lost != "" {
+			f.doubt("Whether production was changed without an approval", fmt.Sprintf("request %s for domain %s. Event %d says that it was carried out, and no event says that somebody approved it. But %s, and can have said it",
+				nameIn(r.began), r.began.Domain, r.began.Seq, lost), "part 3", "part 7")
 		} else if r.asked != nil && r.began != nil && !r.approved {
 			f.add(finding{rank: notApproved, title: "Production was changed, and the audit log has no approval", from: r.began.Timestamp, until: r.began.Timestamp,
 				detail: fmt.Sprintf("request %s for domain %s", nameIn(r.began), r.began.Domain), look: []string{"part 3"}, events: []uint64{r.began.Seq}})
@@ -457,6 +460,14 @@ type loggedRequest struct {
 	gone         bool // says an event
 }
 
+// lostBefore says which lines are missing between a request and that it was carried out, if no approval is there, or nothing.
+func (s *summary) lostBefore(r *loggedRequest) string {
+	if r.asked == nil || r.began == nil || r.approved {
+		return ""
+	}
+	return s.lacks(r.asked.Seq, r.began.Seq)
+}
+
 // requests returns those that the log has events about, the oldest first.
 func (s *summary) requests() (all []*loggedRequest) {
 	open := map[string]*loggedRequest{}
@@ -466,7 +477,9 @@ func (s *summary) requests() (all []*loggedRequest) {
 		}
 		key := e.Namespace + "/" + e.Resource
 		r := open[key]
-		if r == nil || r.gone && e.Action == requested && !e.Unsure {
+		// Nobody asks twice for the same one. So if the log has that, the event that it was deleted in between is missing.
+		again := r != nil && !e.Unproven && r.asked != nil && !r.asked.Unsure
+		if r == nil || (r.gone || again) && e.Action == requested && !e.Unsure {
 			r = &loggedRequest{}
 			open[key], all = r, append(all, r)
 		}
@@ -556,7 +569,11 @@ func (s *summary) loggedPromotions() {
 			}
 		}
 		if r.asked != nil && r.began != nil && !r.approved {
-			decided = append(decided, "**no approval before it was carried out**")
+			said := "**no approval before it was carried out**"
+			if lost := s.lostBefore(r); lost != "" {
+				said = "no approval before it was carried out, but " + lost
+			}
+			decided = append(decided, said)
 		}
 		e := &r.events[0]
 		rows = append(rows, []string{asked, text(e.Domain), by, text(cmp.Or(noted(r), notNoted)), strings.Join(decided, "; "), text(state), text(what), text(nameIn(e))})

@@ -208,9 +208,17 @@ func (s *summary) findMemberships(f *findings) {
 			f.doubt(doubt, who+". Its latest change is not on record yet", "part 4")
 		case len(said) > 0:
 			last := &said[len(said)-1]
+			if last.Unproven { // Another event about it can have come after this one.
+				f.doubt(doubt, fmt.Sprintf("%s. %s (event %d), but %s, and can have said this", who, unlike(last, now), last.Seq, s.lacks(last.Seq, 0)), "part 4", "part 7")
+				continue
+			}
 			f.add(finding{rank: otherRights, title: "Access that is not as the audit log says", detail: who + ". " + unlike(last, now),
 				look: []string{"part 4"}, events: []uint64{last.Seq}})
 		case m.CreationTimestamp.After(logHasAllSince(s.c.log)):
+			if lost := s.lacksAt(m.CreationTimestamp.Time); lost != "" {
+				f.doubt(doubt, fmt.Sprintf("%s. No event says who gave it, but %s, and can have said it", who, lost), "part 4", "part 7")
+				continue
+			}
 			detail := who + ". No event says who gave it"
 			if len(broken) > 0 {
 				detail = who + ". No event of which that is sure says who gave it. " + begin(arentWhole(broken))
@@ -230,12 +238,30 @@ func (s *summary) findMemberships(f *findings) {
 	s.findLateEnds(f, about)
 }
 
+// findLostEnd names access of which the log has only that it was given, and that isn't in the cluster any more.
+func (s *summary) findLostEnd(f *findings, key string, said []audit.Record) {
+	if len(said) == 0 || s.c.memberships == nil || slices.ContainsFunc(s.c.memberships, func(m choristerv1alpha1.ChoDomainMembership) bool { return membershipKey(&m) == key }) {
+		return
+	}
+	last := &said[len(said)-1]
+	if last.Details[factState] != membershipActive || s.m.CollectedAt.Sub(last.Timestamp) < justNow {
+		return
+	}
+	why := "No event says that it was taken away, or by whom"
+	if lost := s.lacks(last.Seq, 0); lost != "" {
+		why += ". But " + lost + ", and can have said it"
+	}
+	f.doubt("When access ended", fmt.Sprintf("%s as %s in domain %s. Event %d says that it was given, and the cluster doesn't have it. %s",
+		last.Details["identity"], last.Details["role"], last.Details["domain"], last.Seq, why), "part 4", "part 7")
+}
+
 // findLateEnds adds access that chorister took away later than it should have.
 func (s *summary) findLateEnds(f *findings, about map[string][]audit.Record) {
 	for _, key := range slices.Sorted(maps.Keys(about)) {
 		// One that anybody can have added in between changes nothing about the others.
 		said := slices.DeleteFunc(slices.Clone(about[key]), func(e audit.Record) bool { return e.Unsure })
-		for i := 1; i < len(said); i++ {
+		s.findLostEnd(f, key, said)
+		for i := range said {
 			e := &said[i]
 			end, err := time.Parse(time.RFC3339, e.Details[factEnd])
 			// An end that somebody moved into the past was not the end before.
@@ -246,11 +272,24 @@ func (s *summary) findLateEnds(f *findings, about map[string][]audit.Record) {
 			had := func(before audit.Record) bool {
 				return before.Details[factState] == membershipActive && before.Details[factEnd] == e.Details[factEnd]
 			}
-			if before := &said[i-1]; !had(*before) {
+			lost := ""
+			if i == 0 {
+				if lost = s.lacks(0, e.Seq); lost == "" {
+					continue
+				}
+			} else if before := &said[i-1]; !had(*before) {
 				if before.Unproven && slices.ContainsFunc(said[:i-1], had) {
 					f.doubt("Whether access went on after its end", fmt.Sprintf("%s. Its end was at %s, and event %d has that it was over only at %s. Event %d says that it was otherwise in between, "+
 						"but a line after that one is missing in the log or was changed, so nothing shows that chorister wrote it", who, at(end), e.Seq, at(e.Timestamp), before.Seq), "part 4", "part 7")
 				}
+				continue
+			}
+			if i > 0 {
+				lost = s.lacks(said[i-1].Seq, e.Seq)
+			}
+			if lost != "" {
+				f.doubt("Whether access went on after its end", fmt.Sprintf("%s. Its end was at %s, and event %d has that it was over only at %s. But %s, and can have said that it was over before",
+					who, at(end), e.Seq, at(e.Timestamp), lost), "part 4", "part 7")
 				continue
 			}
 			f.add(finding{rank: otherRights, title: "Access may have gone on after its end", from: end, until: e.Timestamp, events: []uint64{e.Seq},

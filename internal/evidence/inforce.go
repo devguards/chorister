@@ -56,6 +56,14 @@ func newStanding(app *choristerv1alpha1.ChoApplication, events []audit.Record) *
 	return s
 }
 
+// begins says whether the log has what the application was made with, or something that was approved. If not, the first
+// event about it says what was declared by then, and not since when that is in force or who approved it.
+func (s *standing) begins() bool {
+	return slices.ContainsFunc(slices.Concat(s.before, s.after), func(e *audit.Record) bool {
+		return slices.Contains([]string{actionApplicationCreated, actionInForce, actionInForceAgain, actionInForceRefused}, e.Action)
+	})
+}
+
 func (d *declaration) copy() *declaration {
 	if d == nil {
 		return nil
@@ -162,11 +170,14 @@ func (s *summary) findUnrecordedOpenings(f *findings, unproven []claim) {
 	app := &s.c.declared.Application
 	l, _ := s.linkHistory()
 	recorded, log := l.apps[app.Name], newStanding(app, s.linkEvents())
-	silent := recorded == nil && (len(log.before) == 0 || len(log.after) > 0)
+	silent := recorded == nil && (len(log.before) == 0 || len(log.after) > 0) || recorded != nil && !log.begins()
 	unclear := recorded == nil && !silent // Only events from before a gap say that it is gone.
 	waits := opening.MissingUnverified(app)
 	inForce := func(missing []choristerv1alpha1.Opening) []choristerv1alpha1.Opening {
 		return slices.DeleteFunc(missing, func(o choristerv1alpha1.Opening) bool { return slices.Contains(waits, o) })
+	}
+	if silent {
+		recorded = nil
 	}
 	missing := inForce(log.missing(recorded))
 	in := app.Status.InForce
@@ -199,6 +210,8 @@ func (s *summary) findUnrecordedOpenings(f *findings, unproven []claim) {
 		f.doubt("The audit log doesn't have the approval of a link yet", detail+", but only just before this was collected. Collect again to know", "part 2")
 	case len(l.unclear) > len(l.gaps):
 		f.doubt("The audit log can't confirm the approval of a link", detail+". An event had no room for all that changed", "part 2")
+	case s.lostApproval(log) != "":
+		f.doubt("The audit log can't confirm the approval of a link", openingTexts(missing)+says+". The log has no approval of it, but "+s.lostApproval(log)+", and can have said it", "part 2", "part 7")
 	default:
 		if len(l.gaps) > 0 {
 			f.doubt("The audit log can't confirm the approval of a link", openingTexts(missing)+". "+begin(arentWhole(l.gaps)), "part 2", "part 7")
@@ -208,11 +221,28 @@ func (s *summary) findUnrecordedOpenings(f *findings, unproven []claim) {
 	}
 }
 
+// lostApproval says which lines are missing where an event would be that says that what the cluster has in force was declared and approved, or nothing.
+func (s *summary) lostApproval(log *standing) string {
+	in, made := log.app.Status.InForce, uint64(0)
+	for _, e := range slices.Concat(log.before, log.after) {
+		if e.Action == actionApplicationCreated {
+			made = e.Seq
+		}
+		if e.Action == actionInForce && in.Request != "" && e.Details[ofRequest] == in.Request {
+			return s.lacks(made, e.Seq) // It is there. What it is about was declared before.
+		}
+	}
+	if in.Since == nil {
+		return s.lacks(made, 0)
+	}
+	return s.lacksAt(in.Since.Time)
+}
+
 // nothingApproved names what the cluster has in force in an application of which the log says nothing. Somebody can have taken that out,
 // and from before the period no line would be missing here. That nothing speaks against a link isn't that somebody approved it.
 func (s *summary) nothingApproved(f *findings, log *standing, missing []choristerv1alpha1.Opening, says string) {
-	why := fmt.Sprintf("The log has no event that says what application %s declared, or what was approved", log.app.Name)
-	if n := len(log.after); n > 0 {
+	why := fmt.Sprintf("The log has no event that says that this was approved, or with what application %s was made", log.app.Name)
+	if n := len(log.after); n > 0 && isEnd(log.after[n-1].Action) {
 		why += fmt.Sprintf(", since event %d (%s)", log.after[n-1].Seq, words(log.after[n-1].Action))
 	}
 	why += ". It can be older than the log, or Loki's retention removed it, or somebody took it out"

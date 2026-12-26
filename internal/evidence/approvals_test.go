@@ -116,7 +116,7 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 		"another state": {func(_ *Manifest, _ *content, p *request) { p.Status.Phase = "Failed" }, "doesn't show that it got to the state Completed, see event 20", nothing},
 		"a state that nobody recorded": {func(_ *Manifest, c *content, _ *request) {
 			dropEvents(c, "PromotionApproved", "PromotionExecuting", "PromotionCompleted")
-		}, "has the state Completed, but there is no event", "dana@example.com asked for it (event 16), olga@example.com approved it (event 17)"},
+		}, nothing, "has the state Completed, but there is no event about it. But events "},
 		"from before the log": {func(_ *Manifest, c *content, _ *request) { old(c) }, nothing, "is not shown: store-payments-hccbq"},
 		"from before the first event in Loki": {func(_ *Manifest, c *content, _ *request) {
 			c.log.Head.StdoutOnly = 20
@@ -143,8 +143,9 @@ func TestDecisionsAreComparedWithTheLog(t *testing.T) {
 		}, nothing, nothing},
 		"an event without a number": {func(_ *Manifest, c *content, p *request) { // Everybody who reaches Loki can add one.
 			mallory(p, p.CreationTimestamp.Time)
-			c.log.Lines[0].Text = `{"action":"PromotionApprovalGiven","actor":"mallory","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-hccbq"}`
-		}, "says that mallory (org-admin) approved it", "dana@example.com asked for it (event 16), olga@example.com approved it (event 17)"},
+			c.log.Lines = append(c.log.Lines, audit.Line{Time: c.log.Lines[0].Time,
+				Text: `{"action":"PromotionApprovalGiven","actor":"mallory","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-hccbq"}`})
+		}, "says that mallory (org-admin) approved it", nothing},
 		"a request that somebody deleted": {func(_ *Manifest, c *content, _ *request) {
 			c.promotions = c.promotions[:0]
 			happened(c.log, `{"action":"PromotionDeleted","application":"store","namespace":"cho-system","resource":"ChoPromotionRequest/store-payments-hccbq"}`)

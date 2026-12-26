@@ -17,6 +17,7 @@ limitations under the License.
 package evidence
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -41,6 +42,9 @@ type author struct {
 	loose   bool // only events from before a gap say so
 }
 
+// last is the number of the last change.
+func (w *author) last() uint64 { return slices.Max(w.events) }
+
 // authorship is who made the content of a request what it is.
 type authorship struct {
 	request *loggedRequest
@@ -53,6 +57,8 @@ type authorship struct {
 	ended bool
 	// broken are the events it rests on that aren't whole.
 	broken []*audit.Record
+	// lacks says which lines are missing between the beginning of the content and the request. One can say who else changed it.
+	lacks string
 	// by says which events this goes by.
 	by reading
 	// perhaps is the same by other readings, which nothing shows to be right or wrong.
@@ -129,8 +135,11 @@ func ofEarlierSandbox(e, start *audit.Record) bool {
 
 // authorsOf returns who changed what a request copies, by one reading of the log.
 func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest, by reading) *authorship {
-	last, start := s.contentBegins(r, requests, by)
+	last, start, begins := s.contentBegins(r, requests, by)
 	a := &authorship{request: r, by: by, before: last == nil && start == nil, ended: start != nil && isSandboxEnd(start), broken: s.brokenFor(r)}
+	if begins > 0 {
+		a.lacks = s.lacks(begins, r.asked.Seq)
+	}
 	namespace := ownership.SandboxNamespace(s.m.Application, r.asked.Domain, r.asked.Details["sandbox"])
 	made := map[string]bool{}
 	for _, e := range s.history() {
@@ -171,29 +180,28 @@ func (a *authorship) add(verb string, e *audit.Record) {
 }
 
 // contentBegins returns where that begins what a request copies: the last request that was carried out before it, or the
-// event that the sandbox starts with, or was gone with. Both can be nil, and both can be there.
-func (s *summary) contentBegins(r *loggedRequest, requests []*loggedRequest, by reading) (last *loggedRequest, start *audit.Record) {
+// event that the sandbox starts with, or was gone with. Both can be nil, and both can be there. begins is the number of the later one, or 0.
+func (s *summary) contentBegins(r *loggedRequest, requests []*loggedRequest, by reading) (last *loggedRequest, start *audit.Record, begins uint64) {
 	sandbox, domain := r.asked.Details["sandbox"], r.asked.Domain
 	// It begins with the last request from this sandbox that was carried out before somebody asked
 	// for this one, or with the sandbox: there can have been others of this name. One that was still open then doesn't count: this request
 	// was for the same changes.
-	var ended uint64
 	for _, other := range requests {
 		if other.asked == nil || other.asked.Domain != domain || other.asked.Details["sandbox"] != sandbox {
 			continue
 		}
 		for _, e := range other.events {
-			if e.Action == completed && by.excuses(&e) && e.Seq < r.asked.Seq && e.Seq > ended {
-				last, ended = other, e.Seq
+			if e.Action == completed && by.excuses(&e) && e.Seq < r.asked.Seq && e.Seq > begins {
+				last, begins = other, e.Seq
 			}
 		}
 	}
 	for _, e := range s.history() {
 		if (e.Action == actionSandboxCreated || isSandboxEnd(&e)) && e.Domain == domain && e.Details["name"] == sandbox && by.excuses(&e) && r.has(&e) && (last == nil || !last.has(&e)) {
-			start = &e
+			start, begins = &e, max(begins, e.Seq)
 		}
 	}
-	return last, start
+	return last, start, begins
 }
 
 // brokenFor returns the events that the content of a request rests on and that aren't whole.
@@ -223,6 +231,8 @@ func (a *authorship) unknown() string {
 		return "the audit log of the period doesn't say who made " + strings.Join(a.unsaid, ", ")
 	} else if a.before {
 		return "earlier changes are not in the audit log of the period"
+	} else if a.lacks != "" {
+		return a.lacks + ", so somebody else can have changed something"
 	}
 	return ""
 }
@@ -377,7 +387,11 @@ func (s *summary) authorSection(about *aboutRequests) {
 		if unknown := a.unknown(); unknown != "" {
 			parts = append(parts, unknown)
 		}
-		if own, others := a.ownApprovers(); len(own) > 0 {
+		own, others := a.ownApprovers()
+		sure, open, why := s.sureOf(a, own)
+		if len(sure) == 0 && len(open) > 0 {
+			parts = append(parts, fmt.Sprintf("approved by %s, who may have changed it too: %s", strings.Join(open, ", "), why))
+		} else if len(own) > 0 {
 			rest := "nobody else"
 			if len(others) > 0 {
 				rest = number(len(others), "other", "others")
@@ -420,6 +434,84 @@ func (s *summary) sayWebhooks(events []uint64) {
 		"chorister can't tell whether they did, so what they changed has the name of the person here.\n", text(some(slices.Compact(names), 10)), eventNumbers(with))
 }
 
+// rulesSince returns the last event by which approversAt knows how many approvals it took at a time, or 0 if there is none.
+func (s *summary) rulesSince(t time.Time) (seq uint64) {
+	for _, e := range s.history() {
+		if e.Unsure || e.Resource != "ChoApplication/"+s.m.Application || e.Timestamp.After(t) {
+			continue
+		}
+		if _, says := approversIn(&e); says || e.Action == actionInForce || e.Action == actionApplicationCreated {
+			seq = e.Seq
+		}
+	}
+	return seq
+}
+
+// sureOf says which of those who approved a request and are among its authors did so for sure. If a line is missing after the last change
+// of somebody and before the last approval, it can have said that this change went to production before, or that the sandbox was a new one.
+// Then they are open, and why says which line it is.
+func (s *summary) sureOf(a *authorship, own []string) (sure, open []string, why string) {
+	_, last := s.judge(a)
+	for _, w := range a.authors {
+		if !slices.Contains(own, w.name) {
+			continue
+		}
+		if lost := s.lacks(w.last(), last.Seq); lost != "" {
+			open, why = append(open, w.name), lost
+		} else {
+			sure = append(sure, w.name)
+		}
+	}
+	slices.Sort(sure)
+	slices.Sort(open)
+	return sure, open, why
+}
+
+// lostAbout says which people may have approved their own change in a request, if only lines that are missing could tell, or nothing.
+func (s *summary) lostAbout(a *authorship, needed int, last *audit.Record) string {
+	own, others := a.ownApprovers()
+	until, r := uint64(0), a.request
+	if r.began != nil && !r.began.Unsure {
+		until = r.began.Seq
+	}
+	if len(own) == 0 {
+		// It was carried out with fewer than it took. The one that is missing can be by any of those who changed it.
+		if lost := s.lacks(r.asked.Seq, until); until > 0 && lost != "" && len(others) < max(1, needed) && len(a.authors) > 0 {
+			names := make([]string, 0, len(a.authors))
+			for _, w := range a.authors {
+				names = append(names, w.name)
+			}
+			return fmt.Sprintf("%s changed it, and the log has only %s before it was carried out. %s, and can be about another one",
+				some(names, 5), number(len(others), "approval", "approvals"), begin(lost))
+		}
+		return ""
+	}
+	_, open, lost := s.sureOf(a, own)
+	switch rules := s.lacks(s.rulesSince(last.Timestamp), last.Seq); {
+	case len(open) > 0:
+		return fmt.Sprintf("%s changed the sandbox (event %d) and approved the request, but %s. It can have said that this change was in production before, or that the sandbox was a new one",
+			some(open, 5), slices.Max(a.eventsOf(open)), lost)
+	case rules != "" || needed == 0:
+		return fmt.Sprintf("%s changed it and approved it, and so did %s. How many approvals it took isn't sure: %s", some(own, 5), number(len(others), "other", "others"),
+			cmp.Or(rules, "the log doesn't say"))
+	case len(own)+len(others) < needed && until > 0:
+		if lost = s.lacks(r.asked.Seq, until); lost != "" {
+			return fmt.Sprintf("%s changed it and approved it, and the log has %d of the %d approvals that it took. %s", some(own, 5), len(own)+len(others), needed, begin(lost))
+		}
+	}
+	return ""
+}
+
+// eventsOf returns the changes by these people.
+func (a *authorship) eventsOf(names []string) (events []uint64) {
+	for _, w := range a.authors {
+		if slices.Contains(names, w.name) {
+			events = append(events, w.events...)
+		}
+	}
+	return events
+}
+
 // findOwnApprovals finds requests that fewer people approved than the application asked for, if
 // those who changed the content themselves don't count. With one approval the rules ask for
 // nobody besides the one who asks and the one who approves, so that isn't wrong, but somebody should look at it.
@@ -428,7 +520,7 @@ func (s *summary) findOwnApprovals(f *findings) {
 	if s.c.log == nil {
 		return
 	}
-	var allowed, unproven []string
+	var allowed, unproven, lost []string
 	var events []uint64
 	for _, a := range s.authorships() {
 		own, others := a.ownApprovers()
@@ -446,7 +538,21 @@ func (s *summary) findOwnApprovals(f *findings) {
 		if last.Unproven {
 			beside += besideGap
 		}
+		// Only those count of whom the log shows that nothing is missing in between.
 		verdict := a.verdict(needed)
+		sure, open, _ := s.sureOf(a, own)
+		counts, rules := verdictOf(len(sure), len(others)+len(open), needed), s.lacks(s.rulesSince(last.Timestamp), last.Seq)
+		if counts == ownWrong && rules != "" {
+			counts = ownNothing
+		}
+		if counts != verdict || verdict == ownNothing {
+			if about := s.lostAbout(a, needed, &last); about != "" && !a.request.asked.Unsure {
+				lost = append(lost, "request "+request+": "+about)
+			}
+		}
+		if verdict = counts; verdict != ownNothing {
+			own, others = sure, append(others, open...)
+		}
 		other, otherNeeded := s.worse(a, verdict)
 		switch {
 		case a.request.asked.Unsure: // Nothing shows that there was such a request.
@@ -454,6 +560,9 @@ func (s *summary) findOwnApprovals(f *findings) {
 			rule := "The application asked for 1 approval"
 			if needed == 0 {
 				rule = "The log doesn't say how many approvals the application asked for"
+			}
+			if rules != "" {
+				rule += ", but " + rules + ", and can have said something else"
 			}
 			if other != nil && slices.Contains(s.unprovenRules(a.request), otherNeeded) && otherNeeded != needed {
 				rule += fmt.Sprintf(", but that is from before a gap in the log, where another event asks for %d", otherNeeded)
@@ -470,6 +579,9 @@ func (s *summary) findOwnApprovals(f *findings) {
 			own, _ := other.ownApprovers()
 			unproven = append(unproven, fmt.Sprintf("%s in request %s may have: that depends on events of which nothing shows that chorister wrote them", some(own, 5), request))
 		}
+	}
+	if len(lost) > 0 {
+		f.doubt("Whether somebody approved their own change to production", firstOf(lost), "part 3", "part 7")
 	}
 	if len(unproven) > 0 {
 		f.doubt("Whether somebody approved their own change to production", firstOf(unproven), "part 3", "part 7")
@@ -547,6 +659,20 @@ func (s *summary) findUnknownAuthors(f *findings) {
 		}
 		if _, approvers := a.ownApprovers(); why != "" && len(approvers) > 0 {
 			requests = append(requests, fmt.Sprintf("%s in request %s, which %s approved", why, nameIn(a.request.asked), some(approvers, 5)))
+		}
+	}
+	for _, r := range s.requests() { // Those of which the log doesn't have the beginning, so it doesn't say which sandbox it is about.
+		if r.asked != nil {
+			continue
+		}
+		var approvers []string
+		for i := range r.events {
+			if e := &r.events[i]; e.Action == approved && !e.Unsure && r.check(e) != approverChecked && !slices.Contains(approvers, e.Actor) {
+				approvers = append(approvers, e.Actor)
+			}
+		}
+		if len(approvers) > 0 {
+			requests = append(requests, fmt.Sprintf("the audit log of the period doesn't have who asked for request %s, and for which sandbox. %s approved it", nameIn(&r.events[0]), some(approvers, 5)))
 		}
 	}
 	if len(requests) == 0 {
