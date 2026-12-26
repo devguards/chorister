@@ -181,7 +181,14 @@ func (content promotionContent) restorePoints(ctx context.Context, target client
 		if !ok {
 			continue
 		}
-		if there, ok := production.get(kindDatabase, db.Name).(*choristerv1alpha1.ChoDatabase); ok && db.Spec.RestoreFrom == "" {
+		there, isThere := production.get(kindDatabase, db.Name).(*choristerv1alpha1.ChoDatabase)
+		if isThere {
+			if another := anotherIsApproved(there, db); another != "" {
+				warns = append(warns, another+". This promotion waits until that is done. Without spec.restoreFrom, the database then keeps what it began with")
+				continue
+			}
+		}
+		if isThere && db.Spec.RestoreFrom == "" {
 			if left, err := neverBegan(ctx, target, there); err != nil {
 				return nil, nil, err
 			} else if left != nil && left.doubt != "" {

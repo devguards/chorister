@@ -17,6 +17,8 @@ limitations under the License.
 package controller
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -26,17 +28,35 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/onsi/gomega/types"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/multicluster"
+	"github.com/chorister-dev/chorister/internal/query"
 )
+
+// oneCluster has production in c, and the rest in the cluster of these tests.
+type oneCluster struct {
+	multicluster.ClientFactory
+	c client.Client
+}
+
+func (o oneCluster) ClientForRole(context.Context, multicluster.ClusterRole) (client.Client, string, error) {
+	return o.c, "far", nil
+}
+func (o oneCluster) ClientFor(context.Context, string) (client.Client, error) { return o.c, nil }
 
 // unbornWorld is all that a database leaves that StackGres can't start with its backup, as seen on a cluster on 2026-12-26: PostgreSQL ended with
 // "recovery ended before configured recovery target was reached", again and again.
@@ -124,6 +144,9 @@ var _ = Describe("A database that never began with its backup", func() {
 			Data: map[string][]byte{backupAccessKey: []byte("me"), backupSecretKey: []byte("x")}}
 		writes := 0
 		all := []client.Object{bucket, key, ofStackGres(w.db, sgObjectStorageGVK, map[string]any{"type": "s3Compatible"})}
+		if gave := w.db.Annotations[givesUpAnnotation]; gave != "" && !strings.Contains(gave, beginsMark) { // It was for the spec as it is here.
+			w.db.Annotations[givesUpAnnotation] += " " + beginsMark + howBegins(w.db)
+		}
 		for _, o := range append([]client.Object{w.app, w.namespace, w.db, w.cluster, w.claim, w.volume, w.leader, w.config, w.pod}, w.more...) {
 			if !reflect.ValueOf(o).IsNil() {
 				o = o.DeepCopyObject().(client.Object)
@@ -406,6 +429,241 @@ var _ = Describe("A database that never began with its backup", func() {
 		Expect(claims(c)).To(ConsistOf("data-0"))
 		uid, _ := begins(c)
 		Expect(uid).To(Equal("c1"))
+	})
+
+	// tries has a promotion copy content into production, and returns why it doesn't.
+	tries := func(c client.Client, content promotionContent, saw ...string) error {
+		pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "pay-2"}}
+		pr.Status.Content = &choristerv1alpha1.PromotionContent{Warnings: saw}
+		return content.copyTo(ctx, c, "bank-pay", pr, func() error { return nil })
+	}
+	beWaiting := func(why string) types.GomegaMatcher {
+		return And(WithTransform(func(err error) bool { why := (*notAsRead)(nil); return errors.As(err, &why) && why.waits }, BeTrue()), MatchError(ContainSubstring(why)))
+	}
+	refresh := func(c client.Client) {
+		GinkgoHelper()
+		db := &choristerv1alpha1.ChoDatabase{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(w.db), db)).To(Succeed())
+		w.db = db
+	}
+	const replaced = "ChoDatabase main in production is being replaced: it was approved in request pay-1 that it begins again with the backup " + unbornFrom
+
+	It("begins with the approved backup when another promotion wants none while chorister replaces it", func() {
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1"}
+		w.db.Spec.RestoreTime = nil
+		c := starts()
+		work := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main"}}
+		Expect(c.Create(ctx, work)).To(Succeed())
+		Expect(round(c)).To(BeAssignableToTypeOf(restoreError(""))) // The SGCluster goes.
+		waits := func(when string) {
+			GinkgoHelper()
+			refresh(c)
+			gives, warns, problem := asks(c, wants("", nil))
+			Expect([]string{gives, problem}).To(HaveEach(BeEmpty()), when)
+			Expect(warns).To(ConsistOf(replaced+". This promotion waits until that is done. Without spec.restoreFrom, the database then keeps what it began with"), when)
+			for _, from := range []string{"", unbornOther} {
+				Expect(tries(c, wants(from, nil))).To(beWaiting(replaced), when)
+			}
+			before := w.db.DeepCopy()
+			refresh(c)
+			Expect(w.db.ResourceVersion).To(Equal(before.ResourceVersion), when)
+		}
+		waits("while its volume is there")
+		Expect(c.Delete(ctx, work)).To(Succeed())
+		Expect(round(c)).To(BeAssignableToTypeOf(restoreError("")))
+		Expect(claims(c)).To(BeEmpty())
+		waits("before the next SGCluster is there")
+		Expect(round(c)).To(Succeed())
+		_, with := begins(c)
+		Expect(with).To(Equal("pay-main-from-2026-12-25-04-24-21"))
+
+		By("and then the other promotion goes on")
+		waits("until chorister has seen the next SGCluster")
+		Expect(round(c)).To(Succeed())
+		Expect(tries(c, wants("", nil))).To(Succeed())
+		Expect(round(c)).To(Succeed())
+		_, with = begins(c)
+		Expect(with).To(Equal("pay-main-from-2026-12-25-04-24-21"))
+	})
+
+	It("begins empty as approved when another promotion wants a backup while chorister replaces it", func() {
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1"}
+		w.db.Spec.RestoreFrom, w.db.Spec.RestoreTime = "", nil
+		c := starts()
+		Expect(round(c)).To(BeAssignableToTypeOf(restoreError("")))
+		Expect(round(c)).To(BeAssignableToTypeOf(restoreError("")))
+		Expect(claims(c)).To(BeEmpty())
+		Expect(tries(c, wants(unbornFrom, nil))).To(beWaiting("it was approved in request pay-1 that it begins again empty"))
+		Expect(round(c)).To(Succeed())
+		uid, with := begins(c)
+		Expect(uid).NotTo(Equal("c1"))
+		Expect(with).To(BeEmpty())
+	})
+
+	It("waits for the approved beginning too when chorister stopped before it deleted anything", func() {
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1"}
+		w.db.Spec.RestoreTime = nil
+		c, stops := starts(), true
+		one := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.DeleteOption) error {
+			if stops {
+				return errors.New("chorister was stopped here")
+			}
+			return c.Delete(ctx, o, opts...)
+		}})
+		Expect(round(one)).To(MatchError(ContainSubstring("stopped here")))
+		stops, w.away = false, true
+		refresh(c)
+		Expect(tries(c, wants("", nil))).To(beWaiting(replaced))
+		Expect(round(c)).To(Succeed())
+		w.away = false
+		for range 4 {
+			_ = round(c)
+		}
+		_, with := begins(c)
+		Expect(with).To(Equal("pay-main-from-2026-12-25-04-24-21"))
+		Expect(log.GetEvents()).To(HaveEach(HaveField("ID", log.GetEvents()[0].ID)), "it's one replacement")
+	})
+
+	It("deletes nothing on the approval of something else than its spec says", func() {
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1 " + beginsMark + unbornFrom}
+		w.db.Spec.RestoreFrom, w.db.Spec.RestoreTime = "", nil
+		c := starts()
+		Expect(round(c)).To(Succeed())
+		uid, _ := begins(c)
+		Expect(uid).To(Equal("c1"))
+		Expect(claims(c)).To(ConsistOf("data-0"))
+
+		By("also when the spec changed after chorister read it")
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1 " + beginsMark + unbornFrom}
+		w.db.Spec.RestoreFrom = unbornFrom
+		c = starts()
+		late := interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, o client.Object, p client.Patch, opts ...client.PatchOption) error {
+			if o.GetName() == w.db.Name {
+				approves(c, wants("", nil))
+			}
+			return c.Patch(ctx, o, p, opts...)
+		}})
+		Expect(apierrors.IsConflict(round(late))).To(BeTrue())
+		uid, _ = begins(c)
+		Expect(uid).To(Equal("c1"))
+		Expect(log.GetEvents()).To(BeEmpty())
+
+		By("and another promotion copies nothing over an approval on which chorister began to delete just now")
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1 " + beginsMark + unbornFrom}
+		c = starts()
+		pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "pay-2"}, Status: choristerv1alpha1.ChoPromotionRequestStatus{Content: &choristerv1alpha1.PromotionContent{}}}
+		Expect(apierrors.IsConflict(wants("", nil).copyTo(ctx, c, "bank-pay", pr, func() error {
+			refresh(c)
+			w.db.Annotations[givesUpAnnotation] += " " + begunMark + unbornFolder
+			return c.Update(ctx, w.db)
+		}))).To(BeTrue())
+		refresh(c)
+		Expect(w.db.Spec.RestoreFrom).To(Equal(unbornFrom))
+
+		By("and makes nothing either once its volume is gone")
+		w.db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1 " + beginsMark + unbornFrom + " " + begunMark + unbornFolder}
+		w.db.Spec.RestoreFrom, w.cluster, w.claim = "", nil, nil
+		c = starts()
+		Expect(round(c)).To(MatchError(ContainSubstring("Its spec says something else by now")))
+		uid, _ = begins(c)
+		Expect(uid).To(BeEmpty())
+	})
+
+	It("is replaced as the approvers read, or the promotion waits for the bucket or is over", func() {
+		c := starts()
+		saw, _, _ := asks(c, wants("", nil))
+		Expect(saw).To(HavePrefix("ChoDatabase main begins again empty"))
+		w.away = true
+		Expect(tries(c, wants("", nil), saw)).To(beWaiting("can't look into the bucket"))
+		w.away, w.files = false, []string{unbornFolder + "/wal_005/00000002.history.lz4"}
+		Expect(tries(c, wants("", nil), saw)).To(And(Not(beWaiting("")), MatchError(ContainSubstring("it has files in the bucket"))))
+		refresh(c)
+		Expect(w.db.Spec.RestoreFrom).To(Equal(unbornFrom))
+
+		By("and copying once more doesn't take the approval away")
+		w.files = nil
+		Expect(tries(c, wants("", nil), saw)).To(Succeed())
+		w.away = true
+		Expect(tries(c, wants("", nil), saw)).To(Succeed())
+		w.away = false
+		for range 5 {
+			_ = round(c)
+		}
+		uid, _ := begins(c)
+		Expect(uid).NotTo(Equal("c1"))
+		Expect(tries(c, wants("", nil), saw)).To(Succeed(), "it's done")
+	})
+
+	It("has a request wait while the bucket is away at the approval, changes nothing before, and goes on by itself", func() {
+		w.namespace.Annotations = madeByChorister("bank-pay")
+		w.app.Namespace = "default"
+		app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "bank"}, Spec: choristerv1alpha1.ChoApplicationSpec{
+			Owners: []string{"owner@example.com"}, Domains: []choristerv1alpha1.DomainSpec{{Name: "pay"}},
+			Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential", Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"developer"}}}}}
+		sandbox := SandboxNamespace("bank", "pay", "dana")
+		wanted := wants(unbornOther, nil)[0].object.(*choristerv1alpha1.ChoDatabase)
+		wanted.Namespace = sandbox
+		pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "never-began"},
+			Spec: choristerv1alpha1.ChoPromotionRequestSpec{Application: "bank", Domain: "pay", Sandbox: "dana", RequestedBy: "dana@example.com"}}
+		for _, o := range []client.Object{&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: sandbox, Annotations: madeByChorister(sandbox)}}, app, wanted, pr} {
+			Expect(k8sClient.Create(ctx, o)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, o))).To(Succeed()) })
+		}
+		putOnRecord(app)
+		c := starts()
+		r := &ChoPromotionRequestReconciler{Client: k8sClient, Scheme: scheme.Scheme, AuditLogger: &switchLogger{without: "SandboxComponent"}, ClusterClients: oneCluster{c: c}}
+		next := func() string {
+			GinkgoHelper()
+			for range 4 {
+				_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(pr)})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pr), pr)).To(Succeed())
+			return pr.Status.Phase
+		}
+		waits := func() string {
+			if one := meta.FindStatusCondition(pr.Status.Conditions, conditionDatabasesSettled); one != nil {
+				return one.Message
+			}
+			return ""
+		}
+		Expect(next()).To(Equal(choristerv1alpha1.PromotionPending), "%+v", pr.Status.Conditions)
+		Expect(pr.Status.Content.Warnings).To(ContainElement(HavePrefix("ChoDatabase main begins again with the backup " + unbornOther)))
+		w.away = true
+		Expect(next()).To(Equal(choristerv1alpha1.PromotionPending), "with a backup too")
+		Expect(waits()).To(ContainSubstring("can't look into the bucket"))
+		w.away = false
+		Expect(next()).To(Equal(choristerv1alpha1.PromotionPending))
+		Expect(waits()).To(BeEmpty())
+
+		By("and without a backup")
+		wanted.Spec.RestoreFrom = ""
+		Expect(k8sClient.Update(ctx, wanted)).To(Succeed())
+		pr = &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "never-began-empty"}, Spec: pr.Spec}
+		Expect(k8sClient.Create(ctx, pr)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, pr))).To(Succeed()) })
+		Expect(next()).To(Equal(choristerv1alpha1.PromotionPending), "%+v", pr.Status.Conditions)
+		Expect(pr.Status.Content.Warnings).To(ContainElement(HavePrefix("ChoDatabase main begins again empty")))
+		w.away = true
+		pr.Status.Approvals = []choristerv1alpha1.PromotionApproval{{Approver: "ben@example.com", Role: "developer", ApprovedAt: metav1.Now()}}
+		Expect(k8sClient.Status().Update(ctx, decided(pr))).To(Succeed())
+		Expect(next()).To(Equal(choristerv1alpha1.PromotionPending))
+		Expect(waits()).To(And(ContainSubstring("can't look into the bucket"), ContainSubstring("changes nothing before")))
+		Expect(query.PromotionState(pr)).To(ContainSubstring("can't look into the bucket"))
+		refresh(c)
+		Expect(w.db.Spec.RestoreFrom).To(Equal(unbornFrom))
+		w.away = false
+		Expect(next()).To(Equal(choristerv1alpha1.PromotionExecuting))
+		Expect(waits()).To(BeEmpty())
+		refresh(c)
+		Expect(w.db.Spec.RestoreFrom).To(BeEmpty())
+		for range 3 {
+			_ = round(c)
+		}
+		cluster, err := clusterNow(ctx, c, client.ObjectKey{Namespace: "bank-pay", Name: "pay-main"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cluster).NotTo(Or(BeNil(), HaveField("GetUID()", BeEquivalentTo("c1"))))
+		Expect(beginningOf(cluster)).To(BeEmpty())
 	})
 
 	It("doesn't begin empty on an approval to begin again with a backup, when its machine is gone", func() {

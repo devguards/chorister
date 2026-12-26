@@ -580,8 +580,9 @@ means:
     StackGres, not its folder in the bucket, not the age of its volumes, and only after a try to start it failed. Any doubt keeps it, and the refusal names the doubt. All of this again right before
     it deletes. `DatabaseBeginsAgain` names what was deleted. Tried on a cluster on 2026-12-26 (StackGres 1.19.8, Patroni 4.1.5, one instance), after a wrong time and after a path with nothing in it: with the right
     path all rows were there a minute and a half after the approval, and without one it began empty. Refused as they should be: during the first try, with the bucket away, for a database that ran, also while its pod was gone, and
-    for an older request from before it ran. The Endpoints of Patroni can't be deleted by hand, `chorister-services` refuses that for administrators too. If the bucket is away when a promotion without
-    `spec.restoreFrom` is approved, it hangs and has to be asked for again (CHECKLIST.md). Not tried: `ha`, a volume that an administrator made, and the bucket going away after the deletion has begun.
+    for an older request from before it ran. The Endpoints of Patroni can't be deleted by hand, `chorister-services` refuses that for administrators too. If the bucket is away when such a
+    promotion is approved, it waits (`DatabasesSettled`), changes nothing, and goes on by itself. The approval is only for the beginning that the approvers read: while chorister deletes on it, a promotion
+    with another one waits, so production can't begin empty in place of the approved backup (both tested, not tried on a cluster). Not tried: `ha`, a volume that an administrator made, and the bucket going away after the deletion has begun.
   - **A few rows, while it runs:** chorister does nothing for that. What an administrator can do is in docs/restore-a-database.md, tried on the same day.
   - **Before a deletion** of an application, a domain or an archived database, chorister makes a last backup of each database in production that goes
     with it. Only one that began after somebody asked for the deletion counts, and only once it is complete in the bucket. Until then no namespace

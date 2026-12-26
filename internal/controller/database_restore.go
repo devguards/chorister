@@ -136,6 +136,9 @@ func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *chorist
 	if plan.app == nil || hasRestored(db) || db.Spec.RestoreFrom == "" && db.Annotations[givesUpAnnotation] == "" {
 		return nil
 	}
+	if another := anotherIsApproved(db, db); another != "" {
+		return restoreError(another + ". Its spec says something else by now, so chorister deletes nothing and makes nothing. It goes on once spec.restoreFrom and spec.restoreTime are as approved")
+	}
 	if db.Spec.RestoreFrom == "" {
 		return r.makeRoom(ctx, db, plan, "")
 	}
@@ -283,8 +286,8 @@ func (r *ChoDatabaseReconciler) recordRestored(ctx context.Context, app *chorist
 }
 
 // givesUpAnnotation is on a ChoDatabase in production that begins again with its backup, because its data can't come back. It
-// has the name of the promotion request, and the UIDs of the volume claims and the SGCluster that its approvers gave up. A
-// promotion copies no annotations, so nobody can write it in a sandbox.
+// has the name of the promotion request, the UIDs of the volume claims and the SGCluster that its approvers gave up, and how they read that
+// it begins (beginsMark): with another spec it allows nothing. A promotion copies no annotations, so nobody can write it in a sandbox.
 const givesUpAnnotation = "chorister.dev/gives-up"
 
 // gaveUp tells whether the approvers gave up the object with this UID for the backup of obj.
@@ -388,11 +391,17 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 			return restoreError("It begins again as soon as " + left.doubt)
 		case left.unread:
 			return nil // It goes on until chorister can look.
+		case left.doubt == "" && begins && len(left.claims) == 0:
+			if cluster != nil {
+				return restoreError("It begins again as soon as its SGCluster is gone")
+			}
+			return nil // The approval stays until the next SGCluster is there, so that no other promotion comes in between.
 		case left.doubt == "":
 			claims, what, folder = left.claims, left.says(name.Name), left.folder
 		}
 	}
-	if len(claims) == 0 || len(loose) > 0 || cluster != nil && !gaveUp(db, string(cluster.GetUID())) ||
+	_, approved := approvedBeginning(db)
+	if len(claims) == 0 || len(loose) > 0 || approved != howBegins(db) || cluster != nil && !gaveUp(db, string(cluster.GetUID())) ||
 		slices.ContainsFunc(claims, func(c corev1.PersistentVolumeClaim) bool { return !gaveUp(db, string(c.UID)) }) {
 		before := db.DeepCopy()
 		delete(db.Annotations, givesUpAnnotation)
@@ -402,6 +411,22 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 		return restoreError(wouldBeEmpty + problem)
 	} else if problem != "" {
 		return nil
+	}
+	// Before the event and all that is deleted. And only as long as db is as it was read: another promotion can have changed its spec just now.
+	onlyApproved, _, _ := strings.Cut(db.Annotations[givesUpAnnotation], " "+begunMark)
+	onlyApproved = strings.TrimSuffix(onlyApproved, " "+lostMark)
+	if !isReplaced(db) {
+		before, mark := db.DeepCopy(), lostMark
+		if folder != "" {
+			mark = begunMark + folder
+		}
+		marked := db.DeepCopy()
+		marked.Annotations[givesUpAnnotation] += " " + mark
+		if err := r.Patch(ctx, marked, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+			return fmt.Errorf("note that %s is replaced: %w", name.Name, err)
+		}
+		db.Annotations = marked.Annotations
+		db.SetResourceVersion(marked.GetResourceVersion()) // The rest of db isn't saved yet.
 	}
 	if !begins {
 		details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "givenUp": what,
@@ -416,19 +441,10 @@ func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alp
 		} else if last := db.Status.LastBackup; last != nil && last.Path == db.Spec.RestoreFrom {
 			details["backupOf"] = last.StartedAt.UTC().Format(time.RFC3339)
 		}
-		event := newAuditEvent(plan.app, "DatabaseBeginsAgain", auditActorController, auditResultStarted, details, string(db.UID), db.Annotations[givesUpAnnotation])
+		event := newAuditEvent(plan.app, "DatabaseBeginsAgain", auditActorController, auditResultStarted, details, string(db.UID), onlyApproved)
 		event.Domain = db.Spec.Domain
 		if err := writeAudit(ctx, r.Client, r.AuditLogger, plan.app, event); err != nil {
 			return err
-		}
-		if folder != "" && markOf(db) == "" {
-			before := db.DeepCopy()
-			db.Annotations[givesUpAnnotation] += " " + begunMark + folder
-			marked := db.DeepCopy()
-			if err := r.Patch(ctx, marked, client.MergeFrom(before)); err != nil {
-				return err
-			}
-			db.SetResourceVersion(marked.GetResourceVersion()) // The rest of db isn't saved yet.
 		}
 		uid := cluster.GetUID()
 		if err := r.Delete(ctx, cluster, client.Preconditions{UID: &uid}); client.IgnoreNotFound(err) != nil {
@@ -508,14 +524,14 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 	for _, r := range content {
 		db, ok := r.object.(*choristerv1alpha1.ChoDatabase)
 		there, isThere := production.get(r.kind, r.object.GetName()).(*choristerv1alpha1.ChoDatabase)
-		if !ok || !isThere {
+		if !ok || !isThere || isReplaced(there) { // Then it is given up already.
 			continue
 		}
 		if left, err := neverBegan(ctx, target, there); err != nil {
 			return nil, err
 		} else if left != nil {
 			if left.doubt == "" && left.with != wantedBeginning(db) {
-				one := givenUp{says: fmt.Sprintf("ChoDatabase %s begins again %s. What production has of it is deleted: %s", db.Name, beginsAs(db), left.says(sgClusterName(db)))}
+				one := givenUp{says: fmt.Sprintf("%s%s. What production has of it is deleted: %s", beginsAgain(db.Name), inWords(howBegins(db)), left.says(sgClusterName(db)))}
 				for i := range left.claims {
 					one.uids = append(one.uids, string(left.claims[i].UID))
 				}
@@ -548,8 +564,8 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 		if db.Spec.RestoreTime != nil {
 			with = "from its backups" + asOf(db.Spec.RestoreTime)
 		}
-		one := givenUp{says: fmt.Sprintf("ChoDatabase %s begins again %s. "+
-			"All others are given up: the database doesn't get them back, also if a disk still has them. %s", db.Name, with, what)}
+		one := givenUp{says: fmt.Sprintf("%s%s. "+
+			"All others are given up: the database doesn't get them back, also if a disk still has them. %s", beginsAgain(db.Name), with, what)}
 		if changes := there.Status.Changes; changes != nil {
 			one.until = fmt.Sprintf("Of ChoDatabase %s, chorister knows that all changes up to %s are in the bucket", db.Name, changes.Until.UTC().Format(time.RFC3339))
 		}
@@ -570,6 +586,9 @@ func isBrought(ctx context.Context, target client.Client, namespace string, db *
 	there, ok := production.get(kindDatabase, db.Name).(*choristerv1alpha1.ChoDatabase)
 	if !ok {
 		return false, nil
+	}
+	if isReplaced(there) {
+		return anotherIsApproved(there, db) == "", nil
 	}
 	left, err := neverBegan(ctx, target, there)
 	if err != nil {

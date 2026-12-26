@@ -552,6 +552,9 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 	if err != nil {
 		return err
 	}
+	if err := content.asRead(ctx, target, pr, production, gives); err != nil {
+		return err
+	}
 	for _, r := range content {
 		if err := goOn(); err != nil {
 			return err
@@ -567,6 +570,12 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 				r.object.GetName(), errors.New("the one in production is still being deleted"))
 		}
 		before := obj.DeepCopyObject()
+		db, _ := r.object.(*choristerv1alpha1.ChoDatabase)
+		if there, ok := obj.(*choristerv1alpha1.ChoDatabase); ok {
+			if another := anotherIsApproved(there, db); another != "" { // since asRead looked
+				return apierrors.NewConflict(schema.GroupResource{Group: choristerv1alpha1.GroupVersion.Group, Resource: r.kind}, db.Name, errors.New(another))
+			}
+		}
 		setSpec()
 		if r.kind == kindNetwork && !equality.Semantic.DeepEqual(before, obj) {
 			notePromotion(obj, pr)
@@ -574,11 +583,12 @@ func (content promotionContent) copyTo(ctx context.Context, target client.Client
 		obj.SetLabels(r.object.GetLabels())
 		// Only what the approvers saw. The rest stays, also if the machine went just now.
 		if one, ok := gives[r.object.GetName()]; ok && r.kind == kindDatabase && pr.Status.Content != nil && slices.Contains(pr.Status.Content.Warnings, one.says) {
-			obj.SetAnnotations(map[string]string{givesUpAnnotation: pr.Name + " " + strings.Join(one.uids, " ")})
-		} else if r.kind == kindDatabase && markOf(obj) == "" {
+			obj.SetAnnotations(map[string]string{givesUpAnnotation: pr.Name + " " + strings.Join(one.uids, " ") + " " + beginsMark + howBegins(db), begunForAnnotation: nameFor(pr)})
+		} else if r.kind == kindDatabase && !isReplaced(obj) && obj.GetAnnotations()[begunForAnnotation] != nameFor(pr) {
 			// An earlier approval was for the spec before. If chorister deletes already, it has to finish.
 			noted := maps.Clone(obj.GetAnnotations())
 			delete(noted, givesUpAnnotation)
+			delete(noted, begunForAnnotation)
 			obj.SetAnnotations(noted)
 		}
 		if apierrors.IsNotFound(err) {

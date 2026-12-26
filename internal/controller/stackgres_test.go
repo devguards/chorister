@@ -1554,15 +1554,18 @@ var _ = Describe("A database with StackGres", func() {
 				Expect(err).NotTo(HaveOccurred())
 				Expect(gives["main"].says).To(HavePrefix("ChoDatabase main begins again from its backups as it was at 2026-11-26T14:30:00Z. All others are given up"))
 
-				db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1"}
-				Expect(c.Update(ctx, db)).To(Succeed())
 				r, work := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: log}, opened()
 				work.app = app
-				goesTo("2026-11-28T00:00:00Z")(db)
+				approved := func(at string) {
+					goesTo(at)(db)
+					db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1 " + beginsMark + howBegins(db)}
+					Expect(c.Update(ctx, db)).To(Succeed())
+				}
+				approved("2026-11-28T00:00:00Z")
 				Expect(r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", work)).To(Succeed())
 				Expect(c.Get(ctx, client.ObjectKeyFromObject(its), its)).To(Succeed(), "nothing brings it back")
 				Expect(log.GetEvents()).To(BeEmpty())
-				goesTo("2026-11-26T14:30:00Z")(db)
+				approved("2026-11-26T14:30:00Z")
 				Expect(r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", work)).To(MatchError(ContainSubstring("begins again with its backup")))
 				Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(its), its))).To(BeTrue())
 				Expect(log.GetEvents()).To(ConsistOf(HaveField("Details", And(HaveKeyWithValue("asItWasAt", "2026-11-26T14:30:00Z"), Not(HaveKey("backupOf"))))))
@@ -1682,7 +1685,7 @@ var _ = Describe("A database with StackGres", func() {
 								want = append(want, string(o.GetUID()))
 							}
 						}
-						Expect(there.Annotations).To(HaveKeyWithValue(givesUpAnnotation, strings.Join(want, " ")))
+						Expect(there.Annotations).To(HaveKeyWithValue(givesUpAnnotation, strings.Join(append(want, beginsMark+of), " ")))
 					} else {
 						Expect(there.Annotations).To(BeEmpty())
 					}
@@ -1734,7 +1737,7 @@ var _ = Describe("A database with StackGres", func() {
 			It("and an approval doesn't outlive the return of the machine when the bucket has a problem", func() {
 				namespace, db := databaseAtWork()
 				db.UID, db.Spec.RestoreFrom, db.Status.LastBackup = "d", of, inProduction(of).Status.LastBackup
-				db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1"}
+				db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1 " + beginsMark + of}
 				writes := 0
 				app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank", UID: "a"}}
 				c := withStackGres(&writes, append(append(on("data", "u1", "m2"), node("m1"), node("m2")), namespace, db, app,
@@ -1749,7 +1752,8 @@ var _ = Describe("A database with StackGres", func() {
 				Expect(err).NotTo(HaveOccurred(), "it deletes on the approval from weeks ago")
 
 				By("and with one, it is deleted once the backup can be read, and not made again before that")
-				db.Annotations = map[string]string{givesUpAnnotation: "pay-2 u1 c1"}
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+				db.Annotations = map[string]string{givesUpAnnotation: "pay-2 u1 c1 " + beginsMark + of}
 				key, there := client.ObjectKey{Namespace: "bank-pay", Name: "pay-main"}, &unstructured.Unstructured{}
 				there.SetGroupVersionKind(sgClusterGVK)
 				Expect(r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", broken)).To(Succeed())
@@ -1757,13 +1761,34 @@ var _ = Describe("A database with StackGres", func() {
 				Expect(r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", fixed)).To(BeAssignableToTypeOf(restoreError("")))
 				Expect(r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", broken)).To(MatchError(ContainSubstring("the Secret has no key")))
 				Expect(apierrors.IsNotFound(c.Get(ctx, key, there))).To(BeTrue())
+
+				By("and no other promotion comes in between")
+				_, without := databaseAtWork()
+				pr := &choristerv1alpha1.ChoPromotionRequest{ObjectMeta: metav1.ObjectMeta{Name: "pay-3"}, Status: choristerv1alpha1.ChoPromotionRequestStatus{Content: &choristerv1alpha1.PromotionContent{}}}
+				err = promotionContent{{kindDatabase, without}}.copyTo(ctx, c, "bank-pay", pr, func() error { return nil })
+				Expect(err).To(And(BeAssignableToTypeOf(&notAsRead{}), MatchError(ContainSubstring("approved in request pay-2 that it begins again with the backup "+of))))
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+				Expect(db.Spec.RestoreFrom).To(Equal(of))
+
+				By("also when its SGCluster was gone before the approval")
+				namespace, db = databaseAtWork()
+				db.UID, db.Spec.RestoreFrom, db.Status.LastBackup = "d", of, inProduction(of).Status.LastBackup
+				db.Annotations = map[string]string{givesUpAnnotation: "pay-2 u1 " + beginsMark + of}
+				app.ResourceVersion = ""
+				c = withStackGres(&writes, append(append(on("data", "u1", "m2"), node("m1")), namespace, db, app, ofStackGres(db, sgObjectStorageGVK, map[string]any{"type": "s3Compatible"}))...)
+				r.Client = c
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(db), db)).To(Succeed())
+				Expect(r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", fixed)).To(BeAssignableToTypeOf(restoreError("")))
+				Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: "bank-pay", Name: "data"}, &corev1.PersistentVolumeClaim{}))).To(BeTrue())
+				err = promotionContent{{kindDatabase, without}}.copyTo(ctx, c, "bank-pay", pr, func() error { return nil })
+				Expect(err).To(And(BeAssignableToTypeOf(&notAsRead{}), MatchError(ContainSubstring("approved in request pay-2 that it begins again with the backup "+of))))
 			})
 
 			DescribeTable("and deletes only what they gave up", func(gone bool, gaveUp string, more []client.Object) {
 				namespace, db := databaseAtWork()
 				db.UID, db.Spec.RestoreFrom, db.Status.LastBackup = "d", of, inProduction(of).Status.LastBackup
 				if gaveUp != "" {
-					db.Annotations = map[string]string{givesUpAnnotation: "pay-1 " + gaveUp}
+					db.Annotations = map[string]string{givesUpAnnotation: "pay-1 " + gaveUp + " " + beginsMark + of}
 				}
 				writes, log, work := 0, audit.NewMemoryLogger(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main"}}
 				app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank", UID: "a"}}

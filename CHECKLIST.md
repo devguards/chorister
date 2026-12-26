@@ -50,22 +50,20 @@ Here is only what somebody would notice, the most important first. Finished line
       the volume was lost and another one has its name, the database has to be archived and deleted before the next try, or its application or domain deleted.
       The same goes for one that somebody deleted past the rules: its volume claim is still there, so it comes back with that data, and going back to the backup takes
       the whole time in the archive.
-- [ ] **A promotion that should replace a database that never began hangs if the bucket is away when it is approved** and it has no `spec.restoreFrom` (seen on a cluster).
-      Its approvers read that the database begins again empty. chorister then isn't sure any more, takes `spec.restoreFrom` out in production and replaces nothing: the
-      request stays `Executing`, also when the bucket is back, and `Ready` doesn't say that it has to be asked for again. Before it copies, chorister only looks whether it would delete
-      something that the approvers didn't see (`gives` in chopromotionrequest_controller.go), and not whether it still deletes what they did see. `sayRestored` stops when `spec.restoreFrom` is empty.
+- [ ] **Between copying and deleting, a promotion can still turn out other than its approvers read** (by reading the code). If the last try to begin with the old backup
+      succeeds in those seconds, the database stays with that data, which is right, but the request then ends as `Completed`. If the bucket goes away in them, chorister waits, and
+      without `spec.restoreFrom` `Ready` doesn't say so.
+- [ ] **Nobody looked at a promotion that archives a database while it is being replaced** (its sandbox doesn't have the database any more). It doesn't wait, and no test covers it.
+- [ ] **A database that runs with its backup isn't noted as restored if a promotion took `spec.restoreFrom` out before it ran** (tested). Later requests then say that it goes on to
+      begin, no event names the backup, and if its machine is lost, its last backup can't be promoted: the data can only come back by hand.
 - [ ] **Approvers aren't told that a path has no backup** (seen). Without `spec.restoreTime`, chorister doesn't look into the bucket, so a request with a path
       where nothing is has no warning, and the database never starts.
-- [ ] **First: production can begin empty though a promotion approved a backup** (seen in a test, no real data). It happens when a second promotion without
-      `restoreFrom` comes while chorister makes room for the first. The second has to wait.
-- [ ] **First: a database that runs isn't noted as restored if a promotion took `restoreFrom` out while it was still reading the backup** (seen in a test). If its
-      machine is lost later, its own last backup can't be promoted.
 - [ ] **After a change of the bucket in the ChoCluster, an empty new bucket counts as a sign that a database never ran** (seen in a test). So does a disk with
       older data whose PersistentVolume somebody wrote by hand after the claim. Either should be a doubt.
 - [ ] **The SGBackup of an earlier try is used again** (seen in a test), also if it names another backup or bucket than the one that people approved.
 - [ ] **Going back to a certain time trusts the clock of the bucket, and takes a backup of which most files are gone** (seen in a test).
-- [ ] **Five conditions for beginning again have no test**: more than one backup folder is a doubt, the UID in the record of the application, the same beginning isn't
-      deleted after the approval, the mark keeps the approval, and a request asks again if its approvers didn't see what goes.
+- [ ] **Four conditions for beginning again have no test**: more than one backup folder is a doubt, the UID in the record of the application, the same beginning isn't
+      deleted after the approval, and a request asks again if its approvers didn't see what goes.
 - [ ] **Files of a deleted database stay in the bucket for good.** Nobody deletes them, and they are encrypted only if the bucket does that.
 - [ ] **Grafana loses users and dashboards that people added** when its pod starts again: it has no volume.
 - [ ] **Production in a second cluster isn't fit for use** (by reading). With the admission rules over there, promotions fail and

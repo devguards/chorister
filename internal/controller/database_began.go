@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -53,6 +54,19 @@ type unborn struct {
 // has of that goes with its SGCluster. Only the bucket can still say before the volume claims follow whether its last try succeeded after all.
 const begunMark = "never-began="
 
+// lostMark is there in place of begunMark once chorister deletes a database whose data can't come back.
+const lostMark = "data-lost"
+
+// beginsMark begins what is in givesUpAnnotation of how the approvers read that the database begins again, as howBegins says it.
+const (
+	beginsMark  = "begins="
+	beginsEmpty = "empty"
+)
+
+// begunForAnnotation names the promotion that gave a database its latest approval to begin again. It stays when that is done or over, so that the same
+// promotion, when it has to copy once more, doesn't look for what it has replaced already.
+const begunForAnnotation = "chorister.dev/begins-again-for"
+
 // markOf returns the folder in begunMark, or nothing.
 func markOf(obj client.Object) string {
 	for field := range strings.FieldsSeq(obj.GetAnnotations()[givesUpAnnotation]) {
@@ -61,6 +75,113 @@ func markOf(obj client.Object) string {
 		}
 	}
 	return ""
+}
+
+// isReplaced tells whether chorister has begun to delete what is left of obj, on the approval in givesUpAnnotation. From then on only that can go on:
+// what was deleted doesn't come back for another promotion.
+func isReplaced(obj client.Object) bool {
+	return markOf(obj) != "" || slices.Contains(strings.Fields(obj.GetAnnotations()[givesUpAnnotation]), lostMark)
+}
+
+// howBegins says for beginsMark how db begins, by its spec.
+func howBegins(db *choristerv1alpha1.ChoDatabase) string {
+	switch {
+	case db.Spec.RestoreFrom == "":
+		return beginsEmpty
+	case db.Spec.RestoreTime == nil:
+		return db.Spec.RestoreFrom
+	}
+	return db.Spec.RestoreFrom + "@" + db.Spec.RestoreTime.UTC().Format(time.RFC3339)
+}
+
+// approvedBeginning returns the request with the approval that obj begins again, and what howBegins said of it then.
+func approvedBeginning(obj client.Object) (request, begins string) {
+	fields := strings.Fields(obj.GetAnnotations()[givesUpAnnotation])
+	if len(fields) == 0 {
+		return "", ""
+	}
+	for _, field := range fields {
+		if how, ok := strings.CutPrefix(field, beginsMark); ok {
+			begins = how
+		}
+	}
+	return fields[0], begins
+}
+
+// inWords says for people what howBegins says.
+func inWords(begins string) string {
+	from, at, timed := strings.Cut(begins, "@")
+	switch {
+	case begins == beginsEmpty:
+		return "empty, without a backup"
+	case timed:
+		return "with the backup " + from + " as it was at " + at
+	}
+	return "with the backup " + from
+}
+
+// anotherIsApproved says that chorister replaces there, a database in production, on the approval of another beginning than db wants, or nothing.
+func anotherIsApproved(there, db *choristerv1alpha1.ChoDatabase) string {
+	request, begins := approvedBeginning(there)
+	if !isReplaced(there) || begins == howBegins(db) {
+		return ""
+	}
+	return fmt.Sprintf("ChoDatabase %s in production is being replaced: it was approved in request %s that it begins again %s", db.Name, request, inWords(begins))
+}
+
+// beginsAgain begins what the approvers read of a database that is replaced.
+func beginsAgain(name string) string { return "ChoDatabase " + name + " begins again " }
+
+// notAsRead says why production can't get now what the approvers of a promotion read of a database.
+type notAsRead struct {
+	message string
+	// waits says that it can soon, without another approval.
+	waits bool
+}
+
+func (e *notAsRead) Error() string { return e.message }
+
+// asRead returns a notAsRead if a promotion would now do something else with a database in production than its approvers read. gives is what
+// givesUp returns now.
+func (content promotionContent) asRead(ctx context.Context, target client.Client, pr *choristerv1alpha1.ChoPromotionRequest, production promotionContent, gives map[string]givenUp) error {
+	for _, r := range content {
+		db, ok := r.object.(*choristerv1alpha1.ChoDatabase)
+		there, isThere := production.get(r.kind, r.object.GetName()).(*choristerv1alpha1.ChoDatabase)
+		if !ok || !isThere || pr.Status.Content == nil {
+			continue
+		}
+		if another := anotherIsApproved(there, db); another != "" {
+			return &notAsRead{waits: true, message: another + ". This promotion wants something else, so it waits until that is done, and changes nothing before"}
+		}
+		if isReplaced(there) || there.Annotations[begunForAnnotation] == nameFor(pr) {
+			continue
+		}
+		for _, saw := range pr.Status.Content.Warnings {
+			now, given := gives[db.Name]
+			if !strings.HasPrefix(saw, beginsAgain(db.Name)) || now.says == saw {
+				continue
+			}
+			left, err := neverBegan(ctx, target, there)
+			if err != nil {
+				return err
+			}
+			if !given && left != nil && (left.unread || left.doubt == "" && left.with != wantedBeginning(db)) {
+				return &notAsRead{waits: true, message: fmt.Sprintf("The approvers read that ChoDatabase %s begins again, and chorister has to be sure first that it never began: %s. "+
+					"The promotion waits for that, and changes nothing before", db.Name, cmp.Or(left.doubt, "it looks again"))}
+			}
+			why := "production has something else of it now"
+			if left != nil && left.doubt != "" {
+				why = left.doubt
+			}
+			return &notAsRead{message: fmt.Sprintf("The approvers read that ChoDatabase %s begins again, and it can't any more: %s", db.Name, why)}
+		}
+	}
+	return nil
+}
+
+// nameFor is what begunForAnnotation has for pr. A name can be used again.
+func nameFor(pr *choristerv1alpha1.ChoPromotionRequest) string {
+	return pr.Name + "/" + string(pr.UID)
 }
 
 // beginningOf returns the SGBackup that an SGCluster was to begin with, or nothing.
@@ -275,12 +396,4 @@ func (left *unborn) says(cluster string) string {
 		text += ": it was to begin with SGBackup " + left.with + ", and nothing ever ran in it"
 	}
 	return text
-}
-
-// beginsAs says how a database begins in place of one that never did.
-func beginsAs(db *choristerv1alpha1.ChoDatabase) string {
-	if db.Spec.RestoreFrom == "" {
-		return "empty, without a backup"
-	}
-	return "with the backup " + db.Spec.RestoreFrom + asOf(db.Spec.RestoreTime)
 }

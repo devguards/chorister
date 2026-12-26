@@ -190,14 +190,22 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchivedDependency",
 				fmt.Sprintf("Promotion blocked: %s. Put what they use into the sandbox, or take out what refers to it, and ask again", opening.Some(uses, "; ")))
 		}
+		gives, err := content.givesUp(ctx, production, pr.Spec.Application+"-"+pr.Spec.Domain, there)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := content.asRead(ctx, production, pr, there, gives); err != nil {
+			return r.notAsRead(ctx, pr, err)
+		}
+		if meta.RemoveStatusCondition(&pr.Status.Conditions, conditionDatabasesSettled) {
+			if err := r.Status().Update(ctx, pr); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		if problem, err := content.cantRestore(ctx, production, pr.Spec.Application+"-"+pr.Spec.Domain, there); err != nil {
 			return ctrl.Result{}, err
 		} else if problem != "" {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "CantRestore", "Promotion blocked: "+problem)
-		}
-		gives, err := content.givesUp(ctx, production, pr.Spec.Application+"-"+pr.Spec.Domain, there)
-		if err != nil {
-			return ctrl.Result{}, err
 		}
 		for _, one := range gives {
 			if !slices.Contains(pr.Status.Content.Warnings, one.says) {
@@ -240,14 +248,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	// Initial state: set to Pending
 	if pr.Status.Phase == "" {
-		pr.Status.Phase = "Pending"
-		setCondition(&pr.Status.Conditions, metav1.Condition{
-			Type:               "Pending",
-			Status:             metav1.ConditionTrue,
-			Reason:             "AwaitingApproval",
-			Message:            "Promotion request is awaiting required approvals",
-			ObservedGeneration: pr.Generation,
-		})
+		toPending(pr)
 		if err := r.Status().Update(ctx, pr); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -343,7 +344,9 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, reason, fmt.Sprintf("Failed to %s: %v", what, err))
 		}
 
-		if err := content.copyTo(ctx, production, prodNs, pr, goOn); err != nil {
+		if err := content.copyTo(ctx, production, prodNs, pr, goOn); goerrors.As(err, new(*notAsRead)) {
+			return r.notAsRead(ctx, pr, err)
+		} else if err != nil {
 			return ctrl.Result{}, end(err, "ExecutionFailed", "copy resources")
 		}
 
@@ -366,6 +369,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, err
 		}
 
+		meta.RemoveStatusCondition(&pr.Status.Conditions, conditionDatabasesSettled)
 		pr.Status.CompiledWithRevision = pr.Spec.CompiledWithRevision
 		setCondition(&pr.Status.Conditions, metav1.Condition{
 			Type:               choristerv1alpha1.PromotionCopied,
@@ -382,6 +386,38 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// toPending has a new request wait for its approvals.
+func toPending(pr *choristerv1alpha1.ChoPromotionRequest) {
+	pr.Status.Phase = choristerv1alpha1.PromotionPending
+	setCondition(&pr.Status.Conditions, metav1.Condition{
+		Type:               choristerv1alpha1.PromotionPending,
+		Status:             metav1.ConditionTrue,
+		Reason:             "AwaitingApproval",
+		Message:            "Promotion request is awaiting required approvals",
+		ObservedGeneration: pr.Generation,
+	})
+}
+
+// conditionDatabasesSettled is there, and False, while a promotion waits because production can't get now what its approvers read of a database.
+const conditionDatabasesSettled = "DatabasesSettled"
+
+// notAsRead has a promotion wait, or ends it, by what asRead returned.
+func (r *ChoPromotionRequestReconciler) notAsRead(ctx context.Context, pr *choristerv1alpha1.ChoPromotionRequest, err error) (ctrl.Result, error) {
+	why := (*notAsRead)(nil)
+	if !goerrors.As(err, &why) {
+		return ctrl.Result{}, err
+	}
+	if !why.waits {
+		return ctrl.Result{}, r.askAgain(ctx, pr, "NotReplaced", why.message)
+	}
+	if pr.Status.Phase == "" {
+		toPending(pr)
+	}
+	setCondition(&pr.Status.Conditions, metav1.Condition{Type: conditionDatabasesSettled, Status: metav1.ConditionFalse, Reason: "Waiting",
+		Message: why.message, ObservedGeneration: pr.Generation})
+	return ctrl.Result{RequeueAfter: clusterRetryInterval}, r.Status().Update(ctx, pr)
 }
 
 const (
@@ -699,6 +735,7 @@ func (r *ChoPromotionRequestReconciler) moveTo(ctx context.Context, pr *choriste
 func endWaiting(pr *choristerv1alpha1.ChoPromotionRequest) bool {
 	changed := meta.RemoveStatusCondition(&pr.Status.Conditions, conditionChangesRecorded)
 	changed = meta.RemoveStatusCondition(&pr.Status.Conditions, conditionClusterConnected) || changed
+	changed = meta.RemoveStatusCondition(&pr.Status.Conditions, conditionDatabasesSettled) || changed
 	for _, c := range slices.Clone(pr.Status.Conditions) {
 		before := c
 		switch c.Type {

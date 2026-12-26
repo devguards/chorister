@@ -80,7 +80,15 @@ The folder in the bucket is looked at once more before the volumes go, because t
 
 If one of these isn't so, the database stays, and the promotion is refused and says which. Without `spec.restoreFrom` it isn't refused, because the promotion can be about something else: the approvers then read that the database goes on to begin with its backup, and why.
 
-The same is looked at again when the last approval is there. If the bucket doesn't answer at that moment, a promotion with `spec.restoreFrom` is `Failed` (`CantRestore`), also if it could be approved before (tried): ask again when the bucket is back. **Without `spec.restoreFrom` it goes on and changes nothing** (tried): the request stays `Executing`, the database goes on to begin with its backup, and `Ready` doesn't say why, also when the bucket is back. Ask for the same promotion once more then (tried: it ran half a minute after that approval). Only if the bucket stops answering later than that, when chorister has begun to replace the database, does it wait for the bucket by itself (not tried on a cluster).
+The same is looked at again right before anything is copied, and **what the approvers read is what happens, or nothing is changed**:
+
+- If the bucket doesn't answer then, the request waits, with or without `spec.restoreFrom`. `DatabasesSettled` is `False` in its status and says what it waits for, and `chorister promote` shows that. It goes on by itself when the bucket is back.
+- If there is a sign by now that the database ran, the request is `Failed` (`NotReplaced`) and says which one.
+- Once chorister has begun to delete, only the approved beginning can follow. Another promotion that wants a different one waits until that is done, and its approvers read so. Without `spec.restoreFrom` it then leaves the database as it began.
+
+A few seconds lie between copying and deleting. If the database shows a sign in them that it ran, it stays with its data, and the request ends as if it had been replaced. Only the event `DatabaseBeginsAgain` in the audit log says for certain that it was.
+
+The first and the third are only tested, not tried on a cluster since the change. If the bucket is away when somebody **asks**, a request with `spec.restoreFrom` is still `Failed` (`CantRestore`), because nobody could tell its approvers what is deleted. Ask again when the bucket is back.
 
 Tried on a cluster on 2026-12-26 with StackGres 1.19.8 and Patroni 4.1.5, one instance. After a wrong time, the first try ended about 20 seconds after the container had started, and after a path with nothing in it 5 seconds after. From then on another promotion could take its place. With the right path, all 1001 rows were there about a minute and a half after the approval, and without a path it began empty. A request during the first try was refused, and so was one for a database that ran, also while its pod was gone, and an older request that had been made before it ran. Not tried: `ha`.
 
