@@ -183,9 +183,9 @@ func NotAuthor(app *choristerv1alpha1.ChoApplication, identity string) error {
 	case !known:
 		return fmt.Errorf("%s", opening.UnknownAuthors(app))
 	case isOneOf(authors, identity):
-		for _, other := range opening.Replaced(app) {
-			if isOneOf(other.WrittenBy, identity) {
-				return fmt.Errorf("%q made or changed the application %q that %s has a link with, and nobody approved a link with that one yet, so somebody else has to approve", identity, other.Name, app.Name)
+		for name, other := range opening.ChangedOther(app) {
+			if SamePerson(name, identity) && !isOneOf(opening.ChangedBy(app), identity) {
+				return fmt.Errorf("%q made or changed the application %q that %s has a link with, and nobody approved a link with that one yet, so somebody else has to approve", identity, other, app.Name)
 			}
 		}
 		return fmt.Errorf("%q changed application %q since the last approval, so somebody else has to approve", identity, app.Name)

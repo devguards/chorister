@@ -42,8 +42,10 @@ const howTo = `An update to this version of chorister would find no good seal on
 production, and the audit log would say that somebody wrote past chorister. If you want to add something:
 1. Leave the lists in vouch.Parts as they are, and put what is new into a list of its own at the end. For a new field in
    something that is one part as JSON, that list is empty ({}), and the field has omitempty. The comment on vouch.Parts says more.
-2. Where the new part is read, ask vouch.Version whether the seal knows it, and take the strictest value if not.
-3. Run this test once with ` + writeSeals + `=1. That adds a file for the new version. Never change or delete the file of an older one.`
+2. Where the new part is read, a seal from before must give the strictest value. If that isn't what a missing part means
+   anyway, ask vouch.Version whether the seal knows it.
+3. Run this test once with ` + writeSeals + `=1. That adds a file for the new version. Never change or delete the file of an older one.
+4. Test that nobody can change the new field without breaking the seal. This test can't notice a field that is in no list.`
 
 // sample is what is in a file: objects as one version of chorister sealed and saved them.
 type sample[T any] struct {

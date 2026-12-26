@@ -19,6 +19,7 @@ package opening
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -45,15 +46,23 @@ type trail struct {
 	// Since is when the first of them did.
 	Since time.Time `json:"since"`
 	// Unknown says that somebody else did, too.
-	Unknown bool   `json:"unknown,omitempty"`
-	Seal    string `json:"seal"`
+	Unknown bool `json:"unknown,omitempty"`
+	// Others are those of the Authors who didn't change this application, only made or changed another one that it
+	// has a link with, and which one. The first version of the seal has none: then all count as having changed this one.
+	Others map[string]string `json:"others,omitempty"`
+	Seal   string            `json:"seal"`
 }
 
 func (t *trail) parts(app *choristerv1alpha1.ChoApplication) vouch.Parts {
 	authors, _ := json.Marshal(t.Authors)
 	uid, name := Identity(app, t.Generation)
+	others := "" // as in a note from before there was this list
+	if len(t.Others) > 0 {
+		data, _ := json.Marshal(t.Others)
+		others = string(data)
+	}
 	return vouch.Parts{{"since approval", uid, app.Namespace, name, strconv.FormatInt(t.Generation, 10),
-		Wanted(app).Text(), t.Kept.Text(), string(authors), t.Since.UTC().Format(time.RFC3339Nano), strconv.FormatBool(t.Unknown)}}
+		Wanted(app).Text(), t.Kept.Text(), string(authors), t.Since.UTC().Format(time.RFC3339Nano), strconv.FormatBool(t.Unknown)}, {others}}
 }
 
 // trailOf returns what the annotation of app says. It isn't good if it is about another version of
@@ -101,10 +110,12 @@ func (c Content) Rules() Content {
 // stand is what of an application was approved, and what is known about the changes since.
 type stand struct {
 	content Content
-	// authors can't approve what waits. Of them, changed are those who changed the application itself.
-	authors, changed []string
-	since            time.Time
-	unknown          bool
+	// authors can't approve what waits. others are those of them who didn't change the application itself, with
+	// the name of the one that they made or changed.
+	authors []string
+	others  map[string]string
+	since   time.Time
+	unknown bool
 	// strangers have the name of an application that a way was approved for. The ways to them aren't in content.
 	strangers []Stranger
 }
@@ -136,7 +147,7 @@ func standing(app *choristerv1alpha1.ChoApplication, sealed bool) stand {
 	if !sealed || !good || refused {
 		return none
 	}
-	return stand{content: t.Kept, authors: t.Authors, changed: t.Authors, since: t.Since, unknown: t.Unknown}.know(in)
+	return stand{content: t.Kept, authors: t.Authors, others: t.Others, since: t.Since, unknown: t.Unknown}.know(in)
 }
 
 // StrictRules says what strictest is, for people.
@@ -176,7 +187,8 @@ func Note(before, after *choristerv1alpha1.ChoApplication, user string) string {
 	if before != nil {
 		was = standing(before, !Broken(before))
 	}
-	t := trail{Generation: after.Generation, Authors: slices.Clone(was.authors), Since: was.since, Unknown: was.unknown}
+	t := trail{Generation: after.Generation, Authors: slices.Clone(was.authors), Since: was.since, Unknown: was.unknown, Others: maps.Clone(was.others)}
+	delete(t.Others, user)
 	if t.Since.IsZero() {
 		t.Since = time.Now().UTC()
 	}
@@ -195,11 +207,16 @@ func ChangedSince(app *choristerv1alpha1.ChoApplication) time.Time {
 	return standing(app, !Broken(app)).since
 }
 
-// ChangedBy returns those of the Authors who changed app itself. The others made or changed an
-// application at the other end of a link, see Replaced. Once somebody changes app again, the note can't tell
-// them apart any more and they count as changed: they still can't approve.
+// ChangedBy returns those of the Authors who changed app itself.
 func ChangedBy(app *choristerv1alpha1.ChoApplication) []string {
-	return standing(app, !Broken(app)).changed
+	was := standing(app, !Broken(app))
+	return slices.DeleteFunc(slices.Clone(was.authors), func(author string) bool { return was.others[author] != "" })
+}
+
+// ChangedOther returns those of the Authors who didn't change app itself, with the name of the application that
+// they made or changed, at the other end of a link.
+func ChangedOther(app *choristerv1alpha1.ChoApplication) map[string]string {
+	return standing(app, !Broken(app)).others
 }
 
 // Authors returns who changed the spec of app since nothing waited for approval the last time.

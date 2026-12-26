@@ -130,16 +130,12 @@ func byAuthor(authors []author, m *choristerv1alpha1.ChoDomainMembership) (remar
 // those who made another application that it has a link with.
 func changedBy(app *choristerv1alpha1.ChoApplication) []author {
 	names, _ := opening.Authors(app)
-	changed := opening.ChangedBy(app)
+	others := opening.ChangedOther(app)
 	authors := make([]author, 0, len(names))
 	for _, name := range names {
 		did := fmt.Sprintf("changed application %q", app.Name)
-		if !slices.Contains(changed, name) {
-			for _, other := range opening.Replaced(app) {
-				if slices.Contains(other.WrittenBy, name) {
-					did = fmt.Sprintf("made or changed application %q, which %q has a link with", other.Name, app.Name)
-				}
-			}
+		if other := others[name]; other != "" {
+			did = fmt.Sprintf("made or changed application %q, which %q has a link with", other, app.Name)
 		}
 		authors = append(authors, author{name, did, opening.ChangedSince(app)})
 	}

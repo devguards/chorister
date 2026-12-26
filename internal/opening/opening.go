@@ -243,8 +243,11 @@ func Remarks(app *choristerv1alpha1.ChoApplication) string {
 	}
 	for _, other := range Replaced(app) {
 		remarks = append(remarks, other.Reason())
-		if len(other.WrittenBy) > 0 {
-			remarks = append(remarks, fmt.Sprintf("%s made or changed %s and can't approve this.", strings.Join(other.WrittenBy, ", "), other.Name))
+	}
+	others := ChangedOther(app)
+	for _, author := range authors {
+		if name := others[author]; name != "" {
+			remarks = append(remarks, fmt.Sprintf("%s made or changed %s and can't approve this.", author, name))
 		}
 	}
 	for _, name := range Wanted(app).names() {

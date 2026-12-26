@@ -122,10 +122,13 @@ func (s stand) know(in *choristerv1alpha1.InForce) stand {
 		}
 		s.strangers = append(s.strangers, Stranger{other, s.content.Others[other.Name]})
 		s.content = s.content.Without(other.Name)
-		s.authors = slices.Clone(s.authors)
+		s.authors, s.others = slices.Clone(s.authors), maps.Clone(s.others)
+		if s.others == nil {
+			s.others = map[string]string{}
+		}
 		for _, author := range other.WrittenBy {
 			if !slices.Contains(s.authors, author) {
-				s.authors = append(s.authors, author)
+				s.authors, s.others[author] = append(s.authors, author), other.Name
 			}
 		}
 		slices.Sort(s.authors)

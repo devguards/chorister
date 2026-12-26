@@ -1,0 +1,582 @@
+{
+ "bare": {
+  "app": {
+   "metadata": {},
+   "spec": {
+    "owners": null,
+    "policy": {
+     "compliance": "",
+     "promotion": {
+      "requiredApprovers": 0,
+      "allowedRoles": null
+     }
+    },
+    "domains": null
+   },
+   "status": {}
+  },
+  "note": {
+   "generation": 0,
+   "kept": {
+    "policy": {
+     "compliance": "",
+     "promotion": {
+      "requiredApprovers": 0,
+      "allowedRoles": null
+     }
+    }
+   },
+   "authors": null,
+   "since": "0001-01-01T00:00:00Z",
+   "seal": "v2:46d419e2042fdf77d62b3e38d288b36f967593b38776604a8826300051b16bea"
+  }
+ },
+ "filled": {
+  "app": {
+   "kind": "App.TypeMeta.Kind",
+   "apiVersion": "App.TypeMeta.APIVersion",
+   "metadata": {
+    "name": "App.ObjectMeta.Name",
+    "generateName": "App.ObjectMeta.GenerateName",
+    "namespace": "App.ObjectMeta.Namespace",
+    "selfLink": "App.ObjectMeta.SelfLink",
+    "uid": "App.ObjectMeta.UID",
+    "resourceVersion": "App.ObjectMeta.ResourceVersion",
+    "generation": 1,
+    "creationTimestamp": "2026-03-02T12:00:00Z",
+    "deletionTimestamp": "2026-03-02T12:00:00Z",
+    "deletionGracePeriodSeconds": 1,
+    "labels": {
+     "App.ObjectMeta.Labels.key": "App.ObjectMeta.Labels"
+    },
+    "annotations": {
+     "App.ObjectMeta.Annotations.key": "App.ObjectMeta.Annotations"
+    },
+    "ownerReferences": [
+     {
+      "apiVersion": "App.ObjectMeta.OwnerReferences.APIVersion",
+      "kind": "App.ObjectMeta.OwnerReferences.Kind",
+      "name": "App.ObjectMeta.OwnerReferences.Name",
+      "uid": "App.ObjectMeta.OwnerReferences.UID",
+      "controller": true,
+      "blockOwnerDeletion": true
+     }
+    ],
+    "finalizers": [
+     "App.ObjectMeta.Finalizers"
+    ],
+    "managedFields": [
+     {
+      "manager": "App.ObjectMeta.ManagedFields.Manager",
+      "operation": "App.ObjectMeta.ManagedFields.Operation",
+      "apiVersion": "App.ObjectMeta.ManagedFields.APIVersion",
+      "time": "2026-03-02T12:00:00Z",
+      "fieldsType": "App.ObjectMeta.ManagedFields.FieldsType",
+      "fieldsV1": {},
+      "subresource": "App.ObjectMeta.ManagedFields.Subresource"
+     }
+    ]
+   },
+   "spec": {
+    "owners": [
+     "App.Spec.Owners"
+    ],
+    "policy": {
+     "compliance": "App.Spec.Policy.Compliance",
+     "auditRetention": "App.Spec.Policy.AuditRetention",
+     "ha": {
+      "strategy": "App.Spec.Policy.HA.Strategy",
+      "clusters": {
+       "primary": "App.Spec.Policy.HA.Clusters.Primary",
+       "failover": "App.Spec.Policy.HA.Clusters.Failover"
+      }
+     },
+     "promotion": {
+      "requiredApprovers": 1,
+      "allowedRoles": [
+       "App.Spec.Policy.Promotion.AllowedRoles"
+      ],
+      "requireSecurityScan": true,
+      "requireTicketRef": true
+     },
+     "quotas": {
+      "defaultPerDomain": {
+       "cpu": "1",
+       "memory": "1",
+       "storage": "1"
+      }
+     },
+     "network": {
+      "egress": {
+       "allowlist": [
+        {
+         "host": "App.Spec.Policy.Network.Egress.Allowlist.Host",
+         "port": 1,
+         "criticality": "App.Spec.Policy.Network.Egress.Allowlist.Criticality",
+         "expectedLatency": "App.Spec.Policy.Network.Egress.Allowlist.ExpectedLatency",
+         "alertOnErrorRate": "App.Spec.Policy.Network.Egress.Allowlist.AlertOnErrorRate"
+        }
+       ]
+      },
+      "ingress": {
+       "allowedIdPs": [
+        {
+         "issuer": "App.Spec.Policy.Network.Ingress.AllowedIdPs.Issuer",
+         "jwksUri": "App.Spec.Policy.Network.Ingress.AllowedIdPs.JWKSUri"
+        }
+       ],
+       "allowAnonymousRoutes": true
+      }
+     },
+     "archiveRetention": "App.Spec.Policy.ArchiveRetention",
+     "sandbox": {
+      "maxIdleDays": 1,
+      "defaultBudgetPerDomain": 1,
+      "budgetAlertThreshold": 1
+     }
+    },
+    "domains": [
+     {
+      "name": "App.Spec.Domains.Name",
+      "owners": [
+       "App.Spec.Domains.Owners"
+      ],
+      "sensitivity": "App.Spec.Domains.Sensitivity",
+      "consumes": [
+       {
+        "domain": "App.Spec.Domains.Consumes.Domain",
+        "services": [
+         "App.Spec.Domains.Consumes.Services"
+        ],
+        "port": 1,
+        "computes": [
+         "App.Spec.Domains.Consumes.Computes"
+        ]
+       }
+      ],
+      "supplies": {
+       "services": [
+        "App.Spec.Domains.Supplies.Services"
+       ],
+       "port": 1,
+       "databases": [
+        {
+         "name": "App.Spec.Domains.Supplies.Databases.Name",
+         "access": "App.Spec.Domains.Supplies.Databases.Access"
+        }
+       ],
+       "consumers": [
+        {
+         "application": "App.Spec.Domains.Supplies.Consumers.Application",
+         "domain": "App.Spec.Domains.Supplies.Consumers.Domain"
+        }
+       ]
+      },
+      "sandbox": {
+       "budget": 1,
+       "maxIdleDays": 1
+      }
+     }
+    ],
+    "links": [
+     {
+      "name": "App.Spec.Links.Name",
+      "target": "App.Spec.Links.Target",
+      "targetDomain": "App.Spec.Links.TargetDomain",
+      "port": 1,
+      "consumers": [
+       "App.Spec.Links.Consumers"
+      ],
+      "computes": [
+       "App.Spec.Links.Computes"
+      ],
+      "auth": {
+       "type": "App.Spec.Links.Auth.Type"
+      },
+      "rateLimit": {
+       "requestsPerMinute": 1
+      },
+      "circuitBreaker": {
+       "consecutiveErrors": 1
+      }
+     }
+    ]
+   },
+   "status": {
+    "inForce": {
+     "spec": "App.Status.InForce.Spec",
+     "generation": 1,
+     "refused": 1,
+     "request": "App.Status.InForce.Request",
+     "approvedBy": [
+      "App.Status.InForce.ApprovedBy"
+     ],
+     "since": "2026-03-02T12:00:00Z",
+     "others": [
+      {
+       "name": "App.Status.InForce.Others.Name",
+       "uid": "App.Status.InForce.Others.UID",
+       "writtenBy": [
+        "App.Status.InForce.Others.WrittenBy"
+       ],
+       "unknown": true,
+       "since": "2026-03-02T12:00:00Z"
+      }
+     ],
+     "seal": "App.Status.InForce.Seal"
+    },
+    "conditions": [
+     {
+      "type": "App.Status.Conditions.Type",
+      "status": "App.Status.Conditions.Status",
+      "observedGeneration": 1,
+      "lastTransitionTime": "2026-03-02T12:00:00Z",
+      "reason": "App.Status.Conditions.Reason",
+      "message": "App.Status.Conditions.Message"
+     }
+    ],
+    "audited": {
+     "revision": 1,
+     "generation": 1,
+     "edits": 1,
+     "facts": [
+      "App.Status.Audited.Facts"
+     ],
+     "specParts": {
+      "App.Status.Audited.SpecParts.key": "App.Status.Audited.SpecParts"
+     },
+     "specKind": "App.Status.Audited.SpecKind",
+     "unedited": {
+      "App.Status.Audited.Unedited.key": "App.Status.Audited.Unedited"
+     },
+     "written": {
+      "App.Status.Audited.Written.key": "App.Status.Audited.Written"
+     },
+     "repeated": {
+      "App.Status.Audited.Repeated.key": {
+       "times": 1,
+       "last": "2026-03-02T12:00:00Z",
+       "gone": true,
+       "seen": [
+        "App.Status.Audited.Repeated.Seen"
+       ],
+       "held": "App.Status.Audited.Repeated.Held",
+       "heldTimes": 1,
+       "seal": "App.Status.Audited.Repeated.Seal"
+      }
+     },
+     "pending": [
+      "App.Status.Audited.Pending"
+     ],
+     "pendingSeals": [
+      "App.Status.Audited.PendingSeals"
+     ]
+    },
+    "rules": {
+     "written": {
+      "App.Status.Rules.Written.key": "App.Status.Rules.Written"
+     },
+     "foreign": {
+      "App.Status.Rules.Foreign.key": "App.Status.Rules.Foreign"
+     },
+     "tried": {
+      "App.Status.Rules.Tried.key": "App.Status.Rules.Tried"
+     },
+     "repeated": {
+      "App.Status.Rules.Repeated.key": {
+       "times": 1,
+       "last": "2026-03-02T12:00:00Z",
+       "gone": true,
+       "seen": [
+        "App.Status.Rules.Repeated.Seen"
+       ],
+       "held": "App.Status.Rules.Repeated.Held",
+       "heldTimes": 1,
+       "seal": "App.Status.Rules.Repeated.Seal"
+      }
+     }
+    },
+    "access": {
+     "checkedAt": "2026-03-02T12:00:00Z",
+     "declaredAndOpen": 1,
+     "differences": [
+      {
+       "verdict": "App.Status.Access.Differences.Verdict",
+       "cause": "App.Status.Access.Differences.Cause",
+       "paths": [
+        "App.Status.Access.Differences.Paths"
+       ],
+       "since": "2026-03-02T12:00:00Z"
+      }
+     ],
+     "format": 1
+    },
+    "phase": "App.Status.Phase",
+    "domainNamespaces": {
+     "App.Status.DomainNamespaces.key": "App.Status.DomainNamespaces"
+    },
+    "promoted": {
+     "App.Status.Promoted.key": {
+      "request": "App.Status.Promoted.Request",
+      "cluster": "App.Status.Promoted.Cluster",
+      "resources": [
+       {
+        "kind": "App.Status.Promoted.Resources.PromotedResource.Kind",
+        "name": "App.Status.Promoted.Resources.PromotedResource.Name",
+        "image": "App.Status.Promoted.Resources.PromotedResource.Image",
+        "hash": "App.Status.Promoted.Resources.PromotedResource.Hash",
+        "uid": "App.Status.Promoted.Resources.UID",
+        "request": "App.Status.Promoted.Resources.Request",
+        "seenAt": "2026-03-02T12:00:00Z",
+        "deletableAfter": "2026-03-02T12:00:00Z",
+        "deletedAt": "2026-03-02T12:00:00Z"
+       }
+      ]
+     }
+    },
+    "missing": {
+     "App.Status.Missing.key": "App.Status.Missing"
+    },
+    "volumes": {
+     "App.Status.Volumes.key": {
+      "component": "App.Status.Volumes.Component",
+      "uid": "App.Status.Volumes.UID",
+      "volume": "App.Status.Volumes.Volume",
+      "volumeUID": "App.Status.Volumes.VolumeUID",
+      "seenAt": "2026-03-02T12:00:00Z",
+      "request": "App.Status.Volumes.Request",
+      "deletableAfter": "2026-03-02T12:00:00Z",
+      "deletedAt": "2026-03-02T12:00:00Z"
+     }
+    },
+    "deletions": [
+     {
+      "uid": "App.Status.Deletions.UID",
+      "object": "App.Status.Deletions.Object",
+      "user": "App.Status.Deletions.User",
+      "at": "2026-03-02T12:00:00Z"
+     }
+    ],
+    "databases": {
+     "App.Status.Databases.key": {
+      "uid": "App.Status.Databases.UID",
+      "primary": "App.Status.Databases.Primary",
+      "primarySince": "2026-03-02T12:00:00Z",
+      "awaySince": "2026-03-02T12:00:00Z",
+      "problem": "App.Status.Databases.Problem",
+      "restart": "App.Status.Databases.Restart"
+     }
+    },
+    "goneDatabases": [
+     {
+      "database": "App.Status.GoneDatabases.Database",
+      "at": "2026-03-02T12:00:00Z",
+      "uids": [
+       "App.Status.GoneDatabases.UIDs"
+      ]
+     }
+    ],
+    "namespaceUIDs": {
+     "App.Status.NamespaceUIDs.key": "App.Status.NamespaceUIDs"
+    },
+    "completeAt": "2026-03-02T12:00:00Z",
+    "egressHealth": {
+     "App.Status.EgressHealth.key": {
+      "status": "App.Status.EgressHealth.Status",
+      "lastChecked": "2026-03-02T12:00:00Z",
+      "errorRate": "App.Status.EgressHealth.ErrorRate"
+     }
+    },
+    "sandboxSummary": {
+     "App.Status.SandboxSummary.key": {
+      "activeSandboxes": 1,
+      "estimatedMonthlyCost": "App.Status.SandboxSummary.EstimatedMonthlyCost",
+      "budget": "App.Status.SandboxSummary.Budget",
+      "budgetUsagePercent": 1
+     }
+    }
+   }
+  },
+  "note": {
+   "generation": 1,
+   "kept": {
+    "policy": {
+     "compliance": "Note.Kept.Policy.Compliance",
+     "auditRetention": "Note.Kept.Policy.AuditRetention",
+     "ha": {
+      "strategy": "Note.Kept.Policy.HA.Strategy",
+      "clusters": {
+       "primary": "Note.Kept.Policy.HA.Clusters.Primary",
+       "failover": "Note.Kept.Policy.HA.Clusters.Failover"
+      }
+     },
+     "promotion": {
+      "requiredApprovers": 1,
+      "allowedRoles": [
+       "Note.Kept.Policy.Promotion.AllowedRoles"
+      ],
+      "requireSecurityScan": true,
+      "requireTicketRef": true
+     },
+     "quotas": {
+      "defaultPerDomain": {
+       "cpu": "1",
+       "memory": "1",
+       "storage": "1"
+      }
+     },
+     "network": {
+      "egress": {
+       "allowlist": [
+        {
+         "host": "Note.Kept.Policy.Network.Egress.Allowlist.Host",
+         "port": 1,
+         "criticality": "Note.Kept.Policy.Network.Egress.Allowlist.Criticality",
+         "expectedLatency": "Note.Kept.Policy.Network.Egress.Allowlist.ExpectedLatency",
+         "alertOnErrorRate": "Note.Kept.Policy.Network.Egress.Allowlist.AlertOnErrorRate"
+        }
+       ]
+      },
+      "ingress": {
+       "allowedIdPs": [
+        {
+         "issuer": "Note.Kept.Policy.Network.Ingress.AllowedIdPs.Issuer",
+         "jwksUri": "Note.Kept.Policy.Network.Ingress.AllowedIdPs.JWKSUri"
+        }
+       ],
+       "allowAnonymousRoutes": true
+      }
+     },
+     "archiveRetention": "Note.Kept.Policy.ArchiveRetention",
+     "sandbox": {
+      "maxIdleDays": 1,
+      "defaultBudgetPerDomain": 1,
+      "budgetAlertThreshold": 1
+     }
+    },
+    "domains": [
+     {
+      "name": "Note.Kept.Domains.Name",
+      "owners": [
+       "Note.Kept.Domains.Owners"
+      ],
+      "sensitivity": "Note.Kept.Domains.Sensitivity",
+      "consumes": [
+       {
+        "domain": "Note.Kept.Domains.Consumes.Domain",
+        "services": [
+         "Note.Kept.Domains.Consumes.Services"
+        ],
+        "port": 1,
+        "computes": [
+         "Note.Kept.Domains.Consumes.Computes"
+        ]
+       }
+      ],
+      "supplies": {
+       "services": [
+        "Note.Kept.Domains.Supplies.Services"
+       ],
+       "port": 1,
+       "databases": [
+        {
+         "name": "Note.Kept.Domains.Supplies.Databases.Name",
+         "access": "Note.Kept.Domains.Supplies.Databases.Access"
+        }
+       ],
+       "consumers": [
+        {
+         "application": "Note.Kept.Domains.Supplies.Consumers.Application",
+         "domain": "Note.Kept.Domains.Supplies.Consumers.Domain"
+        }
+       ]
+      },
+      "sandbox": {
+       "budget": 1,
+       "maxIdleDays": 1
+      }
+     }
+    ],
+    "links": [
+     {
+      "name": "Note.Kept.Links.Name",
+      "target": "Note.Kept.Links.Target",
+      "targetDomain": "Note.Kept.Links.TargetDomain",
+      "port": 1,
+      "consumers": [
+       "Note.Kept.Links.Consumers"
+      ],
+      "computes": [
+       "Note.Kept.Links.Computes"
+      ],
+      "auth": {
+       "type": "Note.Kept.Links.Auth.Type"
+      },
+      "rateLimit": {
+       "requestsPerMinute": 1
+      },
+      "circuitBreaker": {
+       "consecutiveErrors": 1
+      }
+     }
+    ],
+    "left": [
+     {
+      "name": "Note.Kept.Left.Name",
+      "owners": [
+       "Note.Kept.Left.Owners"
+      ],
+      "sensitivity": "Note.Kept.Left.Sensitivity",
+      "consumes": [
+       {
+        "domain": "Note.Kept.Left.Consumes.Domain",
+        "services": [
+         "Note.Kept.Left.Consumes.Services"
+        ],
+        "port": 1,
+        "computes": [
+         "Note.Kept.Left.Consumes.Computes"
+        ]
+       }
+      ],
+      "supplies": {
+       "services": [
+        "Note.Kept.Left.Supplies.Services"
+       ],
+       "port": 1,
+       "databases": [
+        {
+         "name": "Note.Kept.Left.Supplies.Databases.Name",
+         "access": "Note.Kept.Left.Supplies.Databases.Access"
+        }
+       ],
+       "consumers": [
+        {
+         "application": "Note.Kept.Left.Supplies.Consumers.Application",
+         "domain": "Note.Kept.Left.Supplies.Consumers.Domain"
+        }
+       ]
+      },
+      "sandbox": {
+       "budget": 1,
+       "maxIdleDays": 1
+      }
+     }
+    ],
+    "approvers": 1,
+    "others": {
+     "Note.Kept.Others.key": "Note.Kept.Others"
+    }
+   },
+   "authors": [
+    "Note.Authors"
+   ],
+   "since": "2026-03-02T12:00:00Z",
+   "unknown": true,
+   "others": {
+    "Note.Others.key": "Note.Others"
+   },
+   "seal": "v2:03dfa28d98a50e9c41c14c6e33e8e6996daf3a490a5dfd3d24141df8c020a0dd"
+  }
+ }
+}

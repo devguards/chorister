@@ -145,15 +145,18 @@ func Use(k []byte) { key.Store(&k) }
 //
 // What is in a list stays as it is, because seals from before go by it. Something new gets a list
 // of its own at the end:
-//   - A part has to be "" where an object has nothing for it. Only then does an older seal still count.
+//   - A part has to be "" where an object has nothing for it. Only then does an older seal still count. An
+//     empty list or map as JSON is "null" and not "", so it needs an if.
 //   - A new field in something that is one part as JSON needs an empty list, and omitempty. The new
 //     version is what tells "nothing" from "nobody knew this yet".
 //   - If it comes from what people write, such as the spec, it can be there although the seal is older.
 //     Then leave the lists that Version(seal) doesn't know out, and take it as not approved.
 //
-// Whoever reads the new part asks Version whether the seal knows it, and if not, takes the strictest
-// value for this part alone. So does whoever seals an old object again: the new seal says that
-// the part is right. A test with vouchtest.Keeps holds each kind of seal to this.
+// If a seal doesn't know the new part, whoever reads it takes the strictest value for this part alone. Best
+// is a part for which "nothing there" means just that, like the others in the note of opening.Note: then nobody has
+// to ask. Otherwise ask Version whether the seal knows it. So does whoever seals an old object again: the new
+// seal says that the part is right. A test with vouchtest.Keeps holds each kind of seal to this, but it
+// can't notice a field that is in no list: that takes a test that changes it.
 type Parts [][]string
 
 // Seal returns the seal for parts by the newest rule, or "" without a key.

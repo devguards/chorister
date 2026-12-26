@@ -488,6 +488,27 @@ func TestAnotherApplicationWithTheSameName(t *testing.T) {
 	if changed, says := ChangedBy(app), "zoe made or changed bank and can't approve this"; !slices.Equal(changed, []string{"ann"}) || !strings.Contains(Remarks(app), says) {
 		t.Errorf("zoe never changed shop. It was changed by %v, and the remarks don't say %q: %s", changed, says, Remarks(app))
 	}
+	t.Run("changed again while the link waits", func(t *testing.T) {
+		app := app.DeepCopy()
+		check := func(want ...string) {
+			t.Helper()
+			if authors, known := Authors(app); !known || !slices.Equal(authors, []string{"ann", "ben", "zoe"}) {
+				t.Errorf("can't approve: %v (all of them: %v)", authors, known)
+			}
+			says := strings.Contains(Remarks(app), "zoe made or changed bank and can't approve this")
+			if changed := ChangedBy(app); !slices.Equal(changed, want) || says == slices.Contains(want, "zoe") {
+				t.Errorf("shop was changed by %v, not by %v. Remarks: %s", want, changed, Remarks(app))
+			}
+		}
+		saved(app, "ben", func(s *v1.ChoApplicationSpec) { s.Owners = []string{"b@example.com"} })
+		check("ann", "ben")
+		saved(app, "ann", func(s *v1.ChoApplicationSpec) { s.Owners = []string{"c@example.com"} })
+		check("ann", "ben")
+		saved(app, "zoe", func(s *v1.ChoApplicationSpec) { s.Owners = []string{"d@example.com"} })
+		check("ann", "ben", "zoe") // Now zoe did, too.
+		saved(app, "ann", func(s *v1.ChoApplicationSpec) { s.Owners = nil })
+		check("ann", "ben", "zoe")
+	})
 	saved(app, "ann", func(s *v1.ChoApplicationSpec) { s.Owners = []string{"b@example.com"} })
 	look(app, first) // An old seal, put back, or the first one restored: what was closed stays closed.
 	if len(Missing(app)) != 2 {
