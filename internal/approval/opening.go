@@ -19,9 +19,7 @@ package approval
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -32,6 +30,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -107,7 +106,7 @@ const Later = "If an update of chorister runs right now, it counts when that is 
 func openingRoles(ctx context.Context, c client.Client, v *opening.View, req *choristerv1alpha1.ChoOpeningRequest, identity string, now time.Time) (roles map[string][]string, said remark, refused *reason, err error) {
 	memberships, err := readableMemberships(ctx, c, req.Namespace)
 	if err != nil {
-		return nil, said, nil, fmt.Errorf("list ChoDomainMemberships: %w", err)
+		return nil, said, nil, redact.Errorf("list ChoDomainMemberships: %w", err)
 	}
 	roles = map[string][]string{}
 	for _, m := range memberships {
@@ -150,7 +149,7 @@ func RemarkOn(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoAp
 
 func pendingOpening(req *choristerv1alpha1.ChoOpeningRequest) error {
 	if req.Status.Phase != "" && req.Status.Phase != choristerv1alpha1.OpeningPending {
-		return fmt.Errorf("opening request %q is %s, so nobody can decide about it any more", req.Name, req.Status.Phase)
+		return redact.Errorf("opening request %q is %s, so nobody can decide about it any more", req.Name, req.Status.Phase)
 	}
 	return nil
 }
@@ -164,12 +163,12 @@ func MayDecide(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoA
 	}
 	if approves {
 		if opening.IsServiceAccount(identity) {
-			return "", fmt.Errorf("%q is a service account, and this takes a person", identity)
+			return "", redact.Errorf("%q is a service account, and this takes a person", identity)
 		}
 		if slices.ContainsFunc(req.Status.Approvals, func(a choristerv1alpha1.PromotionApproval) bool {
 			return SamePerson(a.Approver, identity) && (OpeningSealed(req, a) || !vouch.HasKey())
 		}) {
-			return "", fmt.Errorf("%q has already approved this", identity)
+			return "", redact.Errorf("%q has already approved this", identity)
 		}
 	}
 	var by *opening.View
@@ -196,18 +195,18 @@ func MayDecide(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoA
 		return "", refused
 	}
 	if counted == "" {
-		domains := strings.Join(slices.DeleteFunc(req.Spec.Domains(), func(d string) bool { return d == "" }), ", ")
+		domains := redact.Join(slices.DeleteFunc(req.Spec.Domains(), func(d string) bool { return d == "" }), ", ")
 		if domains != "" {
 			domains = " for domain " + domains
 		}
-		counts := " with a role that counts (" + strings.Join(allowed, ", ") + ")"
+		counts := " with a role that counts (" + redact.Join(allowed, ", ") + ")"
 		if app == nil {
 			counts = "" // This person can't read which ones do.
 		}
 		why := whyNone(ctx, c, req.Namespace, func(m *choristerv1alpha1.ChoDomainMembership) bool {
 			return m.Spec.Application == req.Spec.Application && m.Spec.Identity == identity
 		}, true, now)
-		return "", fmt.Errorf("%q has no active ChoDomainMembership in application %q%s%s that the audit log knows%s", identity, req.Spec.Application, domains, counts, why)
+		return "", redact.Errorf("%q has no active ChoDomainMembership in application %q%s%s that the audit log knows%s", identity, req.Spec.Application, domains, counts, why)
 	}
 	return counted, nil
 }
@@ -217,7 +216,7 @@ func MayDecide(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoA
 func NotAuthor(app *choristerv1alpha1.ChoApplication, identity string) error {
 	v := opening.Look(app)
 	if !v.Known {
-		return fmt.Errorf("%s", opening.UnknownAuthors(app))
+		return redact.Errorf("%s", opening.UnknownAuthors(app))
 	}
 	if no := isAuthor(v, identity); no != nil { // not a nil *reason in an error
 		return no
@@ -232,12 +231,12 @@ func isAuthor(v opening.View, identity string) *reason {
 	}
 	for name, other := range v.Others {
 		if SamePerson(name, identity) && !isOneOf(v.ChangedBy(), identity) {
-			return &reason{fmt.Sprintf("they made or changed the application %s that %s has a link with", other, v.App.Name),
-				fmt.Sprintf("%q made or changed the application %q that %s has a link with, and nobody approved a link with that one yet, so somebody else has to approve", identity, other, v.App.Name)}
+			return &reason{redact.Sprintf("they made or changed the application %s that %s has a link with", other, v.App.Name),
+				redact.Sprintf("%q made or changed the application %q that %s has a link with, and nobody approved a link with that one yet, so somebody else has to approve", identity, other, v.App.Name)}
 		}
 	}
-	return &reason{fmt.Sprintf("they changed %s since the last approval", v.App.Name),
-		fmt.Sprintf("%q changed application %q since the last approval, so somebody else has to approve", identity, v.App.Name)}
+	return &reason{redact.Sprintf("they changed %s since the last approval", v.App.Name),
+		redact.Sprintf("%q changed application %q since the last approval, so somebody else has to approve", identity, v.App.Name)}
 }
 
 // ApproveOpening adds the approval of identity to req, for the caller to save, and returns the
@@ -283,7 +282,7 @@ func SaveOpening(ctx context.Context, c client.Client, req *choristerv1alpha1.Ch
 			return err
 		}
 		if req.UID != now.UID {
-			return fmt.Errorf("opening request %q was made again since you looked at it: look at it again", req.Name)
+			return redact.Errorf("opening request %q was made again since you looked at it: look at it again", req.Name)
 		}
 		*req = *now
 		if refused := decide(); refused != nil {
@@ -398,10 +397,10 @@ func stateOf(ctx context.Context, c client.Client, v opening.View, req *choriste
 				people = "person"
 			}
 			missing[domain] = left
-			waits = append(waits, fmt.Sprintf("%d more %s with the role %s in %s", left, people, strings.Join(rules.AllowedRoles, " or "), where))
+			waits = append(waits, redact.Sprintf("%d more %s with the role %s in %s", left, people, redact.Join(rules.AllowedRoles, " or "), where))
 		}
 	}
-	state.WaitsFor = strings.Join(waits, ", and ")
+	state.WaitsFor = redact.Join(waits, ", and ")
 	if orgAdmins && len(waits) > 1 {
 		state.WaitsFor += ". The same org-admin counts for each of these, whatever domain they have the role in"
 	}
@@ -411,7 +410,7 @@ func stateOf(ctx context.Context, c client.Client, v opening.View, req *choriste
 	if len(waits) > 0 && len(later) == 1 {
 		state.WaitsFor += ". One approval doesn't count here: " + later[0]
 	} else if len(waits) > 0 && len(later) > 1 {
-		state.WaitsFor += fmt.Sprintf(". %d approvals don't count here. The first: %s", len(later), later[0])
+		state.WaitsFor += redact.Sprintf(". %d approvals don't count here. The first: %s", len(later), later[0])
 	}
 	why, cant, err := whyTooFew(ctx, c, v, missing, state.By, ignored, now)
 	state.WaitsFor += why

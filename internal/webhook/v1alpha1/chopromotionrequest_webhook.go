@@ -40,6 +40,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // nolint:unused
@@ -236,12 +237,12 @@ func (v *ChoPromotionRequestCustomValidator) validateApprovalChanges(ctx context
 		if a.Approver != username {
 			return apierrors.NewForbidden(
 				schema.GroupResource{Group: "chorister.dev", Resource: "chopromotionrequests"},
-				newPR.Name, fmt.Errorf("approval names %q but the authenticated user is %q — approvals must be recorded by the approver themselves", a.Approver, username))
+				newPR.Name, redact.Errorf("approval names %q but the authenticated user is %q — approvals must be recorded by the approver themselves", a.Approver, username))
 		}
 		if seen[a.Approver] {
 			return apierrors.NewForbidden(
 				schema.GroupResource{Group: "chorister.dev", Resource: "chopromotionrequests"},
-				newPR.Name, fmt.Errorf("duplicate approval by %q in a single update", a.Approver))
+				newPR.Name, redact.Errorf("duplicate approval by %q in a single update", a.Approver))
 		}
 		seen[a.Approver] = true
 		if err := validateTime("approvedAt", a.ApprovedAt); err != nil {
@@ -267,7 +268,7 @@ func (v *ChoPromotionRequestCustomValidator) validateApprovalChanges(ctx context
 		if !approval.HasRole(roles, a.Role) {
 			return apierrors.NewForbidden(
 				schema.GroupResource{Group: "chorister.dev", Resource: "chopromotionrequests"},
-				newPR.Name, fmt.Errorf("role %q is not granted to %q by any active ChoDomainMembership for application %q domain %q that the audit log knows%s", a.Role, a.Approver, newPR.Spec.Application, newPR.Spec.Domain,
+				newPR.Name, redact.Errorf("role %q is not granted to %q by any active ChoDomainMembership for application %q domain %q that the audit log knows%s", a.Role, a.Approver, newPR.Spec.Application, newPR.Spec.Domain,
 					approval.WhyNoRole(ctx, v.Client, newPR, a.Approver, true, time.Now())))
 		}
 		allowed, err := approval.AllowedRoles(ctx, v.Client, newPR)

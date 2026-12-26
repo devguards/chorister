@@ -18,7 +18,6 @@ package approval
 
 import (
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -30,6 +29,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -147,7 +147,7 @@ func kinds(reasons []*reason) string {
 	}
 	texts := make([]string, 0, len(count))
 	for _, kind := range slices.Sorted(maps.Keys(count)) {
-		texts = append(texts, fmt.Sprintf("%d because %s", count[kind], kind))
+		texts = append(texts, redact.Sprintf("%d because %s", count[kind], kind))
 	}
 	return opening.Some(texts, "; ") // one kind for each other application
 }
@@ -164,7 +164,7 @@ type remark struct {
 func byAuthor(authors []author, m *choristerv1alpha1.ChoDomainMembership, checked bool) (said remark, refused *reason) {
 	by, known := writersOf(m, checked)
 	if !known {
-		return remark{}, &reason{unknownWriters, fmt.Sprintf("chorister doesn't know everybody who wrote the membership %s of %q, because its webhook was off or its key is new. Delete that membership and make it again",
+		return remark{}, &reason{unknownWriters, redact.Sprintf("chorister doesn't know everybody who wrote the membership %s of %q, because its webhook was off or its key is new. Delete that membership and make it again",
 			m.Name, m.Spec.Identity)}
 	}
 	var remarks, told []string
@@ -175,19 +175,19 @@ func byAuthor(authors []author, m *choristerv1alpha1.ChoDomainMembership, checke
 		}
 		a := authors[i]
 		if opening.IsServiceAccount(w.User) { // It writes all that is in Git, again and again, so the times say nothing.
-			remarks = append(remarks, fmt.Sprintf("The same service account %s and made %s an approver (%s, membership %s): chorister can't tell who was behind it. A required review in the repository does.",
+			remarks = append(remarks, redact.Sprintf("The same service account %s and made %s an approver (%s, membership %s): chorister can't tell who was behind it. A required review in the repository does.",
 				a.did, m.Spec.Identity, w.User, m.Name))
-			told = append(told, fmt.Sprintf("The same service account %s and made somebody an approver who approved: chorister can't tell who was behind it. A required review in the repository does.", a.did))
+			told = append(told, redact.Sprintf("The same service account %s and made somebody an approver who approved: chorister can't tell who was behind it. A required review in the repository does.", a.did))
 			continue
 		}
 		if !w.At.Before(a.since) {
-			return remark{}, &reason{byAnAuthor, fmt.Sprintf("the membership %s of %q doesn't count for this: %s wrote it, and also %s, before that. Somebody whom no author made an approver has to approve",
+			return remark{}, &reason{byAnAuthor, redact.Sprintf("the membership %s of %q doesn't count for this: %s wrote it, and also %s, before that. Somebody whom no author made an approver has to approve",
 				m.Name, m.Spec.Identity, w.User, a.did)}
 		}
-		remarks = append(remarks, fmt.Sprintf("%s may approve because of the membership %s, which %s wrote, who also %s. The membership was there before.", m.Spec.Identity, m.Name, w.User, a.did))
-		told = append(told, fmt.Sprintf("Somebody who approved is an approver because of a membership that was written by somebody who also %s. The membership was there before.", a.did))
+		remarks = append(remarks, redact.Sprintf("%s may approve because of the membership %s, which %s wrote, who also %s. The membership was there before.", m.Spec.Identity, m.Name, w.User, a.did))
+		told = append(told, redact.Sprintf("Somebody who approved is an approver because of a membership that was written by somebody who also %s. The membership was there before.", a.did))
 	}
-	return remark{strings.Join(remarks, " "), strings.Join(told, " ")}, nil
+	return remark{redact.Join(remarks, " "), redact.Join(told, " ")}, nil
 }
 
 // changedBy returns the authors of what waits in the application of v: those who changed it since the last approval,
@@ -195,9 +195,9 @@ func byAuthor(authors []author, m *choristerv1alpha1.ChoDomainMembership, checke
 func changedBy(v opening.View) []author {
 	authors := make([]author, 0, len(v.Authors))
 	for _, name := range v.Authors {
-		did := fmt.Sprintf("changed application %q", v.App.Name)
+		did := redact.Sprintf("changed application %q", v.App.Name)
 		if other := v.Others[name]; other != "" {
-			did = fmt.Sprintf("made or changed application %q, which %q has a link with", other, v.App.Name)
+			did = redact.Sprintf("made or changed application %q, which %q has a link with", other, v.App.Name)
 		}
 		authors = append(authors, author{name, did, v.Since})
 	}
@@ -209,7 +209,7 @@ func promotedBy(pr *choristerv1alpha1.ChoPromotionRequest) []author {
 	var authors []author
 	if pr.Status.Content != nil {
 		for _, e := range pr.Status.Content.Editors {
-			authors = append(authors, author{e.User, fmt.Sprintf("changed sandbox %q", pr.Spec.Sandbox), e.Since.Time})
+			authors = append(authors, author{e.User, redact.Sprintf("changed sandbox %q", pr.Spec.Sandbox), e.Since.Time})
 		}
 	}
 	// Last, because whoever did both changed something before they asked.

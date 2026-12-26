@@ -49,6 +49,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/quantities"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/webhookcert"
 )
 
@@ -559,7 +560,7 @@ func (m *maker) replacePods(ctx context.Context, there client.Object) (left stri
 			}
 			logf.FromContext(ctx).Info("Deleted Pod that ran what somebody else had changed", "namespace", next.Namespace, "name", next.Name)
 		}
-		return strings.Join(names, ", "), nil
+		return redact.Join(names, ", "), nil
 	}
 	return "", nil
 }
@@ -688,7 +689,7 @@ func describeOne(one choristerv1alpha1.AlteredObject, where string) string {
 	case one.Kind == "Job" || one.Kind == "PersistentVolumeClaim":
 		state = ", nobody can change that afterwards. Delete it, and chorister makes it anew"
 	}
-	return fmt.Sprintf("%s %s (since %s, changed by %s: %s%s)", one.Kind, one.Name, one.Since.UTC().Format(time.RFC3339), one.By, strings.Join(shorten(one.Fields, where), ", "), state)
+	return redact.Sprintf("%s %s (since %s, changed by %s: %s%s)", one.Kind, one.Name, one.Since.UTC().Format(time.RFC3339), one.By, redact.Join(shorten(one.Fields, where), ", "), state)
 }
 
 // lastWriter names who last wrote an object as Kubernetes has it, or nothing if that was chorister.
@@ -707,13 +708,13 @@ func lastWriter(object client.Object) string {
 	if last.Time == nil || last.Manager == us {
 		return ""
 	}
-	return fmt.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
+	return redact.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
 }
 
 func onTheWay(webhooks []string) string {
 	text := "something that changes what chorister writes on its way into the cluster, such as a mutating webhook or a MutatingAdmissionPolicy"
 	if len(webhooks) > 0 {
-		text += ". Those that are asked: " + strings.Join(webhooks, ", ")
+		text += ". Those that are asked: " + redact.Join(webhooks, ", ")
 	}
 	return text
 }
@@ -736,7 +737,7 @@ func findAltered(ctx context.Context, c client.Reader, namespaces []string) ([]*
 				continue
 			}
 			for _, one := range *alteredIn(r.object) {
-				says := map[string]any{"fields": strings.Join(one.Fields, ", "), "by": one.By, "since": one.Since.UTC().Format(time.RFC3339)}
+				says := map[string]any{"fields": redact.Join(one.Fields, ", "), "by": one.By, "since": one.Since.UTC().Format(time.RFC3339)}
 				// It is another finding when other fields differ or say something else, and not when it is put right.
 				state := []any{one.Fields}
 				if len(one.Values) > 0 {

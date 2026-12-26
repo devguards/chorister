@@ -46,6 +46,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -201,14 +202,14 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if len(unapproved) > 0 {
 		ready.Status, ready.Reason = metav1.ConditionFalse, "NotApproved"
 		ready.Message = fmt.Sprintf("Application %[1]s declares this, but no approval for it is in force, so it is closed: %[2]s. Who can approve: chorister requests --app %[1]s",
-			app.Name, strings.Join(unapproved, ", "))
+			app.Name, redact.Join(unapproved, ", "))
 	}
 	if len(waiting) > 0 {
 		ready.Status, ready.Reason = metav1.ConditionFalse, reasonWaitingForAuditLog
-		ready.Message = fmt.Sprintf("Closed until the audit log has the latest change of application %s: %s", app.Name, strings.Join(waiting, ", "))
+		ready.Message = fmt.Sprintf("Closed until the audit log has the latest change of application %s: %s", app.Name, redact.Join(waiting, ", "))
 		if len(unedited(app)) > 0 {
 			ready.Reason = choristerv1alpha1.ReasonChangedWithoutEdit
-			ready.Message = fmt.Sprintf("Closed because application %s changed although nobody edited it, see its condition Ready: %s", app.Name, strings.Join(waiting, ", "))
+			ready.Message = fmt.Sprintf("Closed because application %s changed although nobody edited it, see its condition Ready: %s", app.Name, redact.Join(waiting, ", "))
 		}
 	}
 	if changed != "" {
@@ -218,7 +219,7 @@ func (r *ChoNetworkReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if len(waiting)+len(unapproved) > 0 {
 			validationErrors = append(validationErrors, ready.Message)
 		}
-		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "ValidationFailed", strings.Join(validationErrors, "; ")
+		ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "ValidationFailed", redact.Join(validationErrors, "; ")
 	}
 	if app != nil && app.IsIsolated(network.Spec.Domain) {
 		ready.Reason = "DomainIsolated"
@@ -256,7 +257,7 @@ func jwtCondition(network *choristerv1alpha1.ChoNetwork, opened []*unstructured.
 	}
 	message := "chorister can't check JWTs yet, so it publishes nothing that asks for one. "
 	if slices.ContainsFunc(opened, isRoute) {
-		message += "Published without a login, as declared: " + strings.Join(compiler.PublicPaths(ingress), ", ")
+		message += "Published without a login, as declared: " + redact.Join(compiler.PublicPaths(ingress), ", ")
 	} else {
 		message += "Nothing of this ingress is open to the internet"
 	}

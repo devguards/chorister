@@ -20,7 +20,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +34,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/chorister-dev/chorister/config/admission"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/webhookcert"
 )
 
@@ -318,7 +318,7 @@ func writtenWith(object client.Object) string {
 	if last.Time == nil {
 		return ""
 	}
-	return fmt.Sprintf("%s at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
+	return redact.Sprintf("%s at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
 }
 
 // lastWrite is the last change of the content of an object, without a time if the object doesn't say.
@@ -338,7 +338,7 @@ func (c *changesSeen) take() string {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	changes := strings.Join(c.list, "; ")
+	changes := redact.Join(c.list, "; ")
 	c.list = nil
 	return changes
 }

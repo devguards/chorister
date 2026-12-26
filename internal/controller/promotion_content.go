@@ -48,6 +48,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/diff"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/registry"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
@@ -495,7 +496,7 @@ func notePromotion(obj client.Object, pr *choristerv1alpha1.ChoPromotionRequest,
 		}
 		approvers = append(approvers, a.Approver)
 	}
-	fields := map[string]string{"promotion": pr.Namespace + "/" + pr.Name, "requestedBy": approval.Requester(pr), "approvedBy": strings.Join(approvers, ", "),
+	fields := map[string]string{"promotion": pr.Namespace + "/" + pr.Name, "requestedBy": approval.Requester(pr), "approvedBy": redact.Join(approvers, ", "),
 		noteAt: time.Now().UTC().Format(time.RFC3339)}
 	generation := obj.GetGeneration()
 	if deletes {
@@ -562,7 +563,7 @@ func addPromotion(obj client.Object, actor string, details map[string]string) {
 		why = vouch.NoSeal(time.Now(), seal, parts)
 	}
 	if why != "" {
-		details[claimedDetail] = fmt.Sprintf("promotion %s, requested by %s, approved by %s", note["promotion"], note["requestedBy"], note["approvedBy"])
+		details[claimedDetail] = redact.Sprintf("promotion %s, requested by %s, approved by %s", note["promotion"], note["requestedBy"], note["approvedBy"])
 		details["promotionUnknown"] = "there is a note about the promotion, but " + why
 		note = map[string]string{"promotion": auditActorUnknown, "requestedBy": auditActorUnknown, "approvedBy": auditActorUnknown}
 	}
@@ -731,7 +732,7 @@ func contentDetails(pr *choristerv1alpha1.ChoPromotionRequest, details map[strin
 	if content := pr.Status.Content; content != nil { // or rejected before the controller saw it
 		maps.Copy(details, content.Details())
 		if images := withoutDigest(content); len(images) > 0 {
-			details["imagesWithoutDigest"] = strings.Join(images, ", ")
+			details["imagesWithoutDigest"] = redact.Join(images, ", ")
 		}
 	}
 	return details

@@ -22,6 +22,8 @@ import (
 	"strings"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // CauseFormat has to go up when the words of a Cause change: they tell one from another,
@@ -135,15 +137,15 @@ func (r *Row) Cause(byChorister func(policy string) bool) string {
 		// Names of ends begin with the namespace.
 		from, _, _ := strings.Cut(r.From, " (")
 		from, _, _ = strings.Cut(from, "/")
-		return "declared from " + from + " by " + strings.Join(r.DeclaredBy, " and ")
+		return "declared from " + from + " by " + redact.Join(r.DeclaredBy, " and ")
 	}
 	policies := slices.DeleteFunc(slices.Sorted(slices.Values(r.AllowedBy)), byChorister)
 	if len(policies) == 0 {
 		policies = r.AllowedBy
 	} else if r.Verdict == NotDeclared {
-		return strings.Join(policies, " and ")
+		return redact.Join(policies, " and ")
 	}
-	reason := strings.Trim(strings.Join(policies, " and ")+", "+r.Why, ", ")
+	reason := strings.Trim(redact.Join(policies, " and ")+", "+r.Why, ", ")
 	if r.To == anywhere {
 		reason = r.From + ": " + reason
 	}

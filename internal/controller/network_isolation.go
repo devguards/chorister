@@ -47,6 +47,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // toUnstructured is for network rules because controller-runtime reads unstructured
@@ -602,7 +603,7 @@ func (r *ChoApplicationReconciler) checkTrafficEncrypted(ctx context.Context, ap
 		Type:   "TrafficEncrypted",
 		Status: found.Status,
 		Message: fmt.Sprintf("Confidential and restricted domains (%s) need encryption between nodes, checked every %s: %s. ",
-			strings.Join(names, ", "), encryptionCheckInterval, found.Detail),
+			redact.Join(names, ", "), encryptionCheckInterval, found.Detail),
 		ObservedGeneration: app.Generation,
 	}
 	switch found.Status {
@@ -882,7 +883,7 @@ func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map
 					waits = true
 					needs = fmt.Sprintf("Its login isn't ready yet: ChoDatabase %s in %s says what it waits for", name, to)
 				} else {
-					needs = fmt.Sprintf("Secret %s in %s opens it as user %s, who can %s", login.Secret, from, login.User, rights[login.Access])
+					needs = redact.Sprintf("Secret %s in %s opens it as user %s, who can %s", login.Secret, from, login.User, rights[login.Access])
 				}
 				if state := supplier.Status.Databases[path.Supplier+"/"+name]; state.AwaySince != nil {
 					away = true
@@ -893,7 +894,7 @@ func setDataLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map
 			if path.Compute != "" {
 				who = path.Who(consumer)
 			}
-			messages = append(messages, fmt.Sprintf("%s reaches %s %s at %s.%s.svc:%d. %s", who, path.Kind, name, host, to, path.Port, needs))
+			messages = append(messages, redact.Sprintf("%s reaches %s %s at %s.%s.svc:%d. %s", who, path.Kind, name, host, to, path.Port, needs))
 		}
 	}
 	if owners != nil {
@@ -974,7 +975,7 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 					}
 				}
 				if !opens {
-					problem = strings.Join(not, ", ")
+					problem = redact.Join(not, ", ")
 				}
 			}
 			switch {
@@ -994,7 +995,7 @@ func setLinksCondition(app *choristerv1alpha1.ChoApplication, neighbours map[str
 			}
 			if len(not) > 0 {
 				condition.Status, condition.Reason = metav1.ConditionFalse, "Closed"
-				closed = append(closed, path+" is not fully open: "+strings.Join(not, ", "))
+				closed = append(closed, path+" is not fully open: "+redact.Join(not, ", "))
 			}
 		}
 	}

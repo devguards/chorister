@@ -39,6 +39,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // What a database is and does follows from objects of StackGres. The admission rules let only
@@ -330,7 +331,7 @@ func (r *ChoDatabaseReconciler) recordFirstLook(ctx context.Context, app *choris
 		}
 		says := key + ", made at " + one.GetCreationTimestamp().UTC().Format(time.RFC3339)
 		if fields, by := lastEdit(one); by != nameless {
-			says += ", " + strings.Join(namesOf(fields), " ") + " last written by somebody " + by
+			says += ", " + redact.Join(namesOf(fields), " ") + " last written by somebody " + redact.Item(by)
 		}
 		first, id = append(first, says), append(id, key, value)
 	}
@@ -338,7 +339,7 @@ func (r *ChoDatabaseReconciler) recordFirstLook(ctx context.Context, app *choris
 		return nil
 	}
 	domain := strings.TrimPrefix(db.Namespace, app.Name+"-")
-	details := map[string]string{databaseDetail: domain + "/" + db.Name, "objects": strings.Join(first, "; "),
+	details := map[string]string{databaseDetail: domain + "/" + db.Name, "objects": redact.Join(first, "; "),
 		"state": "chorister saw these for the first time. What they say now counts as what StackGres made, and only later changes are found"}
 	event := newAuditEvent(app, "DatabaseFirstSeen", auditActorController, auditResultSuccess, details, id...)
 	event.Domain = domain
@@ -374,7 +375,7 @@ func lastEdit(one *unstructured.Unstructured) (fields []changedField, by string)
 	if last.Time == nil {
 		return []changedField{{path: "spec", is: one.Object["spec"], wasUnknown: true}}, nameless
 	}
-	return inOrder(fields), fmt.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
+	return inOrder(fields), redact.Sprintf("who calls itself %q, at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
 }
 
 // writtenFields lists the ends of a set of fields as Kubernetes keeps it, with what they say in object.

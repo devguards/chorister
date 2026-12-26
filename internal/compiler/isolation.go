@@ -22,7 +22,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -33,6 +32,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // LabelNetpolType marks the policies that open a path, and says which kind.
@@ -262,7 +262,7 @@ func LinkProblem(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1.L
 	case len(paths) > 0:
 		return ""
 	case len(closed) > 0:
-		return strings.Join(closed, ", ")
+		return redact.Join(closed, ", ")
 	}
 	return cmp.Or(WrongLinkPort(app, link, target, databases), "nothing that is supplied there is on its port")
 }

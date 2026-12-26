@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -29,6 +28,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // finalizePromotion records that a promotion request was deleted and then lets it
@@ -157,10 +157,10 @@ func (r *ChoPromotionRequestReconciler) leaveHalfway(ctx context.Context, pr *ch
 			part.names = append(part.names[:most], fmt.Sprintf("and %d more", more))
 		}
 		if len(part.names) > 0 {
-			state = append(state, part.what+strings.Join(part.names, ", "))
+			state = append(state, part.what+redact.Join(part.names, ", "))
 		}
 	}
-	return strings.Join(state, ". "), r.recordHalfway(ctx, pr, copied, production, archived, seen)
+	return redact.Join(state, ". "), r.recordHalfway(ctx, pr, copied, production, archived, seen)
 }
 
 // copiedInto returns the client for the cluster that a promotion copies into. That stays the

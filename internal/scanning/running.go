@@ -20,12 +20,12 @@ import (
 	"cmp"
 	"context"
 	"slices"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/registry"
 )
 
@@ -128,5 +128,5 @@ func WhoUpdates(findings []choristerv1alpha1.VulnerabilityFinding) string {
 		}
 	}
 	slices.Sort(ways)
-	return strings.Join(ways, ". ")
+	return redact.Join(ways, ". ")
 }

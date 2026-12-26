@@ -21,7 +21,6 @@ import (
 	goerrors "errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -48,6 +47,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/multicluster"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -321,7 +321,7 @@ func (r *ChoSandboxReconciler) endIdle(ctx context.Context, sandbox *choristerv1
 		return false, err
 	}
 	if changed := uneditedParts(app); len(changed) > 0 {
-		unknown = "its application changed although nobody edited it, so the number of days may be one that nobody wrote: " + strings.Join(changed, ", ")
+		unknown = "its application changed although nobody edited it, so the number of days may be one that nobody wrote: " + redact.Join(changed, ", ")
 	}
 	if unknown != "" {
 		setCondition(&sandbox.Status.Conditions, metav1.Condition{
@@ -529,7 +529,7 @@ func (r *ChoSandboxReconciler) readyCondition(ctx context.Context, sandbox *chor
 		condition.Status = metav1.ConditionFalse
 		condition.Reason = "HostNetworkPods"
 		condition.Message = fmt.Sprintf("Pods %s use the network of the node, where no network policy applies. "+
-			"They started before this was forbidden here and keep running until someone deletes them", strings.Join(pods, ", "))
+			"They started before this was forbidden here and keep running until someone deletes them", redact.Join(pods, ", "))
 	}
 	return condition, nil
 }

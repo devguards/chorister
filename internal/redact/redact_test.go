@@ -18,6 +18,7 @@ package redact
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -153,5 +154,45 @@ func TestRunsAndSettings(t *testing.T) {
 	}
 	if got, want := Settings("port: 1\n  password: x1 x2\nmy_token x1\nsecret=x1\nlisten: all"), "port: 1\n  password: ***\nmy_token ***\nsecret=***\nlisten: all"; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// beginnings are names that look like the beginning of something that is hidden.
+var beginnings = []string{`token:"`, `token: `, `token:`, `token=`, `password="x`, `"password": "`, `--token `, `--token`, `authorization:`, `authorization: bearer `, `Authorization: Basic `, `credentials: "`, `authorization: "bearer `, `paſsword:"`, `bearer `,
+	`https://a?b`, `https://a?b=`, `https://a?`, `https://`, `https://a@`, `-----BEGIN PRIVATE KEY-----`, `eyJaaaaaaaa.b.`, `ghp_`, `a:b`, `secret\"`, `token:\`, `token:\"`, "token:\n", `x-api-key: '`}
+
+// Whoever chooses a name decides nothing about what stands next to it, wherever that is and however often it is cleaned.
+func TestNoItemHidesTheNext(t *testing.T) {
+	const next, long = "hostNetwork", "0123456789abcdef0123456789abcdef0123456789abcdef"
+	for _, name := range beginnings {
+		quoted, _ := json.Marshal(name)
+		list, _ := json.Marshal([]any{name, 1, true, "x"})
+		for _, item := range []string{name, string(quoted), "env[" + string(quoted) + "]", string(list)} {
+			for _, between := range []string{", ", "; ", ". ", " and ", "\n"} {
+				text := Join([]string{"image", item, next, `"` + long + `"`, long, "port: 22"}, between)
+				once := Text(text)
+				for _, want := range []string{"image", next, `"` + long + `"`, "port: 22"} {
+					if !strings.Contains(once, want) {
+						t.Errorf("%q hides %s: %q became %q", item, want, text, once)
+					}
+				}
+				if strings.Count(once, long) != 2 {
+					t.Errorf("%q hides a checksum in %q", item, once)
+				}
+			}
+			if text := Text(Sprintf("%s changed %s (%d) in %q: %s", item, next, 22, long, errors.New(next))); !strings.HasSuffix(text, ` changed hostNetwork (22) in "`+long+`": hostNetwork`) {
+				t.Errorf("%q hides something in %q", item, text)
+			}
+			if path := "env[" + string(quoted) + "].valueFrom"; !strings.HasSuffix(Text(Path(path)), "].valueFrom") || Path(Path(path)) != Path(path) {
+				t.Errorf("%q becomes %q", path, Path(path))
+			}
+			if again := Item(Item(item)); again != Item(item) {
+				t.Errorf("%q becomes %q and then %q", item, Item(item), again)
+			}
+		}
+	}
+	// What is a secret still goes, and a list looks as before if nobody chose such a name.
+	if got, want := Join([]string{`password: "hunter, 2"`, "a", "https://u:hunter2@b", "--token x", "https://a?b=c", "A_TOKEN=x", "Secret db-password", "b"}, " "), `password: "***" a https://***@b --token *** https://a?b=*** A_TOKEN=*** Secret db-password b`; got != want || Text(got) != want {
+		t.Errorf("got %s, then %s, want %s", got, Text(got), want)
 	}
 }

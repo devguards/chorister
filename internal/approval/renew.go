@@ -18,7 +18,6 @@ package approval
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -27,6 +26,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -44,7 +44,7 @@ func whoCan(app *choristerv1alpha1.ChoApplication) string {
 func toRenew(ctx context.Context, c client.Client, v opening.View, now time.Time) (text string, which []string, err error) {
 	memberships, err := readableMemberships(ctx, c, v.App.Namespace)
 	if err != nil {
-		return "", nil, fmt.Errorf("list ChoDomainMemberships: %w", err)
+		return "", nil, redact.Errorf("list ChoDomainMemberships: %w", err)
 	}
 	again, undated := 0, 0
 	for i := range memberships {
@@ -55,18 +55,18 @@ func toRenew(ctx context.Context, c client.Client, v opening.View, now time.Time
 		}
 		if _, known := writersOf(m, v.Checked); !known {
 			again++
-			which = append(which, fmt.Sprintf("the membership %s of %q: chorister doesn't know who wrote it", m.Name, m.Spec.Identity))
+			which = append(which, redact.Sprintf("the membership %s of %q: chorister doesn't know who wrote it", m.Name, m.Spec.Identity))
 		} else if m.Spec.ExpiresAt == nil && validation.EndRequired(v.InForce, m.Spec.Domain) != "" {
 			undated++
-			which = append(which, fmt.Sprintf("the membership %s of %q has no expiresAt yet", m.Name, m.Spec.Identity))
+			which = append(which, redact.Sprintf("the membership %s of %q has no expiresAt yet", m.Name, m.Spec.Identity))
 		}
 	}
 	slices.Sort(which) // The cache lists them in another order each time.
 	if again > 0 {
-		text += fmt.Sprintf(". Delete the memberships of those who shall approve and make them again if chorister doesn't know who wrote them, which is so for %d", again)
+		text += redact.Sprintf(". Delete the memberships of those who shall approve and make them again if chorister doesn't know who wrote them, which is so for %d", again)
 	}
 	if undated > 0 {
-		text += fmt.Sprintf(". Memberships without an expiresAt yet: %d", undated)
+		text += redact.Sprintf(". Memberships without an expiresAt yet: %d", undated)
 	}
 	if text != "" {
 		text += ". Somebody who doesn't change " + v.App.Name + " has to do that" + whoCan(v.App)
@@ -83,7 +83,7 @@ func whyTooFew(ctx context.Context, c client.Client, v opening.View, missing map
 	}
 	memberships, err := readableMemberships(ctx, c, v.App.Namespace)
 	if err != nil {
-		return "", nil, fmt.Errorf("list ChoDomainMemberships: %w", err)
+		return "", nil, redact.Errorf("list ChoDomainMemberships: %w", err)
 	}
 	allowed := v.InForce.Spec.Policy.Promotion.AllowedRoles
 	can := map[string][]string{}
@@ -134,16 +134,16 @@ func whyTooFew(ctx context.Context, c client.Client, v opening.View, missing map
 // whyNot says why m makes nobody an approver of what waits in the application of v at now, or returns nil.
 func whyNot(v opening.View, m *choristerv1alpha1.ChoDomainMembership, now time.Time) *reason {
 	if opening.IsServiceAccount(m.Spec.Identity) {
-		return &reason{isAccount, fmt.Sprintf("%q is a service account, and this takes a person", m.Spec.Identity)}
+		return &reason{isAccount, redact.Sprintf("%q is a service account, and this takes a person", m.Spec.Identity)}
 	}
 	if no := isAuthor(v, m.Spec.Identity); no != nil {
 		return no
 	}
 	if why := ended(m, now); why != "" {
-		return &reason{hasEnded, fmt.Sprintf("the membership %s of %q %s", m.Name, m.Spec.Identity, why)}
+		return &reason{hasEnded, redact.Sprintf("the membership %s of %q %s", m.Name, m.Spec.Identity, why)}
 	}
 	if waitsForLog(m) {
-		return &reason{isNotLogged, fmt.Sprintf("the membership %s of %q gives no role until the audit log has its latest change", m.Name, m.Spec.Identity)}
+		return &reason{isNotLogged, redact.Sprintf("the membership %s of %q gives no role until the audit log has its latest change", m.Name, m.Spec.Identity)}
 	}
 	_, refused := byAuthor(changedBy(v), m, v.Checked)
 	return refused

@@ -25,6 +25,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // The kinds that hold data and that a domain can supply to others. They are stores here.
@@ -165,7 +167,7 @@ func WrongSupplies(app *choristerv1alpha1.ChoApplication, databases Databases) (
 			}
 		}
 		if len(data) > 0 && len(data) == len(services) {
-			ofNoUse = append(ofNoUse, fmt.Sprintf("domain %q supplies nothing on port %d (supplies.port): %s", domain.Name, port, strings.Join(data, ", ")))
+			ofNoUse = append(ofNoUse, fmt.Sprintf("domain %q supplies nothing on port %d (supplies.port): %s", domain.Name, port, redact.Join(data, ", ")))
 		}
 	}
 	return wrong, ofNoUse
@@ -200,7 +202,7 @@ func WrongLinkPort(app *choristerv1alpha1.ChoApplication, link choristerv1alpha1
 	case !slices.ContainsFunc(domain.Supplies.Consumers, func(c choristerv1alpha1.SupplyConsumer) bool { return c.Application == app.Name }):
 		return fmt.Sprintf("nothing answers there on port %d", link.Port)
 	}
-	return fmt.Sprintf("it uses port %d but %q supplies %s", link.Port, domain.Name, strings.Join(others, " and "))
+	return fmt.Sprintf("it uses port %d but %q supplies %s", link.Port, domain.Name, redact.Join(others, " and "))
 }
 
 // WithSandboxes is d for somebody who asks what a name will be: what isn't in production of its domain, but in a

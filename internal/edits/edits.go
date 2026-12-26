@@ -22,7 +22,6 @@ package edits
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -32,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -122,12 +122,12 @@ func Closing(at time.Time, what string) string {
 
 // Access is what a membership gives, as Closing and the evidence say it.
 func Access(identity, role, application, domain string) string {
-	return fmt.Sprintf("%s as %s in domain %s/%s", identity, role, application, domain)
+	return redact.Sprintf("%s as %s in domain %s/%s", identity, role, application, domain)
 }
 
 // Ownership is the same for the owner of a sandbox.
 func Ownership(owner, sandbox, application, domain string) string {
-	return fmt.Sprintf("%s as owner of sandbox %s in domain %s/%s", owner, sandbox, application, domain)
+	return redact.Sprintf("%s as owner of sandbox %s in domain %s/%s", owner, sandbox, application, domain)
 }
 
 // maxSingly is how many notes about a component there can be before those of one person

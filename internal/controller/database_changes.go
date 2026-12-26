@@ -314,7 +314,7 @@ func (r *ChoDatabaseReconciler) lookForChanges(ctx context.Context, db *choriste
 
 	files, err := r.listBucket(ctx, plan, path.Dir(base)+"/", base)
 	if err != nil {
-		return now, "chorister can't look into it: " + redact.Text(err.Error()), true, nil
+		return now, "chorister can't look into it: " + redact.Item(err.Error()), true, nil
 	}
 	names := make([]string, len(files))
 	for i := range files {

@@ -124,7 +124,7 @@ func namesOf(changed []changedField) []string {
 		if room -= len(field.path); room < 0 && i > 0 {
 			return append(names, others(changed[i:]))
 		}
-		names = append(names, field.path)
+		names = append(names, redact.Path(field.path))
 	}
 	return names
 }
@@ -155,7 +155,7 @@ func others(changed []changedField) string {
 		}
 		texts = append(texts, fmt.Sprintf("%d %s", count[what], name))
 	}
-	return fmt.Sprintf("%s%d more (%s)", andMore, len(changed), strings.Join(texts, ", "))
+	return fmt.Sprintf("%s%d more (%s)", andMore, len(changed), redact.Join(texts, ", "))
 }
 
 // shorten is for conditions: it names the first fields, and says where all of them are.
@@ -212,7 +212,7 @@ func valuesOf(changed []changedField) []choristerv1alpha1.AlteredValue {
 		if !shown || !alsoShown {
 			continue
 		}
-		all = append(all, choristerv1alpha1.AlteredValue{Field: field.path, Was: was, Is: is})
+		all = append(all, choristerv1alpha1.AlteredValue{Field: redact.Path(field.path), Was: was, Is: is})
 		// Without what stays the same. The names take room too.
 		was, is = diff.Brief(was, is, maxValues)
 		lengths = append(lengths, len(was)+len(field.path), len(is))
@@ -220,7 +220,7 @@ func valuesOf(changed []changedField) []choristerv1alpha1.AlteredValue {
 	most, room := max(share(lengths, maxValues), leastValue), maxValues
 	unknown := map[string]bool{}
 	for _, field := range changed {
-		unknown[field.path] = field.wasUnknown
+		unknown[redact.Path(field.path)] = field.wasUnknown
 	}
 	for i := range all {
 		one := &all[i]

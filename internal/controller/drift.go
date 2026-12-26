@@ -118,7 +118,7 @@ type alteredRule struct {
 
 // fields is for a condition, see shorten.
 func (r alteredRule) fields() string {
-	return strings.Join(shorten(namesOf(r.changed), "in the audit log"), ", ")
+	return redact.Join(shorten(namesOf(r.changed), "in the audit log"), ", ")
 }
 
 // checkAltered compares a rule in the cluster with what it should say, if chorister wrote it
@@ -505,7 +505,7 @@ func (k *ruleKeeper) repair(ctx context.Context, wanted []*unstructured.Unstruct
 			change.Then, change.Look = "chorister put it back", look
 			if found != nil {
 				if changed, err := alteredValues(object, found); err == nil && len(changed) > 0 {
-					change.Fields, change.Values = strings.Join(namesOf(changed), ", "), valuesText(changed)
+					change.Fields, change.Values = redact.Join(namesOf(changed), ", "), valuesText(changed)
 				}
 			}
 			object = object.DeepCopy()
@@ -754,7 +754,7 @@ func opensIfCut(o *unstructured.Unstructured, text string) string {
 // ruleName is a key for people.
 func ruleName(key string) string {
 	kind, name, _ := strings.Cut(key, "/")
-	return kind + " " + strings.TrimPrefix(name, "/")
+	return kind + " " + redact.Item(strings.TrimPrefix(name, "/")) // A RoleBinding can have almost any name.
 }
 
 // changeEvents returns one event for all rules in a namespace that one look put back, and one
@@ -776,7 +776,7 @@ func (k *ruleKeeper) changeEvents(changes []ruleChange) []audit.Event {
 		if details["changed"] != "" {
 			details["changed"] += "; "
 		}
-		details["changed"] += fmt.Sprintf("%s %s. %s", ruleName(change.key), change.What, change.Then)
+		details["changed"] += redact.Sprintf("%s %s. %s", ruleName(change.key), change.What, change.Then)
 		if change.Spec != "" {
 			details["found."+kind+"."+name] = change.Spec
 		}
@@ -886,9 +886,9 @@ func (k *ruleKeeper) setForeignCondition(what foreignKind, found, altered []*uns
 	case err != nil:
 		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked, stableText(err)
 	case len(wrong) > 0:
-		condition.Status, condition.Message = metav1.ConditionFalse, strings.Join(wrong, ". ")
+		condition.Status, condition.Message = metav1.ConditionFalse, redact.Join(wrong, ". ")
 	case len(elsewhere) > 0:
-		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked, what.elsewhere+strings.Join(elsewhere, ", ")
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, reasonNotChecked, what.elsewhere+redact.Join(elsewhere, ", ")
 	}
 	setCondition(auditSubjectOf(k.obj).conditions, condition)
 }
@@ -919,14 +919,14 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 	for i, key := range newOnes {
 		rule, isAltered := k.altered[key]
 		what := foreignOf(key)
-		details := map[string]string{what.detail: ruleName(key), "appliesTo": strings.Join(where[key], ", "), "found": specs[i]}
+		details := map[string]string{what.detail: ruleName(key), "appliesTo": redact.Join(where[key], ", "), "found": specs[i]}
 		if opens := opensIfCut(found[key], specs[i]); opens != "" {
 			details[opensDetail] = opens
 		}
 		// What is new counts since it was made: it can have said the same all the time.
 		from := found[key].GetCreationTimestamp()
 		if isAltered {
-			details["altered"], details["values"] = strings.Join(namesOf(rule.changed), ", "), valuesText(rule.changed)
+			details["altered"], details["values"] = redact.Join(namesOf(rule.changed), ", "), valuesText(rule.changed)
 			from = metav1.Time{}
 		} else if with := writtenWith(found[key]); with != "" {
 			details["client"] = with

@@ -22,7 +22,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -35,6 +34,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/query"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gatewayclasses,verbs=get;list;watch
@@ -208,7 +208,7 @@ func checkCilium(ctx context.Context, c *cluster) (state, problem string, err er
 	case enforcement.NoProxy:
 		return broken, "Cilium is set up without its proxy (enable-l7-proxy: false), which looks at DNS and HTTP. chorister's policies need it, so nobody could look up a name", nil
 	case len(enforcement.Unchecked) > 0:
-		return choristerv1alpha1.RequirementUnknown, "It can't be told " + strings.Join(enforcement.Unchecked, ", or "), nil
+		return choristerv1alpha1.RequirementUnknown, "It can't be told " + redact.Join(enforcement.Unchecked, ", or "), nil
 	}
 	return choristerv1alpha1.RequirementWorks, "", nil
 }
@@ -247,7 +247,7 @@ func checkGateway(ctx context.Context, c *cluster) (state, problem string, err e
 		return "", "", err
 	}
 	if by, _, _ := unstructured.NestedString(class.Object, "spec", "controllerName"); by != ciliumGatewayController {
-		return broken, fmt.Sprintf("The GatewayClass %q belongs to %s, not to Cilium, and the network policies let nobody else in", c.gatewayClass, by), nil
+		return broken, redact.Sprintf("The GatewayClass %q belongs to %s, not to Cilium, and the network policies let nobody else in", c.gatewayClass, by), nil
 	}
 	conditions, _, _ := unstructured.NestedSlice(class.Object, "status", "conditions")
 	for _, item := range conditions {

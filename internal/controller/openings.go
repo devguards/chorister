@@ -322,7 +322,7 @@ func (r *ChoApplicationReconciler) countsAgain(ctx context.Context, app *chorist
 	return r.recordOpening(ctx, app, newAuditEvent(app, actionInForceAgain, edits.Controller, auditResultSuccess, map[string]string{
 		"reason":     "an older version of chorister couldn't check what this one or a later one had sealed, and closed it. This one can: it is unchanged, and so is the application",
 		"request":    before.Request,
-		"approvedBy": strings.Join(before.ApprovedBy, ", "),
+		"approvedBy": redact.Join(before.ApprovedBy, ", "),
 		"inForce":    counts.Text(),
 	}))
 }
@@ -356,7 +356,7 @@ func openingTexts(opens []choristerv1alpha1.Opening) string {
 	for _, o := range opens {
 		all = append(all, o.Text)
 	}
-	return strings.Join(all, "; ")
+	return redact.Join(all, "; ")
 }
 
 func openingDetails(req *choristerv1alpha1.ChoOpeningRequest) map[string]string {
@@ -387,7 +387,7 @@ func (r *ChoApplicationReconciler) recordAsked(ctx context.Context, app *chorist
 		details["remarks"] = remarks
 	}
 	return writeAudit(ctx, r.Client, r.AuditLogger, app,
-		newAuditEvent(app, actionOpeningAsked, strings.Join(authors, ", "), auditResultSuccess, details, string(req.UID)))
+		newAuditEvent(app, actionOpeningAsked, redact.Join(authors, ", "), auditResultSuccess, details, string(req.UID)))
 }
 
 const rejectedText = "Rejected"
@@ -470,7 +470,7 @@ func (r *ChoApplicationReconciler) recordDecisions(ctx context.Context, app *cho
 		if err := writeAudit(ctx, r.Client, r.AuditLogger, app, newAuditEvent(app, actionOpeningRejected, rejection.RejectedBy, auditResultSuccess, details, string(req.UID))); err != nil {
 			return err
 		}
-		req.Status.WaitsFor = fmt.Sprintf(rejectedText+" by %s. Change the application, and chorister asks for that. To ask for the same again, delete this request", rejection.RejectedBy)
+		req.Status.WaitsFor = redact.Sprintf(rejectedText+" by %s. Change the application, and chorister asks for that. To ask for the same again, delete this request", rejection.RejectedBy)
 	}
 	if equality.Semantic.DeepEqual(before.Status, req.Status) {
 		return nil
@@ -493,7 +493,7 @@ func (r *ChoApplicationReconciler) recordDeletion(ctx context.Context, app *chor
 		approvers = append(approvers, a.Approver)
 	}
 	if len(approvers) > 0 {
-		details["approvedBy"] = strings.Join(approvers, ", ")
+		details["approvedBy"] = redact.Join(approvers, ", ")
 	}
 	actor := deleter(req, details)
 	if !app.DeletionTimestamp.IsZero() && (actor == auditActorController || actor == auditActorUnknown) {
@@ -544,7 +544,7 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 	waiting := metav1.Condition{Type: opening.Condition, Status: metav1.ConditionFalse, Reason: "WaitsForApproval", ObservedGeneration: app.Generation}
 	if req.Status.Phase == choristerv1alpha1.OpeningRejected {
 		waiting.Reason = rejectedText
-		waiting.Message = shortened(fmt.Sprintf("Request %s: %s. Closed: %s", req.Name, req.Status.WaitsFor, openingTexts(req.Spec.Opens)))
+		waiting.Message = shortened(redact.Sprintf("Request %s: %s. Closed: %s", req.Name, req.Status.WaitsFor, openingTexts(req.Spec.Opens)))
 		setCondition(&app.Status.Conditions, waiting)
 		return nil
 	}
@@ -560,7 +560,7 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 	}
 	remarks := func(onApprovals []string) string {
 		all := []string{opening.Remarks(app), opensNothing, opening.Some(onApprovals, " ")}
-		return strings.Join(slices.DeleteFunc(all, func(remark string) bool { return remark == "" }), " ")
+		return redact.Join(slices.DeleteFunc(all, func(remark string) bool { return remark == "" }), " ")
 	}
 	// Both before anything is put in force: after that nothing waits, and there is nothing to remark.
 	inLog := remarks(state.FullRemarks) // Fewer people read the audit log than the request.
@@ -575,14 +575,14 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 		app.Status.InForce, app.Status.InForceOfLater = in, nil
 		setCondition(&app.Status.Conditions, metav1.Condition{
 			Type: opening.Condition, Status: metav1.ConditionTrue, Reason: "Approved", ObservedGeneration: app.Generation,
-			Message: fmt.Sprintf("Approved by %s with request %s", strings.Join(state.By, ", "), req.Name),
+			Message: redact.Sprintf("Approved by %s with request %s", redact.Join(state.By, ", "), req.Name),
 		})
 		details := openingDetails(req)
-		details["approvedBy"], details["writtenBy"] = strings.Join(state.By, ", "), strings.Join(authors, ", ")
+		details["approvedBy"], details["writtenBy"] = redact.Join(state.By, ", "), redact.Join(authors, ", ")
 		if inLog != "" {
 			details["remarks"] = inLog
 		}
-		details["rules"] = fmt.Sprintf("%d of %s, for each domain", needed, strings.Join(rules.AllowedRoles, ", "))
+		details["rules"] = redact.Sprintf("%d of %s, for each domain", needed, redact.Join(rules.AllowedRoles, ", "))
 		if err := r.recordOpening(ctx, app, newAuditEvent(app, actionOpeningInForce, edits.Controller, auditResultSuccess, details)); err != nil {
 			return err
 		}
@@ -598,7 +598,7 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 			}
 		}
 		// What it opens can be longer than a condition holds, and stands in the request too. So it comes last.
-		waiting.Message = shortened(fmt.Sprintf("%s. What is missing: %s. What it opens: %s", message, state.WaitsFor, openingTexts(req.Spec.Opens)))
+		waiting.Message = shortened(redact.Sprintf("%s. What is missing: %s. What it opens: %s", message, state.WaitsFor, openingTexts(req.Spec.Opens)))
 		setCondition(&app.Status.Conditions, waiting)
 	}
 	if equality.Semantic.DeepEqual(before.Status, req.Status) {

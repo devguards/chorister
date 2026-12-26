@@ -89,10 +89,10 @@ func (r *ChoDatabaseReconciler) recordAway(ctx context.Context, app *choristerv1
 	case problem != "" && !known:
 		return nil // It never ran.
 	case problem != "" && was.AwaySince == nil:
-		next.AwaySince, next.Problem = lastSign(noted, was, &now), redact.Text(problem)
+		next.AwaySince, next.Problem = lastSign(noted, was, &now), redact.Item(problem)
 		events = append(events, databaseEvent(app, name, actionDatabaseAway, next, nil))
 	case strings.Contains(problem, startFailed):
-		next.Problem = redact.Text(problem) // It says more than what came first: that PostgreSQL is starting.
+		next.Problem = redact.Item(problem) // It says more than what came first: that PostgreSQL is starting.
 	case problem == "":
 		next.UID, next.Primary, next.PrimarySince = string(db.UID), noted["leader"], noteTime(noted["acquireTime"])
 		since := next.PrimarySince

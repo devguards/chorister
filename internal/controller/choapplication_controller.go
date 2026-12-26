@@ -55,6 +55,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -670,6 +671,7 @@ const maxMessage = 32768
 // joinMessages makes one message of several, and counts those that don't fit.
 func joinMessages(messages []string) string {
 	const room = len("; and 1000000 more")
+	messages = redact.Items(messages)
 	length := 0
 	for i, message := range messages {
 		length += utf8.RuneCountInString(message) + len("; ")

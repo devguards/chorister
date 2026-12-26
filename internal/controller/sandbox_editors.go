@@ -34,6 +34,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -136,7 +137,7 @@ func (r *ChoSandboxReconciler) checkEditors(ctx context.Context, sandbox *choris
 	if reason == "" {
 		return nil
 	}
-	claimed := strings.Join(slices.Sorted(maps.Keys(sandbox.Status.Editors)), ", ")
+	claimed := redact.Join(slices.Sorted(maps.Keys(sandbox.Status.Editors)), ", ")
 	noteEditors(sandbox, map[string]time.Time{choristerv1alpha1.UnknownEditor: time.Now()})
 	maps.DeleteFunc(sandbox.Status.Components, func(component string, _ choristerv1alpha1.AuditedComponent) bool { return isNetwork(component) })
 	for component, known := range networks {

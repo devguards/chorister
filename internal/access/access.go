@@ -30,6 +30,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // Verdict is the result for one path.
@@ -84,12 +85,12 @@ type NotEnforced struct {
 
 func (n *NotEnforced) where() string {
 	if more := len(n.Nodes) - 5; more > 0 {
-		return fmt.Sprintf("the nodes %s and %d more", strings.Join(n.Nodes[:5], ", "), more)
+		return fmt.Sprintf("the nodes %s and %d more", redact.Join(n.Nodes[:5], ", "), more)
 	}
 	if len(n.Nodes) == 1 {
 		return "the node " + n.Nodes[0]
 	}
-	return "the nodes " + strings.Join(n.Nodes, ", ")
+	return "the nodes " + redact.Join(n.Nodes, ", ")
 }
 
 // readPolicies brings the policies of all kinds into one form.
@@ -196,10 +197,10 @@ func (m *Matrix) Differences() []string {
 func (r *Row) String() string {
 	text := fmt.Sprintf("%s: %s -> %s, %s", r.Verdict, r.From, r.To, r.Ports)
 	if len(r.Only) > 0 {
-		text += " (" + strings.Join(r.Only, ", ") + ")"
+		text += " (" + redact.Join(r.Only, ", ") + ")"
 	}
 	if len(r.AllowedBy) > 0 {
-		text += ", allowed by " + strings.Join(r.AllowedBy, " and ")
+		text += ", allowed by " + redact.Join(r.AllowedBy, " and ")
 	}
 	if r.Why != "" {
 		text += ": " + r.Why
@@ -579,7 +580,7 @@ func judgeRow(out, in finding, to *party, declared []*declaration, protocol stri
 			row.Verdict, row.Why = Open, ""
 			return row, true
 		default:
-			row.Why = "only this is declared: " + strings.Join(d.only, ", ")
+			row.Why = "only this is declared: " + redact.Join(d.only, ", ")
 		}
 	}
 	if len(row.AllowedBy) == 0 {

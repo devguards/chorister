@@ -17,15 +17,15 @@ limitations under the License.
 package opening
 
 import (
-	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // An application names others at the other end of its links. What somebody approved is a link to one
@@ -93,7 +93,7 @@ type Stranger struct {
 }
 
 // Writers names who wrote it.
-func (s Stranger) Writers() string { return strings.Join(s.writers(), ", ") }
+func (s Stranger) Writers() string { return redact.Join(s.writers(), ", ") }
 
 func (s Stranger) writers() []string {
 	var names []string
@@ -105,11 +105,11 @@ func (s Stranger) writers() []string {
 
 // Reason says why a link with it has to be approved again.
 func (s Stranger) Reason() string {
-	made := fmt.Sprintf("was made at %s, and made or changed by %s", s.Since.UTC().Format(time.RFC3339), Some(s.writers(), ", "))
+	made := redact.Sprintf("was made at %s, and made or changed by %s", s.Since.UTC().Format(time.RFC3339), Some(s.writers(), ", "))
 	if s.Before == "" {
-		return fmt.Sprintf("When somebody approved a link with %s, there was no application of that name. This one %s.", s.Name, made)
+		return redact.Sprintf("When somebody approved a link with %s, there was no application of that name. This one %s.", s.Name, made)
 	}
-	return fmt.Sprintf("The application %s isn't the one that a link was approved for: that was deleted, and this one %s.", s.Name, made)
+	return redact.Sprintf("The application %s isn't the one that a link was approved for: that was deleted, and this one %s.", s.Name, made)
 }
 
 // know returns s without what was approved for another application than the one that has its name now.

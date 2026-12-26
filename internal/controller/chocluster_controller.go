@@ -527,7 +527,7 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 			return err
 		}
 		if problem != "" {
-			problems = append(problems, comp.name+": "+redact.Text(problem))
+			problems = append(problems, comp.name+": "+redact.Item(problem))
 		}
 	}
 
@@ -730,7 +730,7 @@ func (r *ChoClusterReconciler) ensureMonitoringNamespace(ctx context.Context, na
 		return err
 	}
 	if owner := ns.Annotations[ownership.Annotation]; owner != "" {
-		return fmt.Errorf("the monitoring stack can't run in namespace %s, because that belongs to %s", name, owner)
+		return redact.Errorf("the monitoring stack can't run in namespace %s, because that belongs to %s", name, owner)
 	}
 	if compiler.IsMonitoring(ns) {
 		return nil

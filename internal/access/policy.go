@@ -552,7 +552,7 @@ func describe(kind string, item map[string]any) string {
 	for _, key := range sortedKeys(item) {
 		parts = append(parts, key+" "+plain(item[key]))
 	}
-	return strings.Join(parts, " and ")
+	return redact.Join(parts, " and ")
 }
 
 // plain writes a value for people, not the way Go does.
@@ -573,7 +573,7 @@ func plain(v any) string {
 	default:
 		return fmt.Sprint(v)
 	}
-	return strings.Join(parts, ", ")
+	return redact.Join(parts, ", ")
 }
 
 func addOnce(list []string, item string) []string {

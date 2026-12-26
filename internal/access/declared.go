@@ -27,6 +27,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -136,7 +137,7 @@ func requests(app *choristerv1alpha1.ChoApplication, domain string) []string {
 func offered(app *choristerv1alpha1.ChoApplication, p compiler.Path) (to peer, number portRange, what string) {
 	namespace := app.Name + "-" + p.Supplier
 	if p.Kind != "" {
-		what = fmt.Sprintf(": %s %s", p.Kind, strings.Join(p.Services, ", "))
+		what = fmt.Sprintf(": %s %s", p.Kind, redact.Join(p.Services, ", "))
 	}
 	if p.Kind != compiler.KindDatabase {
 		return pods(namespace, p.Services...), port("TCP", p.Port), what
@@ -182,7 +183,7 @@ func logins(in *Input, supplier string, p compiler.Path, consumer compiler.Login
 	}
 	for _, name := range p.Services {
 		if login := in.Databases.LoginTo(supplier, name, consumer.User()); login != nil && login.Secret != "" {
-			says += fmt.Sprintf(", login %s to %s (%s)", login.User, name, login.Access)
+			says += redact.Sprintf(", login %s to %s (%s)", login.User, name, login.Access)
 		}
 	}
 	return says
@@ -219,7 +220,7 @@ func declarations(in *Input, mine map[string]string) (declared []declaration, no
 			declared = append(declared, declaration{waits: t.waits,
 				from: pods(app.Name+"-"+p.Consumer, computesOf(p)...), to: to,
 				ports: []portRange{number}, only: requests(app, p.Supplier), suspended: isolated(app, p.Consumer, p.Supplier),
-				by: fmt.Sprintf("consumes of %s, supplies of domain %s%s%s", p.Who(p.Consumer), p.Supplier, what,
+				by: redact.Sprintf("consumes of %s, supplies of domain %s%s%s", p.Who(p.Consumer), p.Supplier, what,
 					logins(in, app.Name+"-"+p.Supplier, p, login)),
 			})
 		}
@@ -356,7 +357,7 @@ func declaredLinks(in *Input) (declared []declaration, notAgreed []string) {
 		}
 		for _, consumer := range link.Consumers {
 			if problem := compiler.LinkProblem(withoutIsolation(app), link, consumer, open, owners, in.Databases); problem != "" {
-				notAgreed = append(notAgreed, fmt.Sprintf("link %s of application %s, for domain %s: %s", link.Name, app.Name, consumer, problem))
+				notAgreed = append(notAgreed, redact.Sprintf("link %s of application %s, for domain %s: %s", link.Name, app.Name, consumer, problem))
 				continue
 			}
 			suspended := isolated(app, consumer)
@@ -365,7 +366,7 @@ func declaredLinks(in *Input) (declared []declaration, notAgreed []string) {
 			}
 			paths, closed := compiler.LinkPaths(app, link, target, in.Databases)
 			for _, problem := range closed {
-				notAgreed = append(notAgreed, fmt.Sprintf("link %s of application %s, for domain %s: %s", link.Name, app.Name, consumer, problem))
+				notAgreed = append(notAgreed, redact.Sprintf("link %s of application %s, for domain %s: %s", link.Name, app.Name, consumer, problem))
 			}
 			login := compiler.Login{Application: app.Name, Domain: consumer}
 			for _, p := range paths {
@@ -375,7 +376,7 @@ func declaredLinks(in *Input) (declared []declaration, notAgreed []string) {
 					declared = append(declared, declaration{waits: t.waits,
 						from: pods(app.Name+"-"+consumer, computesOf(p)...), to: to,
 						ports: []portRange{number}, only: requests(target, link.TargetDomain), suspended: suspended,
-						by: fmt.Sprintf("link %s of application %s for %s, supplies of domain %s of application %s%s%s", link.Name, app.Name, p.Who(consumer), link.TargetDomain, target.Name, what,
+						by: redact.Sprintf("link %s of application %s for %s, supplies of domain %s of application %s%s%s", link.Name, app.Name, p.Who(consumer), link.TargetDomain, target.Name, what,
 							logins(in, target.Name+"-"+link.TargetDomain, p, login)),
 					})
 				}

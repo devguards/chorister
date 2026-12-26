@@ -45,6 +45,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -434,12 +435,12 @@ func refusePending(obj client.Object) error {
 			reason = vouch.NoSeal(time.Now(), seals[i], pendingParts(obj, line))
 		}
 		claimed := eventIn(line)
-		refused = append(refused, fmt.Sprintf("%s by %s", claimed.Action, claimed.Actor))
+		refused = append(refused, redact.Sprintf("%s by %s", claimed.Action, claimed.Actor))
 	}
 	if len(refused) == 0 {
 		return nil
 	}
-	return addPending(obj, eventsRefused(obj, strings.Join(refused, "; "), reason))
+	return addPending(obj, eventsRefused(obj, redact.Join(refused, "; "), reason))
 }
 
 func eventsRefused(obj client.Object, claims, reason string) audit.Event {

@@ -368,11 +368,11 @@ func eventsOfDeletion(sandbox *choristerv1alpha1.ChoSandbox, namespace, componen
 			others = append(others, d.User)
 		}
 		if len(others) > 0 {
-			details["alsoAskedToDelete"] = strings.Join(others, ", ")
+			details["alsoAskedToDelete"] = redact.Join(others, ", ")
 		}
 		if last.Earlier > 0 {
 			details["earlierDeletions"] = fmt.Sprintf("%d others with this name, deleted by the same user while the audit log could not be written", last.Earlier)
-			details["earlierEditors"] = strings.Join(last.EarlierEditors, ", ")
+			details["earlierEditors"] = redact.Join(last.EarlierEditors, ", ")
 		}
 		list, missing := sinceRecord(edits.OfNotes(last.Notes), known, last.Generation)
 		change.editors = editorsIn(list, missing)
@@ -438,7 +438,7 @@ func componentEvent(sandbox *choristerv1alpha1.ChoSandbox, namespace, component 
 		maps.Copy(details, editDetails(e))
 	}
 	if len(e.Fields) > 0 {
-		details["changedFields"] = strings.Join(e.Fields, ", ")
+		details["changedFields"] = redact.Join(e.Fields, ", ")
 	}
 	return newComponentEvent(sandbox, namespace, component, action, e.User, details)
 }

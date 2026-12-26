@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -130,7 +129,7 @@ func podProblem(ctx context.Context, c client.Client, namespace string, labels m
 		}
 		for _, cs := range pod.Status.ContainerStatuses {
 			if w := cs.State.Waiting; w != nil && w.Reason != "ContainerCreating" {
-				return fmt.Sprintf("pod %s: %s: %s", pod.Name, w.Reason, w.Message), nil
+				return redact.Sprintf("pod %s: %s: %s", pod.Name, w.Reason, w.Message), nil
 			}
 		}
 	}
@@ -179,7 +178,7 @@ func goneMachine(ctx context.Context, c client.Client, volume *corev1.Persistent
 		if at < 0 {
 			return "", nil
 		}
-		machine = strings.Join(term.MatchExpressions[at].Values, ", ")
+		machine = redact.Join(term.MatchExpressions[at].Values, ", ")
 	}
 	return machine, nil
 }
@@ -200,6 +199,6 @@ func workloadCondition(obj client.Object, problem string) (metav1.Condition, ctr
 		return cond, ctrl.Result{}
 	}
 	cond.Status, cond.Reason = metav1.ConditionFalse, reasonNotRunning
-	cond.Message = "Doesn't run: " + redact.Text(problem) // A node quotes the address of an image.
+	cond.Message = "Doesn't run: " + redact.Item(problem) // A node quotes the address of an image.
 	return cond, ctrl.Result{RequeueAfter: notRunningRetry}
 }

@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -292,7 +293,7 @@ func ClaimedInstead(forged, memory *choristerv1alpha1.CiliumStatus) string {
 	for _, what := range slices.Sorted(maps.Keys(count)) {
 		said = append(said, fmt.Sprintf("%s (agents: %d)", what, count[what]))
 	}
-	return strings.Join(said, "; ")
+	return redact.Join(said, "; ")
 }
 
 // WhyRefused says what it means that the memory of cluster doesn't have the seal of chorister.
@@ -434,7 +435,7 @@ func (cluster *Cluster) checkSettings(ctx context.Context, c client.Reader, logs
 		unchecked("%s", reason)
 	}
 	for _, why := range slices.Sorted(maps.Keys(unknown)) {
-		unchecked(uncheckedSettings+"%s: %s", why, strings.Join(unknown[why], ", "))
+		unchecked(uncheckedSettings+"%s: %s", why, redact.Join(unknown[why], ", "))
 	}
 	if recalled > 0 {
 		in.Notes = append(in.Notes, fmt.Sprintf("For %d node(s), the settings of Cilium come from the status of the ChoCluster. "+

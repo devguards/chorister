@@ -24,6 +24,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // Action describes what happened to a resource.
@@ -196,7 +198,7 @@ func Format(result Result) string {
 		case ActionRemoved:
 			fmt.Fprintf(&b, "  Removed: %s/%s\n", d.Kind, d.Name)
 		case ActionChanged:
-			fmt.Fprintf(&b, "  Changed: %s/%s (%s)\n", d.Kind, d.Name, strings.Join(d.Fields, ", "))
+			fmt.Fprintf(&b, "  Changed: %s/%s (%s)\n", d.Kind, d.Name, redact.Join(d.Fields, ", "))
 		}
 	}
 

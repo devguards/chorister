@@ -35,6 +35,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // Whoever may switch the rules off, or write into etcd, can delete a database in production
@@ -398,7 +399,7 @@ func (l *componentsLost) claimsStill(owner string) string {
 			names = append(names, ruleName(key))
 		}
 	}
-	return strings.Join(names, ", ")
+	return redact.Join(names, ", ")
 }
 
 func (r *ChoApplicationReconciler) lossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one *loss) audit.Event {
@@ -428,7 +429,7 @@ func newLossEvent(app *choristerv1alpha1.ChoApplication, action, key string, one
 		}
 	}
 	if len(one.claims) > 0 {
-		details["claimsDeleted"] = strings.Join(one.claims, ", ")
+		details["claimsDeleted"] = redact.Join(one.claims, ", ")
 	}
 	if one.volume != nil {
 		details[holderDetail(key)], details["component"] = ruleName(key), ruleName(one.volume.Component)
@@ -502,7 +503,7 @@ func destroyer(app *choristerv1alpha1.ChoApplication, uid types.UID, deleted, af
 		others = append(others, d.User)
 	}
 	if len(others) > 0 {
-		details["alsoAskedToDelete"] = strings.Join(others, ", ")
+		details["alsoAskedToDelete"] = redact.Join(others, ", ")
 	}
 	byOwnAccount(app, last.User, details) // chorister deletes only what a promotion or its end on record took away.
 	return last.User

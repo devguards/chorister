@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // party is one end of a path: pods that no policy tells apart, or something outside.
@@ -443,7 +444,7 @@ func notPods(ranges []peer, hosts map[string]bool) []*party {
 			for _, prefix := range r.except {
 				except = append(except, prefix.String())
 			}
-			name += " except " + strings.Join(except, " and ")
+			name += " except " + redact.Join(except, " and ")
 		}
 		parties = append(parties, &party{cidr: r.cidr, except: r.except, name: name})
 	}
@@ -551,5 +552,5 @@ func (c *partition) labelsOf(p *party) string {
 	if len(labels) == 0 {
 		return ""
 	}
-	return " (pods labelled " + strings.Join(labels, ", ") + ")"
+	return " (pods labelled " + redact.Join(labels, ", ") + ")"
 }

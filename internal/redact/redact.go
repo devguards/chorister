@@ -141,6 +141,11 @@ func Secrets(value any) any {
 	return value
 }
 
+// Path is an Item for the path of a field, such as env["token:"].valueFrom. A name in brackets hides nothing of the path either.
+func Path(path string) string {
+	return Item(inBrackets.ReplaceAllStringFunc(path, func(name string) string { return "[" + Item(name[1:len(name)-1]) + "]" }))
+}
+
 // Settings is Text for the settings of a program. In each line, what comes after a word like password goes:
 // every program has its own way to write one.
 func Settings(text string) string {
@@ -193,15 +198,22 @@ func hideAll(value any, hide func(name string) bool) any {
 
 const secretWord = `(?:password|passwd|passphrase|secret|token|api[-_]?key|access[-_]?key|credentials?)`
 
+// value is the value of a secret without quotes. If it is hidden already, what ends the sentence stays.
+const value = `(?:\*\*\*(?P<end>[,;:.)\]]*(?:[\s"\\]|$))|[^\s"\\]+)`
+
 var (
 	// An address ends at a space or a quote. In JSON, a backslash can be before the quote.
 	address   = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://(?:[^\s"\\]|\\[^"])+`)
 	scheme    = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://`)
 	separator = regexp.MustCompile(`&|;|#|\\u0026`)
-	port      = regexp.MustCompile(`^[^:]*(:\d*)?$|^\[.*\](:\d*)?$`)
+	// A value that is hidden already, and what ends the sentence.
+	hiddenAlready = regexp.MustCompile(`^\*\*\*[,;:.)\]]*$`)
+	port          = regexp.MustCompile(`^[^:]*(:\d*)?$|^\[.*\](:\d*)?$`)
 
 	// The address of an image has no scheme: user:password@registry.example.com/app.
 	imageLogin = regexp.MustCompile(`(^|[\s"'=(,])[^\s"'\\/@:=(,]+:[^\s"'\\/][^\s"'\\]*(@[\w.-]+(?::\d+)?/)`)
+
+	inBrackets = regexp.MustCompile(`\[(?:"(?:[^"\\]|\\.)*"|[^\]]*)\]`)
 
 	// The name of a variable whose value is a secret, and an option whose value comes next.
 	secretName   = regexp.MustCompile(`(?i)` + secretWord + `|pass$|pass[_.-]|pwd|private|salt|cookie|signature|(?:^|[_.-])(?:auth|key)(?:$|[_.-])|authorization`)
@@ -215,12 +227,19 @@ var (
 	// The rest of a line after the name of a secret.
 	secretSetting = regexp.MustCompile(`(?im)(` + secretWord + `[\w-]*["']?[ \t]*[:= \t][ \t]*)[^\s].*$`)
 
+	// Each pattern for a text needs one of these. Most texts have none, and then nobody has to try all patterns.
+	needed = []string{"password", "passwd", "passphrase", "secret", "token", "apikey", "api-key", "api_key", "accesskey", "access-key", "access_key", "credential", "credentials",
+		"authorization", "bearer", "://", "@", "eyj", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "private key"}
+	// What can come after an item: a word, a name in quotes, the end of a string, the next item. It is long enough for a token.
+	whatFollows       = []string{" " + strings.Repeat("a", 40), ` "a"`, `",a`, ", a", "]: a", ")"}
+	whatFollowsInJSON = []string{`",a`, `": 1, "a"`}
+
 	// What looks like a secret in a text. This finds the usual ways to write one, not all.
 	secrets = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)(` + secretWord + `\\*"?\s*[=:]\s*\\*")[^"\\]+`),
-		regexp.MustCompile(`(?i)(` + secretWord + `=)[^\s"\\]+`),
-		regexp.MustCompile(`(?i)(--?[a-z-]*` + secretWord + `\s+)[^\s"\\]+`),
-		regexp.MustCompile(`(?i)(authorization\\*"?\s*[:=]\s*\\*"?(?:(?:bearer|basic|token)\s+)?)[^\s"\\]+`),
+		regexp.MustCompile(`(?i)(` + secretWord + `=)` + value),
+		regexp.MustCompile(`(?i)((?:^|[^\w-])--?[a-z-]*` + secretWord + `\s+)` + value),
+		regexp.MustCompile(`(?i)(authorization\\*"?\s*[:=]\s*\\*"?(?:(?:bearer|basic|token)\s+)?)` + value),
 		regexp.MustCompile(`(?i)(\bbearer\s+)[\w.~+/=-]{16,}`),
 		regexp.MustCompile(`()\beyJ[\w-]{8,}\.[\w-]+\.[\w-]*`),
 		regexp.MustCompile(`()\b(?:gh[pousr]_|github_pat_|glpat-|xox[abprs]-)[\w-]{10,}`),
@@ -238,19 +257,113 @@ var (
 // In a JSON text, it looks at each string on its own. Else somebody could write something into one
 // that takes away the ones after it, and an audit log wouldn't say what they were.
 func Text(text string) string {
-	if start := strings.TrimLeftFunc(text, unicode.IsSpace); start != "" && strings.Contains(`{["`, start[:1]) && json.Valid([]byte(text)) {
-		return jsonText(text)
+	if isJSON(text) {
+		return jsonText(text, Text)
+	}
+	return plain(text)
+}
+
+// Item is Text for one of several things that stand next to each other in a text that isn't JSON. People choose most
+// names, and one like token:" is the beginning of a password: whoever cleans the whole text later would hide what comes
+// after it, up to the next quotation mark. So such an item gets a quotation mark at its end, or two, where a password ends.
+func Item(text string) string { return item(text, whatFollows) }
+
+func item(text string, whatFollows []string) string {
+	clean := ""
+	if isJSON(text) {
+		clean = jsonText(text, func(text string) string { return item(text, whatFollowsInJSON) })
+	} else {
+		clean = plain(text)
+	}
+	if !mayGoOn(clean) {
+		return clean
+	}
+	for _, end := range []string{"", `"`, `""`} {
+		if !slices.ContainsFunc(whatFollows, func(next string) bool { return plain(clean+end+next) != clean+end+next }) {
+			return clean + end
+		}
+	}
+	return Hidden // nothing here gets there
+}
+
+// Join is strings.Join for a text that people read, or that goes into the log: each item is an Item.
+func Join(items []string, between string) string { return strings.Join(Items(items), between) }
+
+// Items returns each as an Item, for a caller that has to know how long they are.
+func Items(items []string) []string {
+	clean := make([]string, len(items))
+	for i := range items {
+		clean[i] = Item(items[i])
+	}
+	return clean
+}
+
+// Sprintf is fmt.Sprintf for such a text: each text and each error in args is an Item.
+func Sprintf(format string, args ...any) string {
+	for i := range args {
+		switch arg := args[i].(type) {
+		case string:
+			args[i] = Item(arg)
+		case error:
+			args[i] = Item(arg.Error())
+		}
+	}
+	return fmt.Sprintf(format, args...)
+}
+
+// Errorf is fmt.Errorf for such a text: each text in args is an Item. An error in args stays as it is, so that it can be found.
+func Errorf(format string, args ...any) error {
+	for i := range args {
+		if arg, ok := args[i].(string); ok {
+			args[i] = Item(arg)
+		}
+	}
+	return fmt.Errorf(format, args...)
+}
+
+func isJSON(text string) bool {
+	start := strings.TrimLeftFunc(text, unicode.IsSpace)
+	return start != "" && strings.Contains(`{["`, start[:1]) && json.Valid([]byte(text))
+}
+
+// mayGoOn is false for most texts that no pattern goes on from into what comes next, without trying all patterns.
+func mayGoOn(text string) bool {
+	text = lower(text)
+	if i := strings.LastIndex(text, "://"); i >= 0 && !strings.ContainsAny(text[i:], " \t\n\f\r\"") {
+		return true
+	}
+	last := -1
+	for _, part := range needed {
+		if i := strings.LastIndex(text, part); i >= 0 {
+			last = max(last, i+len(part))
+		}
+	}
+	return last >= 0 && strings.Trim(strings.ReplaceAll(text[last:], "basic", ""), " \t\n\f\r\\\"=:*") == ""
+}
+
+// lower also has the old long s as an s, like a pattern with (?i).
+func lower(text string) string { return strings.ReplaceAll(strings.ToLower(text), "\u017f", "s") }
+
+func mayHide(text string) bool {
+	text = lower(text)
+	return slices.ContainsFunc(needed, func(part string) bool { return strings.Contains(text, part) })
+}
+
+// plain is Text for what isn't JSON.
+func plain(text string) string {
+	if !mayHide(text) {
+		return text
 	}
 	text = address.ReplaceAllStringFunc(text, cleanAddress)
 	text = imageLogin.ReplaceAllString(text, "${1}"+Hidden+"${2}")
 	for _, secret := range secrets {
-		text = secret.ReplaceAllString(text, "${1}"+Hidden)
+		text = secret.ReplaceAllString(text, "${1}"+Hidden+"${end}")
 	}
 	return text
 }
 
-// jsonText is Text for a JSON text. All but the strings stays as it is, also the order of the fields.
-func jsonText(text string) string {
+// jsonText is Text for a JSON text, with each for its strings. All but the strings stays as it is, also the order of the fields.
+func jsonText(text string, each func(string) string) string {
 	var clean strings.Builder
 	var names []taken // those of the fields so far, for each object and list that is open
 	secret := false
@@ -273,7 +386,7 @@ func jsonText(text string) string {
 			at = end
 			var is string
 			_ = json.Unmarshal([]byte(quoted), &is) // It is valid.
-			shown := Text(is)
+			shown := each(is)
 			if strings.HasPrefix(strings.TrimLeft(text[end+1:], " \t\r\n"), ":") {
 				secret = secretField.MatchString(is)
 				in := &names[len(names)-1]
@@ -342,6 +455,7 @@ func cleanQuery(query string) string {
 	part := func(text string) {
 		name, value, found := strings.Cut(text, "=")
 		switch {
+		case hiddenAlready.MatchString(value), !found && hiddenAlready.MatchString(text): // It can end a sentence, or be one of several.
 		case found && value != "":
 			text = name + "=" + Hidden
 		case !found && text != "" && mark != "#":

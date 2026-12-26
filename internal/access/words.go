@@ -26,6 +26,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // OpensNothing is what Opens says of a policy that opens no way.
@@ -69,7 +71,7 @@ func Opens(o *unstructured.Unstructured) string {
 	if len(words) == 0 {
 		return OpensNothing
 	}
-	return strings.Join(words, "; ")
+	return redact.Join(words, "; ")
 }
 
 func (r *rule) peerWords() string {
@@ -104,7 +106,7 @@ func (r *rule) peerWords() string {
 			words = addOnce(words, "the addresses "+p.cidr.String()+except)
 		}
 	}
-	return strings.Join(words, " and ")
+	return redact.Join(words, " and ")
 }
 
 func (r *rule) portWords() string {
@@ -130,7 +132,7 @@ func (r *rule) portWords() string {
 		}
 		words = addOnce(words, word)
 	}
-	return strings.Join(words, ", ")
+	return redact.Join(words, ", ")
 }
 
 // words names the pods that a selector is about.
@@ -139,10 +141,10 @@ func (s *selector) words() string {
 	for _, t := range s.terms {
 		key, ofNamespace := strings.CutPrefix(t.key, namespaceLabelPrefix)
 		named := t.operator == metav1.LabelSelectorOpIn && (t.key == namespaceLabel || ofNamespace && key == corev1.LabelMetadataName)
-		text := key + "=" + strings.Join(t.values, " or ")
+		text := key + "=" + redact.Join(t.values, " or ")
 		switch t.operator {
 		case metav1.LabelSelectorOpNotIn:
-			text = key + " not " + strings.Join(t.values, " or ")
+			text = key + " not " + redact.Join(t.values, " or ")
 		case metav1.LabelSelectorOpExists:
 			text = key
 		case metav1.LabelSelectorOpDoesNotExist:
@@ -150,7 +152,7 @@ func (s *selector) words() string {
 		}
 		switch {
 		case named:
-			place = "namespace " + strings.Join(t.values, " or ")
+			place = "namespace " + redact.Join(t.values, " or ")
 		case ofNamespace:
 			place = "namespaces labelled " + text
 		case t.key == namespaceLabel && t.operator == metav1.LabelSelectorOpExists:
@@ -159,7 +161,7 @@ func (s *selector) words() string {
 		}
 	}
 	if len(labels) > 0 {
-		return "the pods labelled " + strings.Join(slices.Compact(labels), ", ") + " in " + place
+		return "the pods labelled " + redact.Join(slices.Compact(labels), ", ") + " in " + place
 	}
 	return place
 }

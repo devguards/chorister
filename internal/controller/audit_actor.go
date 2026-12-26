@@ -30,6 +30,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -67,7 +68,7 @@ func noteClaimed(details map[string]string, claimed []string, why string) {
 		return
 	}
 	slices.Sort(claimed)
-	details[claimedDetail] = strings.Join(slices.Compact(claimed), ", ")
+	details[claimedDetail] = redact.Join(slices.Compact(claimed), ", ")
 	details[actorUnknownDetail] = "there are notes about who did this, but " + why
 }
 
@@ -110,10 +111,10 @@ func editDetails(e edits.Edit) map[string]string {
 		details["firstEditedAt"] = e.First.UTC().Format(time.RFC3339)
 	}
 	if len(e.Closed) > 0 {
-		details["takenBack"] = strings.Join(e.Closed, "; ")
+		details["takenBack"] = redact.Join(e.Closed, "; ")
 	}
 	if len(e.Webhooks) > 0 {
-		details[edits.WebhooksDetail] = strings.Join(e.Webhooks, ", ")
+		details[edits.WebhooksDetail] = redact.Join(e.Webhooks, ", ")
 	}
 	return details
 }
@@ -279,7 +280,7 @@ func deleter(obj client.Object, details map[string]string) string {
 		return auditActorUnknown
 	}
 	if len(others) > 0 {
-		details["alsoDeletedBy"] = strings.Join(others, ", ") // at the same moment
+		details["alsoDeletedBy"] = redact.Join(others, ", ") // at the same moment
 	}
 	return actor
 }

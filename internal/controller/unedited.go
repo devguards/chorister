@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/chorister-dev/chorister/config/admission"
+	"github.com/chorister-dev/chorister/internal/redact"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
@@ -117,7 +118,7 @@ func jsonShape(t reflect.Type) string {
 		for i := range t.NumField() {
 			fields = append(fields, t.Field(i).Tag.Get("json")+" "+jsonShape(t.Field(i).Type))
 		}
-		return "{" + strings.Join(fields, "; ") + "}"
+		return "{" + redact.Join(fields, "; ") + "}"
 	}
 	return t.String()
 }
@@ -348,11 +349,11 @@ func keepUnedited(obj client.Object, next *choristerv1alpha1.AuditedState, detai
 		details[uneditedDetail] = "this edit took out what had changed without an edit, so nothing differs from the last one"
 	}
 	if len(taken) > 0 {
-		details[uneditedDetail] = strings.Join(taken, ", ") + " had changed without an edit, and was edited since. That counts as edited now. " +
+		details[uneditedDetail] = redact.Join(taken, ", ") + " had changed without an edit, and was edited since. That counts as edited now. " +
 			"What of it nobody typed in may still be there: compare changedFields"
 	}
 	if len(next.Unedited) > 0 {
-		details["heldBack"] = strings.Join(slices.Sorted(maps.Keys(next.Unedited)), ", ") + " changed without an edit, and this edit was not about that"
+		details["heldBack"] = redact.Join(slices.Sorted(maps.Keys(next.Unedited)), ", ") + " changed without an edit, and this edit was not about that"
 	}
 }
 
@@ -369,7 +370,7 @@ func uneditedParts(obj client.Object) []string {
 			}
 		}
 		if len(fields) > 0 {
-			part += " (" + strings.Join(fields, ", ") + ")"
+			part += " (" + redact.Join(fields, ", ") + ")"
 		}
 		names = append(names, part)
 	}
@@ -390,12 +391,12 @@ func (content promotionContent) checkEdited() error {
 	var changed []string
 	for _, r := range content {
 		if parts := uneditedParts(r.object); len(parts) > 0 {
-			changed = append(changed, r.kind+"/"+r.object.GetName()+": "+strings.Join(parts, ", "))
+			changed = append(changed, r.kind+"/"+r.object.GetName()+": "+redact.Join(parts, ", "))
 		}
 	}
 	if len(changed) == 0 {
 		return nil
 	}
 	return fmt.Errorf("%w. If what is there now is wrong, take it out with an edit. If it is right, take it out and put it in again. "+
-		"Then ask again. A changed kind (CustomResourceDefinition) does that, which the audit log has under Schemas. %s", errUnedited, strings.Join(changed, "; "))
+		"Then ask again. A changed kind (CustomResourceDefinition) does that, which the audit log has under Schemas. %s", errUnedited, redact.Join(changed, "; "))
 }

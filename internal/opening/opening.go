@@ -24,7 +24,6 @@ package opening
 
 import (
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -166,7 +165,7 @@ func parts(app *choristerv1alpha1.ChoApplication, in *choristerv1alpha1.InForce)
 // Seal puts the seal on in, which app is about to get.
 func Seal(app *choristerv1alpha1.ChoApplication, in *choristerv1alpha1.InForce) error {
 	if in.Seal = vouch.Seal(parts(app, in)); in.Seal == "" {
-		return fmt.Errorf("there is no key for the seal on what is in force")
+		return redact.Errorf("there is no key for the seal on what is in force")
 	}
 	return nil
 }
@@ -299,15 +298,15 @@ func IsServiceAccount(user string) bool { return strings.HasPrefix(user, "system
 // nothing goes on for the application.
 func Some(texts []string, between string) string {
 	const most, longest = 10, 1000
-	some := slices.Clone(texts[:min(len(texts), most)])
+	some := redact.Items(texts[:min(len(texts), most)]) // before anything is cut
 	for i, text := range some {
 		if runes := []rune(text); len(runes) > longest {
-			some[i] = fmt.Sprintf("%s... (%d characters more)", string(runes[:longest]), len(runes)-longest)
+			some[i] = redact.Sprintf("%s... (%d characters more)", string(runes[:longest]), len(runes)-longest)
 		}
 	}
-	text := strings.Join(some, between)
+	text := redact.Join(some, between)
 	if len(texts) > most {
-		text += fmt.Sprintf(" and %d more", len(texts)-most)
+		text += redact.Sprintf(" and %d more", len(texts)-most)
 	}
 	return text
 }
@@ -325,11 +324,11 @@ func Remarks(app *choristerv1alpha1.ChoApplication) string {
 		remarks = append(remarks, Some(accounts, " "))
 	}
 	if in := app.Status.InForce; in != nil && in.Refused > 0 { // Until the next approval.
-		remarks = append(remarks, fmt.Sprintf("chorister doesn't know what was approved for %s before its generation %d, because its webhooks were off, or its record was changed, or its key is new. "+
+		remarks = append(remarks, redact.Sprintf("chorister doesn't know what was approved for %s before its generation %d, because its webhooks were off, or its record was changed, or its key is new. "+
 			"So it asks for all of it again, and took the strictest rules where nothing trustworthy says which ones held.", app.Name, in.Refused))
 	}
 	if needed, holds := Approvers(app), InForce(app).Spec.Policy.Promotion.RequiredApprovers; needed < holds {
-		remarks = append(remarks, fmt.Sprintf("%s asks for %d approvals since somebody raised that, which took nobody's approval. To lower it, as many are enough as before: %d.", app.Name, holds, needed))
+		remarks = append(remarks, redact.Sprintf("%s asks for %d approvals since somebody raised that, which took nobody's approval. To lower it, as many are enough as before: %d.", app.Name, holds, needed))
 	}
 	for _, other := range Replaced(app) {
 		remarks = append(remarks, other.Reason())
@@ -340,24 +339,24 @@ func Remarks(app *choristerv1alpha1.ChoApplication) string {
 	}
 	for _, name := range slices.Sorted(maps.Keys(others)) {
 		slices.Sort(others[name])
-		remarks = append(remarks, fmt.Sprintf("%s made or changed %s and can't approve this.", Some(others[name], ", "), name))
+		remarks = append(remarks, redact.Sprintf("%s made or changed %s and can't approve this.", Some(others[name], ", "), name))
 	}
 	for _, name := range Wanted(app).names() {
 		if in := app.Status.InForce; in == nil || !slices.ContainsFunc(in.Others, func(o choristerv1alpha1.OtherApplication) bool { return o.Name == name }) {
-			remarks = append(remarks, fmt.Sprintf("There is no application %s yet. As soon as there is one, chorister asks again: an approval is for an application that is there, and not for its name.", name))
+			remarks = append(remarks, redact.Sprintf("There is no application %s yet. As soon as there is one, chorister asks again: an approval is for an application that is there, and not for its name.", name))
 		}
 	}
 	wanted, rules := app.Spec.Policy.Promotion.AllowedRoles, InForce(app).Spec.Policy.Promotion.AllowedRoles
 	if len(rules) > 0 && !slices.ContainsFunc(wanted, func(role string) bool { return slices.Contains(rules, role) }) {
-		remarks = append(remarks, fmt.Sprintf("None of the roles that %s wants for approvals (%s) is approved yet, so those from before approve: %s.",
-			app.Name, strings.Join(wanted, ", "), strings.Join(rules, ", ")))
+		remarks = append(remarks, redact.Sprintf("None of the roles that %s wants for approvals (%s) is approved yet, so those from before approve: %s.",
+			app.Name, redact.Join(wanted, ", "), redact.Join(rules, ", ")))
 	}
-	return strings.Join(remarks, " ")
+	return redact.Join(remarks, " ")
 }
 
 // WrittenByAccount says what chorister can't know if a service account wrote something.
 func WrittenByAccount(account string) string {
-	return fmt.Sprintf("Written by the service account %s: chorister can't tell whether the approver wrote it.", account)
+	return redact.Sprintf("Written by the service account %s: chorister can't tell whether the approver wrote it.", account)
 }
 
 // UnknownAuthors says what to do if Authors doesn't know them all. Whoever reads it can't see the
@@ -365,15 +364,15 @@ func WrittenByAccount(account string) string {
 func UnknownAuthors(app *choristerv1alpha1.ChoApplication) string {
 	stricter, expires := stricterRules(app)
 	rules := InForce(app).Spec.Policy.Promotion
-	who := fmt.Sprintf("%d people", rules.RequiredApprovers)
+	who := redact.Sprintf("%d people", rules.RequiredApprovers)
 	if rules.RequiredApprovers <= 1 {
 		who = "1 person"
 	}
-	text := fmt.Sprintf("chorister doesn't know everybody who changed application %q since the last approval, so nobody counts as somebody else, and nobody can approve this request. "+
+	text := redact.Sprintf("chorister doesn't know everybody who changed application %q since the last approval, so nobody counts as somebody else, and nobody can approve this request. "+
 		"Save what %s declares. Take out of it what isn't in force%s, wait until the condition %s is True, and declare it again. That makes a new request. "+
-		"To approve it takes %s with the role %s who didn't change %s", app.Name, app.Name, stricter, Condition, who, strings.Join(rules.AllowedRoles, " or "), app.Name)
+		"To approve it takes %s with the role %s who didn't change %s", app.Name, app.Name, stricter, Condition, who, redact.Join(rules.AllowedRoles, " or "), app.Name)
 	if app.Status.InForceOfLater != nil {
-		text = fmt.Sprintf("A later version of chorister may have sealed what was approved, and this one can't check that. If an older version was installed before this, "+
+		text = redact.Sprintf("A later version of chorister may have sealed what was approved, and this one can't check that. If an older version was installed before this, "+
 			"install the later one again and change nothing in %s until then: what was open then counts again without an approval. What still waited then has lost the approvals that it had, and needs all of them again. Otherwise: ", app.Name) + text
 	}
 	if expires {
@@ -393,10 +392,10 @@ func stricterRules(app *choristerv1alpha1.ChoApplication) (text string, expires 
 	}
 	rules, asked := counts.Policy.Promotion, wanted.Policy.Promotion
 	if rules.RequiredApprovers != asked.RequiredApprovers {
-		set = append(set, fmt.Sprintf("requiredApprovers: %d", rules.RequiredApprovers))
+		set = append(set, redact.Sprintf("requiredApprovers: %d", rules.RequiredApprovers))
 	}
 	if !slices.Equal(rules.AllowedRoles, asked.AllowedRoles) {
-		set = append(set, "allowedRoles: ["+strings.Join(rules.AllowedRoles, ", ")+"]")
+		set = append(set, "allowedRoles: ["+redact.Join(rules.AllowedRoles, ", ")+"]")
 	}
 	if rules.RequireSecurityScan != asked.RequireSecurityScan {
 		set = append(set, "requireSecurityScan: true")
@@ -404,13 +403,13 @@ func stricterRules(app *choristerv1alpha1.ChoApplication) (text string, expires 
 	for i, d := range counts.Domains {
 		expires = expires || validation.EndRequired(inForce, d.Name) != ""
 		if d.Sensitivity != wanted.Domains[i].Sensitivity {
-			set = append(set, fmt.Sprintf("sensitivity: %s for %s", d.Sensitivity, d.Name))
+			set = append(set, redact.Sprintf("sensitivity: %s for %s", d.Sensitivity, d.Name))
 		}
 	}
 	if len(set) == 0 {
 		return "", expires
 	}
-	return " and declare the rules that are (" + strings.Join(set, ", ") + ")", expires
+	return " and declare the rules that are (" + redact.Join(set, ", ") + ")", expires
 }
 
 // Condition of a ChoApplication says whether everything it wants to open is approved.

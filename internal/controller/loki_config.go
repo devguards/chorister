@@ -37,6 +37,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/diff"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -205,7 +206,7 @@ func (r *ChoClusterReconciler) auditRetention(ctx context.Context, logs time.Dur
 		if errs := validation.ValidateAuditRetention(app); len(errs) > 0 {
 			// The webhook refuses these. One that got in must not stop the cluster.
 			logf.FromContext(ctx).Info("Ignored the audit retention of ChoApplication",
-				"namespace", app.Namespace, "name", app.Name, "problem", strings.Join(errs, "; "))
+				"namespace", app.Namespace, "name", app.Name, "problem", redact.Join(errs, "; "))
 			continue
 		}
 		if app.Spec.Policy.AuditRetention != "" {

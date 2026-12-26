@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/errors"
@@ -32,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/registry"
 )
 
@@ -89,7 +89,7 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 		ObservedGeneration: pr.Generation,
 	}
 	if len(unchecked) > 0 {
-		cond.Message += ". Not checked, because chorister can't tell: " + strings.Join(unchecked, ", ")
+		cond.Message += ". Not checked, because chorister can't tell: " + redact.Join(unchecked, ", ")
 	}
 	if len(waiting) == 0 {
 		if err := r.forgetEditors(ctx, pr); err != nil {
@@ -99,7 +99,7 @@ func (r *ChoPromotionRequestReconciler) waitForRollout(ctx context.Context, pr *
 		return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionCompleted, "PromotionComplete", cond.Message)
 	}
 
-	cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, reasonNotRunning, strings.Join(waiting, "; ")
+	cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, reasonNotRunning, redact.Join(waiting, "; ")
 	if len(replaced) > 0 {
 		cond.Status, cond.Reason = metav1.ConditionUnknown, "Replacing"
 	} else if paused {

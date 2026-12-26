@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/registry"
 )
 
@@ -303,7 +304,8 @@ func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why stri
 		if owner == nil {
 			return kind + " " + object.GetName() + " has no owner", from, nil
 		}
-		group, _ := schema.ParseGroupVersion(owner.APIVersion) // One that can't be read is none of those below.
+		named := redact.Sprintf("%s %s", owner.Kind, owner.Name) // Both are as somebody wrote them.
+		group, _ := schema.ParseGroupVersion(owner.APIVersion)   // One that can't be read is none of those below.
 		if group.Group == choristerv1alpha1.GroupVersion.Group {
 			component := o.content.get(owner.Kind, owner.Name)
 			switch {
@@ -311,9 +313,9 @@ func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why stri
 				if known {
 					return earlier.why, earlier.from, nil // Kubernetes removes it with its owner.
 				}
-				return owner.Kind + " " + owner.Name + ", which it names as its owner, isn't there", from, nil
+				return named + ", which it names as its owner, isn't there", from, nil
 			case component.GetName() != object.GetName() || !slices.Contains(makes(component), kind):
-				return "chorister didn't make " + kind + " " + object.GetName() + " for " + owner.Kind + " " + owner.Name, from, nil
+				return "chorister didn't make " + kind + " " + object.GetName() + " for " + named, from, nil
 			}
 			return "", nil, nil
 		}
@@ -329,12 +331,12 @@ func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why stri
 			if explained, note := o.leftOver(pod, owner.UID); explained {
 				return "", nil, nil
 			} else if note != "" {
-				return owner.Kind + " " + owner.Name + ", which it names as its owner, isn't there" + note, from, nil
+				return named + ", which it names as its owner, isn't there" + note, from, nil
 			}
 			if known {
 				return earlier.why, earlier.from, nil // as above
 			}
-			return owner.Kind + " " + owner.Name + ", which it names as its owner, isn't there", from, nil
+			return named + ", which it names as its owner, isn't there", from, nil
 		}
 		from = owner
 		if maker.Group == sgClusterGVK.Group {
@@ -353,7 +355,7 @@ func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why stri
 			if explained {
 				return "", nil, nil
 			}
-			return "no ChoDatabase belongs to " + owner.Kind + " " + owner.Name + note, from, nil
+			return "no ChoDatabase belongs to " + named + note, from, nil
 		}
 		// A Deployment looks after its ReplicaSets itself, and has older ones. Nobody looks after
 		// a Job that says that it is from a CronJob, or a pod that has the name of its owner only.
@@ -364,7 +366,7 @@ func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why stri
 			}
 			_, notNumbered := strconv.Atoi(strings.TrimPrefix(pod.Name, next.GetName()+"-"))
 			if kind == kindPods && maker.Kind == kindStatefulSet && notNumbered != nil {
-				return "it isn't what " + owner.Kind + " " + owner.Name + ", which it names as its owner, starts", nil, nil
+				return "it isn't what " + named + ", which it names as its owner, starts", nil, nil
 			}
 			if !known || earlier.why != "" {
 				others, err := addedToPod(pod, maker.Kind, template)
@@ -373,12 +375,12 @@ func (o *podOrigins) unexplained(ctx context.Context, pod *corev1.Pod) (why stri
 				}
 				if len(others) > 0 {
 					o.differs = differentFields{namesOf(others), valuesOf(others)}
-					return "it isn't what " + owner.Kind + " " + owner.Name + ", which it names as its owner, starts. These differ: " +
-						strings.Join(shorten(o.differs.fields, "in the audit log"), ", "), nil, nil
+					return "it isn't what " + named + ", which it names as its owner, starts. These differ: " +
+						redact.Join(shorten(o.differs.fields, "in the audit log"), ", "), nil, nil
 				}
 			}
 			if (!known || earlier.why != "") && resized(&pod.Spec, template) {
-				return "its CPU or memory isn't what " + owner.Kind + " " + owner.Name + " gives it", nil, nil
+				return "its CPU or memory isn't what " + named + " gives it", nil, nil
 			}
 		}
 		object, kind = next, maker.Kind
@@ -520,11 +522,11 @@ func (s *strangerPods) object(namespace string) *unstructured.Unstructured {
 			contents[key], runs = true, append(runs, content)
 		}
 	}
-	joined := func(set map[string]bool) string { return strings.Join(slices.Sorted(maps.Keys(set)), ", ") }
-	says := map[string]any{"pods": strings.Join(names, ", "), "image": joined(images), "account": joined(accounts),
+	joined := func(set map[string]bool) string { return redact.Join(slices.Sorted(maps.Keys(set)), ", ") }
+	says := map[string]any{"pods": redact.Join(names, ", "), "image": joined(images), "account": joined(accounts),
 		"since": since.UTC().Format(time.RFC3339), "why": s.why, "runs": runs}
 	if len(s.differs.fields) > 0 {
-		says["fields"], says["values"] = strings.Join(s.differs.fields, ", "), valuesForLog(s.differs.values)
+		says["fields"], says["values"] = redact.Join(s.differs.fields, ", "), valuesForLog(s.differs.values)
 	}
 	o := &unstructured.Unstructured{Object: map[string]any{"spec": says, programsField: joined(programs)}}
 	o.SetAPIVersion("v1")
@@ -549,5 +551,5 @@ func foundName(o *unstructured.Unstructured) string {
 		value, _, _ := unstructured.NestedString(o.Object, "spec", field)
 		return value
 	}
-	return fmt.Sprintf("%s (image %s, account %s, since %s: %s)", name, detail("image"), detail("account"), detail("since"), detail("why"))
+	return redact.Sprintf("%s (image %s, account %s, since %s: %s)", name, detail("image"), detail("account"), detail("since"), detail("why"))
 }

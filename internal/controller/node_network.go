@@ -33,6 +33,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // A pod on the network of its node reaches every pod on that node, and no network policy
@@ -158,7 +159,7 @@ func (r *ChoClusterReconciler) checkNodePods(ctx context.Context, cluster *chori
 		}
 		found := there[key]
 		details := map[string]string{"workload": found.workload, actorUnknownDetail: actorNotSeenReason,
-			"nodes": strings.Join(slices.Sorted(maps.Keys(found.nodes)), ", ")}
+			"nodes": redact.Join(slices.Sorted(maps.Keys(found.nodes)), ", ")}
 		for name, value := range found.object("").Object["spec"].(map[string]any) {
 			if text := value.(string); text != "" {
 				details[name] = text

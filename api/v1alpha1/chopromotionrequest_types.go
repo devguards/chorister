@@ -24,6 +24,8 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // ChoPromotionRequestSpec defines the desired state of ChoPromotionRequest.
@@ -151,7 +153,7 @@ func (c *PromotionContent) EditorsText() string {
 	for _, e := range c.Editors {
 		names = append(names, e.User)
 	}
-	return strings.Join(names, ", ")
+	return redact.Join(names, ", ")
 }
 
 // PromotionContent says what a promotion request covers.
@@ -286,14 +288,14 @@ func (c *PromotionContent) Unchanged() int { return len(c.Resources) - len(c.Cha
 func (c *PromotionContent) Details() map[string]string {
 	details := map[string]string{"contentHash": c.Hash, "resources": texts(c.Resources, ", ")}
 	for name, text := range map[string]string{
-		"restores":   strings.Join(c.Restores(), "; "),
+		"restores":   redact.Join(c.Restores(), "; "),
 		"changes":    c.changesText(),
 		"archives":   texts(c.Archives, "; "),
 		"removes":    texts(c.Removes, ", "),
 		"leaves":     texts(c.Leaves, "; "),
 		"startsWith": texts(c.StartsWith, "; "),
-		"warnings":   strings.Join(c.Warnings, "; "),
-		"ways":       strings.Join(c.Ways, "; "),
+		"warnings":   redact.Join(c.Warnings, "; "),
+		"ways":       redact.Join(c.Ways, "; "),
 	} {
 		if text != "" {
 			details[name] = text
@@ -350,7 +352,7 @@ func (c *PromotionContent) changesText() string {
 		}
 		b.WriteString(change.What())
 		if len(change.Fields) > 0 {
-			b.WriteString(": " + strings.Join(change.Logged(), ", "))
+			b.WriteString(": " + redact.Join(change.Logged(), ", "))
 		}
 		if change.NotShown > 0 { // Such a promotion is refused.
 			fmt.Fprintf(&b, ", and %d more fields for which the request has no room", change.NotShown)
@@ -414,9 +416,9 @@ func (c *ComponentChange) lines(logged bool) []string {
 			} else if f.To == "" {
 				what = "not set any more"
 			}
-			lines = append(lines, f.Path+": "+what)
+			lines = append(lines, redact.Path(f.Path)+": "+what)
 		} else if c.Replaces == "" {
-			lines = append(lines, f.Path+": "+f.To)
+			lines = append(lines, redact.Path(f.Path)+": "+redact.Item(f.To))
 		} else {
 			lines = append(lines, f.String())
 		}
@@ -453,7 +455,7 @@ func (f FieldChange) String() string {
 	if to == "" {
 		to = "not set"
 	}
-	return f.Path + ": " + from + " -> " + to
+	return redact.Path(f.Path) + ": " + redact.Item(from) + " -> " + redact.Item(to)
 }
 
 func texts[T fmt.Stringer](all []T, separator string) string {
@@ -461,7 +463,7 @@ func texts[T fmt.Stringer](all []T, separator string) string {
 	for _, one := range all {
 		out = append(out, one.String())
 	}
-	return strings.Join(out, separator)
+	return redact.Join(out, separator)
 }
 
 // ArchivedResource is a resource in production that a promotion archives, or that an earlier one archived.

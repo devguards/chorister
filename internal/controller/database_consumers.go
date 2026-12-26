@@ -37,6 +37,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // Another domain that uses a database gets a user of its own there. The owner's could do everything and
@@ -163,7 +164,7 @@ func (r *ChoDatabaseReconciler) loginsNow(ctx context.Context, app *choristerv1a
 				return err
 			}
 			if wait != "" {
-				waits = "For " + one.User + ": " + wait
+				waits = "For " + redact.Item(one.User) + ": " + wait
 			}
 			if login.asked != nil || !usablePassword.MatchString(login.password) {
 				login.password, err = generatePassword(24)
@@ -171,7 +172,7 @@ func (r *ChoDatabaseReconciler) loginsNow(ctx context.Context, app *choristerv1a
 			return err
 		}()
 		if err != nil {
-			problem = stderrors.Join(problem, fmt.Errorf("the login of %s: %w", one.User, err))
+			problem = stderrors.Join(problem, redact.Errorf("the login of %s: %w", one.User, err))
 			if login.password == "" { // One that PostgreSQL knows already goes on as before.
 				continue
 			}
@@ -208,7 +209,7 @@ func (r *ChoDatabaseReconciler) writeLogins(ctx context.Context, db *choristerv1
 			err = r.Update(ctx, secret)
 		}
 		if err != nil {
-			return fmt.Errorf("write the login of %s: %w", login.status.User, err)
+			return redact.Errorf("write the login of %s: %w", login.status.User, err)
 		}
 		if login.asked != nil {
 			if err := r.passwordMade(ctx, login.asked, loginName(db, login.status.User)); err != nil {
@@ -391,7 +392,7 @@ func consumersScript(name string, logins []*consumerLogin, verifiers []string) (
 	for i, login := range logins {
 		user := login.status.User
 		if !consumerUser.MatchString(user) || len(user) > 63 {
-			return "", fmt.Errorf("%q can't be the name of a user", user)
+			return "", redact.Errorf("%q can't be the name of a user", user)
 		}
 		names = append(names, "'"+user+"'")
 		stored = append(stored, "'"+verifiers[i]+"'")

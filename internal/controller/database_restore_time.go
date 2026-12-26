@@ -58,7 +58,7 @@ func (p *backupPlan) restorePoint(ctx context.Context, db *choristerv1alpha1.Cho
 
 	files, err := where.List(ctx, folder+"/basebackups_005/", "")
 	if err != nil {
-		return point, "", fmt.Errorf("chorister can't look into the bucket: %s", redact.Text(err.Error()))
+		return point, "", fmt.Errorf("chorister can't look into the bucket: %s", redact.Item(err.Error()))
 	}
 	hasData := map[string]bool{} // Somebody can delete that and leave the note.
 	for _, file := range files {
@@ -84,9 +84,9 @@ func (p *backupPlan) restorePoint(ctx context.Context, db *choristerv1alpha1.Cho
 	said := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 	switch {
 	case first.Name == "":
-		return point, "there is no complete backup in " + db.Spec.RestoreFrom, nil
+		return point, "there is no complete backup in " + redact.Item(db.Spec.RestoreFrom), nil
 	case chosen.Name == "":
-		return point, fmt.Sprintf("no backup in %s was complete by %s, which spec.restoreTime names. The first one was at %s. Name a time after that, or the folder of an earlier database",
+		return point, redact.Sprintf("no backup in %s was complete by %s, which spec.restoreTime names. The first one was at %s. Name a time after that, or the folder of an earlier database",
 			db.Spec.RestoreFrom, said(at), said(first.LastModified.Add(time.Second))), nil
 	}
 	base := strings.TrimSuffix(chosen.Name, backupNote)
@@ -112,7 +112,7 @@ func (p *backupPlan) restorePoint(ctx context.Context, db *choristerv1alpha1.Cho
 	})
 	switch {
 	case err != nil:
-		return point, "", fmt.Errorf("chorister can't look into the bucket: %s", redact.Text(err.Error()))
+		return point, "", fmt.Errorf("chorister can't look into the bucket: %s", redact.Item(err.Error()))
 	case !reached.Before(at):
 		return point, "", nil
 	case missing > last:

@@ -24,7 +24,6 @@ package approval
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -39,6 +38,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -77,7 +77,7 @@ func ImagesProblem(pr *choristerv1alpha1.ChoPromotionRequest) string {
 func MembershipRoles(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, identity string, approves bool, now time.Time) (roles []string, refused, err error) {
 	memberships, err := readableMemberships(ctx, c, pr.Namespace)
 	if err != nil {
-		return nil, nil, fmt.Errorf("list ChoDomainMemberships: %w", err)
+		return nil, nil, redact.Errorf("list ChoDomainMemberships: %w", err)
 	}
 	for _, m := range memberships {
 		if !isFor(&m, pr, identity) || ended(&m, now) != "" || approves && waitsForLog(&m) {
@@ -157,7 +157,7 @@ type Standing struct {
 func StandingOf(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest, a choristerv1alpha1.PromotionApproval, now time.Time) (Standing, error) {
 	memberships, err := readableMemberships(ctx, c, pr.Namespace)
 	if err != nil {
-		return Standing{}, fmt.Errorf("list ChoDomainMemberships: %w", err)
+		return Standing{}, redact.Errorf("list ChoDomainMemberships: %w", err)
 	}
 	var waits *Standing
 	var lost, told []string
@@ -166,7 +166,7 @@ func StandingOf(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoP
 			continue
 		}
 		if why, more := endedHow(&m, now); why != "" {
-			lost, told = append(lost, fmt.Sprintf("their membership %s %s%s", m.Name, why, more)), append(told, "their membership "+why)
+			lost, told = append(lost, redact.Sprintf("their membership %s %s%s", m.Name, why, more)), append(told, "their membership "+why)
 		} else if said, no := byPromoter(pr, &m); no != nil {
 			lost, told = append(lost, no.text), append(told, no.kind)
 		} else if waitsForLog(&m) {
@@ -182,7 +182,7 @@ func StandingOf(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoP
 		const gone = "no ChoDomainMembership gives them that role anymore"
 		return Standing{Lost: gone, LostTold: gone}, nil
 	}
-	return Standing{Lost: strings.Join(lost, ", and "), LostTold: strings.Join(told, ", and ")}, nil
+	return Standing{Lost: redact.Join(lost, ", and "), LostTold: redact.Join(told, ", and ")}, nil
 }
 
 // readableMemberships returns the memberships in namespace. A member may only read
@@ -259,17 +259,17 @@ func HasRole(roles []string, role string) bool {
 // the same whatever they changed there.
 func Independent(pr *choristerv1alpha1.ChoPromotionRequest, approver string) error {
 	if opening.IsServiceAccount(approver) {
-		return fmt.Errorf("%q is a service account, and this takes a person", approver)
+		return redact.Errorf("%q is a service account, and this takes a person", approver)
 	}
 	if err := CheckRequester(pr); err != nil {
 		return err
 	}
 	if SamePerson(pr.Spec.RequestedBy, approver) {
-		return fmt.Errorf("requester %q cannot approve their own promotion request", approver)
+		return redact.Errorf("requester %q cannot approve their own promotion request", approver)
 	}
 	if content := pr.Status.Content; content != nil &&
 		slices.ContainsFunc(content.Editors, func(e choristerv1alpha1.ContentEditor) bool { return SamePerson(e.User, approver) }) {
-		return fmt.Errorf("%q changed sandbox %q since the last promotion from it, so somebody else has to approve", approver, pr.Spec.Sandbox)
+		return redact.Errorf("%q changed sandbox %q since the last promotion from it, so somebody else has to approve", approver, pr.Spec.Sandbox)
 	}
 	return nil
 }
@@ -287,14 +287,14 @@ func CanApprove(pr *choristerv1alpha1.ChoPromotionRequest, approver string) erro
 	for _, a := range pr.Status.Approvals {
 		// One that the webhook never let in doesn't keep the real one away. Without the key nobody can tell.
 		if SamePerson(a.Approver, approver) && (Sealed(pr, a) || !vouch.HasKey()) {
-			return fmt.Errorf("%q has already approved this promotion request", approver)
+			return redact.Errorf("%q has already approved this promotion request", approver)
 		}
 	}
 	if problem := ImagesProblem(pr); pr.Status.Content == nil && problem != "" {
-		return fmt.Errorf("promotion request %q: %s", pr.Name, problem)
+		return redact.Errorf("promotion request %q: %s", pr.Name, problem)
 	}
 	if pr.Status.Content == nil {
-		return fmt.Errorf("the controller has not recorded yet what promotion request %q covers, try again in a moment", pr.Name)
+		return redact.Errorf("the controller has not recorded yet what promotion request %q covers, try again in a moment", pr.Name)
 	}
 	return nil
 }
@@ -302,7 +302,7 @@ func CanApprove(pr *choristerv1alpha1.ChoPromotionRequest, approver string) erro
 // NoRight is what somebody hears who may not read a request. What Kubernetes says names the
 // first kind that was looked for, a promotion, and the request can be one to open something.
 func NoRight(name, namespace, user string) error {
-	return fmt.Errorf("%s has no active membership that lets them decide about request %q in namespace %s: "+
+	return redact.Errorf("%s has no active membership that lets them decide about request %q in namespace %s: "+
 		"it takes one in a role that the application's promotion policy counts, and it may have expired. "+
 		"Whoever administers the application gives it with chorister admin member add", user, name, namespace)
 }
@@ -323,7 +323,7 @@ func Approve(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoProm
 		return "", refused
 	}
 	if len(roles) == 0 {
-		return "", fmt.Errorf("%q has no active ChoDomainMembership for application %q domain %q that the audit log knows, and approval rights come from memberships%s",
+		return "", redact.Errorf("%q has no active ChoDomainMembership for application %q domain %q that the audit log knows, and approval rights come from memberships%s",
 			identity, pr.Spec.Application, pr.Spec.Domain, WhyNoRole(ctx, c, pr, identity, true, now))
 	}
 	role, err := countedRole(ctx, c, pr, identity, true, roles, now)
@@ -350,7 +350,7 @@ func Save(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromoti
 			return err
 		}
 		if !equality.Semantic.DeepEqual(pr.Status.Content, now.Status.Content) || pr.UID != now.UID {
-			return fmt.Errorf("what promotion request %q changes isn't what you were shown: look at it again", pr.Name)
+			return redact.Errorf("what promotion request %q changes isn't what you were shown: look at it again", pr.Name)
 		}
 		*pr = *now
 		if refused := decide(); refused != nil {
@@ -389,7 +389,7 @@ func AllowedRoles(ctx context.Context, c client.Client, pr *choristerv1alpha1.Ch
 func applicationOf(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromotionRequest) (*choristerv1alpha1.ChoApplication, error) {
 	app := &choristerv1alpha1.ChoApplication{}
 	if err := c.Get(ctx, client.ObjectKey{Namespace: pr.Namespace, Name: pr.Spec.Application}, app); err != nil {
-		return nil, fmt.Errorf("read which roles may approve from ChoApplication %q: %w", pr.Spec.Application, err)
+		return nil, redact.Errorf("read which roles may approve from ChoApplication %q: %w", pr.Spec.Application, err)
 	}
 	return app, nil
 }
@@ -397,8 +397,8 @@ func applicationOf(ctx context.Context, c client.Client, pr *choristerv1alpha1.C
 // NotCounted is the error for a decision on pr by somebody whose roles the policy
 // doesn't count. why is what WhyNoRole says about others that they had.
 func NotCounted(pr *choristerv1alpha1.ChoPromotionRequest, identity string, roles, allowed []string, why string) error {
-	return fmt.Errorf("a decision by %q (%s) does not count: application %q only counts approvals and rejections by %s%s",
-		identity, strings.Join(roles, ", "), pr.Spec.Application, strings.Join(allowed, ", "), why)
+	return redact.Errorf("a decision by %q (%s) does not count: application %q only counts approvals and rejections by %s%s",
+		identity, redact.Join(roles, ", "), pr.Spec.Application, redact.Join(allowed, ", "), why)
 }
 
 // Reject marks pr as rejected by identity, for the caller to save. It asks for
@@ -409,7 +409,7 @@ func Reject(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromo
 		return err
 	}
 	rejection := &choristerv1alpha1.PromotionRejection{RejectedBy: identity, RejectedAt: metav1.NewTime(now)}
-	message := fmt.Sprintf("Withdrawn by the requester %s via %s", identity, via)
+	message := redact.Sprintf("Withdrawn by the requester %s via %s", identity, via)
 	if identity != pr.Spec.RequestedBy {
 		roles, _, err := MembershipRoles(ctx, c, pr, identity, false, now)
 		if err != nil {
@@ -421,7 +421,7 @@ func Reject(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromo
 		if rejection.Role, err = countedRole(ctx, c, pr, identity, false, roles, now); err != nil {
 			return err
 		}
-		message = fmt.Sprintf("Rejected by %s via %s", identity, via)
+		message = redact.Sprintf("Rejected by %s via %s", identity, via)
 	}
 	pr.Status.Phase = choristerv1alpha1.PromotionRejected
 	pr.Status.Rejection = rejection
@@ -465,15 +465,15 @@ func CheckRejection(ctx context.Context, c client.Client, pr *choristerv1alpha1.
 func noMembership(pr *choristerv1alpha1.ChoPromotionRequest, rejection *choristerv1alpha1.PromotionRejection, why string) error {
 	in := ""
 	if rejection.Role != "" {
-		in = fmt.Sprintf(" in the role %q", rejection.Role)
+		in = redact.Sprintf(" in the role %q", rejection.Role)
 	}
-	return fmt.Errorf("rejecting needs an active ChoDomainMembership, and %q has none%s for application %q domain %q%s",
+	return redact.Errorf("rejecting needs an active ChoDomainMembership, and %q has none%s for application %q domain %q%s",
 		rejection.RejectedBy, in, pr.Spec.Application, pr.Spec.Domain, why)
 }
 
 func checkPending(pr *choristerv1alpha1.ChoPromotionRequest) error {
 	if pr.Status.Phase != "" && pr.Status.Phase != choristerv1alpha1.PromotionPending {
-		return fmt.Errorf("promotion request %q is in phase %q, not Pending", pr.Name, pr.Status.Phase)
+		return redact.Errorf("promotion request %q is in phase %q, not Pending", pr.Name, pr.Status.Phase)
 	}
 	return nil
 }

@@ -38,6 +38,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/lastbackup"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -97,9 +98,9 @@ func restoreProblem(db *choristerv1alpha1.ChoDatabase, bucket *choristerv1alpha1
 	case err != nil:
 		return err.Error()
 	case bucket == nil:
-		return "spec.databaseBackups of the ChoCluster names no bucket to read " + db.Spec.RestoreFrom + " from"
+		return "spec.databaseBackups of the ChoCluster names no bucket to read " + redact.Item(db.Spec.RestoreFrom) + " from"
 	case bucket.Bucket != from:
-		return fmt.Sprintf("the ChoCluster has the key of bucket %s, and not of the one in %s", bucket.Bucket, db.Spec.RestoreFrom)
+		return redact.Sprintf("the ChoCluster has the key of bucket %s, and not of the one in %s", bucket.Bucket, db.Spec.RestoreFrom)
 	}
 	return compiler.RestoreTimeProblem(db)
 }
@@ -194,7 +195,7 @@ func (r *ChoDatabaseReconciler) beginWithBackup(ctx context.Context, db *chorist
 		return err
 	}
 	if err := r.tellOf(ctx, backup); err != nil {
-		return fmt.Errorf("tell StackGres of the backup %s: %w", db.Spec.RestoreFrom, err)
+		return redact.Errorf("tell StackGres of the backup %s: %w", db.Spec.RestoreFrom, err)
 	}
 	from := map[string]any{"name": backup.GetName()}
 	if at := db.Spec.RestoreTime; at != nil {
@@ -315,7 +316,7 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 			if noNode {
 				return nil
 			}
-			ready.Message += ". It begins with the backup " + db.Spec.RestoreFrom + asOf(db.Spec.RestoreTime) + ", and doesn't start if that isn't in the bucket"
+			ready.Message += ". It begins with the backup " + redact.Item(db.Spec.RestoreFrom) + asOf(db.Spec.RestoreTime) + ", and doesn't start if that isn't in the bucket"
 			if db.Spec.RestoreTime != nil {
 				ready.Message += ". For that time it takes " + cmp.Or(began.Backup, "a backup") + ` and the changes after it. If the log of its container patroni says "recovery ended before configured recovery target was reached", ` +
 					"PostgreSQL found no change after that time, and never starts like this. Then all changes that it can read are from before that time, and it gets those without spec.restoreTime"
@@ -325,7 +326,7 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 			return nil
 		}
 	}
-	ready.Message += ". It began with the backup " + db.Status.Restored.Path + asOf(db.Status.Restored.Time)
+	ready.Message += ". It began with the backup " + redact.Item(db.Status.Restored.Path) + asOf(db.Status.Restored.Time)
 	return nil
 }
 
@@ -424,7 +425,7 @@ func lostForGood(ctx context.Context, c client.Client, namespace, cluster string
 		}
 		why = append(why, "claim "+claim.Name+" is on the disk of the machine "+machine+", which isn't in the cluster any more (if it comes back, its disk still has the data)")
 	}
-	return claims.Items, strings.Join(why, ", and "), loose, nil
+	return claims.Items, redact.Join(why, ", and "), loose, nil
 }
 
 // podWith names a pod that is on a machine with claim and hasn't ended, or none.
@@ -773,7 +774,7 @@ func (content promotionContent) cantRestore(ctx context.Context, target client.C
 				}
 				if len(loose) > 0 && there.Status.LastBackup != nil && there.Status.LastBackup.Path == db.Spec.RestoreFrom {
 					return fmt.Sprintf("ChoDatabase/%s can begin again with its backup (%s), but Kubernetes would delete the data on that disk if the machine comes back. "+
-						`First keep it: kubectl patch pv %s -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'. Then make a new request`, db.Name, what, strings.Join(loose, " ")), nil
+						`First keep it: kubectl patch pv %s -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'. Then make a new request`, db.Name, what, redact.Join(loose, " ")), nil
 				} else if len(claims) > 0 && there.Status.LastBackup == nil {
 					return fmt.Sprintf("chorister can't bring back the data of ChoDatabase/%s (%s), and it knows no backup of it", db.Name, what), nil
 				} else if len(claims) > 0 {
@@ -801,7 +802,7 @@ func (content promotionContent) cantRestore(ctx context.Context, target client.C
 			}
 			return fmt.Sprintf("ChoDatabase/%s isn't in production any more, but its data is: on PersistentVolumeClaim %s. A backup is never put over that. "+
 				"Take spec.restoreFrom out and ask again: the database then starts with the data on that claim. If you want the backup instead, "+
-				"bring it back like that, have it archived, and deleted when its time in the archive is over. Then ask with spec.restoreFrom", db.Name, strings.Join(left, ", ")), nil
+				"bring it back like that, have it archived, and deleted when its time in the archive is over. Then ask with spec.restoreFrom", db.Name, redact.Join(left, ", ")), nil
 		}
 	}
 	return "", nil

@@ -36,6 +36,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/access"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 const (
@@ -419,7 +420,7 @@ func firstPaths(paths []string) []string {
 func accessEvent(app *choristerv1alpha1.ChoApplication, action string, d choristerv1alpha1.AccessDifference) audit.Event {
 	details := map[string]string{"difference": d.Verdict, "cause": d.Cause, "since": d.Since.UTC().Format(time.RFC3339), actorUnknownDetail: accessNotSeenWho}
 	if len(d.Paths) > 0 {
-		details["paths"] = strings.Join(d.Paths, "; ")
+		details["paths"] = redact.Join(d.Paths, "; ")
 	}
 	return newAuditEvent(app, action, auditActorUnknown, auditResultSuccess, details, d.Verdict, d.Cause)
 }
@@ -431,9 +432,9 @@ func accessConditionOf(status *choristerv1alpha1.AccessStatus, generation int64,
 	var messages []string
 	for _, d := range status.Differences {
 		count[d.Verdict]++
-		message := d.Verdict + ": " + d.Cause
+		message := d.Verdict + ": " + redact.Item(d.Cause)
 		if len(d.Paths) > 0 {
-			message += " (" + strings.Join(d.Paths, "; ") + ")"
+			message += " (" + redact.Join(d.Paths, "; ") + ")"
 		}
 		messages = append(messages, message)
 	}
@@ -452,7 +453,7 @@ func accessConditionOf(status *choristerv1alpha1.AccessStatus, generation int64,
 		condition.Message = joinMessages(messages)
 	}
 	if readErr != nil {
-		condition.Message = "The last comparison failed: " + stableText(readErr) + ". Before that: " + condition.Message
+		condition.Message = "The last comparison failed: " + redact.Item(stableText(readErr)) + ". Before that: " + condition.Message
 	}
 	return condition
 }

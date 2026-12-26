@@ -721,7 +721,7 @@ func (r *ChoDatabaseReconciler) backUp(ctx context.Context, db *choristerv1alpha
 	case plan.problem != "":
 		return say(metav1.ConditionFalse, "NoAccess", last+", and gets no new one: "+plan.problem)
 	case have.failed != nil:
-		why := redact.Text(strings.TrimSpace(have.failed.Status.Process.Failure))
+		why := redact.Item(strings.TrimSpace(have.failed.Status.Process.Failure))
 		if have.failed.ranOut() {
 			why = "it wasn't complete in the time that chorister gives it, so StackGres stopped it. Look at the database's way to the bucket. "
 			if !rests {
@@ -764,7 +764,7 @@ func reasonIn(log string) string {
 		if i+1 < len(starts) {
 			end = starts[i+1][0]
 		}
-		entry := strings.Join(strings.Fields(log[start[0]:end]), " ")
+		entry := redact.Join(strings.Fields(log[start[0]:end]), " ")
 		if !strings.HasPrefix(entry, "ERROR: ") {
 			continue
 		}

@@ -37,6 +37,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/config/admission"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // The API server checks others by rules that chorister ships: admission policies, and the
@@ -386,7 +387,7 @@ func ruleEvents(cluster *choristerv1alpha1.ChoCluster, group *ruleGroup, found *
 	var events []audit.Event
 	if len(found.first) > 0 {
 		first := map[string]string{
-			"rules":  strings.Join(found.first, "; "),
+			"rules":  redact.Join(found.first, "; "),
 			"reason": "chorister had none of them on record before",
 		}
 		if !seen.right.IsZero() {
@@ -397,7 +398,7 @@ func ruleEvents(cluster *choristerv1alpha1.ChoCluster, group *ruleGroup, found *
 	if len(found.updated) > 0 {
 		changes.take() // The guard put them right for the update, so they are no part of a later gap.
 		events = append(events, newAuditEvent(cluster, group.events+"Updated", auditActorUnknown, auditResultSuccess, map[string]string{
-			"rules":            strings.Join(found.updated, "; "),
+			"rules":            redact.Join(found.updated, "; "),
 			"reason":           "this is another version of chorister, with other rules. If somebody changed a rule by hand before that, it isn't told apart from the update",
 			actorUnknownDetail: actorNotSeenReason,
 		}))
@@ -407,10 +408,10 @@ func ruleEvents(cluster *choristerv1alpha1.ChoCluster, group *ruleGroup, found *
 	}
 	details := map[string]string{actorUnknownDetail: actorNotSeenReason}
 	if len(recorded) > 0 {
-		details["previous.problems"] = strings.Join(recorded, "; ")
+		details["previous.problems"] = redact.Join(recorded, "; ")
 	}
 	if problems := append(slices.Clone(found.gaps), found.problems...); len(problems) > 0 {
-		missing := map[string]string{"problems": strings.Join(problems, "; ")}
+		missing := map[string]string{"problems": redact.Join(problems, "; ")}
 		maps.Copy(missing, details)
 		if len(recorded) == 0 {
 			if seen.right.IsZero() {

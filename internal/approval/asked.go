@@ -19,11 +19,11 @@ package approval
 import (
 	"cmp"
 	"encoding/json"
-	"fmt"
 	"time"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -66,7 +66,7 @@ func CheckRequester(pr *choristerv1alpha1.ChoPromotionRequest) error {
 		why = "it has no note of chorister's webhook about that. A request from before an update of chorister that brought these notes has none, nor has one that " +
 			"was made while the webhook was off, or from which somebody took it"
 	}
-	return fmt.Errorf("nobody knows who asked for this promotion, so nobody can approve it: whoever approves may be the one who asked. The request names %q, but %s",
+	return redact.Errorf("nobody knows who asked for this promotion, so nobody can approve it: whoever approves may be the one who asked. The request names %q, but %s",
 		pr.Spec.RequestedBy, why)
 }
 

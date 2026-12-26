@@ -20,7 +20,6 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,6 +30,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/query"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 const actionRecordRefused = "ApplicationRecordRefused"
@@ -75,7 +75,7 @@ func checkApplications(ctx context.Context, c client.Reader, logger audit.Logger
 		}
 		return audit.Event{ID: rand.Text(), Timestamp: time.Now(), Actor: auditActorUnknown, Action: actionRecordRefused,
 			Resource: "ConfigMap/" + audit.HeadName, Namespace: query.ControlPlaneNamespace, Result: auditResultFailure, Details: map[string]string{
-				"claimed":          strings.Join(names, ", "),
+				"claimed":          redact.Join(names, ", "),
 				"reason":           reason,
 				actorUnknownDetail: actorNotSeenReason,
 			}}

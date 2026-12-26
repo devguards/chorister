@@ -18,9 +18,7 @@ package controller
 
 import (
 	"context"
-	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -32,6 +30,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 const (
@@ -68,12 +67,12 @@ func refuseUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, known []string) [
 		events = append(events, newAuditEvent(pr, action, auditActorUnknown, auditResultFailure, contentDetails(pr, map[string]string{
 			"named": who, "role": role, "at": when, "reason": reason, actorUnknownDetail: actorNotSeenReason,
 		}), who, role, when))
-		refused = append(refused, fmt.Sprintf("%s in the name of %s (%s) at %s, because %s", what, who, role, when, reason))
+		refused = append(refused, redact.Sprintf("%s in the name of %s (%s) at %s, because %s", what, who, role, when, reason))
 	}
 	var later []string
 	pr.Status.Approvals = slices.DeleteFunc(pr.Status.Approvals, func(a choristerv1alpha1.PromotionApproval) bool {
 		if !over && approval.OfLater(pr, a) {
-			later = append(later, fmt.Sprintf("an approval in the name of %s (%s), because %s", a.Approver, a.Role, approval.WhyUnsealed(pr, a)))
+			later = append(later, redact.Sprintf("an approval in the name of %s (%s), because %s", a.Approver, a.Role, approval.WhyUnsealed(pr, a)))
 			return false
 		}
 		reason := approval.WhyUnsealed(pr, a)
@@ -87,7 +86,7 @@ func refuseUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, known []string) [
 	})
 	rejected, forged := pr.Status.Phase == choristerv1alpha1.PromotionRejected, false
 	if rejected && !slices.Contains(known, factRejected) && approval.RejectionOfLater(pr) {
-		later = append(later, fmt.Sprintf("a rejection in the name of %s, because %s", pr.Status.Rejection.RejectedBy, approval.WhyRejectionUnsealed(pr)))
+		later = append(later, redact.Sprintf("a rejection in the name of %s, because %s", pr.Status.Rejection.RejectedBy, approval.WhyRejectionUnsealed(pr)))
 	} else if r := pr.Status.Rejection; !slices.Contains(known, factRejected) && (r != nil && !approval.RejectionSealed(pr) || r == nil && rejected) {
 		notAdmitted := approval.WhyRejectionUnsealed(pr)
 		if r == nil {
@@ -100,14 +99,14 @@ func refuseUnsealed(pr *choristerv1alpha1.ChoPromotionRequest, known []string) [
 	}
 	if len(later) > 0 {
 		setCondition(&pr.Status.Conditions, metav1.Condition{Type: conditionDecisionsOfThisVersion, Status: metav1.ConditionFalse, Reason: reasonOfLaterVersion, ObservedGeneration: pr.Generation,
-			Message: "Not counted here, and still in the request: " + strings.Join(later, "; ") + ". " + approval.Later})
+			Message: "Not counted here, and still in the request: " + redact.Join(later, "; ") + ". " + approval.Later})
 	} else {
 		meta.RemoveStatusCondition(&pr.Status.Conditions, conditionDecisionsOfThisVersion)
 	}
 	if len(refused) == 0 {
 		return nil
 	}
-	message := "Not counted and taken out: " + strings.Join(refused, "; ")
+	message := "Not counted and taken out: " + redact.Join(refused, "; ")
 	setCondition(&pr.Status.Conditions, metav1.Condition{
 		Type: conditionDecisionsAdmitted, Status: metav1.ConditionFalse, Reason: reasonNotAdmitted, Message: message, ObservedGeneration: pr.Generation,
 	})
@@ -160,15 +159,15 @@ func endLostApprovals(ctx context.Context, c client.Client, pr *choristerv1alpha
 		events = append(events, newAuditEvent(pr, "PromotionApprovalEnded", auditActorController, auditResultSuccess, contentDetails(pr, map[string]string{
 			"named": a.Approver, "role": a.Role, "approvedAt": at, "reason": standing.Lost,
 		}), a.Approver, at))
-		lost = append(lost, fmt.Sprintf("the approval that %s gave as %s at %s, because %s", a.Approver, a.Role, at, standing.LostTold))
+		lost = append(lost, redact.Sprintf("the approval that %s gave as %s at %s, because %s", a.Approver, a.Role, at, standing.LostTold))
 	}
 	if len(lost) == 0 {
 		return nil, nil, nil
 	}
 	pr.Status.Approvals = left
-	message := "Doesn't count anymore: " + strings.Join(lost, "; ")
+	message := "Doesn't count anymore: " + redact.Join(lost, "; ")
 	if before := meta.FindStatusCondition(pr.Status.Conditions, conditionApprovalsStand); before != nil {
-		message = before.Message + "; " + strings.Join(lost, "; ")
+		message = before.Message + "; " + redact.Join(lost, "; ")
 	}
 	setCondition(&pr.Status.Conditions, metav1.Condition{
 		Type: conditionApprovalsStand, Status: metav1.ConditionFalse, Reason: reasonApproverLostRole, Message: message, ObservedGeneration: pr.Generation,

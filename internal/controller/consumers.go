@@ -27,6 +27,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // consumer is a domain that both sides declare as a user of the one that a promotion changes.
@@ -44,11 +45,11 @@ func (c *consumer) uses(r promotedResource) []string {
 	var uses []string
 	name := r.object.GetName()
 	if r.kind == c.kind && slices.Contains(c.services, name) {
-		uses = append(uses, fmt.Sprintf("%s uses %s %s by its %s", c.who, r.kind, name, c.by))
+		uses = append(uses, redact.Sprintf("%s uses %s %s by its %s", c.who, r.kind, name, c.by))
 	}
 	for i := range c.computes {
 		if where := refersFromOutside(&c.computes[i], r); where != "" {
-			uses = append(uses, fmt.Sprintf("ChoCompute %s of %s uses %s %s in its %s", c.computes[i].Name, c.who, r.kind, name, where))
+			uses = append(uses, redact.Sprintf("ChoCompute %s of %s uses %s %s in its %s", c.computes[i].Name, c.who, r.kind, name, where))
 		}
 	}
 	return uses
@@ -128,7 +129,7 @@ func removedNames(app *choristerv1alpha1.ChoApplication, pr *choristerv1alpha1.C
 	check := func(computes []string, where string) {
 		for _, name := range computes {
 			if pr.Status.Content.WillRemove("ChoCompute", name) {
-				uses = append(uses, fmt.Sprintf("%s of domain %s names ChoCompute %s, and this promotion removes that", where, pr.Spec.Domain, name))
+				uses = append(uses, redact.Sprintf("%s of domain %s names ChoCompute %s, and this promotion removes that", where, pr.Spec.Domain, name))
 			}
 		}
 	}
@@ -156,7 +157,7 @@ type way struct {
 }
 
 func (w way) String() string {
-	return fmt.Sprintf("may reach %s in domain %s, port %d: %s", w.service, w.supplier, w.path.Port, w.path.Who(w.path.Consumer))
+	return redact.Sprintf("may reach %s in domain %s, port %d: %s", w.service, w.supplier, w.path.Port, w.path.Who(w.path.Consumer))
 }
 
 // shownIn tells whether what an approver saw covers the way: for the compute, or for its whole domain.
@@ -256,7 +257,7 @@ func (r *ChoPromotionRequestReconciler) startsToUse(ctx context.Context, pr *cho
 				}) {
 					continue
 				}
-				uses = append(uses, fmt.Sprintf("ChoCompute %s uses %s %s of %s in its %s, and that is archived until a promotion of that domain brings it back",
+				uses = append(uses, redact.Sprintf("ChoCompute %s uses %s %s of %s in its %s, and that is archived until a promotion of that domain brings it back",
 					compute.Name, r.kind, r.object.GetName(), supplier.words, where))
 			}
 		}

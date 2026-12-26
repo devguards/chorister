@@ -155,7 +155,7 @@ func (c *comparison) network(wanted, approved *choristerv1alpha1.AppNetworkPolic
 			if approved.Egress != nil && slices.ContainsFunc(approved.Egress.Allowlist, func(a choristerv1alpha1.EgressTarget) bool { return a.Host == t.Host && a.Port == t.Port }) {
 				return false
 			}
-			c.add("", "a ChoNetwork of %s may open the way out to %s on port %d", c.app, t.Host, t.Port)
+			c.add("", "a ChoNetwork of %s may open the way out to %s on port %d", c.app, redact.Item(t.Host), t.Port)
 			return true
 		})
 	}
@@ -164,7 +164,7 @@ func (c *comparison) network(wanted, approved *choristerv1alpha1.AppNetworkPolic
 			if approved.Ingress != nil && slices.Contains(approved.Ingress.AllowedIdPs, idp) {
 				return false
 			}
-			c.add("", "a ChoNetwork of %s may let in people from the internet who log in at %s (keys from %s)", c.app, redact.Text(idp.Issuer), redact.Text(idp.JWKSUri))
+			c.add("", "a ChoNetwork of %s may let in people from the internet who log in at %s (keys from %s)", c.app, redact.Item(idp.Issuer), redact.Item(idp.JWKSUri))
 			return true
 		})
 		if counts.Ingress.AllowAnonymousRoutes && (approved.Ingress == nil || !approved.Ingress.AllowAnonymousRoutes) {
@@ -286,13 +286,13 @@ func (c *comparison) supplies(domain string, wanted, approved *choristerv1alpha1
 		inside, outside := c.reach(domain, wanted, missing...)
 		text := fmt.Sprintf(" in %s/%s, on port %d if it is a ChoCompute", c.app, domain, wanted.Port)
 		if len(inside) > 0 {
-			text += fmt.Sprintf(". Those that declare it now: %s", strings.Join(inside, ", "))
+			text += fmt.Sprintf(". Those that declare it now: %s", redact.Join(inside, ", "))
 		} else {
 			text += ". None declares it now"
 		}
 		text += ". One that declares it later needs an approval for itself only"
 		if len(outside) > 0 {
-			text += fmt.Sprintf(". It opens for other applications too: %s. A link reaches all that a domain supplies, so nobody there is asked again", strings.Join(outside, ", "))
+			text += fmt.Sprintf(". It opens for other applications too: %s. A link reaches all that a domain supplies, so nobody there is asked again", redact.Join(outside, ", "))
 		}
 		c.addFrame(frame{domain: domain, before: fmt.Sprintf("other domains of %s that declare it may reach ", c.app), names: missing, after: text})
 	}
@@ -304,7 +304,7 @@ func (c *comparison) supplies(domain string, wanted, approved *choristerv1alpha1
 			inside, outside := c.reach(domain, wanted, db.Name)
 			who := "nobody yet"
 			if all := append(inside, outside...); len(all) > 0 {
-				who = strings.Join(all, ", ")
+				who = redact.Join(all, ", ")
 			}
 			c.add(domain, "whoever reaches the database %s in %s/%s may change what is in it, not only read. Those let in now: %s", db.Name, c.app, domain, who)
 			db.Access = choristerv1alpha1.AccessRead
@@ -315,7 +315,7 @@ func (c *comparison) supplies(domain string, wanted, approved *choristerv1alpha1
 			return false
 		}
 		c.add(domain, "%s/%s, of another application, may reach all that %s/%s supplies (%s), once %s declares a link that somebody approved there",
-			consumer.Application, consumer.Domain, c.app, domain, strings.Join(wanted.Services, ", "), consumer.Application)
+			consumer.Application, consumer.Domain, c.app, domain, redact.Join(wanted.Services, ", "), consumer.Application)
 		return true
 	})
 	return counts

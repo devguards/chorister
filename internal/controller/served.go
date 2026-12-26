@@ -40,6 +40,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/config/admission"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // An API server whose kinds (CustomResourceDefinitions) are those of an older version of chorister drops the
@@ -131,7 +132,7 @@ func (g *SchemaGate) Look(ctx context.Context) error {
 	case len(missing) > 0:
 		if g.isOpen() {
 			g.end(fmt.Errorf("the API server no longer has the kinds of this version of chorister (it lacks %s), so chorister starts again and waits for them",
-				strings.Join(slices.Sorted(maps.Values(missing)), ", ")))
+				redact.Join(slices.Sorted(maps.Values(missing)), ", ")))
 		}
 		return nil
 	case g.isOpen() || time.Since(g.failed) < servedAfter:

@@ -21,7 +21,6 @@ import (
 	stderrors "errors"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -47,6 +46,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
@@ -156,7 +156,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 		if !isMember {
 			return ctrl.Result{RequeueAfter: oidcSyncRequeueInterval}, r.revokeMembership(ctx, membership,
 				"Deprovisioned", "OIDCGroupRemoved",
-				fmt.Sprintf("Identity %q is no longer a member of OIDC group %q", spec.Identity, spec.OIDCGroup))
+				redact.Sprintf("Identity %q is no longer a member of OIDC group %q", spec.Identity, spec.OIDCGroup))
 		}
 	}
 
@@ -238,7 +238,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 	message := fmt.Sprintf("View-only RoleBinding created in production namespace %s; role %q bound in owned sandbox namespaces", domainNs, spec.Role)
 	if len(bindings.sandboxes) > 0 {
-		message += ", but not yet in those whose latest change the audit log doesn't have: " + strings.Join(bindings.sandboxes, ", ")
+		message += ", but not yet in those whose latest change the audit log doesn't have: " + redact.Join(bindings.sandboxes, ", ")
 	}
 	setCondition(&membership.Status.Conditions, metav1.Condition{
 		Type:               "Ready",

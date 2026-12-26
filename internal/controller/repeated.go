@@ -29,6 +29,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -71,7 +72,7 @@ func aboutThing(e audit.Event) (thing, content string, gone bool) {
 			for key, text := range details { // One more change of the same rule is nothing new.
 				parts := strings.Split(timesOrTime.ReplaceAllString(text, ""), "; ")
 				slices.Sort(parts)
-				details[key] = strings.Join(slices.Compact(parts), "; ")
+				details[key] = redact.Join(slices.Compact(parts), "; ")
 			}
 			if what == "Missing" || what == "Restored" {
 				return group.events, shortHash(details), what == "Restored"
@@ -166,7 +167,7 @@ func heldParts(obj client.Object, line string) vouch.Parts {
 func release(obj client.Object, r *choristerv1alpha1.RepeatedChange) audit.Event {
 	e := eventIn(r.Held)
 	if !vouch.Good(r.Seal, heldParts(obj, r.Held)) {
-		e = eventsRefused(obj, fmt.Sprintf("%s by %s", e.Action, e.Actor), vouch.NoSeal(time.Now(), r.Seal, heldParts(obj, r.Held)))
+		e = eventsRefused(obj, redact.Sprintf("%s by %s", e.Action, e.Actor), vouch.NoSeal(time.Now(), r.Seal, heldParts(obj, r.Held)))
 	}
 	r.Gone = slices.ContainsFunc(foreignKinds, func(what foreignKind) bool { return what.gone == e.Action }) ||
 		slices.ContainsFunc(ruleGroups, func(group *ruleGroup) bool { return group.events+"Restored" == e.Action })

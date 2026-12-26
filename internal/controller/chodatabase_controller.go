@@ -317,7 +317,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			problem = ""
 		}
 		if ready, result = workloadCondition(db, problem); problem != "" {
-			ready.Message = "Can't be used: " + redact.Text(problem)
+			ready.Message = "Can't be used: " + redact.Item(problem)
 		} else if comes {
 			result.RequeueAfter = passwordCheck
 		} else {
@@ -338,7 +338,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			if comes {
 				applied.Status, applied.Reason, applied.Message = metav1.ConditionFalse, reasonNewPassword, newPasswordComes
 			}
-			applied.Message = redact.Text(applied.Message)
+			applied.Message = redact.Item(applied.Message)
 			setCondition(&db.Status.Conditions, applied)
 			// Without a volume, the problem is why.
 			if applied.Status == metav1.ConditionFalse && (problem == "" || applied.Reason != reasonNoVolume) {
@@ -386,7 +386,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	if loginsErr != nil {
 		log.Error(loginsErr, "Failed to settle the logins of other domains", "name", db.Name)
-		ready.Message += ". For other domains: " + redact.Text(loginsErr.Error())
+		ready.Message += ". For other domains: " + redact.Item(loginsErr.Error())
 		result.RequeueAfter = min(cmp.Or(result.RequeueAfter, appliedCheck), appliedCheck)
 	}
 	if waits != "" {
@@ -436,7 +436,7 @@ func (r *ChoDatabaseReconciler) handleDeletion(ctx context.Context, db *choriste
 		}
 		db.Status.Ready = false
 		setCondition(&db.Status.Conditions, metav1.Condition{Type: "Ready", Status: metav1.ConditionFalse, Reason: "BeingDeleted", ObservedGeneration: db.Generation,
-			Message: "It is being deleted. chorister has deleted what StackGres ran for it, but these finalizers keep it: " + strings.Join(db.Finalizers, ", ") + ". Whoever put them there has to take them off"})
+			Message: "It is being deleted. chorister has deleted what StackGres ran for it, but these finalizers keep it: " + redact.Join(db.Finalizers, ", ") + ". Whoever put them there has to take them off"})
 		return ctrl.Result{}, client.IgnoreNotFound(r.Status().Update(ctx, db))
 	}
 

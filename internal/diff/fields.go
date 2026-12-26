@@ -235,7 +235,7 @@ func common(names, others []string) string {
 			both = append(both, quoted(name))
 		}
 	}
-	return strings.Join(both, ", ")
+	return redact.Join(both, ", ")
 }
 
 func text(value any) string {

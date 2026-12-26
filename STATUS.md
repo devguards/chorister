@@ -946,6 +946,8 @@ means:
   free texts only the usual ways to write a password or token are recognised.
   In JSON each string is looked at on its own, so nobody can write something into one that takes others away
   with it, and a spec that the evidence can't read is named in part 1 as not known.
+  Where a text names several things (fields, people, rules), each is cleaned on its own first, and one that looks like the beginning of a password,
+  such as a variable with the name `token:"`, gets a quotation mark at its end, so that it hides nothing after it (`redact.Join`, `redact.Sprintf`).
 - **Audit**: events go to Loki synchronously, fail-closed once Loki has taken
   a first one; until then to stdout, delivered later (`--audit-sink=auto`).
   Started without the log it had (`--audit-sink=none`), or with another Loki that doesn't have the last event, chorister goes on as if

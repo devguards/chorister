@@ -29,6 +29,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/edits"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // The audit log says of a ChoNetwork who changed its spec, and each path that opened or
@@ -208,6 +209,7 @@ func auditNetwork(ctx context.Context, r *ChoNetworkReconciler, network *chorist
 // joinSome joins as many texts as fit into one detail of an event, and returns the rest.
 func joinSome(texts []string) (joined string, rest []string) {
 	const separator = ", "
+	texts = redact.Items(texts)
 	size, n := 0, 0
 	for n < len(texts) && (n == 0 || size+len(texts[n]) < maxPartLen-100) {
 		size += len(texts[n]) + len(separator)
@@ -223,7 +225,7 @@ func auditNetworkEnd(ctx context.Context, r *ChoNetworkReconciler, network *chor
 	}
 	details := map[string]string{}
 	if closed := append(pathsOnRecord(network), closingPaths(network)...); len(closed) > 0 {
-		details["closed"] = strings.Join(closed, ", ")
+		details["closed"] = redact.Join(closed, ", ")
 	}
 	who := deleter(network, map[string]string{})
 	if err := noteNetworkEditors(ctx, r.Client, network, nil, map[string]time.Time{who: network.DeletionTimestamp.Time}); err != nil {

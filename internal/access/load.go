@@ -35,6 +35,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // Check reads the cluster and compares. It returns an error if it can't read what it needs.
@@ -230,7 +231,7 @@ func (c *Cluster) settling() []string {
 		return nil
 	}
 	return []string{fmt.Sprintf("whether these nodes enforce the network policies already, because their agent of Cilium started less than %d minutes ago, "+
-		"and paths can stay open for a while after that. Ask again later: %s", int(settlingTime.Minutes()), strings.Join(c.started, ", "))}
+		"and paths can stay open for a while after that. Ask again later: %s", int(settlingTime.Minutes()), redact.Join(c.started, ", "))}
 }
 
 // Policies returns the policies that m is about, for whoever wants to check it: those in
@@ -298,7 +299,7 @@ func CheckEnforcement(ctx context.Context, c client.Reader, logs *AgentLogs, pod
 	for _, n := range cluster.shared.NotEnforced {
 		not = append(not, n.Why)
 	}
-	return Enforcement{running, strings.Join(not, ", and "), cluster.shared.Unchecked, cluster.noProxy}, err
+	return Enforcement{running, redact.Join(not, ", and "), cluster.shared.Unchecked, cluster.noProxy}, err
 }
 
 const (
@@ -339,7 +340,7 @@ func (cluster *Cluster) checkEnforcement(ctx context.Context, c client.Reader, l
 		without = []string{"no nodes found"}
 	}
 	if len(without) > 0 {
-		unchecked(uncheckedNodes+"%s", strings.Join(without, ", "))
+		unchecked(uncheckedNodes+"%s", redact.Join(without, ", "))
 	}
 	slices.SortFunc(agents, func(a, b *corev1.Pod) int { return strings.Compare(a.Spec.NodeName, b.Spec.NodeName) })
 	for _, agent := range agents {

@@ -486,7 +486,7 @@ func sentFiles(ctx context.Context, c client.Client, with client.ObjectKey, fold
 		sent = true
 		return false
 	}); err != nil {
-		return cant + redact.Text(err.Error()), true, nil
+		return cant + redact.Item(err.Error()), true, nil
 	}
 	if sent {
 		return "it has files in the bucket, in " + folder, false, nil
@@ -500,7 +500,7 @@ func (left *unborn) says(cluster string) string {
 	for _, claim := range left.claims {
 		names = append(names, fmt.Sprintf(", volume claim %s (volume %s)", claim.Name, claim.Spec.VolumeName))
 	}
-	text := "SGCluster " + cluster + strings.Join(names, "") + ". It never began"
+	text := "SGCluster " + cluster + redact.Join(names, "") + ". It never began"
 	if left.with != "" {
 		text += ": it was to begin with SGBackup " + left.with + ", and nothing ever ran in it"
 	}

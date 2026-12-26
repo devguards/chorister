@@ -35,6 +35,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // DatabasePolicy is the name of the policy that lets the pods of databases reach the
@@ -107,9 +109,9 @@ func RestoreFolder(db *choristerv1alpha1.ChoDatabase) (bucket, folder string, er
 	at, version, _ := strings.Cut(strings.TrimPrefix(folder, own), "/")
 	switch {
 	case !strings.HasPrefix(folder, own) || at == "":
-		return "", "", fmt.Errorf("%q isn't a backup of this database. Those begin with s3://<bucket>/%s", db.Spec.RestoreFrom, own)
+		return "", "", redact.Errorf("%q isn't a backup of this database. Those begin with s3://<bucket>/%s", db.Spec.RestoreFrom, own)
 	case version != PostgresVersion:
-		return "", "", fmt.Errorf("%q isn't a backup of PostgreSQL %s, which chorister runs", db.Spec.RestoreFrom, PostgresVersion)
+		return "", "", redact.Errorf("%q isn't a backup of PostgreSQL %s, which chorister runs", db.Spec.RestoreFrom, PostgresVersion)
 	}
 	return bucket, folder, nil
 }

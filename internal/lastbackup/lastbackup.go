@@ -40,6 +40,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/edits"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 const clusterLabel = "stackgres.io/cluster-name"
@@ -311,13 +312,13 @@ func (e *Error) Error() string {
 	var parts []string
 	if len(e.Unsaved) > 0 {
 		parts = append(parts, fmt.Sprintf("this would delete production data for good: there is no last backup of database %s. chorister can't make one, because it has no bucket for it "+
-			"or the database isn't complete any more, so save the data yourself if somebody needs it", strings.Join(e.Unsaved, ", ")))
+			"or the database isn't complete any more, so save the data yourself if somebody needs it", redact.Join(e.Unsaved, ", ")))
 	}
 	if len(e.Waiting) > 0 {
-		parts = append(parts, strings.Join(append([]string{fmt.Sprintf("the last backup of database %s has to be complete first, and chorister makes it", strings.Join(e.Waiting, ", "))}, e.how...), ". "))
+		parts = append(parts, redact.Join(append([]string{fmt.Sprintf("the last backup of database %s has to be complete first, and chorister makes it", redact.Join(e.Waiting, ", "))}, e.how...), ". "))
 	}
 	return fmt.Sprintf("%s. To give it up, an administrator says so on record: kubectl annotate --overwrite %s %s -n %s %s=%s",
-		strings.Join(parts, ". "), e.Kind, e.Object.GetName(), e.Object.GetNamespace(), choristerv1alpha1.WithoutBackupAnnotation, strings.Join(slices.Compact(names), ","))
+		redact.Join(parts, ". "), e.Kind, e.Object.GetName(), e.Object.GetNamespace(), choristerv1alpha1.WithoutBackupAnnotation, redact.Join(slices.Compact(names), ","))
 }
 
 // Note adds to the details of an event about a deletion where the last backups of these databases
@@ -338,9 +339,9 @@ func Note(details map[string]string, app *choristerv1alpha1.ChoApplication, data
 func allowedBy(app *choristerv1alpha1.ChoApplication, d Database) string {
 	if e := permission(app, d.Name, d.UID); e != nil {
 		if d.Backup != nil {
-			return fmt.Sprintf("%s: what changed after the backup in lastBackup is in none, allowed by %s at %s", d.Name, e.User, e.At.UTC().Format(time.RFC3339))
+			return redact.Sprintf("%s: what changed after the backup in lastBackup is in none, allowed by %s at %s", d.Name, e.User, e.At.UTC().Format(time.RFC3339))
 		}
-		return fmt.Sprintf("%s, allowed by %s at %s", d.Name, e.User, e.At.UTC().Format(time.RFC3339))
+		return redact.Sprintf("%s, allowed by %s at %s", d.Name, e.User, e.At.UTC().Format(time.RFC3339))
 	}
 	return d.Name + ", and nobody had allowed it"
 }

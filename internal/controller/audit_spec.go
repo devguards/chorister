@@ -87,9 +87,9 @@ func specDetails(spec []byte, hashes, known map[string]string) (details map[stri
 	}
 	switch {
 	case len(changed) > 0:
-		details["changed"] = strings.Join(changed, ", ")
+		details["changed"] = redact.Join(changed, ", ")
 		if fields := diff.ChangedFields(known, hashes); len(fields) > 0 {
-			details["changedFields"] = strings.Join(fields, ", ")
+			details["changedFields"] = redact.Join(fields, ", ")
 		}
 	case known[diff.WholeSpec] == hashes[diff.WholeSpec]:
 		details[undoneDetail] = undoneReason

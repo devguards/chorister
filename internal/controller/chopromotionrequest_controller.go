@@ -45,6 +45,7 @@ import (
 	"github.com/chorister-dev/chorister/internal/multicluster"
 	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/scanning"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
@@ -183,7 +184,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 			return ctrl.Result{}, err
 		} else if len(unseen) > 0 {
 			return ctrl.Result{}, r.askAgain(ctx, pr, "ProductionChanged",
-				fmt.Sprintf("Production changed after the request (%s), so this promotion would change more than the approvers see", strings.Join(unseen, ", ")))
+				fmt.Sprintf("Production changed after the request (%s), so this promotion would change more than the approvers see", redact.Join(unseen, ", ")))
 		}
 		others, err := r.consumers(ctx, pr, production)
 		if err != nil {
@@ -229,10 +230,10 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		} else if waits {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "NetworkNotAllowed",
 				fmt.Sprintf("Promotion blocked: application %[1]q declares what this needs, but nobody has approved that yet. Who can: chorister requests --app %[1]s. "+
-					"Ask again after that. By what is approved: %[2]s", pr.Spec.Application, strings.Join(problems, "; ")))
+					"Ask again after that. By what is approved: %[2]s", pr.Spec.Application, redact.Join(problems, "; ")))
 		} else if len(problems) > 0 {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "NetworkNotAllowed",
-				fmt.Sprintf("Promotion blocked: %s. Have an administrator allow it in the application, or take it out of the sandbox, and ask again", strings.Join(problems, "; ")))
+				fmt.Sprintf("Promotion blocked: %s. Have an administrator allow it in the application, or take it out of the sandbox, and ask again", redact.Join(problems, "; ")))
 		}
 		ways, err := r.ways(ctx, pr)
 		if err != nil {
@@ -465,13 +466,13 @@ func (r *ChoPromotionRequestReconciler) checkPolicy(ctx context.Context, pr *cho
 	// The policy may have been a weaker one when the request was made.
 	if images := withoutDigest(pr.Status.Content); approval.StrictCompliance(app) && len(images) > 0 {
 		return false, ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "NoDigest",
-			fmt.Sprintf("The policy of the application now asks for images with a digest, ask again. Approved without one: %s", strings.Join(images, ", ")))
+			fmt.Sprintf("The policy of the application now asks for images with a digest, ask again. Approved without one: %s", redact.Join(images, ", ")))
 	}
 	waitsFor := ""
 	if !onRecord(app) {
 		waitsFor = "application " + app.Name
 	} else if recorded < policy.RequiredApprovers {
-		waitsFor = strings.Join(waits, ", ")
+		waitsFor = redact.Join(waits, ", ")
 	}
 	if waitsFor != "" {
 		setCondition(&pr.Status.Conditions, metav1.Condition{
@@ -809,14 +810,14 @@ func (r *ChoPromotionRequestReconciler) checkSandbox(ctx context.Context, pr *ch
 	owner := ns.Annotations[ownership.Annotation]
 	name, sameTeam := strings.CutPrefix(owner, "ChoSandbox/"+pr.Namespace+"/")
 	if !sameTeam {
-		return nil, &ownership.RefusedError{Namespace: sandboxNs, Reason: fmt.Sprintf("it belongs to %q, not to a sandbox in namespace %s", owner, pr.Namespace)}
+		return nil, &ownership.RefusedError{Namespace: sandboxNs, Reason: redact.Sprintf("it belongs to %q, not to a sandbox in namespace %s", owner, pr.Namespace)}
 	}
 	sandbox := &choristerv1alpha1.ChoSandbox{}
 	if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: pr.Namespace}, sandbox); client.IgnoreNotFound(err) != nil {
 		return nil, err
 	}
 	if spec := sandbox.Spec; spec.Application != pr.Spec.Application || spec.Domain != pr.Spec.Domain || spec.Name != pr.Spec.Sandbox {
-		return nil, &ownership.RefusedError{Namespace: sandboxNs, Reason: fmt.Sprintf("it belongs to %q, which is not sandbox %q of domain %q of application %q",
+		return nil, &ownership.RefusedError{Namespace: sandboxNs, Reason: redact.Sprintf("it belongs to %q, which is not sandbox %q of domain %q of application %q",
 			owner, pr.Spec.Sandbox, pr.Spec.Domain, pr.Spec.Application)}
 	}
 	if !sandbox.DeletionTimestamp.IsZero() {
@@ -846,7 +847,7 @@ func (r *ChoPromotionRequestReconciler) recordedApprovals(ctx context.Context, p
 		}
 		switch {
 		case standing.Waits, standing.Lost != "": // the latter just now, see endLostApprovals
-			waits = append(waits, "the membership of "+a.Approver)
+			waits = append(waits, "the membership of "+redact.Item(a.Approver))
 		default:
 			count++
 		}

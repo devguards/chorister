@@ -21,13 +21,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/opening"
+	"github.com/chorister-dev/chorister/internal/redact"
 	"github.com/chorister-dev/chorister/internal/vouch"
 )
 
@@ -42,7 +42,7 @@ func Seal(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPromoti
 	if err != nil {
 		return err
 	}
-	a.ApplicationGeneration, a.Remark = app.Generation, strings.Join(remarksOn(pr, standing.remark.told), " ")
+	a.ApplicationGeneration, a.Remark = app.Generation, redact.Join(remarksOn(pr, standing.remark.told), " ")
 	a.Seal = vouch.Seal(approvalParts(pr, *a))
 	return nil
 }
@@ -54,7 +54,7 @@ func FullRemark(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoP
 	if err != nil || standing.remark.full == "" {
 		return a.Remark, err
 	}
-	return strings.Join(remarksOn(pr, standing.remark.full), " "), nil
+	return redact.Join(remarksOn(pr, standing.remark.full), " "), nil
 }
 
 // remarksOn returns what others should know about an approval of pr, beginning with that about the membership.

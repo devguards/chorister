@@ -33,6 +33,7 @@ import (
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/compiler"
 	"github.com/chorister-dev/chorister/internal/quantities"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // ValidateConsumesSupplies checks that every consumes reference has a matching supplies declaration.
@@ -125,7 +126,7 @@ func ValidateCycleDetection(app *choristerv1alpha1.ChoApplication) error {
 				for i, j := 0, len(cycle)-1; i < j; i, j = i+1, j-1 {
 					cycle[i], cycle[j] = cycle[j], cycle[i]
 				}
-				return strings.Join(cycle, " → "), true
+				return redact.Join(cycle, " → "), true
 			}
 			if color[neighbor] == white {
 				parent[neighbor] = node
@@ -232,7 +233,7 @@ func ValidateIngressAllowedIdP(network *choristerv1alpha1.ChoNetwork, appPolicy 
 		}
 	}
 	if len(allowed) == 0 {
-		return []string{fmt.Sprintf(
+		return []string{redact.Sprintf(
 			"ChoNetwork %q: JWT issuer %q isn't allowed, because the application names no identity provider (spec.policy.network.ingress.allowedIdPs)",
 			network.Name, issuer,
 		)}
@@ -240,9 +241,9 @@ func ValidateIngressAllowedIdP(network *choristerv1alpha1.ChoNetwork, appPolicy 
 	if slices.Contains(allowed, issuer) {
 		return nil
 	}
-	return []string{fmt.Sprintf(
+	return []string{redact.Sprintf(
 		"ChoNetwork %q: JWT issuer %q is not in the application's allowed IdP list. Allowed: %s",
-		network.Name, issuer, strings.Join(allowed, ", "),
+		network.Name, issuer, redact.Join(allowed, ", "),
 	)}
 }
 
@@ -331,7 +332,7 @@ func ValidateEgressAllowedDestinations(network *choristerv1alpha1.ChoNetwork, ap
 			"ChoNetwork %q: egress destination %q is not in the application's approved allowlist. Allowed: %s",
 			network.Name,
 			destination,
-			strings.Join(allowedHosts, ", "),
+			redact.Join(allowedHosts, ", "),
 		))
 	}
 

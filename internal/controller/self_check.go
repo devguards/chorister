@@ -30,6 +30,7 @@ import (
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 	"github.com/chorister-dev/chorister/internal/audit"
+	"github.com/chorister-dev/chorister/internal/redact"
 )
 
 // What chorister needs for its own work, others can take from it. Nothing opens then, but it can't do
@@ -184,10 +185,10 @@ func (r *ChoClusterReconciler) recordSelf(ctx context.Context, cluster *choriste
 	details := func(problems []string) map[string]string {
 		all := map[string]string{actorUnknownDetail: actorNotSeenReason}
 		if len(problems) > 0 {
-			all["problems"] = strings.Join(problems, "; ")
+			all["problems"] = redact.Join(problems, "; ")
 		}
 		if len(recorded) > 0 {
-			all["previous.problems"] = strings.Join(recorded, "; ")
+			all["previous.problems"] = redact.Join(recorded, "; ")
 		}
 		return all
 	}
@@ -207,7 +208,7 @@ func (r *ChoClusterReconciler) recordSelf(ctx context.Context, cluster *choriste
 			}
 		}
 		if len(w.clients) > 0 {
-			d["client"] = strings.Join(w.clients, "; ")
+			d["client"] = redact.Join(w.clients, "; ")
 		}
 		events = append(events, newAuditEvent(cluster, check.events+"Missing", auditActorUnknown, auditResultSuccess, d))
 	}
