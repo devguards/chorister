@@ -71,7 +71,6 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **Files of a deleted database stay in the bucket for good.** Nobody deletes them, and they are encrypted only if the bucket does that.
 - [ ] **A queue on a disk that is only a directory of the machine can fill that up.** NATS takes three quarters of the free space it finds, which is right
       for a volume of its own. With the storage of Kind, which is a directory, it finds the disk of the machine (by reading).
-- [ ] **Grafana loses users and dashboards that people added** when its pod starts again: it has no volume.
 - [ ] **Production in a second cluster isn't fit for use** (by reading). With the admission rules over there, promotions fail and
       no sandbox can be made or deleted: the rules let only a pod of that cluster do it, and the chorister at home isn't one. Without them, nothing protects
       production there. Besides:

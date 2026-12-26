@@ -27,6 +27,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
 )
 
 const (
@@ -34,13 +36,15 @@ const (
 	grafanaLoginDir    = "/etc/grafana-login"
 	grafanaConfigMap   = "grafana-config" // The admission rule "monitoring" knows this name too.
 	grafanaConfigDir   = "/etc/grafana-config"
+	// grafanaDashboardsDir has all files of the ConfigMap, whatever their names, so a dashboard comes and goes without a
+	// new start. Grafana takes only *.json there.
+	grafanaDashboardsDir = "/etc/grafana-dashboards"
 )
 
 // grafanaPaths says where Grafana looks for its files below grafanaConfigDir.
 var grafanaPaths = map[string]string{
 	"datasources.yaml": "datasources/chorister.yaml",
 	"dashboards.yaml":  "dashboards/chorister.yaml",
-	"components.json":  "shown/components.json",
 }
 
 // The audit log is no data source: whoever may use Grafana could read it.
@@ -65,14 +69,14 @@ providers:
   type: file
   allowUiUpdates: false
   options:
-    path: ` + grafanaConfigDir + `/shown
+    path: ` + grafanaDashboardsDir + `
 `
 
 const dashboardNote = `Metrics that the components in production report themselves, asked for once a minute. Whoever can log in here sees those of **all** applications and domains.
 
 Not here: components without ` + "`metrics`" + ` in their ChoCompute, isolated domains, and sandboxes. A component without a running pod has no line, not a zero. Nobody collects CPU, memory or network traffic.`
 
-// componentsDashboard returns the only dashboard. It asks Mimir which applications, domains,
+// componentsDashboard returns the only dashboard of chorister. It asks Mimir which applications, domains,
 // components and metrics there are, so it stays the same when those change.
 func componentsDashboard() (string, error) {
 	const (
@@ -128,15 +132,18 @@ func componentsDashboard() (string, error) {
 	return string(dashboard), err
 }
 
-// reconcileGrafanaConfig writes the data source and the dashboard of Grafana to their ConfigMap,
-// and returns them.
-func (r *ChoClusterReconciler) reconcileGrafanaConfig(ctx context.Context, namespace string) (string, error) {
+// reconcileGrafanaConfig writes the data source and the dashboards of Grafana to their ConfigMap, and returns what
+// Grafana reads only at its start. It looks for dashboards again every few seconds.
+func (r *ChoClusterReconciler) reconcileGrafanaConfig(ctx context.Context, cluster *choristerv1alpha1.ChoCluster, namespace string) (string, error) {
 	dashboard, err := componentsDashboard()
 	if err != nil {
 		return "", err
 	}
-	return grafanaDataSources + grafanaDashboards + dashboard, r.ensureConfigMap(ctx, namespace, grafanaConfigMap, "grafana", map[string]string{
-		"datasources.yaml": grafanaDataSources, "dashboards.yaml": grafanaDashboards, "components.json": dashboard})
+	files := map[string]string{"datasources.yaml": grafanaDataSources, "dashboards.yaml": grafanaDashboards, "components.json": dashboard}
+	if err := r.addDashboards(ctx, &cluster.Status.Conditions, cluster.Generation, files); err != nil {
+		return "", err
+	}
+	return grafanaDataSources + grafanaDashboards, r.ensureConfigMap(ctx, namespace, grafanaConfigMap, "grafana", files)
 }
 
 // ensureGrafanaLogin makes the Secret with the login of Grafana's administrator, and returns the
@@ -192,6 +199,9 @@ func grafanaPod(image string) corev1.PodSpec {
 		files := pod.Volumes[0].ConfigMap
 		files.Items = append(files.Items, corev1.KeyToPath{Key: file, Path: grafanaPaths[file]})
 	}
+	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "dashboards", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+		LocalObjectReference: corev1.LocalObjectReference{Name: grafanaConfigMap}}}})
+	pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "dashboards", MountPath: grafanaDashboardsDir, ReadOnly: true})
 	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "login", VolumeSource: corev1.VolumeSource{
 		Secret: &corev1.SecretVolumeSource{SecretName: grafanaLoginSecret}}})
 	pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "login", MountPath: grafanaLoginDir, ReadOnly: true})

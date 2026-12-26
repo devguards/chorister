@@ -441,6 +441,7 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 	if monNs == "" { // switched off
 		cluster.Status.ObservabilityReady = false
 		meta.RemoveStatusCondition(&cluster.Status.Conditions, conditionMonitoringRunning)
+		meta.RemoveStatusCondition(&cluster.Status.Conditions, conditionDashboards)
 		noVolumes(cluster)
 		return nil
 	}
@@ -490,7 +491,7 @@ func (r *ChoClusterReconciler) reconcileObservability(ctx context.Context, clust
 		return err
 	}
 
-	grafanaConf, err := r.reconcileGrafanaConfig(ctx, monNs)
+	grafanaConf, err := r.reconcileGrafanaConfig(ctx, cluster, monNs)
 	if err != nil {
 		return err
 	}
@@ -847,6 +848,7 @@ func (r *ChoClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Whoever deletes it waits for the next one.
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.clustersOfGuest),
 			builder.WithPredicates(predicate.And(goes, predicate.NewPredicateFuncs(func(o client.Object) bool { return o.GetName() == grafanaLoginSecret })))).
+		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(dashboardsChanged)).
 		// For the condition EncryptedStorageAvailable.
 		Watches(&storagev1.StorageClass{}, handler.EnqueueRequestsFromMapFunc(r.allClusters)).
 		Named("chocluster").

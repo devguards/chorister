@@ -66,6 +66,7 @@ var records = map[string]string{
 	"chorister.dev/rev":                   "none: which version",
 	"chorister.dev/application":           "none: a label to find things",
 	"chorister.dev/domain":                "none: a label to find things",
+	"chorister.dev/dashboard":             "none: a label to find the dashboards of people in chorister's namespace, where only administrators write",
 	"chorister.dev/sandbox":               "none: a label to find things",
 	"chorister.dev/component":             "none: a label to find things",
 	"chorister.dev/managed-by":            "none: a label to find things",

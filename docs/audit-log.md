@@ -109,7 +109,27 @@ kubectl port-forward -n cho-monitoring svc/grafana 3000   # then http://localhos
 
 The dashboard "Components" shows, for an application and a domain that you choose, how many pods answer the collector, and each metric that the components report themselves. Nobody collects CPU, memory or network traffic. **Whoever can log in sees the metrics of all applications and domains**, also of confidential and restricted ones, so don't put data about people into metrics.
 
-For a new password, delete the Secret. Within seconds chorister makes another one and starts Grafana again, and the audit log says that it was deleted (`GrafanaLoginDeleted`). What people added in Grafana, such as users and their own dashboards, is gone after each start, because it has no volume.
+For a new password, delete the Secret. Within seconds chorister makes another one and starts Grafana again, and the audit log says that it was deleted (`GrafanaLoginDeleted`).
+
+### Your own dashboards
+
+What people add in the browser, such as users and dashboards, is gone after each start of Grafana, because it has no volume. So keep a dashboard in a ConfigMap in `cho-system` with the label `chorister.dev/dashboard`. Then it is there after each start, and can be kept in Git like everything else:
+
+1. Build it in Grafana. The data source is Mimir.
+2. Take its JSON from the export of the dashboard, in the classic form with `title` and `panels` at the top, and not the one for sharing with other Grafanas: that has a placeholder where the data source stood.
+3. Put it into a ConfigMap. The name of the file has to end with `.json`; one ConfigMap can hold several.
+
+```bash
+kubectl create configmap orders-dashboard -n cho-system --from-file=orders.json
+kubectl label configmap orders-dashboard -n cho-system chorister.dev/dashboard=true
+kubectl wait chocluster --all --for=condition=DashboardsLoaded --timeout=1m
+```
+
+Grafana shows it after a minute or two, without a new start. Nobody can save changes to it in the browser: change the ConfigMap. Without the label it goes away again.
+
+The condition `DashboardsLoaded` of the ChoCluster is False when chorister left one out, and says which and why. Two dashboards can't have the same title or the same `uid`, because Grafana would then load none of them. The one whose ConfigMap is older stays, and chorister's own "Components" always does. All together can have 1 MiB. chorister doesn't check whether Grafana can draw what is in them.
+
+Only cluster administrators can write ConfigMaps in `cho-system`. There is no such way for users: everybody logs in as `admin`.
 
 ## Examples
 
