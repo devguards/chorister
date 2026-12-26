@@ -47,7 +47,12 @@ const (
 	lokiMaxRange = 30 * 24 * time.Hour
 	// lokiClockSkew is how far into the future Loki accepts entries by default
 	// (creation_grace_period), so how far ahead the newest entry may be.
-	lokiClockSkew  = 10 * time.Minute
+	lokiClockSkew = 10 * time.Minute
+	// clockSetBack is how far before the period this looks for lines that belong into it by their numbers. Loki takes none that is more
+	// than an hour older than the newest it has, unless it is set up otherwise. mostSetBack is how many lines it looks for: where more
+	// are missing, it wasn't a clock.
+	clockSetBack   = 24 * time.Hour
+	mostSetBack    = 5000
 	lokiQueryRange = "loki/api/v1/query_range"
 	lokiSeries     = "loki/api/v1/series"
 	// beforeChain is how long before its first hashed event the whole log is
@@ -288,6 +293,14 @@ func (q *Querier) ReadAuditLog(ctx context.Context, lokiURL string, since time.D
 	log := &audit.Excerpt{From: from.UTC(), Whole: since == 0, Read: now.UTC(), Head: head, After: after, Lines: lines}
 	if since == 0 || head == nil {
 		return log, nil
+	}
+	// The clock was set back while the period began: then some of its lines are filed before that, and nobody took them out.
+	if lacks := log.Lacks(mostSetBack); len(lacks) > 0 {
+		filed, err := q.fetchParts(ctx, lokiURL, lacks, from.Add(-clockSetBack), from)
+		if err != nil {
+			return nil, err
+		}
+		log.Fill(filed)
 	}
 	if log.Before, err = q.readBefore(ctx, lokiURL, log); err != nil {
 		return nil, err

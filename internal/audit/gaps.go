@@ -18,6 +18,7 @@ package audit
 
 import (
 	"cmp"
+	"encoding/json"
 	"slices"
 	"time"
 )
@@ -88,4 +89,52 @@ func (e *Excerpt) Gaps() (gaps []Gap) {
 		add(early+1, e.Head.Seq, time.Time{}, time.Time{})
 	}
 	return gaps
+}
+
+// Lacks returns the numbers of the lines that are missing between those of the period or at its end, the newest first and no more than most.
+// If the clock of chorister was set back, they can be filed from before the period begins, see Fill.
+func (e *Excerpt) Lacks(most int) (numbers []uint64) {
+	for _, g := range slices.Backward(e.Gaps()) {
+		for seq := g.Last; seq >= g.First && len(numbers) < most; seq-- {
+			numbers = append(numbers, seq)
+		}
+	}
+	return numbers
+}
+
+// Fill puts those of these lines into the period that belong between two others of it, or at its end, although they were filed before it begins.
+// chorister wrote them after one that is in it. The line after it, or what the cluster knows of the last one, has to name the hash of each.
+func (e *Excerpt) Fill(lines []Line) {
+	if e.Head == nil {
+		return
+	}
+	type found struct {
+		line Line
+		chained
+	}
+	byHash := map[string]found{}
+	for _, line := range lines {
+		one := found{line: line}
+		if hash, intact := unseal(line.Text); intact && json.Unmarshal([]byte(line.Text), &one.chained) == nil && one.Chain == e.Head.Chain {
+			byHash[hash] = one
+		}
+	}
+	t := e.trail()
+	for _, g := range slices.Backward(e.Gaps()) {
+		var follows []string
+		if g.Last == e.Head.Seq {
+			follows = append(follows, e.Head.Hash)
+		}
+		for _, next := range t.places[place{e.Head.Chain, g.Last + 1}] {
+			follows = append(follows, next.Prev)
+		}
+		for seq := g.Last; seq >= g.First; seq-- {
+			at := slices.IndexFunc(follows, func(hash string) bool { return byHash[hash].Seq == seq })
+			if at < 0 {
+				break
+			}
+			one := byHash[follows[at]]
+			e.Lines, follows = append(e.Lines, one.line), []string{one.Prev}
+		}
+	}
 }

@@ -112,12 +112,7 @@ func TestReadAuditLog_FirstOfPeriodMissing(t *testing.T) {
 			}
 			for range 2 {
 				r := log.Verify()
-				kinds := make([]string, 0, len(r.Problems))
-				for _, p := range r.Problems {
-					kinds = append(kinds, p.Kind)
-				}
-				slices.Sort(kinds)
-				if got := strings.Join(kinds, " "); got != tc.problems {
+				if got := kindsOf(r); got != tc.problems {
 					t.Errorf("want problems %q, got %+v", tc.problems, r.Problems)
 				}
 				if says := fmt.Sprint(r.Problems, r.Notes); !strings.Contains(says, tc.says) {
@@ -143,6 +138,90 @@ func TestReadAuditLog_FirstOfPeriodMissing(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The clock of chorister was fast and was set back while the period began. So the lines after that are filed before the first ones of the period.
+// Nobody took them out, and they are in the period. If one really is gone, the check still says so.
+func TestReadAuditLog_ClockSetBackAsThePeriodBegins(t *testing.T) {
+	ctx := context.Background()
+	loki := lokitest.New(t)
+	cluster := fake.NewClientBuilder().WithScheme(withChorister(t)).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
+	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	for i := range 10 {
+		e := audit.Event{Action: "Now", Actor: fmt.Sprint("person", i+1)}
+		if i == 6 { // It takes lines 7 to 9.
+			e.Details = map[string]string{"spec": strings.Repeat("0123456789", 15000)}
+		}
+		if err := logger.Log(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var real []lokitest.Line
+	loki.Edit(func(stored []lokitest.Line) []lokitest.Line {
+		real = slices.Clone(stored)
+		return stored
+	})
+	if len(real) != 12 {
+		t.Fatalf("want 12 lines, got %d", len(real))
+	}
+	ageOf(t, cluster, 50*24*time.Hour)
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		minutes  [12]int // how long ago each was filed. The period begins 60 minutes ago.
+		gone     []int
+		problems string
+		events   int
+	}{
+		"the clock was right":                        {[12]int{100, 90, 80, 70, 50, 45, 40, 35, 30, 20, 10, 5}, nil, "", 6},
+		"set back once":                              {[12]int{100, 90, 80, 55, 65, 62, 40, 35, 30, 20, 10, 5}, nil, "", 7},
+		"set back in the middle of an event":         {[12]int{100, 90, 80, 70, 55, 50, 45, 65, 62, 20, 10, 5}, nil, "", 6},
+		"set back twice":                             {[12]int{100, 90, 58, 65, 55, 65, 40, 35, 30, 20, 10, 5}, nil, "", 8},
+		"the last ones are filed before it":          {[12]int{100, 95, 92, 90, 88, 86, 84, 82, 80, 50, 65, 61}, nil, "", 3},
+		"one of them is gone":                        {[12]int{100, 90, 80, 55, 65, 62, 40, 35, 30, 20, 10, 5}, []int{6}, "missing", 5},
+		"one is gone that has nothing to do with it": {[12]int{100, 90, 80, 55, 65, 62, 40, 35, 30, 20, 10, 5}, []int{11}, "missing", 6},
+	} {
+		t.Run(name, func(t *testing.T) {
+			loki.Edit(func([]lokitest.Line) (lines []lokitest.Line) {
+				for i, line := range real {
+					if line.Time = now.Add(-time.Duration(tc.minutes[i]) * time.Minute).UnixNano(); !slices.Contains(tc.gone, i+1) {
+						lines = append(lines, line)
+					}
+				}
+				return lines
+			})
+			log, err := NewQuerier(cluster).ReadAuditLog(ctx, loki.URL, time.Since(now)+time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				r := log.Verify()
+				if got := kindsOf(r); got != tc.problems {
+					t.Errorf("want problems %q, got %+v", tc.problems, r.Problems)
+				}
+				if n := len(log.Records()); n != tc.events {
+					t.Errorf("want %d events in the period, got %d", tc.events, n)
+				}
+				data, err := json.Marshal(log) // The same from the bundle.
+				if err != nil {
+					t.Fatal(err)
+				}
+				log = &audit.Excerpt{}
+				if err := json.Unmarshal(data, log); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func kindsOf(r *audit.ChainReport) string {
+	kinds := make([]string, 0, len(r.Problems))
+	for _, p := range r.Problems {
+		kinds = append(kinds, p.Kind)
+	}
+	slices.Sort(kinds)
+	return strings.Join(kinds, " ")
 }
 
 // hashIn returns the hash of a line.
