@@ -137,7 +137,8 @@ means:
 - **Restricted domains** → other domains and applications reach the declared
   services with HTTP only (any method and path); Cilium's proxy refuses the rest,
   except after a service accepts a WebSocket (see "Known gaps").
-  gRPC through the proxy is untested. Internet ingress on the same port is refused.
+  gRPC through the proxy is untested. Nothing comes in from
+  the internet, on any port.
 - **DNS** → pods of a domain or sandbox can ask the DNS server of the cluster, and only for
   names that end in the domain of the cluster. Any other question is refused, because the server would pass it on
   to the internet. It takes Cilium, whose agent reads the questions: while the agent of a node

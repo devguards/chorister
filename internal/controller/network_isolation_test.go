@@ -343,8 +343,9 @@ var _ = Describe("Application isolation", func() {
 		Expect(ready.Reason).To(Equal("CannotTell"))
 		Expect(meta.FindStatusCondition(shop.Status.Conditions, "TrafficEncrypted")).To(BeNil())
 
-		By("closing internet ingress that moves to the port of the declared consumers")
+		By("closing internet ingress when the domain turns restricted, on whatever port it is")
 		app.Spec.Policy.Network = &choristerv1alpha1.AppNetworkPolicy{Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}
+		app.Spec.Domains[1].Sensitivity = "confidential"
 		Expect(k8sClient.Update(ctx, app)).To(Succeed())
 		approved(app)
 		putOnRecord(app)
@@ -360,14 +361,15 @@ var _ = Describe("Application isolation", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ciliumPolicyNames("l7-auth")).To(ContainElement("public-ingress"))
 
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
-		network.Spec.Ingress.Port = 8080
-		Expect(k8sClient.Update(ctx, network)).To(Succeed())
+		app.Spec.Domains[1].Sensitivity = "restricted"
+		Expect(k8sClient.Update(ctx, app)).To(Succeed())
+		approved(app)
+		putOnRecord(app)
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(network)})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(ciliumPolicyNames("l7-auth")).To(And(Not(BeEmpty()), Not(ContainElement("public-ingress"))))
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(network), network)).To(Succeed())
-		Expect(network.Status.Conditions[0].Message).To(ContainSubstring("use another port for ingress"))
+		Expect(network.Status.Conditions[0].Message).To(ContainSubstring("nothing comes in from the internet, on any port"))
 	})
 
 	It("closes a way that an edit took out before it looks at anything else, unless somebody changed its policy", func() {

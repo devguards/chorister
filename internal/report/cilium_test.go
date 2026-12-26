@@ -237,7 +237,7 @@ func TestComplianceReport_CiliumDeclaredNetwork(t *testing.T) {
 		{"another port", func(n *choristerv1alpha1.ChoNetwork) { n.Spec.Ingress.Port = 9091 }, CheckUnknown, "public-ingress allows some ingress"},
 		{"another source", func(n *choristerv1alpha1.ChoNetwork) { n.Spec.Ingress.From = "billing" }, CheckUnknown, "public-ingress allows some ingress"},
 		{"ingress only", func(n *choristerv1alpha1.ChoNetwork) { n.Spec.Egress = nil }, CheckUnknown, "public-egress allows some egress"},
-		{"another domain", func(n *choristerv1alpha1.ChoNetwork) { n.Spec.Domain = "shop" }, CheckUnknown, "public-ingress allows some ingress"},
+		{"another domain", func(n *choristerv1alpha1.ChoNetwork) { n.Spec.Domain = "payments" }, CheckUnknown, "public-ingress allows some ingress"},
 	} {
 		app, objects := ciliumFixture(t)
 		approved := []choristerv1alpha1.EgressTarget{{Host: "api.stripe.com", Port: 443}}
@@ -245,8 +245,8 @@ func TestComplianceReport_CiliumDeclaredNetwork(t *testing.T) {
 			Egress: &choristerv1alpha1.EgressPolicy{Allowlist: approved}, Ingress: &choristerv1alpha1.IngressPolicy{AllowAnonymousRoutes: true, AllowedIdPs: []choristerv1alpha1.IdPReference{{Issuer: "https://idp.example"}}}}
 		approvedBySomebody(app)
 		network := &choristerv1alpha1.ChoNetwork{
-			ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "myproduct-payments"},
-			Spec: choristerv1alpha1.ChoNetworkSpec{Application: "myproduct", Domain: "payments",
+			ObjectMeta: metav1.ObjectMeta{Name: "public", Namespace: "myproduct-shop"}, // Nothing public comes into payments, which is restricted.
+			Spec: choristerv1alpha1.ChoNetworkSpec{Application: "myproduct", Domain: "shop",
 				Ingress: &choristerv1alpha1.NetworkIngressSpec{From: "internet", Port: 9090, Auth: &choristerv1alpha1.NetworkAuthSpec{
 					JWT: &choristerv1alpha1.JWTAuthSpec{JWKSUri: "https://idp.example/jwks", Issuer: "https://idp.example"}},
 					Routes: []choristerv1alpha1.NetworkRouteSpec{{Path: "/healthz", Auth: "none"}, {Path: "/api/*"}}},
