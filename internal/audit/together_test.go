@@ -432,3 +432,52 @@ func TestTooMuchAtOnce(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 }
+
+// The event that an application was deleted is refused, because it can't be written, and goes to the log together with others. Those are
+// saved. The application stays on the list, so whoever compares that with the cluster still says that it is gone.
+func TestARefusedDeletionLeavesTheApplicationOnTheList(t *testing.T) {
+	ctx := context.Background()
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	logger := audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL))
+	shop := audit.Application{Name: "shop", Namespace: "cho-system", UID: "one"}
+	var gone []string
+	check := func(live ...audit.Application) {
+		t.Helper()
+		err := logger.CheckApplications(ctx, func(context.Context) ([]audit.Application, error) { return live, nil },
+			func(a audit.Application) audit.Event {
+				gone = append(gone, a.UID)
+				return audit.Event{ID: "gone " + a.UID, Action: audit.ActionApplicationGone, Resource: "ChoApplication/" + a.Name, Namespace: a.Namespace, Details: map[string]string{"uid": a.UID}}
+			}, func(_ []audit.Application, reason string) audit.Event {
+				t.Errorf("the list is refused: %s", reason)
+				return audit.Event{Action: "Refused"}
+			})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustLog(t, logger, audit.Event{ID: "first", Action: "first"})
+	check(shop)
+
+	deleted := audit.Event{ID: "deleted", Action: audit.ActionApplicationDeleted, Resource: "ChoApplication/shop", Namespace: "cho-system",
+		Timestamp: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)} // JSON has none for it.
+	if err := logger.LogAll(ctx, audit.Event{ID: "with it", Action: "with it"}, deleted); err == nil {
+		t.Fatal("want an error for the deletion")
+	}
+	check()
+	if fmt.Sprint(gone) != "[one]" {
+		t.Errorf("the log has no deletion, so want to hear that the application is gone, got %q", gone)
+	}
+	if got := once(t, cluster, loki, audit.Event{ID: "with it"}); got != "first with it ApplicationGone" {
+		t.Errorf("got %s", got)
+	}
+
+	// One that is written takes it from the list, and it isn't gone a second time.
+	shop.UID = "two"
+	check(shop)
+	deleted.Timestamp = time.Time{}
+	mustLog(t, logger, deleted)
+	check()
+	if fmt.Sprint(gone) != "[one]" {
+		t.Errorf("the log has the deletion, got %q", gone)
+	}
+}

@@ -127,18 +127,22 @@ func (l *ChainLogger) CheckApplications(ctx context.Context, there func(context.
 	})
 }
 
-// end takes the application from the list whose end the event is. It returns false if the
-// event says that one is gone that isn't on the list: its deletion came first.
-func (h *Head) end(event *Event) bool {
-	name, ok := strings.CutPrefix(event.Resource, applicationKind)
-	if !ok || event.Action != ActionApplicationDeleted && event.Action != ActionApplicationGone {
-		return true
-	}
-	before := len(h.Applications)
-	h.Applications = slices.DeleteFunc(h.Applications, func(a Application) bool {
-		return a.Name == name && a.Namespace == event.Namespace && (event.Action == ActionApplicationDeleted || a.UID == event.Details["uid"])
-	})
-	return event.Action == ActionApplicationDeleted || len(h.Applications) < before
+// endsWith says whether the event is the end of the application.
+func (a *Application) endsWith(event *Event) bool {
+	return event.Resource == applicationKind+a.Name && event.Namespace == a.Namespace &&
+		(event.Action == ActionApplicationDeleted || event.Action == ActionApplicationGone && event.Details["uid"] == a.UID)
+}
+
+// has returns false if the event says that an application is gone that isn't on the list: its deletion came first.
+func (h *Head) has(event *Event) bool {
+	return event.Action != ActionApplicationGone || !strings.HasPrefix(event.Resource, applicationKind) ||
+		slices.ContainsFunc(h.Applications, func(a Application) bool { return a.endsWith(event) })
+}
+
+// end takes the application from the list whose end the event is. The event has to be in the chain by then: without it,
+// nobody would ever hear that the application is gone.
+func (h *Head) end(event *Event) {
+	h.Applications = slices.DeleteFunc(h.Applications, func(a Application) bool { return a.endsWith(event) })
 }
 
 // sealParts are of this end of the chain only, so that an older list can't be put back.

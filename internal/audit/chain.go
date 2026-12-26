@@ -437,9 +437,13 @@ func (l *ChainLogger) extend(ctx context.Context, cm *corev1.ConfigMap, head *He
 	for _, w := range all {
 		for w.added < len(w.events) && size < maxBatchLen && events < maxTogether {
 			next := w.events[w.added]
-			if head.begun(next) || head.isNew(next.event) && head.end(next.event) {
+			begun := head.begun(next)
+			if begun || head.isNew(next.event) && head.has(next.event) {
 				if w.refused = add(next); w.refused != nil {
-					break // Its fault, and not that of the others.
+					break // Its fault, and not that of the others. Nothing may be left of it: they are saved with the same head.
+				}
+				if !begun {
+					head.end(next.event)
 				}
 				events++
 			}
