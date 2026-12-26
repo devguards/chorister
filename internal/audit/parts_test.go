@@ -103,7 +103,7 @@ func TestBigEventWithoutALine(t *testing.T) {
 		"one":        func(l []lokitest.Line) []lokitest.Line { return append(l[:3:3], l[4:]...) },
 		"one before": func(l []lokitest.Line) []lokitest.Line { return append(l[:len(l)-2:len(l)-2], l[len(l)-1]) },
 		"changed": func(l []lokitest.Line) []lokitest.Line {
-			l[3].Text = strings.Replace(l[3].Text, "ä", "a", 1)
+			l[3].Text = strings.Replace(l[3].Text, "ä", "FORGED", 1)
 			return l
 		},
 		"the first, changed": func(l []lokitest.Line) []lokitest.Line {
@@ -127,6 +127,9 @@ func TestBigEventWithoutALine(t *testing.T) {
 			_, _ = fmt.Sscanf(records[1].Details[audit.DetailLinesMissing], "the log has %d of its %d lines", &has, &of)
 			if len(records) != 3 || of < 2 || has != of-1 || records[1].Actor != mallory {
 				t.Errorf("the event has to say that a line is missing, got %d events, %q", len(records), records[1].Details[audit.DetailLinesMissing])
+			}
+			if strings.Contains(fmt.Sprint(records[1].Details), "FORGED") {
+				t.Error("the event shows what somebody wrote into one of its lines")
 			}
 		})
 	}

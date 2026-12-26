@@ -153,3 +153,64 @@ func TestInventedLineBelowAGap(t *testing.T) {
 		t.Errorf("nobody can be sure of either, got %+v", records)
 	}
 }
+
+// lineOf is a line of this cluster with a hash that fits.
+func lineOf(seq int, more, prev string) (line, hash string) {
+	return sealed(fmt.Sprintf(`{"timestamp":"2026-12-26T00:00:00Z","actor":"ada","action":"Event%d","resource":"x","result":"success","chain":"prod","seq":%d%s,"prev":%q}`, seq, seq, more, prev))
+}
+
+// A line that another one names by its hash is real only if it also has the number before that. chorister never wrote a chain with a jump in it.
+func TestALineLeadsOnlyToTheNumberBefore(t *testing.T) {
+	now := time.Now()
+	one, hash := lineOf(1, "", "")
+	jump, hash := lineOf(5, "", hash)
+	three, hash := lineOf(3, "", hash)
+	head := &audit.Head{Chain: "prod", Seq: 3, Hash: hash, Began: now.Add(-3 * time.Hour)}
+	unproven := func(records []audit.Record) (numbers []uint64) {
+		for _, r := range records {
+			if r.Unproven {
+				numbers = append(numbers, r.Seq)
+			}
+		}
+		return numbers
+	}
+	line := func(age time.Duration, text string) audit.Line { return audit.Line{Time: now.Add(-age), Text: text} }
+
+	whole := &audit.Excerpt{From: now.Add(-4 * time.Hour), Read: now, Whole: true, Head: head, After: head, Lines: []audit.Line{line(3*time.Minute, one), line(2*time.Minute, jump), line(time.Minute, three)}}
+	if got := unproven(whole.Records()); !slices.Equal(got, []uint64{1}) {
+		t.Errorf("event 1 is proven, although only a line with another number leads to it: %v", got)
+	}
+
+	// The same from before the period, where only the hashes of the lines in between are known.
+	some := &audit.Excerpt{From: now.Add(-time.Hour), Read: now, Head: head, After: head, Lines: whole.Lines[2:], Earlier: []audit.Line{line(2*time.Hour, one)}}
+	var steps audit.Steps
+	steps.Add(jump)
+	steps.Add(one)
+	some.Connect(&steps)
+	if got := unproven(some.EarlierRecords()); !slices.Equal(got, []uint64{1}) {
+		t.Errorf("event 1 from before the period is proven, although only a line with another number leads to it: %v", got)
+	}
+
+	// The head of the log has the hash of a line with another number.
+	head = &audit.Head{Chain: "prod", Seq: 2, Hash: hash, Began: now.Add(-3 * time.Hour)}
+	ahead := &audit.Excerpt{From: now.Add(-4 * time.Hour), Read: now, Whole: true, Head: head, After: head, Lines: []audit.Line{line(time.Minute, three), line(time.Minute, one)}}
+	if r := ahead.Verify(); r.Verified != 1 || !strings.Contains(kinds(r), "missing") || !strings.Contains(kinds(r), "added") {
+		t.Errorf("the log ends with event 2, and that isn't there, got %d and %+v", r.Verified, r.Problems)
+	}
+}
+
+// Below a gap nothing shows which line is real. One whose hash doesn't fit is none all the same, if there is one beside it whose hash does.
+func TestAChangedLineBesideAWholeOneBelowAGap(t *testing.T) {
+	loki, cluster := lokitest.New(t), newCluster("prod")
+	event := padded(100)
+	mustLog(t, audit.NewChainLogger(cluster, audit.NewLokiLogger(loki.URL)), audit.Event{Action: "before"}, event, audit.Event{Action: "gone"}, audit.Event{Action: "after"})
+	texts := loki.Texts()
+	loki.Edit(func(l []lokitest.Line) []lokitest.Line {
+		l[2].Text = invented(texts[1], texts[2])["no hash that fits, one line"][0]
+		return l
+	})
+	records := recordsOf(t, cluster, loki)
+	if len(records) != 3 || records[1].Actor != mallory || records[1].Unsure || !records[1].Unproven {
+		t.Errorf("want what is left of the real events, the second not proven, got %d: %+v", len(records), records)
+	}
+}

@@ -166,6 +166,34 @@ func TestReadAuditLog_BeforeInALogOfYears(t *testing.T) {
 	}
 }
 
+// Longer periods are for questions that find little. If there is much, a longer one only takes Loki longer, and is asked again in halves.
+func TestReadAuditLog_ManyEarlier(t *testing.T) {
+	const total = 40 * 100
+	now := time.Now()
+	loki, cluster := aLog(t, 2, func(i int) time.Time { return now.Add(time.Duration(i-2) * time.Minute) })
+	ageOf(t, cluster, 50*24*time.Hour)
+	for i := range total {
+		loki.Add(now.Add(-time.Duration(i)*24*time.Hour/100-25*time.Hour), fmt.Sprintf(`{"action":"Found","resource":"r%d"}`, i))
+	}
+	var longest time.Duration
+	front := lokitest.Behind(t, loki, func(_ http.ResponseWriter, r *http.Request) bool {
+		start, _ := strconv.ParseInt(r.FormValue("start"), 10, 64)
+		end, _ := strconv.ParseInt(r.FormValue("end"), 10, 64)
+		// Before the first of them it finds nothing, and may take longer periods.
+		if strings.Contains(r.FormValue("query"), "Found") && start > now.Add(-40*24*time.Hour).UnixNano() {
+			longest = max(longest, time.Duration(end-start))
+		}
+		return false
+	})
+	log, err := NewQuerier(cluster).ReadAuditLog(context.Background(), front, 24*time.Hour, "Found")
+	if err != nil || len(log.Earlier) != total {
+		t.Fatalf("want %d lines from before the period, got %v", total, err)
+	}
+	if longest > 2*24*time.Hour {
+		t.Errorf("asked for %s at once, although each day has 100", longest)
+	}
+}
+
 // others returns the lines as if another cluster had written the first ones.
 func others(theirs, ours []lokitest.Line) []lokitest.Line {
 	theirs = slices.Clone(theirs)
