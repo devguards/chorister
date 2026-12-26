@@ -440,8 +440,14 @@ func (x *Excerpt) verifyChain(t *trail) *ChainReport {
 	r.checkStart(since, changed[head.Chain], x, t)
 	r.checkEnd(since, changed[head.Chain], head, from, x.Read)
 	r.checkPlain(plain, head.Began, from)
-	for _, seq := range sortedKeys(own) {
-		for _, e := range own[seq] {
+	r.checkRecorded(own, head)
+	return r
+}
+
+// checkRecorded names the times in which chorister ran without the log.
+func (r *ChainReport) checkRecorded(events map[uint64][]link, head *Head) {
+	for _, seq := range sortedKeys(events) {
+		for _, e := range events[seq] {
 			if gap, ok := e.Gap(); ok {
 				r.note("nobody recorded what happened %s, because chorister ran without the log, see event %d", gap, seq)
 			}
@@ -450,7 +456,6 @@ func (x *Excerpt) verifyChain(t *trail) *ChainReport {
 	if !head.Without.IsZero() {
 		r.note("nobody records what happens since %s, because chorister runs without the log", stamp(head.Without))
 	}
-	return r
 }
 
 // checkNewer judges the events that are newer than head, and takes them out:
