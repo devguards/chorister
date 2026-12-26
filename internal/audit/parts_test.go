@@ -33,6 +33,9 @@ import (
 	"github.com/chorister-dev/chorister/internal/audit/lokitest"
 )
 
+// mallory is somebody who changed something.
+const mallory = "mallory"
+
 // recordsOf returns the events in Loki, put together.
 func recordsOf(t *testing.T, c client.Client, loki *lokitest.Server) []audit.Record {
 	t.Helper()
@@ -49,7 +52,7 @@ func recordsOf(t *testing.T, c client.Client, loki *lokitest.Server) []audit.Rec
 
 // padded is an event about a change that somebody made big, about size bytes of it.
 func padded(size int) audit.Event {
-	return audit.Event{ID: "padded", Action: "ApplicationChanged", Actor: "mallory", Resource: "ChoApplication/bank", Details: map[string]string{
+	return audit.Event{ID: "padded", Action: "ApplicationChanged", Actor: mallory, Resource: "ChoApplication/bank", Details: map[string]string{
 		"spec":    `{"padding":"` + strings.Repeat("ä\x01\"", size/4) + `","egress":"evil.example.com"}`,
 		"changed": "policy",
 	}}
@@ -122,7 +125,7 @@ func TestBigEventWithoutALine(t *testing.T) {
 			records := recordsOf(t, cluster, loki)
 			var has, of int
 			_, _ = fmt.Sscanf(records[1].Details[audit.DetailLinesMissing], "the log has %d of its %d lines", &has, &of)
-			if len(records) != 3 || of < 2 || has != of-1 || records[1].Actor != "mallory" {
+			if len(records) != 3 || of < 2 || has != of-1 || records[1].Actor != mallory {
 				t.Errorf("the event has to say that a line is missing, got %d events, %q", len(records), records[1].Details[audit.DetailLinesMissing])
 			}
 		})
@@ -168,7 +171,7 @@ func TestBigEventGoesOnWhereItStopped(t *testing.T) {
 	// Somebody who looks for a time in the log finds all of the event or nothing of it.
 	for _, text := range loki.Texts() {
 		var line audit.Event
-		if err := json.Unmarshal([]byte(text), &line); err != nil || line.Actor == "mallory" && !line.Timestamp.Equal(began) {
+		if err := json.Unmarshal([]byte(text), &line); err != nil || line.Actor == mallory && !line.Timestamp.Equal(began) {
 			t.Errorf("a line has the time %s and not that of the first one, %v", line.Timestamp, err)
 		}
 	}

@@ -177,7 +177,7 @@ func TestVerifyChain_FindsTampering(t *testing.T) {
 		"other order":     {func(l []lokitest.Line) []lokitest.Line { slices.Reverse(l); return l }, ""},
 		"oldest removed":  {remove(0, 2), missing},
 		"only last left":  {remove(0, 4), missing},
-		"content changed": {replace(2, "alice", "mallory"), "changed"},
+		"content changed": {replace(2, "alice", mallory), "changed"},
 		"field added":     {replace(2, `{`, `{"x":1,`), "changed"},
 		"number changed":  {replace(2, `"seq":3`, `"seq":9`), "changed,missing"},
 		"one removed":     {remove(2, 3), missing},

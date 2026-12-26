@@ -126,16 +126,57 @@ func ofEarlierSandbox(e, start *audit.Record) bool {
 	return err == nil && deletedAt.Before(start.Timestamp)
 }
 
+// authorsOf returns who changed what a request copies, by one reading of the log.
 func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest, by reading) *authorship {
-	sandbox, domain := r.asked.Details["sandbox"], r.asked.Domain
-	a := &authorship{request: r, before: true, by: by}
+	last, start := s.contentBegins(r, requests, by)
+	a := &authorship{request: r, by: by, before: last == nil && start == nil, ended: start != nil && isSandboxEnd(start), broken: s.brokenFor(r)}
+	namespace := ownership.SandboxNamespace(s.m.Application, r.asked.Domain, r.asked.Details["sandbox"])
+	made := map[string]bool{}
+	for _, e := range s.history() {
+		verb := componentVerbs[e.Action]
+		if verb == "" || !by.counts(&e) || e.Namespace != namespace || !r.has(&e) ||
+			last != nil && last.has(&e) || start != nil && ofEarlierSandbox(&e, start) {
+			continue
+		}
+		made[e.Resource] = made[e.Resource] || verb == "made"
+		a.add(verb, &e)
+	}
+	if last == nil || start != nil {
+		for resource := range strings.SplitSeq(r.asked.Details["resources"], ", ") {
+			name, _, _ := strings.Cut(resource, " ")
+			if strings.HasPrefix(name, "Cho") && !made[name] {
+				a.unsaid = append(a.unsaid, name)
+			}
+		}
+	}
+	return a
+}
 
+// add takes what an event says that somebody did.
+func (a *authorship) add(verb string, e *audit.Record) {
+	change := verb + " " + e.Resource
+	if fields := e.Details["changedFields"]; fields != "" {
+		change += " (" + fields + ")"
+	}
+	i := slices.IndexFunc(a.authors, func(w author) bool { return w.name == e.Actor })
+	if i < 0 {
+		i, a.authors = len(a.authors), append(a.authors, author{name: e.Actor})
+	}
+	w := &a.authors[i]
+	if !slices.Contains(w.changes, change) {
+		w.changes = append(w.changes, change)
+	}
+	w.events = append(w.events, e.Seq)
+}
+
+// contentBegins returns where that begins what a request copies: the last request that was carried out before it, or the
+// event that the sandbox starts with, or was gone with. Both can be nil, and both can be there.
+func (s *summary) contentBegins(r *loggedRequest, requests []*loggedRequest, by reading) (last *loggedRequest, start *audit.Record) {
+	sandbox, domain := r.asked.Details["sandbox"], r.asked.Domain
 	// It begins with the last request from this sandbox that was carried out before somebody asked
 	// for this one, or with the sandbox: there can have been others of this name. One that was still open then doesn't count: this request
 	// was for the same changes.
-	var last *loggedRequest
 	var ended uint64
-	var start *audit.Record
 	for _, other := range requests {
 		if other.asked == nil || other.asked.Domain != domain || other.asked.Details["sandbox"] != sandbox {
 			continue
@@ -151,52 +192,25 @@ func (s *summary) authorsOf(r *loggedRequest, requests []*loggedRequest, by read
 			start = &e
 		}
 	}
-	a.before = last == nil && start == nil
-	a.ended = start != nil && isSandboxEnd(start)
+	return last, start
+}
 
+// brokenFor returns the events that the content of a request rests on and that aren't whole.
+func (s *summary) brokenFor(r *loggedRequest) (broken []*audit.Record) {
+	sandbox, domain := r.asked.Details["sandbox"], r.asked.Domain
 	namespace := ownership.SandboxNamespace(s.m.Application, domain, sandbox)
 	for _, e := range s.history() {
 		if notWhole(&e) != "" && r.has(&e) && (e.Namespace == namespace || e.Resource == "ChoApplication/"+s.m.Application ||
 			e.Domain == domain && (e.Action == "SandboxCreated" || isSandboxEnd(&e))) {
-			a.broken = append(a.broken, &e)
+			broken = append(broken, &e)
 		}
 	}
 	for i := range r.events {
 		if notWhole(&r.events[i]) != "" {
-			a.broken = append(a.broken, &r.events[i])
+			broken = append(broken, &r.events[i])
 		}
 	}
-	made := map[string]bool{}
-	for _, e := range s.history() {
-		verb := componentVerbs[e.Action]
-		if verb == "" || !by.counts(&e) || e.Namespace != namespace || !r.has(&e) ||
-			last != nil && last.has(&e) || start != nil && ofEarlierSandbox(&e, start) {
-			continue
-		}
-		made[e.Resource] = made[e.Resource] || verb == "made"
-		change := verb + " " + e.Resource
-		if fields := e.Details["changedFields"]; fields != "" {
-			change += " (" + fields + ")"
-		}
-		i := slices.IndexFunc(a.authors, func(w author) bool { return w.name == e.Actor })
-		if i < 0 {
-			i, a.authors = len(a.authors), append(a.authors, author{name: e.Actor})
-		}
-		w := &a.authors[i]
-		if !slices.Contains(w.changes, change) {
-			w.changes = append(w.changes, change)
-		}
-		w.events = append(w.events, e.Seq)
-	}
-	if last == nil || start != nil {
-		for resource := range strings.SplitSeq(r.asked.Details["resources"], ", ") {
-			name, _, _ := strings.Cut(resource, " ")
-			if strings.HasPrefix(name, "Cho") && !made[name] {
-				a.unsaid = append(a.unsaid, name)
-			}
-		}
-	}
-	return a
+	return broken
 }
 
 // unknown says what the log doesn't have about who made the content, or nothing.

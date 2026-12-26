@@ -76,19 +76,31 @@ func (e *Excerpt) trail() *trail {
 		places: map[place][]*entry{}, events: map[place][]*entry{}, put: map[place][]*version{}}
 	t.read(e)
 	if e.Head != nil {
-		t.follow(e.Head)
-		if e.After != nil && e.After.Chain == e.Head.Chain && e.After.Seq > e.Head.Seq {
-			t.follow(e.After)
-		}
-		for seq, hash := range e.Known {
-			if t.known[seq] == "" {
-				t.known[seq] = hash
-				if one := t.byHash[hash]; one != nil && one.Seq == seq && one.Chain == e.Head.Chain {
-					one.real = true
-				}
+		t.know(e)
+	}
+	t.sort(e)
+	t.weigh(e)
+	return t
+}
+
+// know marks what the cluster knows of.
+func (t *trail) know(e *Excerpt) {
+	t.follow(e.Head)
+	if e.After != nil && e.After.Chain == e.Head.Chain && e.After.Seq > e.Head.Seq {
+		t.follow(e.After)
+	}
+	for seq, hash := range e.Known {
+		if t.known[seq] == "" {
+			t.known[seq] = hash
+			if one := t.byHash[hash]; one != nil && one.Seq == seq && one.Chain == e.Head.Chain {
+				one.real = true
 			}
 		}
 	}
+}
+
+// sort finds the lines that may be of this cluster among all, and the ones from before the period.
+func (t *trail) sort(e *Excerpt) {
 	for _, one := range t.all {
 		one.old = e.Head != nil && one.Seq == 0 && one.Chain == "" && isOld(one.filed, one.Timestamp, e.Head.Began)
 		if !one.proof && !one.inside {
@@ -103,6 +115,10 @@ func (e *Excerpt) trail() *trail {
 			t.places[at] = append(t.places[at], one)
 		}
 	}
+}
+
+// weigh says of the lines that the cluster doesn't know of what they are worth, and puts the rest of them to their events.
+func (t *trail) weigh(e *Excerpt) {
 	for _, one := range t.all {
 		if e.Head != nil && !one.real && !one.added && one.intact && one.Seq > 0 {
 			one.early = one.Seq <= e.Head.StdoutOnly
@@ -120,7 +136,6 @@ func (e *Excerpt) trail() *trail {
 			t.events[at] = append(t.events[at], one)
 		}
 	}
-	return t
 }
 
 // read reads each line once.

@@ -102,7 +102,7 @@ func TestInventedLinesHideNothing(t *testing.T) {
 						t.Log(kinds(r))
 					}
 					records := log.Records()
-					if len(records) != 4 || !maps.Equal(records[1].Details, event.Details) || records[1].Actor != "mallory" {
+					if len(records) != 4 || !maps.Equal(records[1].Details, event.Details) || records[1].Actor != mallory {
 						t.Errorf("want the 4 real events, got %d, the second by %s: %.200v", len(records), records[1].Actor, records[1].Details)
 					}
 				})
