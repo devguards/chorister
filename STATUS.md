@@ -506,7 +506,8 @@ means:
     How to give the lost instance a new volume is in docs/restore-a-database.md, "When a machine is lost for good" (tried).
     A single instance gets its backup back by a promotion with `spec.restoreFrom` (tried three times), because its data can't come back: its machine isn't in the
     cluster any more, or Kubernetes doesn't know its volume any more and no pod uses it. The approvers see the time of the backup and what is given up, `DatabaseBeginsAgain` in the audit log has it, and
-    chorister deletes only the claims that they gave up. With a machine that was only off, and with one that came back before the approval, the promotion failed
+    chorister deletes only the claims that they gave up. Also when an administrator, with `chorister-parts`
+    taken away, deleted its SGCluster after the approval and before the log had that: one `DatabaseBeginsAgain`, and all 22788 rows (tried on 2026-12-26). With a machine that was only off, and with one that came back before the approval, the promotion failed
     and the data stayed (tried). As long as an instance takes writes, or a pod
     has a claim whose PersistentVolume somebody deleted, the promotion is refused (tried; before, it deleted a database that ran). A machine that somebody took
     out of the cluster while it runs counts as gone once its database doesn't say any more that it takes writes, so the
@@ -606,7 +607,9 @@ means:
     earlier try left is written again before the next one begins, so StackGres gets the backup that was approved (tested only). It does so only if nothing says that it ever ran: not chorister's own status and record, not the notes of Patroni and
     StackGres, not its folder in the bucket (the one it was made with: another one in the ChoCluster by now is a doubt), not the age of its volumes, which a StorageClass has to have made for it, and only after a try to start it failed. Any doubt keeps it, and the refusal names the doubt. All of this again right before
     it deletes, and if a doubt comes up only then, the request is `Failed` (`NotReplaced`) with it. As long as chorister can't delete yet because the bucket is away, the request waits without a limit, and
-    a promotion that would archive the database waits until it is replaced (these three only tested). `DatabaseBeginsAgain` names what is deleted, before it is, also for a lost machine whose SGCluster was gone already. Tried on a cluster on 2026-12-26 (StackGres 1.19.8, Patroni 4.1.5, one instance), after a wrong time and after a path with nothing in it: with the right
+    a promotion that would archive the database waits until it is replaced. `NotReplaced` is only tested. The other two were tried on a cluster on 2026-12-26: with the bucket away for eleven minutes
+    the request waited and was `Completed` 65 seconds after it was back, with all 20777 rows. And with the database taken out of the sandbox while its replacement waited, the second request said that it waits for the first,
+    and then archived the database with all its rows (the first one is `Replaced`). It doesn't wait for the restore to end, so `status.restored` stayed empty. `DatabaseBeginsAgain` names what is deleted, before it is, also for a lost machine whose SGCluster was gone already. Tried on a cluster on 2026-12-26 (StackGres 1.19.8, Patroni 4.1.5, one instance), after a wrong time and after a path with nothing in it: with the right
     path all rows were there a minute and a half after the approval, and without one it began empty. Refused as they should be: during the first try, with the bucket away, for a database that ran, also while its pod was gone, and
     for an older request from before it ran. The Endpoints of Patroni can't be deleted by hand, `chorister-services` refuses that for administrators too. If the bucket is away when such a
     promotion is approved, it waits (`DatabasesSettled`), changes nothing, and goes on by itself. The approval is only for the beginning that the approvers read: while chorister deletes on it, a promotion
