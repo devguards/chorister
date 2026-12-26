@@ -199,8 +199,9 @@ means:
   `chorister requests` names them to whoever may read the application and list the memberships, and the audit log has the memberships behind an approval.
   A request that was approved says what became of it: `InForce` only while all of it is still declared, else `PartlyInForce` or `Closed`, with what was taken back
   (`status.closed`), also before the audit log has that. It is about this application: whether the other side of a link still agrees, `chorister admin access` says.
+  Tried on a cluster on 2026-12-26: one of two services taken back, and then the other with Loki away. The request said it after less than a second each time, and the way was closed.
   While the audit log doesn't have a change yet, there is no request for it. `chorister requests` then says so below its tables, with who changed the application, what will have to
-  be approved, and why it waits (tested, not on a cluster).
+  be approved, and why it waits (tried on a cluster with Loki away). Who may not list applications gets one line that says so.
   The command has no key for the seals, so the condition `WritersKnown` of a ChoDomainMembership is False if chorister doesn't know who wrote it. A request still names who changed
   the applications (`writtenBy`, `remarks`), because an approver has to know that. Tried on a cluster on 2026-12-26: a developer of another application read who changed the application and
   that three can't approve, with kubectl and with the command line, but neither the names nor the memberships of these three. An administrator got them all from the command line, one of them from a time without webhooks. How to use it, and
@@ -906,7 +907,8 @@ means:
   Tried on a cluster on 2026-12-26 with a full log: a developer made viewer and developer again, an end that was moved after it had come, and a sandbox that changed hands and back. `kubectl auth can-i` said no
   in between, and part 4 had a line for each with both times. With chorister stopped instead, only in tests.
   While that waits, `kubectl get` shows `Expired` once the end has come, and `Waiting` if somebody changed the role, the person or the domain: what the new role gives isn't there yet, and what both roles
-  allow in production goes on (tested, not on a cluster).
+  allow in production goes on. Another role was tried on a cluster with Loki away: `kubectl auth can-i` said no in the sandbox and yes in production, and all was there again when the log was back.
+  The rest is only tested.
   It says of each link who approved it, and which still wait. One that is in force without an approval in the log, or that somebody
   approved who had changed the application, is wrong (part 1).
   The summary is there as a page (`SUMMARY.html`: one file, no scripts, nothing from elsewhere) and as Markdown. On a narrow screen each row of a table
