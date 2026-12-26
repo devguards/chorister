@@ -27,6 +27,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -557,6 +558,21 @@ func applicationOfOpening(_ context.Context, object client.Object) []reconcile.R
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: req.Namespace, Name: req.Spec.Application}}}
+}
+
+// waitsForApprovers maps a membership to its application if something waits for approval there: what is missing
+// names those who have the role and can't approve.
+func (r *ChoApplicationReconciler) waitsForApprovers(ctx context.Context, object client.Object) []reconcile.Request {
+	m, ok := object.(*choristerv1alpha1.ChoDomainMembership)
+	if !ok {
+		return nil
+	}
+	app := &choristerv1alpha1.ChoApplication{}
+	key := client.ObjectKey{Namespace: m.Namespace, Name: m.Spec.Application}
+	if err := r.Get(ctx, key, app); err != nil || !meta.IsStatusConditionFalse(app.Status.Conditions, opening.Condition) {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: key}}
 }
 
 // comesInForce lets through that more or less of an application is in force. It wakes what goes by that.

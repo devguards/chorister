@@ -165,6 +165,68 @@ func TestStateOfCountsOnlyGoodApprovals(t *testing.T) {
 	}
 }
 
+// "1 more person with the role org-admin" helps nobody who sees an org-admin right there. So it says why that one can't.
+func TestStateOfSaysWhyNobodyWhoIsThereCanApprove(t *testing.T) {
+	past := &metav1.Time{Time: time.Now().Add(-time.Minute)}
+	olga := admin("olga", nil)
+	annMadeOlga := func() { olga.Annotations[WrittenAnnotation] = WrittenNote(nil, olga, "ann") }
+	finn := admin("finn", nil)
+	finn.Status.Audited = nil
+	const helps = ". What helps: somebody other than ann gives one more person the role (chorister admin member add), or deletes a membership named here and makes it again"
+	for name, test := range map[string]struct {
+		members []*choristerv1alpha1.ChoDomainMembership
+		says    []string
+		not     []string
+	}{
+		"made by the author afterwards": {
+			members: []*choristerv1alpha1.ChoDomainMembership{olga},
+			says:    []string{`the membership m-olga of "olga" doesn't count for this: ann wrote it, and also changed application "shop", before that`, helps},
+		},
+		"the author": {
+			members: []*choristerv1alpha1.ChoDomainMembership{admin("ann", nil)},
+			says:    []string{`"ann" changed application "shop" since the last approval`, helps},
+		},
+		"all sorts": {
+			members: []*choristerv1alpha1.ChoDomainMembership{admin("ann", nil), olga, admin("eve", func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.ExpiresAt = past }),
+				finn, admin("system:serviceaccount:ci:bot", func(m *choristerv1alpha1.ChoDomainMembership) { m.Name = "m-bot" }),
+				admin("gus", func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Domain = "db" }), admin("hal", func(m *choristerv1alpha1.ChoDomainMembership) { m.Spec.Role = viewer })},
+			says: []string{"ann", "m-olga", `the membership m-eve of "eve" ended at`, `the membership m-finn of "finn" gives no role until`, `"system:serviceaccount:ci:bot" is a service account`},
+			not:  []string{"gus", "hal"},
+		},
+		"somebody else can": {members: []*choristerv1alpha1.ChoDomainMembership{olga, admin("ben", nil), admin("Ben", func(m *choristerv1alpha1.ChoDomainMembership) { m.Name = "m-ben2" })}, not: []string{"olga", "What helps"}},
+		"nobody has it":     {not: []string{"What helps"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app, req := waits(t)
+			app.Spec.Policy.Promotion.RequiredApprovers = 1
+			app.Annotations[opening.Annotation] = opening.Note(nil, app, "ann")
+			annMadeOlga() // after ann changed shop
+			state, err := StateOf(context.Background(), newClient(t, test.members...).Build(), app, req, time.Now())
+			if err != nil || !strings.HasPrefix(state.WaitsFor, "1 more person with the role org-admin or domain-admin in domain web") {
+				t.Fatalf("waits for %q, %v", state.WaitsFor, err)
+			}
+			for _, want := range test.says {
+				if !strings.Contains(state.WaitsFor, want) {
+					t.Errorf("%q doesn't say %q", state.WaitsFor, want)
+				}
+			}
+			for _, no := range test.not {
+				if strings.Contains(state.WaitsFor, no) {
+					t.Errorf("%q says %q", state.WaitsFor, no)
+				}
+			}
+		})
+	}
+	// Two are needed. ben has approved and olga can't, so it takes one more. Whoever approved isn't named as one who can't.
+	app, req := waits(t)
+	annMadeOlga()
+	admitted(req, "ben", "olga")
+	state, err := StateOf(context.Background(), newClient(t, admin("ben", nil), olga).Build(), app, req, time.Now())
+	if err != nil || strings.Count(state.WaitsFor, "m-olga") != 1 || strings.Contains(state.WaitsFor, `"ben"`) || !strings.Contains(state.WaitsFor, helps) {
+		t.Errorf("waits for %q, %v", state.WaitsFor, err)
+	}
+}
+
 // An org-admin counts for every domain, so nobody should look for one person for each.
 func TestStateOfSaysThatOneOrgAdminIsEnough(t *testing.T) {
 	const both = "1 more person with the role domain-admin or org-admin in domain db, and 1 more person with the role domain-admin or org-admin in domain web"

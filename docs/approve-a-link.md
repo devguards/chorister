@@ -44,6 +44,12 @@ Warning: until somebody else approves, production stays as it was. See who can: 
 1 more person with the role org-admin in any domain of shop
 ```
 
+If too few of those who have the role can approve, it goes on with why, by name, and with what helps:
+
+```
+1 more person with the role org-admin in domain web. Too few of those who have the role can approve this: the membership olga of "olga@example.com" doesn't count for this: ann@example.com wrote it, and also changed application "shop", before that. Somebody whom no author made an approver has to approve. What helps: somebody other than ann@example.com gives one more person the role (chorister admin member add), or deletes a membership named here and makes it again
+```
+
 **3. Look at it.** Olga runs `chorister approve shop-opens-68c6550855`. That approves nothing yet:
 
 ```

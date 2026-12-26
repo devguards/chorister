@@ -66,6 +66,77 @@ func toRenew(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 	return text, nil
 }
 
+// whyTooFew says why those who have a role that counts can't approve what waits in app, and what helps, or
+// returns "" if enough of them can. missing is how many more it takes for each domain, or for "" in any of
+// them. The approvals of those in by count already, and the reasons in said stand there already.
+func whyTooFew(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication, missing map[string]int, by, said []string, now time.Time) (string, error) {
+	if len(missing) == 0 {
+		return "", nil
+	}
+	memberships, err := readableMemberships(ctx, c, app.Namespace)
+	if err != nil {
+		return "", fmt.Errorf("list ChoDomainMemberships: %w", err)
+	}
+	// The cache lists them in another order each time, and the status would change with it.
+	slices.SortFunc(memberships, func(a, b choristerv1alpha1.ChoDomainMembership) int { return strings.Compare(a.Name, b.Name) })
+	allowed := opening.InForce(app).Spec.Policy.Promotion.AllowedRoles
+	can := map[string][]string{}
+	var cant []string
+	for i := range memberships {
+		m := &memberships[i]
+		if m.Spec.Application != app.Name || !HasRole(allowed, m.Spec.Role) || isOneOf(by, m.Spec.Identity) {
+			continue
+		}
+		var why error
+		concerns := false
+		for domain := range missing {
+			if domain != "" && m.Spec.Domain != domain && m.Spec.Role != "org-admin" {
+				continue
+			}
+			if !concerns {
+				concerns, why = true, whyNot(app, m, now)
+			}
+			if why == nil && !isOneOf(can[domain], m.Spec.Identity) {
+				can[domain] = append(can[domain], m.Spec.Identity)
+			}
+		}
+		if why != nil && !slices.Contains(cant, why.Error()) && !slices.Contains(said, why.Error()) {
+			cant = append(cant, why.Error())
+		}
+	}
+	enough := true
+	for domain, left := range missing {
+		enough = enough && len(can[domain]) >= left
+	}
+	if enough || len(cant)+len(said) == 0 {
+		return "", nil
+	}
+	text := ""
+	if len(cant) > 0 {
+		text = ". Too few of those who have the role can approve this: " + someOf(cant, "; ")
+	}
+	authors, _ := opening.Authors(app)
+	return text + ". What helps: somebody other than " + some(authors) + " gives one more person the role (chorister admin member add), or deletes a membership named here and makes it again", nil
+}
+
+// whyNot says why m makes nobody an approver of what waits in app at now, or returns nil.
+func whyNot(app *choristerv1alpha1.ChoApplication, m *choristerv1alpha1.ChoDomainMembership, now time.Time) error {
+	if opening.IsServiceAccount(m.Spec.Identity) {
+		return fmt.Errorf("%q is a service account, and this takes a person", m.Spec.Identity)
+	}
+	if err := NotAuthor(app, m.Spec.Identity); err != nil {
+		return err
+	}
+	if why := ended(m, now); why != "" {
+		return fmt.Errorf("the membership %s of %q %s", m.Name, m.Spec.Identity, why)
+	}
+	if waitsForLog(m) {
+		return fmt.Errorf("the membership %s of %q gives no role until the audit log has its latest change", m.Name, m.Spec.Identity)
+	}
+	_, refused := byAuthor(changedBy(app), m)
+	return refused
+}
+
 // whyNone says why those memberships in namespace that are about somebody give them no role at now, or
 // returns "". logged tells whether the audit log has to know them. It goes behind a refusal, so an error
 // here doesn't matter.
@@ -96,10 +167,12 @@ func WhyNoRole(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPr
 }
 
 // some names the first of names, and how many more there are.
-func some(names []string) string {
+func some(names []string) string { return someOf(names, ", ") }
+
+func someOf(names []string, between string) string {
 	const most = 10
 	if len(names) > most {
-		return fmt.Sprintf("%s and %d more", strings.Join(names[:most], ", "), len(names)-most)
+		return fmt.Sprintf("%s and %d more", strings.Join(names[:most], between), len(names)-most)
 	}
-	return strings.Join(names, ", ")
+	return strings.Join(names, between)
 }

@@ -303,6 +303,7 @@ func StateOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 		return state, err
 	}
 	var waits []string
+	missing := map[string]int{}
 	domains := req.Spec.Domains()
 	orgAdmins := HasRole(rules.AllowedRoles, "org-admin") // They count for every domain, see openingRoles.
 	if orgAdmins && len(domains) > 1 && len(rules.AllowedRoles) == 1 {
@@ -319,6 +320,7 @@ func StateOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 			if left == 1 {
 				people = "person"
 			}
+			missing[domain] = left
 			waits = append(waits, fmt.Sprintf("%d more %s with the role %s in %s", left, people, strings.Join(rules.AllowedRoles, " or "), where))
 		}
 	}
@@ -329,5 +331,7 @@ func StateOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 	if len(waits) > 0 && len(ignored) > 0 {
 		state.WaitsFor += ". One approval doesn't count: " + strings.Join(ignored, "; ")
 	}
-	return state, nil
+	cant, err := whyTooFew(ctx, c, app, missing, state.By, ignored, now)
+	state.WaitsFor += cant
+	return state, err
 }

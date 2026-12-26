@@ -535,3 +535,22 @@ func TestARequestThatNothingCanStore(t *testing.T) {
 		t.Errorf("nothing says that something waits: %+v", condition)
 	}
 }
+
+// While something waits, a membership that comes or changes can change who is able to approve it. So the request says
+// it again. Otherwise nothing looks at the memberships of an application.
+func TestMembershipWakesWhatWaits(t *testing.T) {
+	o := newOpeningsTest(t)
+	o.settle()
+	app := o.app()
+	olga := &choristerv1alpha1.ChoDomainMembership{ObjectMeta: metav1.ObjectMeta{Name: "olga", Namespace: app.Namespace}, Spec: choristerv1alpha1.ChoDomainMembershipSpec{Application: app.Name}}
+	meta.SetStatusCondition(&app.Status.Conditions, metav1.Condition{Type: opening.Condition, Status: metav1.ConditionFalse, Reason: "WaitsForApproval"})
+	o.must(o.Status().Update(o.Context(), app))
+	if got := o.r.waitsForApprovers(o.Context(), olga); len(got) != 1 || got[0].NamespacedName != client.ObjectKeyFromObject(app) {
+		t.Errorf("shop waits, and olga wakes %v", got)
+	}
+	meta.SetStatusCondition(&app.Status.Conditions, metav1.Condition{Type: opening.Condition, Status: metav1.ConditionTrue, Reason: "Approved"})
+	o.must(o.Status().Update(o.Context(), app))
+	if got := o.r.waitsForApprovers(o.Context(), olga); len(got) != 0 {
+		t.Errorf("nothing waits, and olga wakes %v", got)
+	}
+}
