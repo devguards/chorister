@@ -17,6 +17,7 @@ limitations under the License.
 package opening
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -545,6 +546,17 @@ func TestWhoMadeAnApplication(t *testing.T) {
 	look(app, bank)
 	if authors, known := Authors(app); !known || !slices.Equal(authors, []string{"carl", "mallory"}) {
 		t.Errorf("carl changed bank last, and mallory made it. Known as authors: %v (all of them: %v)", authors, known)
+	}
+
+	changed := bank.DeepCopy() // by more people than a request can name
+	for i := range 1000 {
+		saved(changed, fmt.Sprintf("user-%03d@example.com", i), func(s *v1.ChoApplicationSpec) { s.Owners = []string{fmt.Sprint(i)} })
+	}
+	app = shop()
+	approve(t, app)
+	look(app, changed)
+	if remarks := Remarks(app); len(remarks) > 5000 || !strings.Contains(remarks, "user-007@example.com and 992 more made or changed bank and can't approve this") {
+		t.Errorf("%d bytes: %.3000s", len(remarks), remarks)
 	}
 
 	app = shop()

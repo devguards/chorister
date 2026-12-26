@@ -25,6 +25,7 @@ package opening
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -266,14 +267,35 @@ func Request(app *choristerv1alpha1.ChoApplication) choristerv1alpha1.ChoOpening
 // IsServiceAccount tells whether user is no person.
 func IsServiceAccount(user string) bool { return strings.HasPrefix(user, "system:serviceaccount:") }
 
+// Some joins the first of texts, each shortened, and says how many more there are. Everything that goes into a status
+// and whose number or length somebody else decides needs it: a status that is too big can't be saved, and then
+// nothing goes on for the application.
+func Some(texts []string, between string) string {
+	const most, longest = 10, 1000
+	some := slices.Clone(texts[:min(len(texts), most)])
+	for i, text := range some {
+		if runes := []rune(text); len(runes) > longest {
+			some[i] = fmt.Sprintf("%s... (%d characters more)", string(runes[:longest]), len(runes)-longest)
+		}
+	}
+	text := strings.Join(some, between)
+	if len(texts) > most {
+		text += fmt.Sprintf(" and %d more", len(texts)-most)
+	}
+	return text
+}
+
 // Remarks says what an approver of what app wants should know, or nothing.
 func Remarks(app *choristerv1alpha1.ChoApplication) string {
-	var remarks []string
+	var remarks, accounts []string
 	authors, _ := Authors(app)
 	for _, author := range authors {
 		if IsServiceAccount(author) {
-			remarks = append(remarks, WrittenByAccount(author))
+			accounts = append(accounts, WrittenByAccount(author))
 		}
+	}
+	if len(accounts) > 0 {
+		remarks = append(remarks, Some(accounts, " "))
 	}
 	if in := app.Status.InForce; in != nil && in.Refused > 0 { // Until the next approval.
 		remarks = append(remarks, fmt.Sprintf("chorister doesn't know what was approved for %s before its generation %d, because its webhooks were off, or its record was changed, or its key is new. "+
@@ -285,11 +307,13 @@ func Remarks(app *choristerv1alpha1.ChoApplication) string {
 	for _, other := range Replaced(app) {
 		remarks = append(remarks, other.Reason())
 	}
-	others := ChangedOther(app)
-	for _, author := range authors {
-		if name := others[author]; name != "" {
-			remarks = append(remarks, fmt.Sprintf("%s made or changed %s and can't approve this.", author, name))
-		}
+	others := map[string][]string{}
+	for author, name := range ChangedOther(app) {
+		others[name] = append(others[name], author)
+	}
+	for _, name := range slices.Sorted(maps.Keys(others)) {
+		slices.Sort(others[name])
+		remarks = append(remarks, fmt.Sprintf("%s made or changed %s and can't approve this.", Some(others[name], ", "), name))
 	}
 	for _, name := range Wanted(app).names() {
 		if in := app.Status.InForce; in == nil || !slices.ContainsFunc(in.Others, func(o choristerv1alpha1.OtherApplication) bool { return o.Name == name }) {

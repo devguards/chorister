@@ -342,7 +342,7 @@ func StateOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApp
 		state.WaitsFor += ". The same org-admin counts for each of these, whatever domain they have the role in"
 	}
 	if len(waits) > 0 && len(ignored) > 0 {
-		state.WaitsFor += ". One approval doesn't count: " + strings.Join(ignored, "; ")
+		state.WaitsFor += ". One approval doesn't count: " + opening.Some(ignored, "; ")
 	}
 	cant, err := whyTooFew(ctx, c, app, missing, state.By, ignored, now)
 	state.WaitsFor += cant

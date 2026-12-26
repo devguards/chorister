@@ -93,17 +93,19 @@ type Stranger struct {
 }
 
 // Writers names who wrote it.
-func (s Stranger) Writers() string {
-	names := slices.Clone(s.WrittenBy)
-	if s.Unknown {
+func (s Stranger) Writers() string { return strings.Join(s.writers(), ", ") }
+
+func (s Stranger) writers() []string {
+	var names []string
+	if s.Unknown { // First, because Some may leave out the last.
 		names = append(names, "somebody whom chorister doesn't know")
 	}
-	return strings.Join(names, ", ")
+	return append(names, s.WrittenBy...)
 }
 
 // Reason says why a link with it has to be approved again.
 func (s Stranger) Reason() string {
-	made := fmt.Sprintf("was made at %s, and made or changed by %s", s.Since.UTC().Format(time.RFC3339), s.Writers())
+	made := fmt.Sprintf("was made at %s, and made or changed by %s", s.Since.UTC().Format(time.RFC3339), Some(s.writers(), ", "))
 	if s.Before == "" {
 		return fmt.Sprintf("When somebody approved a link with %s, there was no application of that name. This one %s.", s.Name, made)
 	}

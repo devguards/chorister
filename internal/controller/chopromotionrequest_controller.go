@@ -185,7 +185,7 @@ func (r *ChoPromotionRequestReconciler) Reconcile(ctx context.Context, req ctrl.
 		}
 		if uses := append(content.usesArchived(there, pr.Status.Content, others), elsewhere...); len(uses) > 0 {
 			return ctrl.Result{}, r.moveTo(ctx, pr, choristerv1alpha1.PromotionFailed, "ArchivedDependency",
-				fmt.Sprintf("Promotion blocked: %s. Put what they use into the sandbox, or take out what refers to it, and ask again", strings.Join(uses, "; ")))
+				fmt.Sprintf("Promotion blocked: %s. Put what they use into the sandbox, or take out what refers to it, and ask again", opening.Some(uses, "; ")))
 		}
 		if problem, err := content.cantRestore(ctx, production, pr.Spec.Application+"-"+pr.Spec.Domain, there); err != nil {
 			return ctrl.Result{}, err

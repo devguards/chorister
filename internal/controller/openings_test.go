@@ -430,6 +430,38 @@ func TestTheRequestSaysWhatCantOpen(t *testing.T) {
 	}
 }
 
+// Whoever edits the application at the other end decides how many links it has. If the request had a line for each, it
+// would get too big to save, and nothing in shop would go on.
+func TestTheLinksOfAnotherApplicationDontFillTheRequest(t *testing.T) {
+	bank := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "bank", Namespace: "default"}, Spec: choristerv1alpha1.ChoApplicationSpec{
+		Domains: []choristerv1alpha1.DomainSpec{{Name: "api", Supplies: &choristerv1alpha1.SupplySpec{Services: []string{"ledger"}, Port: 80}}}}}
+	for i := range 1500 {
+		bank.Spec.Links = append(bank.Spec.Links, choristerv1alpha1.LinkSpec{Name: fmt.Sprintf("a%d", i), Target: "shop", TargetDomain: "web", Port: 7000, Consumers: []string{"api"}})
+	}
+	o := newOpeningsTest(t)
+	o.edit("ann", func(spec *choristerv1alpha1.ChoApplicationSpec) {
+		web := &choristerv1alpha1.SupplySpec{Port: 8080, Consumers: []choristerv1alpha1.SupplyConsumer{{Application: "bank", Domain: "api"}}}
+		for i := range 25 {
+			name := fmt.Sprintf("store-%d-with-a-usual-name-for-it", i)
+			web.Services = append(web.Services, name)
+			o.must(o.Create(o.Context(), &choristerv1alpha1.ChoCache{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "shop-web"}}))
+		}
+		spec.Domains[0].Supplies = web
+	})
+	o.must(o.Create(o.Context(), bank))
+	o.settle()
+	remarks := o.waiting().Status.Remarks
+	if len(remarks) > 20<<10 {
+		t.Errorf("%d bytes of remarks", len(remarks))
+	}
+	// What is wrong with shop's own link doesn't get lost among those.
+	for _, want := range []string{`link "pay" of application shop: `, `link "a0" of application bank: `, "and 1490 more"} {
+		if !strings.Contains(remarks, want) {
+			t.Errorf("no %q in: %.3000s", want, remarks)
+		}
+	}
+}
+
 // A condition holds less than what an application can open at once. What people have to do about it stands before that.
 func TestALongRequestSaysFirstWhatToDo(t *testing.T) {
 	o := newOpeningsTest(t)

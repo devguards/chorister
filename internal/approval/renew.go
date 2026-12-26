@@ -113,7 +113,7 @@ func whyTooFew(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoA
 	}
 	text := ""
 	if len(cant) > 0 {
-		text = ". Too few of those who have the role can approve this: " + someOf(cant, "; ")
+		text = ". Too few of those who have the role can approve this: " + opening.Some(cant, "; ")
 	}
 	authors, _ := opening.Authors(app)
 	return text + ". What helps: somebody other than " + some(authors) + " gives one more person the role (chorister admin member add), or deletes a membership named here and makes it again", nil
@@ -167,12 +167,4 @@ func WhyNoRole(ctx context.Context, c client.Client, pr *choristerv1alpha1.ChoPr
 }
 
 // some names the first of names, and how many more there are.
-func some(names []string) string { return someOf(names, ", ") }
-
-func someOf(names []string, between string) string {
-	const most = 10
-	if len(names) > most {
-		return fmt.Sprintf("%s and %d more", strings.Join(names[:most], between), len(names)-most)
-	}
-	return strings.Join(names, between)
-}
+func some(names []string) string { return opening.Some(names, ", ") }

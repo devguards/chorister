@@ -480,7 +480,8 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 	if err != nil {
 		return err
 	}
-	req.Status.Remarks = strings.TrimSpace(strings.Join(slices.Concat([]string{opening.Remarks(app)}, opensNothing, state.Remarks), " "))
+	remarks := []string{opening.Remarks(app), opensNothing, opening.Some(state.Remarks, " ")}
+	req.Status.Remarks = strings.Join(slices.DeleteFunc(remarks, func(remark string) bool { return remark == "" }), " ")
 	if state.WaitsFor == "" {
 		rules, needed := opening.InForce(app).Spec.Policy.Promotion, opening.Approvers(app)
 		in := &choristerv1alpha1.InForce{Spec: opening.Approved(app).Text(), Generation: app.Generation, Request: req.Name, ApprovedBy: state.By, Since: ptr.To(metav1.Now().Rfc3339Copy()),
@@ -525,19 +526,20 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 
 // opensNothing tells an approver which of the ways that wait can't open as they are, because what is there has another
 // port. The webhook refuses such a consumes, but what it names can have come later, and only warns about a link.
-func (r *ChoApplicationReconciler) opensNothing(ctx context.Context, app *choristerv1alpha1.ChoApplication) ([]string, error) {
+// What app itself declares comes first: how many links others have to it, they decide.
+func (r *ChoApplicationReconciler) opensNothing(ctx context.Context, app *choristerv1alpha1.ChoApplication) (string, error) {
 	databases, err := compiler.ReadSupplied(ctx, r.Client)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	list := &choristerv1alpha1.ChoApplicationList{}
 	if err := r.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
-		return nil, err
+		return "", err
 	}
 	databases = databases.WithSandboxes()
-	problems := func(app *choristerv1alpha1.ChoApplication) []string {
-		all := compiler.WrongPorts(app, databases)
-		check := func(from, to *choristerv1alpha1.ChoApplication) {
+	problems := func(app *choristerv1alpha1.ChoApplication) (own, ofOthers []string) {
+		own = compiler.WrongPorts(app, databases)
+		check := func(from, to *choristerv1alpha1.ChoApplication) (all []string) {
 			for _, link := range from.Spec.Links {
 				// What others want and app doesn't let in is not what is approved here.
 				if link.Target != to.Name || to == app && !slices.ContainsFunc(link.Consumers, func(consumer string) bool {
@@ -549,24 +551,29 @@ func (r *ChoApplicationReconciler) opensNothing(ctx context.Context, app *choris
 					all = append(all, fmt.Sprintf("link %q of application %s: %s", link.Name, from.Name, problem))
 				}
 			}
+			return all
 		}
 		for i := range list.Items {
 			if other := &list.Items[i]; other.Name != app.Name {
-				check(app, other)
-				check(other, app)
+				own, ofOthers = append(own, check(app, other)...), append(ofOthers, check(other, app)...)
 			}
 		}
-		return all
+		slices.Sort(own) // The cache has no order.
+		slices.Sort(ofOthers)
+		return own, ofOthers
 	}
-	known := problems(opening.InForce(app))
-	var remarks []string
-	for _, problem := range problems(app) {
-		if !slices.Contains(known, problem) {
-			remarks = append(remarks, "This opens nothing as it is, also once it is approved: "+problem+".")
+	knownOwn, knownOfOthers := problems(opening.InForce(app))
+	own, ofOthers := problems(app)
+	remarks := func(problems, known []string) string {
+		var all []string
+		for _, problem := range problems {
+			if _, found := slices.BinarySearch(known, problem); !found {
+				all = append(all, "This opens nothing as it is, also once it is approved: "+problem+".")
+			}
 		}
+		return opening.Some(all, " ")
 	}
-	slices.Sort(remarks) // The cache has no order.
-	return remarks, nil
+	return strings.TrimSpace(remarks(own, knownOwn) + " " + remarks(ofOthers, knownOfOthers)), nil
 }
 
 // shortened fits a message into a condition.
