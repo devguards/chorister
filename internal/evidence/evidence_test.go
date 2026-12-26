@@ -447,6 +447,18 @@ func TestFindingsFromEvents(t *testing.T) {
 		row.From = name
 		return row
 	}
+	twoWay := func(at, policy, found string) audit.Event {
+		return event("ForeignNetworkPolicyFound", "policy", policy, "from", "2026-01-01T"+at+"Z", "found", found)
+	}
+	letsIn := twoWay("00:59:50", "NetworkPolicy shop-web/in", `{"spec":{"podSelector":{},"policyTypes":["Ingress"],"ingress":[{"ports":[{"protocol":"TCP","port":8080}],"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"shop-pay"}}}]}]}}`)
+	letsOut := twoWay("01:59:50", "NetworkPolicy shop-pay/out", `{"spec":{"podSelector":{},"policyTypes":["Egress"],"egress":[{"ports":[{"protocol":"TCP","port":8080}],"to":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"shop-web"}}}]}]}}`)
+	both := func(what string) audit.Event {
+		return event("AccessDifference"+what, "difference", string(access.NotDeclared), "cause", "NetworkPolicy shop-pay/out and NetworkPolicy shop-web/in",
+			"paths", "shop-pay (all pods) -> shop-web (all pods), TCP 8080")
+	}
+	gone := func(found audit.Event) audit.Event {
+		return event("ForeignNetworkPolicyGone", "policy", found.Details["policy"])
+	}
 	changed := func(domain string, at time.Duration, what string) audit.Event {
 		e := event("NetworkRulesChanged", "changed", what)
 		e.Domain, e.Timestamp = domain, began.Add(at)
@@ -478,7 +490,19 @@ func TestFindingsFromEvents(t *testing.T) {
 			"Until 2026-01-01 02:00:00: **A network policy that is not from chorister**: NetworkPolicy shop-web/other (see event 2)"}},
 		"a policy and what it opened": {events: []audit.Event{stray, differs, event("AccessDifferenceGone", "difference", string(access.NotDeclared), "cause", policy),
 			event("ForeignNetworkPolicyGone", "policy", policy)}, ended: []string{
-			"From 2026-01-01 01:00:00 to 04:00:00: **A network policy that is not from chorister**: " + policy + " lets in namespace outside, any port (see 4 events from 1 to 4)"}},
+			"From 2026-01-01 01:00:00 to 03:00:00: **Open, but nobody declared it**: outside (all pods) to shop-web (all pods), any port. The reason: " + policy + ", which lets in namespace outside, any port (see 4 events from 1 to 4)"}},
+		"a rule that was made wider": {events: []audit.Event{event("NetworkRulesChanged", "changed", "NetworkPolicy shop-web/link was changed. chorister put it back",
+			"from", "2026-01-01T00:59:55Z", "client", "kubectl-patch at 2026-01-01T00:59:55Z", "found.NetworkPolicy.link", everybody)}, ended: []string{
+			"From 2026-01-01 00:59:55 to 01:00:00: **The network rules of chorister were changed**: NetworkPolicy shop-web/link in domain web. chorister put this right at once. " +
+				"As it was changed, NetworkPolicy shop-web/link lets in namespace outside, any port. Changed with kubectl-patch at 2026-01-01T00:59:55Z (see event 1)"}},
+		"a path that took two policies, and is over": {events: []audit.Event{letsIn, letsOut, both("Found"), gone(letsOut), gone(letsIn), both("Gone")}, ended: []string{
+			"From 2026-01-01 01:59:50 to 04:00:00: **Open, but nobody declared it**: shop-pay (all pods) to shop-web (all pods), TCP 8080. The reason: " +
+				"NetworkPolicy shop-pay/out, which lets out to namespace shop-web, TCP 8080, and NetworkPolicy shop-web/in, which lets in namespace shop-pay, TCP 8080 (see 6 events from 1 to 6)"}},
+		"a path that takes two policies": {rows: []access.Row{{From: "shop-pay (all pods)", To: "shop-web (all pods)", Ports: "TCP 8080", Verdict: access.NotDeclared,
+			AllowedBy: []string{"NetworkPolicy shop-pay/out", "NetworkPolicy shop-web/in"}}}, events: []audit.Event{letsIn, letsOut, both("Found")}, holds: []string{
+			"**Open, but nobody declared it**: shop-pay (all pods) can reach shop-web (all pods), TCP 8080. The reason: " +
+				"NetworkPolicy shop-pay/out, which lets out to namespace shop-web, TCP 8080, and NetworkPolicy shop-web/in, which lets in namespace shop-pay, TCP 8080. " +
+				"Since 2026-01-01 01:59:50 (see part 2, events 1, 2 and 3)"}},
 		"a policy and what it still opens": {rows: []access.Row{path}, events: []audit.Event{stray, differs}, holds: []string{
 			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. The reason: " + policy +
 				", which lets in namespace outside, any port. Since 2026-01-01 01:00:00 (see part 2, events 1 and 2)"}},
@@ -489,7 +513,7 @@ func TestFindingsFromEvents(t *testing.T) {
 			"**Open, but nobody declared it**: outside (all pods) can reach shop-web (all pods), any port. The reason: " + policy +
 				", which lets in namespace outside, any port. Since 2026-01-01 01:00:00 (see part 2, event 1)"}},
 		"rules that counted for nothing": {events: []audit.Event{offEvent("Found"), offEvent("Gone")}, ended: []string{
-			"From 2026-01-01 01:00:00 to 02:00:00: **Open, but nobody declared it**: anywhere to every domain, everything. The reason: policy-audit-mode is on (see events 1 and 2)"}},
+			"From 2026-01-01 01:00:00 to 02:00:00: **Open, but nobody declared it**: anywhere to every domain, any port. The reason: policy-audit-mode is on (see events 1 and 2)"}},
 		"what was unclear or closed": {events: []audit.Event{
 			event("AccessDifferenceFound", "difference", string(access.Unknown), "cause", "Not checked: a node"), event("AccessDifferenceGone", "difference", string(access.Unknown), "cause", "Not checked: a node"),
 			event("AccessDifferenceFound", "difference", string(access.Closed), "cause", "x"), event("AccessDifferenceGone", "difference", string(access.Closed), "cause", "x"),
@@ -893,6 +917,29 @@ func TestTheTopSaysWhatTheBundleCannotShow(t *testing.T) {
 	}
 }
 
+// The first answer names the way and how long it was open, so that nobody has to look for it.
+func TestTheFirstAnswerNamesTheOpenWays(t *testing.T) {
+	at := func(second int) time.Time { return time.Date(2026, 1, 1, 1, 0, second, 0, time.UTC) }
+	way := func(path string, from, until time.Time) finding { return finding{path: path, from: from, until: until} }
+	first := way("a to b, TCP 80", at(0), at(59))
+	for want, all := range map[string][]finding{
+		"": {{title: "something else", from: at(0)}},
+		"a to b, TCP 80, from 2026-01-01 01:00:00 to 01:00:59, for 59 seconds":             {first},
+		"c to d, since 2026-01-01 01:00:10, for 20 seconds so far":                         {way("c to d", at(10), time.Time{})},
+		"c to d, nobody knows since when; e to f, until 2026-01-01 01:00:10":               {way("c to d", time.Time{}, time.Time{}), way("e to f", time.Time{}, at(10))},
+		"a to b, TCP 80, from 2026-01-01 01:00:00 to 01:00:59, for 59 seconds; and 1 more": nil,
+	} {
+		if all == nil {
+			four := []finding{first, first, first, first}
+			want = strings.Join([]string{want[:strings.Index(want, "; and")], want[:strings.Index(want, "; and")], want}, "; ")
+			all = []finding{{title: "4 times", times: four}}
+		}
+		if got := openWays(all, at(30)); got != want {
+			t.Errorf("got  %s\nwant %s", got, want)
+		}
+	}
+}
+
 // The first page answers what an auditor signs, and says for which time nobody can.
 func TestWereOnlyDeclaredLinksOpen(t *testing.T) {
 	const now, period = "- When this was collected: ", "- In the period: "
@@ -902,7 +949,8 @@ func TestWereOnlyDeclaredLinksOpen(t *testing.T) {
 		change      func(m *Manifest, c *content)
 		want, never []string
 	}{
-		"as it was": {func(*Manifest, *content) {}, []string{now + "**no**. Part 2 has 1 path that is open and that nobody declared.",
+		"as it was": {func(*Manifest, *content) {}, []string{now + "**no**. outside (all pods) can reach store-auth (all pods), any port, since 2026-12-24 13:52:52, for 29 seconds so far. " +
+			"Part 2 has 1 path that is open and that nobody declared.",
 			period + "**not all the time**. Part 1 names what was or could be open, and when. Beyond that nobody can say it for the time when the rules that let only chorister change the network were not all in force.",
 			"- The application was made at 2026-12-24 13:52:25, so there is nothing about it from before."}, []string{"for the time before"}},
 		"nothing wrong": {func(_ *Manifest, c *content) { quiet(t, c, made) },

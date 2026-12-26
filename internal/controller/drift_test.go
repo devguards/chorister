@@ -270,6 +270,7 @@ var _ = Describe("Changes by others", func() {
 			Expect(deny(namespace).Spec.Egress).To(BeEmpty())
 			Expect(k8sClient.Get(ctx, keyOf(namespace, "allow-dns"), cilium("CiliumNetworkPolicy", "", ""))).To(Succeed())
 			Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(HaveKeyWithValue("found.NetworkPolicy.default-deny", ContainSubstring(`"egress":[{}]`)))
+			Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(And(HaveKeyWithValue("client", MatchRegexp(`^\S+ at 20\S+Z$`)), HaveKeyWithValue("from", MatchRegexp(`^20\S+Z$`))))
 			settle(obj)
 			Expect(said()).To(Equal([]string{fmt.Sprintf("pay: CiliumNetworkPolicy %[1]s/allow-dns was deleted. chorister put it back; "+
 				"NetworkPolicy %[1]s/default-deny was changed. chorister put it back", namespace)}))
@@ -662,6 +663,8 @@ var _ = Describe("Changes by others", func() {
 			HaveField("Message", HaveSuffix("CiliumClusterwideNetworkPolicy "+app.Name+"; CiliumNetworkPolicy "+namespace+"/mine"))))
 		log.broken = false
 		settle(app)
+		Expect(log.GetEvents()[len(log.GetEvents())-1].Details).To(And(HaveKeyWithValue("client", MatchRegexp(`^\S+ at 20\S+Z$`)),
+			HaveKeyWithValue("from", mine.GetCreationTimestamp().UTC().Format(time.RFC3339))), "the time when it was made, not when chorister looked")
 		Expect(said()).To(Equal([]string{": ForeignNetworkPolicyFound CiliumClusterwideNetworkPolicy " + app.Name,
 			"pay: ForeignNetworkPolicyFound CiliumNetworkPolicy " + namespace + "/mine"}))
 		settle(sandbox)

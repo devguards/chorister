@@ -19,7 +19,9 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	goerrors "errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -42,6 +44,8 @@ const (
 	// accessSaveInterval is how old the time in a status may get while nothing changes.
 	// Saving it wakes the controller of the application.
 	accessSaveInterval = time.Hour
+	// foreignLookInterval is how soon it compares after a policy of somebody else came or went.
+	foreignLookInterval = 5 * time.Second
 	// loginTime is how long chorister may keep the way to a database closed until that knows the login of a
 	// consumer. A new database takes a few minutes. Longer is a difference like any other.
 	loginTime = 10 * time.Minute
@@ -70,8 +74,9 @@ const (
 //
 // A difference counts when two comparisons in a row find it, or another one between the same
 // places: a policy that gets a new name every minute opens the same path all the time. While chorister changes its
-// own rules, there is one for a moment, and nobody has to know about that. A policy that
-// somebody else adds for a moment is in the audit log anyway, see drift.go.
+// own rules, there is one for a moment, and nobody has to know about that. What a policy of somebody
+// else opens counts at once, and so does its end: drift.go puts these policies into the status, and
+// that makes the monitor compare within seconds.
 type AccessMonitor struct {
 	client.Client
 	AgentLogs *access.AgentLogs
@@ -81,6 +86,9 @@ type AccessMonitor struct {
 	// find, or not to find any more, with the time. Also the places between which it found
 	// any, see betweenKey.
 	waiting map[types.UID]map[string]metav1.Time
+	// foreign are the policies of others by application at the last comparison. left are those that
+	// were there at the one before and aren't any more.
+	foreign, left map[types.UID]map[string]bool
 }
 
 // Start runs until ctx ends. The manager runs it on the leader only.
@@ -88,18 +96,87 @@ func (m *AccessMonitor) Start(ctx context.Context) error {
 	for {
 		start := time.Now()
 		m.check(ctx)
-		select {
-		case <-ctx.Done():
-			return nil
 		// In a very large cluster it takes no more than a tenth of the time.
-		case <-time.After(max(accessCheckInterval, 10*time.Since(start))):
+		rest := 10 * time.Since(start)
+		for next := start.Add(max(accessCheckInterval, rest)); time.Now().Before(next); {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(min(max(foreignLookInterval, rest), time.Until(next))):
+			}
+			if m.foreignChanged(ctx) {
+				break
+			}
 		}
 	}
+}
+
+// readForeign returns the policies of others by application, as the last look at its rules found them,
+// without those that come and go all the time.
+func (m *AccessMonitor) readForeign(ctx context.Context) (map[types.UID]map[string]bool, error) {
+	apps, sandboxes := &choristerv1alpha1.ChoApplicationList{}, &choristerv1alpha1.ChoSandboxList{}
+	if err := goerrors.Join(m.List(ctx, apps), m.List(ctx, sandboxes)); err != nil {
+		return nil, err
+	}
+	all := map[types.UID]map[string]bool{}
+	for i := range apps.Items {
+		app := &apps.Items[i]
+		all[app.UID] = map[string]bool{}
+		add := func(rules *choristerv1alpha1.NetworkRules) {
+			if rules == nil {
+				return
+			}
+			for key := range rules.Foreign {
+				// One that comes again and again counts like any other difference, or it would fill the audit log.
+				often := rules.Repeated[actionForeignFound+"/"+ruleName(key)].Times >= maxRepeats
+				if foreignOf(key) == foreignPolicies && !often {
+					all[app.UID][ruleName(key)] = true
+				}
+			}
+		}
+		add(app.Status.Rules)
+		for j := range sandboxes.Items {
+			if box := &sandboxes.Items[j]; box.Namespace == app.Namespace && box.Spec.Application == app.Name {
+				add(box.Status.Rules)
+			}
+		}
+	}
+	return all, nil
+}
+
+// foreignChanged says whether a policy of somebody else came or went since the last comparison.
+func (m *AccessMonitor) foreignChanged(ctx context.Context) bool {
+	now, err := m.readForeign(ctx)
+	if err != nil {
+		return false // The next comparison says so.
+	}
+	for app, policies := range now {
+		if !maps.Equal(policies, m.foreign[app]) {
+			return true
+		}
+	}
+	return false
+}
+
+// names says whether one of these policies is the reason for an open path.
+func names(verdict, cause string, policies map[string]bool) bool {
+	return verdict == string(access.NotDeclared) && slices.ContainsFunc(strings.Split(cause, " and "), func(policy string) bool { return policies[policy] })
 }
 
 // check compares all applications once.
 func (m *AccessMonitor) check(ctx context.Context) {
 	log := logf.FromContext(ctx).WithName("access")
+	m.left = nil
+	if foreign, err := m.readForeign(ctx); err != nil {
+		log.Error(err, "Failed to read which policies are from others")
+	} else {
+		m.left = map[types.UID]map[string]bool{}
+		for app, policies := range m.foreign {
+			m.left[app] = maps.Clone(policies)
+			maps.DeleteFunc(m.left[app], func(policy string, _ bool) bool { return foreign[app][policy] })
+		}
+		m.foreign = foreign
+	}
 	cluster, readErr := access.ReadCluster(ctx, m, m.AgentLogs, "")
 	var apps []choristerv1alpha1.ChoApplication
 	if readErr == nil {
@@ -234,6 +311,9 @@ func (m *AccessMonitor) save(ctx context.Context, app *choristerv1alpha1.ChoAppl
 		}
 		found[key], verdicts[d.Verdict] = true, true
 		seen, twice := before[key]
+		if !twice && names(d.Verdict, d.Cause, m.foreign[app.UID]) {
+			seen, twice = now, true
+		}
 		for _, between := range cause.Between {
 			if at, ok := before[betweenKey(cause, between)]; ok && !twice {
 				seen, twice = at, true
@@ -264,6 +344,9 @@ func (m *AccessMonitor) save(ctx context.Context, app *choristerv1alpha1.ChoAppl
 			continue
 		}
 		seen, twice := before[key]
+		if !twice && names(d.Verdict, d.Cause, m.left[app.UID]) {
+			seen, twice = now, true
+		}
 		if !twice {
 			waiting[key] = now
 			next.Differences = append(next.Differences, d)

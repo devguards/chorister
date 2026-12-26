@@ -329,16 +329,21 @@ func (c *changesSeen) note(shipped, object *unstructured.Unstructured) {
 
 // writtenWith says which program changed the content of an object last and when, or nothing if the object doesn't.
 func writtenWith(object client.Object) string {
-	var last metav1.ManagedFieldsEntry
+	last := lastWrite(object)
+	if last.Time == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
+}
+
+// lastWrite is the last change of the content of an object, without a time if the object doesn't say.
+func lastWrite(object client.Object) (last metav1.ManagedFieldsEntry) {
 	for _, field := range object.GetManagedFields() {
 		if field.Time != nil && field.Subresource == "" && (last.Time == nil || field.Time.After(last.Time.Time)) {
 			last = field
 		}
 	}
-	if last.Time == nil {
-		return ""
-	}
-	return fmt.Sprintf("%s at %s", last.Manager, last.Time.UTC().Format(time.RFC3339))
+	return last
 }
 
 // take returns the changes since the last time, if known.

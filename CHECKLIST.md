@@ -63,6 +63,18 @@ Here is only what somebody would notice, the most important first. Finished line
 - [ ] **The tests don't run by themselves.** All workflows are started by hand; turn on push and pull request before the first user.
       The e2e suite can't pass as set up. `run.sh` of a scenario leaves the cluster behind when a check fails.
 
+## What the evidence still lacks (nine changes by hand on a cluster, 2026-12-26)
+
+- [ ] **Somebody reads the Secret with a login.** chorister can't know, and the evidence doesn't say so. It should, with where to look: the
+      audit log of the Kubernetes API server.
+- [ ] **A changed Deployment** (`AlteredObjectFound`) stands there about a minute longer than it was, because chorister waits whether it
+      stays right. For it and for a pod that somebody started, "since" is when chorister looked, up to ten seconds late.
+- [ ] **A Deployment changed with kubectl runs for a minute as changed** (seen). The first try to put it back met a conflict, and chorister
+      counts that as a try and waits a minute.
+- [ ] **One open path makes `network-default-deny` Unknown too**, so the evidence says once more that something couldn't be checked.
+- [ ] **The list of what was before the application** can be over 25 lines. One sentence with the number and the kinds, the rest at the end.
+- [ ] **SUMMARY.html in a browser**: wide, on a phone, light, dark and printed.
+
 ## Never tried on a cluster
 
 - [ ] **IPv6.** A Kind cluster with both (`ipFamily: dual`), and scenarios 04 and 09 over IPv6 too. Alloy listens on IPv4 only. It needs a

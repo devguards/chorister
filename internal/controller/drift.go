@@ -184,6 +184,8 @@ type ruleChange struct {
 	What, Then string
 	// State and Spec are of the rule as it was found, empty if it wasn't there.
 	State, Spec string `json:",omitempty"`
+	// From is when somebody wrote it so, and Client with what. They are empty if the rule doesn't say.
+	From, Client string `json:",omitempty"`
 	// Look is the same for all rules that one look put back. They share an event.
 	Look string `json:",omitempty"`
 }
@@ -192,6 +194,10 @@ func newRuleChange(key, what, then string, found *unstructured.Unstructured) rul
 	change := ruleChange{key: key, What: what, Then: then}
 	if found != nil {
 		change.State, change.Spec = ruleState(found), foundSpec(found)
+		change.Client = writtenWith(found)
+		if last := lastWrite(found); last.Time != nil {
+			change.From = last.Time.UTC().Format(time.RFC3339)
+		}
 	}
 	return change
 }
@@ -708,6 +714,12 @@ func (k *ruleKeeper) changeEvents(changes []ruleChange) []audit.Event {
 		if change.Spec != "" {
 			details["found."+kind+"."+name] = change.Spec
 		}
+		if change.From != "" && (details["from"] == "" || change.From < details["from"]) {
+			details["from"] = change.From
+		}
+		if change.Client != "" && !strings.Contains(details["client"], change.Client) {
+			details["client"] = strings.TrimPrefix(details["client"]+"; "+change.Client, "; ")
+		}
 	}
 	events := make([]audit.Event, 0, len(together))
 	for _, id := range slices.Sorted(maps.Keys(together)) {
@@ -828,11 +840,22 @@ func (k *ruleKeeper) foreignEvents(rules *choristerv1alpha1.NetworkRules, found 
 		}
 		what := foreignOf(key)
 		details := map[string]string{what.detail: ruleName(key), "appliesTo": strings.Join(where[key], ", "), "found": foundSpec(found[key])}
+		// What is new counts since it was made: it can have said the same all the time.
+		from := found[key].GetCreationTimestamp()
 		if isAltered {
 			details["altered"] = rule.fields
+			from = metav1.Time{}
+		} else if with := writtenWith(found[key]); with != "" {
+			details["client"] = with
 		}
 		if rules.Foreign[key] != "" {
 			details["changed"] = strconv.FormatBool(true)
+			if from = (metav1.Time{}); !isAltered && lastWrite(found[key]).Time != nil {
+				from = *lastWrite(found[key]).Time
+			}
+		}
+		if !from.IsZero() {
+			details["from"] = from.UTC().Format(time.RFC3339)
 		}
 		id := []string{key, rules.Foreign[key], now[key]}
 		if found[key].GetGeneration() == 0 {

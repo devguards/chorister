@@ -82,9 +82,13 @@ func aboutThing(e audit.Event) (thing, content string, gone bool) {
 	for _, what := range foreignKinds {
 		if e.Action == what.found || e.Action == what.gone {
 			delete(details, "changed") // It only says that it was there before.
+			delete(details, "from")    // The same made again is nothing new.
+			delete(details, "client")
 			return what.found + "/" + details[what.detail], shortHash(details), e.Action == what.gone
 		}
 	}
+	delete(details, "from")
+	delete(details, "client")
 	content = shortHash(details)
 	return e.Action + "/" + details["namespace"] + "/" + content, content, false
 }

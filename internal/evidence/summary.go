@@ -62,6 +62,8 @@ type summary struct {
 	life lifetime
 	// differences are what the audit log says about access that wasn't as declared.
 	differences []*difference
+	// strays are the network policies of others, those that are gone too.
+	strays []stray
 }
 
 // render makes the summary from the other files and nothing else, so that anybody can
@@ -267,7 +269,11 @@ func (s *summary) sayLinks() {
 			}
 		}
 		if open > 0 {
-			now = fmt.Sprintf("**no**. Part 2 has %s open and that nobody declared.", number(open, "path that is", "paths that are"))
+			now = "**no**."
+			if ways := openWays(s.f.holds, s.m.CollectedAt); ways != "" {
+				now += " " + ways + "."
+			}
+			now += fmt.Sprintf(" Part 2 has %s open and that nobody declared.", number(open, "path that is", "paths that are"))
 		} else if about("part 2") || slices.ContainsFunc(s.f.holds, is(pathOpen)) {
 			now = "**not known for everything**. Nothing was found open that nobody declared, but part 1 has what could not be checked."
 		}
@@ -311,7 +317,11 @@ func (s *summary) sayLinks() {
 	}
 	period := "**yes**, as far as chorister recorded."
 	if slices.ContainsFunc(slices.Concat(s.f.holds, s.f.ended), is(pathOpen)) {
-		if period = "**not all the time**. Part 1 names what was or could be open, and when."; nobody != "" {
+		period = "**not all the time**."
+		if ways := openWays(s.f.ended, s.m.CollectedAt); ways != "" {
+			period += " Open for a while: " + ways + "."
+		}
+		if period += " Part 1 names what was or could be open, and when."; nobody != "" {
 			period += " Beyond that " + nobody + "."
 		}
 	} else if nobody != "" {
@@ -321,6 +331,35 @@ func (s *summary) sayLinks() {
 		period += " The application was made at " + at(s.madeAt()) + ". What was wrong or not known in the cluster before that is listed apart in part 1, because nothing of this application was there yet."
 	}
 	s.line("- In the period: %s\n", period)
+}
+
+// openWays names the open paths among these findings that nobody declared, and for how long each was open.
+func openWays(all []finding, collected time.Time) string {
+	var ways []string
+	for _, f := range all {
+		for _, one := range append([]finding{f}, f.times...) {
+			if one.path == "" {
+				continue
+			}
+			way, until := text(one.path), one.until
+			switch {
+			case one.from.IsZero() && until.IsZero():
+				way += ", nobody knows since when"
+			case one.from.IsZero():
+				way += ", until " + at(until)
+			case until.IsZero():
+				way += ", since " + at(one.from) + ", for " + duration(collected.Sub(one.from).Truncate(time.Second)) + " so far"
+			default:
+				way += ", from " + at(one.from) + " to " + after(one.from, until) + ", for " + duration(until.Sub(one.from).Truncate(time.Second))
+			}
+			ways = append(ways, way)
+		}
+	}
+	const most = 3
+	if len(ways) > most {
+		return strings.Join(ways[:most], "; ") + fmt.Sprintf("; and %d more", len(ways)-most)
+	}
+	return strings.Join(ways, "; ")
 }
 
 // sayLimits says what "as far as chorister recorded" is worth, and what no bundle has.

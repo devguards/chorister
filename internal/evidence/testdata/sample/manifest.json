@@ -1,5 +1,5 @@
 {
-  "format": 21,
+  "format": 22,
   "application": "store",
   "collectedAt": "2026-12-24T13:53:22.065408198Z",
   "collectedBy": "kubernetes-admin",
@@ -13,14 +13,14 @@
   "files": [
     {
       "name": "SUMMARY.html",
-      "sha256": "258d283e6355b5fa278eff3e268f48cfc5b95cf8667649366eccccd0aa7ee949",
-      "size": 40834,
+      "sha256": "24aae3535fd20b0b34d6ea0bb584952b9c1ff10d069f81e8df29681a43936d81",
+      "size": 41058,
       "about": "What the other files say, in words, as a page for a browser. Start here"
     },
     {
       "name": "SUMMARY.md",
-      "sha256": "5c39bb2913e7acbfc83afd8f8aed3f48235a989a1193d5c2afbec4adc3a476eb",
-      "size": 24968,
+      "sha256": "84434d0dec0def42089ae13bb3ff98dddd874a7f50776282c077a00c4567e4d2",
+      "size": 25166,
       "about": "The same as plain text (Markdown)"
     },
     {

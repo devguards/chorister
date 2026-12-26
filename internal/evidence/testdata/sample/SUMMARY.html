@@ -64,7 +64,7 @@ td strong { color: #a4161a; }
 <p><strong>3 things are wrong now, and 3 more were for a while in the period.</strong> 3 things could not be checked. Part 1 has the list.</p>
 <p>Were only declared links open?</p>
 <ul>
-<li>When this was collected: <strong>no</strong>. Part 2 has 1 path that is open and that nobody declared.</li>
+<li>When this was collected: <strong>no</strong>. outside (all pods) can reach store-auth (all pods), any port, since <span class="time">2026-12-24 13:52:52</span>, for 29 seconds so far. Part 2 has 1 path that is open and that nobody declared.</li>
 <li>In the period: <strong>not all the time</strong>. Part 1 names what was or could be open, and when. Beyond that nobody can say it for the time when the rules that let only chorister change the network were not all in force. The application was made at <span class="time">2026-12-24 13:52:25</span>. What was wrong or not known in the cluster before that is listed apart in part 1, because nothing of this application was there yet.</li>
 </ul>
 <p>How often chorister looks: while it runs, it compares what is open with what is declared about once a minute, in a very large cluster less often, and records a difference that it finds twice in a row, so one that was over within two minutes can be missing here, unless it came from a network policy that somebody else made or changed: those it records at once.</p>
@@ -91,7 +91,7 @@ td strong { color: #a4161a; }
 <p>Wrong for a while in the period, and over, the worst first:</p>
 <ul>
 <li>From <span class="time">2026-12-24 13:52:52</span> to 13:53:04: <strong>A network policy that is not from chorister</strong>: NetworkPolicy store-auth/tryout lets in namespace outside, any port (see events 23 and 27)</li>
-<li>From <span class="time">2026-12-24 13:52:55</span> to 13:52:58: <strong>The network rules of chorister were changed</strong>: NetworkPolicy store-auth/default-deny and NetworkPolicy store-payments/default-deny in the domains auth and payments. chorister put this right at once (see events 24 and 25)</li>
+<li>From <span class="time">2026-12-24 13:52:55</span> to 13:52:58: <strong>The network rules of chorister were changed</strong>: NetworkPolicy store-auth/default-deny and NetworkPolicy store-payments/default-deny in the domains auth and payments. chorister put this right at once. As it was changed, NetworkPolicy store-auth/default-deny lets in everybody, any port (see events 24 and 25)</li>
 <li>From <span class="time">2026-12-24 13:52:46</span> to 13:53:09: <strong>The rules that let only chorister change the network, access and production were not all in force</strong>: chorister-network-policies and chorister-rights. An administrator could change things in that time without a record. Look at these in the namespaces of store: network policies, Ingresses and routes; Roles, RoleBindings, Secrets and pods with a service account. By itself, chorister only reports network policies, RoleBindings, components, their volumes and database clusters that differ there now, and namespaces that were deleted, not the rest, and not what was undone before it looked (see events 21 and 28)</li>
 </ul>
 <p>Not checked, so a path may be open that nobody declared:</p>
@@ -282,7 +282,7 @@ td strong { color: #a4161a; }
 <li>With the digest: <code>chorister admin evidence verify BUNDLE --digest DIGEST</code></li>
 <li>With the public key, if the bundle is signed: <code>chorister admin evidence verify BUNDLE --public-key FILE</code></li>
 </ul>
-<p>BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 21 of bundles, as the version named at the top does.</p>
+<p>BUNDLE is the file or folder you were given. This needs no access to the cluster and no network. The check fails if a file was changed, added or removed, if this page says something else than the other files, or if an event in the audit log is missing or was changed. Get the program chorister from its makers and not from whoever gave you the bundle. It has to know format 22 of bundles, as the version named at the top does.</p>
 <p>Without chorister: the SHA-256 checksum of <code>manifest.json</code> has to be the digest, and that file has the checksum of every other one. This shows that nobody changed the files since, but not that this page says what is in them.</p>
 </body>
 </html>

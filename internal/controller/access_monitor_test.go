@@ -233,6 +233,38 @@ var _ = Describe("Access monitor", func() {
 		Expect(said()).To(BeEmpty())
 	})
 
+	It("records at once what the policy of somebody else opens, and that it is over", func() {
+		round()
+		policy, difference := openPolicy("quick-look", world)
+		Expect(monitor.foreignChanged(ctx)).To(BeFalse())
+		reconcileApp()
+		Expect(monitor.foreignChanged(ctx)).To(BeTrue(), "that is what makes it compare before the minute is over")
+		round()
+		Expect(said()).To(Equal([]string{actionAccessDiffers + " " + difference}))
+		Expect(app.Status.Access.Differences[0].Since.Time).To(BeTemporally("==", now))
+		Expect(monitor.foreignChanged(ctx)).To(BeFalse())
+
+		Expect(k8sClient.Delete(ctx, policy)).To(Succeed())
+		reconcileApp()
+		Expect(monitor.foreignChanged(ctx)).To(BeTrue())
+		round()
+		Expect(said()).To(Equal([]string{actionAccessNoDiffers + " " + difference}))
+		Expect(condition().Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	It("doesn't fill the audit log when a policy of somebody else comes again and again", func() {
+		round()
+		for range 12 {
+			policy, _ := openPolicy("blinks", world)
+			reconcileApp()
+			round()
+			Expect(k8sClient.Delete(ctx, policy)).To(Succeed())
+			reconcileApp()
+			round()
+		}
+		Expect(len(said())).To(BeNumerically("<=", 2*maxRepeats+2))
+	})
+
 	It("says nothing while a database learns a login, unless that takes too long", func() {
 		cause := access.Cause{Verdict: access.Closed, Reason: "declared from pay", Paths: []string{"pay -> auth/auth-main, TCP 6432: closed"}, Waits: true}
 		var before map[string]metav1.Time
