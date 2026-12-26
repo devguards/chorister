@@ -567,12 +567,15 @@ means:
     chorister can't see that beforehand if the last file arrived after the time, so `Ready` explains it. While the bucket is away, approvers are warned, and
     the database isn't made before chorister could look. Tried on a cluster on 2026-12-26 (StackGres 1.19.8, one instance): two rows deleted after the time were
     there again, later ones not, with a later backup in the same folder and with the bucket away during the request and the approval. The request can't name the backup
-    then, so `DatabaseRestored` in the audit log does, once the database runs with it, and part 3 of the evidence shows that under the request (in tests). A time without a change after it: PostgreSQL ends with that error again and again, and Patroni leaves `data.failed` and no `initialize`
+    then, so `DatabaseRestored` in the audit log does, once the database runs with it, and part 3 of the evidence shows that under the request (seen on a cluster on the same day). A time without a change after it: PostgreSQL ends with that error again and again, and Patroni leaves `data.failed` and no `initialize`
     note. Not tried: `ha`, and a machine that was lost.
   - **One that never began:** after a wrong path or time, another approved promotion with another `spec.restoreFrom` or `spec.restoreTime`, or without, takes its place, and
     chorister deletes it with its volume claims. It does so only if nothing says that it ever ran: not chorister's own status and record, not the notes of Patroni and
     StackGres, not its folder in the bucket, not the age of its volumes, and only after a try to start it failed. Any doubt keeps it, and the refusal names the doubt. All of this again right before
-    it deletes. `DatabaseBeginsAgain` names what was deleted. In tests, with the notes that a cluster had after a wrong time. Not tried on a cluster.
+    it deletes. `DatabaseBeginsAgain` names what was deleted. Tried on a cluster on 2026-12-26 (StackGres 1.19.8, Patroni 4.1.5, one instance), after a wrong time and after a path with nothing in it: with the right
+    path all rows were there a minute and a half after the approval, and without one it began empty. Refused as they should be: during the first try, with the bucket away, for a database that ran, also while its pod was gone, and
+    for an older request from before it ran. The Endpoints of Patroni can't be deleted by hand, `chorister-services` refuses that for administrators too. If the bucket is away when a promotion without
+    `spec.restoreFrom` is approved, it hangs and has to be asked for again (CHECKLIST.md). Not tried: `ha`, a volume that an administrator made, and the bucket going away after the deletion has begun.
   - **A few rows, while it runs:** chorister does nothing for that. What an administrator can do is in docs/restore-a-database.md, tried on the same day.
   - **Before a deletion** of an application, a domain or an archived database, chorister makes a last backup of each database in production that goes
     with it. Only one that began after somebody asked for the deletion counts, and only once it is complete in the bucket. Until then no namespace

@@ -50,7 +50,12 @@ Here is only what somebody would notice, the most important first. Finished line
       the volume was lost and another one has its name, the database has to be archived and deleted before the next try, or its application or domain deleted.
       The same goes for one that somebody deleted past the rules: its volume claim is still there, so it comes back with that data, and going back to the backup takes
       the whole time in the archive.
-- [ ] **Try on a cluster: another promotion takes the place of a database that never began** (docs/restore-a-database.md, "If it never begins"), after a wrong time and after a wrong path.
+- [ ] **A promotion that should replace a database that never began hangs if the bucket is away when it is approved** and it has no `spec.restoreFrom` (seen on a cluster).
+      Its approvers read that the database begins again empty. chorister then isn't sure any more, takes `spec.restoreFrom` out in production and replaces nothing: the
+      request stays `Executing`, also when the bucket is back, and `Ready` doesn't say that it has to be asked for again. Before it copies, chorister only looks whether it would delete
+      something that the approvers didn't see (`gives` in chopromotionrequest_controller.go), and not whether it still deletes what they did see. `sayRestored` stops when `spec.restoreFrom` is empty.
+- [ ] **Approvers aren't told that a path has no backup** (seen). Without `spec.restoreTime`, chorister doesn't look into the bucket, so a request with a path
+      where nothing is has no warning, and the database never starts.
 - [ ] **Files of a deleted database stay in the bucket for good.** Nobody deletes them, and they are encrypted only if the bucket does that.
 - [ ] **Grafana loses users and dashboards that people added** when its pod starts again: it has no volume.
 - [ ] **Production in a second cluster isn't fit for use** (by reading). With the admission rules over there, promotions fail and
