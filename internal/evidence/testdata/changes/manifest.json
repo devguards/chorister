@@ -1,74 +1,74 @@
 {
-  "format": 26,
+  "format": 27,
   "application": "bank",
-  "collectedAt": "2026-12-26T03:09:44.262635971Z",
+  "collectedAt": "2026-12-26T05:52:15.719733543Z",
   "collectedBy": "ada@example.com",
-  "cluster": "403c3693-daec-4a48-8f1e-6dde268f61d1",
+  "cluster": "5378d8fa-bfdc-49c6-a233-9a5f9b0fd3bd",
   "tool": "dev",
   "period": {
-    "from": "2026-09-27T03:09:44.604979605Z",
-    "to": "2026-12-26T03:09:44.604979605Z"
+    "from": "2026-09-27T05:52:16.114582795Z",
+    "to": "2026-12-26T05:52:16.114582795Z"
   },
   "missing": [],
   "files": [
     {
       "name": "SUMMARY.html",
-      "sha256": "064c07605f2ec72556c2c9cf9fa25d0cd8c2d041f5664db6bc0d52925c7328c8",
-      "size": 69574,
+      "sha256": "3c34284c843c7dc63ceee4aebcba3a69dbd5bf60c703abb9bd35a8bec4e9118c",
+      "size": 70311,
       "about": "What the other files say, in words, as a page for a browser. Start here"
     },
     {
       "name": "SUMMARY.md",
-      "sha256": "611ee7cc433ca60c8306169e50093e370c9ff2413e8b2a509b86e955daa90ebf",
-      "size": 43794,
+      "sha256": "34257bae3a3d53383f1e86ca9f285f54674cffb31bcd0cf75d734c6958281f03",
+      "size": 44404,
       "about": "The same as plain text (Markdown)"
     },
     {
       "name": "application.json",
-      "sha256": "b7123c1cf20b4fc641bc09ddfe7b83f78ca056ce43df6a1b86ec309293e63b50",
-      "size": 16926,
+      "sha256": "f9851e8ebde33765fde802dffb7629604dbaf809187fcd885440522b5a1df1ad",
+      "size": 17010,
       "about": "What the application declares, with its sandboxes and its openings to the internet"
     },
     {
       "name": "access.json",
-      "sha256": "808112bbd4cf3490384ebd198b5ad3c786f86cd3d9227cfa688610a1802c8c7d",
+      "sha256": "35964e6c261cc40a3fc01513c1b6b481f49a707a1ff8eda0ec8b24ba4060887d",
       "size": 11782,
       "about": "Who can reach what, compared with what is declared"
     },
     {
       "name": "policies.json",
-      "sha256": "e02af0ef16b1daed9ac6fd724dbf573de418226900b4d0a7118745218b0d0750",
+      "sha256": "daf3e7eed2c00e663ca3fa530565ddce99771db0f01f53a39fe9770a95fdf3f9",
       "size": 20542,
       "about": "The network policies behind that: those of the application and for the whole cluster, and those of others that open a path to it"
     },
     {
       "name": "promotions.json",
-      "sha256": "69a3b772c98618ab57a8b9d77c1fc26084242b97e0a3bcc04c04e3591c21c578",
-      "size": 16115,
+      "sha256": "b87a001bb682d3436d1cd6aae485ff759e3a6d6a2aaab5c42a61d1df03b861f4",
+      "size": 16672,
       "about": "All requests to change production that still exist, with who asked and who approved"
     },
     {
       "name": "memberships.json",
-      "sha256": "43e58bd5b7181405bc25696c601362458f978f48450562ce8355f965e406f172",
-      "size": 8973,
+      "sha256": "d15a5c33fa2634e6ea5d5c7013de14d5fec05ab6902b0de205bb5fa53949397c",
+      "size": 9851,
       "about": "Who was given access to the application, with which role and until when"
     },
     {
       "name": "scans.json",
-      "sha256": "b06e9e01b05e3835867ea24f7387aac97690a91cd570f99de77bdb63c838f78d",
+      "sha256": "d7483e60b53e92551cee54e9a08c6b5f87f016c3e183bc8d7e13ec33c6a2979a",
       "size": 2999,
       "about": "Results of the scans of container images for known vulnerabilities"
     },
     {
       "name": "compliance.json",
-      "sha256": "ecba319bed152cc1db9074b61702cd88fc1dfdb2e7436a8cead2a22edb2d99b2",
-      "size": 22070,
+      "sha256": "5cdd9e18287d70d905b350d72c7b28cf615ad5e8dd20d5e2d37f7ccf6f985d3f",
+      "size": 22181,
       "about": "The checks of the application and the cluster, each with what was looked at"
     },
     {
       "name": "audit-log.json",
-      "sha256": "6cbd9238d2612448934484a89ec692749bcba950ecd0784f4d0e408ecc2db51a",
-      "size": 53021,
+      "sha256": "3eac30413a61f5c19a61c13de32defd64b15bf2f199b8ade43545d158d7f16bc",
+      "size": 54231,
       "about": "The audit log of the period as it is stored, with the numbers and hashes that show gaps and changes. It covers every application in the cluster"
     }
   ]

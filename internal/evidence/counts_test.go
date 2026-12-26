@@ -71,7 +71,7 @@ func TestTheRemarkStandsBesideTheApprover(t *testing.T) {
 			[]string{"given in the period: 1. None has a remark about the approver"}, []string{"(remark"}},
 		"no approval": {nil, []audit.Event{declared, asked}, []string{"given in the period: 0.\n"}, []string{"remark"}},
 		"of a promotion": {promotion(remark), []audit.Event{declared},
-			[]string{"**1 approval of a promotion has a remark about the approver** too", "approved by ben@example.com (org-admin) at 2025-03-04 12:00:00. Remark: " + remark}, nil},
+			[]string{"approved by ben@example.com (org-admin) at 2025-03-04 12:00:00. Remark: " + remark}, nil},
 		"of a promotion, none": {promotion(""), []audit.Event{declared}, nil, []string{"emark"}},
 	} {
 		t.Run(name, func(t *testing.T) {

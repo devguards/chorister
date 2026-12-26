@@ -30,19 +30,12 @@ import (
 
 // sayRemarks says at the top how many approvals have a remark about the approver.
 func (s *summary) sayRemarks() {
-	given, remarked, promotions := 0, 0, 0
+	given, remarked := 0, 0
 	for _, e := range s.events() {
 		if e.Seq > 0 && e.Action == actionOpeningApproved {
 			given++
 			if e.Details["remarks"] != "" {
 				remarked++
-			}
-		}
-	}
-	for i := range s.c.promotions {
-		for _, a := range s.c.promotions[i].Status.Approvals {
-			if a.Remark != "" {
-				promotions++
 			}
 		}
 	}
@@ -53,9 +46,6 @@ func (s *summary) sayRemarks() {
 		said += fmt.Sprintf(". **%s a remark about the approver**%s. It stands beside the name in part 2", number(remarked, "of them has", "of them have"), example)
 	case given > 0:
 		said += ". None has a remark about the approver"
-	}
-	if promotions > 0 {
-		said += fmt.Sprintf(". **%s a remark about the approver** too, see part 3", number(promotions, "approval of a promotion has", "approvals of promotions have"))
 	}
 	s.line("Approvals of what the application opens, given in the period: %s.\n", said)
 }

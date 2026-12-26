@@ -5,11 +5,12 @@
     "metadata": {
       "name": "dana-payments",
       "namespace": "cho-system",
-      "uid": "28733ce9-8725-42b8-bbcb-a67a5a513197",
+      "uid": "5910d03c-41a4-4592-861f-3c0d1d343c42",
       "generation": 1,
-      "creationTimestamp": "2026-12-26T03:09:23Z",
+      "creationTimestamp": "2026-12-26T05:51:52Z",
       "annotations": {
-        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-26T03:09:23Z\",\"first\":\"2026-12-26T03:09:23Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-26T05:51:52Z\",\"first\":\"2026-12-26T05:51:52Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]",
+        "chorister.dev/written-by": "{\"generation\":1,\"by\":[{\"user\":\"ada@example.com\",\"at\":\"2026-12-26T05:51:52.249374257Z\"}],\"seal\":\"1b8e375fdae6e16d59eed73c9120a83d260b1ccbf457f475188c7d32726127b2\"}"
       },
       "finalizers": [
         "chorister.dev/membership-access"
@@ -28,7 +29,7 @@
           "type": "Ready",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:24Z",
+          "lastTransitionTime": "2026-12-26T05:51:53Z",
           "reason": "Reconciled",
           "message": "View-only RoleBinding created in production namespace bank-payments; role \"developer\" bound in owned sandbox namespaces"
         }
@@ -66,11 +67,12 @@
     "metadata": {
       "name": "erin-reports",
       "namespace": "cho-system",
-      "uid": "4024bae7-22d9-40c9-90b0-79a3ec8c5fcc",
+      "uid": "7dc89f6b-9a7a-4993-81cd-29c7bfba1ab6",
       "generation": 1,
-      "creationTimestamp": "2026-12-26T03:09:25Z",
+      "creationTimestamp": "2026-12-26T05:51:53Z",
       "annotations": {
-        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-26T03:09:25Z\",\"first\":\"2026-12-26T03:09:25Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-26T05:51:53Z\",\"first\":\"2026-12-26T05:51:53Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]",
+        "chorister.dev/written-by": "{\"generation\":1,\"by\":[{\"user\":\"ada@example.com\",\"at\":\"2026-12-26T05:51:53.896951604Z\"}],\"seal\":\"9b9ef7ef1711d1337069dcbe9c64bbc25794f34d55400c6adc2e055176e9880a\"}"
       },
       "finalizers": [
         "chorister.dev/membership-access"
@@ -89,7 +91,7 @@
           "type": "Ready",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:25Z",
+          "lastTransitionTime": "2026-12-26T05:51:53Z",
           "reason": "Reconciled",
           "message": "View-only RoleBinding created in production namespace bank-reports; role \"developer\" bound in owned sandbox namespaces"
         }
@@ -127,11 +129,12 @@
     "metadata": {
       "name": "olga-payments",
       "namespace": "cho-system",
-      "uid": "dcea566c-3989-4eda-ba7f-6d8a7994af36",
+      "uid": "eba50df9-4b41-4b24-9269-a6f12583945d",
       "generation": 1,
-      "creationTimestamp": "2026-12-26T03:09:26Z",
+      "creationTimestamp": "2026-12-26T05:51:54Z",
       "annotations": {
-        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-26T03:09:26Z\",\"first\":\"2026-12-26T03:09:26Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ivan@example.com\",\"what\":\"spec\",\"at\":\"2026-12-26T05:51:54Z\",\"first\":\"2026-12-26T05:51:54Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]",
+        "chorister.dev/written-by": "{\"generation\":1,\"by\":[{\"user\":\"ivan@example.com\",\"at\":\"2026-12-26T05:51:54.538276247Z\"}],\"seal\":\"6c3f47982fe51b93a00e879c890a3e4486fe1816928c133cfcfc3bf7c0c10f31\"}"
       },
       "finalizers": [
         "chorister.dev/membership-access"
@@ -150,7 +153,7 @@
           "type": "Ready",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:26Z",
+          "lastTransitionTime": "2026-12-26T05:51:54Z",
           "reason": "Reconciled",
           "message": "View-only RoleBinding created in production namespace bank-payments; role \"org-admin\" bound in owned sandbox namespaces"
         }
@@ -166,7 +169,7 @@
           "role=org-admin",
           "source=manual",
           "state=Active",
-          "askedBy=ada@example.com"
+          "askedBy=ivan@example.com"
         ],
         "specParts": {
           "application": "4e1d7abb8a7eb004f99440d0f35dcc1d6f240760bd0773d352b1525bbd565e6d",
@@ -188,11 +191,12 @@
     "metadata": {
       "name": "olga-reports",
       "namespace": "cho-system",
-      "uid": "caa4a64a-6e99-4dc7-9582-431d9adba0d7",
+      "uid": "18a99028-aaee-4bc9-aae5-a0a0f3954129",
       "generation": 1,
-      "creationTimestamp": "2026-12-26T03:09:26Z",
+      "creationTimestamp": "2026-12-26T05:51:54Z",
       "annotations": {
-        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ada@example.com\",\"what\":\"spec\",\"at\":\"2026-12-26T03:09:26Z\",\"first\":\"2026-12-26T03:09:26Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"ivan@example.com\",\"what\":\"spec\",\"at\":\"2026-12-26T05:51:54Z\",\"first\":\"2026-12-26T05:51:54Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]",
+        "chorister.dev/written-by": "{\"generation\":1,\"by\":[{\"user\":\"ivan@example.com\",\"at\":\"2026-12-26T05:51:54.745112701Z\"}],\"seal\":\"6cde9af1e7c42c4d8fc1c73d941a298e175b02ad2ea82bec4410afaa8165540f\"}"
       },
       "finalizers": [
         "chorister.dev/membership-access"
@@ -211,7 +215,7 @@
           "type": "Ready",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:26Z",
+          "lastTransitionTime": "2026-12-26T05:51:54Z",
           "reason": "Reconciled",
           "message": "View-only RoleBinding created in production namespace bank-reports; role \"org-admin\" bound in owned sandbox namespaces"
         }
@@ -227,7 +231,7 @@
           "role=org-admin",
           "source=manual",
           "state=Active",
-          "askedBy=ada@example.com"
+          "askedBy=ivan@example.com"
         ],
         "specParts": {
           "application": "4e1d7abb8a7eb004f99440d0f35dcc1d6f240760bd0773d352b1525bbd565e6d",

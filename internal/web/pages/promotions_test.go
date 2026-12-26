@@ -81,6 +81,22 @@ func TestThePageShowsTheWaysOfARequest(t *testing.T) {
 	}
 }
 
+// Those who changed the sandbox can't approve, so whoever decides on the page has to see who they are.
+func TestThePageShowsWhoChangedTheSandbox(t *testing.T) {
+	for want, content := range map[string]*choristerv1alpha1.PromotionContent{
+		">Changed the sandbox: bob@example.com, unknown<": {Editors: []choristerv1alpha1.ContentEditor{{User: "bob@example.com"}, {User: choristerv1alpha1.UnknownEditor}}},
+		"": {},
+	} {
+		var page bytes.Buffer
+		if err := PromotionsPage([]query.PromotionInfo{{Name: "shop-web-x", RequestedBy: "dana@example.com", Content: content}}, query.PromotionFilter{}, nil).Render(t.Context(), &page); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(page.Bytes(), []byte(want)) || want == "" && bytes.Contains(page.Bytes(), []byte("Changed the sandbox")) {
+			t.Errorf("the page should have %q:\n%s", want, page.String())
+		}
+	}
+}
+
 // Somebody asks for less protection, and nobody approved it yet: then the old rules still count.
 func TestThePageOfAnApplicationShowsWhatCounts(t *testing.T) {
 	app := &choristerv1alpha1.ChoApplication{

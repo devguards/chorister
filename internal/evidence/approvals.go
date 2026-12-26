@@ -282,6 +282,9 @@ func (c *comparison) compareContent() {
 		c.same(e, "as the volume claims that it leaves behind", says["leaves"], e.Details["leaves"])
 		c.same(e, "as the data that is there already", says["startsWith"], e.Details["startsWith"])
 		c.same(e, "as what approvers were warned of", says["warnings"], e.Details["warnings"])
+		if editors := e.Details[choristerv1alpha1.EditorsDetail]; editors != "" {
+			c.same(e, "as those who changed the sandbox", says[choristerv1alpha1.EditorsDetail], editors)
+		}
 		if len(c.wrong) > before {
 			return // It is the same for the other events.
 		}

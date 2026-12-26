@@ -463,7 +463,7 @@ func (s *summary) promotionSection() {
 		"These are all requests that still exist, also older ones. Requests that were deleted are only in the audit log.\n")
 	if d := s.c.declared; d != nil {
 		rule := opening.InForceUnverified(&d.Application).Spec.Policy.Promotion
-		s.line("The application now asks for %s, by somebody with one of these roles: %s. Nobody can approve their own request.\n",
+		s.line("The application now asks for %s, by somebody with one of these roles: %s. "+ownApproval+"\n",
 			number(rule.RequiredApprovers, "approval", "approvals"), texts(rule.AllowedRoles))
 	}
 	if len(s.c.promotions) == 0 {
@@ -476,8 +476,16 @@ func (s *summary) promotionSection() {
 		return a.CreationTimestamp.Compare(b.CreationTimestamp.Time)
 	})
 	rows := [][]string{}
+	logged := map[string]*loggedRequest{}
+	for _, r := range s.requests() { // Another one can have had the name before.
+		logged[r.events[0].Namespace+"/"+nameIn(&r.events[0])] = r
+	}
 	for i := range s.c.promotions {
 		p := &s.c.promotions[i]
+		editors := noted(logged[p.Namespace+"/"+p.Name])
+		if p.Status.Content != nil && len(p.Status.Content.Editors) > 0 {
+			editors = p.Status.Content.EditorsText()
+		}
 		decided := []string{}
 		for _, a := range p.Status.Approvals {
 			said := fmt.Sprintf("approved by %s (%s) at %s%s", text(a.Approver), text(a.Role), when(&a.ApprovedAt), s.d.event(p, approved, a.Approver))
@@ -504,9 +512,10 @@ func (s *summary) promotionSection() {
 			state += ". " + text(c.Message)
 		}
 		rows = append(rows, []string{at(p.CreationTimestamp.Time), text(p.Spec.Domain), text(p.Spec.RequestedBy) + s.d.event(p, requested, p.Spec.RequestedBy),
-			strings.Join(decided, "; "), state, texts(what), text(p.Name)})
+			text(cmp.Or(editors, notNoted)), strings.Join(decided, "; "), state, texts(what), text(p.Name)})
 	}
-	s.table([]string{"Asked at", "Domain", "Asked by", "Decided", "State", "What", "Request"}, rows)
+	s.table([]string{"Asked at", "Domain", "Asked by", editorsColumn, "Decided", "State", "What", "Request"}, rows)
+	s.line(editorsLine)
 	about := &aboutRequests{}
 	for i := range s.c.promotions { // the order of the table
 		about.add(s.c.promotions[i].Name)

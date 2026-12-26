@@ -171,7 +171,7 @@ func TestDeletedApplication(t *testing.T) {
 		"were not all in force**: chorister-rights. It was still so when the application was deleted",
 		"The application is gone, so nobody can look any more whether somebody did",
 		"**Critical vulnerabilities**: domain web, a scan found 2",
-		"| 2025-03-05 12:00:00 | web | dana@example.com (event 5) | approved by olga@example.com (org-admin) at 2025-03-06 12:00:00 (event 6) | Completed | ChoCompute/api shop/api:1@sha256:abababababab |",
+		"| 2025-03-05 12:00:00 | web | dana@example.com (event 5) | not on record | approved by olga@example.com (org-admin) at 2025-03-06 12:00:00 (event 6) | Completed | ChoCompute/api shop/api:1@sha256:abababababab |",
 		"| dana@example.com | web | developer | 2025-03-03 12:00:00 | ada@example.com (event 3) | 2025-03-12 12:00:00 | Removed, ada@example.com (event 12) |",
 	}, []string{"Nothing was found wrong", "Wrong now", "What happened before", "Pass", "webhooks that check", "| Webhooks missing"})
 	if n := strings.Count(rest, "Nothing can be shown here any more"); n != 3 {

@@ -290,6 +290,7 @@ func (s *summary) sayWebhooks(events []uint64) {
 // findOwnApprovals finds requests that fewer people approved than the application asked for, if
 // those who changed the content themselves don't count. With one approval the rules ask for
 // nobody besides the one who asks and the one who approves, so that isn't wrong, but somebody should look at it.
+// chorister refuses such an approval if it has who changed the sandbox on record, so these are from before it had.
 func (s *summary) findOwnApprovals(f *findings) {
 	if s.c.log == nil {
 		return
@@ -326,7 +327,7 @@ func (s *summary) findOwnApprovals(f *findings) {
 	if len(allowed) > 0 {
 		f.allowed = append(f.allowed, finding{title: "Whoever approved a change to production also wrote it", detail: firstOf(allowed),
 			advice: "No other approver saw the change. Let somebody who didn't write it look at what it did in production, which part 3 lists. " +
-				"To rule this out, let the application ask for 2 approvals (requiredApprovers)",
+				"chorister now refuses the approval of anybody whom it has on record as having changed the sandbox",
 			look: []string{"part 3"}, events: events})
 	}
 }
@@ -341,7 +342,7 @@ func firstOf(requests []string) string {
 }
 
 // findUnknownAuthors finds approved requests of which the log can't say who made what they copy:
-// an approver can be the one, and chorister allows that if the application asks for one approval.
+// an approver can be the one. If chorister looked at that itself when they approved, that is an answer.
 func (s *summary) findUnknownAuthors(f *findings) {
 	if s.c.log == nil {
 		return
@@ -349,6 +350,9 @@ func (s *summary) findUnknownAuthors(f *findings) {
 	var requests []string
 	for _, a := range s.authorships() {
 		why := a.unknown()
+		if !slices.ContainsFunc(a.request.events, func(e audit.Record) bool { return e.Action == approved && a.request.check(&e) != approverChecked }) {
+			why = ""
+		}
 		for _, w := range a.authors {
 			if why == "" && (w.name == actorNobody || w.name == edits.Controller) {
 				why = "chorister can't tell who " + strings.Join(w.changes, ", ")

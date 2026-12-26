@@ -852,6 +852,7 @@ func (s *summary) sayChanges() {
 		s.line("**%s for approval now**, and what is asked for is closed until then. Part 2 says what it is and who asked.\n", number(waits, "request waits", "requests wait"))
 	}
 	s.sayRemarks()
+	s.sayPromotionApprovals()
 }
 
 // linkApproval is said wherever the bundle says how production changes.

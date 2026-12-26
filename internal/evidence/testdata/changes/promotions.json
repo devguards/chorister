@@ -5,11 +5,11 @@
     "metadata": {
       "name": "bank-payments-first",
       "namespace": "cho-system",
-      "uid": "9193e4c3-fc30-4823-b937-ad681b2a83b5",
+      "uid": "4fbc3bd3-407b-4ab0-a929-ffd85f807880",
       "generation": 1,
-      "creationTimestamp": "2026-12-26T03:09:29Z",
+      "creationTimestamp": "2026-12-26T05:51:59Z",
       "annotations": {
-        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"dana@example.com\",\"what\":\"spec\",\"at\":\"2026-12-26T03:09:29Z\",\"first\":\"2026-12-26T03:09:29Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"dana@example.com\",\"what\":\"spec\",\"at\":\"2026-12-26T05:51:59Z\",\"first\":\"2026-12-26T05:51:59Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
       },
       "finalizers": [
         "chorister.dev/promotion-audit"
@@ -27,7 +27,7 @@
           "type": "ImagesResolved",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:29Z",
+          "lastTransitionTime": "2026-12-26T05:51:59Z",
           "reason": "DigestsFound",
           "message": "Images are requested by digest (1), so a tag that moves later changes nothing"
         },
@@ -35,7 +35,7 @@
           "type": "Pending",
           "status": "False",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:30Z",
+          "lastTransitionTime": "2026-12-26T05:52:00Z",
           "reason": "NotWaiting",
           "message": "The promotion request doesn't wait for approvals anymore"
         },
@@ -43,7 +43,7 @@
           "type": "SecurityScanReady",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:30Z",
+          "lastTransitionTime": "2026-12-26T05:52:00Z",
           "reason": "ScanCompleted",
           "message": "Scanned 1 images with signature-scanner: nothing critical"
         },
@@ -51,7 +51,7 @@
           "type": "Approved",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:30Z",
+          "lastTransitionTime": "2026-12-26T05:52:00Z",
           "reason": "ApprovalsComplete",
           "message": "1 of 1 required approvals received, by the rules in generation 1 of application bank"
         },
@@ -59,7 +59,7 @@
           "type": "Executing",
           "status": "False",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:30Z",
+          "lastTransitionTime": "2026-12-26T05:52:00Z",
           "reason": "CopyingManifests",
           "message": "Started copying sandbox resources to production namespace, by the rules in generation 1 of application bank"
         },
@@ -67,7 +67,7 @@
           "type": "Copied",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:30Z",
+          "lastTransitionTime": "2026-12-26T05:52:00Z",
           "reason": "ResourcesCopied",
           "message": "Resources copied to production namespace bank-payments"
         },
@@ -75,7 +75,7 @@
           "type": "RolledOut",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:30Z",
+          "lastTransitionTime": "2026-12-26T05:52:00Z",
           "reason": "Running",
           "message": "The promoted resources run in production"
         },
@@ -83,7 +83,7 @@
           "type": "Completed",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:30Z",
+          "lastTransitionTime": "2026-12-26T05:52:00Z",
           "reason": "PromotionComplete",
           "message": "The promoted resources run in production"
         }
@@ -99,7 +99,13 @@
       "phase": "Completed",
       "content": {
         "hash": "4d7d39e665d3d1119ca6d3e1393ec7c44dfc4a486f684244d19a8bccb5ce8d70",
-        "readAt": "2026-12-26T03:09:29.752779Z",
+        "readAt": "2026-12-26T05:51:59.336062Z",
+        "editors": [
+          {
+            "user": "dana@example.com",
+            "since": "2026-12-26T05:51:58.000000Z"
+          }
+        ],
         "resources": [
           {
             "kind": "ChoCompute",
@@ -160,9 +166,9 @@
         {
           "approver": "olga@example.com",
           "role": "org-admin",
-          "approvedAt": "2026-12-26T03:09:30Z",
+          "approvedAt": "2026-12-26T05:51:59Z",
           "applicationGeneration": 1,
-          "seal": "b7254994a7ca37b9447320902cc47dd5a9ee20865323de46350f406eece1b024"
+          "seal": "12e763dce535fce8db0bf84ce922173fbc68b891482ae9be5039665fe8e2ddc7"
         }
       ]
     }
@@ -173,11 +179,11 @@
     "metadata": {
       "name": "bank-payments-second",
       "namespace": "cho-system",
-      "uid": "74a670ec-f49e-4122-ba60-7fa8d98138c9",
+      "uid": "488fde30-c82b-4623-a504-79454f0147fe",
       "generation": 1,
-      "creationTimestamp": "2026-12-26T03:09:35Z",
+      "creationTimestamp": "2026-12-26T05:52:05Z",
       "annotations": {
-        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"dana@example.com\",\"what\":\"spec\",\"at\":\"2026-12-26T03:09:35Z\",\"first\":\"2026-12-26T03:09:35Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"dana@example.com\",\"what\":\"spec\",\"at\":\"2026-12-26T05:52:05Z\",\"first\":\"2026-12-26T05:52:05Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
       },
       "finalizers": [
         "chorister.dev/promotion-audit"
@@ -195,7 +201,7 @@
           "type": "ImagesResolved",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:35Z",
+          "lastTransitionTime": "2026-12-26T05:52:05Z",
           "reason": "DigestsFound",
           "message": "Images are requested by digest (1), so a tag that moves later changes nothing"
         },
@@ -203,7 +209,7 @@
           "type": "Pending",
           "status": "False",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:35Z",
+          "lastTransitionTime": "2026-12-26T05:52:06Z",
           "reason": "NotWaiting",
           "message": "The promotion request doesn't wait for approvals anymore"
         },
@@ -211,7 +217,7 @@
           "type": "SecurityScanReady",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:35Z",
+          "lastTransitionTime": "2026-12-26T05:52:06Z",
           "reason": "ScanCompleted",
           "message": "Scanned 1 images with signature-scanner: nothing critical"
         },
@@ -219,7 +225,7 @@
           "type": "Approved",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:35Z",
+          "lastTransitionTime": "2026-12-26T05:52:06Z",
           "reason": "ApprovalsComplete",
           "message": "1 of 1 required approvals received, by the rules in generation 1 of application bank"
         },
@@ -227,7 +233,7 @@
           "type": "Executing",
           "status": "False",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:36Z",
+          "lastTransitionTime": "2026-12-26T05:52:06Z",
           "reason": "CopyingManifests",
           "message": "Started copying sandbox resources to production namespace, by the rules in generation 1 of application bank"
         },
@@ -235,7 +241,7 @@
           "type": "Copied",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:36Z",
+          "lastTransitionTime": "2026-12-26T05:52:06Z",
           "reason": "ResourcesCopied",
           "message": "Resources copied to production namespace bank-payments"
         },
@@ -243,7 +249,7 @@
           "type": "RolledOut",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:36Z",
+          "lastTransitionTime": "2026-12-26T05:52:06Z",
           "reason": "Running",
           "message": "The promoted resources run in production"
         },
@@ -251,7 +257,7 @@
           "type": "Completed",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:36Z",
+          "lastTransitionTime": "2026-12-26T05:52:06Z",
           "reason": "PromotionComplete",
           "message": "The promoted resources run in production"
         }
@@ -267,7 +273,17 @@
       "phase": "Completed",
       "content": {
         "hash": "e2d96f576641583991a93adc7a0ea93ec1d9a9fdf8cc4fc003994617b45bf767",
-        "readAt": "2026-12-26T03:09:35.371612Z",
+        "readAt": "2026-12-26T05:52:05.534300Z",
+        "editors": [
+          {
+            "user": "dana@example.com",
+            "since": "2026-12-26T05:52:05.000000Z"
+          },
+          {
+            "user": "erin@example.com",
+            "since": "2026-12-26T05:52:05.000000Z"
+          }
+        ],
         "resources": [
           {
             "kind": "ChoCompute",
@@ -320,9 +336,9 @@
         {
           "approver": "olga@example.com",
           "role": "org-admin",
-          "approvedAt": "2026-12-26T03:09:35Z",
+          "approvedAt": "2026-12-26T05:52:05Z",
           "applicationGeneration": 1,
-          "seal": "2dc9187451c433ef3fb35a869505c7f52da059de3545e8022d66a5d6bc4d861a"
+          "seal": "188afe01d9329793976ae85d874404ddfb31b105ce23aa5a4919c973c56725f8"
         }
       ]
     }
@@ -333,11 +349,11 @@
     "metadata": {
       "name": "bank-reports-first",
       "namespace": "cho-system",
-      "uid": "723de02d-82f5-45ce-9383-859a79fde4f8",
+      "uid": "b77ab004-05f6-4c57-9299-45538f4d8028",
       "generation": 1,
-      "creationTimestamp": "2026-12-26T03:09:32Z",
+      "creationTimestamp": "2026-12-26T05:52:02Z",
       "annotations": {
-        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"erin@example.com\",\"what\":\"spec\",\"at\":\"2026-12-26T03:09:32Z\",\"first\":\"2026-12-26T03:09:32Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
+        "chorister.dev/edits": "[{\"seq\":1,\"user\":\"erin@example.com\",\"what\":\"spec\",\"at\":\"2026-12-26T05:52:02Z\",\"first\":\"2026-12-26T05:52:02Z\",\"generation\":1,\"count\":1,\"webhooks\":[\"mutating-webhook-configuration\"]}]"
       },
       "finalizers": [
         "chorister.dev/promotion-audit"
@@ -355,7 +371,7 @@
           "type": "ImagesResolved",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:32Z",
+          "lastTransitionTime": "2026-12-26T05:52:02Z",
           "reason": "DigestsFound",
           "message": "Images are requested by digest (1), so a tag that moves later changes nothing"
         },
@@ -363,7 +379,7 @@
           "type": "Pending",
           "status": "False",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:33Z",
+          "lastTransitionTime": "2026-12-26T05:52:03Z",
           "reason": "NotWaiting",
           "message": "The promotion request doesn't wait for approvals anymore"
         },
@@ -371,7 +387,7 @@
           "type": "SecurityScanReady",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:33Z",
+          "lastTransitionTime": "2026-12-26T05:52:03Z",
           "reason": "ScanCompleted",
           "message": "Scanned 1 images with signature-scanner: nothing critical"
         },
@@ -379,7 +395,7 @@
           "type": "Approved",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:33Z",
+          "lastTransitionTime": "2026-12-26T05:52:03Z",
           "reason": "ApprovalsComplete",
           "message": "1 of 1 required approvals received, by the rules in generation 1 of application bank"
         },
@@ -387,7 +403,7 @@
           "type": "Executing",
           "status": "False",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:33Z",
+          "lastTransitionTime": "2026-12-26T05:52:03Z",
           "reason": "CopyingManifests",
           "message": "Started copying sandbox resources to production namespace, by the rules in generation 1 of application bank"
         },
@@ -395,7 +411,7 @@
           "type": "Copied",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:33Z",
+          "lastTransitionTime": "2026-12-26T05:52:03Z",
           "reason": "ResourcesCopied",
           "message": "Resources copied to production namespace bank-reports"
         },
@@ -403,7 +419,7 @@
           "type": "RolledOut",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:33Z",
+          "lastTransitionTime": "2026-12-26T05:52:03Z",
           "reason": "Running",
           "message": "The promoted resources run in production"
         },
@@ -411,7 +427,7 @@
           "type": "Completed",
           "status": "True",
           "observedGeneration": 1,
-          "lastTransitionTime": "2026-12-26T03:09:33Z",
+          "lastTransitionTime": "2026-12-26T05:52:03Z",
           "reason": "PromotionComplete",
           "message": "The promoted resources run in production"
         }
@@ -427,7 +443,13 @@
       "phase": "Completed",
       "content": {
         "hash": "9ece525f0bd49d76399c3210f20d2e46bb8d37828b62ab9deb538aa98b01a80d",
-        "readAt": "2026-12-26T03:09:32.590765Z",
+        "readAt": "2026-12-26T05:52:02.649655Z",
+        "editors": [
+          {
+            "user": "erin@example.com",
+            "since": "2026-12-26T05:52:02.000000Z"
+          }
+        ],
         "resources": [
           {
             "kind": "ChoCompute",
@@ -468,9 +490,9 @@
         {
           "approver": "olga@example.com",
           "role": "org-admin",
-          "approvedAt": "2026-12-26T03:09:33Z",
+          "approvedAt": "2026-12-26T05:52:03Z",
           "applicationGeneration": 1,
-          "seal": "1782028e4226678216b2423230fc515c36daa97fc39784d0c29140627c5e7751"
+          "seal": "95ea653975e677378b8b9e6ae6f40cc0d31e805f0b09b0b5d9ad9e858e90f314"
         }
       ]
     }

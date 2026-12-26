@@ -17,6 +17,7 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"slices"
@@ -126,8 +127,16 @@ type PromotionRejection struct {
 	Seal string `json:"seal,omitempty"`
 }
 
-// UnknownEditor stands for whoever changed something while chorister's webhook was off.
-const UnknownEditor = "unknown"
+const (
+	// UnknownEditor stands for whoever changed something while chorister's webhook was off.
+	UnknownEditor = "unknown"
+
+	// EditorsDetail has the editors in the events about a request. An event without it is from before chorister looked at them.
+	EditorsDetail = "editors"
+
+	// noEditors is there if it looked and there were none.
+	noEditors = "nobody"
+)
 
 // ContentEditor is somebody who changed what a promotion copies.
 type ContentEditor struct {
@@ -252,7 +261,6 @@ func (c *PromotionContent) Details() map[string]string {
 		"startsWith": texts(c.StartsWith, "; "),
 		"warnings":   strings.Join(c.Warnings, "; "),
 		"ways":       strings.Join(c.Ways, "; "),
-		"editors":    c.EditorsText(),
 	} {
 		if text != "" {
 			details[name] = text
@@ -260,6 +268,7 @@ func (c *PromotionContent) Details() map[string]string {
 	}
 	if c.ReadAt != nil {
 		details["readAt"] = c.ReadAt.UTC().Format(metav1.RFC3339Micro)
+		details[EditorsDetail] = cmp.Or(c.EditorsText(), noEditors)
 	}
 	return details
 }

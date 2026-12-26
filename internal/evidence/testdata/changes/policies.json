@@ -3,7 +3,7 @@
     "apiVersion": "cilium.io/v2",
     "kind": "CiliumNetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:16Z",
+      "creationTimestamp": "2026-12-26T05:51:43Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -12,7 +12,7 @@
       },
       "name": "allow-dns",
       "namespace": "bank-payments",
-      "uid": "57e25348-2f5b-42b3-b06c-24a942f66b55"
+      "uid": "288890ce-7909-4668-afc0-5abc1665d3cf"
     },
     "spec": {
       "egress": [
@@ -82,7 +82,7 @@
     "apiVersion": "cilium.io/v2",
     "kind": "CiliumNetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:31Z",
+      "creationTimestamp": "2026-12-26T05:52:01Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -91,7 +91,7 @@
       },
       "name": "database-backups",
       "namespace": "bank-payments",
-      "uid": "717a3616-e6a4-4aa3-8b78-b877ba3d694c"
+      "uid": "6b1b8fa0-9f0f-4ac0-a8a0-364568ed80d1"
     },
     "spec": {
       "egress": [
@@ -169,7 +169,7 @@
     "apiVersion": "cilium.io/v2",
     "kind": "CiliumNetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:31Z",
+      "creationTimestamp": "2026-12-26T05:52:01Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -178,7 +178,7 @@
       },
       "name": "databases",
       "namespace": "bank-payments",
-      "uid": "e046f70f-33ce-4b22-978b-94f7e5cb7d15"
+      "uid": "e856e6c0-75da-4686-86bd-d5982c1dcbc9"
     },
     "spec": {
       "egress": [
@@ -190,7 +190,7 @@
             {
               "ports": [
                 {
-                  "port": "38217",
+                  "port": "36377",
                   "protocol": "TCP"
                 }
               ]
@@ -224,7 +224,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:16Z",
+      "creationTimestamp": "2026-12-26T05:51:43Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -233,7 +233,7 @@
       },
       "name": "allow-same-namespace",
       "namespace": "bank-payments",
-      "uid": "7b4c0a47-59c4-460f-946a-c8e466ae06bb"
+      "uid": "4c5a2eb9-1af8-4cb6-b56e-30fffecb1fba"
     },
     "spec": {
       "egress": [
@@ -265,7 +265,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:16Z",
+      "creationTimestamp": "2026-12-26T05:51:43Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -274,7 +274,7 @@
       },
       "name": "default-deny",
       "namespace": "bank-payments",
-      "uid": "7803faa9-9521-447d-9359-7a895d3ebbb4"
+      "uid": "f201ab4c-5415-4c54-9094-cac1c1532bfb"
     },
     "spec": {
       "podSelector": {},
@@ -288,7 +288,7 @@
     "apiVersion": "cilium.io/v2",
     "kind": "CiliumNetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:25Z",
+      "creationTimestamp": "2026-12-26T05:51:53Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -296,7 +296,7 @@
       },
       "name": "allow-dns",
       "namespace": "bank-payments-sandbox-dana",
-      "uid": "fd1023a2-8c02-4971-ba74-c5cba3aeaffa"
+      "uid": "24c02a43-5135-426a-a2e2-f48f04a731e5"
     },
     "spec": {
       "egress": [
@@ -366,7 +366,7 @@
     "apiVersion": "cilium.io/v2",
     "kind": "CiliumNetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:29Z",
+      "creationTimestamp": "2026-12-26T05:51:58Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -374,7 +374,7 @@
       },
       "name": "databases",
       "namespace": "bank-payments-sandbox-dana",
-      "uid": "0ba2eebb-14ca-4a0f-84e2-313e79b810e8"
+      "uid": "37337af4-c434-49c2-9553-9a7231b4d950"
     },
     "spec": {
       "egress": [
@@ -386,7 +386,7 @@
             {
               "ports": [
                 {
-                  "port": "38217",
+                  "port": "36377",
                   "protocol": "TCP"
                 }
               ]
@@ -420,7 +420,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:25Z",
+      "creationTimestamp": "2026-12-26T05:51:53Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -428,7 +428,7 @@
       },
       "name": "allow-same-namespace",
       "namespace": "bank-payments-sandbox-dana",
-      "uid": "36ca44fb-180e-4280-bea4-77df17f8d390"
+      "uid": "a3071fa2-a84f-420c-b31a-d05ca1944f9d"
     },
     "spec": {
       "egress": [
@@ -460,7 +460,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:25Z",
+      "creationTimestamp": "2026-12-26T05:51:53Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -468,7 +468,7 @@
       },
       "name": "default-deny",
       "namespace": "bank-payments-sandbox-dana",
-      "uid": "8e2851c7-a3a4-4fd1-97ff-1cbfcc54930f"
+      "uid": "019e111b-6322-482f-93ec-fa76c7dd7877"
     },
     "spec": {
       "podSelector": {},
@@ -482,7 +482,7 @@
     "apiVersion": "cilium.io/v2",
     "kind": "CiliumNetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:16Z",
+      "creationTimestamp": "2026-12-26T05:51:43Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -491,7 +491,7 @@
       },
       "name": "allow-dns",
       "namespace": "bank-reports",
-      "uid": "07bd8cdb-3b7b-46e3-9c82-1177151d5233"
+      "uid": "6e120778-047c-4a88-ba5b-c045a06099fa"
     },
     "spec": {
       "egress": [
@@ -561,7 +561,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:16Z",
+      "creationTimestamp": "2026-12-26T05:51:43Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -570,7 +570,7 @@
       },
       "name": "allow-same-namespace",
       "namespace": "bank-reports",
-      "uid": "c556d462-61b4-4682-8ded-d8bb38d2cb3e"
+      "uid": "8f521525-7dcd-409d-b955-cd9adae54c14"
     },
     "spec": {
       "egress": [
@@ -602,7 +602,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:31Z",
+      "creationTimestamp": "2026-12-26T05:52:01Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -612,7 +612,7 @@
       },
       "name": "database-allow-egress-to-payments-5432",
       "namespace": "bank-reports",
-      "uid": "c17e7aea-9c45-412f-8d97-1ddc88c27301"
+      "uid": "f03f648c-a42a-43d5-ab4e-b67de66a1b29"
     },
     "spec": {
       "egress": [
@@ -658,7 +658,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:16Z",
+      "creationTimestamp": "2026-12-26T05:51:43Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -667,7 +667,7 @@
       },
       "name": "default-deny",
       "namespace": "bank-reports",
-      "uid": "98bfab80-8ed8-45fe-8699-68f1a1e0c220"
+      "uid": "e2894ada-c494-471c-8759-98f3b269e684"
     },
     "spec": {
       "podSelector": {},
@@ -681,7 +681,7 @@
     "apiVersion": "cilium.io/v2",
     "kind": "CiliumNetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:25Z",
+      "creationTimestamp": "2026-12-26T05:51:54Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -689,7 +689,7 @@
       },
       "name": "allow-dns",
       "namespace": "bank-reports-sandbox-erin",
-      "uid": "c01dbabb-2731-43bf-82b9-38f110929af4"
+      "uid": "e7741406-022e-4a97-8bd9-181a77fc9b8e"
     },
     "spec": {
       "egress": [
@@ -759,7 +759,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:25Z",
+      "creationTimestamp": "2026-12-26T05:51:54Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -767,7 +767,7 @@
       },
       "name": "allow-same-namespace",
       "namespace": "bank-reports-sandbox-erin",
-      "uid": "079f59d4-85a5-453c-91a1-d85d6f292fcb"
+      "uid": "ca1e0069-48b3-4156-8e10-4e7b685cd018"
     },
     "spec": {
       "egress": [
@@ -799,7 +799,7 @@
     "apiVersion": "networking.k8s.io/v1",
     "kind": "NetworkPolicy",
     "metadata": {
-      "creationTimestamp": "2026-12-26T03:09:25Z",
+      "creationTimestamp": "2026-12-26T05:51:54Z",
       "generation": 1,
       "labels": {
         "chorister.dev/application": "bank",
@@ -807,7 +807,7 @@
       },
       "name": "default-deny",
       "namespace": "bank-reports-sandbox-erin",
-      "uid": "0be415d0-17ad-4eba-9f16-deb30b401fa6"
+      "uid": "f86eb034-0bf8-47f2-ba8a-5dd6d32ad6e0"
     },
     "spec": {
       "podSelector": {},

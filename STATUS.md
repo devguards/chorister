@@ -795,8 +795,12 @@ means:
   fails as `Unverified`. Both compare who
   asked, who approved, role, checksum and images in the requests with the audit log.
   Part 3 says what each request changes, archives and removes in production, which volume claims it leaves behind and which old data it starts with.
-  Part 3 also names, from the audit log, who changed in the sandbox what each request copies, since the last promotion
-  from it. It says so when an approver is one of them. That is wrong (part 1) only if the application asked for two or more approvals
+  Part 3 has who changed the sandbox beside who asked and who approved, and behind an approver what chorister remarked about them. The first
+  answer says for how many approvals of the period chorister checked that whoever gave it didn't ask and isn't on record as having changed the
+  sandbox, for how many it doesn't know everybody who did, and how many have a remark. It goes by the events: if they don't have
+  who changed the sandbox, as before chorister looked at that, it says that they don't show it.
+  Part 3 also names, from the audit log, what each of them changed there. It says so when an approver is one of them, which can only
+  be from before that check. That is wrong (part 1) only if the application asked for two or more approvals
   and too few are left without theirs.
   For an application that was deleted, the bundle is made from the audit log alone: who deleted it, what
   happened, who approved and who had access. It says what can't be shown any more, and `verify` accepts it only

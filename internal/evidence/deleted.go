@@ -458,7 +458,7 @@ func (s *summary) loggedPromotions() {
 	s.line("## 3. Who approved changes to production\n")
 	s.line("From `%s` alone: the requests are gone with the application, so nothing could be compared with them.\n", auditLogFile)
 	s.line("What runs in production changes only by a promotion: somebody asks to copy a sandbox there, and others approve. " + linkApproval +
-		"These are all requests that the audit log of the period has events about. Images are named with the beginning of their checksum.\n")
+		"" + ownApproval + " These are all requests that the audit log of the period has events about. Images are named with the beginning of their checksum.\n")
 	requests := s.requests()
 	rows := make([][]string, 0, len(requests))
 	about, took := &aboutRequests{}, map[string][]string{}
@@ -477,6 +477,9 @@ func (s *summary) loggedPromotions() {
 			switch e.Action {
 			case approved:
 				decide(fmt.Sprintf("approved by %s (%s)", text(e.Actor), text(e.Details["role"])))
+				if remark := e.Details["remarks"]; remark != "" {
+					decided[len(decided)-1] += ". Remark: " + text(remark)
+				}
 			case ended:
 				decide(fmt.Sprintf("the approval by %s ended", text(e.Details["named"])))
 			case rejected:
@@ -512,7 +515,7 @@ func (s *summary) loggedPromotions() {
 			decided = append(decided, "**no approval before it was carried out**")
 		}
 		e := &r.events[0]
-		rows = append(rows, []string{asked, text(e.Domain), by, strings.Join(decided, "; "), text(state), text(what), text(nameIn(e))})
+		rows = append(rows, []string{asked, text(e.Domain), by, text(cmp.Or(noted(r), notNoted)), strings.Join(decided, "; "), text(state), text(what), text(nameIn(e))})
 		about.add(nameIn(e))
 		items := append(restores(content), besides(content, slices.ContainsFunc(r.events, func(e audit.Record) bool { return e.Action == approved }))...)
 		if len(items) > 0 {
@@ -523,7 +526,8 @@ func (s *summary) loggedPromotions() {
 		s.line("The audit log of the period has none.\n")
 		return
 	}
-	s.table([]string{"Asked at", "Domain", "Asked by", "Decided", "Last state", "What", "Request"}, rows)
+	s.table([]string{"Asked at", "Domain", "Asked by", editorsColumn, "Decided", "Last state", "What", "Request"}, rows)
+	s.line(editorsLine)
 	s.authorSection(about)
 	if len(took) > 0 {
 		s.line("What these requests restore in production, take out of it or leave there if they are carried out, and what they warned of.\n")
