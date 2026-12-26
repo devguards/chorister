@@ -385,7 +385,11 @@ func (r *ChoApplicationReconciler) decideOpening(ctx context.Context, app *chori
 		req.Status.Phase, req.Status.WaitsFor = choristerv1alpha1.OpeningInForce, ""
 	} else {
 		req.Status.Phase, req.Status.WaitsFor = choristerv1alpha1.OpeningPending, state.WaitsFor
-		waiting.Message = shortened(fmt.Sprintf("Closed until somebody else approves: %s. Waits for %s. To approve: chorister approve %s", openingTexts(req.Spec.Opens), state.WaitsFor, req.Name))
+		where := req.Name
+		if req.Namespace != Namespace() { // where the command looks for it
+			where += " --namespace " + req.Namespace
+		}
+		waiting.Message = shortened(fmt.Sprintf("Closed until somebody else approves: %s. What is missing: %s. To approve: chorister approve %s", openingTexts(req.Spec.Opens), state.WaitsFor, where))
 		setCondition(&app.Status.Conditions, waiting)
 	}
 	if equality.Semantic.DeepEqual(before.Status, req.Status) {
