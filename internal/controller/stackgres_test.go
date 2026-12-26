@@ -1182,6 +1182,23 @@ var _ = Describe("A database with StackGres", func() {
 				return one
 			}
 			nameless := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "x"}}
+			pod := func(node string, phase corev1.PodPhase) client.Object {
+				one := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-0"}, Spec: corev1.PodSpec{NodeName: node}, Status: corev1.PodStatus{Phase: phase}}
+				one.Spec.Volumes = []corev1.Volume{{Name: "d", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data"}}}}
+				return one
+			}
+			patroni := func(at string) client.Object { // The time of an entry is of when the suite began, so the real one comes in withTime.
+				return &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main", Annotations: map[string]string{ //nolint:staticcheck // Patroni writes it.
+					"leader": "pay-main-0", "ttl": "30", "renewTime": at}}}
+			}
+			withTime := func(objects []client.Object) []client.Object {
+				for _, o := range objects {
+					if noted := o.GetAnnotations(); noted["renewTime"] == "now" {
+						noted["renewTime"] = time.Now().UTC().Format(time.RFC3339)
+					}
+				}
+				return objects
+			}
 			inProduction := func(path string) *choristerv1alpha1.ChoDatabase {
 				_, db := databaseAtWork()
 				db.Status.LastBackup = &choristerv1alpha1.DatabaseBackup{Path: path, StartedAt: made}
@@ -1194,7 +1211,7 @@ var _ = Describe("A database with StackGres", func() {
 				there.Status.Changes = &choristerv1alpha1.SavedChanges{Until: metav1.Date(2026, 12, 25, 22, 10, 0, 0, time.UTC)}
 				db.Spec.RestoreFrom = of
 				content, production, writes := promotionContent{{"ChoDatabase", db}}, promotionContent{{"ChoDatabase", there}}, 0
-				c := withStackGres(&writes, append(more, namespace, there, bucket.DeepCopy())...)
+				c := withStackGres(&writes, append(withTime(more), namespace, there, bucket.DeepCopy())...)
 				gives, err := content.givesUp(ctx, c, "bank-pay", production)
 				Expect(err).NotTo(HaveOccurred())
 				problem, err := content.cantRestore(ctx, c, "bank-pay", production)
@@ -1230,7 +1247,11 @@ var _ = Describe("A database with StackGres", func() {
 				}
 			},
 				Entry("when its machine is gone", "machine m2, which isn't in the cluster", "", of, append(on("data", "u1", "m2"), node("m1"))),
-				Entry("when its volume is gone", "the volume of claim data is gone", "", of, []client.Object{lost(), node("m1")}),
+				Entry("when Kubernetes doesn't know its volume any more", "Kubernetes doesn't know the volume of claim data any more, and its disk may still have the data", "", of,
+					[]client.Object{lost(), node("m1"), pod("", corev1.PodPending), patroni("2026-12-25T22:10:00Z")}),
+				Entry("but not while a pod has the volume that Kubernetes doesn't know any more", "", "still has its data in production: pod pay-main-0 uses claim data", of,
+					[]client.Object{lost(), node("m1"), pod("m1", corev1.PodRunning)}),
+				Entry("but not while an instance takes writes", "", "still has its data in production: pay-main-0 takes writes", of, append(on("data", "u1", "m2"), node("m1"), patroni("now"))),
 				Entry("when both machines are gone", "machine m3", "", of, append(append(on("data", "u1", "m2"), on("more", "u2", "m3")...), node("m1"))),
 				Entry("but not with another backup than the last", "", "its last backup is another one", "s3://safe/later", append(on("data", "u1", "m2"), node("m1"))),
 				Entry("but not if Kubernetes deletes the data when that machine comes back", "", "kubectl patch pv pv-data -p", of, append(unsafe(on("data", "u1", "m2")), node("m1"))),
@@ -1253,7 +1274,7 @@ var _ = Describe("A database with StackGres", func() {
 				had.SetLabels(map[string]string{labelManagedBy: databaseManager, labelDatabaseUID: "d"})
 				had.Object["status"] = map[string]any{"process": map[string]any{"status": "Completed", "timing": map[string]any{
 					"start": made.UTC().Format(time.RFC3339), "stored": made.UTC().Format(time.RFC3339)}}}
-				c := withStackGres(&writes, append(more, namespace, db, app, work, had,
+				c := withStackGres(&writes, append(withTime(more), namespace, db, app, work, had,
 					ofStackGres(db, sgObjectStorageGVK, map[string]any{"type": "s3Compatible"}))...)
 				cluster := buildSGCluster(db, "pay-main", "pay-main", 1, "")
 				cluster.SetUID("c1")
@@ -1303,6 +1324,8 @@ var _ = Describe("A database with StackGres", func() {
 				Entry("when its machine is gone", true, append(on("data", "u1", "m2"), node("m1"))),
 				Entry("not when its machine is there again", false, append(on("data", "u1", "m2"), node("m1"), node("m2"))),
 				Entry("not when Kubernetes would delete the data too", false, append(unsafe(on("data", "u1", "m2")), node("m1"))),
+				Entry("not when a pod has the volume that Kubernetes doesn't know any more", false, []client.Object{lost(), node("m1"), pod("m1", corev1.PodRunning)}),
+				Entry("not when an instance takes writes", false, append(on("data", "u1", "m2"), node("m1"), patroni("now"))),
 				Entry("not another claim", false, append(on("data", "u2", "m2"), node("m1"))),
 				Entry("not with one more that nobody gave up", false, append(append(on("data", "u1", "m2"), on("more", "u2", "m2")...), node("m1"))),
 			)

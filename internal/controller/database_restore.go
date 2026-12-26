@@ -202,12 +202,21 @@ func gaveUp(obj client.Object, uid string) bool {
 }
 
 // lostForGood returns the volume claims of an SGCluster and what became of their volumes, if not one of them can have data any
-// more: the machine with it isn't in the cluster, or the volume is gone. If there is any doubt it returns none. A machine can be taken
-// out of the cluster by mistake, so it also returns the volumes whose data Kubernetes would delete after their claim, if the machine comes back.
+// more: the machine with it isn't in the cluster, or Kubernetes doesn't know the volume any more. That is only the entry in Kubernetes: its
+// disk can be there, and a pod that runs goes on with it. If there is any doubt it returns none, and says in what if it is because the database
+// runs. A machine can be taken out of the cluster by mistake, so it also returns the volumes whose data Kubernetes would delete after their
+// claim, if the machine comes back.
 func lostForGood(ctx context.Context, c client.Client, namespace, cluster string) (all []corev1.PersistentVolumeClaim, what string, loose []string, err error) {
 	claims := &corev1.PersistentVolumeClaimList{}
 	if err := (liveReader{c}).List(ctx, claims, client.InNamespace(namespace), client.MatchingLabels{"stackgres.io/cluster-name": cluster}); err != nil {
 		return nil, "", nil, fmt.Errorf("look for volumes of %s: %w", cluster, err)
+	}
+	name := client.ObjectKey{Namespace: namespace, Name: cluster}
+	if problem, err := primaryProblem(ctx, c, name); err != nil {
+		return nil, "", nil, err
+	} else if problem == "" {
+		noted, err := primaryNote(ctx, c, name)
+		return nil, noted["leader"] + " takes writes", nil, err
 	}
 	var why []string
 	for i := range claims.Items {
@@ -217,7 +226,10 @@ func lostForGood(ctx context.Context, c client.Client, namespace, cluster string
 		}
 		err := liveGet(ctx, c, client.ObjectKey{Name: claim.Spec.VolumeName}, volume)
 		if errors.IsNotFound(err) && claim.Status.Phase == corev1.ClaimLost {
-			why = append(why, "the volume of claim "+claim.Name+" is gone")
+			if pod, err := podWith(ctx, c, claim); err != nil || pod != "" {
+				return nil, "pod " + pod + " uses claim " + claim.Name, nil, err
+			}
+			why = append(why, "Kubernetes doesn't know the volume of claim "+claim.Name+" any more, and its disk may still have the data")
 			continue
 		} else if err != nil {
 			return nil, "", nil, client.IgnoreNotFound(err)
@@ -229,9 +241,26 @@ func lostForGood(ctx context.Context, c client.Client, namespace, cluster string
 		if volume.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimRetain {
 			loose = append(loose, volume.Name)
 		}
-		why = append(why, "claim "+claim.Name+" is on the disk of the machine "+machine+", which isn't in the cluster any more")
+		why = append(why, "claim "+claim.Name+" is on the disk of the machine "+machine+", which isn't in the cluster any more (if it comes back, its disk still has the data)")
 	}
 	return claims.Items, strings.Join(why, ", and "), loose, nil
+}
+
+// podWith names a pod that is on a machine with claim and hasn't ended, or none.
+func podWith(ctx context.Context, c client.Client, claim *corev1.PersistentVolumeClaim) (string, error) {
+	pods := &corev1.PodList{}
+	if err := (liveReader{c}).List(ctx, pods, client.InNamespace(claim.Namespace)); err != nil {
+		return "", fmt.Errorf("look for pods with claim %s: %w", claim.Name, err)
+	}
+	for _, pod := range pods.Items {
+		if pod.Spec.NodeName != "" && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed &&
+			slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
+				return v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == claim.Name
+			}) {
+			return pod.Name, nil
+		}
+	}
+	return "", nil
 }
 
 // makeRoom deletes what is left of db, so that it can begin again with its backup. It does so only with the volume claims that
@@ -331,7 +360,7 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 			return nil, err
 		}
 		one := givenUp{says: fmt.Sprintf("ChoDatabase %s begins again with its backup of %s, and with the changes after that which reached the bucket. "+
-			"All others are given up. If the machine comes back, its disk still has them, but the database doesn't: %s", db.Name, there.Status.LastBackup.StartedAt.UTC().Format(time.RFC3339), what)}
+			"All others are given up: the database doesn't get them back, also if a disk still has them. %s", db.Name, there.Status.LastBackup.StartedAt.UTC().Format(time.RFC3339), what)}
 		if changes := there.Status.Changes; changes != nil {
 			one.until = fmt.Sprintf("Of ChoDatabase %s, chorister knows that all changes up to %s are in the bucket", db.Name, changes.Until.UTC().Format(time.RFC3339))
 		}
@@ -377,14 +406,18 @@ func (content promotionContent) cantRestore(ctx context.Context, target client.C
 				continue
 			}
 			if there, ok := production.get(r.kind, db.Name).(*choristerv1alpha1.ChoDatabase); ok {
-				if claims, what, loose, err := lostForGood(ctx, target, namespace, sgClusterName(db)); err != nil {
+				claims, what, loose, err := lostForGood(ctx, target, namespace, sgClusterName(db))
+				if err != nil {
 					return "", err
 				} else if len(loose) > 0 && there.Status.LastBackup != nil && there.Status.LastBackup.Path == db.Spec.RestoreFrom {
 					return fmt.Sprintf("ChoDatabase/%s can begin again with its backup (%s), but Kubernetes would delete the data on that disk if the machine comes back. "+
 						`First keep it: kubectl patch pv %s -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'. Then make a new request`, db.Name, what, strings.Join(loose, " ")), nil
 				} else if len(claims) > 0 && there.Status.LastBackup != nil {
-					return fmt.Sprintf("the data of ChoDatabase/%s can't come back (%s), but its last backup is another one than in spec.restoreFrom: %s of %s. Name that one",
+					return fmt.Sprintf("chorister can't bring back the data of ChoDatabase/%s (%s), but its last backup is another one than in spec.restoreFrom: %s of %s. Name that one",
 						db.Name, what, there.Status.LastBackup.Path, there.Status.LastBackup.StartedAt.UTC().Format(time.RFC3339)), nil
+				}
+				if what != "" {
+					return fmt.Sprintf("ChoDatabase/%s still has its data in production: %s. A backup is never put over that. Take spec.restoreFrom out", db.Name, what), nil
 				}
 				return fmt.Sprintf("ChoDatabase/%s has data in production, and a backup is never put over that. Take spec.restoreFrom out, "+
 					"or have the one in production archived and deleted first", db.Name), nil
