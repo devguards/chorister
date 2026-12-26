@@ -1627,19 +1627,27 @@ says how. Use --dry-run to preview impact. Requires --confirm to proceed.`,
 	return cmd
 }
 
-// dependentsOf lists what the controller deletes together with an application.
+// dependentsOf lists what the controller deletes together with an application. Who may delete it may not
+// have the right to see all of that. Then the list says so, because it isn't what the deletion depends on.
 func dependentsOf(ctx context.Context, c client.Client, app *choristerv1alpha1.ChoApplication) (string, error) {
 	sandboxes := &choristerv1alpha1.ChoSandboxList{}
 	members := &choristerv1alpha1.ChoDomainMembershipList{}
 	requests := &choristerv1alpha1.ChoPromotionRequestList{}
 	openings := &choristerv1alpha1.ChoOpeningRequestList{}
+	hidden := map[client.ObjectList]error{}
 	for _, list := range []client.ObjectList{sandboxes, members, requests, openings} {
-		if err := c.List(ctx, list, client.InNamespace(app.Namespace)); err != nil {
+		if err := c.List(ctx, list, client.InNamespace(app.Namespace)); apierrors.IsForbidden(err) {
+			hidden[list] = err
+		} else if err != nil {
 			return "", fmt.Errorf("list what goes with application %s: %w", app.Name, err)
 		}
 	}
 	var out strings.Builder
-	section := func(title string, lines []string) {
+	section := func(title string, list client.ObjectList, lines []string) {
+		if err := hidden[list]; err != nil {
+			fmt.Fprintf(&out, "%s to be deleted: all of the application. You may not list them: %s\n", title, safeText(err.Error()))
+			return
+		}
 		fmt.Fprintf(&out, "%s to be deleted: %d\n", title, len(lines))
 		for _, line := range lines {
 			fmt.Fprintf(&out, "  - %s\n", safeText(line))
@@ -1651,14 +1659,14 @@ func dependentsOf(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 			lines = append(lines, fmt.Sprintf("%s in domain %s, of %s", sb.Spec.Name, sb.Spec.Domain, sb.Spec.Owner))
 		}
 	}
-	section("Sandboxes", lines)
+	section("Sandboxes", sandboxes, lines)
 	lines = nil
 	for _, m := range members.Items {
 		if m.Spec.Application == app.Name {
 			lines = append(lines, fmt.Sprintf("%s, %s in domain %s", m.Spec.Identity, m.Spec.Role, m.Spec.Domain))
 		}
 	}
-	section("Memberships", lines)
+	section("Memberships", members, lines)
 	lines = nil
 	for _, pr := range requests.Items {
 		if pr.Spec.Application == app.Name {
@@ -1666,14 +1674,14 @@ func dependentsOf(ctx context.Context, c client.Client, app *choristerv1alpha1.C
 			lines = append(lines, fmt.Sprintf("%s (%s)", pr.Name, phase))
 		}
 	}
-	section("Promotion requests", lines)
+	section("Promotion requests", requests, lines)
 	lines = nil
 	for _, o := range openings.Items {
 		if o.Spec.Application == app.Name {
 			lines = append(lines, fmt.Sprintf("%s (%s)", o.Name, cmp.Or(o.Status.Phase, choristerv1alpha1.OpeningPending)))
 		}
 	}
-	section("Requests for links", lines)
+	section("Requests for links", openings, lines)
 	return out.String(), nil
 }
 
@@ -4070,6 +4078,10 @@ func newDocsCmd(root *cobra.Command) *cobra.Command {
 func sayLastBackup(cmd *cobra.Command, c client.Reader, app *choristerv1alpha1.ChoApplication,
 	domains ...string) error {
 	_, err := lastbackup.Of(cmd.Context(), c, app, domains...)
+	if apierrors.IsForbidden(err) { // The webhook looks too, with chorister's own rights.
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Databases in production: you may not see whether they have a last backup, so chorister looks when you delete: %s\n", safeText(err.Error()))
+		return nil
+	}
 	if lastbackup.Refusal(err) != nil {
 		return err
 	}

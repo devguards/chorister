@@ -775,7 +775,8 @@ func TestCLI_AdminAppDelete_ListsWhatGoesWithIt(t *testing.T) {
 			&choristerv1alpha1.ChoOpeningRequest{ObjectMeta: meta(app + "-opens"),
 				Spec: choristerv1alpha1.ChoOpeningRequestSpec{Application: app}})
 	}
-	out, err := executeCmdWithClient(builder.Build(), "admin", "app", "delete", "shop", "--dry-run")
+	all := builder.Build()
+	out, err := executeCmdWithClient(all, "admin", "app", "delete", "shop", "--dry-run")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -790,6 +791,29 @@ Requests for links to be deleted: 1
 `
 	if !strings.Contains(out, want) {
 		t.Errorf("got:\n%s\nwant in it:\n%s", out, want)
+	}
+
+	// Who may delete applications, but not list what goes with them, nor read a namespace.
+	editor := interceptor.NewClient(all, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, namespace := obj.(*corev1.Namespace); namespace {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "namespaces"}, key.Name, errors.New("no access"))
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, sandboxes := list.(*choristerv1alpha1.ChoSandboxList); sandboxes {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "chosandboxes"}, "", errors.New("no access"))
+			}
+			return c.List(ctx, list, opts...)
+		}})
+	out, err = executeCmdWithClient(editor, "admin", "app", "delete", "shop", "--confirm")
+	if want = "Sandboxes to be deleted: all of the application. You may not list them: "; err != nil || !strings.Contains(out, want) ||
+		!strings.Contains(out, "Memberships to be deleted: 1\n") || !strings.Contains(out, "you may not see whether they have a last backup") {
+		t.Errorf("got %v:\n%s\nwant in it:\n%s", err, out, want)
+	}
+	if err := all.Get(t.Context(), client.ObjectKey{Namespace: "cho-system", Name: "shop"}, &choristerv1alpha1.ChoApplication{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the application is still there: %v", err)
 	}
 }
 
