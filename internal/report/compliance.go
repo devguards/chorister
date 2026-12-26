@@ -1044,7 +1044,8 @@ func checkTimeLimitedAccess(ctx context.Context, q *query.Querier, app *choriste
 				expired++
 				continue
 			}
-			if m.Phase == "Active" { // not Deprovisioned or Inactive
+			// Not Deprovisioned or Inactive. One that waits can still read production.
+			if m.Phase == choristerv1alpha1.MembershipActive || m.Phase == choristerv1alpha1.MembershipWaiting {
 				live[m.Name] = m
 			}
 			if m.ExpiresAt == nil {

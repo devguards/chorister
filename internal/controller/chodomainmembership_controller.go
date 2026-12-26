@@ -63,7 +63,8 @@ const (
 	// membershipFinalizerName keeps a deleted membership until its access is gone.
 	membershipFinalizerName = choristerv1alpha1.MembershipFinalizer
 
-	membershipActive = "Active"
+	membershipActive = choristerv1alpha1.MembershipActive
+	membershipWaits  = choristerv1alpha1.MembershipWaiting
 	roleViewer       = "viewer"
 	// oidcSyncRequeueInterval is how often OIDC-sourced memberships are re-checked.
 	oidcSyncRequeueInterval = 5 * time.Minute
@@ -193,7 +194,7 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	if err == nil {
 		bindings, err = r.reconcileMembershipBindings(ctx, membership, domainNs, app)
 	}
-	given := membership.Status.Phase == membershipActive || slices.Contains(auditedFacts(membership.Status.Audited), "state="+membershipActive)
+	given := holdsAccess(membership) || slices.Contains(auditedFacts(membership.Status.Audited), "state="+membershipActive)
 	if refused := (*ownership.RefusedError)(nil); stderrors.As(err, &refused) && refused.Missing && !given {
 		// Nobody refused anything: a new application is about to get its namespaces.
 		if err := r.deleteMembershipBindings(ctx, membership, nil); err != nil {
@@ -216,6 +217,9 @@ func (r *ChoDomainMembershipReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	if bindings.application {
+		if rightsWait(membership) {
+			membership.Status.Phase = membershipWaits
+		}
 		setCondition(&membership.Status.Conditions, metav1.Condition{
 			Type:               "Ready",
 			Status:             metav1.ConditionFalse,

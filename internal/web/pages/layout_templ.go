@@ -275,7 +275,7 @@ func phaseBadge(phase string) templ.Component {
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-		case "Pending":
+		case "Pending", "Waiting":
 			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, "<span class=\"inline-flex text-xs font-semibold px-2 py-0.5 rounded-full bg-yellow-100 text-yellow-700\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err

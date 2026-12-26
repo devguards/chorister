@@ -292,9 +292,13 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               phase:
-                description: phase is the membership lifecycle state.
+                description: |-
+                  phase is the membership lifecycle state. Waiting says that somebody changed whom or what the membership is for,
+                  and that the audit log doesn't have that yet: the old access is gone, but for what the new one gives as well in
+                  production, and the new access isn't there. The condition Ready says why.
                 enum:
                 - Active
+                - Waiting
                 - Expired
                 - Deprovisioned
                 type: string

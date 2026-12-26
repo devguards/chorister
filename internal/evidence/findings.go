@@ -2276,7 +2276,7 @@ func (s *summary) findChecks(f *findings) {
 	}
 }
 
-// findLogging says that the log takes no events, unless a check does, or that it doesn't have the latest change of the
+// findLogging says that the log takes no events or fills up, unless a check does, or that it doesn't have the latest change of the
 // application. The profile "essential" has no such check.
 func (s *summary) findLogging(f *findings) {
 	if s.c.declared == nil {
@@ -2286,6 +2286,8 @@ func (s *summary) findLogging(f *findings) {
 	if s.c.compliance == nil || !slices.ContainsFunc(s.c.compliance.Checks, func(c report.ComplianceCheck) bool { return c.ControlID == report.AuditStoredControl }) {
 		if ready := meta.FindStatusCondition(app.Status.Conditions, "AuditReady"); ready != nil && ready.Status == metav1.ConditionFalse {
 			f.add(finding{rank: checkFailed, title: "The audit log takes no events", detail: ready.Message, look: []string{applicationFile}})
+		} else if room := meta.FindStatusCondition(app.Status.Conditions, choristerv1alpha1.AuditLogHasRoom); room != nil && room.Status == metav1.ConditionFalse {
+			f.add(finding{rank: checkFailed, title: "The audit log fills up", detail: room.Message, look: []string{applicationFile}})
 		}
 	}
 	generation := app.Generation

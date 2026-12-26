@@ -236,8 +236,13 @@ func reportAuditFailure(ctx context.Context, c client.Client, obj client.Object,
 		Message:            message,
 		ObservedGeneration: fresh.GetGeneration(),
 	})
-	if network, ok := fresh.(*choristerv1alpha1.ChoNetwork); ok {
-		network.Status.Ready = false
+	switch fresh := fresh.(type) {
+	case *choristerv1alpha1.ChoNetwork:
+		fresh.Status.Ready = false
+	case *choristerv1alpha1.ChoDomainMembership:
+		if rightsWait(fresh) { // Beside the new role, Active would say that they have it.
+			fresh.Status.Phase = membershipWaits
+		}
 	}
 	if err := c.Status().Update(ctx, fresh); err != nil {
 		log.Error(err, "Failed to report the audit failure")
@@ -789,7 +794,19 @@ func changeWaits(obj client.Object, keys ...string) bool {
 
 // givesAccess tells whether somebody has access by the last event about a membership.
 func givesAccess(m *choristerv1alpha1.ChoDomainMembership) bool {
-	return m.Status.Phase == membershipActive && slices.Contains(auditedFacts(m.Status.Audited), "state="+membershipActive)
+	return holdsAccess(m) && slices.Contains(auditedFacts(m.Status.Audited), "state="+membershipActive)
+}
+
+// holdsAccess tells whether a membership gives something, by its status. One that waits can still give what the old
+// role and the new one both allow in production.
+func holdsAccess(m *choristerv1alpha1.ChoDomainMembership) bool {
+	return m.Status.Phase == membershipActive || m.Status.Phase == membershipWaits
+}
+
+// rightsWait tells whether m, which gave access, doesn't give what its spec says, because the log doesn't have that yet.
+func rightsWait(m *choristerv1alpha1.ChoDomainMembership) bool {
+	return holdsAccess(m) && (changeWaits(m, "application", "domain", "identity", "role") ||
+		slices.Contains(auditedFacts(m.Status.Audited), "state="+membershipStateReplaced))
 }
 
 // auditReplaced notes that what a membership gave is gone, if somebody made it another one, and that

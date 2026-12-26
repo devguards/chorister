@@ -52,6 +52,13 @@ type ChoDomainMembershipSpec struct {
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
 }
 
+// Phases of a membership that others read, too.
+const (
+	MembershipActive = "Active"
+	// MembershipWaiting is for one whose new role, for instance, waits for the audit log.
+	MembershipWaiting = "Waiting"
+)
+
 // ChoDomainMembershipStatus defines the observed state of ChoDomainMembership.
 type ChoDomainMembershipStatus struct {
 	// conditions represent the current state of the membership.
@@ -64,8 +71,10 @@ type ChoDomainMembershipStatus struct {
 	// +optional
 	Audited *AuditedState `json:"audited,omitempty"`
 
-	// phase is the membership lifecycle state.
-	// +kubebuilder:validation:Enum=Active;Expired;Deprovisioned
+	// phase is the membership lifecycle state. Waiting says that somebody changed whom or what the membership is for,
+	// and that the audit log doesn't have that yet: the old access is gone, but for what the new one gives as well in
+	// production, and the new access isn't there. The condition Ready says why.
+	// +kubebuilder:validation:Enum=Active;Waiting;Expired;Deprovisioned
 	// +optional
 	Phase string `json:"phase,omitempty"`
 

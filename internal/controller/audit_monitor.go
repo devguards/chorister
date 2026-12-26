@@ -81,8 +81,15 @@ func (m *AuditMonitor) check(ctx context.Context) {
 		})
 	}
 
+	room := fillsUp(objs)
 	for _, obj := range objs {
 		conditions := auditSubjectOf(obj).conditions
+		if app, ok := obj.(*choristerv1alpha1.ChoApplication); ok {
+			if err := m.sayRoom(ctx, app, room); client.IgnoreNotFound(err) != nil {
+				log.Info("Could not say how full the audit log is, trying again at the next check", "application", app.Name, "reason", err.Error())
+				continue // The object is an old one.
+			}
+		}
 		have := meta.FindStatusCondition(*conditions, conditionAuditReady)
 		switch {
 		case have == nil: // the first reconciliation sets it
@@ -104,6 +111,31 @@ func (m *AuditMonitor) check(ctx context.Context) {
 			log.Info("Could not update AuditReady, trying again at the next check", "object", obj.GetName(), "reason", err.Error())
 		}
 	}
+}
+
+// fillsUp returns what the ChoCluster among objs says about the volume of the audit log, if that is getting full.
+func fillsUp(objs []client.Object) *metav1.Condition {
+	for _, obj := range objs {
+		if cluster, ok := obj.(*choristerv1alpha1.ChoCluster); ok && meta.IsStatusConditionFalse(cluster.Status.Conditions, choristerv1alpha1.AuditLogHasRoom) {
+			return meta.FindStatusCondition(cluster.Status.Conditions, choristerv1alpha1.AuditLogHasRoom)
+		}
+	}
+	return nil
+}
+
+// sayRoom says in app that the audit log fills up, as long as it does. Whoever looks after an application may not read
+// the ChoCluster, and with the profile "essential" no check says it either.
+func (m *AuditMonitor) sayRoom(ctx context.Context, app *choristerv1alpha1.ChoApplication, room *metav1.Condition) error {
+	have := meta.FindStatusCondition(app.Status.Conditions, choristerv1alpha1.AuditLogHasRoom)
+	switch {
+	case room == nil && have == nil, room != nil && have != nil && have.Reason == room.Reason && have.Message == room.Message:
+		return nil
+	case room == nil:
+		meta.RemoveStatusCondition(&app.Status.Conditions, choristerv1alpha1.AuditLogHasRoom)
+	default:
+		setCondition(&app.Status.Conditions, metav1.Condition{Type: room.Type, Status: room.Status, Reason: room.Reason, Message: room.Message})
+	}
+	return m.Status().Update(ctx, app)
 }
 
 // auditCondition says where audit events go, by a check at most maxAge old.

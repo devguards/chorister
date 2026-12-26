@@ -898,7 +898,9 @@ means:
   `SandboxOwnerRemoved`), once. What the membership says by then comes with `MembershipGranted` when the log has room. So a role that was taken away and given back
   meanwhile is there, and so is an end that came while a later one waited. If chorister didn't run, nothing was gone; then part 4 says who took what back in the object (`takenBack`).
   Tried on a cluster on 2026-12-26 with a full log: a developer made viewer and developer again, an end that was moved after it had come, and a sandbox that changed hands and back. `kubectl auth can-i` said no
-  in between, and part 4 had a line for each with both times. With chorister stopped instead, only in tests. Until the log has room, `kubectl get` still shows such a membership as `Active` after its end.
+  in between, and part 4 had a line for each with both times. With chorister stopped instead, only in tests.
+  While that waits, `kubectl get` shows `Expired` once the end has come, and `Waiting` if somebody changed the role, the person or the domain: what the new role gives isn't there yet, and what both roles
+  allow in production goes on (tested, not on a cluster).
   It says of each link who approved it, and which still wait. One that is in force without an approval in the log, or that somebody
   approved who had changed the application, is wrong (part 1).
   The summary is there as a page (`SUMMARY.html`: one file, no scripts, nothing from elsewhere) and as Markdown. On a narrow screen each row of a table
@@ -1060,7 +1062,8 @@ means:
   and it stays after `chorister uninstall`. The program of the pinned image, run with these settings as the same user on a root that can't be
   written: a value was there after `kill -9`, also from a block it had written. In a cluster the metrics from before were there after its pod was deleted.
 - **A volume of Loki or Mimir that fills up** makes the condition `AuditLogHasRoom` or `MetricsHaveRoom` of the ChoCluster False from 80 percent on, `Ready` names it, and
-  for the audit log `audit-log-stored` in the evidence fails. An `essential` application doesn't have that check: part 1 of its evidence says "The audit log takes no events" once it is full or away.
+  for the audit log `audit-log-stored` in the evidence fails. An `essential` application doesn't have that check: part 1 of its evidence says "The audit log fills up" from then on,
+  and "The audit log takes no events" once it is full or away. Every ChoApplication has the condition `AuditLogHasRoom` with `False` as long as the ChoCluster says so (tested, not on a cluster).
   Part 1 also says, for every application, when its latest change isn't in the log yet (tests, not on a cluster). The evidence says nothing about the metrics. A container next to Loki and Mimir answers with `df`, so chorister needs no rights
   at the kubelet; if it gives no answer, the condition is Unknown. Files are counted by size only, not by number. A full Mimir ends.
 - **A full Loki loses no event.** With less than 512 MiB left, chorister treats Loki as down: what opens or changes waits, events are kept and written later. It asks at most ten seconds before each event.

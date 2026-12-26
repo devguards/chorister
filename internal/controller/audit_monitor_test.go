@@ -172,3 +172,45 @@ func TestAuditMonitorSaysTheReasonOfNow(t *testing.T) {
 		t.Errorf("got %s %q", cond.Status, cond.Message)
 	}
 }
+
+// From 80 percent on the ChoCluster says that the audit log fills up. Who looks after an application may not read that, and an
+// "essential" one has no check for it. It said nothing until everything waited.
+func TestAuditMonitorSaysThatTheLogFillsUp(t *testing.T) {
+	ctx, loki := t.Context(), lokitest.New(t)
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(choristerv1alpha1.AddToScheme(scheme))
+	app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Name: "shop"}}
+	cluster := &choristerv1alpha1.ChoCluster{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(app, cluster).WithObjects(app, cluster,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: "prod"}}).Build()
+	m := &AuditMonitor{Client: c, APIReader: c, AuditLogger: audit.NewChainLogger(c, audit.NewLokiLogger(loki.URL))}
+	for _, step := range []struct {
+		status        metav1.ConditionStatus
+		message, want string
+	}{
+		{metav1.ConditionTrue, "79%", ""},
+		{metav1.ConditionFalse, "80%", "80%"},
+		{metav1.ConditionFalse, "81%", "81%"},
+		{metav1.ConditionUnknown, "nobody knows", ""},
+	} {
+		meta.SetStatusCondition(&cluster.Status.Conditions, metav1.Condition{Type: choristerv1alpha1.AuditLogHasRoom, Status: step.status, Reason: "r", Message: step.message})
+		if err := c.Status().Update(ctx, cluster); err != nil {
+			t.Fatal(err)
+		}
+		m.check(ctx)
+		if err := c.Get(ctx, client.ObjectKeyFromObject(app), app); err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if said := meta.FindStatusCondition(app.Status.Conditions, choristerv1alpha1.AuditLogHasRoom); said != nil {
+			got = said.Message
+		}
+		if got != step.want {
+			t.Errorf("at %s the application says %q, want %q", step.message, got, step.want)
+		}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(cluster), cluster); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

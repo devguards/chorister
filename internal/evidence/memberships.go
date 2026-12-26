@@ -124,7 +124,7 @@ func (s *summary) findMemberships(f *findings) {
 	about := aboutMemberships(s.history())
 	for i := range s.c.memberships {
 		m := &s.c.memberships[i]
-		if m.Status.Phase != membershipActive {
+		if m.Status.Phase != membershipActive && m.Status.Phase != choristerv1alpha1.MembershipWaiting {
 			continue
 		}
 		who := fmt.Sprintf("%s as %s in domain %s", m.Spec.Identity, m.Spec.Role, m.Spec.Domain)

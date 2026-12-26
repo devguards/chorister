@@ -1060,14 +1060,17 @@ var _ = Describe("Audit events", func() {
 			edit(m, "ada", edits.Spec, later)
 			full(r, m)
 			Expect(rights()).To(Equal([]string{"ben edit"}))
+			Expect(m.Status.Phase).To(Equal(membershipActive), "they have the role until the end on record")
 			edit(m, "ada", edits.Spec, func() { m.Spec.Role = "viewer" })
 			full(r, m)
 			Expect(rights()).To(BeEmpty())
+			Expect(m.Status.Phase).To(Equal(membershipWaits))
 			edit(m, "carl", edits.Spec, func() { m.Spec.Role = "developer" })
 			full(r, m)
 			Expect(rights()).To(BeEmpty())
 			settle(r, m)
 			Expect(rights()).To(Equal([]string{"ben edit"}))
+			Expect(m.Status.Phase).To(Equal(membershipActive))
 			Expect(log.Events[1].Details).To(HaveKeyWithValue("reason", waitsReason))
 			Expect(log.Events[3].Details).To(HaveKeyWithValue("previous.state", "Replaced"))
 			Expect(said()).To(Equal([]string{"MembershipChanged by ada: ben developer", "MembershipReplaced by ada: ben developer",
@@ -1086,6 +1089,31 @@ var _ = Describe("Audit events", func() {
 			Expect(rights()).To(Equal([]string{"ben edit"}))
 			Expect(said()).To(Equal([]string{"MembershipChanged by ada: ben developer", "MembershipReplaced by ada: ben developer",
 				"MembershipGranted by ada: ben developer"}))
+		})
+
+		// kubectl get showed the new role beside Active, as if they had it.
+		It("is shown as waiting with another role, and still ends on time", func() {
+			production := func() []string {
+				list := &rbacv1.RoleBindingList{}
+				Expect(k8sClient.List(ctx, list, client.InNamespace(name+"-api"), client.MatchingLabels{labelMembership: name})).To(Succeed())
+				got := make([]string, 0, len(list.Items))
+				for _, rb := range list.Items {
+					got = append(got, rb.Subjects[0].Name+" "+rb.RoleRef.Name)
+				}
+				return got
+			}
+			edit(m, "ada", edits.Spec, func() { m.Spec.Role = "org-admin" })
+			full(r, m)
+			Expect(m.Status.Phase).To(Equal(membershipWaits))
+			Expect(rights()).To(BeEmpty())
+			Expect(production()).To(Equal([]string{"ben view"}), "both roles allow this")
+			then = then.Add(2 * time.Hour)
+			full(r, m)
+			Expect(m.Status.Phase).To(Equal("Expired"))
+			Expect(production()).To(BeEmpty())
+			settle(r, m)
+			Expect(m.Status.Phase).To(Equal("Expired"))
+			Expect(said()).To(Equal([]string{"MembershipChanged by ada: ben org-admin", "MembershipExpired" + byController + ": ben org-admin"}))
 		})
 
 		It("is shown as over when its end comes", func() {

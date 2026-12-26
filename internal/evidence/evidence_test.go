@@ -267,6 +267,8 @@ func TestFindings(t *testing.T) {
 		"full audit log": {logged(1, metav1.Condition{Type: "AuditReady", Status: metav1.ConditionFalse, Reason: "Unavailable",
 			Message: "Audit events can't be stored, so changes wait: Loki has less than 512 MiB left"}), wrong,
 			"**The audit log takes no events**: Audit events can't be stored, so changes wait: Loki has less than 512 MiB left (see application.json)"},
+		"audit log that fills up": {logged(1, metav1.Condition{Type: choristerv1alpha1.AuditLogHasRoom, Status: metav1.ConditionFalse, Reason: "AlmostFull",
+			Message: "Volume loki-data: 85% of 10.0 GiB are in use"}), wrong, "**The audit log fills up**: Volume loki-data: 85% of 10.0 GiB are in use (see application.json)"},
 		"change that waits for the audit log": {logged(2, metav1.Condition{Type: "AuditReady", Status: metav1.ConditionTrue, Reason: "Loki"}), unknown,
 			"**What the latest change of the application was**: the audit log doesn't have it yet, so no event here says who made it (see application.json)"},
 		"what to do about a failed check": {func(c *content) {
