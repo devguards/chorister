@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -117,10 +118,52 @@ func awayProblem(ctx context.Context, c client.Client, db *choristerv1alpha1.Cho
 		}
 		return problem, "", err
 	}
-	if problem, err = primaryProblem(ctx, c, key); problem != "" || err != nil {
+	if problem, err = primaryProblem(ctx, c, key); problem == "" && err == nil {
+		problem, err = postgresProblem(ctx, c, key)
+	}
+	if problem != "" || err != nil {
 		return problem, "", err
 	}
 	return "", lacks, nil
+}
+
+// howToLook begins what somebody can do about PostgreSQL that doesn't start. The audit log goes without that.
+const howToLook = ". To look: "
+
+// postgresProblem says that PostgreSQL doesn't run in the primary instance. Patroni goes on without it, says
+// in time that this is the primary one, and the pod stays ready. Its data can be all there, so that isn't in
+// primaryProblem. Nothing that chorister may read says that a volume is full.
+func postgresProblem(ctx context.Context, c client.Client, key client.ObjectKey) (string, error) {
+	noted, err := primaryNote(ctx, c, key)
+	if err != nil {
+		return "", err
+	}
+	pod := &corev1.Pod{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: noted["leader"]}, pod); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	switch state := postgresState(pod); {
+	case state == "" || state == "running":
+		return "", nil
+	case strings.HasSuffix(state, startFailed):
+		return fmt.Sprintf("PostgreSQL in pod %s doesn't start. Patroni, which starts it, says: %s. The usual cause is a full volume, which chorister can't see"+
+			howToLook+"kubectl logs -n %s %s -c patroni | grep \"No space left\". If that finds something, give it more room: "+
+			"a bigger spec.size if its StorageClass lets volumes grow, or else a bigger volume from an administrator", pod.Name, state, pod.Namespace, pod.Name), nil
+	default:
+		return fmt.Sprintf("PostgreSQL in pod %s doesn't run. Patroni, which starts it, says: %s", pod.Name, state), nil
+	}
+}
+
+// startFailed ends what Patroni says when PostgreSQL didn't start, or not again.
+const startFailed = "start failed"
+
+// postgresState returns what Patroni wrote down about PostgreSQL in its pod, or nothing if it didn't.
+func postgresState(pod client.Object) string {
+	var says struct {
+		State string `json:"state"`
+	}
+	_ = json.Unmarshal([]byte(pod.GetAnnotations()["status"]), &says) // Another program may use that name.
+	return says.State
 }
 
 // scriptStates reads which scripts db shall run and which it ran.

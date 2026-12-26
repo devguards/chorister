@@ -431,6 +431,9 @@ means:
     is there when another instance took over, or the same one began anew, without chorister seeing the database away: it doesn't know for how long that was. If
     chorister had it start again for another `size`, the event says so and names the promotion, and else the actor is "unknown": chorister doesn't see what made it go.
     There is none when chorister takes the database away together with its application or its domain.
+  - **PostgreSQL that doesn't run** although its pod is ready: Patroni writes that into its pod, and chorister reads it as soon as it changes. `Ready` is `False` then, and it
+    counts as away. If PostgreSQL can't start, the message names a full volume as the usual cause, says that chorister can't see that, and gives the
+    command that shows it and what helps.
     There is one event each, also if the log is away meanwhile. Part 1 of the evidence has one line for each database. While it is away, `DataLinks` is `False` (`DatabaseAway`)
     in each application that has a way to it. A database that never ran, or in a sandbox, has no such events.
   - **Another `size`** starts the database again, in a sandbox at once and in production when it is promoted. It is away for 15 to 40 seconds,

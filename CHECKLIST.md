@@ -79,7 +79,6 @@ Here is only what somebody would notice, the most important first. Finished line
       with a limit of four minutes and not of an hour. A database that writes much still fills its volume.
 - [ ] **After somebody deleted the last backup in the bucket**, that chorister starts another one (an hour after the deleted one began, or at once if that is
       longer ago), and that a restore works with the backup before it. That it notices was tried.
-- [ ] **A database whose volume is full** says `Ready` now and then, although PostgreSQL doesn't start (seen for a minute), and nothing says that the volume is why.
 - [ ] **After `ha` is added**, `Ready` keeps saying that the latest change waits for the next start of the pods, although both instances run (seen once).
 - [ ] **Metrics that end:** isolate a domain with metrics, and take `metrics` away by a promotion. The way in, the Service and the line in the
       access report have to go. An application "cho" with a domain "monitoring" that is there before the ChoCluster. The dashboard in a browser.

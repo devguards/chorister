@@ -50,6 +50,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
@@ -1589,6 +1590,12 @@ var _ = Describe("A database with StackGres", func() {
 			}, "status", "managedSql", "scripts")).To(Succeed())
 		}
 		done := func(id, version int64) any { return map[string]any{"id": id, "version": version} }
+		// patroni has the pod of the primary instance say that about PostgreSQL. All pods stay ready.
+		patroni := func(says string) func(w *world) {
+			return func(w *world) {
+				w.pod = []client.Object{&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-0", Annotations: map[string]string{"status": says}}}}
+			}
+		}
 		// atWork is what there is when StackGres has made db, not yet written.
 		atWork := func(c client.Client, db *choristerv1alpha1.ChoDatabase) *world {
 			GinkgoHelper()
@@ -1698,6 +1705,27 @@ var _ = Describe("A database with StackGres", func() {
 			Expect(look(1, "pay-main-0", at(31), now, false)).To(HaveExactElements(And(HavePrefix("DatabaseAway unknown "), HaveSuffix("   pay-main-0"))))
 			goes = false
 			Expect(look(1, "pay-main-0", at(31), now, false)).To(HaveExactElements(HaveSuffix(" pay-main-0 pay-main-0")))
+
+			By("PostgreSQL stops with a full volume, and the instance goes on saying that it is the primary one")
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-0", Annotations: map[string]string{"status": `{"state":"starting"}`},
+				OwnerReferences: []metav1.OwnerReference{{Kind: "StatefulSet", Name: "pay-main", Controller: ptr.To(true)}}}}
+			before := pod.DeepCopy()
+			before.Annotations["status"] = `{"state":"running","xlog_location":1}`
+			Expect(postgresGoes.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: pod})).To(BeTrue())
+			writes := before.DeepCopy()
+			writes.Annotations["status"] = `{"state":"running","xlog_location":2}`
+			Expect(postgresGoes.Update(event.UpdateEvent{ObjectOld: before, ObjectNew: writes})).To(BeFalse(), "that changes every ten seconds")
+			Expect(databases.databaseOf(ctx, pod)).To(Equal([]reconcile.Request{{NamespacedName: client.ObjectKeyFromObject(db)}}))
+			Expect(c.Create(ctx, pod)).To(Succeed())
+			Expect(look(1, "pay-main-0", at(31), now, false)).To(HaveExactElements(HavePrefix("DatabaseAway unknown ")))
+			Expect(app.Status.Databases["pay/main"].Problem).To(HaveSuffix("says: starting"))
+			pod.Annotations["status"] = `{"state":"start failed"}`
+			Expect(c.Update(ctx, pod)).To(Succeed())
+			Expect(look(1, "pay-main-0", at(31), now, false)).To(BeEmpty(), "that is on record")
+			pod.Annotations["status"] = `{"state":"running"}`
+			Expect(c.Update(ctx, pod)).To(Succeed())
+			Expect(look(1, "pay-main-0", at(31), now, false)).To(HaveExactElements(HavePrefix("DatabaseAwayOver unknown ")))
+			Expect(eventIn(app.Status.Audited.Pending[told-1]).Details["state"]).To(HaveSuffix("says: start failed. The usual cause is a full volume, which chorister can't see"), "and not what to do now")
 
 			By("somebody archives it while it is away")
 			Expect(look(0, "pay-main-0", at(31), at(40), false)).To(HaveLen(1), "and that restart is over")
@@ -2271,7 +2299,7 @@ var _ = Describe("A database with StackGres", func() {
 
 			condition, result = ready()
 			Expect(condition.Message).To(ContainSubstring(want))
-			if len(w.pod) > 0 {
+			if len(w.pod) > 0 && !db.Status.Ready {
 				Expect(condition.Message).To(Equal(want), "nothing about the volume, which waits for the pod")
 			}
 			Expect(strings.Contains(condition.Message, "StackGres says")).To(Equal(strings.Contains(want, "StackGres says")))
@@ -2314,6 +2342,13 @@ var _ = Describe("A database with StackGres", func() {
 			Entry("no primary instance", func(w *world) { delete(w.lease.Annotations, "leader") }, "no instance is the primary one yet"),
 			Entry("a primary instance that is cut off", func(w *world) { w.lease.Annotations["renewTime"] = "2026-12-25T01:53:30.123456+00:00" },
 				"no instance takes writes. The last primary one was pay-main-0, until 2026-12-25T01:53:30Z"),
+			// The states are those of a database whose volume was full.
+			Entry("PostgreSQL that runs", patroni(`{"state":"running","role":"primary","xlog_location":1560281416}`), "Runs, and the Secret pay--database--main-credentials opens it. It has no backups"),
+			Entry("PostgreSQL that hasn't said anything yet", patroni(""), "Runs, and the Secret pay--database--main-credentials opens it. It has no backups"),
+			Entry("PostgreSQL that is starting", patroni(`{"state":"starting","role":"primary"}`), "Can't be used: PostgreSQL in pod pay-main-0 doesn't run. Patroni, which starts it, says: starting"),
+			Entry("PostgreSQL that can't start", patroni(`{"state":"start failed","role":"primary"}`), "Can't be used: PostgreSQL in pod pay-main-0 doesn't start. Patroni, which starts it, says: start failed. "+
+				"The usual cause is a full volume, which chorister can't see. To look: kubectl logs -n bank-pay pay-main-0 -c patroni | grep \"No space left\". "+
+				"If that finds something, give it more room: a bigger spec.size if its StorageClass lets volumes grow, or else a bigger volume from an administrator"),
 			Entry("no script yet", func(w *world) { ran(w) }, "StackGres hasn't set up the user yet"),
 			Entry("no database yet", func(w *world) { ran(w, done(0, 0)) }, "StackGres hasn't set up the database yet"),
 			Entry("the password of before", func(w *world) { ran(w, done(0, 7), done(1, 0)) }, "StackGres hasn't set up the user yet"),

@@ -77,6 +77,7 @@ func (r *ChoDatabaseReconciler) recordAway(ctx context.Context, app *choristerv1
 	if problem == "" && noted["leader"] == "" {
 		problem = "no instance is the primary one any more" // It gave that up between the two looks above.
 	}
+	problem, _, _ = strings.Cut(problem, howToLook)
 	domain := strings.TrimPrefix(db.Namespace, app.Name+"-")
 	name := domain + "/" + db.Name
 	was, known := app.Status.Databases[name]
@@ -94,6 +95,8 @@ func (r *ChoDatabaseReconciler) recordAway(ctx context.Context, app *choristerv1
 	case problem != "" && was.AwaySince == nil:
 		next.AwaySince, next.Problem = lastSign(noted, was, &now), redact.Text(problem)
 		events = append(events, databaseEvent(app, name, actionDatabaseAway, next, nil))
+	case strings.Contains(problem, startFailed):
+		next.Problem = redact.Text(problem) // It says more than what came first: that PostgreSQL is starting.
 	case problem == "":
 		next.UID, next.Primary, next.PrimarySince = string(db.UID), noted["leader"], noteTime(noted["acquireTime"])
 		since := next.PrimarySince
@@ -203,6 +206,14 @@ func (r *ChoApplicationReconciler) forgetDatabases(ctx context.Context, app *cho
 		return nil
 	}
 	return saveChange(ctx, r.Client, app, *app.Status.Audited.DeepCopy(), events...)
+}
+
+// postgresGoes wakes a database when PostgreSQL in one of its pods stops, runs again or doesn't start.
+var postgresGoes = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	UpdateFunc:  func(e event.UpdateEvent) bool { return postgresState(e.ObjectOld) != postgresState(e.ObjectNew) },
 }
 
 // databasesGo wakes the applications with a link to one when a database of it goes away or comes back.

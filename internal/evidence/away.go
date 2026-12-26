@@ -81,12 +81,18 @@ func (s *summary) findAway(f *findings, events []audit.Record, all []*episode) {
 		if since, err := time.Parse(time.RFC3339, e.detail("since")); err == nil {
 			one.from, one.noStart = since, false
 		}
-		if s.c.declared != nil && e.first == nil && !e.ended() { // Only the cluster says it.
+		if s.c.declared != nil && !e.ended() {
 			if state := s.c.declared.Application.Status.Databases[e.name]; state.AwaySince != nil {
-				one.from, one.detail = state.AwaySince.Time, state.Problem+". No event in the bundle says so"
+				one.detail = state.Problem // The event has what chorister saw first.
+				if e.first == nil {
+					one.from, one.detail = state.AwaySince.Time, state.Problem+". No event in the bundle says so"
+				}
 			}
 		}
 		if e.end != nil {
+			if later := e.end.Details["state"]; later != "" {
+				one.detail = later
+			}
 			if until, err := time.Parse(time.RFC3339, e.end.Details["until"]); err == nil {
 				one.until = until
 			}

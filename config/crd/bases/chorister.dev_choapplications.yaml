@@ -747,7 +747,7 @@ spec:
                       type: string
                     problem:
                       description: problem is why nobody can use it, as chorister
-                        saw it first.
+                        saw it first, or that PostgreSQL doesn't start.
                       type: string
                     restart:
                       description: restart is why chorister has it start again, while

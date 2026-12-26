@@ -738,6 +738,7 @@ func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&choristerv1alpha1.ChoDatabase{}).
 		Owns(&corev1.Secret{}).
 		Watches(&appsv1.StatefulSet{}, handler.EnqueueRequestsFromMapFunc(r.databaseOf)).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.databaseOf), builder.WithPredicates(postgresGoes)).
 		Watches(&storagev1.StorageClass{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{})).
 		Watches(&choristerv1alpha1.ChoApplication{}, enqueueAll(r.Client, &choristerv1alpha1.ChoDatabaseList{}), componentWakers).
 		// Somebody may have allowed to delete one without a last backup.
@@ -758,7 +759,7 @@ func (r *ChoDatabaseReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 // databaseOf maps an SGCluster, which is made again if it is gone, its configurations, and the
-// StatefulSet that StackGres makes from it to their ChoDatabase.
+// StatefulSet that StackGres makes from it with its pods to their ChoDatabase.
 func (r *ChoDatabaseReconciler) databaseOf(ctx context.Context, cluster client.Object) []reconcile.Request {
 	list := &choristerv1alpha1.ChoDatabaseList{}
 	if err := r.List(ctx, list, client.InNamespace(cluster.GetNamespace())); err != nil {
@@ -766,7 +767,7 @@ func (r *ChoDatabaseReconciler) databaseOf(ctx context.Context, cluster client.O
 		return nil
 	}
 	name := cluster.GetName()
-	if owner := metav1.GetControllerOf(cluster); owner != nil && owner.Kind == sgClusterGVK.Kind {
+	if owner := metav1.GetControllerOf(cluster); owner != nil && (owner.Kind == sgClusterGVK.Kind || owner.Kind == "StatefulSet") {
 		name = owner.Name
 	}
 	for i := range list.Items {

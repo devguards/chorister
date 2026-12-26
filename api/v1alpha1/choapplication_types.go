@@ -469,7 +469,7 @@ type DatabaseState struct {
 	// +optional
 	AwaySince *metav1.Time `json:"awaySince,omitempty"`
 
-	// problem is why nobody can use it, as chorister saw it first.
+	// problem is why nobody can use it, as chorister saw it first, or that PostgreSQL doesn't start.
 	// +optional
 	Problem string `json:"problem,omitempty"`
 

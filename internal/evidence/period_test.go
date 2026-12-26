@@ -373,6 +373,33 @@ func TestADatabaseThatWasAwayIsOneLine(t *testing.T) {
 	}
 }
 
+// PostgreSQL that can't start says at first that it is starting. The evidence says what chorister saw later.
+func TestADatabaseThatDoesNotStartSaysSo(t *testing.T) {
+	start := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	event := func(minutes int, action, state string) audit.Event {
+		return audit.Event{Action: action, Application: shop, Resource: "ChoApplication/shop", Timestamp: start.Add(time.Duration(minutes) * time.Minute),
+			Details: map[string]string{"database": "web/main", "state": state, "since": start.Add(10 * time.Minute).Format(time.RFC3339)}}
+	}
+	began := event(10, "DatabaseAway", "it is starting")
+	for want, c := range map[string]*content{
+		"**Nobody can use the database web/main in production**: it doesn't start. ": {
+			log: periodLog(start, start.Add(time.Hour), []audit.Event{began}),
+			declared: &declared{Application: choristerv1alpha1.ChoApplication{Status: choristerv1alpha1.ChoApplicationStatus{
+				Databases: map[string]choristerv1alpha1.DatabaseState{"web/main": {AwaySince: &metav1.Time{Time: start.Add(10 * time.Minute)}, Problem: "it doesn't start"}}}}}},
+		"**Nobody could use the database web/main in production**: it doesn't start. ": {
+			log: periodLog(start, start.Add(time.Hour), []audit.Event{began, event(20, "DatabaseAwayOver", "it doesn't start")})},
+	} {
+		s := newSummary(&Manifest{Application: shop, CollectedAt: start.Add(time.Hour), Period: Period{From: start, To: start.Add(time.Hour)}}, c)
+		got := ""
+		for _, f := range slices.Concat(s.f.holds, s.f.ended) {
+			got += f.markdown()
+		}
+		if !strings.Contains(got, want) || strings.Contains(got, "it is starting") {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
 // An application can be deleted with something still wrong, and another one can get its name.
 func TestAnotherApplicationWithTheSameNameBeginsAnew(t *testing.T) {
 	event := func(action string) audit.Event {
