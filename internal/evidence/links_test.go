@@ -119,7 +119,14 @@ func TestLinksDeclaredOrTakenBack(t *testing.T) {
 			logged(dana, changed, appShop, "spec", spec(webReads+","+dataSells, ""), "changed", "policy"),
 			logged("chorister", "NothingElse", appShop),
 			logged(olga, changed, appShop, "spec", spec(dataSells+","+webAlone, "")),
-		}, []string{"| before the period | before the period | by olga@example.com at 2025-03-05 12:00:00 (event 5) | from before the period to 2025-03-05 12:00:00 |"}, []string{"dana"}},
+		}, []string{"| before the period | by ben@example.com with request shop-opens-1 of application shop at 2025-03-02 12:00:00 (event 2) | by olga@example.com at 2025-03-05 12:00:00 (event 5) | from before the period to 2025-03-05 12:00:00 |"}, []string{"dana"}},
+		"made again, and nothing in the period": {94, []audit.Event{
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webAlone, "")), logged(ada, actionApplicationDeleted, appShop),
+			logged(ada, actionApplicationCreated, appShop, "spec", spec(webAlone+","+dataAlone, "")),
+			logged(dana, changed, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
+			logged(dana, changed, appShop, "spec", spec(webReads+","+dataSells, ""), "changed", "owners"),
+			logged("chorister", "NothingElse", appShop),
+		}, []string{"No link was opened or taken back", "1 link was there before the period and stayed"}, []string{"Waits for approval"}},
 		"nothing in the period": {96, []audit.Event{
 			logged(ada, actionApplicationCreated, appShop, "spec", spec(webReads+","+dataSells, "")), inForce("shop-opens-1"),
 			logged("chorister", "NothingElse", appShop), logged("chorister", "NothingElse", appShop), logged("chorister", "NothingElse", appShop),

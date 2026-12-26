@@ -526,7 +526,8 @@ func declarations(log *audit.Excerpt, application string) (needed []uint64) {
 	for _, name := range slices.Sorted(maps.Keys(related)) {
 		var specs []uint64 // Those that it takes to know what it says and what of that is approved.
 		var app *declaration
-		whole := 0
+		// whole is where the last complete spec stands in specs, and approved where the last approval ends.
+		whole, approved := 0, 0
 		isolated := map[string]uint64{}
 		for i := range before {
 			e := &before[i]
@@ -538,21 +539,26 @@ func declarations(log *audit.Excerpt, application string) (needed []uint64) {
 			case actionApplicationCreated, actionApplicationChanged:
 				if json.Valid([]byte(e.Details["spec"])) { // It has everything.
 					if _, waits := app.inForce(); len(waits) == 0 {
-						specs = nil // Without the ones before, play takes everything for approved.
+						specs = specs[:approved] // This one says the same as those since then.
 					}
 					whole = len(specs)
 				}
 				specs = append(specs, e.Seq)
+				if e.Action == actionApplicationCreated {
+					approved = len(specs)
+				}
 			case actionInForce:
 				specs, whole = append(specs[min(whole, len(specs)):], e.Seq), 0
+				approved = len(specs)
 			case actionInForceRefused, actionOtherReplaced:
 				specs = append(specs, e.Seq)
+				approved = len(specs)
 			case actionIsolated:
 				isolated[e.Domain] = e.Seq
 			case actionRestored:
 				delete(isolated, e.Domain)
 			case actionApplicationDeleted, actionApplicationGone:
-				specs, whole, isolated = nil, 0, map[string]uint64{}
+				specs, whole, approved, isolated = nil, 0, 0, map[string]uint64{}
 			}
 		}
 		needed = slices.AppendSeq(append(needed, specs...), maps.Values(isolated))
