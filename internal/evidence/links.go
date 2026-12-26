@@ -612,7 +612,7 @@ func (l *link) isIn(d *difference) (is, perhaps bool) {
 			to[i] = l.to.domain + "-" + to[i]
 		}
 	}
-	for _, path := range strings.Split(d.detail("paths"), "; ") {
+	for path := range strings.SplitSeq(d.detail("paths"), "; ") {
 		part := pathText.FindStringSubmatch(path)
 		if part == nil {
 			continue
