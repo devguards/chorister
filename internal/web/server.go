@@ -111,7 +111,7 @@ func (s *Server) handleAppDetail(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	app, err := s.querier.GetApplication(r.Context(), name)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("application %q not found: %v", name, err), http.StatusNotFound)
+		failed(w, fmt.Sprintf("application %q", name), err)
 		return
 	}
 	domains, _ := s.querier.ListDomainsByApp(r.Context(), name)
@@ -143,6 +143,24 @@ func (s *Server) handlePromotions(w http.ResponseWriter, r *http.Request) {
 	_ = pages.PromotionsPage(promotions, filters, err).Render(r.Context(), w)
 }
 
+// promotion returns the promotion request with a name. If it can't, it answers why and returns nil.
+func (s *Server) promotion(w http.ResponseWriter, r *http.Request, name string) *choristerv1alpha1.ChoPromotionRequest {
+	pr := &choristerv1alpha1.ChoPromotionRequest{}
+	home, err := s.querier.HomeOfRequest(r.Context(), name)
+	if err == nil {
+		err = s.client.Get(r.Context(), types.NamespacedName{Name: name, Namespace: home}, pr)
+	}
+	switch {
+	case apierrors.IsForbidden(err):
+		http.Error(w, approval.NoRight(name, home, s.defaultUser).Error(), http.StatusForbidden)
+	case err != nil:
+		failed(w, "promotion request", err)
+	default:
+		return pr
+	}
+	return nil
+}
+
 func (s *Server) handlePromotionApprove(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 
@@ -150,13 +168,8 @@ func (s *Server) handlePromotionApprove(w http.ResponseWriter, r *http.Request) 
 	// never from the form, which any page visitor could set.
 	approver := s.defaultUser
 
-	pr := &choristerv1alpha1.ChoPromotionRequest{}
-	home, err := s.querier.HomeOfRequest(r.Context(), name)
-	if err == nil {
-		err = s.client.Get(r.Context(), types.NamespacedName{Name: name, Namespace: home}, pr)
-	}
-	if err != nil {
-		http.Error(w, fmt.Sprintf("promotion request not found: %v", err), http.StatusNotFound)
+	pr := s.promotion(w, r, name)
+	if pr == nil {
 		return
 	}
 	approve := func() error {
@@ -168,11 +181,7 @@ func (s *Server) handlePromotionApprove(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := approval.Save(r.Context(), s.client, pr, approve); err != nil {
-		code := http.StatusInternalServerError
-		if apierrors.IsForbidden(err) { // the webhook refused the approval
-			code = http.StatusForbidden
-		}
-		http.Error(w, fmt.Sprintf("update promotion request: %v", err), code)
+		failed(w, "update promotion request", err)
 		return
 	}
 	http.Redirect(w, r, "/promotions", http.StatusSeeOther)
@@ -181,13 +190,8 @@ func (s *Server) handlePromotionApprove(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handlePromotionReject(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 
-	pr := &choristerv1alpha1.ChoPromotionRequest{}
-	home, err := s.querier.HomeOfRequest(r.Context(), name)
-	if err == nil {
-		err = s.client.Get(r.Context(), types.NamespacedName{Name: name, Namespace: home}, pr)
-	}
-	if err != nil {
-		http.Error(w, fmt.Sprintf("promotion request not found: %v", err), http.StatusNotFound)
+	pr := s.promotion(w, r, name)
+	if pr == nil {
 		return
 	}
 
@@ -200,7 +204,7 @@ func (s *Server) handlePromotionReject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := approval.Save(r.Context(), s.client, pr, reject); err != nil {
-		http.Error(w, fmt.Sprintf("update promotion request: %v", err), http.StatusInternalServerError)
+		failed(w, "update promotion request", err)
 		return
 	}
 	http.Redirect(w, r, "/promotions", http.StatusSeeOther)
@@ -241,6 +245,19 @@ func (s *Server) handleEventsPage(w http.ResponseWriter, r *http.Request) {
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+// failed answers with err, which came of what. Only what isn't there is "not found": who may not look, or got
+// no answer, would search for the wrong thing.
+func failed(w http.ResponseWriter, what string, err error) {
+	code := http.StatusInternalServerError
+	switch {
+	case apierrors.IsNotFound(err):
+		what, code = what+" not found", http.StatusNotFound
+	case apierrors.IsForbidden(err): // also when the webhook refuses
+		code = http.StatusForbidden
+	}
+	http.Error(w, fmt.Sprintf("%s: %v", what, err), code)
+}
 
 // html sets the Content-Type header for HTML responses.
 func html(w http.ResponseWriter) {

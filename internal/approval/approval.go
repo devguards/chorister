@@ -287,6 +287,14 @@ func CanApprove(pr *choristerv1alpha1.ChoPromotionRequest, approver string) erro
 	return nil
 }
 
+// NoRight is what somebody hears who may not read a request. What Kubernetes says names the
+// first kind that was looked for, a promotion, and the request can be one to open something.
+func NoRight(name, namespace, user string) error {
+	return fmt.Errorf("%s has no active membership that lets them decide about request %q in namespace %s: "+
+		"it takes one in a role that the application's promotion policy counts, and it may have expired. "+
+		"Whoever administers the application gives it with chorister admin member add", user, name, namespace)
+}
+
 // Approve adds the approval of identity to pr, for the caller to save, and
 // returns the role it was given in: of those that identity holds, the most
 // privileged one that counts. Approvers needn't be able to read the application.
