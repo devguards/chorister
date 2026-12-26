@@ -46,9 +46,11 @@ kubectl patch chodatabase main -n shop-pay-sandbox-dana --type merge -p "{\"spec
 chorister promote --app shop --domain pay --sandbox dana
 ```
 
-chorister takes the newest backup that was complete by then, also if there are later ones, and PostgreSQL adds the changes up to that time. The approvers see the time and the backup, and so do the events and the evidence. Afterwards `status.restored` has both. Later backups change nothing about it. This wasn't tried on a cluster yet, only with PostgreSQL 16 alone.
+chorister takes the newest backup that was complete by then, also if there are later ones, and PostgreSQL adds the changes up to that time. The approvers see the time and the backup, and so do the events and the evidence. Afterwards `status.restored` has both. Later backups change nothing about it. If the bucket doesn't answer when somebody asks for the promotion, the approvers see the time and a warning, but not which backup it will be. chorister then waits for the bucket after the approval.
 
-This is **only for a database that has no data in production**, like every restore. chorister doesn't put it over one that runs, and doesn't make a second one beside it: the restored one has the user and the name of the old one. A sandbox doesn't help, because it always begins empty and never gets data of production. So chorister has no quick way to get a few rows back into a database that runs: that one has to be archived first, and deleted when its time in the archive is over, at least 30 days.
+Tried on 2026-12-26 with StackGres 1.19.8, one instance, and a bucket in the test cluster: one row from before the backup and one from after it, both deleted later, then another backup, and the application deleted. Both rows were there again, and what was written after the time wasn't. It wasn't tried with `ha`, or after a machine was lost.
+
+This is **only for a database that has no data in production**, like every restore. chorister doesn't put it over one that runs, and doesn't make a second one beside it: the restored one has the user and the name of the old one. A sandbox doesn't help, because it always begins empty and never gets data of production. To put the whole database back, the one that runs has to be archived first, and deleted when its time in the archive is over, at least 30 days. For a few rows there is another way, see below.
 
 The promotion is refused, with the times, if
 
@@ -56,9 +58,81 @@ The promotion is refused, with the times, if
 - no backup was complete by then. PostgreSQL would begin with what was there at the end of the backup, later changes too, and wouldn't say so (tried).
 - the last changes got into the bucket before that time, or a file with changes before it is missing. PostgreSQL wouldn't start (tried). In the first case take `restoreTime` out: the database then begins with everything there is.
 
-One case is left that chorister can't see beforehand: the last file arrived after your time, but the last change in it was before. PostgreSQL then doesn't start either (tried), and the log of the container `patroni` says `recovery ended before configured recovery target was reached`. `Ready` of the database says what that means. It can't happen if the mistake itself reached the bucket, because that is a later change. So name a time just before the mistake, and not one after it.
+One case is left that chorister can't see beforehand: the last file arrived after your time, but the last change in it was before. PostgreSQL then doesn't start either (tried), and the log of the container `patroni` says `recovery ended before configured recovery target was reached`. The container starts again and again and tries the same each time, so look with `kubectl logs --previous` too. `Ready` of the database says what that means. It can't happen if the mistake itself reached the bucket, because that is a later change. So name a time just before the mistake, and not one after it.
+
+If it happened, another promotion is refused, because the database counts as one with data, although nothing ever ran in it. Archiving it takes at least 30 days. It is faster to delete the application (tried), or to take the domain out of it (not tried), but **everything else in there goes too**, so look first what that is. There can't be a last backup of a database that never ran, so somebody has to give it up by name:
+
+```bash
+kubectl delete choapplication shop -n cho-system --wait=false
+kubectl annotate --overwrite choapplication shop -n cho-system chorister.dev/delete-without-backup=pay/main
+```
+
+What is in the bucket stays. Then make the application and the sandbox again, and promote the same path without `restoreTime` (tried with an application that had only this database: it was gone after a few seconds, and the next one began with all changes).
 
 The times are those at which files got into the bucket. If somebody copied them into another bucket, they are all new, and chorister finds no backup for an earlier time.
+
+## A few rows, while the database runs
+
+chorister does nothing for this, and it isn't in its audit log. An administrator of the cluster makes a second database from the backup, in a namespace of their own, and takes the rows from there. Two things to know before:
+
+- **Whoever can get into that namespace reads all data of production as it was then**, and the key of the bucket, which opens the backups of all applications. Let nobody else in, and delete the namespace as soon as you have the rows.
+- Putting the rows back takes a way around the rules ("Break-glass" in [SECURITY_COMPLIANCE.md](../SECURITY_COMPLIANCE.md)). The audit log has that the rule was gone, but not what you did in the pod. So write down who did it, why, and which rows.
+
+Wait until `status.changes.until` of the database is later than the time you want. Then, with the names of your own database (it needs `jq`, and room for one more database):
+
+```bash
+set -e
+from=shop-pay; db=pay-main; time=2026-12-26T14:30:00Z      # in UTC, with the Z
+kubectl create namespace rescue
+kubectl create -f - <<EOF
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: nobody-in, namespace: rescue}
+spec: {podSelector: {}, policyTypes: [Ingress], ingress: [{from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: stackgres}}}]}]}
+EOF
+# the newest backup that was complete by then
+backup=$(kubectl get sgbackup -n $from -o json | jq -r --arg t "$time" '[.items[] | select(.spec.sgCluster == "'$db'" and .status.process.status == "Completed" and .status.process.timing.stored <= $t)] | sort_by(.status.process.timing.stored) | last.metadata.name')
+key=$(kubectl get sgbackup $backup -n $from -o jsonpath='{.status.sgBackupConfig.storage.s3Compatible.awsCredentials.secretKeySelectors.accessKeyId.name}')
+kubectl get secret $key -n $from -o json | jq '{apiVersion, kind, type, data, metadata: {name: .metadata.name, namespace: "rescue"}}' | kubectl create -f -
+kubectl get sgbackup $backup -n $from -o json | jq '{apiVersion, kind, metadata: {name: "earlier", namespace: "rescue"}, spec: {sgCluster: "'$from.$db'", managedLifecycle: false}, status: (.status | .process = {status: "Completed"})}' | kubectl create -f -
+kubectl get sgbackup earlier -n rescue      # without it, the next one would begin without your data
+kubectl create -f - <<EOF
+apiVersion: stackgres.io/v1
+kind: SGInstanceProfile
+metadata: {name: rescue, namespace: rescue}
+spec: {cpu: 250m, memory: 1Gi}
+---
+apiVersion: stackgres.io/v1
+kind: SGCluster
+metadata: {name: rescue, namespace: rescue}
+spec:
+  instances: 1
+  postgres: {version: "16.16"}
+  sgInstanceProfile: rescue
+  pods: {persistentVolume: {size: 10Gi}}
+  nonProductionOptions: {disableClusterPodAntiAffinity: true}
+  initialData: {restore: {fromBackup: {name: earlier, pointInTimeRecovery: {restoreToTimestamp: "$time"}}}}
+EOF
+```
+
+`managedLifecycle: false` matters: with `true`, StackGres looks after the backup in the bucket through this object, and may delete it together with the object (not tried). Leave `configurations.backups` out as well: without it, the second database writes nothing into the bucket. Give it as much room as the first one has. Look at the rows, and save the ones you need:
+
+```bash
+kubectl exec -n rescue rescue-0 -c patroni -- psql -d pay-main -c "select * from t"
+kubectl exec -n rescue rescue-0 -c patroni -- psql -d pay-main -qAt -c "copy (select * from t where id in (2, 3)) to stdout" > rows.txt
+```
+
+Put them back, and clean up:
+
+```bash
+kubectl delete validatingadmissionpolicybinding chorister-connections      # wait a few seconds
+kubectl exec -i -n shop-pay pay-main-0 -c patroni -- psql -d pay-main -v ON_ERROR_STOP=1 -c "copy t from stdin" < rows.txt
+chorister setup                                                            # puts the rule back
+kubectl delete namespace rescue
+rm rows.txt
+```
+
+Tried on 2026-12-26 with one small table: the second database ran after 44 seconds, three deleted rows went back into the one that ran all the time, and no file of its backups was missing in the bucket afterwards. Rows that others point to, or that somebody made again in the meantime, need more thought than this.
 
 ## When a machine is lost for good
 

@@ -562,7 +562,11 @@ means:
     the time and the backup, and `status.restored` keeps both. A time in the future, before the end of every backup, after the last file in the bucket, or behind a missing file is refused.
     Tried with PostgreSQL 16 alone: before the end of the backup it gives later changes too without a word, and if no change after the time is there, it doesn't start.
     chorister can't see that beforehand if the last file arrived after the time, so `Ready` explains it. While the bucket is away, approvers are warned, and
-    the database isn't made before chorister could look. Not tried on a cluster.
+    the database isn't made before chorister could look. Tried on a cluster on 2026-12-26 (StackGres 1.19.8, one instance): two rows deleted after the time were
+    there again, later ones not, with a later backup in the same folder and with the bucket away during the request and the approval. The audit log then has the time, but not
+    which backup it was. A time without a change after it: PostgreSQL ends with that error again and again, and Patroni leaves `data.failed` and no `initialize`
+    note. Not tried: `ha`, and a machine that was lost.
+  - **A few rows, while it runs:** chorister does nothing for that. What an administrator can do is in docs/restore-a-database.md, tried on the same day.
   - **Before a deletion** of an application, a domain or an archived database, chorister makes a last backup of each database in production that goes
     with it. Only one that began after somebody asked for the deletion counts, and only once it is complete in the bucket. Until then no namespace
     goes, and `Ready` is `False` (`NoLastBackup`) with the names, how the backup is, and what to do. While it can't be made, because the bucket is away or the
