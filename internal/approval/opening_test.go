@@ -276,6 +276,12 @@ func TestStateOfNamesMembershipsToRenew(t *testing.T) {
 			t.Errorf("no %q in: %s", want, state.WaitsFor)
 		}
 	}
+	for i := range app.Spec.Domains { // Somebody did the first half of it.
+		app.Spec.Domains[i].Sensitivity = "restricted"
+	}
+	if state, err = StateOf(t.Context(), c, app, req, time.Now()); err != nil || !strings.Contains(state.WaitsFor, "need an expiresAt") {
+		t.Errorf("app declares its domains as restricted by now, and this no longer says what the memberships need (%v): %s", err, state.WaitsFor)
+	}
 }
 
 // While the strictest rules hold, a membership without an expiresAt gives no rights. Whoever has one reads why.

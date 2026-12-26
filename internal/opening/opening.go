@@ -280,7 +280,7 @@ func UnknownAuthors(app *choristerv1alpha1.ChoApplication) string {
 }
 
 // stricterRules names the rules in force that app doesn't declare, with the values to declare. expires
-// tells whether a domain counts as restricted that app doesn't declare as such.
+// tells whether a domain counts as restricted, also if app declares it as such by now.
 func stricterRules(app *choristerv1alpha1.ChoApplication) (text string, expires bool) {
 	wanted, counts := app.Spec, InForce(app).Spec
 	var set []string
@@ -298,13 +298,13 @@ func stricterRules(app *choristerv1alpha1.ChoApplication) (text string, expires 
 		set = append(set, "requireSecurityScan: true")
 	}
 	for i, d := range counts.Domains {
+		expires = expires || d.Sensitivity == "restricted"
 		if d.Sensitivity != wanted.Domains[i].Sensitivity {
 			set = append(set, fmt.Sprintf("sensitivity: %s for %s", d.Sensitivity, d.Name))
-			expires = expires || d.Sensitivity == "restricted"
 		}
 	}
 	if len(set) == 0 {
-		return "", false
+		return "", expires
 	}
 	return " and declare the rules that are (" + strings.Join(set, ", ") + ")", expires
 }
