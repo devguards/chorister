@@ -61,8 +61,13 @@ func CheckRequester(pr *choristerv1alpha1.ChoPromotionRequest) error {
 	if !vouch.HasKey() || readable && a.User == pr.Spec.RequestedBy && opening.Created(pr, a.At) && vouch.Good(a.Seal, a.parts(pr)) {
 		return nil
 	}
+	why := vouch.NoSeal(time.Now(), a.Seal, a.parts(pr))
+	if _, noted := pr.Annotations[AskedAnnotation]; !noted {
+		why = "it has no note of chorister's webhook about that. A request from before an update of chorister that brought these notes has none, nor has one that " +
+			"was made while the webhook was off, or from which somebody took it"
+	}
 	return fmt.Errorf("nobody knows who asked for this promotion, so nobody can approve it: whoever approves may be the one who asked. The request names %q, but %s",
-		pr.Spec.RequestedBy, vouch.NoSeal(time.Now(), a.Seal, a.parts(pr)))
+		pr.Spec.RequestedBy, why)
 }
 
 // Requester returns who asked for pr, or "unknown" if chorister's webhook didn't see that.

@@ -58,7 +58,7 @@ func remarksOn(pr *choristerv1alpha1.ChoPromotionRequest, standing Standing) []s
 	}
 	for _, e := range pr.Status.Content.Editors {
 		if e.User == choristerv1alpha1.UnknownEditor {
-			remarks = append(remarks, "chorister doesn't know everybody who changed the sandbox, because its webhook was off. The approver can be one of them.")
+			remarks = append(remarks, "chorister doesn't know everybody who changed the sandbox, because its webhook was off, or an older version that did not keep that ran then. The approver can be one of them.")
 		} else if opening.IsServiceAccount(e.User) {
 			remarks = append(remarks, opening.WrittenByAccount(e.User))
 		}
