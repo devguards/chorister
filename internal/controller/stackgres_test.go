@@ -1181,12 +1181,25 @@ var _ = Describe("A database with StackGres", func() {
 				one.Status.Phase = corev1.ClaimLost
 				return one
 			}
+			with := func(object client.Object, change func(*corev1.PersistentVolumeClaim)) client.Object {
+				change(object.(*corev1.PersistentVolumeClaim))
+				return object
+			}
+			cluster := func(uid string) client.Object {
+				_, db := databaseAtWork()
+				one := buildSGCluster(db, "pay-main", "pay-main", 1, "")
+				one.SetUID(types.UID(uid))
+				return one
+			}
 			nameless := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "x"}}
 			pod := func(node string, phase corev1.PodPhase) client.Object {
 				one := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main-0"}, Spec: corev1.PodSpec{NodeName: node}, Status: corev1.PodStatus{Phase: phase}}
 				one.Spec.Volumes = []corev1.Volume{{Name: "d", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "data"}}}}
 				return one
 			}
+			otherPod := pod("m1", corev1.PodRunning)
+			otherPod.SetName("other")
+			otherPod.(*corev1.Pod).Spec.Volumes[0].PersistentVolumeClaim.ClaimName = "another"
 			patroni := func(at string) client.Object { // The time of an entry is of when the suite began, so the real one comes in withTime.
 				return &corev1.Endpoints{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main", Annotations: map[string]string{ //nolint:staticcheck // Patroni writes it.
 					"leader": "pay-main-0", "ttl": "30", "renewTime": at}}}
@@ -1208,6 +1221,9 @@ var _ = Describe("A database with StackGres", func() {
 			DescribeTable("which the approvers see", func(warns, why string, last string, more []client.Object) {
 				namespace, db := databaseAtWork()
 				there := inProduction(last)
+				if last == "" {
+					there.Status.LastBackup = nil
+				}
 				there.Status.Changes = &choristerv1alpha1.SavedChanges{Until: metav1.Date(2026, 12, 25, 22, 10, 0, 0, time.UTC)}
 				db.Spec.RestoreFrom = of
 				content, production, writes := promotionContent{{"ChoDatabase", db}}, promotionContent{{"ChoDatabase", there}}, 0
@@ -1240,7 +1256,13 @@ var _ = Describe("A database with StackGres", func() {
 					Expect(content.copyTo(ctx, c, "bank-pay", pr, func() error { return nil })).To(Succeed())
 					Expect(c.Get(ctx, client.ObjectKeyFromObject(there), there)).To(Succeed())
 					if saw && warns != "" {
-						Expect(there.Annotations).To(HaveKeyWithValue(givesUpAnnotation, HavePrefix("pay-1 u1")))
+						want := []string{"pay-1"}
+						for _, o := range more {
+							if o.GetUID() != "" { // its claims, and its SGCluster if there is one
+								want = append(want, string(o.GetUID()))
+							}
+						}
+						Expect(there.Annotations).To(HaveKeyWithValue(givesUpAnnotation, strings.Join(want, " ")))
 					} else {
 						Expect(there.Annotations).To(BeEmpty())
 					}
@@ -1252,7 +1274,14 @@ var _ = Describe("A database with StackGres", func() {
 				Entry("but not while a pod has the volume that Kubernetes doesn't know any more", "", "still has its data in production: pod pay-main-0 uses claim data", of,
 					[]client.Object{lost(), node("m1"), pod("m1", corev1.PodRunning)}),
 				Entry("but not while an instance takes writes", "", "still has its data in production: pay-main-0 takes writes", of, append(on("data", "u1", "m2"), node("m1"), patroni("now"))),
-				Entry("when both machines are gone", "machine m3", "", of, append(append(on("data", "u1", "m2"), on("more", "u2", "m3")...), node("m1"))),
+				Entry("when both machines are gone", "machine m3", "", of, append(append(on("data", "u1", "m2"), on("more", "u2", "m3")...), node("m1"), cluster("c1"))),
+				Entry("when a pod that has ended had the volume that Kubernetes doesn't know any more, and another pod has another claim", "its disk may still have the data", "", of,
+					[]client.Object{lost(), node("m1"), pod("m1", corev1.PodSucceeded), otherPod}),
+				Entry("when a pod that has failed had it", "its disk may still have the data", "", of, []client.Object{lost(), node("m1"), pod("m1", corev1.PodFailed)}),
+				Entry("but not when its volume can't be found and Kubernetes doesn't say that it's lost", "", "has data in production", of, []client.Object{on("data", "u1")[0], node("m1")}),
+				Entry("but not with a lost claim that never had a volume", "", "has data in production", of,
+					[]client.Object{with(lost(), func(c *corev1.PersistentVolumeClaim) { c.Spec.VolumeName = "" }), node("m1")}),
+				Entry("but not without a backup", "", "it knows no backup of it", "", append(on("data", "u1", "m2"), node("m1"))),
 				Entry("but not with another backup than the last", "", "its last backup is another one", "s3://safe/later", append(on("data", "u1", "m2"), node("m1"))),
 				Entry("but not if Kubernetes deletes the data when that machine comes back", "", "kubectl patch pv pv-data -p", of, append(unsafe(on("data", "u1", "m2")), node("m1"))),
 				Entry("but not while its machine is there", "", "has data in production", of, append(on("data", "u1", "m2"), node("m1"), node("m2"))),
@@ -1263,10 +1292,12 @@ var _ = Describe("A database with StackGres", func() {
 				Entry("but not with a claim without a volume", "", "has data in production", of, []client.Object{claim.DeepCopy(), node("m1")}),
 			)
 
-			DescribeTable("and deletes only what they gave up", func(gone bool, more []client.Object) {
+			DescribeTable("and deletes only what they gave up", func(gone bool, gaveUp string, more []client.Object) {
 				namespace, db := databaseAtWork()
 				db.UID, db.Spec.RestoreFrom, db.Status.LastBackup = "d", of, inProduction(of).Status.LastBackup
-				db.Annotations = map[string]string{givesUpAnnotation: "pay-1 u1 c1"}
+				if gaveUp != "" {
+					db.Annotations = map[string]string{givesUpAnnotation: "pay-1 " + gaveUp}
+				}
 				writes, log, work := 0, audit.NewMemoryLogger(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main"}}
 				app := &choristerv1alpha1.ChoApplication{ObjectMeta: metav1.ObjectMeta{Namespace: "cho-system", Name: "bank", UID: "a"}}
 				had := ofStackGres(db, sgBackupGVK, map[string]any{"sgCluster": "pay-main"})
@@ -1274,11 +1305,23 @@ var _ = Describe("A database with StackGres", func() {
 				had.SetLabels(map[string]string{labelManagedBy: databaseManager, labelDatabaseUID: "d"})
 				had.Object["status"] = map[string]any{"process": map[string]any{"status": "Completed", "timing": map[string]any{
 					"start": made.UTC().Format(time.RFC3339), "stored": made.UTC().Format(time.RFC3339)}}}
-				c := withStackGres(&writes, append(withTime(more), namespace, db, app, work, had,
-					ofStackGres(db, sgObjectStorageGVK, map[string]any{"type": "s3Compatible"}))...)
-				cluster := buildSGCluster(db, "pay-main", "pay-main", 1, "")
-				cluster.SetUID("c1")
-				Expect(c.Create(ctx, cluster)).To(Succeed())
+				patched := false
+				c := interceptor.NewClient(withStackGres(&writes, append(withTime(more), namespace, db, app, work, had,
+					ofStackGres(db, sgObjectStorageGVK, map[string]any{"type": "s3Compatible"}))...).(client.WithWatch), interceptor.Funcs{
+					Patch: func(ctx context.Context, c client.WithWatch, o client.Object, p client.Patch, opts ...client.PatchOption) error {
+						patched = true
+						return c.Patch(ctx, o, p, opts...)
+					},
+					Delete: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.DeleteOption) error {
+						if o.GetUID() != "" { // One with the same name that was made since then stays.
+							Expect((&client.DeleteOptions{}).ApplyOptions(opts).Preconditions).To(HaveField("UID", HaveValue(Equal(o.GetUID()))))
+						}
+						return c.Delete(ctx, o, opts...)
+					},
+				})
+				its := cluster("c1")
+				its.SetFinalizers([]string{"example.com/slow"})
+				Expect(c.Create(ctx, its)).To(Succeed())
 				r := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: log}
 				atWork := &backupPlan{app: app, bucket: plan.bucket, storage: plan.storage}
 				round := func() error { return r.ensureSGCluster(ctx, db, "pay-main", "pay-main", 1, "", atWork) }
@@ -1295,6 +1338,9 @@ var _ = Describe("A database with StackGres", func() {
 				before := len(claims())
 				if !gone {
 					Expect(round()).To(Succeed())
+					Expect(c.Get(ctx, client.ObjectKeyFromObject(its), its)).To(Succeed())
+					Expect(its.GetDeletionTimestamp()).To(BeNil())
+					Expect(patched).To(Equal(gaveUp != ""), "without an approval there is nothing to write each minute")
 					Expect(claims()).To(HaveLen(before))
 					Expect(beginsWith(c)).To(BeEmpty())
 					Expect(log.GetEvents()).To(BeEmpty())
@@ -1303,6 +1349,13 @@ var _ = Describe("A database with StackGres", func() {
 					return
 				}
 				Expect(round()).To(MatchError(ContainSubstring("as soon as what is left of it is deleted")))
+				Expect(c.Delete(ctx, work)).To(Succeed())
+				Expect(round()).To(BeAssignableToTypeOf(restoreError("")))
+				Expect(claims()).To(HaveLen(before), "StackGres would make the StatefulSet again, and that a new claim")
+				Expect(c.Create(ctx, &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main"}})).To(Succeed())
+				Expect(c.Get(ctx, client.ObjectKeyFromObject(its), its)).To(Succeed())
+				its.SetFinalizers(nil)
+				Expect(c.Update(ctx, its)).To(Succeed())
 				Expect(round()).To(BeAssignableToTypeOf(restoreError("")))
 				Expect(claims()).To(HaveLen(before), "its StatefulSet would make a new one")
 				Expect(c.Delete(ctx, work)).To(Succeed())
@@ -1321,13 +1374,15 @@ var _ = Describe("A database with StackGres", func() {
 				Expect(round()).To(Succeed())
 				Expect(claims()).To(HaveLen(1))
 			},
-				Entry("when its machine is gone", true, append(on("data", "u1", "m2"), node("m1"))),
-				Entry("not when its machine is there again", false, append(on("data", "u1", "m2"), node("m1"), node("m2"))),
-				Entry("not when Kubernetes would delete the data too", false, append(unsafe(on("data", "u1", "m2")), node("m1"))),
-				Entry("not when a pod has the volume that Kubernetes doesn't know any more", false, []client.Object{lost(), node("m1"), pod("m1", corev1.PodRunning)}),
-				Entry("not when an instance takes writes", false, append(on("data", "u1", "m2"), node("m1"), patroni("now"))),
-				Entry("not another claim", false, append(on("data", "u2", "m2"), node("m1"))),
-				Entry("not with one more that nobody gave up", false, append(append(on("data", "u1", "m2"), on("more", "u2", "m2")...), node("m1"))),
+				Entry("when its machine is gone", true, "u1 c1", append(on("data", "u1", "m2"), node("m1"))),
+				Entry("not when its machine is there again", false, "u1 c1", append(on("data", "u1", "m2"), node("m1"), node("m2"))),
+				Entry("not when Kubernetes would delete the data too", false, "u1 c1", append(unsafe(on("data", "u1", "m2")), node("m1"))),
+				Entry("not when a pod has the volume that Kubernetes doesn't know any more", false, "u1 c1", []client.Object{lost(), node("m1"), pod("m1", corev1.PodRunning)}),
+				Entry("not when an instance takes writes", false, "u1 c1", append(on("data", "u1", "m2"), node("m1"), patroni("now"))),
+				Entry("not another claim", false, "u1 c1", append(on("data", "u2", "m2"), node("m1"))),
+				Entry("not with one more that nobody gave up", false, "u1 c1", append(append(on("data", "u1", "m2"), on("more", "u2", "m2")...), node("m1"))),
+				Entry("not an SGCluster that nobody gave up", false, "u1", append(on("data", "u1", "m2"), node("m1"))),
+				Entry("nothing without an approval", false, "", append(on("data", "u1", "m2"), node("m1"))),
 			)
 		})
 	})

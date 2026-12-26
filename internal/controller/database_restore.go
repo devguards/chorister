@@ -269,17 +269,15 @@ func podWith(ctx context.Context, c client.Client, claim *corev1.PersistentVolum
 func (r *ChoDatabaseReconciler) makeRoom(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan) error {
 	name := client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)}
 	cluster, err := clusterNow(ctx, r.Client, name)
-	if err != nil || db.Annotations[givesUpAnnotation] == "" || cluster != nil && !gaveUp(db, string(cluster.GetUID())) {
+	if err != nil || db.Annotations[givesUpAnnotation] == "" {
 		return err
 	}
 	claims, what, loose, err := lostForGood(ctx, r.Client, name.Namespace, name.Name)
 	if err != nil {
 		return err
 	}
-	if len(claims) == 0 || len(loose) > 0 || slices.ContainsFunc(claims, func(c corev1.PersistentVolumeClaim) bool { return !gaveUp(db, string(c.UID)) }) {
-		if cluster != nil && cluster.GetDeletionTimestamp() != nil {
-			return nil
-		}
+	if len(claims) == 0 || len(loose) > 0 || cluster != nil && !gaveUp(db, string(cluster.GetUID())) ||
+		slices.ContainsFunc(claims, func(c corev1.PersistentVolumeClaim) bool { return !gaveUp(db, string(c.UID)) }) {
 		before := db.DeepCopy()
 		delete(db.Annotations, givesUpAnnotation)
 		return r.Patch(ctx, db.DeepCopy(), client.MergeFrom(before)) // db keeps what isn't saved yet.
@@ -344,7 +342,7 @@ func (content promotionContent) givesUp(ctx context.Context, target client.Clien
 	for _, r := range content {
 		db, ok := r.object.(*choristerv1alpha1.ChoDatabase)
 		there, isThere := production.get(r.kind, r.object.GetName()).(*choristerv1alpha1.ChoDatabase)
-		if !ok || !isThere || db.Spec.RestoreFrom == "" || db.Spec.RestoreFrom == there.Spec.RestoreFrom ||
+		if !ok || !isThere || db.Spec.RestoreFrom == there.Spec.RestoreFrom ||
 			there.Status.LastBackup == nil || there.Status.LastBackup.Path != db.Spec.RestoreFrom {
 			continue
 		}
@@ -412,7 +410,9 @@ func (content promotionContent) cantRestore(ctx context.Context, target client.C
 				} else if len(loose) > 0 && there.Status.LastBackup != nil && there.Status.LastBackup.Path == db.Spec.RestoreFrom {
 					return fmt.Sprintf("ChoDatabase/%s can begin again with its backup (%s), but Kubernetes would delete the data on that disk if the machine comes back. "+
 						`First keep it: kubectl patch pv %s -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}'. Then make a new request`, db.Name, what, strings.Join(loose, " ")), nil
-				} else if len(claims) > 0 && there.Status.LastBackup != nil {
+				} else if len(claims) > 0 && there.Status.LastBackup == nil {
+					return fmt.Sprintf("chorister can't bring back the data of ChoDatabase/%s (%s), and it knows no backup of it", db.Name, what), nil
+				} else if len(claims) > 0 {
 					return fmt.Sprintf("chorister can't bring back the data of ChoDatabase/%s (%s), but its last backup is another one than in spec.restoreFrom: %s of %s. Name that one",
 						db.Name, what, there.Status.LastBackup.Path, there.Status.LastBackup.StartedAt.UTC().Format(time.RFC3339)), nil
 				}
