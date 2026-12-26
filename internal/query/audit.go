@@ -38,8 +38,9 @@ const (
 	lokiPageSize = 1000
 	// lokiSpan is the longest period of one query for lines.
 	lokiSpan = 24 * time.Hour
-	// lokiTries is how often in a row Loki may fail before that is an error.
-	lokiTries = 3
+	// lokiTries is how often in a row Loki may fail before that is an error. A day with many events
+	// can be too long for it twice, until it is asked for six hours, and then it may still be busy for a moment.
+	lokiTries = 5
 	// lokiMaxRange stays below Loki's default max_query_length (30d1h).
 	lokiMaxRange = 30 * 24 * time.Hour
 	// lokiClockSkew is how far into the future Loki accepts entries by default
