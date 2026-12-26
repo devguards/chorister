@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -156,7 +157,7 @@ var _ = Describe("A database that never began with its backup", func() {
 			maps.Copy(storage["s3Compatible"].(map[string]any), w.storage)
 			began.SetName(beginningOf(w.cluster))
 			began.Object["status"] = map[string]any{"internalName": "base_000000010000000000000005", "backupPath": strings.TrimPrefix(unbornFrom, "s3://safe/"),
-				"sgBackupConfig": map[string]any{"storage": storage}}
+				"process": map[string]any{"status": "Completed"}, "sgBackupConfig": map[string]any{"storage": storage}}
 			all = append(all, began)
 		}
 		if gave := w.db.Annotations[givesUpAnnotation]; gave != "" && !strings.Contains(gave, beginsMark) { // It was for the spec as it is here.
@@ -890,7 +891,7 @@ var _ = Describe("A database that never began with its backup", func() {
 		}
 		c := starts()
 		saw, _, _ := asks(c, wants(unbornOther, nil))
-		approves(c, wants(unbornOther, nil), saw) // pay-2
+		approves(c, wants(unbornOther, nil), saw)                   // pay-2
 		Expect(round(c)).To(BeAssignableToTypeOf(restoreError(""))) // From now on a later one can't take the approval away.
 		later(c, "pay-3", wants(unbornOther, nil))
 		for range 4 {
@@ -914,6 +915,51 @@ var _ = Describe("A database that never began with its backup", func() {
 		later(c, "pay-7", wants(unbornFrom, &metav1.Time{Time: at("09:00:00").Time}))
 		refresh(c)
 		Expect(w.db.Annotations).To(HaveKeyWithValue(broughtByAnnotation, "pay-7"))
+	})
+
+	It("is noted as restored too if it is archived before the backup was read to its end", func() {
+		w.app.Spec.Domains, w.app.Status.DomainNamespaces = []choristerv1alpha1.DomainSpec{{Name: "pay"}}, map[string]string{"pay": "bank-pay"}
+		w.app.Status.Promoted = map[string]choristerv1alpha1.LastPromotion{"pay": {Resources: []choristerv1alpha1.PromotedComponent{
+			{PromotedResource: choristerv1alpha1.PromotedResource{Kind: kindDatabase, Name: "main"}, UID: "d", Request: "pay-2"}}}}
+		w.db.Status.Lifecycle, w.db.Status.DeletableAfter = lifecycleArchived, &metav1.Time{Time: time.Now().Add(100 * time.Hour)}
+		look := func(c client.Client) time.Duration {
+			GinkgoHelper()
+			r := &ChoDatabaseReconciler{Client: c, Scheme: scheme.Scheme, AuditLogger: log}
+			result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(w.db)})
+			Expect(err).NotTo(HaveOccurred())
+			refresh(c)
+			return result.RequeueAfter
+		}
+		restored := func() []audit.Event {
+			return slices.DeleteFunc(log.GetEvents(), func(e audit.Event) bool { return e.Action != "DatabaseRestored" })
+		}
+		c := starts()
+		Expect(look(c)).To(Equal(restoredCheck), "nothing wakes chorister once it runs")
+		Expect(w.db.Status.Restored).To(BeNil())
+		Expect(restored()).To(BeEmpty())
+
+		By("once it runs")
+		runs()
+		workload := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "bank-pay", Name: "pay-main"}}
+		workload.Status.ReadyReplicas = 1
+		script := ofStackGres(w.db, sgScriptGVK, map[string]any{"scripts": []any{map[string]any{"id": int64(0), "version": int64(0), "name": "login"}}})
+		w.more = append(w.more, workload, script)
+		ran := []any{map[string]any{"id": int64(1), "scripts": []any{map[string]any{"id": int64(0), "version": int64(0)}}}}
+		Expect(unstructured.SetNestedSlice(w.cluster.Object, []any{map[string]any{"id": int64(1), "sgScript": "pay-main"}}, "spec", "managedSql", "scripts")).To(Succeed())
+		Expect(unstructured.SetNestedSlice(w.cluster.Object, ran, "status", "managedSql", "scripts")).To(Succeed())
+		c = starts()
+		for range 2 {
+			Expect(look(c)).To(BeNumerically(">", 99*time.Hour))
+			Expect(w.db.Status.Restored).To(And(HaveField("Path", unbornFrom), HaveField("Backup", "base_000000010000000000000005")))
+			Expect(w.db.Status.Lifecycle).To(Equal(lifecycleArchived))
+		}
+		Expect(restored()).To(ConsistOf(HaveField("Details", And(HaveKeyWithValue("database", "pay/main"), HaveKeyWithValue("backup", unbornFrom)))))
+
+		By("and when its time in the archive is over already, before somebody deletes it")
+		w.db.Status.Restored, w.db.Status.Lifecycle = nil, lifecycleDeletable
+		c = starts()
+		look(c)
+		Expect(w.db.Status.Restored).To(HaveField("Path", unbornFrom))
 	})
 
 	It("isn't noted as restored if nobody can say with what, and that is no error", func() {

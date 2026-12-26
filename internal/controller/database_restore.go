@@ -282,11 +282,9 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 			return err
 		}
 		if began != nil && db.Status.Restored == nil && ready.Status == metav1.ConditionTrue {
-			if err := r.recordRestored(ctx, plan.app, db, cluster, began, request); err != nil {
+			if err := r.noteRestored(ctx, plan.app, db, cluster, began, request); err != nil {
 				return err
 			}
-			began.At = metav1.Now()
-			db.Status.Restored = began
 		}
 		if db.Spec.RestoreFrom == "" {
 			if db.Annotations[givesUpAnnotation] == "" {
@@ -331,9 +329,32 @@ func (r *ChoDatabaseReconciler) sayRestored(ctx context.Context, db *choristerv1
 	return nil
 }
 
-// recordRestored writes to the audit log that db runs with its backup, once for each SGCluster. Only this event has for certain which backup it
-// was: the bucket can be away when somebody asks for the promotion.
-func (r *ChoDatabaseReconciler) recordRestored(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, cluster client.Object, began *choristerv1alpha1.RestoredBackup, request string) error {
+// restoredCheck is how often chorister looks whether a database that is otherwise left alone runs with its backup. It can be one that never will.
+const restoredCheck = time.Minute
+
+// restoredAsItIs notes that db, a database that is otherwise left alone, runs with the backup that it began with: StackGres goes on reading it. waits
+// says that it doesn't yet.
+func (r *ChoDatabaseReconciler) restoredAsItIs(ctx context.Context, db *choristerv1alpha1.ChoDatabase, plan *backupPlan) (waits bool, err error) {
+	if plan.app == nil || db.Status.Restored != nil {
+		return false, nil
+	}
+	cluster, err := clusterNow(ctx, r.Client, client.ObjectKey{Namespace: db.Namespace, Name: sgClusterName(db)})
+	if err != nil || cluster == nil || cluster.GetDeletionTimestamp() != nil {
+		return false, err
+	}
+	began, request, err := r.beganWith(ctx, db, cluster.(*unstructured.Unstructured))
+	if err != nil || began == nil {
+		return false, err
+	}
+	if problem, _, _, err := databaseProblem(ctx, r.Client, db); err != nil || problem != "" {
+		return true, client.IgnoreNotFound(err)
+	}
+	return false, r.noteRestored(ctx, plan.app, db, cluster, began, request)
+}
+
+// noteRestored writes to the audit log and to the status of db that it runs with its backup, once for each SGCluster. Only this event has for certain
+// which backup it was: the bucket can be away when somebody asks for the promotion.
+func (r *ChoDatabaseReconciler) noteRestored(ctx context.Context, app *choristerv1alpha1.ChoApplication, db *choristerv1alpha1.ChoDatabase, cluster client.Object, began *choristerv1alpha1.RestoredBackup, request string) error {
 	details := map[string]string{databaseDetail: db.Spec.Domain + "/" + db.Name, "backup": began.Path}
 	if at := began.Time; at != nil {
 		details["asItWasAt"], details["tookBackup"] = at.UTC().Format(time.RFC3339), began.Backup
@@ -343,7 +364,12 @@ func (r *ChoDatabaseReconciler) recordRestored(ctx context.Context, app *chorist
 	}
 	event := newAuditEvent(app, "DatabaseRestored", auditActorController, auditResultSuccess, details, string(db.UID), string(cluster.GetUID()))
 	event.Domain = db.Spec.Domain
-	return writeAudit(ctx, r.Client, r.AuditLogger, app, event)
+	if err := writeAudit(ctx, r.Client, r.AuditLogger, app, event); err != nil {
+		return err
+	}
+	began.At = metav1.Now()
+	db.Status.Restored = began
+	return nil
 }
 
 // givesUpAnnotation is on a ChoDatabase in production that begins again with its backup, because its data can't come back. It

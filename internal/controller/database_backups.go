@@ -592,23 +592,32 @@ func (p *backupPlan) leaves(db *choristerv1alpha1.ChoDatabase) time.Time {
 
 // backUpAsItIs sees to the backups of a database that is otherwise left alone, and says in its status how they are.
 // It returns whether somebody wants it or its domain gone: then it gets a last one. If it is only archived it gets
-// none, but one can still run from before: then running is true.
-func (r *ChoDatabaseReconciler) backUpAsItIs(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (leaves, running bool, err error) {
+// none, but one can still run from before, or StackGres can still read the backup that it begins with. again is when to look at that, if it isn't 0.
+func (r *ChoDatabaseReconciler) backUpAsItIs(ctx context.Context, db *choristerv1alpha1.ChoDatabase) (leaves bool, again time.Duration, err error) {
 	plan, err := r.planBackups(ctx, db)
 	if err != nil {
-		return false, false, err
+		return false, 0, err
 	}
 	leaves = !plan.leaves(db).IsZero()
-	if !leaves && lifecycleOf(db).archived() {
-		_, err = r.backUp(ctx, db, plan, false)
-		return false, plan.running, err
+	runs := false // which doesn't count if it gets no new one
+	if leaves || !lifecycleOf(db).archived() {
+		problem, _, _, err := databaseProblem(ctx, r.Client, db)
+		if err != nil {
+			return false, 0, err
+		}
+		runs = problem == ""
 	}
-	problem, _, _, err := databaseProblem(ctx, r.Client, db)
-	if err != nil {
-		return false, false, err
+	if _, err := r.backUp(ctx, db, plan, runs); err != nil {
+		return leaves, 0, err
 	}
-	_, err = r.backUp(ctx, db, plan, problem == "")
-	return leaves, plan.running, err
+	waits, err := r.restoredAsItIs(ctx, db, plan)
+	switch {
+	case plan.running:
+		again = lastBackupCheck
+	case waits:
+		again = restoredCheck
+	}
+	return leaves, again, err
 }
 
 // backUp starts the next backup when it is time and the database runs, and says in the status of db

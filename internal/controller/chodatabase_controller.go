@@ -160,7 +160,7 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		} else if !done {
 			return ctrl.Result{RequeueAfter: appliedCheck}, nil
 		}
-		leaves, running, err := r.backUpAsItIs(ctx, db)
+		leaves, again, err := r.backUpAsItIs(ctx, db)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -176,8 +176,8 @@ func (r *ChoDatabaseReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if err == nil && len(db.Status.Consumers) > 0 {
 			result.RequeueAfter = appliedCheck
 		}
-		if err == nil && running {
-			result.RequeueAfter = lastBackupCheck // Nothing wakes chorister when it is complete.
+		if err == nil && again > 0 && (result.RequeueAfter == 0 || again < result.RequeueAfter) {
+			result.RequeueAfter = again // Nothing wakes chorister when it is complete.
 		}
 		return result, err
 	}
