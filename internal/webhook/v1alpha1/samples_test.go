@@ -20,14 +20,18 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -36,13 +40,16 @@ import (
 	"sigs.k8s.io/yaml"
 
 	choristerv1alpha1 "github.com/chorister-dev/chorister/api/v1alpha1"
+	"github.com/chorister-dev/chorister/internal/approval"
 	"github.com/chorister-dev/chorister/internal/compiler"
+	"github.com/chorister-dev/chorister/internal/opening"
 	"github.com/chorister-dev/chorister/internal/ownership"
 	"github.com/chorister-dev/chorister/internal/validation"
 )
 
 // Whoever sees chorister for the first time runs the commands of config/samples/README.md from top to bottom, so this
-// does too. In between it does what the controller would: it makes the namespace of the sandbox.
+// does too. In between it does what the controller would: it notes what is in force in an application without
+// links, and makes the namespace of the sandbox.
 var _ = Describe("The examples in config/samples", func() {
 	const root = "../../../"
 
@@ -58,14 +65,20 @@ var _ = Describe("The examples in config/samples", func() {
 		return objects
 	}
 	read := func(dir string) (objects []*unstructured.Unstructured) {
-		files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
-		Expect(err).NotTo(HaveOccurred())
+		files := []string{dir}
+		if filepath.Ext(dir) != ".yaml" {
+			var err error
+			files, err = filepath.Glob(filepath.Join(dir, "*.yaml"))
+			Expect(err).NotTo(HaveOccurred())
+		}
 		for _, file := range files {
 			content, err := os.ReadFile(file)
 			Expect(err).NotTo(HaveOccurred())
-			obj := &unstructured.Unstructured{}
-			Expect(yaml.UnmarshalStrict(content, &obj.Object)).To(Succeed(), file)
-			objects = append(objects, obj)
+			for _, doc := range strings.Split(string(content), "\n---\n") {
+				obj := &unstructured.Unstructured{}
+				Expect(yaml.UnmarshalStrict([]byte(doc), &obj.Object)).To(Succeed(), file)
+				objects = append(objects, obj)
+			}
 		}
 		return objects
 	}
@@ -80,11 +93,27 @@ var _ = Describe("The examples in config/samples", func() {
 
 		app, network := &choristerv1alpha1.ChoApplication{}, &choristerv1alpha1.ChoNetwork{}
 		var computes []*choristerv1alpha1.ChoCompute
+		var members []*choristerv1alpha1.ChoDomainMembership
 		kinds, logins := map[string]bool{}, map[string]bool{}
-		for _, command := range regexp.MustCompile(`(?m)^kubectl (?:apply|create) (?:--as (\S+) )?-([kf]) (config/samples\S*)`).FindAllStringSubmatch(string(readme), -1) {
+		for _, command := range regexp.MustCompile(`(?m)^(?:kubectl (?:apply|create) (?:--as (\S+) )?-([kf]) (config/samples\S*)|chorister admin app create (\S+) --owners (\S+) --domains (\S+))$`).FindAllStringSubmatch(string(readme), -1) {
 			objects := read
-			if command[2] == "k" {
+			switch {
+			case command[2] == "k":
 				objects = built
+			case command[4] != "":
+				objects = func(string) []*unstructured.Unstructured {
+					bare := &choristerv1alpha1.ChoApplication{TypeMeta: metav1.TypeMeta{APIVersion: choristerv1alpha1.GroupVersion.String(), Kind: "ChoApplication"},
+						ObjectMeta: metav1.ObjectMeta{Name: command[4], Namespace: "cho-system"},
+						Spec: choristerv1alpha1.ChoApplicationSpec{Owners: []string{command[5]}, Policy: choristerv1alpha1.ApplicationPolicy{Compliance: "essential",
+							Promotion: choristerv1alpha1.PromotionPolicy{RequiredApprovers: 1, AllowedRoles: []string{"org-admin"}}}}}
+					for domain := range strings.SplitSeq(command[6], ",") {
+						bare.Spec.Domains = append(bare.Spec.Domains, choristerv1alpha1.DomainSpec{Name: domain, Sensitivity: "internal"})
+					}
+					content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(bare)
+					Expect(err).NotTo(HaveOccurred())
+					delete(content, "status")
+					return []*unstructured.Unstructured{{Object: content}}
+				}
 			}
 			warnings := &hears{}
 			config := rest.CopyConfig(cfg)
@@ -98,15 +127,35 @@ var _ = Describe("The examples in config/samples", func() {
 			for _, obj := range objects(root + command[3]) {
 				warnings.all = nil
 				what := command[0] + ": " + obj.GetKind() + " " + obj.GetName()
-				Expect(person.Create(ctx, obj, client.FieldValidation("Strict"))).To(Succeed(), what)
+				err := person.Create(ctx, obj, client.FieldValidation("Strict"))
+				if apierrors.IsAlreadyExists(err) {
+					data, marshalErr := obj.MarshalJSON()
+					Expect(marshalErr).NotTo(HaveOccurred())
+					Expect(person.Patch(ctx, obj, client.RawPatch(types.MergePatchType, data), client.FieldValidation("Strict"))).To(Succeed(), what)
+					if obj.GetKind() == "ChoApplication" {
+						Expect(warnings.all).To(HaveEach(Or(HavePrefix("waits for approval: "), HavePrefix("until somebody else approves"))), what)
+						into(obj, app)
+					}
+					continue
+				}
+				Expect(err).NotTo(HaveOccurred(), what)
 				DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed()) })
 				kinds[obj.GetKind()] = true
 
 				switch domain, _, _ := unstructured.NestedString(obj.Object, "spec", "domain"); obj.GetKind() {
 				case "ChoApplication":
-					Expect(warnings.all).To(HaveEach(Or(HavePrefix("waits for approval: "), HavePrefix("until somebody else approves"))), what)
+					Expect(warnings.all).To(BeEmpty(), "nothing waits yet, so whom somebody makes a member now may approve what comes later")
 					into(obj, app)
+					app.Status.InForce = &choristerv1alpha1.InForce{Generation: app.Generation, Spec: opening.AllOf(app).Text()}
+					Expect(opening.Seal(app, app.Status.InForce)).To(Succeed())
+					Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 					continue
+				case "ChoDomainMembership":
+					member := &choristerv1alpha1.ChoDomainMembership{}
+					into(obj, member)
+					member.Status.Audited = &choristerv1alpha1.AuditedState{Generation: 1}
+					Expect(k8sClient.Status().Update(ctx, member)).To(Succeed())
+					members = append(members, member)
 				case "ChoSandbox":
 					sandbox := &choristerv1alpha1.ChoSandbox{}
 					into(obj, sandbox)
@@ -134,6 +183,14 @@ var _ = Describe("The examples in config/samples", func() {
 			byChorister := kind == "ChoOpeningRequest" || kind == "ChoVulnerabilityReport"
 			Expect(kinds[kind]).To(Equal(!byChorister), kind)
 		}
+
+		By("Olga can approve the links, although the same administrator wrote them and made her an approver")
+		req := &choristerv1alpha1.ChoOpeningRequest{ObjectMeta: metav1.ObjectMeta{Name: app.Name + "-opens", Namespace: app.Namespace}, Spec: opening.Request(app)}
+		Expect(req.Spec.Opens).NotTo(BeEmpty())
+		req.Status.Phase = choristerv1alpha1.OpeningPending
+		i := slices.IndexFunc(members, func(m *choristerv1alpha1.ChoDomainMembership) bool { return m.Spec.Role == "org-admin" })
+		_, err = approval.MayDecide(ctx, k8sClient, app, req, members[i].Spec.Identity, "", true, time.Now())
+		Expect(err).NotTo(HaveOccurred())
 
 		By("what one of them names is in another one")
 		Expect(app.Spec.Domains).To(HaveLen(2))
